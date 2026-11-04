@@ -241,6 +241,26 @@ pub const FEWER_PATHS: Code = Code::note("TIM0706");
 
 /// The timed design has instances of abstract estimated cell views.
 pub const ESTIMATED_TIMING: Code = Code::note("TIM0707");
+/// Pins whose slew is above their transition limit.
+pub const DRC_TRANSITION: Code = Code::warning("TIM0708");
+/// Nets whose load is above the capacitance limit of their driver.
+pub const DRC_CAPACITANCE: Code = Code::warning("TIM0709");
+/// Nets whose fanout load is above the fanout limit of their driver.
+pub const DRC_FANOUT: Code = Code::warning("TIM0710");
+/// Driver pins with no fanout limit.
+pub const DRC_NO_FANOUT_LIMIT: Code = Code::note("TIM0711");
+/// Nets of ideal networks are not checked.
+pub const DRC_IDEAL_SKIPPED: Code = Code::note("TIM0712");
+/// Constant nets are not checked.
+pub const DRC_CONSTANT_SKIPPED: Code = Code::note("TIM0713");
+/// Nets of the ideal clock network are not checked.
+pub const DRC_CLOCK_SKIPPED: Code = Code::note("TIM0714");
+/// Sink terminals without a fanout load count 1.
+pub const DRC_ASSUMED_FANOUT_LOAD: Code = Code::note("TIM0715");
+/// Pins with a transition limit and no slew are not checked.
+pub const DRC_NO_SLEW: Code = Code::note("TIM0716");
+/// The design-rule check needs a timer without the cap of high-fanout nets.
+pub const DRC_CAP_ON: Code = Code::error("TIM0717");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1090,6 +1110,92 @@ pub const CODES: &[CodeInfo] = &[
                       and names the first ten pins. Severity: note.",
     },
     CodeInfo {
+        code: DRC_TRANSITION,
+        summary: "slew above the transition limit",
+        explanation: "The slew at one or more pins is above the limit of the pin: the tighter of \
+                      the Liberty `max_transition` of the pin (else the `default_max_transition` \
+                      of the library) and the SDC `set_max_transition` limits that apply to it. \
+                      The message gives the number of pins, and for the worst one (the largest \
+                      excess) the pin, the edge, the value in ps, the limit in ps and the source \
+                      of the limit. The command output lists every pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRC_CAPACITANCE,
+        summary: "load above the capacitance limit",
+        explanation: "The load that a driver pin sees (the input pins of the net, the port loads \
+                      and the wire, the real load whatever `timing.hfn.mode` is) is above the \
+                      limit of the pin: the tighter of the Liberty `max_capacitance` of the \
+                      pin (else the `default_max_capacitance` of the library) and the SDC \
+                      `set_max_capacitance` limits that apply to it. The message gives the \
+                      number of nets, and for the worst one the driver pin, the value in fF, \
+                      the limit in fF and the source of the limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRC_FANOUT,
+        summary: "fanout above the fanout limit",
+        explanation: "The fanout load of a driver pin (the sum of the Liberty `fanout_load` of \
+                      its sink pins, else `default_fanout_load`, else 1 for each) is above the \
+                      limit of the pin: the tighter of the SDC `set_max_fanout` limits that \
+                      apply to it and the Liberty `max_fanout` of the pin (else the \
+                      `default_max_fanout` of the library). The message gives the number of \
+                      nets, and for the worst one the driver pin, the value, the limit and the \
+                      source of the limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRC_NO_FANOUT_LIMIT,
+        summary: "driver pins with no fanout limit",
+        explanation: "Some driver pins have no fanout limit: no `set_max_fanout` applies, and \
+                      neither the pin nor the library gives `max_fanout` or \
+                      `default_max_fanout`. They are not checked for fanout. The message gives \
+                      the number of driver pins. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_IDEAL_SKIPPED,
+        summary: "nets of ideal networks are not checked",
+        explanation: "A net with an ideal driver (`set_ideal_network`) has no wire and no \
+                      slew, so no design rule is checked on it. The message gives the number \
+                      of nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_CONSTANT_SKIPPED,
+        summary: "constant nets are not checked",
+        explanation: "A net tied to 0 or 1, or driven by the output of a tie cell, does not \
+                      switch and has no slew or arrival, so no design rule is checked on it. \
+                      The message gives the number of nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_CLOCK_SKIPPED,
+        summary: "nets of the ideal clock network are not checked",
+        explanation: "The clock network is ideal: a clock pin has the slew 0, and the check \
+                      leaves its nets out unless `timing.drc` is asked for the clock nets. The \
+                      message gives the number of nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_ASSUMED_FANOUT_LOAD,
+        summary: "sink terminals counted with a fanout load of 1",
+        explanation: "The fanout of a driver is the sum of the `fanout_load` of its sinks. An \
+                      output port, and an input pin whose library gives neither `fanout_load` \
+                      nor `default_fanout_load`, has none: the check counts 1 for it, which is \
+                      the timer's own choice. The message gives the number of such terminals \
+                      on the drivers that have a fanout limit. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_NO_SLEW,
+        summary: "pins without a slew are not checked for transition",
+        explanation: "A pin has a transition limit but no slew, because no launch reaches it: \
+                      an input port without an input delay, a register without a clock, and the \
+                      pins they drive. The timer computes no slew there, so the transition is \
+                      not checked. The message gives the number of pins. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_CAP_ON,
+        summary: "design rules need the high-fanout cap off",
+        explanation: "The design-rule check uses real loads and wires. A timer built with \
+                      `timing.hfn.mode = cap` times a high-fanout net with a capped load and no \
+                      wire model, so its slews are not the real ones. Build the timer with the \
+                      mode `off`; `timing.drc` does. Severity: error.",
+    },
+    CodeInfo {
         code: ESTIMATED_TIMING,
         summary: "timing through estimated macro views",
         explanation: "Some instances of the design have a master that is an abstract estimated \
@@ -1234,7 +1340,8 @@ mod tests {
                 "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
                 "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0601", "TIM0602", "TIM0603",
                 "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703",
-                "TIM0704", "TIM0705", "TIM0706", "TIM0707"
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0717"
             ]
         );
     }

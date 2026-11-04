@@ -67,6 +67,8 @@ fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
         fall_cap_ff: None,
         max_transition_ps: None,
         max_cap_ff: None,
+        max_fanout: None,
+        fanout_load: None,
         function: None,
         three_state: None,
         shapes,
@@ -173,6 +175,7 @@ fn libset_rules(extra: Vec<Master>, via_rules: Vec<ViaRule>) -> LibSet {
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds: sc_db::library::Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: Vec::new(),
         layers: vec![

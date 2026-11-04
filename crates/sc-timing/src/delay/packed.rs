@@ -97,6 +97,69 @@ pub struct PinRec {
     /// The pin is the output of a tie cell: an output whose function has no variable and
     /// that has no three-state condition, so its net is a constant.
     pub tie: bool,
+    /// The design-rule limits of the Liberty file for the pin.
+    pub limits: PinLimits,
+}
+
+/// A limit of the library and where it comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LibLimit {
+    /// The limit: ps, fF or fanout load.
+    pub value: f64,
+    /// The pin does not set it: the value is the default of the library.
+    pub default: bool,
+}
+
+/// The design-rule limits the Liberty file gives a pin: its own attribute, else the
+/// `default_*` of the library. A transition limit is for every pin; the capacitance and fanout
+/// limits for output and inout pins only.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PinLimits {
+    /// `max_transition` in ps.
+    pub max_transition: Option<LibLimit>,
+    /// `max_capacitance` in fF.
+    pub max_cap: Option<LibLimit>,
+    /// `max_fanout`.
+    pub max_fanout: Option<LibLimit>,
+    /// `fanout_load` of an input pin.
+    pub fanout_load: Option<LibLimit>,
+}
+
+impl PinLimits {
+    fn of(pin: &sc_db::library::MasterPin, rules: &sc_db::library::DesignRules) -> PinLimits {
+        use sc_db::library::PinDirection;
+        let pick = |own: Option<f64>, default: Option<f64>| match (own, default) {
+            (Some(value), _) => Some(LibLimit {
+                value,
+                default: false,
+            }),
+            (None, Some(value)) => Some(LibLimit {
+                value,
+                default: true,
+            }),
+            (None, None) => None,
+        };
+        let drives = matches!(pin.direction, PinDirection::Output | PinDirection::Inout);
+        let loads = matches!(pin.direction, PinDirection::Input | PinDirection::Inout);
+        PinLimits {
+            max_transition: pick(pin.max_transition_ps, rules.max_transition_ps),
+            max_cap: if drives {
+                pick(pin.max_cap_ff, rules.max_cap_ff)
+            } else {
+                None
+            },
+            max_fanout: if drives {
+                pick(pin.max_fanout, rules.max_fanout)
+            } else {
+                None
+            },
+            fanout_load: if loads {
+                pick(pin.fanout_load, rules.fanout_load)
+            } else {
+                None
+            },
+        }
+    }
 }
 
 /// A cell of a packed library.
@@ -299,6 +362,7 @@ impl PackedLib {
                         ],
                         thresholds: PinThr::new(&lib.thresholds, &pin.thresholds),
                         tie: is_tie(pin),
+                        limits: PinLimits::of(pin, &lib.design_rules),
                     });
                 }
                 let arc_start = to_u32(p.arcs.len())?;

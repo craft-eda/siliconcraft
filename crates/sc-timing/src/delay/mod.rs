@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sc_api::diag::Diagnostic;
 use sc_db::library::Sense;
 
-pub use packed::{ArcRec, CellRec, PackedLib, PinRec, PinThr, TableRef};
+pub use packed::{ArcRec, CellRec, LibLimit, PackedLib, PinLimits, PinRec, PinThr, TableRef};
 pub use packed_build::{
     AdmittedPacked, PackedAdmissionError, PackedBuildBounds, PackedBuildPlan, PackedFailureRef,
     PackedPlanError, PackedStorageError,
@@ -267,6 +267,8 @@ pub(crate) mod testlib {
             fall_cap_ff: fall,
             max_transition_ps: None,
             max_cap_ff: None,
+            max_fanout: None,
+            fanout_load: None,
             function: None,
             three_state: None,
             shapes: vec![],
@@ -415,6 +417,7 @@ pub(crate) mod testlib {
             families: vec![],
             footprints: vec![Footprint { members }],
             thresholds,
+            design_rules: sc_db::library::DesignRules::default(),
             source_units: None,
         }
     }

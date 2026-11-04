@@ -1061,3 +1061,135 @@ fn a_macro_without_the_property_is_not_marked() {
         serde_json::from_str(&std::fs::read_to_string(rpt.join("paths.json")).unwrap()).unwrap();
     assert_eq!(json["setup"][0]["estimated_macros"], json!([]));
 }
+
+/// `small.sdc` and the lines `extra`, in a file in `dir`.
+fn sdc_with(dir: &std::path::Path, extra: &str) -> String {
+    let base = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let path = dir.join("drc.sdc");
+    std::fs::write(&path, format!("{base}\n{extra}\n")).unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn timing_drc_reports_class_value_limit_and_source_and_changes_nothing() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = sdc_with(
+        dir.path(),
+        "set_max_transition 1 [current_design]\n\
+         set_max_capacitance 5 -data_path [current_design]\n\
+         set_max_fanout 1 [current_design]",
+    );
+    let mut ctx = session_with(&reg, dir.path(), &sdc);
+    let before = ctx.db.snapshot();
+    let o = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+    assert_eq!(o["nets"], "all");
+    let v = o["violations"].as_array().unwrap();
+    let count = |c: &str| v.iter().filter(|x| x["class"] == c).count() as u64;
+    assert_eq!(o["transition"]["violations"], count("transition"));
+    assert_eq!(o["capacitance"]["violations"], count("capacitance"));
+    assert_eq!(o["fanout"]["violations"], count("fanout"));
+    assert!(count("transition") > 0 && count("capacitance") > 0, "{o}");
+    for x in v {
+        let (value, limit) = (x["value"].as_f64().unwrap(), x["limit"].as_f64().unwrap());
+        assert!(value > limit, "{x}");
+        let source = x["source"].as_str().unwrap();
+        match x["class"].as_str().unwrap() {
+            // The design limit of 1 ps is tighter than the 1500 ps of the library.
+            "transition" => {
+                assert_eq!((limit, source), (1.0, "sdc_design"), "{x}");
+                assert!(x["edge"].is_string());
+            }
+            "capacitance" => {
+                assert_eq!(limit, 5.0, "{x}");
+                assert!(x["edge"].is_null());
+            }
+            _ => assert_eq!(limit, 1.0),
+        }
+    }
+    // Nets in order: the net names of the records never go backwards in their first use.
+    let (d, _) = events(&mut ctx);
+    let codes: Vec<&str> = d.iter().map(|d| d.code().as_str()).collect();
+    assert!(
+        codes.contains(&"TIM0708") && codes.contains(&"TIM0709"),
+        "{codes:?}"
+    );
+    let m = &d
+        .iter()
+        .find(|d| d.code().as_str() == "TIM0709")
+        .unwrap()
+        .message;
+    assert!(m.contains("limit 5 fF (sdc_design)"), "{m}");
+}
+
+#[test]
+fn timing_drc_takes_the_liberty_default_when_the_sdc_has_no_limit() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let o = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    // The sky130 file sets no `default_max_fanout`: no fanout is checked, and the note says so.
+    assert_eq!(o["fanout"]["checked"], 0);
+    assert!(o["no_fanout_limit"].as_u64().unwrap() > 0);
+    let (d, _) = events(&mut ctx);
+    assert!(d.iter().any(|d| d.code().as_str() == "TIM0711"), "{d:?}");
+    // The pin limits and `default_max_transition` of the library are checked.
+    assert!(o["transition"]["checked"].as_u64().unwrap() > 0);
+    for x in o["violations"].as_array().unwrap() {
+        assert!(
+            matches!(
+                x["source"].as_str().unwrap(),
+                "liberty_pin" | "liberty_default"
+            ),
+            "{x}"
+        );
+    }
+}
+
+#[test]
+fn timing_drc_checks_a_capped_net_with_its_real_load() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = sdc_with(dir.path(), "set_max_capacitance 0.001 [current_design]");
+    let mut ctx = session_with(&reg, dir.path(), &sdc);
+    let plain = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    ctx.env
+        .knobs
+        .insert("timing.hfn.mode".to_owned(), KnobValue::Str("cap".into()));
+    ctx.env
+        .knobs
+        .insert("timing.hfn.threshold".to_owned(), KnobValue::Int(2));
+    ctx.env
+        .knobs
+        .insert("timing.hfn.pin_cap".to_owned(), KnobValue::Float(0.0001));
+    let capped = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    assert_eq!(plain["violations"], capped["violations"]);
+    assert!(plain["capacitance"]["violations"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn timing_drc_clock_nets_only_and_ideal_nets() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = sdc_with(
+        dir.path(),
+        "set_max_capacitance 0.001 [current_design]\nset_ideal_network -no_propagate [get_ports a]",
+    );
+    let mut ctx = session_with(&reg, dir.path(), &sdc);
+    let all = run(&reg, "timing.drc", &mut ctx, json!({"nets": "all"})).unwrap();
+    let clock = run(&reg, "timing.drc", &mut ctx, json!({"nets": "clock"})).unwrap();
+    assert_eq!(all["ideal_nets"], 1);
+    let pins = |o: &Value| -> Vec<String> {
+        o["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["pin"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(!pins(&all).contains(&"a".to_owned()));
+    assert_eq!(pins(&clock), ["clk"]);
+    let e = run(&reg, "timing.drc", &mut ctx, json!({"nets": "some"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "API0001");
+}

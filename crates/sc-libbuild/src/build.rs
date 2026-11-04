@@ -409,6 +409,7 @@ fn import(
     merge::check(&libs, lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
+    let design_rules = electrical::design_rules(liberty, lib_path, u, &thresholds, ctx);
     for (i, &(path, lib)) in libs.iter().enumerate() {
         let (lu, lt) = if i == 0 {
             (u, thresholds)
@@ -428,6 +429,19 @@ fn import(
             (lu, lt)
         };
         electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
+        if i > 0 {
+            let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
+            if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
+                ctx.emit(
+                    crate::codes::LB0079,
+                    format!(
+                        "{path}: the default design-rule limits differ from those of {lib_path}; \
+                         its pins that set no limit take the defaults of {path}"
+                    ),
+                    Some(lib.span.loc(path)),
+                );
+            }
+        }
     }
     for (_, (_, orders)) in &expanded {
         crate::bus::attach(orders, &mut masters);
@@ -444,6 +458,7 @@ fn import(
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds,
+        design_rules,
         source_units: Some(units::source_units(u)?),
         inputs: Vec::new(),
         layers,

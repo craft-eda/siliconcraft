@@ -1,0 +1,602 @@
+//! The design-rule check: [`Timer::design_rules`] (`timing.drc`).
+//!
+//! Three classes, each against a limit that is the tighter of the SDC limits that apply to the
+//! pin and the Liberty limit of the pin:
+//!
+//! - transition: the late slew of every pin of a net (the driver and its sinks), per edge,
+//!   against `set_max_transition` and `max_transition`, else `default_max_transition`;
+//! - capacitance: the late load of the net a driver pin drives, the larger edge, against
+//!   `set_max_capacitance` and `max_capacitance`, else `default_max_capacitance`;
+//! - fanout: the fanout load of the sinks of a driver pin against `set_max_fanout` and
+//!   `max_fanout`, else `default_max_fanout`; a driver with no fanout limit is not checked.
+//!
+//! The check ignores `timing.hfn.mode`: a capped net is checked with its real pin and port load
+//! (a timer built with the cap has no wire model for such a net; `timing.drc` builds its timer
+//! with the cap off, so it has the wire). Nets of ideal networks (`set_ideal_network`) are
+//! skipped and counted, and so are the nets of the ideal clock network (`DrcNets::All`) and constant nets (a tied net or a tie cell output does not
+//! switch and has no slew). The result is in net order, the driver first, then the sinks in
+//! the order of the graph; it holds the violations only and its size is that of the violations.
+//! The work is one pass over the nets: the cost per net is its number of pins and the number
+//! of limits on the pins of the net, and the working set is the index of the limits.
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_db::constraints::PathClass;
+
+use crate::codes::{
+    DRC_ASSUMED_FANOUT_LOAD, DRC_CAP_ON, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED, DRC_CONSTANT_SKIPPED,
+    DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT, DRC_NO_SLEW, DRC_TRANSITION,
+};
+use crate::cons::{DrcClass, DrcLimit, DrcScope};
+use crate::graph::NONE;
+use crate::timer::Timer;
+use crate::types::{ClockId, El, Rf, VertexId};
+
+/// Where a limit comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitSource {
+    /// `set_max_*` on the pin or port.
+    SdcPin,
+    /// `set_max_*` on a clock whose paths reach the pin.
+    SdcClock,
+    /// `set_max_*` on the design.
+    SdcDesign,
+    /// The attribute of the pin in the Liberty file.
+    LibertyPin,
+    /// The `default_max_*` of the Liberty file.
+    LibertyDefault,
+}
+
+impl LimitSource {
+    /// The name in reports.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            LimitSource::SdcPin => "sdc_pin",
+            LimitSource::SdcClock => "sdc_clock",
+            LimitSource::SdcDesign => "sdc_design",
+            LimitSource::LibertyPin => "liberty_pin",
+            LimitSource::LibertyDefault => "liberty_default",
+        }
+    }
+}
+
+/// The nets a check covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrcNets {
+    /// Every net but the nets of the ideal clock network: a clock pin has the ideal slew 0 and the
+    /// reference timer does not check the load of an ideal clock net either.
+    All,
+    /// The nets of the clock network only, with their real loads.
+    Clock,
+}
+
+/// One violation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrcRecord {
+    /// The net, an index of the graph's nets (the order of the net IDs of the source).
+    pub net: u32,
+    /// The pin: the driver for capacitance and fanout, the pin with the slew for transition.
+    pub vertex: VertexId,
+    /// The class.
+    pub class: DrcClass,
+    /// The edge of a transition violation.
+    pub edge: Option<Rf>,
+    /// The value: ps, fF or fanout load.
+    pub value: f64,
+    /// The limit, in the same unit.
+    pub limit: f64,
+    /// Where the limit comes from.
+    pub source: LimitSource,
+}
+
+impl DrcRecord {
+    /// The excess over the limit.
+    #[must_use]
+    pub fn excess(&self) -> f64 {
+        self.value - self.limit
+    }
+}
+
+/// The result of one check.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DrcReport {
+    /// The violations, in net order.
+    pub records: Vec<DrcRecord>,
+    /// The pins checked per class (transition, capacitance, fanout): pins that have a limit and
+    /// a value.
+    pub checked: [u64; 3],
+    /// The driver pins with no fanout limit.
+    pub no_fanout_limit: u64,
+    /// The nets of ideal networks that were skipped.
+    pub ideal_nets: u64,
+    /// The constant nets (tied nets and tie cell outputs) that were skipped.
+    pub constant_nets: u64,
+    /// The nets of the ideal clock network that were skipped (`DrcNets::All`).
+    pub clock_nets: u64,
+    /// The pins with a transition limit and no slew, which no launch reaches (an input port
+    /// without an input delay, a register without a clock and what they drive): not checked.
+    pub no_slew: u64,
+    /// The sink terminals of checked fanouts that had no `fanout_load` and counted 1.
+    pub assumed_fanout_loads: u64,
+}
+
+impl DrcReport {
+    /// The violations of a class.
+    pub fn of(&self, class: DrcClass) -> impl Iterator<Item = &DrcRecord> {
+        self.records.iter().filter(move |r| r.class == class)
+    }
+}
+
+fn class_ix(c: DrcClass) -> usize {
+    match c {
+        DrcClass::Transition => 0,
+        DrcClass::Capacitance => 1,
+        DrcClass::Fanout => 2,
+    }
+}
+
+/// The limit on a value: the smallest so far and its source. The first of equal limits stays.
+#[derive(Clone, Copy)]
+struct Tightest(Option<(f64, LimitSource)>);
+
+impl Tightest {
+    fn offer(&mut self, value: f64, source: LimitSource) {
+        if self.0.is_none_or(|(v, _)| value < v) {
+            self.0 = Some((value, source));
+        }
+    }
+}
+
+/// The SDC limits, indexed for the check.
+struct Index<'a> {
+    design: Vec<&'a DrcLimit>,
+    clock: Vec<&'a DrcLimit>,
+    pin: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
+    /// The capacitance and fanout limits on a sink pin or output port, by the driver of its
+    /// net: such a limit is on the load the net puts on its driver.
+    sinks: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
+}
+
+impl<'a> Index<'a> {
+    /// Moves the capacitance and fanout limits of pins that are sinks of a net to its driver.
+    fn redirect(&mut self, graph: &crate::graph::Graph) {
+        if self.pin.is_empty() {
+            return;
+        }
+        for n in 0..graph.nets.driver.len() {
+            let d = graph.nets.driver[n];
+            if d == NONE {
+                continue;
+            }
+            for &s in graph.nets.sinks.row(n) {
+                if let Some(ls) = self.pin.get(&VertexId(s)) {
+                    let moved: Vec<&DrcLimit> = ls
+                        .iter()
+                        .copied()
+                        .filter(|l| l.class != DrcClass::Transition)
+                        .collect();
+                    if !moved.is_empty() {
+                        self.sinks.entry(VertexId(d)).or_default().extend(moved);
+                    }
+                }
+            }
+        }
+    }
+
+    fn new(limits: &'a [DrcLimit]) -> Self {
+        let mut ix = Index {
+            design: Vec::new(),
+            clock: Vec::new(),
+            pin: BTreeMap::new(),
+            sinks: BTreeMap::new(),
+        };
+        for l in limits {
+            match l.scope {
+                DrcScope::Design => ix.design.push(l),
+                DrcScope::Clock(_) => ix.clock.push(l),
+                DrcScope::Pin(v) => ix.pin.entry(v).or_default().push(l),
+            }
+        }
+        ix
+    }
+}
+
+fn path_applies(path: PathClass, on_clock: bool) -> bool {
+    match path {
+        PathClass::Both => true,
+        PathClass::Clock => on_clock,
+        PathClass::Data => !on_clock,
+    }
+}
+
+impl Timer {
+    /// The clocks whose launch reaches pin `v` as data: the clocks of the tags at `v`.
+    fn data_clocks(&self, v: VertexId) -> Vec<ClockId> {
+        let mut out: Vec<ClockId> = self
+            .slots(v)
+            .filter_map(|s| {
+                let a = self.vals.tag_slots[s];
+                self.tags.get(a).map(|t| t.clock)
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The tightest SDC limit of `class` on pin `v` for edge `rf`.
+    fn sdc_limit(
+        &self,
+        ix: &Index<'_>,
+        class: DrcClass,
+        v: VertexId,
+        rf: Rf,
+        clock_data: &mut Option<Vec<ClockId>>,
+    ) -> Tightest {
+        let on_clock = self.clk.members.contains(v);
+        let mut best = Tightest(None);
+        let ok = |l: &DrcLimit| l.class == class && l.rf[rf.idx()];
+        for ls in [ix.pin.get(&v), ix.sinks.get(&v)].into_iter().flatten() {
+            for l in ls.iter().filter(|l| ok(l)) {
+                best.offer(l.value, LimitSource::SdcPin);
+            }
+        }
+        for l in ix
+            .clock
+            .iter()
+            .filter(|l| ok(l) && path_applies(l.path, on_clock))
+        {
+            let DrcScope::Clock(c) = l.scope else {
+                continue;
+            };
+            let reaches = if on_clock {
+                self.clk.reach_at(v).iter().any(|r| r.1 == c)
+            } else {
+                clock_data
+                    .get_or_insert_with(|| self.data_clocks(v))
+                    .contains(&c)
+            };
+            if reaches {
+                best.offer(l.value, LimitSource::SdcClock);
+            }
+        }
+        for l in ix
+            .design
+            .iter()
+            .filter(|l| ok(l) && path_applies(l.path, on_clock))
+        {
+            best.offer(l.value, LimitSource::SdcDesign);
+        }
+        best
+    }
+
+    /// The tightest limit of `class` on pin `v` for edge `rf`: the SDC limits, then the Liberty
+    /// limit of the pin.
+    fn limit_of(
+        &self,
+        ix: &Index<'_>,
+        class: DrcClass,
+        v: VertexId,
+        rf: Rf,
+    ) -> Option<(f64, LimitSource)> {
+        let mut clock_data = None;
+        let mut best = self.sdc_limit(ix, class, v, rf, &mut clock_data);
+        let i = self.info[v.0 as usize];
+        if let Some(c) = i.cell
+            && let Some(p) = self.lib.pins_of(c).get(usize::from(i.pin))
+        {
+            let lim = match class {
+                DrcClass::Transition => p.limits.max_transition,
+                DrcClass::Capacitance => p.limits.max_cap,
+                DrcClass::Fanout => p.limits.max_fanout,
+            };
+            if let Some(l) = lim {
+                best.offer(
+                    l.value,
+                    if l.default {
+                        LimitSource::LibertyDefault
+                    } else {
+                        LimitSource::LibertyPin
+                    },
+                );
+            }
+        }
+        best.0
+    }
+
+    /// The late load in fF that the driver of net `n` sees, the larger edge, with the real
+    /// pin and port load whether or not the net is capped.
+    fn real_load(&self, n: usize) -> f64 {
+        let l = &self.loads[n];
+        let mut worst = 0.0_f64;
+        for rf in Rf::ALL {
+            let c = match &self.wire {
+                Some(w) if !l.capped => w.nets[n]
+                    .as_ref()
+                    .map_or(l.pin[rf.idx()] + l.port[El::Late.idx()], |nw| {
+                        nw.pi[rf.idx()].total()
+                    }),
+                _ => {
+                    let real = crate::timer::sinks_load(
+                        &self.lib,
+                        &self.res,
+                        &self.info,
+                        self.graph.nets.sinks.row(n).iter().copied(),
+                        None,
+                    );
+                    real.pin[rf.idx()] + real.port[El::Late.idx()]
+                }
+            };
+            worst = worst.max(c);
+        }
+        worst
+    }
+
+    /// The fanout load of the sinks of net `n` and how many of its sinks had no `fanout_load`
+    /// (the pin's own, else the library's) and counted 1: an output port or a pin of a library
+    /// that gives none. The 1 is our assumption, not a published default.
+    fn fanout_load(&self, n: usize) -> (f64, u64) {
+        let mut sum = 0.0;
+        let mut assumed = 0;
+        for &s in self.graph.nets.sinks.row(n) {
+            let i = self.info[s as usize];
+            let given = i
+                .cell
+                .and_then(|c| self.lib.pins_of(c).get(usize::from(i.pin)))
+                .and_then(|p| p.limits.fanout_load);
+            if let Some(l) = given {
+                sum += l.value;
+            } else {
+                sum += 1.0;
+                assumed += 1;
+            }
+        }
+        (sum, assumed)
+    }
+
+    /// The transition check of pin `p` of net `net`: its worse edge, if above its limit, and the
+    /// counts.
+    fn check_transition(&self, ix: &Index<'_>, net: u32, p: u32, rep: &mut DrcReport) {
+        let v = VertexId(p);
+        let slew = &self.vals.slew;
+        let mut worst: Option<DrcRecord> = None;
+        let mut seen = false;
+        let mut unslewed = 0;
+        for rf in Rf::ALL {
+            let value = slew[crate::graph::Values::slew_ix(p as usize, El::Late, rf)];
+            if !value.is_finite() {
+                unslewed += 1;
+                continue;
+            }
+            let Some((limit, source)) = self.limit_of(ix, DrcClass::Transition, v, rf) else {
+                continue;
+            };
+            seen = true;
+            let rec = DrcRecord {
+                net,
+                vertex: v,
+                class: DrcClass::Transition,
+                edge: Some(rf),
+                value,
+                limit,
+                source,
+            };
+            if value > limit && worst.as_ref().is_none_or(|w| rec.excess() > w.excess()) {
+                worst = Some(rec);
+            }
+        }
+        if unslewed == 2
+            && self
+                .limit_of(ix, DrcClass::Transition, v, Rf::Rise)
+                .is_some()
+        {
+            // No launch reaches the pin, so it has no slew and cannot be checked.
+            rep.no_slew += 1;
+        }
+        if seen {
+            rep.checked[class_ix(DrcClass::Transition)] += 1;
+        }
+        rep.records.extend(worst);
+    }
+
+    /// Checks the design rules of the nets `nets`.
+    ///
+    /// # Errors
+    /// `TIM0717` for a timer built with the cap of high-fanout nets on; the errors of the
+    /// update (`ensure`).
+    pub fn design_rules(&mut self, nets: DrcNets) -> Result<DrcReport, Diagnostic> {
+        if self.hfn.is_some() {
+            return Err(Diagnostic::new(
+                DRC_CAP_ON,
+                "the design-rule check needs a timer with `timing.hfn.mode = off`: a capped \
+                 net has capped slews and no wire model",
+            ));
+        }
+        self.ensure()?;
+        let mut ix = Index::new(&self.res.drc);
+        ix.redirect(&self.graph);
+        let mut rep = DrcReport::default();
+        for n in 0..self.graph.nets.driver.len() {
+            let d = self.graph.nets.driver[n];
+            if d == NONE {
+                continue;
+            }
+            let dv = VertexId(d);
+            if self.clk.in_ideal_net(dv) {
+                rep.ideal_nets += 1;
+                continue;
+            }
+            if self.graph.nets.tie[n] {
+                rep.constant_nets += 1;
+                continue;
+            }
+            let on_clock = self.clk.members.contains(dv);
+            match nets {
+                DrcNets::Clock if !on_clock => continue,
+                DrcNets::All if on_clock => {
+                    rep.clock_nets += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let net = u32::try_from(n).unwrap_or(NONE);
+            // Transition, at the driver and at every sink.
+            let pins = std::iter::once(d).chain(self.graph.nets.sinks.row(n).iter().copied());
+            for p in pins {
+                self.check_transition(&ix, net, p, &mut rep);
+            }
+            // Capacitance and fanout, at the driver.
+            if let Some((limit, source)) = self.limit_of(&ix, DrcClass::Capacitance, dv, Rf::Rise) {
+                rep.checked[class_ix(DrcClass::Capacitance)] += 1;
+                let value = self.real_load(n);
+                if value > limit {
+                    rep.records.push(DrcRecord {
+                        net,
+                        vertex: dv,
+                        class: DrcClass::Capacitance,
+                        edge: None,
+                        value,
+                        limit,
+                        source,
+                    });
+                }
+            }
+            match self.limit_of(&ix, DrcClass::Fanout, dv, Rf::Rise) {
+                Some((limit, source)) => {
+                    rep.checked[class_ix(DrcClass::Fanout)] += 1;
+                    let (value, assumed) = self.fanout_load(n);
+                    rep.assumed_fanout_loads += assumed;
+                    if value > limit {
+                        rep.records.push(DrcRecord {
+                            net,
+                            vertex: dv,
+                            class: DrcClass::Fanout,
+                            edge: None,
+                            value,
+                            limit,
+                            source,
+                        });
+                    }
+                }
+                None => rep.no_fanout_limit += 1,
+            }
+        }
+        Ok(rep)
+    }
+
+    /// The notes on what the check skipped or assumed.
+    fn drc_skip_notes(rep: &DrcReport) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        if rep.no_slew > 0 {
+            out.push(Diagnostic::new(
+                DRC_NO_SLEW,
+                format!(
+                    "{} pins with a transition limit have no slew (no launch reaches them: an \
+                     input port without an input delay, a register without a clock, and what \
+                     they drive); they are not checked",
+                    rep.no_slew
+                ),
+            ));
+        }
+        if rep.assumed_fanout_loads > 0 {
+            out.push(Diagnostic::new(
+                DRC_ASSUMED_FANOUT_LOAD,
+                format!(
+                    "{} sink terminals of checked drivers have no `fanout_load` (an output port, \
+                     or a pin whose library gives neither `fanout_load` nor \
+                     `default_fanout_load`); each counts 1",
+                    rep.assumed_fanout_loads
+                ),
+            ));
+        }
+        if rep.clock_nets > 0 {
+            out.push(Diagnostic::new(
+                DRC_CLOCK_SKIPPED,
+                format!(
+                    "{} nets of the ideal clock network are not checked for design rules; \
+                     `nets = clock` checks them",
+                    rep.clock_nets
+                ),
+            ));
+        }
+        if rep.constant_nets > 0 {
+            out.push(Diagnostic::new(
+                DRC_CONSTANT_SKIPPED,
+                format!(
+                    "{} constant nets (tied nets and tie cell outputs) are not checked for \
+                     design rules",
+                    rep.constant_nets
+                ),
+            ));
+        }
+        out
+    }
+
+    /// The diagnostics of a report: one per class with violations, naming the count and the
+    /// worst violation (the largest excess, the first on a tie), then the notes.
+    #[must_use]
+    pub fn drc_diagnostics(&self, rep: &DrcReport) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for (class, code, unit, what) in [
+            (DrcClass::Transition, DRC_TRANSITION, "ps", "pins"),
+            (DrcClass::Capacitance, DRC_CAPACITANCE, "fF", "nets"),
+            (DrcClass::Fanout, DRC_FANOUT, "", "nets"),
+        ] {
+            let all: Vec<&DrcRecord> = rep.of(class).collect();
+            let Some(worst) = all.iter().copied().fold(None::<&DrcRecord>, |b, r| {
+                if b.is_none_or(|b| r.excess() > b.excess()) {
+                    Some(r)
+                } else {
+                    b
+                }
+            }) else {
+                continue;
+            };
+            let edge = worst.edge.map_or(String::new(), |e| {
+                format!(" ({} edge)", if e == Rf::Rise { "rise" } else { "fall" })
+            });
+            let sep = if unit.is_empty() { "" } else { " " };
+            out.push(Diagnostic::new(
+                code,
+                format!(
+                    "{} {what} above their {} limit; worst: `{}`{edge} value {}{sep}{unit}, \
+                     limit {}{sep}{unit} ({})",
+                    all.len(),
+                    match class {
+                        DrcClass::Transition => "transition",
+                        DrcClass::Capacitance => "capacitance",
+                        DrcClass::Fanout => "fanout",
+                    },
+                    self.name(worst.vertex),
+                    worst.value,
+                    worst.limit,
+                    worst.source.name()
+                ),
+            ));
+        }
+        if rep.no_fanout_limit > 0 {
+            out.push(Diagnostic::new(
+                DRC_NO_FANOUT_LIMIT,
+                format!(
+                    "{} driver pins have no fanout limit: no `set_max_fanout` applies and \
+                     neither the pin nor the library gives `max_fanout` or `default_max_fanout`; \
+                     they are not checked for fanout",
+                    rep.no_fanout_limit
+                ),
+            ));
+        }
+        if rep.ideal_nets > 0 {
+            out.push(Diagnostic::new(
+                DRC_IDEAL_SKIPPED,
+                format!(
+                    "{} nets of ideal networks are not checked for design rules",
+                    rep.ideal_nets
+                ),
+            ));
+        }
+        out.extend(Self::drc_skip_notes(rep));
+        out
+    }
+}

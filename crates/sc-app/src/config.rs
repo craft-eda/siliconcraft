@@ -986,6 +986,7 @@ mod tests {
             delay: DelayKind::Liberty,
             ref_slew: None,
             thresholds: sc_db::library::Thresholds::default(),
+            design_rules: sc_db::library::DesignRules::default(),
             source_units: None,
             inputs: Vec::new(),
             layers: Vec::new(),

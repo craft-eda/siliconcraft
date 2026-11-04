@@ -1,4 +1,4 @@
-//! The timing commands: `timing.report`, `timing.slack`, `timing.paths` and
+//! The timing commands: `timing.report`, `timing.slack`, `timing.paths`, `timing.drc` and
 //! `timing.write_spef`.
 //!
 //! The queries build a timer on the committed design, run one full update and read it.
@@ -12,6 +12,7 @@ use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
 use crate::registry::Registry;
 
+mod drc;
 mod query;
 mod report;
 mod write_spef;
@@ -22,6 +23,7 @@ const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta"];
 /// Adds the timing commands to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
     report::add(reg);
+    drc::add(reg);
     query::add(reg);
     write_spef::add(reg);
 }
@@ -33,13 +35,25 @@ pub(crate) fn add_all(reg: &mut Registry) {
 /// The errors of `Timer::new` (`TIM0404` for `timing.wire = steiner` on a design that is not
 /// placed, among others) and of the update.
 fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
+    let hfn = HfnKnobs::from_values(&ctx.env.knobs)?;
+    timer_with(ctx, &hfn)
+}
+
+/// [`timer`] with the cap of high-fanout nets off, whatever `timing.hfn.mode` is: for the
+/// design-rule check, which uses real loads.
+fn timer_hfn_off(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
+    let mut hfn = HfnKnobs::from_values(&ctx.env.knobs)?;
+    "off".clone_into(&mut hfn.mode);
+    timer_with(ctx, &hfn)
+}
+
+fn timer_with(ctx: &mut Ctx, hfn: &HfnKnobs) -> Result<Timer, Diagnostic> {
     ctx.env.backend("sta", &[Backend::Cpu])?;
     let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let build = ctx.env.live.phase("build");
-    let hfn = HfnKnobs::from_values(&ctx.env.knobs)?;
-    let (mut t, notes) = Timer::new_hfn(&snap, &knobs, &wire, &hfn, &ctx.env.job)?;
+    let (mut t, notes) = Timer::new_hfn(&snap, &knobs, &wire, hfn, &ctx.env.job)?;
     drop(build);
     let _update = ctx.env.live.phase("update");
     for n in notes {

@@ -259,6 +259,12 @@ pub const LB0077: Code = Code::error("LB0077");
 /// The wire RC parameter gives a layer twice.
 pub const LB0078: Code = Code::error("LB0078");
 
+/// A further Liberty file of a build has other default design-rule limits than the first.
+pub const LB0079: Code = Code::note("LB0079");
+
+/// A design-rule limit of a Liberty file is negative.
+pub const LB0080: Code = Code::error("LB0080");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -882,6 +888,26 @@ pub const CODES: &[CodeInfo] = &[
                       the via parameter (`via_rc`) of `lib.build`. The message names the layer. \
                       Give each layer once. Severity: error.",
     },
+    CodeInfo {
+        code: LB0079,
+        summary: "Liberty files of one build disagree on default limits",
+        explanation: "A further Liberty file of a build from several files has other \
+                      `default_max_transition`, `default_max_capacitance`, `default_max_fanout` \
+                      or `default_fanout_load` than the first file, whose values are the \
+                      library's. The pins of the further file that set no limit of their own take \
+                      the values of their own file; a default that the file lacks stays the \
+                      first file's. The message names the file and the first file. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: LB0080,
+        summary: "negative design-rule limit",
+        explanation: "A `max_transition`, `max_capacitance`, `max_fanout` or `fanout_load` of a \
+                      pin, or a `default_max_transition`, `default_max_capacitance`, \
+                      `default_max_fanout` or `default_fanout_load` of the library, is negative \
+                      after unit conversion. The limit is left out. The message names the \
+                      attribute. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -897,9 +923,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0078 with no gap.
-        assert_eq!(CODES.len(), 78);
-        for n in 1..=78 {
+        // LB0001 to LB0080 with no gap.
+        assert_eq!(CODES.len(), 80);
+        for n in 1..=80 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

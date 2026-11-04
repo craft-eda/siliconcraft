@@ -296,6 +296,8 @@ mod tests {
             fall_cap_ff: None,
             max_transition_ps: None,
             max_cap_ff: None,
+            max_fanout: None,
+            fanout_load: None,
             function: f,
             three_state: None,
             thresholds: sc_db::library::PinThresholds::default(),

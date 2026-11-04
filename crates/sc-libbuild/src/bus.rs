@@ -316,6 +316,8 @@ fn overlay(base: &mut Pin, over: &Pin) {
         fall_capacitance,
         max_transition,
         max_capacitance,
+        max_fanout,
+        fanout_load,
         clock_gate_clock_pin,
         clock_gate_enable_pin,
         clock_gate_test_pin,

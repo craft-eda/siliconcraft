@@ -509,6 +509,8 @@ impl Cx<'_> {
         let mut ok = true;
         for o in objs {
             match o {
+                // No exception command takes a design: the query refuses it (`TIM0216`).
+                Obj::Design => {}
                 Obj::Clock(clock) => {
                     if role == Role::To && c.rf != RiseFall::Both {
                         let name = self.clocks[clock.0 as usize].name.clone();

@@ -44,6 +44,23 @@ pub struct Library {
     /// Vias, via rules and the routing rules of each layer, from the technology LEF. Empty
     /// for a library without one.
     pub route: super::route::RouteRules,
+    /// The default design-rule limits of the Liberty source.
+    pub design_rules: DesignRules,
+}
+
+/// The default design-rule limits of a library: `default_max_transition` (ps),
+/// `default_max_capacitance` (fF), `default_max_fanout` and `default_fanout_load`. A value the
+/// library does not give is `None`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, Default, PartialEq)]
+pub struct DesignRules {
+    /// `default_max_transition` in ps.
+    pub max_transition_ps: Option<f64>,
+    /// `default_max_capacitance` in fF.
+    pub max_cap_ff: Option<f64>,
+    /// `default_max_fanout`.
+    pub max_fanout: Option<f64>,
+    /// `default_fanout_load`: the fanout load of an input pin without `fanout_load`.
+    pub fanout_load: Option<f64>,
 }
 
 /// The Liberty thresholds of a library, in percent of the supply swing, and the slew derate.
@@ -393,6 +410,10 @@ pub struct MasterPin {
     pub shapes: Vec<Shape>,
     /// The thresholds this pin sets, which override those of the library.
     pub thresholds: PinThresholds,
+    /// Largest allowed fanout (`max_fanout`), if given.
+    pub max_fanout: Option<f64>,
+    /// The fanout load an input pin counts for (`fanout_load`), if given.
+    pub fanout_load: Option<f64>,
 }
 
 /// The signal direction of a pin.

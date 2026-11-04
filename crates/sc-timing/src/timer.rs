@@ -1708,3 +1708,7 @@ mod reg_tests;
 #[cfg(test)]
 #[path = "hfn_tests.rs"]
 mod hfn_tests;
+
+#[cfg(test)]
+#[path = "drc_tests.rs"]
+mod drc_tests;

@@ -49,6 +49,7 @@ fn checkpoint(path: &Path, library_path: &Path, constrained: bool) -> u32 {
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
         thresholds: Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: vec![],
         layers: vec![],

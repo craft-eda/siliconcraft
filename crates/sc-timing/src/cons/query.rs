@@ -41,6 +41,7 @@ pub(super) enum Want {
     Pin,
     Cell,
     Net,
+    Design,
 }
 
 impl Want {
@@ -51,12 +52,13 @@ impl Want {
             Want::Pin => "pin",
             Want::Cell => "cell",
             Want::Net => "net",
+            Want::Design => "design",
         }
     }
 
     fn source_kind(self) -> Option<QueryKind> {
         match self {
-            Want::Clock => None,
+            Want::Clock | Want::Design => None,
             Want::Port => Some(QueryKind::Port),
             Want::Pin => Some(QueryKind::Pin),
             Want::Cell => Some(QueryKind::Cell),
@@ -69,6 +71,7 @@ impl Want {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Obj {
     Clock(ClockId),
+    Design,
     Src(ObjRef),
 }
 
@@ -76,6 +79,7 @@ impl Obj {
     pub(super) fn want(self) -> Want {
         match self {
             Obj::Clock(_) => Want::Clock,
+            Obj::Design => Want::Design,
             Obj::Src(ObjRef::Port(_)) => Want::Port,
             Obj::Src(ObjRef::Pin(_)) => Want::Pin,
             Obj::Src(ObjRef::Cell(_)) => Want::Cell,
@@ -302,6 +306,12 @@ impl Cx<'_> {
         for tier in tiers {
             let mut found: Vec<(Want, Vec<Obj>)> = Vec::new();
             for &w in *tier {
+                if w == Want::Design {
+                    if self.design.as_deref() == Some(text) {
+                        found.push((w, vec![Obj::Design]));
+                    }
+                    continue;
+                }
                 if let Some(k) = w.source_kind()
                     && !self.src.kinds().contains(k)
                 {
@@ -356,6 +366,7 @@ impl Cx<'_> {
             return None;
         }
         let want = match q.kind {
+            Qk::Design => Want::Design,
             Qk::Ports | Qk::AllInputs | Qk::AllOutputs => Want::Port,
             Qk::Pins => Want::Pin,
             Qk::Cells => Want::Cell,
@@ -402,6 +413,7 @@ impl Cx<'_> {
             return None;
         }
         let out = match q.kind {
+            Qk::Design => vec![Obj::Design],
             Qk::AllInputs | Qk::AllOutputs => self.all_ports(q, file)?,
             Qk::AllRegisters => self.registers(q, file, what)?,
             _ => self.patterns(q, want, file, what)?,
@@ -566,7 +578,7 @@ impl Cx<'_> {
             }
             out.extend(hits.into_iter().filter_map(|o| match o {
                 Obj::Clock(c) => Some(c),
-                Obj::Src(_) => None,
+                Obj::Src(_) | Obj::Design => None,
             }));
         }
         ok.then_some(out)
@@ -703,6 +715,7 @@ fn describe(q: &Query) -> String {
         Qk::AllInputs => "all_inputs",
         Qk::AllOutputs => "all_outputs",
         Qk::AllRegisters => "all_registers",
+        Qk::Design => "current_design",
     };
     let mut out = name.to_owned();
     if !q.patterns.is_empty() {

@@ -25,6 +25,7 @@ pub mod codes;
 pub mod cons;
 pub mod constants;
 pub mod delay;
+pub mod drc;
 pub mod graph;
 pub mod hfn;
 #[cfg(test)]

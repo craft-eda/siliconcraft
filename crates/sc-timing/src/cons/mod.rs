@@ -21,7 +21,7 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::constraints::{
-    Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, RiseFall, SetupHold,
+    Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, PathClass, RiseFall, SetupHold,
 };
 
 use crate::codes::{
@@ -34,6 +34,7 @@ use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind, SrcPinRec};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod clocks;
+mod drc;
 mod ideal;
 mod io;
 pub mod paths;
@@ -43,6 +44,8 @@ mod tests;
 mod units;
 
 use clocks::ClockNet;
+use drc::LimitCmd;
+pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
@@ -258,6 +261,8 @@ pub struct Resolved {
     pub groups: Vec<ClockGroups>,
     /// The sources of the ideal networks, in command order.
     pub ideal: Vec<IdealSource>,
+    /// The design-rule limits, in command order.
+    pub drc: Vec<DrcLimit>,
     /// The timing exceptions, one per command and check, in command order.
     pub exceptions: Vec<Exception>,
     /// The exceptions as the propagation reads them.
@@ -287,6 +292,9 @@ pub(crate) struct Cx<'a> {
     defining: Option<&'static str>,
     /// Only the commands that define clocks are resolved.
     only_clocks: bool,
+    /// The name of the design the last `current_design NAME` gave: a bare name that equals it
+    /// is the design in a design-rule command.
+    design: Option<String>,
 }
 
 /// What [`resolve`] needs to trace the clock network when a command reads it.
@@ -389,6 +397,7 @@ fn walk<'a>(e: Env<'a>, net: Option<&'a ClockNet>, only_clocks: bool) -> (Cx<'a>
         restart: false,
         defining: None,
         only_clocks,
+        design: None,
     };
     let mut r = Resolved::default();
     for k in &e.cons.cmds {
@@ -487,7 +496,8 @@ impl Cx<'_> {
             return;
         }
         match &k.cmd {
-            Cmd::CurrentDesign { .. } | Cmd::SetUnits { .. } => {}
+            Cmd::CurrentDesign { name } => self.design = Some(name.clone()),
+            Cmd::SetUnits { .. } => {}
             Cmd::CreateClock {
                 name,
                 period,
@@ -672,6 +682,48 @@ impl Cx<'_> {
                 no_propagate,
                 objects,
             } => self.ideal_network(k, r, *no_propagate, objects),
+            Cmd::SetMaxTransition {
+                value,
+                rf,
+                path,
+                objects,
+            } => self.drc_limit(
+                k,
+                r,
+                LimitCmd {
+                    class: DrcClass::Transition,
+                    value: *value,
+                    rf: *rf,
+                    path: *path,
+                },
+                objects,
+            ),
+            Cmd::SetMaxCapacitance {
+                value,
+                path,
+                objects,
+            } => self.drc_limit(
+                k,
+                r,
+                LimitCmd {
+                    class: DrcClass::Capacitance,
+                    value: *value,
+                    rf: RiseFall::Both,
+                    path: *path,
+                },
+                objects,
+            ),
+            Cmd::SetMaxFanout { value, objects } => self.drc_limit(
+                k,
+                r,
+                LimitCmd {
+                    class: DrcClass::Fanout,
+                    value: *value,
+                    rf: RiseFall::Both,
+                    path: PathClass::Both,
+                },
+                objects,
+            ),
         }
     }
 
@@ -699,6 +751,7 @@ impl Cx<'_> {
         match o {
             Obj::Clock(c) => Some(Target::Clock(c)),
             Obj::Src(_) => self.vertex_of(o, k).map(Target::Pin),
+            Obj::Design => None,
         }
     }
 
@@ -858,7 +911,7 @@ impl Cx<'_> {
                     v.into_iter()
                         .filter_map(|o| match o {
                             Obj::Clock(c) => Some(c),
-                            Obj::Src(_) => None,
+                            Obj::Src(_) | Obj::Design => None,
                         })
                         .collect()
                 }),
@@ -932,7 +985,7 @@ impl Cx<'_> {
                     v.into_iter()
                         .filter_map(|o| match o {
                             Obj::Clock(c) => Some(c),
-                            Obj::Src(_) => None,
+                            Obj::Src(_) | Obj::Design => None,
                         })
                         .collect(),
                 ),
@@ -992,7 +1045,7 @@ impl Cx<'_> {
                 v.into_iter()
                     .map(|o| match o {
                         Obj::Clock(c) => Some(c),
-                        Obj::Src(_) => None,
+                        Obj::Src(_) | Obj::Design => None,
                     })
                     .collect()
             })

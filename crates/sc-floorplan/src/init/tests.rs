@@ -86,6 +86,7 @@ fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds: sc_db::library::Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: Vec::new(),
         layers: vec![

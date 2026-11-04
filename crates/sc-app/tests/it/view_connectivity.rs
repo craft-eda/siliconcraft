@@ -316,6 +316,7 @@ fn library() -> sc_db::LibSet {
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
         thresholds: Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: vec![],
         layers: vec![Layer {
@@ -352,6 +353,8 @@ fn library() -> sc_db::LibSet {
                 fall_cap_ff: None,
                 max_transition_ps: None,
                 max_cap_ff: None,
+                max_fanout: None,
+                fanout_load: None,
                 function: None,
                 three_state: None,
                 shapes: vec![

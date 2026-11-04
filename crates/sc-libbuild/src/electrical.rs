@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
-    ArcKind, ClockGate, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm, PinDirection,
-    PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar, Thresholds,
-    TimingArc,
+    ArcKind, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm,
+    PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar,
+    Thresholds, TimingArc,
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
@@ -21,7 +21,7 @@ use sc_io::{Span, Spanned};
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053,
+    LB0049, LB0051, LB0052, LB0053, LB0080,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -32,6 +32,129 @@ struct Env<'a> {
     file: &'a str,
     units: LibertyUnits,
     thresholds: &'a Thresholds,
+}
+
+/// A design-rule limit must not be negative: `LB0080`, and the limit is dropped.
+fn limit(v: Option<f64>, what: &str, env: &Env<'_>, span: Span, ctx: &mut Ctx) -> Option<f64> {
+    let v = v?;
+    if v < 0.0 {
+        ctx.emit(
+            LB0080,
+            format!("{what} is {v} after unit conversion; a limit is not negative"),
+            Some(span.loc(env.file)),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+/// Gives the pins of the cells of a further Liberty file, `lib`, the defaults of that file when
+/// they differ from those of the library (`library`, the first file): a pin that sets no limit
+/// of its own takes the value of its own file as its own. A default the file lacks stays the
+/// library's. Returns whether the defaults differ.
+pub(crate) fn file_defaults(
+    lib: &Library,
+    file_rules: &DesignRules,
+    library: &DesignRules,
+    masters: &mut [Master],
+) -> bool {
+    if file_rules == library {
+        return false;
+    }
+    for cell in &lib.cells {
+        let Ok(i) = masters.binary_search_by(|m| m.name.as_str().cmp(&cell.name)) else {
+            continue;
+        };
+        for p in &mut masters[i].pins {
+            let drives = matches!(p.direction, PinDirection::Output | PinDirection::Inout);
+            let loads = matches!(p.direction, PinDirection::Input | PinDirection::Inout);
+            let fill = |own: &mut Option<f64>, file: Option<f64>, lib: Option<f64>, on: bool| {
+                if on && own.is_none() && file.is_some() && file != lib {
+                    *own = file;
+                }
+            };
+            fill(
+                &mut p.max_transition_ps,
+                file_rules.max_transition_ps,
+                library.max_transition_ps,
+                true,
+            );
+            fill(
+                &mut p.max_cap_ff,
+                file_rules.max_cap_ff,
+                library.max_cap_ff,
+                drives,
+            );
+            fill(
+                &mut p.max_fanout,
+                file_rules.max_fanout,
+                library.max_fanout,
+                drives,
+            );
+            fill(
+                &mut p.fanout_load,
+                file_rules.fanout_load,
+                library.fanout_load,
+                loads,
+            );
+        }
+    }
+    true
+}
+
+/// A design-rule limit of pin `p`, converted, and dropped with `LB0080` when negative.
+fn pin_limit(
+    n: Option<&Num>,
+    exp: i32,
+    what: &str,
+    p: &Pin,
+    env: &Env<'_>,
+    ctx: &mut Ctx,
+) -> Option<f64> {
+    let v = n.and_then(|n| scale(n, exp, &format!("pin {} {what}", p.name), env, p.span, ctx));
+    limit(v, &format!("pin {} {what}", p.name), env, p.span, ctx)
+}
+
+/// The default design-rule limits of `lib` in ps and fF. A limit the library does not give is
+/// `None`: the check then has no library limit for it (no value is filled in).
+pub(crate) fn design_rules(
+    lib: &Library,
+    file: &str,
+    units: LibertyUnits,
+    thresholds: &Thresholds,
+    ctx: &mut Ctx,
+) -> DesignRules {
+    let env = Env {
+        lib,
+        file,
+        units,
+        thresholds,
+    };
+    let mut get = |g: &Option<Spanned<Num>>, exp: i32, what: &str| {
+        g.as_ref().and_then(|g| {
+            limit(
+                scale(&g.value, exp, what, &env, g.span, ctx),
+                what,
+                &env,
+                g.span,
+                ctx,
+            )
+        })
+    };
+    DesignRules {
+        max_transition_ps: get(
+            &lib.default_max_transition,
+            units.time_exp10,
+            "default_max_transition",
+        ),
+        max_cap_ff: get(
+            &lib.default_max_capacitance,
+            units.cap_exp10,
+            "default_max_capacitance",
+        ),
+        max_fanout: get(&lib.default_max_fanout, 0, "default_max_fanout"),
+        fanout_load: get(&lib.default_fanout_load, 0, "default_fanout_load"),
+    }
 }
 
 /// Fills the electrical fields of `masters` from the cells of `lib`.
@@ -224,8 +347,24 @@ fn pin_fields(env: &Env<'_>, cell: &Cell, p: &Pin, mp: &mut MasterPin, ctx: &mut
     let c = get(&p.capacitance, cap, "capacitance");
     mp.rise_cap_ff = get(&p.rise_capacitance, cap, "rise_capacitance");
     mp.fall_cap_ff = get(&p.fall_capacitance, cap, "fall_capacitance");
-    mp.max_transition_ps = get(&p.max_transition, time, "max_transition");
-    mp.max_cap_ff = get(&p.max_capacitance, cap, "max_capacitance");
+    mp.max_transition_ps = pin_limit(
+        p.max_transition.as_ref(),
+        time,
+        "max_transition",
+        p,
+        env,
+        ctx,
+    );
+    mp.max_cap_ff = pin_limit(
+        p.max_capacitance.as_ref(),
+        cap,
+        "max_capacitance",
+        p,
+        env,
+        ctx,
+    );
+    mp.max_fanout = pin_limit(p.max_fanout.as_ref(), 0, "max_fanout", p, env, ctx);
+    mp.fanout_load = pin_limit(p.fanout_load.as_ref(), 0, "fanout_load", p, env, ctx);
     mp.thresholds = pin_thresholds(env, p, ctx);
     let derived = match (mp.rise_cap_ff, mp.fall_cap_ff) {
         (Some(r), Some(f)) => Some(r.max(f)),
@@ -1282,6 +1421,108 @@ pub(crate) mod tests {
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|d| d.code().as_str()).collect()
+    }
+
+    #[test]
+    fn design_rule_limits_are_converted_to_ps_ff_and_counts() {
+        let src = format!(
+            "library (t) {{\n{NS_PF}\ndefault_max_transition : 1.5;\ndefault_max_capacitance : 0.25;\n\
+             default_max_fanout : 8;\ndefault_fanout_load : 1.5;\n{TPL}\n\
+             cell (c) {{ pin (A) {{ direction : input; capacitance : 0.002; fanout_load : 2; }} \
+             pin (Y) {{ direction : output; function : \"!A\"; max_fanout : 4; }} }} }}\n"
+        );
+        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let mut ctx = Ctx::new();
+        let un = units::from_liberty(&lib, "t.lib", &mut ctx).unwrap();
+        let th = library_thresholds(&lib, "t.lib", &mut ctx);
+        let rules = design_rules(&lib, "t.lib", un, &th, &mut ctx);
+        assert_eq!(rules.max_transition_ps, Some(1500.0));
+        assert_eq!(rules.max_cap_ff, Some(250.0));
+        assert_eq!(rules.max_fanout, Some(8.0));
+        assert_eq!(rules.fanout_load, Some(1.5));
+        // The pin attributes reach the master pins.
+        let (masters, diags) = run(
+            NS_PF,
+            &format!(
+                "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; fanout_load : 2; }} pin (Y) {{ direction : output; function : \"!A\"; max_fanout : 4; }} }}"
+            ),
+            INV_LEF,
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(
+            (
+                masters[0].pins[0].fanout_load,
+                masters[0].pins[0].max_fanout
+            ),
+            (Some(2.0), None)
+        );
+        assert_eq!(
+            (
+                masters[0].pins[1].fanout_load,
+                masters[0].pins[1].max_fanout
+            ),
+            (None, Some(4.0))
+        );
+    }
+
+    #[test]
+    fn a_further_file_with_other_defaults_gives_its_pins_its_own_values() {
+        let cell = "cell (inv) { pin (A) { direction : input; capacitance : 0.002; max_transition : 0.1; } pin (Y) { direction : output; function : \"!A\"; } }";
+        let (mut masters, _) = run(NS_PF, &format!("{TPL}\n{cell}"), INV_LEF);
+        let src = format!("library (t) {{\n{NS_PF}\n{TPL}\n{cell}\n}}\n");
+        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let first = DesignRules {
+            max_transition_ps: Some(1500.0),
+            max_cap_ff: Some(50.0),
+            ..DesignRules::default()
+        };
+        // The file gives other values for two limits and none for the capacitance.
+        let file = DesignRules {
+            max_transition_ps: Some(4000.0),
+            max_cap_ff: None,
+            fanout_load: Some(2.0),
+            ..DesignRules::default()
+        };
+        assert!(file_defaults(&lib, &file, &first, &mut masters));
+        let (a, y) = (&masters[0].pins[0], &masters[0].pins[1]);
+        // A pin that sets a limit keeps it; a pin that sets none takes the file's value.
+        assert_eq!(a.max_transition_ps, Some(100.0));
+        assert_eq!(y.max_transition_ps, Some(4000.0));
+        // The input pin takes the fanout load; the output pins take no input attribute.
+        assert_eq!((a.fanout_load, y.fanout_load), (Some(2.0), None));
+        // A default the file lacks stays the first file's: no value is written for it.
+        assert_eq!((a.max_cap_ff, y.max_cap_ff), (None, None));
+        // Equal defaults change nothing.
+        assert!(!file_defaults(&lib, &first, &first, &mut masters));
+    }
+
+    #[test]
+    fn a_negative_design_rule_limit_is_lb0080_and_left_out() {
+        let (masters, diags) = run(
+            NS_PF,
+            &format!(
+                "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; max_transition : -1; fanout_load : 2; }} pin (Y) {{ direction : output; function : \"!A\"; max_fanout : -4; }} }}"
+            ),
+            INV_LEF,
+        );
+        let hits: Vec<_> = diags
+            .iter()
+            .filter(|d| d.code().as_str() == "LB0080")
+            .collect();
+        assert_eq!(hits.len(), 2, "{diags:?}");
+        assert!(
+            hits[0].message.contains("pin A max_transition"),
+            "{}",
+            hits[0].message
+        );
+        assert!(
+            hits[1].message.contains("pin Y max_fanout"),
+            "{}",
+            hits[1].message
+        );
+        assert_eq!(masters[0].pins[0].max_transition_ps, None);
+        assert_eq!(masters[0].pins[0].fanout_load, Some(2.0));
+        assert_eq!(masters[0].pins[1].max_fanout, None);
     }
 
     #[test]

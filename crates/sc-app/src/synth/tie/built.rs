@@ -30,6 +30,8 @@ fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> Ma
         fall_cap_ff: None,
         max_transition_ps: None,
         max_cap_ff: None,
+        max_fanout: None,
+        fanout_load: None,
         function: function.map(|v| Function::TruthTable {
             vars: Vec::new(),
             bits: u64::from(v),
@@ -92,6 +94,7 @@ fn library(mut masters: Vec<Master>) -> Library {
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds: sc_db::library::Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),
