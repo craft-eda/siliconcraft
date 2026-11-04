@@ -1056,6 +1056,24 @@ fn a_conditional_on_an_x_condition_into_a_two_state_result_stores_0_for_the_x() 
         for name in ["y_net", "y_blk", "y_ret", "y_arg"] {
             assert_eq!(out(&m, &ins, name), want, "{name}, a = {a}, b = {b}");
         }
+        // Four-state arms: the same value, through the conversion at the store.
+        let lt = bin(a ^ 0b0110, 4);
+        let ins_l = [
+            ("s", "00"),
+            ("la", at.as_str()),
+            ("lb", bt.as_str()),
+            ("lc", lt.as_str()),
+        ];
+        assert_eq!(
+            out(&m, &ins_l, "y_log"),
+            bin(a & b, 4),
+            "log, a = {a}, b = {b}"
+        );
+        assert_eq!(
+            out(&m, &ins_l, "y_nest"),
+            bin(a & b & (a ^ 0b0110), 4),
+            "nest, a = {a}, b = {b}"
+        );
         // A defined condition reads the arm.
         for (t, w) in [("1", a), ("0", b)] {
             let ins = [("t", t), ("a", at.as_str()), ("b", bt.as_str())];

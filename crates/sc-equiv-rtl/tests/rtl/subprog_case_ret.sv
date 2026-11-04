@@ -4,10 +4,12 @@
 module subprog_case_ret (
   input  logic [1:0] size_i, addr_i, v_i,
   input  logic [2:0] z_i,
+  input  logic [3:0] a_i,
   // A bit of a mask that is set makes the bit of the input an x.
   input  logic [1:0] size_m, addr_m, v_m,
   input  logic [2:0] z_m,
   output logic [3:0] y_be, y_cz, y_un, y_after, y_inner,
+  output logic [3:0] y_dsel,
   output bit   [3:0] y_two
 );
   logic [1:0] size, addr, v;
@@ -109,4 +111,18 @@ module subprog_case_ret (
     return 4'd3;
   endfunction
   assign y_two = fb(v);
+
+  // A selector that is defined: the statements after the case run once, on the paths no item
+  // returned on.
+  function automatic logic [3:0] fd(bit [1:0] s, logic [3:0] a);
+    logic [3:0] r;
+    r = a;
+    case (s)
+      2'b00:   return 4'd0;
+      2'b01:   r = r + 4'd1;
+      default: ;
+    endcase
+    return r;
+  endfunction
+  assign y_dsel = fd(v_i, a_i);
 endmodule

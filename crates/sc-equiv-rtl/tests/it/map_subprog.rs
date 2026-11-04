@@ -711,9 +711,7 @@ fn merged(values: &[u32], two_state: bool) -> String {
             let ones = values.iter().filter(|v| (*v >> b) & 1 == 1).count();
             if ones == values.len() {
                 '1'
-            } else if ones == 0 {
-                '0'
-            } else if two_state {
+            } else if ones == 0 || two_state {
                 '0'
             } else {
                 'x'
@@ -833,6 +831,16 @@ fn a_return_in_case_items_under_an_x_selector_merges_every_path() {
         let vs = concretes(z);
         let want = merged(&vs.iter().map(|v| fz(*v)).collect::<Vec<_>>(), false);
         assert_eq!(out(&m, &ins, "y_cz"), want, "fz {z}");
+    }
+}
+
+#[test]
+fn the_statements_after_a_case_on_a_defined_selector_run_once() {
+    let m = ok("subprog_case_ret");
+    for (s, a, want) in [("00", 5u32, 0u32), ("01", 5, 6), ("10", 5, 5), ("11", 9, 9)] {
+        let (at, st) = (bin(a, 4), s);
+        let ins = [("v_i", st), ("a_i", at.as_str())];
+        assert_eq!(out(&m, &ins, "y_dsel"), bin(want, 4), "s = {s}, a = {a}");
     }
 }
 

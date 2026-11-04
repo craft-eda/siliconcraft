@@ -34,7 +34,7 @@
 //!   an index that may be x, and the statements after a `return` in an `if` that may be x, are
 //!   still `EQV0151`.
 //! - In a subroutine, a `case` whose selector or label may be x takes the statements that follow
-//!   it in its list into each arm that can go on ([`Lower::case_with`]), and a block that holds a
+//!   it in its list into each arm that can go on (`Lower::case_with`), and a block that holds a
 //!   `return` is opened in place for that: `return` in the items of nested cases keeps the value
 //!   of every path (13.4.1, 12.5), also with a two-state result.
 //! - A `case` without `default` whose constant items cover every two-state value of the selector
@@ -1027,7 +1027,7 @@ impl Lower<'_, '_> {
 
     /// Lowers a list of statements in order. In a subroutine, a statement that holds a `return`
     /// and is followed by more statements takes them along ([`Lower::push_rest`]).
-    fn seq<'n>(&mut self, nodes: &[&'n Node]) -> R<()> {
+    fn seq(&mut self, nodes: &[&Node]) -> R<()> {
         for (k, node) in nodes.iter().enumerate() {
             if self.jump.is_some() {
                 break;
@@ -1040,9 +1040,14 @@ impl Lower<'_, '_> {
                 && self.sub.is_some()
                 && self.depth < MAX_STMT_DEPTH
                 && self.path_state() == Some(false)
-                && self.push_rest(node, rest)?
             {
-                return Ok(());
+                match self.push_rest(node, rest)? {
+                    // The node and `rest` are lowered.
+                    Some(true) => return Ok(()),
+                    // The node is lowered, `rest` is not.
+                    Some(false) => continue,
+                    None => {}
+                }
             }
             self.stmt(node)?;
         }
@@ -1051,18 +1056,19 @@ impl Lower<'_, '_> {
 
     /// Lowers `node` followed by `rest` as one list when that makes the lowering exact: a block
     /// that holds a `return` is opened in place, and a `case` on a selector that may be x takes
-    /// the statements after it into each of its arms. Returns whether it did.
-    fn push_rest<'n>(&mut self, node: &'n Node, rest: &[&'n Node]) -> R<bool> {
+    /// the statements after it into each of its arms. `None`: nothing was lowered; `Some(true)`:
+    /// the node and `rest` were; `Some(false)`: the node was, and `rest` was not.
+    fn push_rest<'n>(&mut self, node: &'n Node, rest: &[&'n Node]) -> R<Option<bool>> {
         if !matches!(node.kind.as_str(), "Block" | "List" | "Case") || !self.holds_return(node) {
-            return Ok(false);
+            return Ok(None);
         }
         let ast = self.ctx.ast;
         if node.kind == "Block" && text(node, "blockKind")? != "Sequential" {
-            return Ok(false);
+            return Ok(None);
         }
         self.depth += 1;
         let r = if node.kind == "Case" {
-            self.case_with(node, rest)
+            self.case_with(node, rest).map(Some)
         } else {
             let mut all: Vec<&Node> = Vec::new();
             if node.kind == "Block" {
@@ -1075,7 +1081,7 @@ impl Lower<'_, '_> {
                 all.extend(self.list_nodes(node)?);
             }
             all.extend_from_slice(rest);
-            self.seq(&all).map(|()| true)
+            self.seq(&all).map(|()| Some(true))
         };
         self.depth -= 1;
         r
@@ -2189,7 +2195,7 @@ impl Lower<'_, '_> {
     /// the `default`, and the case that no item matches when there is no `default` and no check
     /// keyword) is lowered followed by `rest`, so the statements after the construct run on the
     /// state of that arm only, as in the standard (IEEE 1800-2023 12.5, 13.4.1), and the arms
-    /// join by the rules of the selector. The answer says whether `rest` was lowered. Each
+    /// join by the rules of the selector. The answer says whether `rest` was lowered; the case itself always is. Each
     /// lowering of `rest` is paid from a budget of [`DUP_BUDGET`] statements for the body; past
     /// it the statements are left to the caller (`EQV0182` when they cannot be lowered
     /// exactly).
@@ -2267,29 +2273,28 @@ impl Lower<'_, '_> {
         let full = default_stmt.is_none() && all_const && Self::covers(&labels, sel_w);
         let may_x = sel_may_x || labels.iter().any(|(l, _)| l.may_x);
         let implicit_arm = default_stmt.is_none() && check == Check::None && !full;
+        // A checked case without `default` has a violation state for no match, and the
+        // statements after it would widen that x; they stay with the caller.
+        let checked_open = default_stmt.is_none() && check != Check::None;
         let arms_n = bodies.len() + usize::from(default_stmt.is_some() || implicit_arm);
         let carry = !rest.is_empty()
+            && !checked_open
             && may_x
             && self.sub.is_some()
             && arms_n.saturating_mul(rest.len()) <= self.dup_left;
         if carry {
             self.dup_left -= arms_n * rest.len();
         }
-        fn with_rest<'n>(b: &'n Node, rest: &[&'n Node]) -> Vec<&'n Node> {
-            let mut v = vec![b];
-            v.extend_from_slice(rest);
-            v
-        }
         let mut branches = Vec::new();
         for b in &bodies {
             branches.push(if carry {
-                self.branch_seq(&with_rest(b, rest))?
+                self.branch_seq(&Self::with_rest(b, rest))?
             } else {
                 self.branch(Some(b))?
             });
         }
         let default_branch = match default_stmt {
-            Some(d) if carry => Some(self.branch_seq(&with_rest(d, rest))?),
+            Some(d) if carry => Some(self.branch_seq(&Self::with_rest(d, rest))?),
             Some(d) => Some(self.branch(Some(d))?),
             None if carry && implicit_arm => Some(self.branch_seq(rest)?),
             None => None,
@@ -2373,6 +2378,13 @@ impl Lower<'_, '_> {
             self.put(sym, st);
         }
         Ok(carry)
+    }
+
+    /// The statements `b` followed by `rest`.
+    fn with_rest<'n>(b: &'n Node, rest: &[&'n Node]) -> Vec<&'n Node> {
+        let mut v = vec![b];
+        v.extend_from_slice(rest);
+        v
     }
 
     /// The labels of one item expression.

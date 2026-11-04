@@ -8,7 +8,8 @@ module two_state_cond_x (
   input  bit [1:0] s,
   input  bit [3:0] a, b,
   input  logic     t,
-  output bit [3:0] y_net, y_blk, y_ret, y_arg, y_def
+  input  logic [3:0] la, lb, lc,
+  output bit [3:0] y_net, y_blk, y_ret, y_arg, y_def, y_log, y_nest
 );
   logic [1:0] xs;
   assign xs = {s[1], 1'bx};
@@ -29,4 +30,8 @@ module two_state_cond_x (
 
   // A condition that is defined reads the arm.
   assign y_def = t ? a : b;
+
+  // Four-state arms that are defined, stored in a two-state output: the merge is the only x.
+  assign y_log = xs[0] ? la : lb;
+  assign y_nest = xs[0] ? (xs[0] ? la : lb) : lc;
 endmodule
