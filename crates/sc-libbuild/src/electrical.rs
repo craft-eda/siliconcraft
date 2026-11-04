@@ -21,7 +21,7 @@ use sc_io::{Span, Spanned};
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053, LB0080,
+    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -1079,8 +1079,35 @@ fn arcs(
         let (Some(kind), Ok(explicit), Some(tables)) = (kind, explicit, &tables) else {
             continue;
         };
-        let sense =
-            explicit.unwrap_or_else(|| derived_sense(env, t, kind, function.as_ref(), from, ctx));
+        let from_output = m.pins[usize::from(from)].direction == PinDirection::Output;
+        if from_output {
+            let arc = format!("{} -> {}", rel, m.pins[usize::from(to)].name);
+            ctx.fold(
+                LB0081,
+                "",
+                &format!(
+                    "cell {}: timing group {arc} has an output pin as related_pin (implied by Liberty RM R-2020.09 p330); it is read as an arc from the output pin",
+                    cell.name
+                ),
+                Some(t.span.loc(env.file)),
+            );
+            if explicit.is_none() {
+                ctx.fold(
+                    LB0082,
+                    "",
+                    &format!(
+                        "cell {}: timing group {arc} has an output related_pin and no timing_sense, which the manual requires (Liberty RM R-2020.09 p330); using non_unate",
+                        cell.name
+                    ),
+                    Some(t.span.loc(env.file)),
+                );
+            }
+        }
+        let sense = match explicit {
+            Some(s) => s,
+            None if from_output => Sense::Non,
+            None => derived_sense(env, t, kind, function.as_ref(), from, ctx),
+        };
         m.arcs.push(TimingArc {
             from,
             to,
@@ -1986,6 +2013,44 @@ pub(crate) mod tests {
         assert_eq!(arcs.len(), 2);
         assert_eq!((arcs[0].from, arcs[1].from, arcs[0].to), (0, 1, 2));
         assert_eq!(arcs[0].when.as_deref(), Some("C"));
+    }
+
+    const OUT_LEF: &str = "MACRO fa\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN CON\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END CON\n PIN SN\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END SN\nEND fa\n";
+
+    /// A cell `fa` whose output `SN` has a timing group from the output `CON` (Liberty RM
+    /// R-2020.09 p330) with `attrs`.
+    fn output_related(attrs: &str) -> String {
+        format!(
+            "{TPL}\ncell (fa) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (CON) {{ direction : output; function : \"!A\"; }} pin (SN) {{ direction : output; timing () {{ related_pin : \"CON\"; timing_type : combinational; {attrs} {OK_TABLE} }} }} }}"
+        )
+    }
+
+    #[test]
+    fn output_related_pin_is_an_arc_with_a_note() {
+        let (m, d) = run(
+            NS_PF,
+            &output_related("timing_sense : negative_unate;"),
+            OUT_LEF,
+        );
+        assert_eq!(codes(&d), ["LB0081"]);
+        assert!(
+            d[0].message.contains("cell fa") && d[0].message.contains("CON -> SN"),
+            "{}",
+            d[0].message
+        );
+        let arcs = &m[0].arcs;
+        assert_eq!(arcs.len(), 1);
+        assert_eq!((arcs[0].from, arcs[0].to), (1, 2));
+        assert_eq!(arcs[0].sense, Sense::Negative);
+    }
+
+    #[test]
+    fn output_related_pin_without_timing_sense_is_a_warning() {
+        let (m, d) = run(NS_PF, &output_related(""), OUT_LEF);
+        assert_eq!(codes(&d), ["LB0081", "LB0082"]);
+        assert!(d[1].message.contains("CON -> SN"), "{}", d[1].message);
+        assert_eq!(d[1].severity(), Severity::Warning);
+        assert_eq!(m[0].arcs[0].sense, Sense::Non);
     }
 
     #[test]

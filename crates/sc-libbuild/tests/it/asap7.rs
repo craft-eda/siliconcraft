@@ -221,3 +221,47 @@ fn the_parallel_run_length_thresholds_are_on_the_grid() {
     assert_eq!(lengths, &[0, 399, 1199, 1799]);
     assert_eq!(widths[..2], [0, 59]);
 }
+
+/// A timing group whose `related_pin` is an output (`FAx1` and `HAxp5`, `CON` to `SN`; Liberty RM
+/// R-2020.09 p330) is an arc from the output pin with a delay fit, and its gain unit is the
+/// smallest input capacitance of the cell.
+#[test]
+fn output_related_pin_arcs_have_a_fit() {
+    let lib = &seq().library;
+    for cell in ["FAx1_ASAP7_75t_R", "HAxp5_ASAP7_75t_R"] {
+        let m = lib.masters.iter().find(|m| m.name == cell).unwrap();
+        let pin = |n: &str| m.pins.iter().position(|p| p.name == n).unwrap();
+        let (con, sn) = (pin("CON"), pin("SN"));
+        let arcs: Vec<_> = m
+            .arcs
+            .iter()
+            .filter(|a| usize::from(a.from) == con && usize::from(a.to) == sn)
+            .collect();
+        assert!(!arcs.is_empty(), "{cell}");
+        for a in arcs {
+            assert!(a.fit.is_some(), "{cell}: CON -> SN has no fit");
+        }
+        let smallest = m
+            .pins
+            .iter()
+            .filter(|p| p.direction == sc_db::library::PinDirection::Input)
+            .map(|p| p.cap_ff)
+            .fold(f64::MAX, f64::min);
+        assert_eq!(
+            m.gain_cap_ff(u16::try_from(con).unwrap()).to_bits(),
+            smallest.to_bits()
+        );
+    }
+    let d: Vec<_> = seq()
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "LB0081")
+        .collect();
+    assert_eq!(d.len(), 1);
+    assert!(d[0].payload["count"].as_u64().unwrap() >= 10);
+    assert!(
+        d[0].message.contains("FAx1_ASAP7_75t_R"),
+        "{}",
+        d[0].message
+    );
+}

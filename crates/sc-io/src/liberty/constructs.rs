@@ -41,7 +41,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "input_threshold_pct_fall", "slew_lower_threshold_pct_rise",
         "slew_lower_threshold_pct_fall", "slew_upper_threshold_pct_rise",
         "slew_upper_threshold_pct_fall");
-    Supported("timing", ""; "related_pin", "timing_type", "timing_sense", "when", "cell_rise",
+    Supported("timing", "a related_pin that is an output pin is read as an arc from that pin (RM p330); the library build notes it (LB0081)";
+        "related_pin");
+    Supported("timing", ""; "timing_type", "timing_sense", "when", "cell_rise",
         "cell_fall", "rise_transition", "fall_transition", "rise_constraint",
         "fall_constraint");
     Supported("table", ""; "values", "index_1", "index_2");
