@@ -980,6 +980,10 @@ fn a_case_with_a_constant_selector_runs_the_matching_item_only() {
         assert_eq!(out(&m, &ins, "w"), bin(a, 4), "a = {a}");
         // No item matches 2'b11: the default runs.
         assert_eq!(out(&m, &ins, "v"), bin((a + 1) & 0xf, 4), "a = {a}");
+        // The first matching item wins over a later one, and a default placed first does not.
+        assert_eq!(out(&m, &ins, "o"), bin(1, 4), "a = {a}");
+        // A range item of `case inside` matches.
+        assert_eq!(out(&m, &ins, "r"), bin(!a & 0xf, 4), "a = {a}");
     }
 }
 

@@ -13,8 +13,9 @@
 //!   leaves in it, starting from its own output.
 //! - Event list shapes. One edge (`posedge` or `negedge`) is a clock without reset: the whole
 //!   body is the logic in front of the register, a synchronous reset included. Two edges are a
-//!   clock and an asynchronous reset, with the reset rule below. Any other list (no edge, both
-//!   edges, an `iff` guard, more than two events) is `EQV0121`; a two-edge block whose body is
+//!   clock and an asynchronous reset, with the reset rule below. Any other list (both
+//!   edges of a signal, an edge mixed with a signal without one, an `iff` guard, more than two
+//!   events) is `EQV0121`; a two-edge block whose body is
 //!   not that `if` is `EQV0154`.
 //! - Asynchronous reset rule. The body is one `if (<reset active>) A else B`, possibly inside
 //!   `begin end`. The condition is the reset signal of the event list, or its `!` or `~`, or its
@@ -66,8 +67,8 @@ use crate::map::proc_comb::{Assign, Lowered, lower_stmts, lower_stmts_held};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
-    Supported("TimingControlKind", "an edge event: the clock, or the asynchronous reset, 9.4.2"; "SignalEvent");
-    Supported("TimingControlKind", "an event list of edges joined by `or` or a comma, 9.4.2"; "EventList");
+    Supported("TimingControlKind", "an edge event: the clock, or the asynchronous reset, 9.4.2; without an edge it is a combinational block"; "SignalEvent");
+    Supported("TimingControlKind", "an event list of edges joined by `or` or a comma, 9.4.2; a list of signals without an edge is a combinational block"; "EventList");
     Supported("EdgeKind", "the rising edge of the clock, or the active-high reset"; "PosEdge");
     Supported("EdgeKind", "the falling edge of the clock, or the active-low reset"; "NegEdge");
 };
@@ -319,7 +320,7 @@ fn events<'a>(ast: &'a Ast, block: &Node, timing: &'a Node) -> R<Vec<Event<'a>>>
             return Err(event_shape(block, "an event that is not a signal edge"));
         }
         if !matches!(e.get("iffCondition"), None | Some(Value::Null)) {
-            return Err(event_shape(block, "an edge with an `iff` guard"));
+            return Err(event_shape(block, "an event with an `iff` guard"));
         }
         let edge = match text(e, "edge")? {
             "PosEdge" => Edge::Pos,

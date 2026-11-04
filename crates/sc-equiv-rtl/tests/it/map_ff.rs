@@ -496,6 +496,17 @@ fn two_edges_besides_reset_is_eqv0121() {
 }
 
 #[test]
+fn an_edge_mixed_with_a_level_event_is_eqv0121() {
+    let d = err("ff_mixed_level");
+    assert_eq!(d[0].code(), EQV0121, "{}", msgs(&d));
+    assert!(
+        d[0].message.ends_with("ff_mixed_level.sv:8:3"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+#[test]
 fn reset_edge_and_level_must_agree() {
     let d = err("ff_rst_polarity");
     assert_eq!(d[0].code(), EQV0154, "{}", msgs(&d));

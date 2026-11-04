@@ -3,7 +3,7 @@
 // every path that runs.
 module case_const_selector (
   input  bit [3:0] a,
-  output logic [3:0] y, z, w, v
+  output logic [3:0] y, z, w, v, o, r
 );
   localparam bit [1:0] SEL = 2'b10;
   localparam bit [2:0] CZ = 3'b101;
@@ -29,6 +29,22 @@ module case_const_selector (
     case (NONE)
       2'b00, 2'b01: v = 4'd1;
       default: v = a + 4'd1;
+    endcase
+  end
+  // The first matching item wins, and a default that is not last runs only when none matches.
+  always_comb begin
+    casez (SEL)
+      default: o = 4'd9;
+      2'b1?: o = 4'd1;
+      2'b10: o = a;
+    endcase
+  end
+  // A range of `case inside` on a constant selector.
+  always_comb begin
+    case (SEL) inside
+      [2'b00:2'b01]: r = 4'd1;
+      [2'b10:2'b11]: r = ~a;
+      default: r = 4'd0;
     endcase
   end
 endmodule

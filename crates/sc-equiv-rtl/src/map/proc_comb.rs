@@ -1,4 +1,4 @@
-//! Combinational procedural blocks: `always_comb` and `always @*`, and the statement lowering
+//! Combinational procedural blocks: `always_comb` and `always @*` or `always @(a or b)`, and the statement lowering
 //! that the clocked, latch and loop rules reuse ([`lower_stmts`], [`lvalue`]).
 //!
 //! The rules follow IEEE 1800-2023 \[@ieee1800-2023\]:
@@ -80,7 +80,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("StatementKind", "a declaration inside a block; the variable is a signal of the body"; "VariableDeclaration");
     Supported("StatementKind", "if, else if, else, with unique, unique0 and priority, 12.4"; "Conditional");
     Supported("StatementKind", "case, casez, casex and case inside, 12.5"; "Case");
-    Supported("StatementKind", "the implicit event control of an always block, `@*`, 9.4.2.2"; "Timed");
+    Supported("StatementKind", "the implicit event control of an always block, `@*`, 9.4.2.2, or a list of signals without an edge"; "Timed");
     Supported("TimingControlKind", "`@*`: the block is combinational"; "ImplicitEvent");
     Supported("StatementBlockKind", "a sequential block"; "Sequential");
     Supported("CaseStatementCondition", "case: x and z in a constant label are not wildcards"; "Normal");
@@ -1937,15 +1937,13 @@ impl Lower<'_, '_> {
             && let Some(sbits) = self.ctx.const_of(selector)?
             && sbits.is_two_valued()
         {
-            let hit =
-                labels.iter().find(|(l, _)| {
-                    let Some(k) = &l.konst else {
-                        return false;
-                    };
+            let hit = labels.iter().find(|(l, _)| {
+                l.konst.as_ref().is_some_and(|k| {
                     sbits.bits().iter().enumerate().all(|(i, sb)| {
                         l.wild.get(i).copied().unwrap_or(false) || k.get(i) == Some(sb)
                     })
-                });
+                })
+            });
             let live = match hit {
                 Some((_, idx)) => Some(bodies[*idx]),
                 None => default_stmt,
