@@ -44,7 +44,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Ignored("TimingControlKind", "a delay; ignored, 9.4.1"; "Delay");
     Ignored("StatementKind", "an immediate assertion, 16.3"; "ImmediateAssertion");
     Ignored("StatementKind", "a concurrent assertion, 16.5"; "ConcurrentAssertion");
-    Ignored("AssertionExprKind", "a part of a property or sequence of an assertion; assertions only check and never change the state of the design, 16.2, so the expression goes with its dropped assertion statement"; "Simple", "SequenceConcat", "SequenceWithMatch", "Unary", "Binary", "FirstMatch", "Clocking", "StrongWeak", "Abort", "Conditional", "Case", "DisableIff");
+    Ignored("AssertionExprKind", "a part of the property of a concurrent assertion, 16.5; it goes with its dropped assertion statement and no rule reads it. `SequenceWithMatch` stays refused: a match item can call a subroutine that writes a variable, 16.11. `Unary` and `Binary` also name the bins select expressions of a covergroup, which are refused elsewhere"; "Simple", "SequenceConcat", "Unary", "Binary", "FirstMatch", "Clocking", "StrongWeak", "Abort", "DisableIff");
 };
 
 type R<T> = Result<T, Vec<Diagnostic>>;
