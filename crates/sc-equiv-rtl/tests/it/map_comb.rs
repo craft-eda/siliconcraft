@@ -728,3 +728,24 @@ fn a_named_event_in_the_list_is_refused_and_never_a_level() {
     assert_eq!(*d[0].code(), EQV0101, "{d:?}");
     assert!(d[0].message.contains("EventType"), "{}", d[0].message);
 }
+
+#[test]
+fn the_walk_of_the_body_names_the_reads_the_list_needs() {
+    let (m, notes) = noted("level_reads").unwrap();
+    verify(&m).unwrap();
+    let n: Vec<&str> = notes
+        .iter()
+        .filter(|d| *d.code() == EQV0164)
+        .map(|d| d.message.as_str())
+        .collect();
+    // The blocks that assign i and t, the type query and the concatenation target give none.
+    assert_eq!(n.len(), 2, "{n:?}");
+    assert!(
+        n[0].contains("level_reads.sv:16:3 does not name `k`,"),
+        "{n:?}"
+    );
+    assert!(
+        n[1].contains("level_reads.sv:18:3 does not name `b`,"),
+        "{n:?}"
+    );
+}

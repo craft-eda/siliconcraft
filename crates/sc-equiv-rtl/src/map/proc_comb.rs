@@ -389,7 +389,7 @@ pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
     };
     match timing.kind.as_str() {
         "ImplicitEvent" => true,
-        "SignalEvent" => is_level_event(ast, timing),
+        "SignalEvent" => is_level_event(timing),
         "EventList" => {
             let Some(Value::List(items)) = timing.get("events") else {
                 return false;
@@ -397,32 +397,33 @@ pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
             !items.is_empty()
                 && items.iter().all(|it| {
                     matches!(it, Value::Node(id)
-                        if matches!(ast.node(*id), Ok(e) if e.kind == "SignalEvent" && is_level_event(ast, e)))
+                        if matches!(ast.node(*id), Ok(e) if e.kind == "SignalEvent" && is_level_event(e)))
                 })
         }
         _ => false,
     }
 }
 
-/// A signal event without an edge and without an `iff` guard, on a signal: a named `event`
-/// variable is not a level (the block runs when the event is triggered, 15.5).
-fn is_level_event(ast: &Ast, e: &Node) -> bool {
-    let named_event = matches!(ast.child(e, "expr"), Ok(Some(x))
-        if matches!(x.get("type"), Some(Value::Node(t))
-            if matches!(ast.node(*t), Ok(t) if t.kind == "EventType")));
+/// A signal event without an edge and without an `iff` guard. (A named `event` variable is
+/// refused at its declaration, `EQV0101`, so no block waits for one.)
+fn is_level_event(e: &Node) -> bool {
     matches!(e.get("edge"), Some(Value::Str(k)) if k == "None")
         && matches!(e.get("iffCondition"), None | Some(Value::Null))
-        && !named_event
 }
 
-/// The signals (variables and nets) of the module that `root` names: every `NamedValue`, with
-/// the symbols the subtree declares itself (locals and loop variables) apart. Cost: one pass
-/// over the subtree.
-fn named_signals<'a>(
-    ast: &'a Ast,
-    root: &'a Node,
-    body_reads: bool,
-) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+/// What the subtree of a block names: the signals (variables and nets, also through a
+/// hierarchical name) it reads, those it assigns, and the symbols it declares itself (locals and
+/// loop variables). A target is not a read, its indices are. The body of a called function is
+/// walked once, as a part of the block; a type query (`$bits(b)`) reads no value. Cost: one
+/// pass over the subtree and the called bodies.
+#[derive(Default)]
+struct Names {
+    reads: BTreeSet<NodeId>,
+    assigned: BTreeSet<NodeId>,
+    declared: BTreeSet<NodeId>,
+}
+
+fn named_signals<'a>(ast: &'a Ast, root: &'a Node) -> Names {
     fn push<'a>(ast: &'a Ast, stack: &mut Vec<(&'a Node, bool)>, v: &Value, target: bool) {
         if let Value::Node(id) = v
             && let Ok(c) = ast.node(*id)
@@ -430,21 +431,24 @@ fn named_signals<'a>(
             stack.push((c, target));
         }
     }
-    let mut named = BTreeSet::new();
-    let mut declared = BTreeSet::new();
+    let mut names = Names::default();
+    let mut bodies: BTreeSet<NodeId> = BTreeSet::new();
     // A node, and whether it is the target of an assignment (only its indices are reads).
     let mut stack: Vec<(&Node, bool)> = vec![(root, false)];
     while let Some((n, target)) = stack.pop() {
         match n.kind.as_str() {
-            "NamedValue" => {
-                if !target
-                    && let Some(Value::Link(l)) = n.get("symbol")
+            "NamedValue" | "HierarchicalValue" => {
+                if let Some(Value::Link(l)) = n.get("symbol")
                     && let Ok(t) = ast.target(l)
                     && ast
                         .node(t)
                         .is_ok_and(|s| matches!(s.kind.as_str(), "Variable" | "Net"))
                 {
-                    named.insert(t);
+                    if target {
+                        names.assigned.insert(t);
+                    } else {
+                        names.reads.insert(t);
+                    }
                 }
                 continue;
             }
@@ -452,10 +456,10 @@ fn named_signals<'a>(
                 if let Some(Value::Link(l)) = n.get("symbol")
                     && let Ok(t) = ast.target(l)
                 {
-                    declared.insert(t);
+                    names.declared.insert(t);
                 }
             }
-            "Assignment" if body_reads => {
+            "Assignment" => {
                 // A compound assignment (`+=`) reads its target as well.
                 let compound = matches!(n.get("op"), Some(Value::Str(_)));
                 if let Some(v) = n.get("left") {
@@ -480,6 +484,26 @@ fn named_signals<'a>(
                 }
                 continue;
             }
+            "Call" => match n.get("subroutine") {
+                Some(Value::Str(name))
+                    if matches!(
+                        name.as_str(),
+                        "$bits" | "$size" | "$high" | "$low" | "$left" | "$right" | "$clog2"
+                    ) =>
+                {
+                    continue;
+                }
+                Some(Value::Link(l)) => {
+                    if let Ok(id) = ast.target(l)
+                        && bodies.insert(id)
+                        && let Ok(sub) = ast.node(id)
+                        && let Ok(Some(body)) = ast.child(sub, "body")
+                    {
+                        stack.push((body, false));
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
         let mut values: Vec<&Value> = n
@@ -497,31 +521,30 @@ fn named_signals<'a>(
             }
         }
     }
-    (named, declared)
+    names
 }
 
 /// The note `EQV0164` for a level-sensitive event list that leaves out a signal the body reads
-/// (IEEE 1364.1-2002 5.1, p. 6; annex B.4, p. 95). The block is combinational logic of what it
-/// reads either way. Cost: two passes over the block.
+/// (IEEE 1364.1-2002 5.1, p. 6; annex B.4, p. 95). A signal the block assigns, or declares, does
+/// not have to be named (5.1): a combinational block assigns it before it reads it (`EQV0147`).
+/// The block is combinational logic of what it reads either way. Cost: two passes over the
+/// block.
 fn note_incomplete_list(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let ast = bm.ctx.ast;
     let body = child(ast, block, "body")?;
-    if body.kind != "Timed" {
-        return Ok(());
-    }
     let timing = child(ast, body, "timing")?;
     if timing.kind == "ImplicitEvent" {
         return Ok(());
     }
     let stmt = child(ast, body, "stmt")?;
-    let (listed, _) = named_signals(ast, timing, false);
-    let (reads, declared) = named_signals(ast, stmt, true);
+    let listed = named_signals(ast, timing).reads;
+    let names = named_signals(ast, stmt);
     let mut missing: Vec<String> = Vec::new();
-    for id in reads {
-        if listed.contains(&id) || declared.contains(&id) {
+    for id in &names.reads {
+        if listed.contains(id) || names.declared.contains(id) || names.assigned.contains(id) {
             continue;
         }
-        missing.push(ast.node(id).map_err(one)?.name.clone());
+        missing.push(ast.node(*id).map_err(one)?.name.clone());
     }
     missing.sort();
     missing.dedup();
