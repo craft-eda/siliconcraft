@@ -13,7 +13,7 @@ The search finds traces; the trace check decides. A trace that the search return
 |---|---|
 | `Trace` | The target holds in the last step of the trace. Not yet confirmed. |
 | `NoneUpTo(n)` | The target holds in none of the frames 0 to `n`. This proves nothing about deeper frames. |
-| `Stopped(reason)` | The conflict limit or the time limit was used, or the job was cancelled. |
+| `Stopped(reason)` | The conflict limit, the work limit or the wall-clock backstop was used, or the job was cancelled. |
 
 `covers(cover, max_depth, budget)` does this for every target of a cover AIG. It goes frame by frame over all targets that are still open. In frame `k` it asks, under a fresh activation literal, for any open target at once. A model gives one trace, and every open target that holds in that model is closed with it. The activation literal is then disabled and the question is asked again until it is unsatisfiable; then the search moves to frame `k + 1`. The trace of a target is the shortest one. `bmc_with_job` and `covers_with_job` also take the caller's job.
 
@@ -32,11 +32,11 @@ For `T` targets, depth `D` and an AIG of `V` variables:
 ### What bounds a run
 
 - The conflict limit bounds each SAT call and is deterministic. A call that uses it gives `Stopped(Conflicts)`.
-- The time limit bounds the whole run. It is checked before every question, and a watcher thread cancels the solver at the deadline, so a call in progress stops too. The result is `Stopped(Time)` for every target still open.
+- The work limit (`SearchBudget::work`, kernel work units: one per solver call plus its conflicts) bounds the whole run; the solver stops inside a call when it is used, and the result is `Stopped(Work)` for every target still open. The wall-clock backstop is checked before every question, and a watcher thread cancels the solver at the deadline, so a call in progress stops too. Its result is `Stopped(Time)` for every target still open.
 - Cancelling the caller's job gives `Stopped(Cancelled)` in the same way. Only cancellation is honoured: the work is not charged to the job. If the watcher thread cannot be started, no run starts and every target is `Stopped(Cancelled)`.
 - `budget.rounds` does not apply.
 
-The traces do not depend on the time limit except through where a run is stopped.
+The traces and the stop point of the work limit do not depend on the host; only the backstop does.
 
 ## Trace format
 

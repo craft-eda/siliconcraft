@@ -483,7 +483,7 @@ pub fn induct_staged(
     }
     #[allow(
         clippy::disallowed_methods,
-        reason = "wall time only splits the budget; the certificate decides"
+        reason = "wall time only splits the backstop; the certificate decides"
     )]
     let started = Instant::now();
     let one = induct_with(aig, rails, first, paired.clone(), budget, check);
@@ -1739,6 +1739,8 @@ mod tests {
         );
         // The units of the first loop and one more: the second loop runs out at once, and the
         // lemmas and proofs of the first loop count.
+        let enough = run(one.work + full.last.work);
+        assert_eq!(essence(&enough.last), essence(&full.last));
         let short = run(one.work + 1);
         assert_eq!(short.paired.as_ref().map(|o| o.work), Some(one.work));
         assert_eq!(short.last.stopped, None);
