@@ -81,7 +81,7 @@ The provider is within one full timer update; the reads cost a few milliseconds.
 `trial_placement` in `sc-app` (the query `place.trial` reports one) does three things:
 
 1. A floorplan of the whole hierarchy. `sc_floorplan::init_flat` sums the leaf cell areas of every module the top module reaches (the hierarchy must have one instance per module, as `design.uniquify` makes it, `FLP0044`) and plans die, core, rows and I/O pins from `synth.wire.utilisation`, `synth.wire.aspect_ratio` and `synth.wire.margin_um`, on `synth.wire.site` and `synth.wire.io_layer`. Blocks are movable macros.
-2. The electrostatic global placement solver of `place.global` [@eplace15] with the coarse stop `synth.wire.overflow_stop` and `synth.wire.max_iters`; every other knob is that of `place.global` and `place.mlg`. Positions are rounded to database units and not legalised.
+2. The electrostatic global placement solver of `place.global` [@eplace15] with the coarse stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_budget`; every other knob is that of `place.global` and `place.mlg`. A design with movable macros takes the same stop for its second phase (`place.global.cgp_overflow_stop`), and the budget bounds the iterations of both phases together (the filler phase and macro legalisation run outside it). Positions are rounded to database units and not legalised.
 3. A Steiner tree and an RC tree per net, as the timer's steiner wire model builds them [@alpert07; @alpert08].
 
 Nothing is committed. Die, rows, I/O pins and the position of every instance live in a placement overlay (`PlacementOverlay` in `sc-db`) beside the design: the epoch does not move and the design gets no die, no row, no I/O pin and no fact `placed`. The placement model (`PlaceModel::build_overlay`) and the timer (`NetlistSource::with_overlay`, `Timer::new_overlay`) read the overlay in place of the rows, the I/O pins and the positions of the design; the committed blockages and fixed status are left out of the overlay model (`PLC0015`). An overlay belongs to one generation of the design (`PLC0014`, `TIM0411`). The overlay holds 12 bytes per instance slot besides its rows and pins; the model and the solver state of a run are freed when it returns. The positions are the same at any thread count. The overlay has the lookups that the `PlacedView` of the routing estimate needs (the place of an instance, the pin of a port), so `sc-app` can implement that trait on it.
@@ -96,7 +96,7 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 | `synth.wire.site` | none: the only CORE site (`FLP0002` with several) | a list of at most one name (`SYN0708`) |
 | `synth.wire.io_layer` | none: `FLP0003`, which lists the routing layers | a list of at most one name |
 | `synth.wire.overflow_stop` | 0.3 | proposed: X-TRIAL below |
-| `synth.wire.max_iters` | 200 | proposed; reaching it is the solver warning `PLC0401` |
+| `synth.wire.work_budget` | 200 000 000 solver work units | measured: [Work budget](#work-budget) below; reaching it above the stop is the note `PLC0408` |
 | `synth.wire.refresh_share` | 0.1 | proposed, not measured |
 
 ### What the trial takes from floorplanning and placement
@@ -104,7 +104,7 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 - A flat view: `PlaceModel` walks a uniquified hierarchy, and `init_flat` counts the cells of all modules, so `design.flatten` does not run and the netlist keeps its modules.
 - A plan without a commit: `init_flat` is the planning step of `floorplan.init` for a design that may have a floorplan already; its plan becomes an overlay.
 - The placement model from the overlay, the timer's locations from the overlay (no `TIM0404`), and the parameters of the floorplan as knobs (`floorplan.init` has none).
-- The coarse stop is the existing `place.global.overflow_stop` and `place.global.max_iters`.
+- The coarse stop is the existing `place.global.overflow_stop`; the bound on the run is a work budget, not an iteration count.
 
 ## The correlation gate
 
@@ -114,7 +114,7 @@ For each technology, each wire model and each delay mode: the rank correlation (
 
 The reference flow is OpenROAD [@ajayi19] on the netlists of the `pnr` variants of the PULP corpus that fit the host (`bench/corpus/pulp.toml`; `cva6` has memory macros and no `pnr` target): `initialize_floorplan` at the utilisation of the trial, `global_placement`, `detailed_placement`, `global_route`, and OpenSTA on parasitics from `estimate_parasitics -global_routing`, with our unit RC set on both sides so that only the wire lengths differ. It runs no repair and no clock tree synthesis, and no detailed routing (the host has no extraction rules for it). The netlists are those of `synth.map` with the sweep flow of `bench corpus synth`; the constraints are the corpus files with the clock period set to 10 ns, which does not change a ranking. Our timer is the provider's in the delay mode `nldm` (`none`, `trial`) with `timing.delay_calc = correlate`; the third column is the committed flow on the same floorplan (`floorplan.init`, `place.global` to its default stop, `place.legalize`, the steiner wire model), the best that a placement of ours gives. The setup slack of every endpoint with a constraint is matched by name; all matched.
 
-Settings: utilisation 0.5, aspect ratio 1, margin 5 um, `overflow_stop` 0.3, `max_iters` 200; release build; the host was shared (load average 10 to 40 during the runs of the small designs and above 100 during `ibex.full`, so wall times carry that noise and CPU times do not). Inputs, scripts and the commands are in `.scratch/experiments/trial-placement-20261104/` (not in the repository).
+Settings: utilisation 0.5, aspect ratio 1, margin 5 um, `overflow_stop` 0.3, an iteration cap of 200 (the setting of the correlation runs); release build; the host was shared (load average 10 to 40 during the runs of the small designs and above 100 during `ibex.full`, so wall times carry that noise and CPU times do not). Inputs, scripts and the commands are in `.scratch/experiments/trial-placement-20261104/` (not in the repository).
 
 Time and memory of the trial against `synth.map`:
 
@@ -150,7 +150,7 @@ Spearman's rho of endpoint slack in the delay mode `nldm` (`none`, `trial`, the 
 - The trial is not within 20 percent of the `synth.map` time. At 16 threads its wall time is 0.3 to 2.3 times that of the map on the designs of 6 thousand to 38 thousand cells, and its CPU time 2 to 5 times; the map is fast and parallel. On `ibex.full` (sky130, 290 thousand cells) the trial took 100 s of CPU against 14 s for the map, 7 times; its wall time of 126 s was measured at a load average above 100 and says nothing. Single-threaded the trial takes 2 to 5 times its 16-thread wall time. The growth of the peak resident set is 2 KiB per cell at 1 and 16 threads alike.
 - `none` ranks the endpoints at least as well as `trial` on every design of both technologies (the two tie on the one design of 42 endpoints on ASAP7), and also as well as the committed placement with its Steiner wires, except `spi_host` on sky130, where the committed flow is better (0.963 against 0.935). The wires of two different placers disagree more than the wires add to the ranking: the netlists are unbuffered, and the slack depends on logic depth and on the pin capacitance behind each net. No design shows a gain from wires.
 - The mode `gain` correlates lower than `nldm` under the same wire model in every case here (down to 0.31 for `none` and negative for `trial` on `spi_host` on ASAP7). The reference has no repair, so its nets are unbuffered and the ideal buffering of the gain mode is not what it timed; the S1 gate judges the delay modes against the slack after `opt.size`.
-- The cap `max_iters` of 200, not the stop, ends the trial on the larger designs: `spi_host` and `cv32e40p` end at an overflow of 0.36 to 0.37 and `ibex.full` (290 thousand cells) at 0.56, where the stop is 0.3. The designs of 6 to 18 thousand cells reach the stop in 155 to 194 iterations. The ranking did not depend on it in the sweep below.
+- The iteration cap of 200 of these runs, not the stop, ended the trial on the larger designs: `spi_host` and `cv32e40p` ended at an overflow of 0.36 to 0.37 and `ibex.full` (290 thousand cells) at 0.56, where the stop is 0.3. The designs of 6 to 18 thousand cells reach the stop in 155 to 194 iterations. The ranking did not depend on it in the sweep below. The trial has no iteration cap of its own; the work budget below bounds it.
 - `cv32e40p` has a rho near 0.5 for every timing, including the committed flow; its cause is not found.
 - The settings change little: over utilisation 0.5 and 0.7 and the stop 0.1 to 0.3 on `ibex.minimal` and `spi_host`, rho of `trial` moves by 0.03 at most with `nldm`, and the iterations go from 190 to 670 (the lower the stop, the more). The default stop is 0.3, the fastest.
 - On ASAP7 the tech LEF has no wire resistance or capacitance, so the library has none and `timing.wire = steiner` (hence `trial`) stops with `TIM0403`. The ASAP7 runs used a copy of the tech LEF with the per-micron values of `set_layer_rc` of the OpenROAD-Flow-Scripts platform [@ajayi19] added to each routing layer (the layer `Pad` takes those of `M9`); the library of the repository is unchanged.
@@ -158,11 +158,33 @@ Spearman's rho of endpoint slack in the delay mode `nldm` (`none`, `trial`, the 
 
 The default wire model stays `none` on both technologies: the best correlation is `none`'s, and `trial` costs more than the map it serves.
 
+### Work budget
+
+The solver charges one work unit per net, per object (movable object and filler) and per bin (the square of the bin count per side) for each iteration (`work_per_iter` in `sc-place`, the charge of `place.global`). The trial stops when the overflow reaches `synth.wire.overflow_stop`, or after the last whole iteration that fits `synth.wire.work_budget` units; in the second case it gives the note `PLC0408` with the budget, the iteration count and the overflow reached. The budget is a count of work, so the result is the same at any thread count. The iterations of a net weigher are not in it (the trial has none). The solver's own `place.global.max_iters` (3000) stays as the last bound.
+
+Measured: the units that the trial needs to reach the stop 0.3 (no budget, `place.global.max_iters` 100000), release build, utilisation 0.5, the netlists of the `pnr` variants of the PULP corpus after `synth.map` with the sweep flow of `bench corpus synth` (inputs of X-TRIAL above), 8 threads:
+
+| Technology | Design | Cells | Iterations | Work units | Overflow reached |
+|---|---|---|---|---|---|
+| sky130 | serial_link | 12542 | 192 | 27 062 208 | 0.299 |
+| sky130 | cvfpu.fp32_fma | 6212 | 155 | 7 810 140 | 0.299 |
+| sky130 | ibex.minimal | 17184 | 194 | 33 124 918 | 0.300 |
+| sky130 | spi_host | 24909 | 228 | 47 460 480 | 0.296 |
+| sky130 | cv32e40p | 37818 | 221 | 107 049 748 | 0.299 |
+| asap7 | serial_link | 13449 | 193 | 28 779 195 | 0.299 |
+| asap7 | cvfpu.fp32_fma | 6105 | 161 | 8 104 096 | 0.299 |
+| asap7 | ibex.minimal | 18113 | 191 | 34 021 684 | 0.299 |
+| asap7 | spi_host | 25660 | 236 | 50 232 600 | 0.298 |
+| asap7 | cv32e40p | 35418 | 217 | 103 658 513 | 0.299 |
+
+Every design reaches the stop in 155 to 236 iterations; the iterations to the stop vary by 1.5 between designs and the cost per iteration grows with the size, so the work grows with the design. The default is 200 000 000 units, 1.9 times the largest need (`cv32e40p` on sky130, 107 million): the designs above reach the stop under it, and a design of about 70 thousand cells or more ends at the budget with the note and its overflow. At the measured 17.9 s of CPU for 107 million units, the default bounds the trial at about 35 s of CPU. `ibex.full` (290 thousand cells) was not measured for the budget: it has no place-and-route target in the corpus yet.
+
 ## Evidence
 
 - The timer already gives arrival and required times per vertex, slack per pin, an incremental update and a what-if for moves; the provider adds no timing code besides the gain mode of the timer.
 - The timer's steiner wire model and `sc-steiner` exist and are checked against OpenSTA on placed designs (see [Timing correlation](/design/timing/timing-correlation/) and [Steiner trees](/design/timing/steiner-trees/)).
 - On ibex-small with sky130 hd, the area-only netlist has no buffers. In NLDM mode its worst slack is -13.98 ns with slews up to 8.8 ns; in the fitted-plane mode it is +5.0 ns with clamped gains; the reference netlist, which is buffered and resized, has -0.19 ns in OpenSTA. Unbuffered fanout, not logic depth, decides the NLDM numbers.
+- The work budget is checked by tests in `sc-place` (`tests/it/global.rs`, `mixed.rs`: the note and its message, no note when the stop comes first, the iteration limit still `PLC0401`, bits at 1, 8 and 16 threads) and in `sc-app` (`tests/it/trial_placement.rs`).
 - The trial is checked by tests in `sc-app` (`tests/it/trial_placement.rs`, `synth_map.rs`): the command and the provider leave the epoch and the facts unchanged, the positions are the same at 1 and 8 threads, a refresh puts a new buffer at its driver, and `synth.map` (whole and scoped) runs it. The timer on the overlay gives the bits of the timer on the same positions committed (`sc-timing`).
 - Wire-load models: [@gopalakrishnan02] analyses why statistical fanout-to-length tables cannot predict a placed net; [@puri02] fits wire delay from placement instead.
 
@@ -171,5 +193,6 @@ The default wire model stays `none` on both technologies: the best correlation i
 - One delay mode wins the correlation gate on every technology: the others become options only.
 - A commercial-grade kit arrives, or GT2N and a wire RC source for ASAP7 do: the wire models are compared again on them.
 - The netlist is buffered and sized before the gate is read (`opt.buffer`, `opt.size`), or a design is wire-dominated so that `none` correlates worse than the committed flow: `trial` joins the comparison with a chance to win.
+- The trial reaches its budget on the designs of the corpus that are placed and routed in X-TRIAL, or the corpus gains a design above 70 thousand cells with a place-and-route target: the default is measured again.
 - The trial placement costs more than the mapping it serves, as it does (the table above): `table`, fitted once per design, is the candidate for a cheaper wire model.
 - The routing estimate exists: `route` joins the comparison.

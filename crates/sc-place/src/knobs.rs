@@ -73,6 +73,11 @@ pub struct GlobalKnobs {
     /// The filler-only iterations between macro legalisation and cGP. Default 20: ePlaceMS15
     /// section VIII, p. 10.
     pub filler_iters: usize,
+    /// The work budget of the solver iterations, in the units of
+    /// [`crate::gp::nesterov::work_per_iter`]; 0 is none. A run that has used it stops at the
+    /// last whole iteration with the note `PLC0408` when the overflow is above its stop. Not a
+    /// knob of `place.global`: the trial placement sets it from `synth.wire.work_budget`.
+    pub work_budget: u64,
     /// The knobs of macro legalisation (namespace `place.mlg`).
     pub mlg: MlgKnobs,
 }
@@ -98,6 +103,7 @@ impl Default for GlobalKnobs {
             lambda_boost: 1.1,
             buffer_div: 10,
             filler_iters: 20,
+            work_budget: 0,
             mlg: MlgKnobs::default(),
         }
     }
@@ -322,6 +328,7 @@ impl PlaceGlobalKnobs {
             lambda_boost: self.lambda_boost,
             buffer_div: count(self.buffer_div),
             filler_iters: count(self.filler_iters),
+            work_budget: 0,
             mlg: MlgKnobs::default(),
         }
     }

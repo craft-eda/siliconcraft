@@ -91,6 +91,8 @@ pub const BAD_WEIGHTS: Code = Code::error("PLC0405");
 pub const BAD_SOLVER_KNOB: Code = Code::error("PLC0406");
 /// The model has no DBU per micron, the unit of the reference HPWL change.
 pub const NO_DBU_PER_UM: Code = Code::error("PLC0407");
+/// Global placement stopped at its work budget above the target overflow.
+pub const WORK_BUDGET: Code = Code::note("PLC0408");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -351,6 +353,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BAD_SOLVER_KNOB,
         summary: "global placement solver knob out of range",
         explanation: "A knob of the global placement solver is outside its range: `init_noise` from 0 to 1, `overflow_stop` from 0 to 1, `backtrack_eps` above 0 and at most 1, `mu_min` above 0 and at most 1, `mu_max` at least 1, `mu_decay` above 0 and at most 1, `mu_floor` above 0 and at most 1, `hpwl_ref_um` (a length in microns) and `z_step` above 0, `max_iters` and `max_backtracks` not negative; none may be NaN. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: WORK_BUDGET,
+        summary: "global placement stopped at its work budget",
+        explanation: "Global placement used the work budget it was given (solver work units: per iteration the nets, the objects and fillers, and the squared bin count) and the density overflow is still above the stop. The positions of the last iteration are kept. The message gives the budget, the iteration count and the overflow reached against the target. With movable macros the filler iterations and macro legalisation run outside the budget. The trial placement behind the wire model `trial` takes the budget from `synth.wire.work_budget`; a note means the trial is coarser than `synth.wire.overflow_stop` asked. Severity: note.",
     },
     CodeInfo {
         code: NO_DBU_PER_UM,

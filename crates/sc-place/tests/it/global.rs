@@ -18,6 +18,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job, Rng, TaskKey};
 use sc_place::codes::{
     BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
+    WORK_BUDGET,
 };
 use sc_place::gp::init::{Init, box_muller, start};
 use sc_place::gp::schedule::{gamma, lambda0, mu, scaled_change};
@@ -649,4 +650,112 @@ fn runaway_penalty_is_plc0403() {
     assert_eq!(e.code(), NON_FINITE_STATE);
     assert!(e.message.contains(" is not finite ("), "{}", e.message);
     assert!(e.message.contains(") at iteration "), "{}", e.message);
+}
+
+/// The iterations and the work of a run without a budget, to size the budgets of the tests.
+fn unbudgeted(m: &PlaceModel) -> (usize, u64) {
+    let k = GlobalKnobs::default();
+    let (r, diags, _, _) = run(m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    assert!(r.iters > 10, "{}", r.iters);
+    assert_eq!(r.work % u64::try_from(r.iters).unwrap(), 0);
+    (r.iters, r.work)
+}
+
+#[test]
+fn work_budget_stops_with_a_note_plc0408() {
+    let m = synth(2000);
+    let (iters, work) = unbudgeted(&m);
+    let per = work / u64::try_from(iters).unwrap();
+    let k = GlobalKnobs {
+        work_budget: per * 5 + per / 2,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, e) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert_eq!(r.iters, 5);
+    assert_eq!(r.work, per * 5);
+    assert_eq!(e.job.progress().done, per * 5);
+    assert!(r.tau > k.overflow_stop);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code(), WORK_BUDGET);
+    assert_eq!(
+        diags[0].message,
+        format!(
+            "global placement stopped at the work budget of {} units after 5 iterations at overflow {}, above overflow_stop 0.1",
+            k.work_budget, r.tau
+        )
+    );
+}
+
+#[test]
+fn overflow_stop_before_the_budget_has_no_note() {
+    let m = synth(2000);
+    let (iters, work) = unbudgeted(&m);
+    let per = work / u64::try_from(iters).unwrap();
+    let k = GlobalKnobs {
+        work_budget: per * (u64::try_from(iters).unwrap() + 10),
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert_eq!((r.iters, r.work), (iters, work));
+    assert!(r.tau <= k.overflow_stop);
+    assert!(diags.is_empty(), "{diags:?}");
+    // A budget of exactly the iterations needed also reaches the stop.
+    let k = GlobalKnobs {
+        work_budget: work,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    assert_eq!(r.unwrap().iters, iters);
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn iteration_limit_below_the_budget_is_still_plc0401() {
+    let m = synth(2000);
+    let (_, work) = unbudgeted(&m);
+    let k = GlobalKnobs {
+        max_iters: 4,
+        work_budget: work * 2,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    assert_eq!(r.unwrap().iters, 4);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code(), MAX_ITERS);
+}
+
+#[test]
+fn work_budget_run_is_identical_at_any_thread_count() {
+    let m = synth(3000);
+    let (iters, work) = unbudgeted(&m);
+    let per = work / u64::try_from(iters).unwrap();
+    let k = GlobalKnobs {
+        work_budget: per * 7,
+        ..GlobalKnobs::default()
+    };
+    let bits = |threads: usize| {
+        sc_kernel::run_at(threads, || {
+            let (r, diags, met, _) = run(&m, Init::Center, &k, None);
+            let r = r.unwrap();
+            let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+            out.push(r.tau.to_bits());
+            out.push(r.work);
+            out.extend(met.iter().map(|x| x.value.to_bits()));
+            (
+                out,
+                r.iters,
+                diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
+            )
+        })
+        .unwrap()
+    };
+    let one = bits(1);
+    assert_eq!(one.1, 7);
+    assert_eq!(one.2.len(), 1);
+    assert!(one == bits(8), "8 threads");
+    assert!(one == bits(16), "16 threads");
 }

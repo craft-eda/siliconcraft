@@ -54,7 +54,8 @@
 //! change of the reference solution, `gamma(tau)` by ePlace15 Eq. 38 ([`super::schedule`]). The
 //! solver stops when the overflow `tau` of the reference solution is at most `overflow_stop`
 //! and returns that solution (ePlace15 Algorithm 3, lines 12 and 13, p. A:24), or after
-//! `max_iters` iterations with the warning `PLC0401`.
+//! `max_iters` iterations with the warning `PLC0401`. A `work_budget` (units of [`work_per_iter`],
+//! 0 is none) also ends it, after the last whole iteration that fits, with the note `PLC0408`.
 //!
 //! # Phases
 //!
@@ -72,7 +73,9 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
-use crate::codes::{BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE};
+use crate::codes::{
+    BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE, WORK_BUDGET,
+};
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
 use crate::gp::schedule::{buffered_mu, gamma, lambda0, scaled_change};
@@ -99,6 +102,8 @@ pub struct GpResult {
     pub backtracks: Vec<u32>,
     /// The phases of a mixed-size run; `None` for a design without a movable macro.
     pub mixed: Option<MixedStats>,
+    /// The work units charged by the iterations of all phases ([`work_per_iter`] each).
+    pub work: u64,
 }
 
 /// The work units of one iteration: pins, objects and fillers, and bins.
@@ -106,6 +111,16 @@ pub struct GpResult {
 pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
     let n = m.nets.items.len() + objects + bins * bins;
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// The iterations that fit a work budget of `budget` units (0 is none), at least 0.
+#[must_use]
+pub fn budget_iters(budget: u64, per_iter: u64) -> usize {
+    if budget == 0 {
+        usize::MAX
+    } else {
+        usize::try_from(budget / per_iter.max(1)).unwrap_or(usize::MAX)
+    }
 }
 
 /// Global placement of the movable objects of `m` from `init`. See the module docs.
@@ -118,7 +133,9 @@ pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
 /// the first gradient and at the start of every iteration it says is due ([`NetWeigher::due`]). Metrics per iteration (with the
 /// iteration number, from 1): `place.global.hpwl` (DBU, of the reference solution),
 /// `place.global.overflow`, `place.global.lambda` and `place.global.backtracks`. Work: `env.job` gets the total
-/// `max_iters` times [`work_per_iter`] and one charge of [`work_per_iter`] per iteration.
+/// `max_iters` times [`work_per_iter`] and one charge of [`work_per_iter`] per iteration. With a
+/// `work_budget` the run stops after the last whole iteration that fits it, with the note
+/// `PLC0408` when the overflow is above the stop (and not `PLC0401`).
 ///
 /// A model with no movable object returns the snapshot positions after 0 iterations.
 ///
@@ -162,14 +179,17 @@ pub fn global(
             tau: 0.0,
             backtracks: Vec::new(),
             mixed: None,
+            work: 0,
         });
     }
     let (mut s, _) = setup(m, init, knobs, env)?;
     let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
-    job.set_total(per_iter.saturating_mul(u64::try_from(knobs.max_iters).unwrap_or(u64::MAX)));
+    let cap = budget_iters(knobs.work_budget, per_iter);
+    let max_iters = knobs.max_iters.min(cap);
+    job.set_total(per_iter.saturating_mul(u64::try_from(max_iters).unwrap_or(u64::MAX)));
     let phase = Phase {
         stop: knobs.overflow_stop,
-        max_iters: knobs.max_iters,
+        max_iters,
         lambda: None,
         buffer: 0,
         prefix: "place.global",
@@ -184,9 +204,21 @@ pub fn global(
     hits.add(&d, 0);
     hits.emit(knobs, env);
     if d.tau > knobs.overflow_stop {
-        env.emit(max_iters_warning(d.iters, d.tau, knobs));
+        env.emit(if cap < knobs.max_iters {
+            work_budget_note(
+                "global placement",
+                "overflow_stop",
+                d.iters,
+                d.tau,
+                knobs.overflow_stop,
+                knobs,
+            )
+        } else {
+            max_iters_warning(d.iters, d.tau, knobs)
+        });
     }
-    Ok(s.result(d.iters, d.tau, d.backtracks, None))
+    let work = per_iter.saturating_mul(u64::try_from(d.iters).unwrap_or(u64::MAX));
+    Ok(s.result(d.iters, d.tau, d.backtracks, None, work))
 }
 
 /// The fillers, the density model and the start of a run: the solver over the movable objects
@@ -407,6 +439,24 @@ pub(crate) fn max_iters_warning(iters: usize, tau: f64, knobs: &GlobalKnobs) -> 
         format!(
             "global placement stopped after {iters} iterations (max_iters) at overflow {tau}, above overflow_stop {}",
             knobs.overflow_stop
+        ),
+    )
+}
+
+/// The note `PLC0408` for a phase `what` that stopped at the work budget above its stop `knob`.
+pub(crate) fn work_budget_note(
+    what: &str,
+    knob: &str,
+    iters: usize,
+    tau: f64,
+    stop: f64,
+    knobs: &GlobalKnobs,
+) -> Diagnostic {
+    Diagnostic::new(
+        WORK_BUDGET,
+        format!(
+            "{what} stopped at the work budget of {} units after {iters} iterations at overflow {tau}, above {knob} {stop}",
+            knobs.work_budget
         ),
     )
 }
@@ -756,6 +806,7 @@ impl<'a> Solver<'a> {
         tau: f64,
         backtracks: Vec<u32>,
         mixed: Option<MixedStats>,
+        work: u64,
     ) -> GpResult {
         let n = self.m.objs.len();
         self.st.x.truncate(n);
@@ -767,6 +818,7 @@ impl<'a> Solver<'a> {
             tau,
             backtracks,
             mixed,
+            work,
         }
     }
 }

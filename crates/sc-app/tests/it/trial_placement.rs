@@ -130,6 +130,70 @@ fn the_positions_are_the_same_at_1_and_8_threads() {
     }
 }
 
+/// The codes of the diagnostics and the message of the first `PLC0408`, drained from `ctx`.
+fn budget_notes(ctx: &mut Ctx) -> (Vec<String>, Vec<String>) {
+    let (d, _) = ctx.env.events.take_sorted();
+    let codes = d
+        .iter()
+        .map(|(_, _, d)| d.code().as_str().to_string())
+        .collect();
+    let notes = d
+        .iter()
+        .filter(|(_, _, d)| d.code().as_str() == "PLC0408")
+        .map(|(_, _, d)| d.message.clone())
+        .collect();
+    (codes, notes)
+}
+
+#[test]
+fn the_work_budget_ends_the_trial_with_a_note_that_names_the_overflow() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1500);
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let snap = ctx.db.snapshot();
+    let _ = ctx.env.events.take_sorted();
+    let full = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    assert!(full.iters > 6, "{} iterations", full.iters);
+    assert!(full.overflow <= k.overflow_stop, "{}", full.overflow);
+    let (_, notes) = budget_notes(&mut ctx);
+    assert!(notes.is_empty(), "the stop was reached: {notes:?}");
+    let per = full.work / full.iters as u64;
+
+    let tight = WireTrialKnobs {
+        work_budget: i64::try_from(per * 3 + per / 2).unwrap(),
+        ..k.clone()
+    };
+    let mut first: Option<Vec<_>> = None;
+    for threads in [1, 8] {
+        let t = run_at(threads, || {
+            trial_placement(&snap, &tight, &mut ctx.env).unwrap()
+        })
+        .unwrap();
+        assert_eq!((t.iters, t.work), (3, per * 3));
+        assert!(t.overflow > k.overflow_stop);
+        let (codes, notes) = budget_notes(&mut ctx);
+        assert_eq!(notes.len(), 1, "{codes:?}");
+        assert!(
+            notes[0].contains(&format!("after 3 iterations at overflow {}", t.overflow))
+                && notes[0].ends_with(&format!("above overflow_stop {}", k.overflow_stop)),
+            "{}",
+            notes[0]
+        );
+        assert!(!codes.iter().any(|c| c == "PLC0401"), "{codes:?}");
+        let got: Vec<_> = t
+            .overlay
+            .inst
+            .iter()
+            .map(|p| p.map(|p| (p.at.x, p.at.y, p.orient)))
+            .collect();
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert!(*f == got, "positions differ at {threads} threads"),
+        }
+    }
+}
+
 /// A provider on the design under `wire`, with the trial for a placed model.
 fn provider(ctx: &mut Ctx, trial: bool, share: f64) -> NetlistTiming {
     let snap = ctx.db.snapshot();
@@ -433,9 +497,10 @@ fn measure_trial() {
         status_kib("VmHWM:"),
     );
     println!(
-        "trial: {} cells, {} iterations, overflow {:.3}, hpwl {:.4e} dbu, wall {wall:.2} s, cpu {cpu:.2} s, peak rss growth {} MiB (rss before {} MiB), core {} by {} dbu",
+        "trial: {} cells, {} iterations, {} work units, overflow {:.3}, hpwl {:.4e} dbu, wall {wall:.2} s, cpu {cpu:.2} s, peak rss growth {} MiB (rss before {} MiB), core {} by {} dbu",
         trial.cells,
         trial.iters,
+        trial.work,
         trial.overflow,
         trial.hpwl_dbu,
         hwm.saturating_sub(rss0) / 1024,
@@ -444,7 +509,7 @@ fn measure_trial() {
         trial.overlay.core.hi.y - trial.overlay.core.lo.y,
     );
     let run_json = json!({
-        "cells": trial.cells, "iters": trial.iters, "overflow": trial.overflow,
+        "cells": trial.cells, "iters": trial.iters, "work": trial.work, "overflow": trial.overflow,
         "hpwl_dbu": trial.hpwl_dbu, "wall_s": wall, "cpu_s": cpu,
         "peak_growth_mib": hwm.saturating_sub(rss0) / 1024, "rss_before_mib": rss0 / 1024,
         "threads": threads,
