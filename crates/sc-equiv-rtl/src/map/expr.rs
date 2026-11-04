@@ -655,7 +655,7 @@ impl<'a> ExprCtx<'a> {
     }
 
     /// Whether the expression `n` reads at least one variable of [`ExprCtx::consts`] and every
-    /// name in it is such a variable or a parameter, and it has no call: its value is then a
+    /// name in it is such a variable or a parameter, and it has no call that slang did not evaluate: its value is then a
     /// constant. Cost `O(size of n)`.
     fn reads_only_knowns(&self, n: &Node) -> bool {
         let ast = self.ast;
