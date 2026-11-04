@@ -189,12 +189,7 @@ Memory measured this way is the estimator's alone. Revisit when: the flat path c
 
 At 16 threads on the 61 GB host. "Incremental" is pass 1 on 1 % dirty nets plus the pass-2 replay over `R`, on a routable design. These are targets, not gates.
 
-| Design | Full estimate | Incremental, 1 % of nets | Peak memory beyond netlist and placement |
-|---|---|---|---|
-| Design S (5M nets, sky130) | < 60 s | < 5 s | < 3 GB |
-| `mempool.minpool` placed (1M cells) | < 15 s | < 1 s | < 1 GB |
-| Largest ISPD 2024 design [@ispd24gr] | < 120 s | not run | < 6 GB |
-| Synthetic, 70M nets, sky130 | < 15 min | < 60 s | < 12 GB |
+The designs of the targets (design S, `mempool.minpool` placed, the largest ISPD 2024 design and a synthetic 70-million-net design) and their numbers are on [Routing suites](/benchmarks/routing-method/#estimate-targets).
 
 Work is O(P log P) for topology plus O(E L^2) for the DP (P pins, E tree edges, L layers).
 

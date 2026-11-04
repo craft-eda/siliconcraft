@@ -44,12 +44,7 @@ Tools run through `cargo xtask` only, never linked. Command names and options of
 
 ## Benchmarks
 
-| Set | Use |
-|---|---|
-| sky130 `ibex-small`, the PULP corpus designs and the largest pinned design, placed and legalised by us | All stages on a real PDK |
-| The same designs with OpenROAD's tree | Timer correlation in propagated mode; the baseline of the build and refine gates |
-| ISPD 2009 and 2010 CTS contests [@ispd09cts; @ispd10cts] | Build and refine against published results [@contango10; @lkm10; @shih10]; the DME against level-clustering builder experiment |
-| Synthetic designs with 0.5 and 2 million sinks | Run time and memory targets; no quality gate |
+The sets and their use are on [Clock tree suites](/benchmarks/cts-method/).
 
 ## Gates per stage
 

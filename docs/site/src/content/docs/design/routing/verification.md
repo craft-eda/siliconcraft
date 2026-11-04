@@ -40,16 +40,7 @@ Tools are run by `cargo xtask` only, never linked. Command names and options of 
 
 ## Benchmarks
 
-| Set | Use | Published tables to pin |
-|---|---|---|
-| ISPD 2007 global routing [@ispd07gr] | Overflow and wirelength | NTHU-Route 2.0 [@nthuroute2-10], NCTU-GR 2.0 [@nctugr2-13], FastRoute 4.0 [@fastroute4-09] |
-| ISPD 2008 global routing, 16 designs [@ispd08gr] | Global routing gate | as above |
-| ISPD 2018 detailed routing, 10 designs [@ispd18dr] | Guide quality, pin access, detailed routing | TritonRoute [@tritonroute21], Dr. CU 2.0 [@drcu2-19], CUGR with a detailed router [@cugr20] |
-| ISPD 2019 detailed routing, 10 designs [@ispd19dr] | Detailed routing with more rules | as above |
-| ISPD 2024 and 2025 global routing contests [@ispd24gr; @ispd25gr] | Estimate and global routing at scale (millions of nets); 2025 adds timing | Contest result tables |
-| sky130: Ibex (smoke), the corpus designs, the largest pinned design | All stages on a real PDK | None: the external DRC and LVS verdict only |
-
-Downloads go into the benchmark shell as for the placement benchmarks. ISPD 2024 is used from the estimate stage on, for runtime and memory.
+The sets, with the use of each and the tables to pin, are on [Routing suites](/benchmarks/routing-method/). ISPD 2024 is used from the estimate stage on, for runtime and memory.
 
 ## Gates per stage
 

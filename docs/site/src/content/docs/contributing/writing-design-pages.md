@@ -81,6 +81,16 @@ $$
 - A dollar sign that is not math (a shell variable, a price) goes in a code span. A `$` in the text outside code fails the site build, and so does inline math that reads like prose (it starts or ends with a space, or is a word of three letters or more, or has one next to a space), which is what an accidental pair such as `$A and $B` looks like. Both checks are tested in `docs/site/test/math.test.ts`.
 - Formulas with braces work in MDX pages too. A `{` or `<` in prose outside math starts markup in MDX.
 
+## Benchmark results
+
+Full result tables do not go on design pages. The split:
+
+- A design page keeps the decision and the measurement that set a default or chose a method: the inputs, the key numbers (the ones that decide), what would change the decision. It links to the Benchmarks page for the full table.
+- A Benchmarks page holds the rest. Each suite has one method page (inputs and their source, commands, harness, the gate the suite must pass) and data pages with the results, in the way of the [PULP corpus](/benchmarks/corpus-method/) pages. Where a harness records result files, the data page is generated from them; where results exist only as hand tables, the table moves with its command and its build commit (and says when the original gave none).
+- A table of more than a handful of rows per benchmark, or one row per setting of a sweep, is a full table. A table that defines a mapping, a format or a rule is not.
+- A suite with no harness yet has a method page that pins its sets and states its gates, and no data page.
+- Every number that moves keeps its source: the command, the inputs and the commit or load of the host, as the page it came from gave them.
+
 ## Style
 
 - Current state only. No before and after, no counts of past errors, no changelog prose.

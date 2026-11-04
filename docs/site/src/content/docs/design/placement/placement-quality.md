@@ -13,53 +13,25 @@ The reference is Table 2 of [@dp19, p. 6], the DREAMPlace column after detailed 
 
 The flow also holds a determinism gate: `cargo xtask bench ispd2005 --place-determinism adaptec1` runs it at 1 and 16 threads and resumed from each step that stores a checkpoint, and requires equal checkpoint hashes at every step and the same written `.pl`.
 
-The defaults of `place.dp` keep detailed placement fast. `cargo xtask bench ispd2005 --place-sweep` on adaptec1 to adaptec4 measured the alternatives (one knob at a time, then combinations; below). The least mean HPWL is `rounds` 20, `min_gain` 0.0001, `candidates` 64, `ism_window` 16, about 0.3 percent under the defaults, for a `detailed` step two to ten times as long. Run time is preferred, so `rounds` 10, `min_gain` 0.001, `candidates` 16 and `ism_window` 8 stay and are `proposed`; the faster setting is the measured alternative. `net_degree_max` and `ism_size` are measured-insensitive: their HPWL lies inside a 0.03 percent band and the time differences at the load of the sweep are noise, so they keep their values. The switches `swap`, `reorder` and `ism` stay on: each pays. The pass order is the one of ABCDPlace (see `detailed-placement`).
+The defaults of `place.dp` keep detailed placement fast. `cargo xtask bench ispd2005 --place-sweep` on adaptec1 to adaptec4 measured the alternatives (one knob at a time, then combinations; tables on [ISPD 2005 placement results](/benchmarks/ispd2005-placement/#detailed-placement-defaults)). The least mean HPWL is `rounds` 20, `min_gain` 0.0001, `candidates` 64, `ism_window` 16, about 0.3 percent under the defaults, for a `detailed` step two to ten times as long. Run time is preferred, so `rounds` 10, `min_gain` 0.001, `candidates` 16 and `ism_window` 8 stay and are `proposed`; the faster setting is the measured alternative. `net_degree_max` and `ism_size` are measured-insensitive: their HPWL lies inside a 0.03 percent band and the time differences at the load of the sweep are noise, so they keep their values. The switches `swap`, `reorder` and `ism` stay on: each pays. The pass order is the one of ABCDPlace (see `detailed-placement`).
 
-Runtime and peak memory are recorded for each benchmark below. No runtime or memory budget is set.
+Runtime and peak memory are recorded for each benchmark on [ISPD 2005 placement results](/benchmarks/ispd2005-placement/#cost). No runtime or memory budget is set.
 
 ## Evidence
 
-**Gate.** Release build of main at `4ccaaf5c` plus the commit that adds the gate, with the `place.dp` defaults in the code, 16 threads, `nix develop .#bench`, ISPD 2005 files from the nix store, DP19 Table 2 as the reference. The host is shared; the load average (1, 5 and 15 minutes) at the end of each benchmark is in the second table. Log: `.scratch/experiments/place-quality/gate-final-defaults.log`.
+**Gate.** The table of all eight benchmarks (HPWL after legalisation and detailed placement, the reference, the ratios and the `legal2.pl` errors) is on [ISPD 2005 placement results](/benchmarks/ispd2005-placement/#gate). Release build of main at `4ccaaf5c` plus the commit that adds the gate, with the `place.dp` defaults in the code, 16 threads, `nix develop .#bench`, ISPD 2005 files from the nix store, DP19 Table 2 as the reference. The host is shared; the load average (1, 5 and 15 minutes) at the end of each benchmark is in [the cost table](/benchmarks/ispd2005-placement/#cost). Log: `.scratch/experiments/place-quality/gate-final-defaults.log`.
 
-| Benchmark | HPWL after LG | HPWL after DP (`hpwl.pl` = ours) | Reference | GP / ref | LG / ref | DP / ref | `legal2.pl` errors |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| adaptec1 | 75518339 | 74710059 | 73.30e6 | 0.9865 | 1.0303 | 1.0192 | 0 |
-| adaptec2 | 82575198 | 81817714 | 82.19e6 | 0.9702 | 1.0047 | 0.9955 | 0 |
-| adaptec3 | 199340881 | 196902121 | 194.12e6 | 0.9858 | 1.0269 | 1.0143 | 0 |
-| adaptec4 | 186640659 | 182935361 | 174.43e6 | 1.0134 | 1.0700 | 1.0488 | 0 |
-| bigblue1 | 90246658 | 89809347 | 89.43e6 | 0.9871 | 1.0091 | 1.0042 | 0 |
-| bigblue2 | 143255695 | 140334791 | 136.69e6 | 0.9808 | 1.0480 | 1.0267 | 0 |
-| bigblue3 | 348088703 | 330221058 | 303.99e6 | 1.1118 | 1.1451 | 1.0863 | 0 |
-| bigblue4 | 790849330 | 777305263 | 743.75e6 | 1.0193 | 1.0633 | 1.0451 | 0 |
 
 The geometric mean is 1.0297 (limit 1.05) and the greatest ratio 1.0863, bigblue3 (limit 1.10): the gate holds. GP, LG and DP are the HPWL (`place.hpwl.dbu`) of the committed positions after `place.global`, `place.legalize` and `place.detailed`, over the same reference (the table has no value for the earlier stages, so the first two ratios say where the length stands, not how far from a target).
 
 Where each stage stands. Legalisation adds 2.2 to 6.9 percent to the length of global placement (Abacus moves each cell to the nearest site of its row with the cells already there [@abacus08]); detailed placement takes 0.5 to 5.1 percent of it back:
 
-| Benchmark | LG over GP | DP under LG | GP iterations | DP passes |
-| --- | --- | --- | --- | --- |
-| adaptec1 | +4.4 percent | -1.1 percent | 364 | 4 |
-| adaptec2 | +3.6 percent | -0.9 percent | 381 | 4 |
-| adaptec3 | +4.2 percent | -1.2 percent | 404 | 4 |
-| adaptec4 | +5.6 percent | -2.0 percent | 398 | 6 |
-| bigblue1 | +2.2 percent | -0.5 percent | 417 | 3 |
-| bigblue2 | +6.9 percent | -2.0 percent | 372 | 6 |
-| bigblue3 | +3.0 percent | -5.1 percent | 532 (468 mGP, 64 cGP) | 10 |
-| bigblue4 | +4.3 percent | -1.7 percent | 448 | 6 |
+The per-benchmark shares, the iterations of global placement and the passes of detailed placement are on [ISPD 2005 placement results](/benchmarks/ispd2005-placement/#gate).
 
 bigblue3 is the one far from the others: its global placement is already 11.2 percent over the reference (the only benchmark with movable macros, 2485; ePlaceMS15 mLG and cGP, see `global-placement`).
 **Cost.** The same run. Seconds are wall time of the step (`sc run` of one step, so including the checkpoint read and write); memory is the highest `VmHWM` polled every 50 ms over the six steps (the last 50 ms can be missed). Both are measurements on a loaded host, not results, and vary from run to run (the load average is the first column of three).
 
-| Benchmark | `global` | `detailed` | All six steps | Peak resident | Load average at the end |
-| --- | --- | --- | --- | --- | --- |
-| adaptec1 | 319.0 s | 9.2 s | 375 s | 1.73 GiB | 68.04 75.45 66.25 |
-| adaptec2 | 71.5 s | 22.3 s | 110 s | 1.57 GiB | 43.59 65.64 64.47 |
-| adaptec3 | 252.6 s | 38.9 s | 318 s | 2.45 GiB | 71.13 68.65 65.57 |
-| adaptec4 | 48.2 s | 12.8 s | 76 s | 2.34 GiB | 22.78 52.07 59.92 |
-| bigblue1 | 21.2 s | 4.8 s | 33 s | 1.16 GiB | 11.96 43.59 56.50 |
-| bigblue2 | 40.3 s | 16.3 s | 66 s | 1.55 GiB | 13.34 36.96 53.18 |
-| bigblue3 | 468.6 s | 59.0 s | 565 s | 5.50 GiB | 24.92 51.39 55.65 |
-| bigblue4 | 365.8 s | 113.8 s | 561 s | 7.82 GiB | 28.68 41.68 48.55 |
+The per-benchmark times, peak memory and load average are on [ISPD 2005 placement results](/benchmarks/ispd2005-placement/#cost). The six steps take 33 s (bigblue1) to 565 s (bigblue3) of wall time and 1.16 GiB (bigblue1) to 7.82 GiB (bigblue4) of peak resident memory.
 
 The load ran from 12 to 75, so the times differ by several times from run to run (adaptec1 `global` took 18 s at load 14 in another run of the same code).
 
@@ -69,44 +41,11 @@ The load ran from 12 to 75, so the times differ by several times from run to run
 
 **Detailed placement defaults.** `--place-sweep adaptec1 adaptec2 adaptec3 adaptec4`: the flow up to `place.legalize` once per design, then `place.detailed` once per setting on the same legal placement. Inputs: the four ISPD 2005 designs, release build, 16 threads, base `4ccaaf5c`. HPWL is relative to the base setting of the same design, `default`: `rounds` 10, `min_gain` 0.001, `candidates` 16, `ism_window` 8 (the defaults), the rest as now (74710059, 81817714, 196902121 and 182935361 DBU after detailed placement); the tables give the mean over the four. Times are the mean wall time of the `detailed` step, on a host whose load average ran between 16 and 68, so they order the settings roughly and are not results. Logs: `sweep-one-knob.log` and `sweep-combined.log` in `.scratch/experiments/place-quality/`.
 
-| Setting (one knob changed) | Mean relative HPWL | Mean passes | Mean time |
-| --- | --- | --- | --- |
-| `min_gain` 0 | 0.99805 | 10.0 | 18.7 s |
-| `min_gain` 0.0001 | 0.99805 | 10.0 | 17.4 s |
-| `min_gain` 0.0005 | 0.99892 | 6.5 | 12.2 s |
-| `ism_window` 32 | 0.99928 | 5.0 | 15.3 s |
-| `ism_window` 16 | 0.99943 | 5.0 | 11.3 s |
-| `candidates` 64 | 0.99946 | 4.8 | 10.3 s |
-| `candidates` 32 | 0.99956 | 4.8 | 11.1 s |
-| `net_degree_max` 100 and 300 | 0.99998 | 4.5 | 9.4 s |
-| default | 1.00000 | 4.5 | 11.0 s |
-| `rounds` 20 | 1.00000 | 4.5 | 9.4 s |
-| `ism_size` 200 and 400 | 1.00001 | 4.5 | 9.4 s |
-| `net_degree_max` 3000 | 1.00011 | 4.5 | 11.4 s |
-| `rounds` 5 | 1.00021 | 4.2 | 9.9 s |
-| `ism_size` 25 | 1.00026 | 4.2 | 8.6 s |
-| `ism_size` 50 | 1.00029 | 4.2 | 9.1 s |
-| `candidates` 8 | 1.00034 | 4.5 | 13.5 s |
-| `ism_window` 4 | 1.00045 | 4.2 | 8.6 s |
-| `candidates` 4 | 1.00072 | 4.5 | 11.7 s |
-| `min_gain` 0.002 | 1.00114 | 3.2 | 7.0 s |
-| matching off | 1.00149 | 4.2 | 7.1 s |
-| `rounds` 3 | 1.00151 | 3.0 | 9.1 s |
-| `min_gain` 0.005 | 1.00307 | 2.0 | 6.5 s |
-| local re-ordering off | 1.00416 | 4.0 | 5.6 s |
-| `rounds` 1 | 1.00592 | 1.0 | 4.3 s |
-| swap off | 1.00633 | 3.5 | 7.9 s |
+The 25 one-knob settings are on [ISPD 2005 placement results](/benchmarks/ispd2005-placement/#detailed-placement-defaults).
 
 `min_gain` is the lever: with 0.001 the run stops after about 4 passes, and 0 and 0.0001 run on to the `rounds` limit of 10 and gain 0.2 percent more. Each pass kind pays: switching off swap, re-ordering or matching costs 0.63, 0.42 and 0.15 percent. `net_degree_max` and `ism_size` make no difference above 0.03 percent. The combinations, with `rounds` raised so that the limit does not decide:
 
-| Setting | Mean relative HPWL | Mean passes | Mean time |
-| --- | --- | --- | --- |
-| `rounds` 20, `min_gain` 0.0001, `candidates` 64, `ism_window` 16 | 0.99671 | 14.8 | 30.4 s |
-| `rounds` 40, `min_gain` 0 | 0.99681 | 40.0 | 63.0 s |
-| `rounds` 20, `min_gain` 0.0001, `candidates` 64 | 0.99702 | 14.8 | 38.3 s |
-| `rounds` 20, `min_gain` 0.0001, `ism_window` 16 | 0.99713 | 14.8 | 31.3 s |
-| `rounds` 20, `min_gain` 0.0001 | 0.99743 | 14.2 | 21.5 s |
-| `min_gain` 0.0001 (`rounds` 10) | 0.99805 | 10.0 | 16.0 s |
+The six combinations are on the same page.
 
 The least HPWL is `rounds` 20, `min_gain` 0.0001, `candidates` 64, `ism_window` 16 (0.33 percent under the base setting; per design 0.99624, 0.99836, 0.99661 and 0.99560), within 0.01 percent of 40 passes without a stop at half the time. It is the measured alternative and not the default (owner decision above). The cost is a `detailed` step two to ten times as long at different loads (bigblue4 70 s to 276 s, about 4 times; bigblue2 13 s to 136 s, about 10 times, at load 63). If quality is preferred over time later, set these four knobs; `min_gain` 0.0005 alone gives 0.1 percent for 1.1 times the time of the base setting.
 

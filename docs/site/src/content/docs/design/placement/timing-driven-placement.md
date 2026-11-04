@@ -45,59 +45,13 @@ The netlists are those of `cargo xtask bench ref-synth` (`out/designs/<name>/net
 
 *`ibex-small`* (14 019 cells, one clock of 17.5 ns). Off: 268 iterations, 0.9 s, WNS -4874.0 ps, TNS -583 046 ps, HPWL 476 647 955 DBU. The overflow is 0.87 at iteration 10, 0.61 at 100, 0.47 at 130, 0.31 at 170, 0.20 at 210 and 0.0998 at the end. With `start_iter` 500 (the papers' count) and `start_overflow` 1 no update runs (`PLC0803`) and the result equals off.
 
-| `start_overflow` | `weight_max` | First | Updates | Iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|---|---|
-| 1 (iteration 1) | 3 | 1 | 18 | 265 | +30.6 % | +42.9 % | +2.83 % |
-| 0.6 | 3 | 103 | 12 | 269 | +26.8 % | +45.7 % | +2.94 % |
-| 0.6 | 5 | 103 | 12 | 268 | +28.6 % | +47.7 % | +5.45 % |
-| 0.6 | 10 | 103 | 12 | 271 | +35.4 % | +49.0 % | +9.43 % |
-| 0.55 | 3 | 115 | 11 | 272 | +26.4 % | +46.6 % | +3.10 % |
-| 0.55 | 5 | 115 | 11 | 271 | +29.8 % | +49.1 % | +5.46 % |
-| **0.5** | **3** | 126 | 10 | 271 | +26.5 % | +44.9 % | +2.87 % |
-| 0.5 | 5 | 126 | 10 | 270 | +31.8 % | +51.4 % | +5.46 % |
-| 0.5 | 10 | 126 | 11 | 276 | +35.8 % | +53.2 % | +9.92 % |
-| 0.45 | 3 | 138 | 9 | 272 | +22.7 % | +41.7 % | +2.87 % |
-| 0.45 | 5 | 138 | 9 | 272 | +28.5 % | +46.7 % | +5.73 % |
-| 0.4 | 3 | 150 | 9 | 271 | +17.6 % | +38.8 % | +2.85 % |
-| 0.4 | 5 | 150 | 9 | 272 | +23.2 % | +42.8 % | +5.60 % |
-| 0.4 | 10 | 150 | 9 | 276 | +26.3 % | +44.8 % | +9.46 % |
-| 0.3 | 3 | 176 | 7 | 274 | +23.8 % | +43.2 % | +2.30 % |
-| 0.3 | 5 | 176 | 7 | 276 | +26.4 % | +46.5 % | +4.69 % |
-| 0.3 | 10 | 176 | 8 | 282 | +24.4 % | +44.6 % | +8.42 % |
-| 0.2 | 3 | 213 | 5 | 276 | +18.7 % | +35.1 % | +1.36 % |
-| 0.2 | 5 | 213 | 5 | 281 | +22.2 % | +39.4 % | +2.77 % |
-| 0.2 | 10 | 213 | 5 | 287 | +23.1 % | +41.4 % | +4.85 % |
-| 0.5, `interval` 5 | 3 | 126 | 29 | 270 | +27.0 % | +47.4 % | +3.74 % |
-| 1, `start_iter` 100 | 5 | 100 | 12 | 269 | +28.7 % | +48.4 % | +5.09 % |
+The table of the 22 settings is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-on-the-pinned-designs).
 
 The time of `place.global` with the weights is in "Runtime" below. The slacks stay far from the wire-free slacks of the pinned designs page (-0.27 ns worst): most endpoints are late with or without the weights.
 
 *`cdc-fifo-gray`* (306 cells, two clocks of 2.4 and 3.0 ns in separate clock groups). Off: 208 iterations, 0.1 s, WNS -444.9 ps, TNS -24 066.2 ps, HPWL 5 773 625 DBU. The overflow is 0.71 at iteration 10, 0.51 at 60, 0.36 at 100, 0.20 at 150 and 0.099 at the end. With `start_iter` 500 no update runs (`PLC0803`).
 
-| `start_overflow` | `weight_max` | First | Updates | Iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|---|---|
-| 1 (iteration 1) | 3 | 1 | 15 | 217 | +22.5 % | +24.3 % | +0.80 % |
-| 0.6 | 3 | 39 | 12 | 208 | +24.1 % | +27.1 % | +4.00 % |
-| 0.6 | 5 | 39 | 12 | 210 | +30.9 % | +32.2 % | +7.55 % |
-| 0.6 | 10 | 39 | 13 | 222 | +35.3 % | +36.2 % | +14.88 % |
-| 0.55 | 3 | 52 | 11 | 210 | +24.4 % | +27.2 % | +2.59 % |
-| 0.55 | 5 | 52 | 11 | 213 | +31.9 % | +35.9 % | +8.82 % |
-| **0.5** | **3** | 64 | 10 | 205 | +23.4 % | +24.1 % | +3.29 % |
-| 0.5 | 5 | 64 | 11 | 223 | +31.5 % | +35.0 % | +11.00 % |
-| 0.5 | 10 | 64 | 11 | 224 | +28.1 % | +29.9 % | +13.95 % |
-| 0.45 | 3 | 75 | 10 | 212 | +23.6 % | +25.4 % | +0.74 % |
-| 0.45 | 5 | 75 | 10 | 222 | +20.4 % | +26.9 % | +8.03 % |
-| 0.4 | 3 | 89 | 9 | 214 | +17.6 % | +18.4 % | +2.63 % |
-| 0.4 | 5 | 89 | 10 | 227 | +25.5 % | +26.9 % | +3.83 % |
-| 0.4 | 10 | 89 | 10 | 224 | +28.0 % | +31.0 % | +12.84 % |
-| 0.3 | 3 | 120 | 7 | 216 | +13.8 % | +14.1 % | +0.40 % |
-| 0.3 | 5 | 120 | 7 | 221 | +14.4 % | +18.4 % | +2.48 % |
-| 0.3 | 10 | 120 | 8 | 229 | +25.3 % | +27.0 % | +11.63 % |
-| 0.2 | 3 | 153 | 4 | 211 | +10.2 % | +14.1 % | -0.84 % |
-| 0.2 | 5 | 153 | 5 | 220 | +12.9 % | +14.1 % | +6.44 % |
-| 0.2 | 10 | 153 | 6 | 233 | +19.7 % | +19.2 % | +6.17 % |
-| 0.5, `interval` 5 | 3 | 64 | 30 | 212 | +18.1 % | +19.1 % | +3.43 % |
-| 1, `start_iter` 100 | 5 | 100 | 8 | 217 | +18.8 % | +23.1 % | +3.10 % |
+The table of the 22 settings is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-on-the-pinned-designs).
 
 *The choice of `start_overflow`.* On both designs the slack gain is about flat from a start at iteration 1 down to 0.5 (`weight_max` 3: `ibex-small` WNS +26.4 % to +30.6 %, TNS +42.9 % to +46.6 %; `cdc-fifo-gray` WNS +22.5 % to +24.4 %, TNS +24.1 % to +27.2 %); the best WNS of the `weight_max` 3 rows is `ibex-small` at iteration 1 (+30.6 %). 0.45 is not distinguishable from 0.5 (`ibex-small` +22.7 % WNS, `cdc-fifo-gray` +23.6 %), and the gain drops from 0.4 down (`weight_max` 3: `ibex-small` WNS +17.6 % to +23.8 %, `cdc-fifo-gray` +10.2 % to +17.6 %). An earlier start costs time (18 updates at iteration 1 against 10 at 0.5 on `ibex-small`) and does not change the wirelength cost. 0.5 is a late start that keeps the gain of the earliest on both designs, so it is the default. Two designs and one seed each: neighbouring rows are within the spread, so the measurement places the start between 0.6 and 0.45, not at 0.5 exactly. This agrees with the reason of the papers: the start waits until the cells are spread, and the overflow says when that is, whatever the length of the run. `interval` 5 in place of 15 gives about the same slack on `ibex-small` (+27.0 % WNS, +47.4 % TNS) and less on `cdc-fifo-gray` (+18.1 %, +19.1 %) for three times the updates, so the papers' 15 stays.
 
@@ -109,38 +63,19 @@ The logs of this section are in `.scratch/experiments/td-runtime/`.
 
 *Where one update spends its time.* One update on `ibex-small` at the defaults, timed by hand in a dev build (stopwatch around each step, CPU time summed over the threads inside the forward pass), with the incremental update and `timing.grain` 1024:
 
-| Step | Time |
-|---|---|
-| Timer build (once per run: graph, constraints, library, wire model) | 49 ms |
-| Positions into the buffer | 1 ms |
-| `locations_changed`: loads of 14 540 nets | 5 ms |
-| `locations_changed`: wire model of every net (Steiner trees, RC trees, pi models, Elmore delays) | 12 ms |
-| Forward pass (51 714 vertices in 113 levels) | 1.26 s |
-| Endpoint checks (2482 endpoints) | 1 ms |
-| Backward pass | 13 ms |
-| Net slack and criticality | 1 ms |
+The table of the steps is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-runtime).
 
 The forward pass is all of it, and it ran on one thread: the CPU time inside its vertex evaluations (1.42 s, half in the effective-capacitance solves of the cell arcs, 149 696 of them, and half in the sink delays of the net arcs) was the wall time. A level has about 460 vertices on average and `timing.grain` was 1024, so most levels were one chunk. The Steiner trees and the wire model are parallel per net and cost 1 % of the update.
 
 *The choice of the update and the grain.* `place.global` on `ibex-small` at the defaults (dev build, best of three runs, logs `grain-sweep-ibex-small.log` and `grain-mode-reps-ibex-small.log`), with the incremental update and with the full update after `locations_changed`:
 
-| `timing.grain` | Incremental | Full |
-|---|---|---|
-| 1024 | 13.8 s | 13.5 s |
-| 256 | 9.8 s | 9.6 s |
-| 64 | 5.0 s | 4.8 s |
-| 16 | 3.3 s | 3.1 s |
-| 4 | 3.0 s | 2.8 s |
-| 1 | 3.0 s | 2.8 s |
+The table of the grains is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-runtime).
 
 The rows at 1024 and 256 are one run each. The grain is the whole gain; the full update is 0.2 s faster than the incremental one at every grain (about 20 ms per update: the frontier bookkeeping of 51 714 vertices, with no early stop to pay for it). `timing.grain` is 4, the largest grain on the flat part of the curve (1 is as fast; see [Timing engine](/design/timing/timing-engine/)), and the weigher runs `update_full`. Neither changes a bit: the passes are grain-invariant and the incremental update equals the full one.
 
 *Before and after.* `place.global` at the defaults (`start_overflow` 0.5, `weight_max` 3, `interval` 15), release builds of `b31114c5` (before: the incremental update at `timing.grain` 1024) and of the current code (after), `measure_timing_driven` with `SC_TD_DELAY_CALC=correlate`. The host was shared and its load went from 9 to 145 during the runs, so each figure is the best of 15 runs per design and side (`before-after-2dp.log`: 60 runs with the weights on and 60 with them off); the slower runs are load, not the method.
 
-| Design | Updates | Off | On, before | On, after | Per update, before | Per update, after |
-|---|---|---|---|---|---|---|
-| `ibex-small` | 10 | 1.01 s | 12.76 s (12.6 times off) | 2.72 s (2.7 times off) | 1.18 s | 0.17 s |
-| `cdc-fifo-gray` | 10 | 0.07 s | 0.36 s (5.1 times off) | 0.14 s (2.0 times off) | 29 ms | 7 ms |
+The table is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-runtime).
 
 All 60 runs with the weights on gave the same WNS, TNS, HPWL and iterations per design before and after. DREAMPlace 4.0 reports about 5 times the runtime of placement without timing ("we roughly take 5 times runtime", [@dp4-23, p. 3384]); here it is 2.7 times on `ibex-small` and 2.0 times on `cdc-fifo-gray`. At about 0.17 s per update on `ibex-small`, an earlier start (18 updates at iteration 1) or `interval` 5 (29 updates) now costs a few seconds, not tens.
 
@@ -150,42 +85,17 @@ All 60 runs with the weights on gave the same WNS, TNS, HPWL and iterations per 
 
 *Few violating paths (P = 4800 ps).* 6000 cells; off: WNS -431.7 ps, TNS -25 615.9 ps, HPWL 145 457 988 DBU, 225 iterations. The first update is at iteration 106 at `start_overflow` 0.5 (53 at 0.7, 144 at 0.3, 172 at 0.2).
 
-| Setting | Updates | Iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|
-| `weight_max` 2 | 9 | 226 | +22.1 % | +77.4 % | +1.33 % |
-| `weight_max` 3 (default) | 9 | 229 | +47.5 % | +88.1 % | +2.08 % |
-| `weight_max` 5 | 9 | 229 | +42.9 % | +86.6 % | +3.22 % |
-| `weight_max` 10 | 9 | 231 | +60.5 % | +95.2 % | +4.17 % |
-| `weight_max` 30 | 9 | 234 | +64.3 % | +95.1 % | +4.97 % |
-| `weight_max` 100, 1000 and no bound | 9 | 236 | +84.4 % | +98.9 % | +5.18 % |
-| `alpha` 0.2 | 9 | 229 | +47.5 % | +87.5 % | +1.93 % |
-| `alpha` 0.8 | 9 | 229 | +48.6 % | +87.9 % | +2.63 % |
-| `interval` 5 | 25 | 228 | +45.0 % | +88.1 % | +2.57 % |
-| `start_overflow` 1 (iteration 1) | 16 | 228 | +50.0 % | +85.8 % | +1.45 % |
-| `start_overflow` 0.7 | 12 | 227 | +37.7 % | +76.1 % | +1.54 % |
-| `start_overflow` 0.3 | 6 | 229 | +11.8 % | +69.4 % | +2.02 % |
-| `start_overflow` 0.2 | 5 | 233 | +14.5 % | +63.8 % | +1.56 % |
+The table of the settings is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-on-a-generated-design).
 
 Other sizes with the defaults, P chosen so that a few paths violate:
 
-| Cells | P (ps) | Off: WNS, TNS, HPWL, iterations | On: WNS, TNS, HPWL, iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|---|
-| 3000 | 4800 | -411.2 ps, -7856 ps, 53 756 345, 207 | -319.8 ps, -2044 ps, 54 758 190, 213 | +22.2 % | +74.0 % | +1.86 % |
-| 6000 | 4800 | -431.7 ps, -25 616 ps, 145 457 988, 225 | -226.8 ps, -3053 ps, 148 485 642, 229 | +47.5 % | +88.1 % | +2.08 % |
-| 12 000 | 5600 | -264.1 ps, -3741 ps, 377 900 140, 258 | +51.1 ps, 0 ps, 378 207 802, 260 | meets | meets | +0.08 % |
+The table of the three sizes is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-on-a-generated-design).
 
 With P = 6000 ps the 12 000-cell design meets timing (WNS +135.9 ps) and the run with the knob on gives the same HPWL and the same slacks as off, through 9 updates in which no weight changes.
 
 *Most paths violate.* Where the clock is so tight that most endpoints fail, the weights say that everything is critical. 6000 cells at P = 4000 ps, off: WNS -1231.7 ps, TNS -472 080 ps, 225 iterations; on: WNS -5.0 %, TNS +1.1 %, HPWL +2.18 %, 249 iterations. 12 000 cells at P = 4800 ps, off: WNS -1064.1 ps, TNS -434 983 ps, 258 iterations; on: WNS +21.0 %, TNS +35.3 %, HPWL +4.86 %, 274 iterations. 3000 cells at P = 4000 ps, off: WNS -1211.2 ps, TNS -226 539 ps, HPWL 53 756 345, 207 iterations:
 
-| `weight_max` | Updates | Iterations | WNS | TNS | HPWL |
-|---|---|---|---|---|---|
-| 3 (default) | 10 | 231 | -1.5 % | +1.9 % | +2.08 % |
-| 5 | 11 | 245 | +1.8 % | +3.2 % | +4.08 % |
-| 10 | 12 | 264 | +4.1 % | +5.0 % | +6.60 % |
-| 100 | 16 | 329 | +7.0 % | +6.3 % | +11.64 % |
-| 1000 | 19 | 373 | +11.0 % | +9.9 % | +17.67 % |
-| no bound | 34 | 586 | -3.8 % | -26.0 % | +81.09 % |
+The table is on [Placement on sky130 designs](/benchmarks/placement-sky130/#timing-driven-placement-on-a-generated-design).
 
 *Preconditioner.* The 6000-cell design at P = 4800 ps with the number of nets in place of the sum of their weights in the preconditioner (a build with `Solver::weights` passing no weights to `incident_weight`, log `gen6000-4800-netcount-precond.log`): at `weight_max` 3, WNS +48.0 %, TNS +85.7 %, HPWL +2.25 %, 232 iterations (the weighted one: +47.5 %, +88.1 %, +2.08 %, 229); at `weight_max` 1000, WNS +69.2 %, TNS +95.5 %, HPWL +6.16 %, 251 iterations (the weighted one: +84.4 %, +98.9 %, +5.18 %, 236). The weighted sum is neutral for small weights and keeps the large ones from costing slack and wirelength, which is the reason the paper gives for it (section III-D, [@dp4-22, p. 942]).
 

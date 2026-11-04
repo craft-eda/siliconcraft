@@ -39,29 +39,11 @@ The figure groups five nodes. Pick a change to see which nodes still share a mas
 - The unit delay is a relative scale only; no timing-driven result in this repository depends on its value, so it stays `proposed`.
 - Masters per benchmark (nodes, masters, nodes per master, nodes with an odd width or height):
 
-| Benchmark | Nodes | Masters | Nodes per master | Odd-size nodes |
-| --- | --- | --- | --- | --- |
-| adaptec1 | 211447 | 14061 | 15.04 | 103840 / 11.50 |
-| adaptec2 | 255023 | 20594 | 12.38 | 105627 / 9.20 |
-| adaptec3 | 451650 | 31830 | 14.19 | 240347 / 17.18 |
-| adaptec4 | 496045 | 24176 | 20.52 | 266754 / 29.29 |
-| bigblue1 | 278164 | 13681 | 20.33 | 135096 / 7.20 |
-| bigblue2 | 557866 | 16219 | 34.40 | 328255 / 4.81 |
-| bigblue3 | 1096812 | 19526 | 56.17 | 613806 / 44.52 |
-| bigblue4 | 2177353 | 50244 | 43.34 | 1224892 / 92.78 |
+The table is on [ISPD 2005 Bookshelf load](/benchmarks/ispd2005-bookshelf/#masters).
 
 - Load through `io.read_bookshelf`, measured with `cargo xtask bench ispd2005 --load` on the same benchmarks (`nix develop .#bench`, two runs, optimised build, nodes and nets as read, library built with default knobs). The time covers reading, grouping, building the synthetic library and loading the design. The peak resident set size over all eight loads in one process was 7629948 KiB (7.28 GiB, `VmHWM`, load average 23 to 30), and bigblue4 alone peaks at 7631104 KiB (7.28 GiB), so the largest of the eight sets the peak (see "Library build cost" for the figures before arc records were shared). The host has 61.9 GiB of RAM (`MemTotal` in `/proc/meminfo`) and 16 cores. The time columns below come from earlier runs with the eager validator (see "Library build cost"). Whether a CI runner has the memory for it stays open.
 
-| Benchmark | Nodes | Terminals | Nets | Pins | Rows | Load time (s), run 1 / run 2 |
-| --- | --- | --- | --- | --- | --- | --- |
-| adaptec1 | 211447 | 543 | 221142 | 944053 | 890 | 10.15 / 11.50 |
-| adaptec2 | 255023 | 566 | 266009 | 1069482 | 1170 | 9.33 / 9.20 |
-| adaptec3 | 451650 | 723 | 466758 | 1875039 | 1944 | 19.72 / 17.18 |
-| adaptec4 | 496045 | 1329 | 515951 | 1912420 | 1944 | 34.73 / 29.29 |
-| bigblue1 | 278164 | 560 | 284479 | 1144691 | 890 | 12.60 / 7.20 |
-| bigblue2 | 557866 | 23084 | 577235 | 2122282 | 1566 | 7.29 / 4.81 |
-| bigblue3 | 1096812 | 1293 | 1123170 | 3833218 | 2316 | 158.44 / 44.52 |
-| bigblue4 | 2177353 | 8170 | 2229886 | 8900078 | 2694 | 306.12 / 92.78 |
+The table of nodes, terminals, nets, pins, rows and load times of the eight benchmarks is on [ISPD 2005 Bookshelf load](/benchmarks/ispd2005-bookshelf/#load).
 
 The times vary a lot between runs on this shared machine (bigblue4: 306 s and 93 s), so they are an order of magnitude only. Load time does not grow with size alone (bigblue2 loads faster than adaptec1).
 
@@ -75,10 +57,7 @@ The times vary a lot between runs on this shared machine (bigblue4: 306 s and 93
 - Memory: every synthetic arc has the same delay, so `build_synthetic` makes one table record and one fit record and every arc points to them (`Arc` in `TimingArc`). The `.sclib` bytes do not change, because the file stores the records inline per arc; `tests/it/synthetic_bytes.rs` pins the bytes of the generated design and of a small Liberty library, and the Liberty pin was taken from the build before this change. The Liberty build shares equal records with `ArcInterner` (first seen wins, compared by body bytes), takes its digest from the header like the synthetic build, and `encode` serialises the body into the output buffer, so it holds one copy of the file and not two.
 - Evidence: bigblue4 has 50244 masters and 5585022 arcs; before sharing the library alone took about 4.4 GiB (7.05 GiB resident after the build against 2.7 GiB before it) and the encoded file is 1.29 GB. Peak resident set size, `--only`, optimised build, same host (61.9 GiB, 16 cores), one run each for the after column (load average 30 to 37 for bigblue4 and 34 to 36 for adaptec1); the before column comes from earlier runs at load averages between 20 and 56 that were not recorded per run:
 
-| Benchmark | Before: peak RSS, load time | After: peak RSS, load time |
-| --- | --- | --- |
-| adaptec1 | 1963900 KiB (1.87 GiB), 1.99 s | 1033244 KiB (0.99 GiB), 2.11 s |
-| bigblue4 | 11602276 KiB (11.1 GiB), 17.8 s | 7631104 KiB (7.28 GiB), 32.7 s |
+The before and after figures of the two benchmarks are on [ISPD 2005 Bookshelf load](/benchmarks/ispd2005-bookshelf/#library-build).
 
   The times are not controlled, so only the memory figures are evidence of the change: three runs after the change gave bigblue4 peaks of 7590804, 7631104 and (all eight in one process) 7629948 KiB, and times of 22.6 s (load average 50), 27.2 s and 32.7 s, which follow the machine load. The bigblue4 synthetic path does not use `ArcInterner` (it builds one record and points every arc at it), so its time change comes from load, not from the interner.
 
