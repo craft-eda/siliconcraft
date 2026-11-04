@@ -30,7 +30,7 @@ The font is one local file, about 234 KiB, shared by all pages. It uses `font-di
 so text remains visible while the font loads. The header references the canonical SVG
 directly; the build emits the font and icon assets with content hashes.
 
-The site's Markdown processor is Satteri, which parses the math syntax itself (`features.math`). So `remark-math` and `rehype-katex`, which are plugins of the unified pipeline, are not used: `src/plugins/math.ts` turns the parsed math nodes into the output of the `katex` package (`output: "htmlAndMathml"`), the same renderer `rehype-katex` calls. KaTeX renders synchronously and in the build, has no runtime script, and `katex` is already in the dependency tree through Mermaid. MathJax needs a larger runtime or a Node renderer for the same result. The plugin fails the build on invalid TeX, on a `$` in text outside code, and on inline math that reads like prose (an accidental `$` pair).
+The site's Markdown processor is Satteri, which parses the math syntax itself (`features.math`). So `remark-math` and `rehype-katex`, which are plugins of the unified pipeline, are not used: `src/plugins/math.ts` turns the parsed math nodes into the output of the `katex` package (`output: "htmlAndMathml"`), the same renderer `rehype-katex` calls. KaTeX renders synchronously and in the build, has no runtime script, and Mermaid already depends on an older `katex`. MathJax needs a larger runtime or a Node renderer for the same result. The plugin fails the build on invalid TeX, on a `$` in text outside code, and on inline math that reads like prose (an accidental `$` pair).
 
 ## What would change this
 

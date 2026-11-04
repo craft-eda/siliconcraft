@@ -33,7 +33,7 @@ export function renderMath(tex: string, display: boolean): string {
 
 /** Why inline math is not math, or `undefined`. An accidental pair of dollar signs, as in
  *  `$A and $B`, wraps text that starts or ends with a space or holds a bare English word (a word of
- *  three letters or more between spaces; a word in a command, as `\mathrm{items}`, is not bare). */
+ *  three letters or more at either end or next to a space; a word in a command, as `\mathrm{items}`, is not bare). */
 export function notMath(tex: string): string | undefined {
   if (tex.trim() === "") return "it is empty";
   if (tex !== tex.trim()) return "it starts or ends with a space, so it reads like prose";

@@ -78,8 +78,8 @@ $$
 - Math is for formulas: an equation, an inequality, a bound such as $O(n \log n)$, a power such as $2^{k-1}$, a fit or a delay equation. Code is for knob names, identifiers, commands, file names, literals and expressions of the source code (`a ^ b` on bits, `x << 3`, `logic_opt.recipes`, `$SC_SKY130_HD`).
 - Name a word in a formula with `\mathrm{...}`, a subscript with `_{...}`, and use `\le`, `\ge`, `\cdot`, `\lvert x \rvert` (not a bare `|`, which splits a table cell).
 - KaTeX renders the formulas when the site is built, with MathML for screen readers. The page reads without JavaScript, in both themes, and the fonts come from the site. Invalid TeX fails the site build with the file and the formula.
-- A dollar sign that is not math (a shell variable, a price) goes in a code span. A `$` in the text outside code fails the site build, and so does inline math that reads like prose (it starts or ends with a space, or holds a word of three letters or more between spaces), which is what an accidental pair such as `$A and $B` looks like. Both checks are tested in `docs/site/test/math.test.ts`.
-- In MDX, `{` starts an expression: put a formula with braces in a `.md` page, or use a form without them.
+- A dollar sign that is not math (a shell variable, a price) goes in a code span. A `$` in the text outside code fails the site build, and so does inline math that reads like prose (it starts or ends with a space, or is a word of three letters or more, or has one next to a space), which is what an accidental pair such as `$A and $B` looks like. Both checks are tested in `docs/site/test/math.test.ts`.
+- Formulas with braces work in MDX pages too. A `{` or `<` in prose outside math starts markup in MDX.
 
 ## Style
 
