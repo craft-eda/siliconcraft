@@ -19,7 +19,8 @@ use sc_db::{
 use sc_view::timing::{AnalysisId, Check, Digest32, TimingRequest, TimingUnavailable};
 use sc_view::{
     ObjectId, ObjectKind, RequestId,
-    client::{Client, ClientEvent, LocalTarget, ViewReply},
+    client::{Client, ClientEvent, DisplayRequest, LocalTarget, ViewReply},
+    error::{ErrorKind, ViewError},
     limits::Limits,
     request::{AcquireLatest, LayerKind, PropertiesQuery, Request, TileQuery, TimingQuery, Undo},
     response::{Property, PropertyMaster, PropertyOrientation, PropertyStatus},
@@ -160,6 +161,45 @@ fn checkpoint(path: &Path, library_path: &Path, constrained: bool) -> u32 {
     );
     instance.raw()
 }
+/// Admission is nonblocking by contract: `submit` takes the shared queue (and the lease
+/// record) with `try_lock`, so it answers `Busy` while the client worker holds them for
+/// a moment. The caller tries again at once; it never sleeps.
+trait SubmitReady {
+    fn submit_ready(&mut self, request: &Request) -> Result<RequestId, ViewError>;
+    fn submit_view_ready(
+        &mut self,
+        view: &DisplayRequest,
+        request: &Request,
+    ) -> Result<RequestId, ViewError>;
+}
+impl SubmitReady for Client {
+    fn submit_ready(&mut self, request: &Request) -> Result<RequestId, ViewError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.submit(request) {
+                Err(error) if error.kind == ErrorKind::Busy && Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
+                other => return other,
+            }
+        }
+    }
+    fn submit_view_ready(
+        &mut self,
+        view: &DisplayRequest,
+        request: &Request,
+    ) -> Result<RequestId, ViewError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.submit_view(view, request) {
+                Err(error) if error.kind == ErrorKind::Busy && Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
+                other => return other,
+            }
+        }
+    }
+}
 fn wait(client: &mut Client, id: RequestId) -> Result<ViewReply, sc_view::client::ClientError> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -286,7 +326,7 @@ fn observation_query_local_real_service_round_trip() {
     let session = hello.status.session;
     let key = hello.status.key.unwrap();
     let id = client
-        .submit(&Request::ObservationsQuery(
+        .submit_ready(&Request::ObservationsQuery(
             sc_view::observation::ObservationsQuery {
                 session,
                 after: 0,
@@ -304,7 +344,7 @@ fn observation_query_local_real_service_round_trip() {
         sc_view::observation::ObservedStepState::Idle
     );
     let id = client
-        .submit(&Request::CommandRequest(sc_view::request::CommandRequest {
+        .submit_ready(&Request::CommandRequest(sc_view::request::CommandRequest {
             expected: key,
             registry_id: "place.check".into(),
             params: serde_json::json!({"require":"report"}),
@@ -339,7 +379,7 @@ fn observation_query_local_real_service_round_trip() {
     let mut high = 0;
     loop {
         let id = client
-            .submit(&Request::ObservationsQuery(
+            .submit_ready(&Request::ObservationsQuery(
                 sc_view::observation::ObservationsQuery {
                     session,
                     after,
@@ -480,7 +520,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         assert_eq!(hello.limits.lease_per_client, 2);
         let display = if live {
             let id = client
-                .submit(&Request::AcquireLatest(AcquireLatest {}))
+                .submit_ready(&Request::AcquireLatest(AcquireLatest {}))
                 .unwrap();
             let ViewReply::Lease(lease) = wait(&mut client, id).unwrap() else {
                 panic!("missing initial live lease")
@@ -501,7 +541,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             })
         };
         let id = client
-            .submit(&query(initial, "db.stats", serde_json::json!({})))
+            .submit_ready(&query(initial, "db.stats", serde_json::json!({})))
             .unwrap();
         let ViewReply::Command(stats) = wait(&mut client, id).unwrap() else {
             panic!("missing query command")
@@ -516,7 +556,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         assert_eq!(data.output["modules"], 1);
         let export = directory.path().join("query a';$().def");
         let id = client
-            .submit(&query(
+            .submit_ready(&query(
                 initial,
                 "io.write_def",
                 serde_json::json!({"out":export,"def_version":"5.8"}),
@@ -544,7 +584,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         let constraints = directory.path().join("clock a';$().sdc");
         std::fs::write(&constraints, "create_clock -name test_clock -period 10\n").unwrap();
         let id = client
-            .submit(&query(
+            .submit_ready(&query(
                 initial,
                 "io.read_sdc",
                 serde_json::json!({"files":[constraints]}),
@@ -575,7 +615,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             let deadline = Instant::now() + Duration::from_secs(5);
             let replacement = loop {
                 let id = client
-                    .submit(&Request::AcquireLatest(AcquireLatest {}))
+                    .submit_ready(&Request::AcquireLatest(AcquireLatest {}))
                     .unwrap();
                 let ViewReply::Lease(lease) = wait(&mut client, id).unwrap() else {
                     panic!("missing candidate lease")
@@ -585,7 +625,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
                     break lease;
                 }
                 let id = client
-                    .submit(&Request::ReleaseLease(sc_view::request::ReleaseLease {
+                    .submit_ready(&Request::ReleaseLease(sc_view::request::ReleaseLease {
                         lease: lease.lease,
                         key: lease.key,
                     }))
@@ -609,11 +649,11 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
                     max_records: 8,
                 })
             };
-            let old_id = client.submit(&tile_request(&old_lease)).unwrap();
+            let old_id = client.submit_ready(&tile_request(&old_lease)).unwrap();
             let old_reply = wait(&mut client, old_id).unwrap();
             assert!(client.accept(&old_display, old_id, &old_reply));
             let id = client
-                .submit_view(&candidate, &tile_request(&replacement))
+                .submit_view_ready(&candidate, &tile_request(&replacement))
                 .unwrap();
             let candidate_reply = wait(&mut client, id).unwrap();
             assert!(client.accept(&candidate, id, &candidate_reply));
@@ -629,11 +669,11 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             assert!(!client.view_is_valid(&old_display));
             assert!(client.view_is_valid(&candidate));
             assert!(!client.accept(&candidate, old_id, &old_reply));
-            let id = client.submit(&tile_request(&replacement)).unwrap();
+            let id = client.submit_ready(&tile_request(&replacement)).unwrap();
             let reply = wait(&mut client, id).unwrap();
             assert!(client.accept(&candidate, id, &reply));
             let id = client
-                .submit(&query(current, "db.stats", serde_json::json!({})))
+                .submit_ready(&query(current, "db.stats", serde_json::json!({})))
                 .unwrap();
             let ViewReply::Command(after) = wait(&mut client, id).unwrap() else {
                 panic!("missing query after mutation")
@@ -657,7 +697,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             );
             let stale_export = directory.path().join("stale.def");
             let id = client
-                .submit(&query(
+                .submit_ready(&query(
                     initial,
                     "io.write_def",
                     serde_json::json!({"out":stale_export,"def_version":"5.8"}),
@@ -763,7 +803,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     assert_eq!(hello.timing.configuration.is_some(), constrained);
     let configuration = hello.timing.configuration;
     let id = client
-        .submit(&Request::AcquireLatest(AcquireLatest {}))
+        .submit_ready(&Request::AcquireLatest(AcquireLatest {}))
         .unwrap();
     let ViewReply::Lease(lease) = wait(&mut client, id).unwrap() else {
         panic!("missing lease")
@@ -780,7 +820,7 @@ fn checkpoint_roundtrip(constrained: bool) {
         layers: vec![LayerKind::Die, LayerKind::Instances],
         max_records: 8,
     });
-    let id = client.submit(&query).unwrap();
+    let id = client.submit_ready(&query).unwrap();
     let value = wait(&mut client, id).unwrap();
     assert!(client.accept(&display, id, &value));
     let ViewReply::Tile(tile) = value else {
@@ -797,7 +837,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     assert_eq!(tile.records[1].object, Some(object));
     assert_eq!(tile.records[1].coordinates, [13, 29, 23, 34]);
     let id = client
-        .submit(&Request::PropertiesQuery(PropertiesQuery {
+        .submit_ready(&Request::PropertiesQuery(PropertiesQuery {
             lease: lease.lease,
             key: lease.key,
             object,
@@ -823,7 +863,7 @@ fn checkpoint_roundtrip(constrained: bool) {
         ]
     );
     let id = client
-        .submit(&Request::Undo(Undo {
+        .submit_ready(&Request::Undo(Undo {
             expected: hello.status.command_state.unwrap(),
         }))
         .unwrap();
@@ -836,7 +876,7 @@ fn checkpoint_roundtrip(constrained: bool) {
         params: serde_json::json!({"literal":"source","nested":[{"a":true}]}),
         knob_overrides: std::collections::BTreeMap::new(),
     });
-    let id = client.submit(&command).unwrap();
+    let id = client.submit_ready(&command).unwrap();
     drop(command);
     let ViewReply::Command(command_error) = wait(&mut client, id).unwrap() else {
         panic!("missing checked command response")
@@ -853,7 +893,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     assert_eq!(data.diagnostics[0].code().as_str(), "API0001");
     assert!(data.diagnostics[0].message.contains("unknown field"));
     let id = client
-        .submit(&Request::TimingQuery(TimingQuery {
+        .submit_ready(&Request::TimingQuery(TimingQuery {
             lease: lease.lease,
             key: lease.key,
             query: sc_view::timing::TimingRequest::Availability,
@@ -895,7 +935,7 @@ fn checkpoint_roundtrip(constrained: bool) {
             ),
         ] {
             let id = client
-                .submit(&Request::TimingQuery(TimingQuery {
+                .submit_ready(&Request::TimingQuery(TimingQuery {
                     lease: lease.lease,
                     key: lease.key,
                     query: TimingRequest::Endpoints {
@@ -915,7 +955,7 @@ fn checkpoint_roundtrip(constrained: bool) {
             assert!(error.message.contains(detail));
         }
         let id = client
-            .submit(&Request::TimingQuery(TimingQuery {
+            .submit_ready(&Request::TimingQuery(TimingQuery {
                 lease: lease.lease,
                 key: lease.key,
                 query: TimingRequest::Summary {
@@ -935,7 +975,7 @@ fn checkpoint_roundtrip(constrained: bool) {
             vec![TimingUnavailable::BoundedAnalysisUnsupported]
         );
         let id = client
-            .submit(&Request::TimingQuery(TimingQuery {
+            .submit_ready(&Request::TimingQuery(TimingQuery {
                 lease: lease.lease,
                 key: lease.key,
                 query: TimingRequest::Summary {
