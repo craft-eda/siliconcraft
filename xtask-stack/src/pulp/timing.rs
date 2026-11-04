@@ -235,6 +235,9 @@ pub(crate) struct TimingRow {
     /// The warning lines of `OpenSTA`, recorded and not fatal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opensta_warnings: Vec<String>,
+    /// The setup slack of each endpoint in the two timers at the period of the variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_compare: Option<super::endpoints::EndpointCompare>,
     /// The outcome of each timing step that ran, by step name (`timing_estimate`, ...). Absent:
     /// not measured (files before the field have none). The status of the row is that of the
     /// synthesis flow, never of these.
@@ -449,8 +452,8 @@ fn base_steps(
     ]
 }
 
-fn report_params(out_dir: &str) -> serde_json::Value {
-    serde_json::json!({"out_dir": out_dir, "paths": 1, "digits": 4, "fanout": false, "cap": false,
+fn report_params(out_dir: &str, paths: u64) -> serde_json::Value {
+    serde_json::json!({"out_dir": out_dir, "paths": paths, "digits": 4, "fanout": false, "cap": false,
                    "nets": false, "slack_bins": []})
 }
 
@@ -465,9 +468,24 @@ pub(crate) fn flow_text(
     sdc: &Path,
     out_dir: &str,
 ) -> Result<String> {
+    flow_text_paths(sclibs, netlist, sdc, out_dir, 1)
+}
+
+/// [`flow_text`] with `paths` setup and hold paths in the report (the per-endpoint comparison
+/// asks for one path per timed endpoint).
+///
+/// # Errors
+/// A step that cannot be written.
+pub(crate) fn flow_text_paths(
+    sclibs: &[PathBuf],
+    netlist: &Path,
+    sdc: &Path,
+    out_dir: &str,
+    paths: u64,
+) -> Result<String> {
     use crate::corpus::step_text;
     let mut steps = base_steps(sclibs, netlist, sdc);
-    steps.push(("report", "timing.report", report_params(out_dir)));
+    steps.push(("report", "timing.report", report_params(out_dir, paths)));
     let mut t = String::new();
     for (path, cmd, params) in steps {
         t += &step_text(path, cmd, &params)?;
@@ -648,12 +666,20 @@ pub(crate) fn sta_script(
              puts \"DESIGN_VIOLATORS\"\n\
              report_checks -path_delay max -group_path_count 1000000 -unique_paths_to_endpoint \
              -slack_max 0 -digits 6 -format end\n\
-             puts \"DESIGN_END\"\n",
+             puts \"DESIGN_END\"\n\
+             puts \"ENDPOINTS_BEGIN\"\n\
+             report_checks -path_delay max -group_path_count {ALL_ENDPOINTS} \
+             -unique_paths_to_endpoint -digits 6 -format end\n\
+             puts \"ENDPOINTS_END\"\n",
             d.display()
         );
     }
     s
 }
+
+/// The count of `-group_path_count` for the table of every endpoint (`OpenSTA` takes a count per
+/// path group, and the table holds one row per endpoint).
+const ALL_ENDPOINTS: u32 = 100_000_000;
 
 /// The text between two markers of an `OpenSTA` output.
 fn between<'a>(text: &'a str, begin: &str, end: &str) -> Option<&'a str> {
@@ -857,6 +883,15 @@ pub(crate) fn parse_sta_design(text: &str, unit_ns: f64, period_ns: f64) -> Resu
     })
 }
 
+/// The table of every endpoint (`ENDPOINTS_BEGIN` to `ENDPOINTS_END`) of the output of
+/// [`sta_script`].
+///
+/// # Errors
+/// No such block.
+pub(crate) fn endpoint_block(text: &str) -> Result<&str> {
+    between(text, "ENDPOINTS_BEGIN", "ENDPOINTS_END").context("no endpoint table block")
+}
+
 /// The warning lines of an `OpenSTA` output.
 pub(crate) fn sta_warnings(text: &str) -> Vec<String> {
     text.lines()
@@ -1006,6 +1041,19 @@ mod tests {
         assert!(at("read_sdc /d.sdc") < at("DESIGN_BEGIN"));
         assert!(at("DESIGN_VIOLATORS") < at("DESIGN_END"));
         assert!(s.contains("-slack_max 0"), "{s}");
+        // The table of every endpoint follows, one row per endpoint, with no slack limit.
+        assert!(at("DESIGN_END") < at("ENDPOINTS_BEGIN"));
+        assert!(at("ENDPOINTS_BEGIN") < at("ENDPOINTS_END"));
+        let all = &s[at("ENDPOINTS_BEGIN")..];
+        assert!(
+            all.contains("-unique_paths_to_endpoint") && !all.contains("-slack_max"),
+            "{s}"
+        );
+        assert_eq!(
+            endpoint_block("x\nENDPOINTS_BEGIN\nrows\nENDPOINTS_END\n").unwrap(),
+            "\nrows\n"
+        );
+        assert!(endpoint_block("nothing").is_err());
     }
 
     #[test]
@@ -1249,6 +1297,10 @@ f2/D (dfrtp)  0.1841  0.1  0.0841 (MET)\nDESIGN_VIOLATORS\nDESIGN_END\n";
         };
         assert_eq!(upto(&a, "constraints"), upto(&d, "constraints"));
         assert_ne!(a, d);
+        // The report of the design run asks for a path per endpoint.
+        let many =
+            flow_text_paths(&libs, Path::new("/n.v"), Path::new("/d.sdc"), "r", 1234).unwrap();
+        assert!(many.contains("1234") && !d.contains("1234"), "{many}");
         assert!(d.contains("/d.sdc") && !d.contains("/p.sdc"));
         assert_eq!(upto(&c, "cross"), upto(&a, "report"));
         assert!(c.contains("timing.paths") && c.contains("u/r[3]/D"), "{c}");

@@ -188,6 +188,14 @@ pub(crate) struct TimingColumns {
     violating_endpoints_at_design_period_correlate: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     violating_endpoints_at_design_period_opensta: Option<u64>,
+    /// Setup endpoints only our timer / only `OpenSTA` has a slack for, and matched endpoints
+    /// whose slacks differ beyond the tolerance, at the period of the variant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoints_only_ours_at_design_period: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoints_only_opensta_at_design_period: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoints_differing_at_design_period: Option<u64>,
 }
 
 fn at_design_period(m: Option<&timing::ModeTiming>) -> Option<&timing::DesignPeriod> {
@@ -240,6 +248,12 @@ fn timing_columns(t: Option<&timing::TimingRow>) -> TimingColumns {
             .map(|d| d.violating_endpoints),
         violating_endpoints_at_design_period_opensta: at_design_period(t.opensta.as_ref())
             .map(|d| d.violating_endpoints),
+        endpoints_only_ours_at_design_period: t.endpoint_compare.as_ref().map(|c| c.only_ours),
+        endpoints_only_opensta_at_design_period: t
+            .endpoint_compare
+            .as_ref()
+            .map(|c| c.only_opensta),
+        endpoints_differing_at_design_period: t.endpoint_compare.as_ref().map(|c| c.differing),
     }
 }
 
@@ -1030,7 +1044,12 @@ mod tests {
                 "violating_endpoints": 7}},
             "cross": {"agreement_threshold_relative": 0.001,
               "ours_worst_endpoint_in_opensta": {"endpoint": "b", "path_delay_ns": 2.5,
-                "delta_ns": 0.5, "delta_relative": 0.2, "agrees": false}}});
+                "delta_ns": 0.5, "delta_relative": 0.2, "agrees": false}},
+            "endpoint_compare": {"tolerance_ns": 0.001, "ours_endpoints": 5, "opensta_endpoints": 4,
+              "matched": 3, "only_ours": 2, "only_opensta": 1, "differing": 1,
+              "tns_ours_ns": -1.0, "tns_opensta_ns": -0.9, "tns_only_ours_ns": -0.1,
+              "tns_only_opensta_ns": 0.0, "tns_matched_delta_ns": 0.0, "worst": [],
+              "file": "endpoint-slacks.tsv"}});
         // A file from before `setup_worst`.
         let mut old = synth_row_json("pulp/c", "ok", Some(1.0), 1.0, "0.5 0 0");
         old["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c",
@@ -1057,6 +1076,14 @@ mod tests {
         assert_eq!(rows[0]["tns_at_design_period_opensta_ns"], -4.0);
         assert_eq!(rows[0]["wns_at_design_period_opensta_ns"], -1.5);
         assert_eq!(rows[0]["violating_endpoints_at_design_period_opensta"], 7);
+        assert_eq!(rows[0]["endpoints_only_ours_at_design_period"], 2);
+        assert_eq!(rows[0]["endpoints_only_opensta_at_design_period"], 1);
+        assert_eq!(rows[0]["endpoints_differing_at_design_period"], 1);
+        assert!(
+            rows[1]
+                .get("endpoints_differing_at_design_period")
+                .is_none()
+        );
         assert_eq!(rows[0]["cross_ours_in_opensta_agrees"], false);
         assert_eq!(rows[0]["cross_ours_in_opensta_delta_relative"], 0.2);
         // Not measured: the key is absent, not zero.

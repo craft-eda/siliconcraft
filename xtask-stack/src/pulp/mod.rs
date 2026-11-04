@@ -6,6 +6,7 @@
 //! `bench/results/corpus/pulp/` with `--record`, else `target/bench/`. Results are tracking only.
 
 mod elaborate;
+pub(crate) mod endpoints;
 pub(crate) mod filelist;
 pub(crate) mod kit;
 pub(crate) mod manifest;

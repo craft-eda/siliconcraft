@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
+use super::endpoints;
 use super::filelist;
 use super::kit::Kit;
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
@@ -970,6 +971,42 @@ fn read_timing(
     Ok(())
 }
 
+/// Our setup slack of each endpoint at the period of the variant, from the report of the
+/// correlate run.
+fn read_ours_endpoints(work: &Path) -> Result<BTreeMap<String, f64>> {
+    let f = work.join("timing-correlate-design/paths.json");
+    let text = std::fs::read_to_string(&f).with_context(|| f.display().to_string())?;
+    endpoints::parse_ours(&text, ours_limit(work)?)
+}
+
+/// The number of paths the report of the endpoint comparison asks for: the endpoints of the
+/// design (`summary.txt` of the correlate run) plus one, so a list that fills it was cut.
+fn ours_limit(work: &Path) -> Result<u64> {
+    let f = work.join("timing-correlate/summary.txt");
+    let text = std::fs::read_to_string(&f).with_context(|| f.display().to_string())?;
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("Endpoints:"))
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .map(|n| n + 1)
+        .context("no `Endpoints:` line in summary.txt")
+}
+
+/// Compares our slacks with the endpoint table of the `OpenSTA` output and writes the table of
+/// every endpoint to the log folder.
+fn compare_endpoints(
+    work: &Path,
+    ours: &BTreeMap<String, f64>,
+    sta_log: &str,
+    unit_ns: f64,
+) -> Result<endpoints::EndpointCompare> {
+    let block = timing::endpoint_block(sta_log)?;
+    let sta = endpoints::parse_opensta(block, unit_ns);
+    let (c, all) = endpoints::compare(ours, &sta, endpoints::TOLERANCE_NS);
+    let file = work.join(endpoints::FILE);
+    std::fs::write(&file, endpoints::table(&all)).with_context(|| file.display().to_string())?;
+    Ok(c)
+}
+
 /// The `OpenSTA` binary when `SC_OPENSTA` is set; the run says once when it is not.
 fn opensta_binary() -> Result<Option<PathBuf>> {
     if std::env::var_os("SC_OPENSTA").is_none() {
@@ -1090,6 +1127,8 @@ fn run_timing(
         jobs.push(TimingJob::Opensta);
         jobs.push(TimingJob::Cross);
     }
+    // Our setup slacks by endpoint at the design period, for the comparison with `OpenSTA`.
+    let mut ours_endpoints: Option<BTreeMap<String, f64>> = None;
     for job in jobs {
         let name = job.step();
         // The command line, from what the earlier steps found.
@@ -1107,20 +1146,34 @@ fn run_timing(
                 ))
             }
             TimingJob::Design(mode) => {
-                let flow = timing::flow_text(
+                // Our side of the per-endpoint comparison: the correlate report at the design
+                // period holds one path for each endpoint (the total of the report plus one, so
+                // that a full list is detected, `read_ours_endpoints`).
+                let paths = if mode == CROSS_MODE {
+                    ours_limit(work).unwrap_or(1)
+                } else {
+                    1
+                };
+                let flow = timing::flow_text_paths(
                     env.sclibs,
                     &netlist,
                     &design_sdc,
                     &format!("timing-{mode}-design"),
+                    paths,
                 )?;
                 std::fs::write(work.join(format!("timing-{mode}-design.toml")), flow)?;
-                Ok(sc_timing_argv(
+                let mut a = sc_timing_argv(
                     env.sc,
                     mode,
                     &format!("timing-{mode}-design.toml"),
                     &format!("run-timing-{mode}-design"),
                     Some(("constraints", &format!("run-timing-{mode}"))),
-                ))
+                );
+                if mode == CROSS_MODE {
+                    // One path per endpoint, whatever the default of the knob.
+                    a.extend(["--set".into(), "timing.paths_per_endpoint=1".into()]);
+                }
+                Ok(a)
             }
             TimingJob::Opensta => {
                 let sta = env.opensta.context("no OpenSTA")?;
@@ -1222,7 +1275,23 @@ fn run_timing(
             codes.insert(name.clone(), c);
         }
         if status == Status::Ok {
-            let parsed = read_timing(work, job, &log, unit_ns, design_period_ns, &mut result);
+            let parsed = read_timing(work, job, &log, unit_ns, design_period_ns, &mut result)
+                .and_then(|()| match job {
+                    TimingJob::Design(m) if m == CROSS_MODE => {
+                        ours_endpoints = Some(read_ours_endpoints(work)?);
+                        Ok(())
+                    }
+                    TimingJob::Opensta => {
+                        if let (Some(ours), true) =
+                            (ours_endpoints.as_ref(), design_period_ns.is_some())
+                        {
+                            result.endpoint_compare =
+                                Some(compare_endpoints(work, ours, &log, unit_ns)?);
+                        }
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                });
             if let Err(e) = parsed {
                 status = Status::Error;
                 why = Some(format!("{e:#}"));
