@@ -11,8 +11,11 @@
 //! `<name>[0]` when that is the only gold bit of `<name>` (a register one bit wide, declared as
 //! a vector, which synthesis names as a scalar). Gold names are the declared bit names of the mapping
 //! (`u0.q[3]`, `rf[5][7]`, `st.f[2]`); a struct field is a dotted piece like an instance, so
-//! both sides compare the whole dotted path with the indices after it. Backslash quotes are
-//! removed on both sides, so `a\.b` and `a.b` read the same.
+//! both sides compare the whole dotted path with the indices after it. A gold bit of a register
+//! of a packed struct type also pairs by the name of its bit in the packed vector
+//! (`NameTable::flat`: `s_q[6]` for `s_q[31:0].cause[6]`), which is how synthesis names its
+//! flops (`s_q_reg[6]`). Backslash quotes are removed on both sides, so `a\.b` and `a.b` read
+//! the same.
 //!
 //! The name is a hint and the pair a candidate lemma: a wrong pair is dropped by simulation or
 //! by induction, a missing pair costs a lemma, and neither changes a verdict. A name that more
@@ -113,6 +116,19 @@ fn flop_keys((stem, idx): &Key) -> impl Iterator<Item = Key> + '_ {
         .map(|s| (s.to_owned(), idx.clone()))
 }
 
+/// The keys of a gold bit: its declared name, then the name of the bit in the packed vector
+/// of its register when it has one (`NameTable::flat`, a register of a packed struct type,
+/// whose flops synthesis names by vector bit: `s_q_reg[6]` for `s_q[31:0].cause[6]`).
+fn gold_keys(names: &NameTable, id: LatchId, name: &str) -> Vec<Key> {
+    let mut keys: Vec<Key> = split(name).into_iter().collect();
+    if let Some(k) = names.flat(id).and_then(split)
+        && !keys.contains(&k)
+    {
+        keys.push(k);
+    }
+    keys
+}
+
 /// The pairs of gold register bits and netlist flops by name.
 ///
 /// `inverted` says, for an impl latch, whether it stores the complement of the register bit
@@ -133,9 +149,12 @@ pub fn register_pairs(
             continue;
         }
         stats.gold_bits += 1;
-        match split(name) {
-            Some(k) => gold.entry(k).or_insert((0, id)).0 += 1,
-            None => stats.gold_unreadable += 1,
+        let keys = gold_keys(names, id, name);
+        if keys.is_empty() {
+            stats.gold_unreadable += 1;
+        }
+        for k in keys {
+            gold.entry(k).or_insert((0, id)).0 += 1;
         }
     }
     // stem -> the number of gold bit keys under it.
@@ -175,12 +194,16 @@ pub fn register_pairs(
         if side != Side::Gold {
             continue;
         }
-        let Some(key) = split(name) else { continue };
-        let (gn, first) = gold[&key];
-        let Some(&(inn, impl_id)) = flops.get(&key) else {
+        let keys = gold_keys(names, id, name);
+        if keys.is_empty() {
+            continue;
+        }
+        let Some((key, &(inn, impl_id))) = keys.iter().find_map(|k| flops.get(k).map(|f| (k, f)))
+        else {
             stats.unmatched_gold += 1;
             continue;
         };
+        let (gn, first) = gold[key];
         if gn != 1 || inn != 1 {
             stats.ambiguous_gold += 1;
             if first == id {
@@ -621,6 +644,54 @@ mod tests {
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
         assert_eq!(r.stats.unmatched_impl, 1);
+    }
+
+    /// A register of a packed struct type: gold names its bits by member
+    /// (`dcsr_q[31:0].cause[6]`, the CSR `dcsr_q` of cv32e40p), synthesis names its flops by
+    /// vector bit (`dcsr_q_reg[6]`). The flat name of the table pairs them; without it the bits
+    /// stay unpaired.
+    #[test]
+    fn struct_registers_pair_by_their_vector_bit() {
+        let d = design(&[false; 6]);
+        let names = [
+            (0, G, "cs.dcsr_q[31:0].cause[6]"),
+            (1, I, "cs.dcsr_q_reg[6]"),
+            (2, G, "cs.dcsr_q[31:0].step"),
+            (3, I, "cs.dcsr_q_reg[2]"),
+            (4, G, "cs.dcsr_q[31:0].prv[0]"),
+            (5, I, "cs.dcsr_q_reg[0]"),
+        ];
+        let mut t = table(&d, &names);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (3, 3));
+
+        for (k, flat) in [
+            (0, "cs.dcsr_q[6]"),
+            (2, "cs.dcsr_q[2]"),
+            (4, "cs.dcsr_q[0]"),
+        ] {
+            t.insert_flat(d.ids[k], flat);
+        }
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 3), eq(&d, 4, 5)]);
+        assert_eq!(r.stats.paired, 3);
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (0, 0));
+    }
+
+    /// A flat name that another gold bit holds as its own name is two claims on one key: no
+    /// pair, never a guess.
+    #[test]
+    fn a_flat_name_that_clashes_is_ambiguous() {
+        let d = design(&[false; 3]);
+        let mut t = table(
+            &d,
+            &[(0, G, "s_q[1:0].a"), (1, G, "s_q[1]"), (2, I, "s_q_reg[1]")],
+        );
+        t.insert_flat(d.ids[0], "s_q[1]");
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.ambiguous_names, 1);
     }
 
     #[test]

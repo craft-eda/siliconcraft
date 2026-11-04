@@ -1236,6 +1236,10 @@ pub struct RegBit {
     /// The absolute declared name, such as `u0.q[7]`, without the name of the top module; `None`
     /// when the register has no declared name.
     pub name: Option<String>,
+    /// The absolute name of the bit in the packed vector of a register of a packed struct type
+    /// (`u0.s_q[6]` for `u0.s_q[31:0].cause[6]`, [`crate::name::RegName::flat_bit`]); `None` for any
+    /// other register.
+    pub flat: Option<String>,
     /// Whether `name` names the complement of the stored value: the flop is read through an
     /// inverted output.
     pub inverted: bool,
@@ -1702,6 +1706,7 @@ fn encode(
                     if let Some((n, inverted)) = &nets[ri] {
                         return RegBit {
                             name: Some(n.clone()),
+                            flat: None,
                             inverted: *inverted,
                             value: *v,
                             x: *x,
@@ -1711,6 +1716,11 @@ fn encode(
                         name: r
                             .name
                             .try_bit(k as u64)
+                            .filter(|_| named)
+                            .map(|b| format!("{prefix}{b}")),
+                        flat: r
+                            .name
+                            .flat_bit(k as u64)
                             .filter(|_| named)
                             .map(|b| format!("{prefix}{b}")),
                         inverted: false,

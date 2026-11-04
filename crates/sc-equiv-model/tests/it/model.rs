@@ -16,7 +16,7 @@ use sc_equiv_model::codes::{
 };
 use sc_equiv_model::ir::{
     Base, Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level, Model,
-    Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Selector, Sig, SigId,
+    Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Selector, Sig, SigId,
 };
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
@@ -121,6 +121,61 @@ fn reg_name_list_bit_order() {
     assert_eq!(n.try_bit(5), None);
     assert_eq!(n.to_string(), "ents[0].valid,ents[0].tag[3:0]");
     assert_eq!(rn("q").bit(0), "q");
+}
+
+/// The register name the RTL mapping gives a packed struct register: one item per member,
+/// each under the head piece with the range of the whole vector (`dcsr_q[31:0].cause[8:6]`).
+fn struct_reg(head: &str, range: (i64, i64), members: &[(&str, Option<(i64, i64)>)]) -> RegName {
+    let piece = |prefix: &str, selectors: Vec<Selector>| NamePiece {
+        prefix: prefix.to_owned(),
+        selectors,
+        written: None,
+    };
+    let r = |(msb, lsb): (i64, i64)| Selector::Range { msb, lsb };
+    RegName(
+        members
+            .iter()
+            .map(|(m, sel)| DeclName {
+                pieces: vec![
+                    piece(head, vec![r(range)]),
+                    piece(m, sel.map(r).into_iter().collect()),
+                ],
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn flat_bit_of_a_packed_struct_register() {
+    // The low bits of `Dcsr_t` of cv32e40p: `cause[8:6]`, `zero0`, `mprven`, `nmip`, `step`,
+    // `prv[1:0]`.
+    let n = struct_reg(
+        "dcsr_q",
+        (8, 0),
+        &[
+            ("cause", Some((8, 6))),
+            ("zero0", None),
+            ("mprven", None),
+            ("nmip", None),
+            ("step", None),
+            ("prv", Some((1, 0))),
+        ],
+    );
+    assert_eq!(n.width(), Some(9));
+    assert_eq!(n.bit(2), "dcsr_q[8:0].step");
+    assert_eq!(n.flat_bit(2).as_deref(), Some("dcsr_q[2]"));
+    assert_eq!(n.bit(6), "dcsr_q[8:0].cause[6]");
+    assert_eq!(n.flat_bit(6).as_deref(), Some("dcsr_q[6]"));
+    assert_eq!(n.flat_bit(0).as_deref(), Some("dcsr_q[0]"));
+    assert_eq!(n.flat_bit(9), None);
+    // An ascending range counts from its second index.
+    let up = struct_reg("s", (0, 2), &[("a", None), ("b", Some((1, 0)))]);
+    assert_eq!(up.flat_bit(0).as_deref(), Some("s[2]"));
+    assert_eq!(up.flat_bit(2).as_deref(), Some("s[0]"));
+    // A head range that is not the whole register, a plain vector, members under an element.
+    assert_eq!(struct_reg("s", (2, 0), &[("a", None)]).flat_bit(0), None);
+    assert_eq!(rn("q[3:0]").flat_bit(1), None);
+    assert_eq!(rn("ents[0].valid,ents[0].tag[3:0]").flat_bit(0), None);
 }
 
 #[test]

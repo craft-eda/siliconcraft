@@ -22,6 +22,9 @@ pub enum Side {
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct NameTable {
     names: BTreeMap<LatchId, (Side, String)>,
+    /// The name of the bit in the packed vector of its register, for a register of a packed
+    /// struct type whose name is the member path (`u0.s_q[6]` for `u0.s_q[31:0].cause[6]`).
+    flat: BTreeMap<LatchId, String>,
     /// Latches whose name is the name of the complement of the stored value (a flop that is
     /// read through its inverted output).
     inverted: BTreeSet<LatchId>,
@@ -48,6 +51,18 @@ impl NameTable {
     #[must_use]
     pub fn get(&self, latch: LatchId) -> Option<(Side, &str)> {
         self.names.get(&latch).map(|(s, n)| (*s, n.as_str()))
+    }
+
+    /// Gives a latch the name of its bit in the packed vector of its register (see the
+    /// field). Returns the earlier one if the latch had one.
+    pub fn insert_flat(&mut self, latch: LatchId, name: impl Into<String>) -> Option<String> {
+        self.flat.insert(latch, name.into())
+    }
+
+    /// The name of the bit of `latch` in the packed vector of its register, when it has one.
+    #[must_use]
+    pub fn flat(&self, latch: LatchId) -> Option<&str> {
+        self.flat.get(&latch).map(String::as_str)
     }
 
     /// The entries in latch creation order.

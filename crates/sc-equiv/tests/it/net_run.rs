@@ -593,6 +593,47 @@ fn inverted_flop_pair_proves() {
     );
 }
 
+/// `net_struct` as synthesis writes it: the flops of the packed struct register `s_q` are named
+/// by vector bit, `s_q_reg[2]` to `s_q_reg[0]`.
+const STRUCT: &str = "module net_struct (clk_i, rst_ni, ld_i, d_i, q_o);
+  input clk_i, rst_ni, ld_i;
+  input [2:0] d_i;
+  output [2:0] q_o;
+  wire [2:0] n;
+  sky130_fd_sc_hd__mux2_1 m0 (.A0(q_o[0]), .A1(d_i[0]), .S(ld_i), .X(n[0]));
+  sky130_fd_sc_hd__mux2_1 m1 (.A0(q_o[1]), .A1(d_i[1]), .S(ld_i), .X(n[1]));
+  sky130_fd_sc_hd__mux2_1 m2 (.A0(q_o[2]), .A1(d_i[2]), .S(ld_i), .X(n[2]));
+  sky130_fd_sc_hd__dfxtp_1 \\s_q_reg[0]  (.CLK(clk_i), .D(n[0]), .Q(q_o[0]));
+  sky130_fd_sc_hd__dfxtp_1 \\s_q_reg[1]  (.CLK(clk_i), .D(n[1]), .Q(q_o[1]));
+  sky130_fd_sc_hd__dfxtp_1 \\s_q_reg[2]  (.CLK(clk_i), .D(n[2]), .Q(q_o[2]));
+endmodule
+";
+
+/// Rule "paired start" for a register of a packed struct type (reduced from `dcsr_q` of
+/// cv32e40p): gold names its bits by member, the netlist its flops by vector bit, and the pair
+/// by vector bit gives each gold bit the start of its flop. Without the pairs the gold register
+/// starts apart from the flops and the outputs before the first load are not proved.
+#[test]
+fn struct_register_pairs_by_vector_bit_and_proves() {
+    assert_equivalent("net_struct", STRUCT, true);
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(
+        &clocked(d.path(), "net_struct", STRUCT),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    let count = |name: &str| {
+        r.stats
+            .counts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+    };
+    assert_eq!(count("start-pairs"), Some(3), "{:?}", r.stats.counts);
+    assert_eq!(count("register-pairs"), Some(3), "{:?}", r.stats.counts);
+    assert_eq!(count("register-unmatched-gold"), Some(0));
+}
+
 /// A library of one cell without a function: a black box whose output both sides share.
 const BBOX_LIB: &str = "library (bbox) {
   cell (BBOX) {

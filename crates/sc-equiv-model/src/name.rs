@@ -442,6 +442,38 @@ impl RegName {
         None
     }
 
+    /// The name of value bit `i` in the packed vector of a register whose items are the members
+    /// of a packed struct: `dcsr_q[6]` for the bit `dcsr_q[31:0].cause[6]`. `None` unless every
+    /// item has more than one piece and the same first piece, and the last selector of that
+    /// piece is a range of [`RegName::width`] indexes; bit `i` takes its index at position `i`
+    /// from the least significant end of the range. The other selectors of the piece stay.
+    #[must_use]
+    pub fn flat_bit(&self, i: u64) -> Option<String> {
+        let width = self.width()?;
+        if i >= width {
+            return None;
+        }
+        let head = self.0.first()?.pieces.first()?;
+        let same = |d: &DeclName| {
+            d.pieces.len() > 1
+                && d.pieces[0].prefix == head.prefix
+                && d.pieces[0].selectors == head.selectors
+        };
+        if !self.0.iter().all(same) {
+            return None;
+        }
+        let (range, outer) = head.selectors.split_last()?;
+        if !matches!(range, Selector::Range { .. }) || range.len()? != width {
+            return None;
+        }
+        let mut out = head.prefix.clone();
+        for s in outer {
+            let _ = write!(out, "{s}");
+        }
+        let _ = write!(out, "[{}]", range.nth(width - 1 - i));
+        Some(out)
+    }
+
     /// The declared name of value bit `i` across the list; see [`RegName::try_bit`].
     ///
     /// # Panics

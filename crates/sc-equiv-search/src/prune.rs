@@ -287,6 +287,9 @@ impl Reduced {
         for (id, side, name) in names.iter() {
             if let Some(Some(nid)) = new_id.get(id.index()) {
                 new_names.insert(*nid, side, name);
+                if let Some(f) = names.flat(id) {
+                    new_names.insert_flat(*nid, f);
+                }
                 if names.is_inverted(id) {
                     new_names.mark_inverted(*nid);
                 }
