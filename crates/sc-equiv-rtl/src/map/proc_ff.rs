@@ -103,11 +103,9 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
 fn event_shape(n: &Node, why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0121,
-        format!(
-            "the event control of the block at line {} is not a supported form: {why}",
-            n.span.map_or(0, |s| s.line)
-        ),
-    ))
+        format!("the event control of the block is not a supported form: {why}"),
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn reset_shape(n: &Node, why: &str) -> Vec<Diagnostic> {

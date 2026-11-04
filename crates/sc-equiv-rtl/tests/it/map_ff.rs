@@ -487,6 +487,12 @@ fn two_edges_besides_reset_is_eqv0121() {
         "{}",
         msgs(&d)
     );
+    // The line is 8 and the column that of `always_ff`.
+    assert!(
+        d[0].message.ends_with("ff_two_edges.sv:8:3"),
+        "{}",
+        msgs(&d)
+    );
 }
 
 #[test]

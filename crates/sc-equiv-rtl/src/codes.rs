@@ -329,7 +329,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "event list not in a supported form",
         explanation: "An always block has an event list that is not one of the forms the \
                       mapping reads: a clock edge with optional asynchronous reset \
-                      edges, or a combinational list. Rewrite the block as always_ff, \
+                      edges, or a combinational list (`@*` or signals without an edge). Rewrite the block as always_ff, \
                       always_comb or always_latch. Severity: error.",
     },
     CodeInfo {

@@ -982,3 +982,17 @@ fn a_case_with_a_constant_selector_runs_the_matching_item_only() {
         assert_eq!(out(&m, &ins, "v"), bin((a + 1) & 0xf, 4), "a = {a}");
     }
 }
+
+#[test]
+fn a_level_sensitive_event_list_is_combinational() {
+    let m = ok("level_event");
+    for a in 0..16u32 {
+        for b in [0u32, 5, 10, 15] {
+            let (at, bt) = (bin(a, 4), bin(b, 4));
+            let ins = [("a", at.as_str()), ("b", bt.as_str())];
+            assert_eq!(out(&m, &ins, "y"), bin(a & b, 4), "a = {a}, b = {b}");
+            // The list names a only, and the block still reads b at once.
+            assert_eq!(out(&m, &ins, "z"), bin(a | b, 4), "a = {a}, b = {b}");
+        }
+    }
+}

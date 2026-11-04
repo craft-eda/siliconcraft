@@ -367,12 +367,45 @@ pub(super) fn lower_body(
     Ok(lowered)
 }
 
-/// Whether the `always` block `block` is combinational by its event control: `@*`.
+/// Whether the `always` block `block` is combinational by its event control: `@*`, or a list
+/// of signals with no edge (`@(a or b)`, `@(a, b)`). The synthesis reading of IEEE 1364.1-2002
+/// takes such a block as combinational logic of the values it reads, so the list is not
+/// compared with the signals the body reads.
 #[must_use]
 pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
-    matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "Always")
-        && matches!(ast.child(block, "body"), Ok(Some(b)) if b.kind == "Timed"
-            && matches!(ast.child(b, "timing"), Ok(Some(t)) if t.kind == "ImplicitEvent"))
+    if !matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "Always") {
+        return false;
+    }
+    let Ok(Some(body)) = ast.child(block, "body") else {
+        return false;
+    };
+    if body.kind != "Timed" {
+        return false;
+    }
+    let Ok(Some(timing)) = ast.child(body, "timing") else {
+        return false;
+    };
+    match timing.kind.as_str() {
+        "ImplicitEvent" => true,
+        "SignalEvent" => is_level_event(timing),
+        "EventList" => {
+            let Some(Value::List(items)) = timing.get("events") else {
+                return false;
+            };
+            !items.is_empty()
+                && items.iter().all(|it| {
+                    matches!(it, Value::Node(id)
+                        if matches!(ast.node(*id), Ok(e) if e.kind == "SignalEvent" && is_level_event(e)))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// A signal event without an edge and without an `iff` guard.
+fn is_level_event(e: &Node) -> bool {
+    matches!(e.get("edge"), Some(Value::Str(k)) if k == "None")
+        && matches!(e.get("iffCondition"), None | Some(Value::Null))
 }
 
 /// Maps an `always_comb` block, or an `always @*` block, into `bm`: every bit the block writes
@@ -393,7 +426,7 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let mut body = child(ast, block, "body")?;
     if body.kind == "Timed" {
         if !is_star_block(ast, block) {
-            return Err(unsupported(body, "an event control other than `@*`"));
+            return Err(unsupported(body, "an event control with an edge"));
         }
         body = child(ast, body, "stmt")?;
     }
