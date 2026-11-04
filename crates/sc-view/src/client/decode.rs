@@ -522,8 +522,7 @@ impl ResponseDecoder {
                         .data
                         .technology_layers
                         .binary_search_by_key(&cut_layer, |layer| layer.id)
-                        .ok()
-                        .is_some_and(|index| {
+                        .is_ok_and(|index| {
                             metadata.data.technology_layers[index].kind
                                 == crate::response::TechnologyLayerKind::Cut
                         })
