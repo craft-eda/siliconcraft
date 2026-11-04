@@ -32,6 +32,8 @@ pub const PIN_POSITION: Code = Code::error("PLC0012");
 pub const SITE_SIZE: Code = Code::error("PLC0013");
 /// A placement overlay does not belong to the design.
 pub const OVERLAY_STALE: Code = Code::error("PLC0014");
+/// Committed placement blockages are left out of a model on an overlay.
+pub const OVERLAY_BLOCKAGES: Code = Code::note("PLC0015");
 
 /// A fixed object moved.
 pub const FIXED_MOVED: Code = Code::error("PLC0101");
@@ -219,6 +221,11 @@ pub const CODES: &[CodeInfo] = &[
         code: OVERLAY_STALE,
         summary: "placement overlay does not belong to the design",
         explanation: "A placement overlay is made for one generation of a design and holds one place per instance slot. The one given was made for another generation (compaction renumbers instances) or has more instance slots than the design. The message gives both. Make the overlay again from the current snapshot. Severity: error.",
+    },
+    CodeInfo {
+        code: OVERLAY_BLOCKAGES,
+        summary: "committed blockages are left out of a model on an overlay",
+        explanation: "A model built on a placement overlay takes its rows from the overlay, so the placement blockages of the design, which belong to the committed floorplan, are left out. The message counts them. Severity: note.",
     },
     CodeInfo {
         code: FIXED_MOVED,

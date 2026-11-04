@@ -25,8 +25,9 @@ use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionK
 use sc_kernel::Job;
 
 use crate::codes::{
-    BLOCKAGE_IGNORED, HIERARCHICAL, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_STALE, PIN_POSITION,
-    PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
+    BLOCKAGE_IGNORED, HIERARCHICAL, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_BLOCKAGES,
+    OVERLAY_STALE, PIN_POSITION, PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE,
+    UNPLACED_FIXED,
 };
 
 /// What an object stands for.
@@ -699,8 +700,13 @@ impl PlaceModel {
         // Blockages and segments.
         let mut blockages = Vec::new();
         let (mut soft, mut partial) = (0_u32, 0_u32);
+        let mut left_out = 0_u32;
         for b in 0..d.blockages.len() {
-            if !*d.blockages.alive.get(b) || overlay.is_some() {
+            if !*d.blockages.alive.get(b) {
+                continue;
+            }
+            if overlay.is_some() {
+                left_out += 1;
                 continue;
             }
             match *d.blockages.kind.get(b) {
@@ -709,6 +715,14 @@ impl PlaceModel {
                 BlockageKind::PlacementPartial => partial += 1,
                 BlockageKind::Routing => {}
             }
+        }
+        if left_out > 0 {
+            notes.push(Diagnostic::new(
+                OVERLAY_BLOCKAGES,
+                format!(
+                    "{left_out} committed placement blockages are left out of the model on the overlay"
+                ),
+            ));
         }
         for (n, kind) in [(soft, "soft"), (partial, "partial")] {
             if n > 0 {

@@ -82,7 +82,7 @@ sc_api::knobs! {
         /// trial). Proposed: coarse, set by the time and correlation of X-TRIAL.
         overflow_stop: f64 = 0.3, range(0.0, 1.0), proposed, experimental, semantic;
         /// The most iterations of the trial (`place.global.max_iters` of the trial). Reaching it
-        /// is noted, not warned. Proposed.
+        /// is the warning `PLC0401` of the solver. Proposed.
         max_iters: i64 = 200, range(1, 1_000_000), proposed, experimental, semantic;
         /// The share of instances that are new since the last trial from which the provider
         /// notes (`SYN0706`) that the trial is out of date. Proposed.

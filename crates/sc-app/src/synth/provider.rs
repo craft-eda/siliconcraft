@@ -44,7 +44,7 @@ use sc_kernel::{Env, Job};
 use sc_synth::WireTrialKnobs;
 
 use crate::place::trial::trial_placement;
-use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704, SYN0705, SYN0706};
+use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704, SYN0705, SYN0706, SYN0707};
 use sc_synth::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, PlacedWire, RegionBounds, TimingProvider,
     WireModel,
@@ -237,13 +237,15 @@ struct Trial {
     overlay: Arc<PlacementOverlay>,
     /// The share of new instances from which the trial is noted as out of date.
     refresh_share: f64,
+    /// The instances that refreshes put at a centroid since the trial.
+    extended: usize,
     knobs: TimingKnobs,
     wire_knobs: WireKnobs,
     hfn: HfnKnobs,
 }
 
 /// The sums of positions of the neighbours of a new instance.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Centroid {
     x: i64,
     y: i64,
@@ -279,11 +281,15 @@ struct Extended {
 }
 
 /// Gives every live leaf instance without a place in `ov` one: the centroid of the placed
-/// drivers of its input nets (an input port counts as a driver), else of the other placed pins
+/// drivers of the nets it reads (an input port counts as a driver), else of the other placed pins
 /// on its nets, else the centre of the core. Instances go in ID order, so an earlier new one
 /// can anchor a later one. A buffer on a net sits at the place of the driver. The mean rounds
-/// towards minus infinity. Time: the pins of the new instances and the pins on their nets;
-/// memory: a copy of the overlay.
+/// towards minus infinity.
+///
+/// Time and memory: one pass over the pins of the placed instances to sum, per net, the places
+/// of its placed drivers and of all its placed pins (two sums of 24 bytes per net), then the
+/// pins of the new instances. A new instance reads two sums per pin, so a net of any fanout
+/// costs O(1) per reader. The overlay is copied.
 fn extend_overlay(t: &Tables, ov: &PlacementOverlay) -> Extended {
     let d = &t.d;
     let mut out = ov.clone();
@@ -294,6 +300,36 @@ fn extend_overlay(t: &Tables, ov: &PlacementOverlay) -> Extended {
         x: i32::midpoint(ov.core.lo.x, ov.core.hi.x),
         y: i32::midpoint(ov.core.lo.y, ov.core.hi.y),
     };
+    // Per net: the sum over its placed drivers, and over all its placed pins.
+    let nets = d.nets.len() as usize;
+    let mut drivers = vec![Centroid::default(); nets];
+    let mut all = vec![Centroid::default(); nets];
+    for p in 0..d.pins.len() {
+        let Some(net) = *d.pins.net.get(p) else {
+            continue;
+        };
+        if !*d.pins.alive.get(p) {
+            continue;
+        }
+        let Some(pl) = out.inst_place(*d.pins.inst.get(p)) else {
+            continue;
+        };
+        all[net.index()].add(pl.at);
+        if !t.pin_is_input(p) {
+            drivers[net.index()].add(pl.at);
+        }
+    }
+    for p in 0..d.ports.len() {
+        let Some(net) = d.ports.net_of(PortId::new(p)) else {
+            continue;
+        };
+        if let Some(io) = out.io_pin(PortId::new(p)) {
+            all[net.index()].add(io.at);
+            if *d.ports.dir.get(p) == PortDir::Input {
+                drivers[net.index()].add(io.at);
+            }
+        }
+    }
     let (mut added, mut unanchored, mut leaves) = (0, 0, 0);
     for i in 0..d.insts.len() {
         let id = InstId::new(i);
@@ -306,36 +342,33 @@ fn extend_overlay(t: &Tables, ov: &PlacementOverlay) -> Extended {
         }
         added += 1;
         let (mut fan_in, mut near) = (Centroid::default(), Centroid::default());
+        let mut nets_of = Vec::new();
         for p in t.inst_pins.get(i) {
             let Some(net) = *d.pins.net.get(p) else {
                 continue;
             };
-            let input = t.pin_is_input(p);
-            for q in t.net_pins.get(net.raw()).filter(|&q| q != p) {
-                let Some(at) = out.inst_place(*d.pins.inst.get(q)).map(|pl| pl.at) else {
-                    continue;
-                };
-                if input && !t.pin_is_input(q) {
-                    fan_in.add(at);
-                } else {
-                    near.add(at);
-                }
+            nets_of.push((net.index(), t.pin_is_input(p)));
+            let (dr, al) = (&drivers[net.index()], &all[net.index()]);
+            if t.pin_is_input(p) {
+                fan_in.x += dr.x;
+                fan_in.y += dr.y;
+                fan_in.n += dr.n;
             }
-            for port in t.net_ports.get(net.raw()) {
-                if let Some(io) = out.io_pin(PortId::new(port)) {
-                    if input && *d.ports.dir.get(port) == PortDir::Input {
-                        fan_in.add(io.at);
-                    } else {
-                        near.add(io.at);
-                    }
-                }
-            }
+            near.x += al.x;
+            near.y += al.y;
+            near.n += al.n;
         }
         let at = fan_in.mean().or_else(|| near.mean()).unwrap_or_else(|| {
             unanchored += 1;
             centre
         });
         out.place(id, at, Orient::N);
+        for (n, input) in nets_of {
+            all[n].add(at);
+            if !input {
+                drivers[n].add(at);
+            }
+        }
     }
     Extended {
         overlay: out,
@@ -345,24 +378,36 @@ fn extend_overlay(t: &Tables, ov: &PlacementOverlay) -> Extended {
     }
 }
 
-/// The note that the trial is out of date, when the share of new instances is above the limit
-/// or an instance found no placed neighbour.
-fn stale_note(e: &Extended, limit: f64) -> Option<Diagnostic> {
+/// The notes on an extension: `SYN0706` when the instances put at a centroid since the trial
+/// (`since` counts the earlier extensions too) are above the share limit, `SYN0707` when some
+/// had no placed neighbour.
+fn stale_notes(e: &Extended, since: usize, limit: f64) -> Vec<Diagnostic> {
     #[allow(clippy::cast_precision_loss, reason = "counts far below 2^53")]
     let share = if e.leaves == 0 {
         0.0
     } else {
-        e.added as f64 / e.leaves as f64
+        since as f64 / e.leaves as f64
     };
-    (share > limit || e.unanchored > 0).then(|| {
-        Diagnostic::new(
+    let mut out = Vec::new();
+    if share > limit {
+        out.push(Diagnostic::new(
             SYN0706,
             format!(
-                "{} of {} instances have no trial place and sit at the centroid of their fan-in ({:.4} of the netlist, limit synth.wire.refresh_share {}); {} of them had no placed neighbour and sit at the centre of the core; run the trial placement again",
-                e.added, e.leaves, share, limit, e.unanchored
+                "{since} of {} instances have been put at the centroid of their fan-in since the trial placement ({share:.4} of the netlist, limit synth.wire.refresh_share {limit}); run the trial placement again",
+                e.leaves
             ),
-        )
-    })
+        ));
+    }
+    if e.unanchored > 0 {
+        out.push(Diagnostic::new(
+            SYN0707,
+            format!(
+                "{} new instances have no placed neighbour and sit at the centre of the core",
+                e.unanchored
+            ),
+        ));
+    }
+    out
 }
 
 /// The knobs of the timer for `opts`: the caller's, with the delay calculation of the mode and
@@ -480,6 +525,7 @@ impl NetlistTiming {
             .map(|(overlay, share)| Trial {
                 overlay,
                 refresh_share: share,
+                extended: 0,
                 knobs: k.clone(),
                 wire_knobs: wire_knobs.clone(),
                 hfn: hfn.clone(),
@@ -805,7 +851,8 @@ impl TimingProvider for NetlistTiming {
             // new instances and build the timer again.
             let tables = Tables::new(&snap);
             let ext = extend_overlay(&tables, &tr.overlay);
-            let stale = stale_note(&ext, tr.refresh_share);
+            let since = tr.extended + ext.added;
+            let stale = stale_notes(&ext, since, tr.refresh_share);
             let overlay = Arc::new(ext.overlay);
             let (mut timer, mut notes) = Timer::new_overlay(
                 &snap,
@@ -826,6 +873,7 @@ impl TimingProvider for NetlistTiming {
             self.notes = notes;
             if let Some(tr) = &mut self.trial {
                 tr.overlay = overlay;
+                tr.extended = since;
             }
             return Ok(());
         }

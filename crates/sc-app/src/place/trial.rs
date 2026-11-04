@@ -58,7 +58,7 @@ fn one_name(list: &[String], knob: &str) -> Result<Option<String>, Diagnostic> {
         [] => Ok(None),
         [one] => Ok(Some(one.clone())),
         more => Err(Diagnostic::new(
-            sc_floorplan::codes::BAD_PARAM,
+            sc_synth::codes::SYN0708,
             format!(
                 "parameter synth.wire.{knob} is a list of {} names; it must be at most one",
                 more.len()

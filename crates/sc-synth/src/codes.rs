@@ -215,6 +215,10 @@ pub const SYN0704: Code = Code::error("SYN0704");
 pub const SYN0705: Code = Code::error("SYN0705");
 /// The share of instances new since the trial exceeds `synth.wire.refresh_share`.
 pub const SYN0706: Code = Code::note("SYN0706");
+/// New instances found no placed neighbour on a refresh of the trial.
+pub const SYN0707: Code = Code::note("SYN0707");
+/// A list knob of the trial holds more than one name.
+pub const SYN0708: Code = Code::error("SYN0708");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -755,5 +759,15 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0706,
         summary: "the trial placement is out of date",
         explanation: "The timing provider times a netlist that has changed since the trial placement: the share of instances without a trial place, which take the centroid of their fan-in, is above `synth.wire.refresh_share`. The message gives the count, the share and the limit. Run the trial placement again. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0707,
+        summary: "new instances have no placed neighbour on a trial refresh",
+        explanation: "A refresh of the timing provider puts each instance that the trial placement did not place at the centroid of the placed drivers of the nets it reads, or of its other placed neighbours. The message counts the instances that had neither and sit at the centre of the core. Run the trial placement again. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0708,
+        summary: "a trial knob holds more than one name",
+        explanation: "The knobs `synth.wire.site` and `synth.wire.io_layer` are lists of at most one name, because a knob cannot hold free text. The message names the knob and the number of names. Severity: error.",
     },
 ];

@@ -292,5 +292,9 @@ fn committed_fixed_status_and_blockages_do_not_reach_an_overlay_model() {
     let (m, notes) = build(&db, &ov).unwrap();
     assert!(m.objs.movable[obj(&m, "a")]);
     assert_ne!(m.rows.segments.len(), 0);
-    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(codes(&notes), ["PLC0015"]);
+    assert_eq!(
+        notes[0].message,
+        "1 committed placement blockages are left out of the model on the overlay"
+    );
 }

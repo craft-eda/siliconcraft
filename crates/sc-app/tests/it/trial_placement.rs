@@ -16,7 +16,7 @@ use sc_core::geom::Orient;
 use sc_core::id::InstId;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::{Ctx, run_at};
-use sc_synth::codes::{SYN0705, SYN0706};
+use sc_synth::codes::{SYN0705, SYN0706, SYN0707};
 use sc_synth::{DelayMode, LitNets, NoWire, TimingProvider as _, TrialWire, WireTrialKnobs};
 use sc_timing::{El, HfnKnobs, Scenario, TimingKnobs, VertexId, WireKnobs};
 use serde_json::json;
@@ -303,7 +303,8 @@ fn a_refresh_puts_a_new_buffer_at_its_driver() {
     q.refresh(&ctx.db, LitNets::default(), &job).unwrap();
     let note = q.notes().iter().find(|n| *n.code() == SYN0706).unwrap();
     assert!(
-        note.message.starts_with("1 of 1202 ")
+        note.message
+            .starts_with("1 of 1202 instances have been put at the centroid")
             && note.message.contains("limit synth.wire.refresh_share 0"),
         "{}",
         note.message
@@ -416,9 +417,14 @@ fn measure_trial() {
     };
     let _ = std::fs::write("/proc/self/clear_refs", "5");
     let (rss0, cpu0, t0) = (status_kib("VmRSS:"), cpu_s(), Instant::now());
-    let trial = run_at(if threads == 0 { 1024 } else { threads }, || {
-        trial_placement(&snap, &k, &mut ctx.env).unwrap()
-    })
+    let trial = run_at(
+        if threads == 0 {
+            std::thread::available_parallelism().map_or(1, usize::from)
+        } else {
+            threads
+        },
+        || trial_placement(&snap, &k, &mut ctx.env).unwrap(),
+    )
     .unwrap();
     let (wall, cpu, hwm) = (
         t0.elapsed().as_secs_f64(),
@@ -539,6 +545,7 @@ fn measure_trial() {
     run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
     let steiner = TimingKnobs {
         wire: "steiner".to_owned(),
+        delay_calc: "correlate".to_owned(),
         ..tk
     };
     let (mut timer, _) =
@@ -568,4 +575,112 @@ fn measure_trial() {
         csv.push('\n');
     }
     std::fs::write(out.join("slacks.csv"), csv).unwrap();
+}
+
+/// The share counts every instance put at a centroid since the trial, over several refreshes.
+#[test]
+fn the_stale_share_adds_up_over_refreshes() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1200);
+    // 1200 cells: one new instance is 0.0008 of the netlist, two are 0.0017; the limit is 0.0012.
+    let mut p = provider(&mut ctx, true, 0.0012);
+    let job = ctx.env.job.clone();
+    let (net, buf_cell) = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let pin = (0..d.pins.len())
+            .find(|&q| {
+                *d.pins.alive.get(q)
+                    && d.pins.inst.get(q).raw() == 0
+                    && ["Y", "X", "Q"].contains(&&**d.names.get(d.pins.port.get(q).raw()))
+                    && d.pins.net.get(q).is_some()
+            })
+            .unwrap();
+        (
+            d.pins.net.get(pin).unwrap(),
+            d.libs
+                .as_ref()
+                .unwrap()
+                .cell("sky130_fd_sc_hd__buf_1")
+                .unwrap(),
+        )
+    };
+    for (k, expect_note) in [(1, false), (2, true)] {
+        let mut t = ctx.db.begin();
+        let top = t.design().top.unwrap();
+        let b = t
+            .add_inst(&format!("late_buf{k}"), top, MasterRef::LibCell(buf_cell))
+            .unwrap();
+        let pa = t.add_pin(b, "A").unwrap();
+        t.connect(pa, Some(net)).unwrap();
+        let _ = t.commit("buffer");
+        p.refresh(&ctx.db, LitNets::default(), &job).unwrap();
+        let note = p.notes().iter().find(|n| *n.code() == SYN0706);
+        assert_eq!(note.is_some(), expect_note, "refresh {k}: {:?}", p.notes());
+        if let Some(n) = note {
+            assert!(
+                n.message.starts_with("2 of 1202 instances"),
+                "{}",
+                n.message
+            );
+        }
+    }
+}
+
+/// An instance with no pin has no neighbour: it goes to the centre of the core, with a note.
+#[test]
+fn an_instance_without_a_neighbour_is_noted_syn0707() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1200);
+    let mut p = provider(&mut ctx, true, 0.5);
+    let job = ctx.env.job.clone();
+    let cell = ctx
+        .db
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .unwrap()
+        .cell("sky130_fd_sc_hd__buf_1")
+        .unwrap();
+    let mut t = ctx.db.begin();
+    let top = t.design().top.unwrap();
+    let lone = t.add_inst("lonely", top, MasterRef::LibCell(cell)).unwrap();
+    let _ = t.commit("lonely");
+    p.refresh(&ctx.db, LitNets::default(), &job).unwrap();
+    let note = p.notes().iter().find(|n| *n.code() == SYN0707).unwrap();
+    assert_eq!(
+        note.message,
+        "1 new instances have no placed neighbour and sit at the centre of the core"
+    );
+    let ov = p.trial_overlay().unwrap();
+    let c = ov.core;
+    assert_eq!(
+        ov.inst_place(lone).unwrap().at,
+        sc_core::geom::Point {
+            x: i32::midpoint(c.lo.x, c.hi.x),
+            y: i32::midpoint(c.lo.y, c.hi.y)
+        }
+    );
+}
+
+/// The site and layer knobs are lists of at most one name.
+#[test]
+fn a_list_of_two_layers_is_syn0708() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1200);
+    set(
+        &mut ctx,
+        "synth.wire.io_layer",
+        KnobValue::List(vec!["met2".into(), "met3".into()]),
+    );
+    let e = run(&reg, "place.trial", &mut ctx, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0708");
+    assert_eq!(
+        e.message,
+        "parameter synth.wire.io_layer is a list of 2 names; it must be at most one"
+    );
 }
