@@ -371,6 +371,38 @@ fn missing_else_in_comb_is_eqv0122() {
 }
 
 #[test]
+fn eqv0122_names_the_block_position() {
+    let d = err("comb_latch");
+    assert_eq!(*d[0].code(), EQV0122);
+    assert_eq!(
+        d[0].message,
+        "the combinational block assigns bit 0 of `y` on some paths only, which infers a latch \
+         at comb_latch.sv:2:3",
+    );
+}
+
+#[test]
+fn constant_parameter_conditions_select_their_branch() {
+    // `BOTH` is true and `OFF` false: the first write is live, the second dead, and the
+    // last `if` only overwrites. Every path assigns `y`.
+    let m = ok("comb_fold_ok");
+    assert_eq!(out(&m, &[("c", "0"), ("q", "0101")], "y"), "0101");
+    assert_eq!(out(&m, &[("c", "1"), ("a", "0011")], "y"), "0011");
+}
+
+#[test]
+fn write_under_false_parameter_condition_is_still_a_latch() {
+    // Negative control: `EN` is 0, so the first write is dead and `c` alone guards `y`.
+    let d = err("comb_fold_latch");
+    assert_eq!(*d[0].code(), EQV0122);
+    assert_eq!(
+        d[0].message,
+        "the combinational block assigns bit 0 of `y` on some paths only, which infers a latch \
+         at comb_fold_latch.sv:4:3",
+    );
+}
+
+#[test]
 fn read_before_assign_is_eqv0147() {
     let d = err("comb_early");
     assert_eq!(*d[0].code(), EQV0147);

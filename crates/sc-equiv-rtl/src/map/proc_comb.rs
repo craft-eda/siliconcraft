@@ -405,7 +405,8 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
                     "the combinational block assigns bit {bit} of `{name}` on some paths only, \
                      which infers a latch"
                 ),
-            )));
+            )
+            .with_payload(crate::ast::at_payload(block))));
         }
     }
     for (sym, st) in &lowered.syms {
