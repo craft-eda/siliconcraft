@@ -1,0 +1,255 @@
+//! What a buffering pass asks the timer: the estimate of one buffer stage, the pins of a
+//! buffer cell, and the place, capacitance and fanout load of a pin of the design.
+//!
+//! The estimate goes through the same wire model as the timed nets (`prop::wire::hypothetical_net`:
+//! the Steiner tree of the pins, the unit RC of `wire.*`, the pi model and the Elmore delays), so
+//! the wire resistance of a stage is the one `timing.drc` sees. Without a wire model, or on
+//! request, the load is lumped: the sum of the pin capacitances. The functions take `&self` and
+//! read the packed library and the unit RC only, so they can run in parallel.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{LibCellId, PinId, PortId};
+use sc_db::library::{ArcKind as LibArcKind, Sense};
+use sc_steiner::Lut;
+
+use crate::delay::calc;
+use crate::prop::fwd::sink_hop;
+use crate::prop::wire::{HypoPin, WireIn, hypothetical_net};
+use crate::source::SrcPin;
+use crate::timer::Timer;
+use crate::types::{El, Rf, VertexId};
+
+/// A sink of a stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageSink {
+    /// Where the pin is.
+    pub at: Point,
+    /// Its input capacitance in fF, for both edges.
+    pub cap_ff: f64,
+}
+
+/// The estimate of one stage: a buffer driving some sinks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageEst {
+    /// The load on the buffer output in fF, the larger edge: sink pins and wire.
+    pub load_ff: f64,
+    /// The delay of the buffer in ps, the larger edge, at the load.
+    pub delay_ps: f64,
+    /// The largest slew in ps at the buffer output and at the sinks, over both edges.
+    pub worst_slew_ps: f64,
+}
+
+/// The pins of a buffer cell, as the timer knows them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BufferTiming {
+    /// The index of the input pin among the pins of the cell.
+    pub in_pin: u16,
+    /// The index of the output pin.
+    pub out_pin: u16,
+    /// The input capacitance in fF, the larger edge.
+    pub in_cap_ff: f64,
+    /// The `fanout_load` of the input pin, when the library gives one.
+    pub in_fanout_load: Option<f64>,
+}
+
+/// A pin of a leaf cell of the design, as the timer knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LeafPin {
+    /// The library cell of the instance.
+    pub cell: LibCellId,
+    /// The index of the pin among the pins of the cell.
+    pub lib_pin: u16,
+    /// The location, when the timer's source has one for the pin.
+    pub at: Option<Point>,
+    /// The input capacitance in fF, the larger edge.
+    pub cap_ff: f64,
+    /// The `fanout_load` of the pin when the library gives one (the pin's own, else the
+    /// library default).
+    pub fanout_load: Option<f64>,
+}
+
+impl Timer {
+    /// The number of nets of the graph.
+    #[must_use]
+    pub fn net_count(&self) -> u32 {
+        u32::try_from(self.graph.nets.driver.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The number of load terminals of net `n` of the graph: sink pins and output ports.
+    #[must_use]
+    pub fn net_sinks(&self, n: u32) -> usize {
+        self.graph.nets.sinks.row(n as usize).len()
+    }
+
+    /// Whether the timer has a wire model (`timing.wire = steiner`).
+    #[must_use]
+    pub fn has_wire_model(&self) -> bool {
+        self.wire_ctx.is_some()
+    }
+
+    /// The pins of `cell` when it is a buffer for the timer: one input, one output and one
+    /// positive unate combinational arc. `None` for any other cell.
+    #[must_use]
+    pub fn buffer_timing(&self, cell: LibCellId) -> Option<BufferTiming> {
+        if cell.raw() as usize >= self.lib.cells.len() {
+            return None;
+        }
+        let arcs = self.lib.arcs_of(cell);
+        let [rec] = arcs else {
+            return None;
+        };
+        if rec.kind != LibArcKind::Combinational || rec.sense != Sense::Positive {
+            return None;
+        }
+        let in_cap_ff = Rf::ALL
+            .iter()
+            .map(|&rf| self.lib.pin_cap_ff(cell, rec.from_pin, rf))
+            .fold(0.0, f64::max);
+        Some(BufferTiming {
+            in_pin: rec.from_pin,
+            out_pin: rec.to_pin,
+            in_cap_ff,
+            in_fanout_load: self
+                .lib
+                .pins_of(cell)
+                .get(usize::from(rec.from_pin))
+                .and_then(|p| p.limits.fanout_load)
+                .map(|l| l.value),
+        })
+    }
+
+    /// The location, input capacitance and fanout load of the pin `pin` of a leaf cell of the
+    /// design. `None` when the pin is not a vertex of the graph or has no library pin.
+    #[must_use]
+    pub fn leaf_pin(&self, pin: PinId) -> Option<LeafPin> {
+        let s = SrcPin(pin.raw());
+        let v = self.graph.vertex(s)?;
+        let i = self.info[v as usize];
+        let cell = i.cell?;
+        let rec = self.lib.pins_of(cell).get(usize::from(i.pin))?;
+        Some(LeafPin {
+            cell,
+            lib_pin: i.pin,
+            at: self.src.location(s),
+            cap_ff: rec.cap_ff[0].max(rec.cap_ff[1]),
+            fanout_load: rec.limits.fanout_load.map(|l| l.value),
+        })
+    }
+
+    /// The live design nets that join in net `n` of the graph, ascending; empty for another
+    /// source.
+    #[must_use]
+    pub fn design_nets(&self, n: u32) -> Vec<sc_core::id::NetId> {
+        self.src.as_netlist().map_or_else(Vec::new, |nl| {
+            nl.members_of(n)
+                .iter()
+                .map(|&d| sc_core::id::NetId::new(d))
+                .collect()
+        })
+    }
+
+    /// The location of the pin of top-level port `port` (an I/O pin of the placement) and the
+    /// load the constraints put on it (`set_load`), in fF.
+    #[must_use]
+    pub fn top_port(&self, port: PortId) -> Option<(Option<Point>, f64)> {
+        let nl = self.src.as_netlist()?;
+        let s = SrcPin(nl.pin_base() + port.raw());
+        let v = self.graph.vertex(s)?;
+        let load = self
+            .res
+            .out_load
+            .binary_search_by_key(&VertexId(v), |l| l.0)
+            .map_or(0.0, |k| self.res.out_load[k].1[El::Late.idx()]);
+        Some((self.src.location(s), load))
+    }
+
+    /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
+    /// input slew of `in_slew_ps`. The load is the pi model of the Steiner tree of the stage
+    /// (wire and pins); with `lumped`, or without a wire model, the sum of the pin capacitances.
+    /// The delay and the slews are the table lookup of the buffer at that load and the Elmore
+    /// slew degradation to each sink, as the timed nets have them.
+    ///
+    /// # Errors
+    /// `TIM0401` for a pin without a location (cannot happen here: every pin has one), and the
+    /// error of the FLUTE tables.
+    pub fn stage_estimate(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+        lumped: bool,
+    ) -> Result<StageEst, Diagnostic> {
+        let bad = |m: &str| Diagnostic::new(crate::codes::MOVE_UNUSABLE, m.to_owned());
+        let b = self
+            .buffer_timing(cell)
+            .ok_or_else(|| bad("a stage estimate needs a buffer cell"))?;
+        let rec = &self.lib.arcs_of(cell)[0];
+        let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
+        let wire = match (&self.wire_ctx, lumped) {
+            (Some(ctx), false) => {
+                let lut = Lut::load()?;
+                let w = WireIn {
+                    graph: &self.graph,
+                    lib: &self.lib,
+                    clk: &self.clk,
+                    info: &self.info,
+                    res: &self.res,
+                    src: &*self.src,
+                    names: self.src.names(),
+                    unit: &ctx.unit,
+                    clock_unit: &ctx.clock_unit,
+                    dbu_per_um: ctx.dbu_per_um,
+                    knobs: ctx.knobs,
+                    lut,
+                    hfn: None,
+                };
+                let drv = HypoPin {
+                    at: Some(at),
+                    id: 0,
+                    name: "the buffer output".to_owned(),
+                    cap: [0.0; 2],
+                };
+                let pins: Vec<HypoPin> = sinks
+                    .iter()
+                    .enumerate()
+                    .map(|(k, s)| HypoPin {
+                        at: Some(s.at),
+                        id: u32::try_from(k + 1).unwrap_or(u32::MAX),
+                        name: "a sink of the stage".to_owned(),
+                        cap: [s.cap_ff; 2],
+                    })
+                    .collect();
+                Some(hypothetical_net(&w, "the stage", &drv, &pins)?.0)
+            }
+            _ => None,
+        };
+        let lumped_load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let mut est = StageEst {
+            load_ff: 0.0,
+            delay_ps: 0.0,
+            worst_slew_ps: 0.0,
+        };
+        let calc = calc(self.mode);
+        for rf in Rf::ALL {
+            let load = wire
+                .as_ref()
+                .map_or(lumped_load, |nw| nw.pi[rf.idx()].total());
+            est.load_ff = est.load_ff.max(load);
+            let Some(out) = calc.arc(&self.lib, rec, in_slew_ps, load, rf) else {
+                continue;
+            };
+            est.delay_ps = est.delay_ps.max(out.delay);
+            est.worst_slew_ps = est.worst_slew_ps.max(out.slew);
+            if let Some(nw) = wire.as_ref() {
+                for k in 0..sinks.len() {
+                    let (_, slew, _) =
+                        sink_hop(false, Some(nw), k, Some(&thr), Some(&thr), rf, out.slew);
+                    est.worst_slew_ps = est.worst_slew_ps.max(slew);
+                }
+            }
+        }
+        Ok(est)
+    }
+}

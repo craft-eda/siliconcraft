@@ -241,6 +241,27 @@ impl NetlistSource {
         Self::point_in(master, ix, place.at, place.orient)
     }
 
+    /// The live design nets of each flat net, ascending, built on the first use.
+    fn members_table(&self) -> &Vec<Vec<u32>> {
+        self.members.get_or_init(|| {
+            let mut m = vec![Vec::new(); self.flat.net_root.len()];
+            for d in 0..self.d.nets.len() {
+                let f = self.flat.flat_net[d as usize];
+                if f != NONE {
+                    m[f as usize].push(d);
+                }
+            }
+            m
+        })
+    }
+
+    /// The design nets (raw IDs) that join in flat net `n`, ascending.
+    pub(crate) fn members_of(&self, n: u32) -> &[u32] {
+        self.members_table()
+            .get(n as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The flat net of design net `n`, which is its index in [`GraphInput::nets`].
     pub(crate) fn flat_net_of(&self, n: NetId) -> Option<u32> {
         self.flat
@@ -595,16 +616,7 @@ impl ObjectIndex for NetlistSource {
             }
             _ => return vec![self.name(obj)],
         };
-        let members = self.members.get_or_init(|| {
-            let mut m = vec![Vec::new(); self.flat.net_root.len()];
-            for d in 0..self.d.nets.len() {
-                let f = self.flat.flat_net[d as usize];
-                if f != NONE {
-                    m[f as usize].push(d);
-                }
-            }
-            m
-        });
+        let members = self.members_table();
         members
             .get(n as usize)
             .map(|v| v.iter().map(|&d| Names::net(self, d)).collect())

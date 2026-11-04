@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only). Owns the netlist edits of the design-rule stage (`opt.buffer`, stage C of the synthesis flow) that need neither a timer nor a placement: module segments of a flat net, the buffer and resize edit API and the independent self-check of an edit. No command yet; `sc-app` will call it.
+Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only). Owns the parts of the design-rule stage (`opt.buffer`, stage C of the synthesis flow) that need neither a timer nor a database transaction of their own: module segments of a flat net, the tree builder for the buffers of one flat net, the buffer and resize edit API and the independent self-check of an edit. The command `opt.buffer` is in `sc-app` (`opt/`), which implements `StageModel` with the timer and reads the terminals of a net.
 
 - `segment.rs`: `Hier` (one index of a uniquified hierarchy: the instance of each module, the boundary ports and pins, the pins and ports of each net) and `Hier::segments`, the module segments of one flat net, rooted at its driver, with the post-order. A design with a module that has two instances is `OPT0003`.
 - `plan.rs`: `BufferPlan` (new nets, new buffers, pin moves) and `ResizePlan`; plain data with dense local indices.
@@ -10,13 +10,17 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only
 - `edit.rs`: `apply` turns plans into single `Txn` operations (never `bulk`, never `connect_port`) in plan order.
 - `verify.rs`: `verify` checks a finished edit from `Txn::ops()`, the snapshot index and the design after. It never reads a plan, so a bug in a builder cannot hide itself. A failure is `OPT0004`.
 - `buffers.rs`: the buffer list (`opt.buffers`) against the library (`OPT0001`, `OPT0002`, `OPT0020`).
+- `tree.rs`: the plain data of the builder (`Term`, `BufferCell` with limits resolved for the net, `NetInput`, `NetBuild`) and the trait `StageModel` (one stage: a buffer at a place driving sinks, its load, delay and worst slew).
+- `cluster.rs`, `choose.rs`, `run.rs`: `build_net`, the tree of one flat net. Segments in post-order; each level cuts the terminals in the depth-first order of their Steiner tree into clusters of one stage of the largest allowed buffer (a bisection on the prefix), picks the smallest buffer per cluster and repeats on the buffer inputs; each level must reduce the terminals (`OPT0018`); the upward rule puts a buffer between the driver or entry pin and the port-bound net; fixed port boundaries beyond one stage give `OPT0024` and the net is given up; a sink no buffer can drive goes alone behind the largest one (`OPT0016`). Logical topology orders by pin ID. The memory bound (threads times the arrays of the largest net) is stated in `run.rs`.
 - `knobs.rs`: `opt.*` and `opt.buffer.*`, registered by `sc-app`.
-- Codes use the prefix `OPT`, in `CODES`.
+- Codes use the prefix `OPT`, in `CODES`. `OPT0005`, `OPT0010` to `OPT0016`, `OPT0018`, `OPT0021` to `OPT0024` and `OPT0028` belong to `opt.buffer`; `apply` raises `OPT0025` (malformed plan, plans out of net order), `OPT0026` (names not scanned) and `OPT0027` (plan cell is no buffer); `OPT0004` is the self-check only and `OPT0020` the buffer list only.
 
 ## Invariants
 
 - An edit adds instances (`g<k>`, buffers by function), scalar nets and pins, connects pins and changes masters; nothing else. No port is added or rebound, no instance is deleted, no net is set constant, and `verify` refuses a bulk transaction.
 - `verify` is stated by the old driver: every pin that moved, and every net whose driver changed, must be driven through new buffers only by the driver the net had before, and every net on the way has exactly one driver.
+- `apply` takes plans in ascending order of `BufferPlan::net` (a plan without one is not ordered).
+- The builder reads only plain data and `StageModel`; it takes no timer. Limits arrive resolved per net in `BufferCell` and `DriverIn`.
 - Output is a function of the inputs only: IDs and names are allocated in plan order and no hash order reaches an output.
 - Arrays are sized by the net or the touched modules. The one design-sized structure is `Hier`, built once per snapshot.
 

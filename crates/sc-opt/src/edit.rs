@@ -13,7 +13,7 @@ use sc_db::library::{FnVar, Function, Master, PinDirection};
 use sc_db::{LibSet, MasterRef, Txn};
 use sc_synth::is_buffer;
 
-use crate::codes::{NOT_A_BUFFER, SELF_CHECK};
+use crate::codes::{BAD_PLAN, PLAN_NOT_A_BUFFER};
 use crate::names::Names;
 use crate::plan::{BufferPlan, NetRef, ResizePlan};
 
@@ -62,7 +62,7 @@ pub fn buffer_pins(m: &Master) -> Option<(&str, &str)> {
     reason = "callers hand over a built message"
 )]
 fn bad_plan(why: String) -> Diagnostic {
-    Diagnostic::new(SELF_CHECK, format!("the edit plan is malformed: {why}"))
+    Diagnostic::new(BAD_PLAN, format!("the edit plan is malformed: {why}"))
 }
 
 /// Applies `plans` and then `resizes` to `txn`, in the order given. Names come from `names`,
@@ -71,9 +71,10 @@ fn bad_plan(why: String) -> Diagnostic {
 /// The caller drops the transaction on `Err`.
 ///
 /// # Errors
-/// `DB` codes when the database refuses an operation, `OPT0020` for a buffer that is no buffer,
-/// `OPT0004` for a malformed plan (a new net out of range, an instance that has another cell
-/// than the plan says, an unscanned module).
+/// `DB` codes when the database refuses an operation, `OPT0027` for a buffer that is no buffer,
+/// `OPT0025` for a malformed plan (a new net out of range, an instance that has another cell
+/// than the plan says, plans out of net order), `OPT0026` for a module whose names were not
+/// scanned.
 pub fn apply(
     txn: &mut Txn<'_>,
     libs: &LibSet,
@@ -82,7 +83,17 @@ pub fn apply(
     resizes: &[ResizePlan],
 ) -> Result<Applied, Diagnostic> {
     let mut out = Applied::default();
+    let mut last: Option<NetId> = None;
     for plan in plans {
+        if let Some(n) = plan.net {
+            if last.is_some_and(|l| n < l) {
+                return Err(bad_plan(format!(
+                    "plan of net {n} comes after the plan of net {}: plans go in net ID order",
+                    last.map_or(0, NetId::raw)
+                )));
+            }
+            last = Some(n);
+        }
         let first_net = out.nets.len();
         for &m in &plan.nets {
             let name = names.net(m)?;
@@ -109,7 +120,7 @@ pub fn apply(
             let master = libs.master(b.cell);
             let Some((input, output)) = buffer_pins(master) else {
                 return Err(Diagnostic::new(
-                    NOT_A_BUFFER,
+                    PLAN_NOT_A_BUFFER,
                     format!(
                         "the plan puts `{}` in as a buffer, but it is not one",
                         master.name

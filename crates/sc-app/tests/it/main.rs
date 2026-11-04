@@ -10,6 +10,7 @@ mod frontend_commands;
 mod interactive_session;
 mod live;
 mod nested_params;
+mod opt_buffer;
 mod opt_edit;
 mod pdn_sky130;
 mod place_resume;

@@ -1,0 +1,327 @@
+//! `opt.buffer` on hand-made hierarchical sky130 netlists (needs `SC_SKY130_HD`): the upward
+//! case with 3000 sinks in the parent, a driver in the top over two children, the skip notes,
+//! the failed run and the result at 1, 8 and 16 threads.
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "test code"
+)]
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::KnobValue;
+use sc_core::names::NameLookup;
+use sc_db::MasterRef;
+use sc_kernel::Ctx;
+use serde_json::{Value, json};
+
+use super::synth_check::{call, ctx, emitted, registry};
+
+const SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+                   set_input_delay 1 -clock clk [get_ports a]\n\
+                   set_input_transition 0.02 [get_ports a]\n";
+
+/// The cell library name of an inverter of strength 1.
+const INV: &str = "sky130_fd_sc_hd__inv_1";
+const BUF: &str = "sky130_fd_sc_hd__buf_1";
+
+fn sinks(w: &str, tag: &str, n: usize) -> String {
+    let mut s = String::new();
+    for i in 0..n {
+        writeln!(s, "  wire o{tag}{i};").unwrap();
+        writeln!(s, "  {INV} s{tag}{i} (.A({w}), .Y(o{tag}{i}));").unwrap();
+    }
+    s
+}
+
+/// The driver is in `child`; `n` sinks and the instance of `child` are in `top`.
+fn upward(n: usize) -> String {
+    format!(
+        "module child (input a, output y);\n  {BUF} d (.A(a), .X(y));\nendmodule\n\
+         module top (input clk, input a);\n  wire w;\n  child c1 (.a(a), .y(w));\n{}endmodule\n",
+        sinks("w", "", n)
+    )
+}
+
+/// The driver is in `top`; `n` sinks are in each of the children `c1` and `c2`.
+fn downward(n: usize) -> String {
+    format!(
+        "module child (input a);\n{}endmodule\n\
+         module top (input clk, input a);\n  wire w;\n  {BUF} d (.A(a), .X(w));\n  \
+         child c1 (.a(w));\n  child c2 (.a(w));\nendmodule\n",
+        sinks("a", "", n)
+    )
+}
+
+fn setup(dir: &Path, verilog: &str, threshold: i64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    setup_with(dir, verilog, threshold, "")
+}
+
+/// `setup` with more SDC lines.
+fn setup_with(
+    dir: &Path,
+    verilog: &str,
+    threshold: i64,
+    sdc: &str,
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    let set = |c: &mut Ctx, k: &str, v: KnobValue| {
+        c.env.knobs.insert(k.to_owned(), v);
+    };
+    set(
+        &mut c,
+        "synth.wire.site",
+        KnobValue::List(vec!["unithd".into()]),
+    );
+    set(
+        &mut c,
+        "synth.wire.io_layer",
+        KnobValue::List(vec!["met2".into()]),
+    );
+    set(&mut c, "timing.hfn.threshold", KnobValue::Int(threshold));
+    let (v, s) = (dir.join("d.v"), dir.join("d.sdc"));
+    std::fs::write(&v, verilog).unwrap();
+    std::fs::write(&s, format!("{SDC}{sdc}")).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
+    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+    let _ = emitted(&mut c);
+    (reg, c)
+}
+
+fn codes(c: &mut Ctx) -> Vec<String> {
+    emitted(c)
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
+}
+
+/// The instances of `module` named `g<k>` that are buffers.
+fn new_buffers(c: &Ctx, module: &str) -> usize {
+    let d = c.db.snapshot().design;
+    (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .filter(|&i| {
+            d.name(*d.modules.name.get(d.insts.parent.get(i).raw())) == module
+                && d.name(*d.insts.name.get(i)).starts_with('g')
+                && matches!(d.insts.master.get(i), MasterRef::LibCell(_))
+        })
+        .count()
+}
+
+#[test]
+fn upward_net_with_3000_sinks_in_the_parent_is_clean_after() {
+    let dir = tempfile::tempdir().unwrap();
+    // The driver may drive 30 fF only, less than the clusters of the parent leave on its port
+    // net, so the child needs the buffer in front of its port net.
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &upward(3000),
+        1000,
+        "set_max_capacitance 0.03 [get_pins c1/d/X]\n",
+    );
+    let before = c.db.snapshot();
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_buffered"], 1, "{out}");
+    assert_eq!(out["nets_selected"], 1, "{out}");
+    assert!(
+        out["drc_before"]["capacitance"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+    assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
+    assert_eq!(out["drc_after"]["transition"], 0, "{out}");
+    assert_eq!(out["drc_after"]["fanout"], 0, "{out}");
+    let after = c.db.snapshot();
+    assert_ne!(before.epoch, after.epoch);
+    // The clusters are in `top`; the child has one buffer between the driver and its port net.
+    assert!(new_buffers(&c, "top") > 0);
+    assert_eq!(new_buffers(&c, "child"), 1);
+    // No port is rebound.
+    let ports = |s: &sc_db::Snapshot| -> Vec<u32> {
+        (0..s.design.ports.len())
+            .map(|p| *s.design.ports.net.get(p))
+            .collect()
+    };
+    assert_eq!(ports(&before), ports(&after));
+    // The per-net note and no warning.
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0005".to_owned()), "{cs:?}");
+    assert!(
+        !cs.iter().any(|c| c == "OPT0018" || c == "OPT0024"),
+        "{cs:?}"
+    );
+}
+
+#[test]
+fn a_driver_in_the_top_over_two_children_makes_subtrees_without_new_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &downward(1500), 1000);
+    let before = c.db.snapshot();
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_buffered"], 1, "{out}");
+    assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
+    let after = c.db.snapshot();
+    assert_eq!(before.design.ports.len(), after.design.ports.len());
+    // Both children got clusters of their own.
+    assert!(new_buffers(&c, "child") > 0);
+    assert!(new_buffers(&c, "child_1") > 0);
+}
+
+#[test]
+fn a_net_below_the_threshold_is_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &upward(30), 1000);
+    let before = c.db.snapshot();
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_selected"], 0, "{out}");
+    let after = c.db.snapshot();
+    assert_eq!(before.epoch, after.epoch);
+}
+
+#[test]
+fn logical_topology_is_noted_and_builds_trees() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &upward(1200), 1000);
+    c.env.knobs.insert(
+        "opt.buffer.topology".into(),
+        KnobValue::Str("logical".into()),
+    );
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_buffered"], 1, "{out}");
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0015".to_owned()), "{cs:?}");
+}
+
+#[test]
+fn mode_drc_builds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &upward(1200), 1000);
+    c.env
+        .knobs
+        .insert("opt.buffer.mode".into(), KnobValue::Str("drc".into()));
+    let before = c.db.snapshot().epoch;
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["buffers"], 0, "{out}");
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(codes(&mut c).contains(&"OPT0014".to_owned()));
+}
+
+#[test]
+fn an_empty_buffer_list_is_opt0001_and_leaves_the_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &upward(1200), 1000);
+    c.env.knobs.insert(
+        "synth.dont_use".into(),
+        KnobValue::List(vec!["sky130_fd_sc_hd__*".into()]),
+    );
+    let before = c.db.snapshot().epoch;
+    let e: Diagnostic = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0001", "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn a_failed_trial_leaves_the_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &upward(1200), 1000);
+    c.env
+        .knobs
+        .insert("synth.wire.io_layer".into(), KnobValue::List(Vec::new()));
+    let before = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0003", "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn a_design_that_is_not_uniquified_is_opt0003() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    let v = dir.path().join("d.v");
+    std::fs::write(&v, downward(5)).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
+    let s = dir.path().join("d.sdc");
+    std::fs::write(&s, SDC).unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
+    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0003", "{}", e.message);
+}
+
+/// Runs the command in a pool of `threads` and returns the Verilog text and the design.
+fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
+    let (reg, mut c) = setup(dir, &upward(2500), 1000);
+    c.env
+        .knobs
+        .insert("run.threads".into(), KnobValue::Int(i64::try_from(threads).unwrap()));
+    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+        .unwrap()
+        .unwrap();
+    let v = dir.join("out.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": v.display().to_string(), "hierarchy": "stored"}),
+    )
+    .unwrap();
+    let ck = dir.join("c.sckpt");
+    let _ = std::fs::remove_file(&ck);
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    (
+        std::fs::read_to_string(&v).unwrap(),
+        std::fs::read(&ck).unwrap(),
+        out,
+    )
+}
+
+#[test]
+fn the_result_is_the_same_at_1_8_and_16_threads() {
+    // The same folder for every run: the checkpoint holds the paths of the inputs.
+    let dir = tempfile::tempdir().unwrap();
+    let (v1, k1, o1) = at_threads(dir.path(), 1);
+    for t in [8, 16] {
+        let (v, k, o) = at_threads(dir.path(), t);
+        assert!(v == v1, "the Verilog differs at {t} threads");
+        assert!(k == k1, "the checkpoint differs at {t} threads");
+        assert_eq!(o, o1, "the output differs at {t} threads");
+    }
+    assert!(v1.contains("sc_hfn0"));
+}
+
+/// A clock net and a constant net at the threshold are left alone, each with its note.
+#[test]
+fn clock_and_constant_nets_are_skipped_with_their_notes() {
+    let mut v = String::from("module top (input clk, input a);\n");
+    for i in 0..1200 {
+        writeln!(v, "  wire q{i};").unwrap();
+        writeln!(v, "  wire o{i};").unwrap();
+        writeln!(
+            v,
+            "  sky130_fd_sc_hd__dfxtp_1 f{i} (.CLK(clk), .D(a), .Q(q{i}));"
+        )
+        .unwrap();
+        writeln!(v, "  {INV} k{i} (.A(1'b0), .Y(o{i}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &v, 100);
+    // The tie cells drive the constants, as in a mapped design; `a` is a data net that gets a
+    // tree, the one net with 1200 clock pins is not touched.
+    c.env.knobs.insert("tie.max_fanout".into(), KnobValue::Int(300));
+    call(&reg, &mut c, "synth.insert_ties", json!({})).unwrap();
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["skipped"]["clock"], 1, "{out}");
+    assert!(out["skipped"]["constant"].as_u64().unwrap() >= 4, "{out}");
+    assert_eq!(out["skipped"]["shape"], 0, "{out}");
+    assert_eq!(out["nets_buffered"], 1, "{out}");
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0010".to_owned()), "{cs:?}");
+    assert!(cs.contains(&"OPT0022".to_owned()), "{cs:?}");
+}

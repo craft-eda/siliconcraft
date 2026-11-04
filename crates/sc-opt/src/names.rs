@@ -11,7 +11,7 @@ use sc_core::id::{ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::Design;
 
-use crate::codes::SELF_CHECK;
+use crate::codes::NOT_SCANNED;
 
 /// The prefix of a new instance name.
 const INST_PREFIX: &str = "g";
@@ -85,7 +85,7 @@ impl Names {
     fn slot(&self, m: ModuleId) -> Result<usize, Diagnostic> {
         self.modules.binary_search(&m).map_err(|_| {
             Diagnostic::new(
-                SELF_CHECK,
+                NOT_SCANNED,
                 format!("names were not scanned for module {m}: an edit of a module that the plan did not announce"),
             )
         })
@@ -94,7 +94,7 @@ impl Names {
     /// The next instance name `g<k>` of module `m`.
     ///
     /// # Errors
-    /// `OPT0004` when `m` was not in the `touched` list of [`Names::scan`].
+    /// `OPT0026` when `m` was not in the `touched` list of [`Names::scan`].
     pub fn inst(&mut self, m: ModuleId) -> Result<String, Diagnostic> {
         let i = self.slot(m)?;
         let k = self.next_inst[i];
@@ -105,7 +105,7 @@ impl Names {
     /// The next net name `sc_hfn<k>` of module `m`.
     ///
     /// # Errors
-    /// `OPT0004` when `m` was not in the `touched` list of [`Names::scan`].
+    /// `OPT0026` when `m` was not in the `touched` list of [`Names::scan`].
     pub fn net(&mut self, m: ModuleId) -> Result<String, Diagnostic> {
         let i = self.slot(m)?;
         let k = self.next_net[i];

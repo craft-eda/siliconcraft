@@ -36,6 +36,7 @@ pub mod path;
 pub mod prop;
 pub mod report;
 pub mod source;
+pub mod stage;
 #[cfg(test)]
 mod testdb;
 pub mod timer;

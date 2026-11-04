@@ -1,0 +1,513 @@
+//! The tree of one flat net: the segments in post-order, each reduced level by level.
+//!
+//! Ours, after the bottom-up clustering idea of [@alpert02] (see `cluster`). The rule for a
+//! segment (one module-local net, see `segment`):
+//!
+//! 1. The movable terminals are its leaf sinks and the pins of child instances that the signal
+//!    goes down into. A child segment (done earlier, post-order) has exposed the load of its
+//!    port-bound net; that load is one terminal at the child pin, or, behind a port of this
+//!    segment, a fixed load.
+//! 2. Levels run while the terminals do not fit the input side of the segment: the driver for
+//!    the root (its own capacitance and fanout limits), one stage of the largest allowed buffer
+//!    for any other segment. Each level must strictly reduce the number of terminals, else
+//!    `OPT0018` and the segment stays as it is.
+//! 3. A segment with fixed ports keeps them on its port-bound net. When the fixed loads fit
+//!    one stage but the terminals and the fixed loads together do not fit the input side, the
+//!    input side gets its own net and a buffer drives the port-bound net from it (the upward
+//!    rule). The input side is the driver pin or the entry pin; an entry through a port or a
+//!    driver that is a port cannot move, so nothing is inserted there. If the fixed loads alone
+//!    exceed one stage, the net is given up (`OPT0024`): that needs a new port.
+//! 4. The load left on the input side of the segment is exposed to the segment on the other
+//!    side of that boundary.
+//!
+//! A sink whose pin capacitance alone is above the capacitance limit of every allowed buffer
+//! is put alone behind the largest buffer (`OPT0016`).
+//!
+//! Memory: the terminals of one segment (about 56 B each) plus the order, one cluster list and
+//! the plan of the net; the caller runs nets in parallel, so the peak is the number of threads
+//! times the arrays of the largest net.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{ModuleId, PinId};
+use sc_steiner::Lut;
+
+use crate::choose::{Stage, by_area, largest, pick};
+use crate::cluster::{Cx, centroid};
+use crate::codes::{FIXED_PORTS, LARGE_SINK, NO_PROGRESS};
+use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
+use crate::segment::{Entry, Link};
+use crate::tree::{NetBuild, NetInput, Src, StageSink, Term};
+
+/// A fixed load on the port-bound net of a segment.
+#[derive(Clone, Copy)]
+struct Fixed {
+    at: Point,
+    cap: f64,
+    fanout: f64,
+    max_trans: f64,
+}
+
+/// The load a segment exposes at its input boundary.
+#[derive(Clone, Copy)]
+struct Expo {
+    at: Point,
+    cap: f64,
+    fanout: f64,
+    max_trans: f64,
+}
+
+/// Which limits the input side of a segment has.
+#[derive(Clone, Copy)]
+enum Top {
+    /// The driver cell of the flat net, with its limits.
+    Driver { cap: f64, fanout: f64 },
+    /// One stage of the largest buffer.
+    Stage,
+}
+
+struct Builder<'a> {
+    input: &'a NetInput<'a>,
+    cx: Cx<'a>,
+    order: Vec<usize>,
+    big: usize,
+    plan: BufferPlan,
+    notes: Vec<Diagnostic>,
+    expo: Vec<Option<Expo>>,
+    levels: u32,
+    root_load: f64,
+}
+
+/// Builds the tree of one flat net. The plan is empty when the net needs nothing; with
+/// `given_up` the net is left as it is (`OPT0024`).
+///
+/// # Errors
+/// What the stage model reports; `STN0001` for the FLUTE tables.
+pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
+    let big = largest(&input.buffers);
+    let cx = Cx {
+        model: input.model,
+        bmax: &input.buffers[big],
+        knobs: &input.knobs,
+        lut: Lut::load()?,
+    };
+    let mut b = Builder {
+        input,
+        cx,
+        order: by_area(&input.buffers),
+        big,
+        plan: BufferPlan::default(),
+        notes: Vec::new(),
+        expo: vec![None; input.segs.segs.len()],
+        levels: 0,
+        root_load: 0.0,
+    };
+    for &s in &input.segs.post {
+        if !b.segment(s as usize)? {
+            return Ok(NetBuild {
+                plan: BufferPlan::default(),
+                notes: b.notes,
+                levels: 0,
+                root_load_ff: 0.0,
+                given_up: true,
+            });
+        }
+    }
+    Ok(NetBuild {
+        plan: b.plan,
+        notes: b.notes,
+        levels: b.levels,
+        root_load_ff: b.root_load,
+        given_up: false,
+    })
+}
+
+fn min_trans<'t>(it: impl IntoIterator<Item = &'t f64>) -> f64 {
+    it.into_iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+impl Builder<'_> {
+    fn attach(&mut self, t: &Term, to: NetRef) {
+        match t.src {
+            Src::Pin(pin) => self.plan.moves.push(PinMove { pin, to }),
+            Src::Buf(j) => self.plan.buffers[j as usize].input = to,
+        }
+    }
+
+    fn new_net(&mut self, module: ModuleId) -> u32 {
+        self.plan.nets.push(module);
+        u32::try_from(self.plan.nets.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the terminals and the fixed loads fit the input side `top`.
+    fn fits(
+        &self,
+        terms: &[Term],
+        fixed: &[Fixed],
+        top: Top,
+        entry: Point,
+    ) -> Result<bool, Diagnostic> {
+        let k = &self.input.knobs;
+        let cap: f64 =
+            terms.iter().map(|t| t.cap_ff).sum::<f64>() + fixed.iter().map(|f| f.cap).sum::<f64>();
+        let fo: f64 = terms.iter().map(|t| t.fanout).sum::<f64>()
+            + fixed.iter().map(|f| f.fanout).sum::<f64>();
+        let (cap_lim, fo_lim) = match top {
+            Top::Driver { cap, fanout } => (k.share * cap, k.share * fanout.min(k.max_fanout)),
+            Top::Stage => (self.cx.cap_limit(), self.cx.fanout_limit()),
+        };
+        if cap > cap_lim || fo > fo_lim {
+            return Ok(false);
+        }
+        if terms.is_empty() && fixed.is_empty() {
+            return Ok(true);
+        }
+        let sinks: Vec<StageSink> = terms
+            .iter()
+            .map(|t| StageSink {
+                at: t.at,
+                cap_ff: t.cap_ff,
+            })
+            .chain(fixed.iter().map(|f| StageSink {
+                at: f.at,
+                cap_ff: f.cap,
+            }))
+            .collect();
+        let est = self.input.model.estimate(
+            self.cx.bmax.cell,
+            entry,
+            &sinks,
+            self.cx.in_slew(self.cx.bmax),
+        )?;
+        if est.load_ff > cap_lim {
+            return Ok(false);
+        }
+        if let Top::Stage = top {
+            let mt = min_trans(
+                terms
+                    .iter()
+                    .map(|t| &t.max_trans)
+                    .chain(fixed.iter().map(|f| &f.max_trans)),
+            );
+            if est.worst_slew_ps > self.cx.trans_limit(mt) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// One level. `None` when no cluster holds two terminals.
+    fn level(
+        &mut self,
+        module: ModuleId,
+        entry: Point,
+        terms: &[Term],
+    ) -> Result<Option<Vec<Term>>, Diagnostic> {
+        let order = self.cx.order(entry, terms);
+        let clusters = self.cx.cut(terms, &order)?;
+        if clusters.iter().all(|c| c.len() == 1) {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(clusters.len());
+        for c in clusters {
+            if let [one] = c.as_slice() {
+                out.push(terms[*one].clone());
+                continue;
+            }
+            let members: Vec<&Term> = c.iter().map(|&i| &terms[i]).collect();
+            out.push(self.buffer_for(module, &members, None)?);
+        }
+        Ok(Some(out))
+    }
+
+    /// A buffer for `members`: a new net for them, the buffer driving it. Returns the terminal
+    /// of the buffer input. `forced` is the buffer of a sink that is too large.
+    fn buffer_for(
+        &mut self,
+        module: ModuleId,
+        members: &[&Term],
+        forced: Option<usize>,
+    ) -> Result<Term, Diagnostic> {
+        let at = centroid(members.iter().map(|t| t.at));
+        let sinks: Vec<StageSink> = members
+            .iter()
+            .map(|t| StageSink {
+                at: t.at,
+                cap_ff: t.cap_ff,
+            })
+            .collect();
+        let fanout: f64 = members.iter().map(|t| t.fanout).sum();
+        let mt = min_trans(members.iter().map(|t| &t.max_trans));
+        let bi = if let Some(i) = forced {
+            i
+        } else {
+            let st = Stage {
+                at,
+                sinks: &sinks,
+                fanout,
+                min_trans: mt,
+            };
+            pick(&self.cx, &self.input.buffers, &self.order, self.big, &st)?
+        };
+        let net = self.new_net(module);
+        let cell = self.input.buffers[bi].clone();
+        for m in members {
+            self.attach(m, NetRef::New(net));
+        }
+        self.plan.buffers.push(NewBuffer {
+            module,
+            cell: cell.cell,
+            at,
+            input: NetRef::New(u32::MAX),
+            output: NetRef::New(net),
+        });
+        Ok(Term {
+            src: Src::Buf(u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX)),
+            at,
+            cap_ff: cell.in_cap_ff,
+            fanout: cell.in_fanout,
+            max_trans: cell.in_max_trans,
+        })
+    }
+
+    /// Processes segment `s`. `false` gives the net up.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one rule of the module documentation"
+    )]
+    fn segment(&mut self, s: usize) -> Result<bool, Diagnostic> {
+        let input = self.input;
+        let seg = &input.segs.segs[s];
+        let inp = &input.segments[s];
+        let entry_at = inp.entry_at;
+        let mut terms: Vec<Term> = Vec::new();
+        for (i, &p) in seg.sinks.iter().enumerate() {
+            let mut t = inp.sinks[i].clone();
+            t.src = Src::Pin(p);
+            terms.push(t);
+        }
+        for pe in &seg.pins {
+            if let Link::Child(c) = pe.link
+                && let Some(e) = self.expo[c as usize]
+            {
+                terms.push(Term {
+                    src: Src::Pin(pe.pin),
+                    at: e.at,
+                    cap_ff: e.cap,
+                    fanout: e.fanout,
+                    max_trans: e.max_trans,
+                });
+            }
+        }
+        let mut fixed: Vec<Fixed> = Vec::new();
+        for (i, pe) in seg.ports.iter().enumerate() {
+            match pe.link {
+                Link::Child(c) => {
+                    if let Some(e) = self.expo[c as usize] {
+                        fixed.push(Fixed {
+                            at: e.at,
+                            cap: e.cap,
+                            fanout: e.fanout,
+                            max_trans: e.max_trans,
+                        });
+                    }
+                }
+                Link::Open => {
+                    let (cap, fanout) = inp.port_loads[i];
+                    if cap > 0.0 || fanout > 0.0 {
+                        fixed.push(Fixed {
+                            at: entry_at,
+                            cap,
+                            fanout,
+                            max_trans: f64::INFINITY,
+                        });
+                    }
+                }
+                Link::Cycle => {}
+            }
+        }
+        let port_bound =
+            !seg.ports.is_empty() || matches!(seg.entry, Entry::Port(_) | Entry::TopPort(_));
+        let can_move_input = matches!(seg.entry, Entry::Driver(_) | Entry::Pin(_));
+        let top = match (seg.entry, input.driver) {
+            (Entry::Driver(_), Some(d)) => Top::Driver {
+                cap: d.max_cap,
+                fanout: d.max_fanout,
+            },
+            _ => Top::Stage,
+        };
+        // Sinks too large for any buffer go alone behind the largest one.
+        let cap_max = input
+            .buffers
+            .iter()
+            .map(|b| b.out_max_cap)
+            .fold(0.0, f64::max);
+        let mut i = 0;
+        while i < terms.len() {
+            if terms[i].cap_ff > cap_max {
+                let t = terms[i].clone();
+                if let Src::Pin(p) = t.src {
+                    self.notes.push(Diagnostic::new(
+                        LARGE_SINK,
+                        format!(
+                            "pin {p} of net `{}` has an input capacitance of {} fF, above the \
+                             largest capacitance limit of the allowed buffers, {cap_max} fF; it \
+                             goes alone behind `{}`",
+                            input.net_name, t.cap_ff, input.buffers[self.big].name
+                        ),
+                    ));
+                }
+                terms[i] = self.buffer_for(seg.module, &[&t], Some(self.big))?;
+            }
+            i += 1;
+        }
+        // Levels until the terminals fit.
+        let big_cell = &input.buffers[self.big];
+        // The buffer that would drive the fixed loads from the input side: chosen once, for
+        // the fixed loads alone.
+        let mut drive_buf: Option<usize> = None;
+        let mut mode_b = false;
+        let mut depth = 0_u32;
+        loop {
+            if self.fits(&terms, &fixed, top, entry_at)? {
+                break;
+            }
+            if port_bound && can_move_input && !fixed.is_empty() {
+                let f_alone = self.fits(&[], &fixed, Top::Stage, entry_at)?;
+                if !f_alone {
+                    let load: f64 = fixed.iter().map(|f| f.cap).sum();
+                    self.notes.push(Diagnostic::new(
+                        FIXED_PORTS,
+                        format!(
+                            "net `{}`, module `{}`: the {} fixed port boundaries put {load} fF \
+                             on one net, more than one stage of `{}` drives; a new port is \
+                             needed",
+                            input.net_name,
+                            inp.module_name,
+                            seg.ports.len(),
+                            big_cell.name
+                        ),
+                    ));
+                    return Ok(false);
+                }
+                // With the input buffer the terminals and its input pin share the input net.
+                let bi = if let Some(i) = drive_buf {
+                    i
+                } else {
+                    let sinks: Vec<StageSink> = fixed
+                        .iter()
+                        .map(|f| StageSink {
+                            at: f.at,
+                            cap_ff: f.cap,
+                        })
+                        .collect();
+                    let st = Stage {
+                        at: entry_at,
+                        sinks: &sinks,
+                        fanout: fixed.iter().map(|f| f.fanout).sum(),
+                        min_trans: min_trans(fixed.iter().map(|f| &f.max_trans)),
+                    };
+                    let i = pick(&self.cx, &input.buffers, &self.order, self.big, &st)?;
+                    drive_buf = Some(i);
+                    i
+                };
+                let bc = &input.buffers[bi];
+                let mut probe = terms.clone();
+                probe.push(Term {
+                    src: Src::Buf(u32::MAX),
+                    at: entry_at,
+                    cap_ff: bc.in_cap_ff,
+                    fanout: bc.in_fanout,
+                    max_trans: bc.in_max_trans,
+                });
+                if self.fits(&probe, &[], top, entry_at)? {
+                    mode_b = true;
+                    break;
+                }
+            }
+            if let Some(next) = self.level(seg.module, entry_at, &terms)? {
+                terms = next;
+                depth += 1;
+            } else {
+                self.notes.push(Diagnostic::new(
+                    NO_PROGRESS,
+                    format!(
+                        "net `{}`, segment {s} (module `{}`): a level did not reduce the {} \
+                         terminals, they are too far apart for one stage of `{}`; the tree \
+                         stops here",
+                        input.net_name,
+                        inp.module_name,
+                        terms.len(),
+                        big_cell.name
+                    ),
+                ));
+                break;
+            }
+        }
+        self.levels = self.levels.max(depth);
+        // The roots go to the input net.
+        let cap_t: f64 = terms.iter().map(|t| t.cap_ff).sum();
+        let fo_t: f64 = terms.iter().map(|t| t.fanout).sum();
+        let mt = min_trans(terms.iter().map(|t| &t.max_trans));
+        let expo = if mode_b {
+            let n_new = self.new_net(seg.module);
+            let at = centroid(terms.iter().map(|t| t.at).chain(std::iter::once(entry_at)));
+            let bi = drive_buf.unwrap_or(self.big);
+            let cell = input.buffers[bi].clone();
+            let (Entry::Driver(pin) | Entry::Pin(pin)) = seg.entry else {
+                unreachable!("an input buffer needs a pin to move");
+            };
+            self.plan.buffers.push(NewBuffer {
+                module: seg.module,
+                cell: cell.cell,
+                at,
+                input: NetRef::New(n_new),
+                output: NetRef::Existing(seg.net),
+            });
+            self.plan.moves.push(PinMove {
+                pin,
+                to: NetRef::New(n_new),
+            });
+            for t in &terms {
+                self.attach(t, NetRef::New(n_new));
+            }
+            Expo {
+                at,
+                cap: cap_t + cell.in_cap_ff,
+                fanout: fo_t + cell.in_fanout,
+                max_trans: mt.min(cell.in_max_trans),
+            }
+        } else {
+            for t in &terms {
+                // A pin that no level moved is on the net already.
+                if matches!(t.src, Src::Buf(_)) {
+                    self.attach(t, NetRef::Existing(seg.net));
+                }
+            }
+            Expo {
+                at: if terms.is_empty() {
+                    entry_at
+                } else {
+                    centroid(terms.iter().map(|t| t.at))
+                },
+                cap: cap_t + fixed.iter().map(|f| f.cap).sum::<f64>(),
+                fanout: fo_t + fixed.iter().map(|f| f.fanout).sum::<f64>(),
+                max_trans: mt.min(min_trans(fixed.iter().map(|f| &f.max_trans))),
+            }
+        };
+        if s == 0 {
+            self.root_load = expo.cap;
+        }
+        self.expo[s] = Some(expo);
+        Ok(true)
+    }
+}
+
+/// The pin of a terminal, for tests.
+#[must_use]
+pub fn pin_of(t: &Term) -> Option<PinId> {
+    match t.src {
+        Src::Pin(p) => Some(p),
+        Src::Buf(_) => None,
+    }
+}

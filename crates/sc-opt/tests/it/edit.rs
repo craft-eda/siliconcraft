@@ -32,6 +32,7 @@ fn plain(f: &crate::common::Flat, moved: &[usize]) -> (BufferPlan, sc_db::Snapsh
         .collect();
     (
         BufferPlan {
+            net: None,
             nets: vec![f.top],
             buffers: vec![buf],
             moves,
@@ -130,6 +131,7 @@ fn the_upward_insert_keeps_the_port_net() {
     let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
     let y_pin = pin_of(&snap.design, u.y, "Y");
     let plan = BufferPlan {
+        net: None,
         nets: vec![u.m1],
         buffers: vec![NewBuffer {
             module: u.m1,
@@ -220,7 +222,7 @@ fn a_failed_apply_leaves_the_epoch() {
     let before = f.w.db.snapshot();
     let mut t = f.w.db.begin();
     let e = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap_err();
-    assert_eq!(e.code().as_str(), "OPT0004");
+    assert_eq!(e.code().as_str(), "OPT0025");
     assert!(e.message.contains("new net 5"), "{}", e.message);
     drop(t);
     let after = f.w.db.snapshot();
@@ -241,19 +243,45 @@ fn a_resize_from_the_wrong_cell_is_refused() {
     let mut names = Names::scan(&snap.design, &[]);
     let mut t = f.w.db.begin();
     let e = apply(&mut t, &f.w.libs, &mut names, &[], &[r]).unwrap_err();
-    assert_eq!(e.code().as_str(), "OPT0004");
+    assert_eq!(e.code().as_str(), "OPT0025");
     assert!(e.message.contains("expects cell"), "{}", e.message);
 }
 
-/// A plan that puts an inverter in as a buffer is `OPT0020`.
+/// A plan that puts an inverter in as a buffer is `OPT0027`.
 #[test]
-fn an_inverter_in_a_plan_is_opt0020() {
+fn an_inverter_in_a_plan_is_opt0027() {
     let mut f = flat();
     let (mut plan, snap) = plain(&f, &[0]);
     plan.buffers[0].cell = cell(&f.w.libs, "INV1");
     let mut names = Names::scan(&snap.design, &[f.top]);
     let mut t = f.w.db.begin();
     let e = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap_err();
-    assert_eq!(e.code().as_str(), "OPT0020");
+    assert_eq!(e.code().as_str(), "OPT0027");
     assert!(e.message.contains("INV1"), "{}", e.message);
+}
+
+/// Plans go in net ID order: a plan for a lower net after a higher one is `OPT0025`.
+#[test]
+fn plans_out_of_net_order_are_opt0025() {
+    let mut f = flat();
+    let (mut plan, snap) = plain(&f, &[0]);
+    let mut second = plan.clone();
+    plan.net = Some(sc_core::id::NetId::new(5));
+    second.net = Some(sc_core::id::NetId::new(3));
+    let mut names = Names::scan(&snap.design, &[f.top]);
+    let mut t = f.w.db.begin();
+    let e = apply(&mut t, &f.w.libs, &mut names, &[plan, second], &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0025");
+    assert!(e.message.contains("net ID order"), "{}", e.message);
+}
+
+/// A module whose names were not scanned is `OPT0026`, not the code of a bad plan.
+#[test]
+fn an_unscanned_module_is_opt0026() {
+    let mut f = flat();
+    let (plan, snap) = plain(&f, &[0]);
+    let mut names = Names::scan(&snap.design, &[]);
+    let mut t = f.w.db.begin();
+    let e = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0026");
 }

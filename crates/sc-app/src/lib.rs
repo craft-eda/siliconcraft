@@ -21,6 +21,7 @@ pub(crate) mod hierarchy;
 pub(crate) mod io;
 pub mod knobs;
 pub mod normalize;
+pub(crate) mod opt;
 pub(crate) mod param_path;
 pub(crate) mod place;
 pub mod policy;

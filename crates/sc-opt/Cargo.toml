@@ -13,6 +13,7 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-steiner = { path = "../sc-steiner" }
 sc-synth = { path = "../sc-synth" }
 serde_json = { workspace = true }
 

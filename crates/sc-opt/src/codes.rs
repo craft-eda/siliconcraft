@@ -13,6 +13,41 @@ pub const SELF_CHECK: Code = Code::error("OPT0004");
 /// An `opt.buffers` entry is not a buffer by function.
 pub const NOT_A_BUFFER: Code = Code::error("OPT0020");
 
+/// The edit plan is malformed.
+pub const BAD_PLAN: Code = Code::error("OPT0025");
+/// The names of a module were not scanned before an edit.
+pub const NOT_SCANNED: Code = Code::error("OPT0026");
+/// A plan puts a cell in as a buffer that is not one.
+pub const PLAN_NOT_A_BUFFER: Code = Code::error("OPT0027");
+/// A net got a buffer tree.
+pub const BUFFERED: Code = Code::note("OPT0005");
+/// A net was skipped: it is driven from the clock network.
+pub const SKIP_CLOCK: Code = Code::note("OPT0010");
+/// A net was skipped: it is in an ideal network.
+pub const SKIP_IDEAL: Code = Code::note("OPT0011");
+/// A net was skipped: its driver is fixed.
+pub const SKIP_FIXED: Code = Code::note("OPT0012");
+/// A net was skipped: it has more than one driver.
+pub const SKIP_MULTI: Code = Code::note("OPT0013");
+/// Mode `drc` builds no trees.
+pub const MODE_DRC: Code = Code::note("OPT0014");
+/// Logical topology: sinks are taken at the driver.
+pub const LOGICAL: Code = Code::note("OPT0015");
+/// A sink is too large for any buffer.
+pub const LARGE_SINK: Code = Code::warning("OPT0016");
+/// A level did not reduce the terminals.
+pub const NO_PROGRESS: Code = Code::warning("OPT0018");
+/// A net was skipped: its driver is three-state.
+pub const SKIP_TRISTATE: Code = Code::note("OPT0021");
+/// A net was skipped: it is constant.
+pub const SKIP_CONSTANT: Code = Code::note("OPT0022");
+/// A net was skipped: a segment is in a guarded module.
+pub const SKIP_GUARDED: Code = Code::note("OPT0023");
+/// Fixed port boundaries exceed one stage.
+pub const FIXED_PORTS: Code = Code::warning("OPT0024");
+/// A net was skipped: no driver, a bidirectional terminal or out of the hierarchy.
+pub const SKIP_SHAPE: Code = Code::note("OPT0028");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -40,8 +75,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A module has more than one instance, so its nets have no single place \
                       in the hierarchy and a buffer tree cannot be built per module segment \
                       without changing the other instances. The message names the module and \
-                      two of its instances. Run `design.uniquify` for the modules the \
-                      buffered nets pass through. Severity: error.",
+                      two of its instances. Run `design.uniquify` first. Severity: error.",
     },
     CodeInfo {
         code: SELF_CHECK,
@@ -64,6 +98,91 @@ pub const CODES: &[CodeInfo] = &[
                       function: it must have one input and one output that copies it. The \
                       message names the entry. Severity: error.",
     },
+    CodeInfo {
+        code: BAD_PLAN,
+        summary: "malformed edit plan",
+        explanation: "A plan names a new net that it does not have, expects a cell that the instance does not have, or comes out of net ID order. This is a bug in the tool, not in the input. Severity: error.",
+    },
+    CodeInfo {
+        code: NOT_SCANNED,
+        summary: "names of a module not scanned",
+        explanation: "An edit puts a net or an instance in a module whose names were not scanned, so a free name is not known. This is a bug in the tool, not in the input. Severity: error.",
+    },
+    CodeInfo {
+        code: PLAN_NOT_A_BUFFER,
+        summary: "plan cell is not a buffer",
+        explanation: "A plan puts in as a buffer a cell that is not a buffer by function. This is a bug in the tool, not in the input. Severity: error.",
+    },
+    CodeInfo {
+        code: BUFFERED,
+        summary: "net buffered",
+        explanation: "`opt.buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the load left on the driver. The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_CLOCK,
+        summary: "clock net skipped",
+        explanation: "The net is driven from the clock network, which `opt.buffer` does not change. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_IDEAL,
+        summary: "ideal net skipped",
+        explanation: "The net is in an ideal network (`set_ideal_network`), which has no load and no delay to repair. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_FIXED,
+        summary: "net with a fixed driver skipped",
+        explanation: "The instance that drives the net is fixed in place, so it is not changed. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_MULTI,
+        summary: "net with several drivers skipped",
+        explanation: "More than one output drives the net, so one tree cannot serve it. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: MODE_DRC,
+        summary: "mode drc builds no trees",
+        explanation: "`opt.buffer.mode = drc` repairs design-rule violations only; this stage builds the trees of high-fanout nets, so nothing was built. Severity: note.",
+    },
+    CodeInfo {
+        code: LOGICAL,
+        summary: "logical topology",
+        explanation: "`opt.buffer.topology = logical`: every sink is taken at the driver, the trees ignore wire length and the loads are the sum of the pin capacitances. Severity: note.",
+    },
+    CodeInfo {
+        code: LARGE_SINK,
+        summary: "sink larger than any buffer can drive",
+        explanation: "The input capacitance of the pin alone is above the capacitance limit of every allowed buffer. The pin is put alone behind the largest allowed buffer. The message names the pin, its capacitance and the largest limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_PROGRESS,
+        summary: "buffer levels stopped without progress",
+        explanation: "A level of the tree did not reduce the number of terminals: every cluster holds one terminal because the terminals are too far apart for one stage of the largest allowed buffer. The tree is left as it is. The message names the net, the segment and the terminals left. Severity: warning.",
+    },
+    CodeInfo {
+        code: SKIP_TRISTATE,
+        summary: "net with a three-state driver skipped",
+        explanation: "The driver of the net is a three-state output. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_CONSTANT,
+        summary: "constant net skipped",
+        explanation: "The net is tied to a constant. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_GUARDED,
+        summary: "net in a guarded module skipped",
+        explanation: "A segment of the net is in a module of a multiply instantiated block, which the database refuses to edit (`DB0021`). The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: FIXED_PORTS,
+        summary: "fixed port boundaries exceed one stage",
+        explanation: "The ports of a module on one net are fixed, and the load they put on it is above what one stage of the largest allowed buffer drives. A buffer cannot split it without a new port. The net is left as it is. The message names the net, the module, the number of ports and the load. Severity: warning.",
+    },
+    CodeInfo {
+        code: SKIP_SHAPE,
+        summary: "net skipped: no usable shape",
+        explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -76,8 +195,9 @@ mod tests {
             let name = c.code.as_str();
             assert!(c.code.is_valid(), "{name}");
             assert!(name.starts_with("OPT"), "{name}");
-            assert!(c.explanation.ends_with("Severity: error."), "{name}");
+            assert!(c.explanation.ends_with('.'), "{name}");
+            assert!(c.explanation.contains("Severity: "), "{name}");
         }
-        assert_eq!(CODES.len(), 5);
+        assert_eq!(CODES.len(), 22);
     }
 }

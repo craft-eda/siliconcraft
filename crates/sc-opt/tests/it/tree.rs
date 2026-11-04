@@ -1,0 +1,456 @@
+//! The tree of one flat net on hand designs and a hand stage model.
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    clippy::single_char_pattern,
+    reason = "test code"
+)]
+
+use std::collections::BTreeMap;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::{Op, PortDir};
+use sc_opt::{
+    BufferCell, BuildKnobs, DriverIn, Hier, Names, NetBuild, NetInput, NetRef, SegInput, Segments,
+    Src, StageEst, StageModel, StageSink, Term, apply, build_net, verify,
+};
+use sc_steiner::SteinerKnobs;
+
+use crate::common::{World, cell, inst, pin_of, port, sub};
+
+/// The load is the pin capacitance plus `wire` fF per unit of distance to the driver; the slew
+/// is 0.
+struct Mock {
+    wire: f64,
+}
+
+impl StageModel for Mock {
+    fn estimate(
+        &self,
+        _cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic> {
+        let wire: f64 = sinks
+            .iter()
+            .map(|s| f64::from((s.at.x - at.x).abs() + (s.at.y - at.y).abs()) * self.wire)
+            .sum();
+        Ok(StageEst {
+            load_ff: sinks.iter().map(|s| s.cap_ff).sum::<f64>() + wire,
+            delay_ps: 0.0,
+            worst_slew_ps: 0.0,
+        })
+    }
+}
+
+fn buffers(w: &World) -> Vec<BufferCell> {
+    let b = |name: &str, area: f64, max_cap: f64| BufferCell {
+        cell: cell(&w.libs, name),
+        name: name.to_owned(),
+        area_um2: area,
+        in_cap_ff: 1.0,
+        in_fanout: 1.0,
+        in_max_trans: f64::INFINITY,
+        out_max_cap: max_cap,
+        out_max_fanout: f64::INFINITY,
+        out_max_trans: f64::INFINITY,
+    };
+    vec![b("BUF1", 2.0, 4.0), b("BUF2", 3.0, 8.0)]
+}
+
+fn knobs() -> BuildKnobs {
+    BuildKnobs {
+        share: 1.0,
+        gain: 100.0,
+        max_fanout: f64::INFINITY,
+        logical: false,
+        steiner: SteinerKnobs::new(12, 0.3),
+    }
+}
+
+/// `top`: the driver `g0` (`INV1`) drives `a`; the sinks `s<i>` read it.
+struct Star {
+    w: World,
+    top: ModuleId,
+    a: NetId,
+    sinks: Vec<InstId>,
+}
+
+fn star(n: usize) -> Star {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let i0 = t.add_net("in", top).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
+    let sinks = (0..n)
+        .map(|i| inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]))
+        .collect();
+    let _ = t.commit("star");
+    Star { w, top, a, sinks }
+}
+
+/// The input of a net: sink `i` of every segment is at `at(i)`, has `cap` fF.
+fn input_of<'a>(
+    w: &World,
+    segs: &'a Segments,
+    at: &dyn Fn(usize) -> Point,
+    cap: f64,
+    driver: Option<DriverIn>,
+    kn: BuildKnobs,
+    model: &'a dyn StageModel,
+) -> NetInput<'a> {
+    let segments = segs
+        .segs
+        .iter()
+        .map(|s| SegInput {
+            module_name: "m".into(),
+            sinks: (0..s.sinks.len())
+                .map(|i| Term {
+                    src: Src::Buf(0),
+                    at: at(i),
+                    cap_ff: cap,
+                    fanout: 1.0,
+                    max_trans: f64::INFINITY,
+                })
+                .collect(),
+            port_loads: vec![(0.0, 0.0); s.ports.len()],
+            entry_at: Point { x: 0, y: 0 },
+        })
+        .collect();
+    NetInput {
+        net_name: "a".into(),
+        segs,
+        segments,
+        driver,
+        buffers: buffers(w),
+        model,
+        knobs: kn,
+    }
+}
+
+fn count(code: &str, b: &NetBuild) -> usize {
+    b.notes.iter().filter(|n| n.code().as_str() == code).count()
+}
+
+/// Sinks per new net that holds pins, in net order.
+fn cluster_sizes(b: &NetBuild) -> Vec<usize> {
+    let mut m: BTreeMap<u32, usize> = BTreeMap::new();
+    for mv in &b.plan.moves {
+        if let NetRef::New(k) = mv.to {
+            *m.entry(k).or_default() += 1;
+        }
+    }
+    m.into_values().collect()
+}
+
+const DRIVER: DriverIn = DriverIn {
+    max_cap: 3.0,
+    max_fanout: f64::INFINITY,
+};
+
+#[test]
+fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
+    let s = star(8);
+    let snap = s.w.db.snapshot();
+    let libs0 = s.w.libs.clone();
+    let hier = Hier::new(&snap.design, &libs0).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |i: usize| {
+        let (cx, cy) = if i < 4 { (0, 0) } else { (100_000, 100_000) };
+        Point {
+            x: cx + 10 * (i as i32 % 2),
+            y: cy + 10 * ((i as i32 / 2) % 2),
+        }
+    };
+    let m = Mock { wire: 0.0 };
+    // A cluster holds at most four sinks of 2 fF (a stage of the largest buffer drives 8 fF).
+    let input = input_of(&s.w, &segs, &at, 2.0, Some(DRIVER), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    assert_eq!(b.plan.buffers.len(), 2);
+    assert_eq!(cluster_sizes(&b), [4, 4]);
+    let ats: Vec<_> = b.plan.buffers.iter().map(|x| x.at).collect();
+    assert_eq!(
+        ats,
+        [
+            Point { x: 5, y: 5 },
+            Point {
+                x: 100_005,
+                y: 100_005
+            }
+        ]
+    );
+    // Names follow the plan: `g0` is the driver, so the buffers are `g1` and `g2`, the nets
+    // `sc_hfn0` and `sc_hfn1`.
+    let mut names = Names::scan(&snap.design, &[s.top]);
+    let libs = s.w.libs.clone();
+    let mut w = s.w;
+    let mut t = w.db.begin();
+    let applied = apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    let d = t.design();
+    let got: Vec<String> = applied
+        .buffers
+        .iter()
+        .map(|(i, _)| t.name(*d.insts.name.get(i.raw())).to_owned())
+        .collect();
+    assert_eq!(got, ["g1", "g2"]);
+    let nets: Vec<String> = applied
+        .nets
+        .iter()
+        .map(|n| t.name(*d.nets.name.get(n.raw())).to_owned())
+        .collect();
+    assert_eq!(nets, ["sc_hfn0", "sc_hfn1"]);
+    verify(&hier, &t).unwrap();
+}
+
+/// Pins the cluster bound: ten 1 fF sinks and a stage of 8 fF give clusters of 8 and 2. A bound
+/// that is one terminal off (a cluster of 7, or of 9) fails this.
+#[test]
+fn the_cluster_bound_is_exact() {
+    let s = star(10);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |i: usize| Point {
+        x: i as i32 * 10,
+        y: 0,
+    };
+    let m = Mock { wire: 0.0 };
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(cluster_sizes(&b), [8, 2]);
+    // The cluster of eight needs the large buffer; the cluster of two takes the small one.
+    let cells: Vec<_> = b.plan.buffers.iter().map(|x| x.cell).collect();
+    assert_eq!(cells, [cell(&s.w.libs, "BUF2"), cell(&s.w.libs, "BUF1")]);
+}
+
+#[test]
+fn a_net_the_driver_can_serve_is_untouched() {
+    let s = star(3);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let m = Mock { wire: 0.0 };
+    let at = |_| Point { x: 0, y: 0 };
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(b.plan.buffers.is_empty() && b.plan.moves.is_empty() && b.plan.nets.is_empty());
+    assert!(b.notes.is_empty());
+}
+
+#[test]
+fn terminals_too_far_apart_stop_with_opt0018() {
+    let s = star(2);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    // 1 fF per unit of distance: two sinks 1000 apart load a stage with 1000 fF.
+    let m = Mock { wire: 1.0 };
+    let at = |i: usize| Point {
+        x: i as i32 * 1000,
+        y: 0,
+    };
+    let drv = DriverIn {
+        max_cap: 1.5,
+        max_fanout: f64::INFINITY,
+    };
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(drv), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
+    assert!(b.notes[0].message.contains("2"), "{}", b.notes[0].message);
+    assert!(b.plan.buffers.is_empty());
+    assert_eq!(b.levels, 0);
+}
+
+#[test]
+fn a_sink_too_large_for_every_buffer_goes_alone_with_opt0016() {
+    let s = star(3);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let m = Mock { wire: 0.0 };
+    let at = |_| Point { x: 0, y: 0 };
+    // 20 fF is above the 8 fF of the largest buffer.
+    let input = input_of(&s.w, &segs, &at, 20.0, Some(DRIVER), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0016", &b), 3, "{:?}", b.notes);
+    assert!(
+        b.notes[0].message.contains("BUF2"),
+        "{}",
+        b.notes[0].message
+    );
+    // Each sink has its own buffer, the largest one.
+    assert_eq!(b.plan.buffers.len(), 3);
+    assert!(
+        b.plan
+            .buffers
+            .iter()
+            .all(|x| x.cell == cell(&s.w.libs, "BUF2"))
+    );
+}
+
+#[test]
+fn logical_topology_cuts_by_pin_id_whatever_the_positions() {
+    let s = star(10);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    // The positions alternate far apart; the logical order ignores them.
+    let at = |i: usize| Point {
+        x: (i as i32 % 2) * 1_000_000,
+        y: 0,
+    };
+    let m = Mock { wire: 0.0 };
+    let mut kn = knobs();
+    kn.logical = true;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(DRIVER), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(cluster_sizes(&b), [8, 2]);
+    let first: Vec<_> = b.plan.moves.iter().take(8).map(|m| m.pin).collect();
+    let want: Vec<_> = s.sinks[..8]
+        .iter()
+        .map(|&i| pin_of(&snap.design, i, "A"))
+        .collect();
+    assert_eq!(first, want);
+}
+
+/// The upward case: the driver is in `m1`, 3000 sinks are in `top`, and `m1` has one local sink.
+struct UpBig {
+    w: World,
+    m1: ModuleId,
+    n1: NetId,
+    y: InstId,
+    local: InstId,
+}
+
+fn up_big(n: usize) -> UpBig {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    let n1 = t.add_net("n1", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    port(&mut t, m1, "q", PortDir::Output, n1);
+    let y = inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
+    let local = inst(&w.libs, &mut t, m1, "local", "INV1", &[("A", n1)]);
+    for i in 0..n {
+        inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
+    }
+    sub(&mut t, top, "c1", m1, &[("q", a)]);
+    let _ = t.commit("up");
+    UpBig {
+        w,
+        m1,
+        n1,
+        y,
+        local,
+    }
+}
+
+#[test]
+fn upward_the_parent_gets_clusters_and_the_child_a_buffer_in_front_of_its_port_net() {
+    let mut u = up_big(3000);
+    let snap = u.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
+    let segs = hier.segments(u.n1).unwrap();
+    assert_eq!(segs.segs.len(), 2);
+    let at = |i: usize| Point {
+        x: (i as i32 % 55) * 20,
+        y: (i as i32 / 55) * 20,
+    };
+    let m = Mock { wire: 0.0001 };
+    let input = input_of(&u.w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    assert!(b.levels >= 3, "levels {}", b.levels);
+    // Apply and verify; the log has no `ConnectPort`.
+    let mut names = Names::scan(&snap.design, &[ModuleId::new(0), u.m1]);
+    let mut t = u.w.db.begin();
+    apply(&mut t, &u.w.libs, &mut names, &[b.plan], &[]).unwrap();
+    verify(&hier, &t).unwrap();
+    assert!(
+        !t.ops()
+            .unwrap()
+            .iter()
+            .any(|o: &Op| matches!(o, Op::ConnectPort { .. })),
+        "a port was rebound"
+    );
+    // The driver's pin moved to a new net; a buffer in `m1` drives the port net from it; the
+    // local sink moves to that net too, and the port stays on `n1`.
+    let d = t.design();
+    let ypin = pin_of(d, u.y, "Y");
+    let ynet = (*d.pins.net.get(ypin.raw())).unwrap();
+    assert_ne!(ynet, u.n1);
+    assert_eq!(*d.nets.parent.get(ynet.raw()), u.m1);
+    let lpin = pin_of(d, u.local, "A");
+    assert_eq!(
+        *d.pins.net.get(lpin.raw()),
+        Some(ynet),
+        "the local sink shares the driver net with the buffer input"
+    );
+    let into_n1: Vec<_> = d
+        .net_pins()
+        .row(u.n1.index())
+        .iter()
+        .copied()
+        .filter(|&p| {
+            let i = *d.pins.inst.get(p.raw());
+            d.name(*d.insts.name.get(i.raw())).starts_with('g')
+        })
+        .collect();
+    assert_eq!(into_n1.len(), 1, "one buffer drives the port net");
+}
+
+#[test]
+fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
+    // `m1` drives `n1`, bound to two output ports; each leads to a net with five 1 fF sinks.
+    // Each segment exposes 5 fF, one stage drives 8 fF, the two ports together put 10 fF on
+    // `n1`, and the driver drives 4 fF.
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let (a, b2) = (t.add_net("a", top).unwrap(), t.add_net("b", top).unwrap());
+    let n1 = t.add_net("n1", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    port(&mut t, m1, "q1", PortDir::Output, n1);
+    port(&mut t, m1, "q2", PortDir::Output, n1);
+    inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
+    for i in 0..5 {
+        inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
+        inst(&w.libs, &mut t, top, &format!("t{i}"), "INV1", &[("A", b2)]);
+    }
+    sub(&mut t, top, "c1", m1, &[("q1", a), ("q2", b2)]);
+    let _ = t.commit("two ports");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(n1).unwrap();
+    let at = |_| Point { x: 0, y: 0 };
+    let m = Mock { wire: 0.0 };
+    let drv = DriverIn {
+        max_cap: 4.0,
+        max_fanout: f64::INFINITY,
+    };
+    let input = input_of(&w, &segs, &at, 1.0, Some(drv), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(b.given_up);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    assert!(b.plan.buffers.is_empty());
+    let msg = &b.notes[0].message;
+    assert!(
+        msg.contains("2 fixed port boundaries") && msg.contains("10 fF"),
+        "{msg}"
+    );
+}

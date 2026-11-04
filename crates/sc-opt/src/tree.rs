@@ -1,0 +1,168 @@
+//! The types of a buffer tree builder: terminals, buffer cells, the stage model and the input
+//! and result of one flat net. Plain data and one trait; the timer side is in `sc-app`.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{LibCellId, PinId};
+use sc_steiner::SteinerKnobs;
+
+use crate::plan::BufferPlan;
+use crate::segment::Segments;
+
+/// A sink of a stage: where the pin is and its input capacitance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageSink {
+    /// Where the pin is.
+    pub at: Point,
+    /// The input capacitance in fF.
+    pub cap_ff: f64,
+}
+
+/// The estimate of one stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageEst {
+    /// The load on the buffer output in fF: sink pins and wire.
+    pub load_ff: f64,
+    /// The delay of the buffer in ps.
+    pub delay_ps: f64,
+    /// The largest slew in ps at the buffer output and at the sinks.
+    pub worst_slew_ps: f64,
+}
+
+/// The model of one stage: a buffer `cell` at `at` driving `sinks`, with an input slew of
+/// `in_slew_ps`. `sc-app` implements it with the wire model of the timer.
+pub trait StageModel: Sync {
+    /// The estimate.
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn estimate(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic>;
+}
+
+/// A buffer the builder may insert, with the limits of its pins resolved for the net (the
+/// Liberty limit of the pin under the SDC limits that apply to every driver of the net). A
+/// missing limit is `f64::INFINITY`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BufferCell {
+    /// The library cell.
+    pub cell: LibCellId,
+    /// The name, for messages.
+    pub name: String,
+    /// The area in um^2.
+    pub area_um2: f64,
+    /// The input capacitance in fF.
+    pub in_cap_ff: f64,
+    /// The `fanout_load` of the input pin (1 when the library gives none).
+    pub in_fanout: f64,
+    /// The transition limit of the input pin in ps.
+    pub in_max_trans: f64,
+    /// The capacitance limit of the output pin in fF.
+    pub out_max_cap: f64,
+    /// The fanout limit of the output pin in `fanout_load` units.
+    pub out_max_fanout: f64,
+    /// The transition limit of the output pin in ps.
+    pub out_max_trans: f64,
+}
+
+/// What a terminal is: a pin to move, or the input of a buffer of the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Src {
+    /// A pin of the design; it moves to the net of its cluster.
+    Pin(PinId),
+    /// The input of the buffer `j` of the plan; its input net is set when the cluster is known.
+    Buf(u32),
+}
+
+/// A terminal of a segment: a load the tree serves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Term {
+    /// What it is.
+    pub src: Src,
+    /// Where it is.
+    pub at: Point,
+    /// Its input capacitance in fF.
+    pub cap_ff: f64,
+    /// Its fanout load.
+    pub fanout: f64,
+    /// The transition limit of the pin in ps (`f64::INFINITY` for none).
+    pub max_trans: f64,
+}
+
+/// The input of one segment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegInput {
+    /// The name of the module, for messages.
+    pub module_name: String,
+    /// The leaf sinks, parallel to `Segment::sinks`. The `src` is set by the builder.
+    pub sinks: Vec<Term>,
+    /// The load of each port of the segment, parallel to `Segment::ports`, for a port that
+    /// leads nowhere in the design: `(cap_ff, fanout)`. Ports that lead to a segment are
+    /// ignored.
+    pub port_loads: Vec<(f64, f64)>,
+    /// Where the signal enters the segment: the driver pin, the entry pin or the port.
+    pub entry_at: Point,
+}
+
+/// The limits of the driver of the flat net, `f64::INFINITY` for none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverIn {
+    /// The capacitance limit in fF.
+    pub max_cap: f64,
+    /// The fanout limit in `fanout_load` units.
+    pub max_fanout: f64,
+}
+
+/// The knobs of the builder.
+#[derive(Clone, Copy, Debug)]
+pub struct BuildKnobs {
+    /// The share of a limit that a built stage may use (`opt.buffer.limit_share`).
+    pub share: f64,
+    /// The largest load per input capacitance of a stage (`opt.fanout_gain`).
+    pub gain: f64,
+    /// An extra fanout limit (`opt.max_fanout`), `f64::INFINITY` for none.
+    pub max_fanout: f64,
+    /// Logical topology: every position is the driver's, the loads are lumped.
+    pub logical: bool,
+    /// The tree builder parameters of the order of the terminals.
+    pub steiner: SteinerKnobs,
+}
+
+/// Everything the builder reads for one flat net.
+pub struct NetInput<'a> {
+    /// The name of the flat net, for messages.
+    pub net_name: String,
+    /// The segments.
+    pub segs: &'a Segments,
+    /// The input of each segment, by segment index.
+    pub segments: Vec<SegInput>,
+    /// The limits of the driver; `None` when it cannot move or has no cell (a top-level input
+    /// port): the root is then served like any other segment.
+    pub driver: Option<DriverIn>,
+    /// The buffers that may be inserted, at least one.
+    pub buffers: Vec<BufferCell>,
+    /// The stage model.
+    pub model: &'a dyn StageModel,
+    /// The knobs.
+    pub knobs: BuildKnobs,
+}
+
+/// What the builder made for a net.
+#[derive(Clone, Debug, Default)]
+pub struct NetBuild {
+    /// The edit. Empty when nothing was built.
+    pub plan: BufferPlan,
+    /// The warnings of the build: `OPT0016`, `OPT0018`, `OPT0024`.
+    pub notes: Vec<Diagnostic>,
+    /// The most levels of any segment.
+    pub levels: u32,
+    /// The load left on the driver side of the root segment in fF.
+    pub root_load_ff: f64,
+    /// Whether the net was given up (`OPT0024`): the plan is empty.
+    pub given_up: bool,
+}

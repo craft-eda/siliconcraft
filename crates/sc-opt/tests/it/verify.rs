@@ -39,6 +39,7 @@ fn run_flat(f: &mut Flat, mutate: impl FnOnce(&mut Txn<'_>, &Ctx)) -> Result<Ver
     let libs = f.w.libs.clone();
     let before = f.w.db.snapshot().design;
     let plan = BufferPlan {
+        net: None,
         nets: vec![f.top],
         buffers: vec![NewBuffer {
             module: f.top,
@@ -244,6 +245,7 @@ fn run_up(
     let before = u.w.db.snapshot().design;
     let input = b_input(u).map_or(NetRef::New(0), NetRef::Existing);
     let plan = BufferPlan {
+        net: None,
         nets: vec![u.m1],
         buffers: vec![NewBuffer {
             module: u.m1,

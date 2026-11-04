@@ -97,6 +97,7 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
         }
     };
     let plan = BufferPlan {
+        net: None,
         nets: vec![root.module],
         buffers: vec![plan],
         moves,

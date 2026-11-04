@@ -1,0 +1,176 @@
+//! One level of a tree: the order of the terminals along a Steiner tree and the cut of that
+//! order into clusters, one stage each.
+//!
+//! The idea of building a buffer tree bottom up, by grouping sinks that lie close together
+//! under a bound on each group, is that of the C-tree of [@alpert02]. The cut itself is ours:
+//! walk the Steiner tree of the terminals depth first in its defined child order (nearby sinks
+//! are then close in the order) and end a cluster where one more terminal would break a limit.
+//! The terminals of a cluster are the sinks of one buffer placed at their centroid.
+//!
+//! A cluster is the longest prefix of the rest of the order whose stage (the largest allowed
+//! buffer at the centroid, through `StageModel`) keeps its load, its worst slew and its fanout
+//! within `limit_share` times the limits. The prefix is found by a bisection after a cheap bound
+//! on the pin loads, so a cluster of `m` terminals costs `O(log m)` estimates. The load and the
+//! slew of a prefix are taken to grow with its length, which holds for a growing set of sinks
+//! around a moving centroid up to the noise of the wire model.
+//!
+//! The arrays of one level are sized by its terminals: the order, one cluster list and one
+//! scratch vector of sinks.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_steiner::{Lut, steiner};
+
+use crate::tree::{BufferCell, BuildKnobs, Src, StageModel, StageSink, Term};
+
+/// The centroid of `points`, in integer arithmetic: the sums are exact in 64 bits and the
+/// division rounds down. Empty gives the origin.
+#[must_use]
+pub fn centroid(points: impl IntoIterator<Item = Point>) -> Point {
+    let (mut sx, mut sy, mut n) = (0_i64, 0_i64, 0_i64);
+    for p in points {
+        sx += i64::from(p.x);
+        sy += i64::from(p.y);
+        n += 1;
+    }
+    if n == 0 {
+        return Point { x: 0, y: 0 };
+    }
+    // The mean of i32 values is in i32.
+    Point {
+        x: i32::try_from(sx.div_euclid(n)).unwrap_or(0),
+        y: i32::try_from(sy.div_euclid(n)).unwrap_or(0),
+    }
+}
+
+/// What a level reads.
+pub struct Cx<'a> {
+    /// The stage model.
+    pub model: &'a dyn StageModel,
+    /// The largest allowed buffer: the cell that sets the size of a cluster.
+    pub bmax: &'a BufferCell,
+    /// The knobs.
+    pub knobs: &'a BuildKnobs,
+    /// The FLUTE tables.
+    pub lut: &'static Lut,
+}
+
+impl Cx<'_> {
+    /// The load in fF that one stage of the largest buffer may drive: the share of its
+    /// capacitance limit, but not above its input capacitance times the gain.
+    #[must_use]
+    pub fn cap_limit(&self) -> f64 {
+        (self.knobs.share * self.bmax.out_max_cap).min(self.bmax.in_cap_ff * self.knobs.gain)
+    }
+
+    /// The fanout load that one stage of the largest buffer may drive.
+    #[must_use]
+    pub fn fanout_limit(&self) -> f64 {
+        self.knobs.share * self.bmax.out_max_fanout.min(self.knobs.max_fanout)
+    }
+
+    /// The slew in ps that the sinks of a stage may see, given the smallest transition limit of
+    /// the sinks.
+    #[must_use]
+    pub fn trans_limit(&self, min_sink: f64) -> f64 {
+        self.knobs.share * self.bmax.out_max_trans.min(min_sink)
+    }
+
+    /// The input slew assumed for a stage: the transition limit of the input pin of the buffer
+    /// (ours), else of its output pin, else 0.
+    #[must_use]
+    pub fn in_slew(&self, b: &BufferCell) -> f64 {
+        if b.in_max_trans.is_finite() {
+            b.in_max_trans
+        } else if b.out_max_trans.is_finite() {
+            b.out_max_trans
+        } else {
+            0.0
+        }
+    }
+
+    /// The indices of `terms` in the order of the cut: depth first along the Steiner tree from
+    /// `entry`; for the logical topology, by pin ID (every position is the driver's).
+    #[must_use]
+    pub fn order(&self, entry: Point, terms: &[Term]) -> Vec<usize> {
+        if self.knobs.logical {
+            let mut o: Vec<usize> = (0..terms.len()).collect();
+            o.sort_by_key(|&i| match terms[i].src {
+                Src::Pin(p) => (0, p.raw()),
+                Src::Buf(j) => (1, j),
+            });
+            return o;
+        }
+        let mut pins = Vec::with_capacity(terms.len() + 1);
+        pins.push((entry, 0_u32));
+        for (i, t) in terms.iter().enumerate() {
+            pins.push((t.at, u32::try_from(i + 1).unwrap_or(u32::MAX)));
+        }
+        let tree = steiner(&pins, &self.knobs.steiner, self.lut);
+        let mut out = Vec::with_capacity(terms.len());
+        for &(_, child) in &tree.edges {
+            let c = child as usize;
+            if (1..=terms.len()).contains(&c) {
+                out.push(c - 1);
+            }
+        }
+        out
+    }
+
+    /// Whether `members` fit one stage of the largest buffer at their centroid.
+    fn fits(&self, terms: &[Term], members: &[usize]) -> Result<bool, Diagnostic> {
+        let at = centroid(members.iter().map(|&i| terms[i].at));
+        let sinks: Vec<StageSink> = members
+            .iter()
+            .map(|&i| StageSink {
+                at: terms[i].at,
+                cap_ff: terms[i].cap_ff,
+            })
+            .collect();
+        let est = self
+            .model
+            .estimate(self.bmax.cell, at, &sinks, self.in_slew(self.bmax))?;
+        let min_trans = members
+            .iter()
+            .map(|&i| terms[i].max_trans)
+            .fold(f64::INFINITY, f64::min);
+        Ok(est.load_ff <= self.cap_limit() && est.worst_slew_ps <= self.trans_limit(min_trans))
+    }
+
+    /// Cuts `order` into clusters, in order: lists of indices of `terms`.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn cut(&self, terms: &[Term], order: &[usize]) -> Result<Vec<Vec<usize>>, Diagnostic> {
+        let (cap_lim, fo_lim) = (self.cap_limit(), self.fanout_limit());
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < order.len() {
+            // The cheap bound: pin capacitance and fanout alone (the wire only adds).
+            let (mut cap, mut fo) = (0.0, 0.0);
+            let mut j = i;
+            while j < order.len() {
+                let t = &terms[order[j]];
+                if j > i && (cap + t.cap_ff > cap_lim || fo + t.fanout > fo_lim) {
+                    break;
+                }
+                cap += t.cap_ff;
+                fo += t.fanout;
+                j += 1;
+            }
+            // The longest prefix of order[i..j] that fits, at least one terminal.
+            let (mut lo, mut hi) = (1, j - i);
+            while lo < hi {
+                let mid = lo + (hi - lo).div_ceil(2);
+                if self.fits(terms, &order[i..i + mid])? {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            out.push(order[i..i + lo].to_vec());
+            i += lo;
+        }
+        Ok(out)
+    }
+}

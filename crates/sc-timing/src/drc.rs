@@ -106,7 +106,11 @@ impl SinkLimit {
     /// The smaller limit of the two edges.
     #[must_use]
     pub fn min_transition(&self) -> Option<f64> {
-        self.transition.iter().flatten().map(|l| l.0).reduce(f64::min)
+        self.transition
+            .iter()
+            .flatten()
+            .map(|l| l.0)
+            .reduce(f64::min)
     }
 }
 

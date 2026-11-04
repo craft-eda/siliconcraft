@@ -4141,6 +4141,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-steiner",
  "sc-synth",
  "serde_json",
 ]

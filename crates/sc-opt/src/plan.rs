@@ -42,6 +42,9 @@ pub struct PinMove {
 /// that order, so names and IDs follow the plan.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BufferPlan {
+    /// The design net the plan was made for (the net of the driver's segment). `apply` takes
+    /// plans in ascending order of it; a plan without one is not ordered.
+    pub net: Option<NetId>,
     /// The modules of the new nets, in creation order. Each gets a scalar net `sc_hfn<k>`.
     pub nets: Vec<ModuleId>,
     /// The new buffers, in creation order. Each gets an instance `g<k>`.

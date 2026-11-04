@@ -8,14 +8,20 @@
 //! - `verify`: [`verify()`].
 //! - `buffers`: [`usable_buffers`].
 //! - `knobs`: [`OptKnobs`] and [`OptBufferKnobs`].
+//! - `tree`: the types of a tree builder and the [`StageModel`] trait.
+//! - `cluster`, `choose`, `run`: [`build_net`], the tree of one flat net.
 
 pub mod buffers;
+pub mod choose;
+pub mod cluster;
 pub mod codes;
 pub mod edit;
 pub mod knobs;
 pub mod names;
 pub mod plan;
+pub mod run;
 pub mod segment;
+pub mod tree;
 pub mod verify;
 
 pub use buffers::usable_buffers;
@@ -24,5 +30,10 @@ pub use edit::{Applied, apply, buffer_pins};
 pub use knobs::{OptBufferKnobs, OptKnobs};
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
+pub use run::build_net;
 pub use segment::{Entry, Hier, Link, PinEdge, PortEdge, SegError, Segment, Segments};
+pub use tree::{
+    BufferCell, BuildKnobs, DriverIn, NetBuild, NetInput, SegInput, Src, StageEst, StageModel,
+    StageSink, Term,
+};
 pub use verify::{Verified, verify};
