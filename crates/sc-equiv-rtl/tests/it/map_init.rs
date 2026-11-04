@@ -480,6 +480,24 @@ fn assertion_expressions_are_dropped_with_their_assertion() {
 }
 
 #[test]
+fn attributes_and_type_operands_are_dropped_and_the_design_maps() {
+    let notes = read_notes("read_attr_datatype");
+    assert!(
+        !notes.iter().any(|(c, _)| c == "EQV0108"),
+        "a refused kind is noted: {notes:?}"
+    );
+    for kind in ["SymbolKind::Attribute", "ExpressionKind::DataType"] {
+        assert!(
+            notes.contains(&("EQV0109".to_owned(), kind.to_owned())),
+            "{kind} is not read and dropped: {notes:?}"
+        );
+    }
+    let (m, _) = ok("read_attr_datatype");
+    let t = top(&m);
+    assert_eq!(t.sigs[port(t, "y").index()].width, 4);
+}
+
+#[test]
 fn package_and_void_type_are_not_refused() {
     for name in ["subprog_pkg", "subprog_task"] {
         let notes = read_notes(name);

@@ -66,6 +66,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("ExpressionKind", "bit select and packed element select, 11.5.1"; "ElementSelect");
     Supported("ExpressionKind", "part select, 11.5.1"; "RangeSelect");
     Supported("ExpressionKind", "member of a packed struct or union"; "MemberAccess");
+    Ignored("ExpressionKind", "a data type as an operand, as in `$bits(type)`, 20.6.2; slang has folded the call to a constant and no rule reads the operand"; "DataType");
     Supported("ExpressionKind", "$countones, $onehot, $onehot0, $signed, $unsigned"; "Call");
     Supported("ExpressionKind", "assignment pattern of a packed struct, a packed array or an unpacked array, 10.9; a constant pattern by its value"; "SimpleAssignmentPattern", "StructuredAssignmentPattern", "ReplicatedAssignmentPattern");
     Supported("ExpressionKind", "size, sign and state conversion, 11.8.2, 11.8.3, 6.24.1"; "Conversion");

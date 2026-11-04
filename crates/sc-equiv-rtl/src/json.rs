@@ -557,7 +557,7 @@ impl Builder {
     /// and every declaration of that type as a link to an alias type that the file does not
     /// hold, named `<body>.<parameter>`. A parameter is visible only in its own body, so an
     /// unresolved link of that name met inside an instance body named `<body>` that has the
-    /// member is the alias of that member; the alias address then names the member everywhere.
+    /// member, or inside a body nested in it, is the alias of that member; the alias address then names the member everywhere.
     /// The port connections of an instance whose body slang shares with another instance (the
     /// body is a link) carry an alias of their own; a link of that name met inside the
     /// connections of an instance is the alias of the member of its body. An address that two
@@ -566,7 +566,7 @@ impl Builder {
     fn type_parameter_aliases(&mut self, roots: &[NodeId]) {
         let mut found: HashMap<u64, Option<NodeId>> = HashMap::new();
         // (node, index of the enclosing instance body in `scopes`).
-        let mut scopes: Vec<(String, HashMap<String, NodeId>)> = Vec::new();
+        let mut scopes: Vec<(String, HashMap<String, NodeId>, Option<usize>)> = Vec::new();
         let mut seen = vec![false; self.nodes.len()];
         // (node, index of the enclosing instance body in `scopes`, the body of the instance
         // whose port connections hold the node).
@@ -591,7 +591,7 @@ impl Builder {
                         }
                     }
                 }
-                scopes.push((node.name.clone(), params));
+                scopes.push((node.name.clone(), params, scope));
                 Some(scopes.len() - 1)
             } else {
                 scope
@@ -640,8 +640,13 @@ impl Builder {
                 let mut kids = Vec::new();
                 children(v, &mut kids);
                 stack.extend(kids.into_iter().rev().map(|k| (k, scope, conn)));
-                if let Some(s) = scope {
-                    let (body, params) = &scopes[s];
+                // A body also sees the aliases of the parameters of the bodies that enclose it:
+                // an instance in a generate block gives its parameter the type of a parameter
+                // of the enclosing body.
+                let mut at = scope;
+                while let Some(s) = at {
+                    let (body, params, parent) = &scopes[s];
+                    at = *parent;
                     alias_links(v, &mut |l: &Link| {
                         if self.by_addr.contains_key(&l.addr) {
                             return;

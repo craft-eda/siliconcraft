@@ -546,6 +546,14 @@ fn a_shared_body_gives_the_connections_its_type_parameter() {
     }
 }
 
+/// A type parameter given on to instances inside a generate block and a generate loop.
+#[test]
+fn a_type_parameter_passed_on_inside_generate_blocks_resolves() {
+    let m = ok("hier_type_param_gen");
+    let t = top(&m);
+    assert_eq!(t.sigs[port(t, "q_o").sig.index()].width, 4);
+}
+
 #[test]
 fn an_empty_member_carries_no_hardware() {
     let m = ok("hier_empty_member");
