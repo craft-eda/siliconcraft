@@ -24,11 +24,10 @@ use sc_synth::{
     MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs,
     TimingProvider, WireModel, check_netlist_with, map_design_timed,
 };
-use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
+use sc_timing::HfnKnobs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::provider::{NetlistTiming, ProviderOpts};
 use super::rtl::contract;
 use super::scoped;
 use crate::builtin::fail;
@@ -129,7 +128,7 @@ struct DelayInputs {
 /// Times the netlist of `snap` with the provider (`synth.provider.*`, the timer knobs) and
 /// reads the boundary times of every module of `bit` that the stored literal table names.
 fn delay_inputs(
-    ctx: &Ctx,
+    ctx: &mut Ctx,
     snap: &Snapshot,
     bit: &BitIr,
     libs: &sc_db::LibSet,
@@ -143,8 +142,6 @@ fn delay_inputs(
         ));
     };
     let pk = ProviderKnobs::from_values(&ctx.env.knobs)?;
-    let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
     #[allow(
         clippy::expect_used,
@@ -172,16 +169,9 @@ fn delay_inputs(
         .into_iter()
         .filter(|m| nets.module(*m).is_some())
         .collect();
-    let mut prov = NetlistTiming::new_hfn(
-        snap,
-        &tk,
-        &wk,
-        &hk,
-        ProviderOpts { delay },
-        wire,
-        nets,
-        &ctx.env.job,
-    )?;
+    // The mapper's own delay pass costs nets without a wire under a placed model (its wire
+    // model gives none); the boundary times below include the Steiner wires of the trial.
+    let mut prov = super::provider::build_provider(&mut ctx.env, snap, nets, delay, wire)?;
     let mut times = Vec::with_capacity(modules.len());
     for m in modules {
         let b = prov.bounds(m, &ctx.env.job)?;
@@ -279,7 +269,7 @@ fn run_scoped(
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
     let mut t = ctx.db.begin();
-    let planned = match scoped::plan(&ctx.env, snap, &mut t, bit, lib, map, opts) {
+    let planned = match scoped::plan(&mut ctx.env, snap, &mut t, bit, lib, map, opts) {
         Ok(p) => p,
         Err(diags) => {
             drop(t);
@@ -348,7 +338,7 @@ fn run_scoped(
     let _ = t.commit("synth.map");
     let after = ctx.db.snapshot();
     // The netlist is committed: a timer that fails now only leaves the slack out.
-    let worst_after = scoped::provider(&ctx.env, &after, nets.clone())
+    let worst_after = scoped::provider(&mut ctx.env, &after, nets.clone())
         .and_then(|mut prov| {
             let groups = scoped::groups(&after.design, &nets)?;
             scoped::worst_gate_slack(&mut prov, &groups, &ctx.env.job)
@@ -432,7 +422,18 @@ impl Command<Ctx> for MapCmd {
             "Map the Bit IR to library cells and write the netlist",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["map", "synth", "hier", "check", "sat", "timing", "wire"],
+            &[
+                "map",
+                "synth",
+                "hier",
+                "check",
+                "sat",
+                "timing",
+                "wire",
+                "place.global",
+                "place.mlg",
+                "kernel.backend.place",
+            ],
             &[],
         )
         .with_description(
@@ -493,8 +494,16 @@ command = "synth.map"
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["map", "check"])
-        .with_optional_phases(&["bounds"])
-        .with_progress(&[("map", "modules"), ("check", "modules")])
+        .with_optional_phases(&[
+            "bounds", "trial", "density", "global", "mlg", "filler", "cgp",
+        ])
+        .with_progress(&[
+            ("map", "modules"),
+            ("check", "modules"),
+            ("global", "iterations"),
+            ("filler", "iterations"),
+            ("cgp", "iterations"),
+        ])
         .with_summary(&["synth.map.area_um2", "synth.map.instances"])
         .with_facts(
             contract("synth.map").requires,

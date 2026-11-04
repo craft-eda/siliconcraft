@@ -163,7 +163,18 @@ fn contract_and_knobs() {
     assert_eq!(m.provides, [Fact::Netlist]);
     assert_eq!(
         m.knobs,
-        ["map", "synth", "hier", "check", "sat", "timing", "wire"]
+        [
+            "map",
+            "synth",
+            "hier",
+            "check",
+            "sat",
+            "timing",
+            "wire",
+            "place.global",
+            "place.mlg",
+            "kernel.backend.place"
+        ]
     );
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
@@ -1025,4 +1036,78 @@ fn leaves_without_an_arrival_give_a_note() {
         "{}",
         notes[0].message
     );
+}
+
+/// Knobs of the wire model `trial` for the sky130 library of these tests.
+fn trial_knobs(c: &mut Ctx) {
+    knob(c, "synth.provider.wire", KnobValue::Str("trial".into()));
+    knob(c, "synth.wire.site", KnobValue::List(vec!["unithd".into()]));
+    knob(
+        c,
+        "synth.wire.io_layer",
+        KnobValue::List(vec!["met2".into()]),
+    );
+}
+
+/// The design has no die, row, I/O pin or placed instance.
+fn assert_unplaced(c: &Ctx) {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    assert!(d.die.is_none());
+    assert_eq!((d.rows.len(), d.io_pins.len()), (0, 0));
+    assert!(
+        (0..d.insts.len()).all(|i| *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced),
+        "an instance is placed"
+    );
+}
+
+#[test]
+fn a_delay_map_with_the_trial_wire_runs_the_trial_and_commits_no_placement() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    objective(&mut c, "delay");
+    trial_knobs(&mut c);
+    let _ = emitted(&mut c);
+    call(&reg, &mut c).unwrap();
+    assert_unplaced(&c);
+    let (_, metrics) = c.env.events.take_sorted();
+    let hpwl = metrics
+        .iter()
+        .find(|m| m.name == "synth.trial.hpwl.dbu")
+        .expect("the trial reports its wirelength");
+    assert!(hpwl.value > 0.0, "{}", hpwl.value);
+}
+
+#[test]
+fn a_scoped_map_with_the_trial_wire_runs_the_trial_too() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    call(&reg, &mut c).unwrap();
+    objective(&mut c, "delay");
+    call(&reg, &mut c).unwrap();
+    trial_knobs(&mut c);
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    let _ = c.env.events.take_sorted();
+    scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
+    assert_unplaced(&c);
+    let (_, metrics) = c.env.events.take_sorted();
+    assert!(
+        metrics.iter().any(|m| m.name == "synth.trial.iters"),
+        "the scoped map built its provider without the trial"
+    );
+}
+
+#[test]
+fn the_trial_wire_without_a_layer_is_flp0003_and_changes_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    objective(&mut c, "delay");
+    trial_knobs(&mut c);
+    knob(&mut c, "synth.wire.io_layer", KnobValue::List(Vec::new()));
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "FLP0003");
+    assert_eq!(c.db.snapshot().epoch, before);
 }

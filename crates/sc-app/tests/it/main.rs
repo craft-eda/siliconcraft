@@ -23,6 +23,7 @@ mod synth_map;
 mod synth_remove_unread;
 mod synth_remove_unread_flow;
 mod timing_driven;
+mod trial_placement;
 mod verilog_def;
 mod view_connectivity;
 mod view_history;

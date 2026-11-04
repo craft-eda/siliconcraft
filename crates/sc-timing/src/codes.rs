@@ -28,6 +28,8 @@ pub const NO_DIRECTION_LAYER: Code = Code::error("TIM0408");
 pub const CEFF_NO_CONVERGE: Code = Code::note("TIM0409");
 /// The delay table has no value at a load of the effective-capacitance solve.
 pub const CEFF_NO_TABLE: Code = Code::note("TIM0410");
+/// A placement overlay does not belong to the design the timer reads.
+pub const OVERLAY_STALE: Code = Code::error("TIM0411");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -655,6 +657,11 @@ pub const CODES: &[CodeInfo] = &[
                       buffer. Severity: error.",
     },
     CodeInfo {
+        code: OVERLAY_STALE,
+        summary: "placement overlay does not belong to the design",
+        explanation: "A timer that reads pin locations from a placement overlay needs an overlay made for the generation of the design it times (compaction renumbers instances) with no more instance slots than the design has. The message gives both. Make the overlay again from the current snapshot. Severity: error.",
+    },
+    CodeInfo {
         code: PIN_UNPLACED,
         summary: "pin without a location under the steiner wire model",
         explanation: "`timing.wire = steiner` builds a tree from the pin locations of each net \
@@ -1201,10 +1208,11 @@ mod tests {
                 "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308",
                 "TIM0309", "TIM0310", "TIM0311", "TIM0312", "TIM0313", "TIM0401", "TIM0403",
                 "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
-                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
+                "TIM0411", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
+                "TIM0515", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
+                "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
+                "TIM0707"
             ]
         );
     }

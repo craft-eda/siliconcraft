@@ -211,6 +211,10 @@ pub const SYN0702: Code = Code::error("SYN0702");
 pub const SYN0703: Code = Code::error("SYN0703");
 /// The table from literals to nets does not match the timed netlist.
 pub const SYN0704: Code = Code::error("SYN0704");
+/// A placed wire model was given to a provider that has no trial placement.
+pub const SYN0705: Code = Code::error("SYN0705");
+/// The share of instances new since the trial exceeds `synth.wire.refresh_share`.
+pub const SYN0706: Code = Code::note("SYN0706");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -741,5 +745,15 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0704,
         summary: "the literal table does not match the timed netlist",
         explanation: "The timing provider reads the table from literals to nets that the mapping wrote, and the table names a module or a net that the timed netlist lacks: the table belongs to another netlist. The message names the module or the net. Give the provider the table of the netlist it times. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0705,
+        summary: "a placed wire model has no trial placement",
+        explanation: "The wire model `trial` times nets on the Steiner trees of a trial placement, and the provider was built without one. The message names the model. Build the provider through the synthesis step, which runs the trial placement, or give it the placement overlay. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0706,
+        summary: "the trial placement is out of date",
+        explanation: "The timing provider times a netlist that has changed since the trial placement: the share of instances without a trial place, which take the centroid of their fan-in, is above `synth.wire.refresh_share`. The message gives the count, the share and the limit. Run the trial placement again. Severity: note.",
     },
 ];

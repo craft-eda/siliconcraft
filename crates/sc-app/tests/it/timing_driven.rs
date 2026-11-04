@@ -33,11 +33,11 @@ pub(crate) mod generated;
 
 use generated::{sdc, verilog};
 
-fn standard() -> Registry {
+pub(crate) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
-fn new_ctx() -> Ctx {
+pub(crate) fn new_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
     for d in LibFitKnobs::defs()
         .into_iter()
@@ -60,12 +60,12 @@ fn new_ctx() -> Ctx {
     ctx
 }
 
-fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
+pub(crate) fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
     reg.command(id).unwrap().run_json(ctx, p)
 }
 
 /// The sky130 `.sclib`, built once.
-fn sclib(reg: &Registry) -> &'static str {
+pub(crate) fn sclib(reg: &Registry) -> &'static str {
     static LIB: OnceLock<(tempfile::TempDir, String)> = OnceLock::new();
     &LIB.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -164,7 +164,7 @@ fn session(
     ctx
 }
 
-fn set(ctx: &mut Ctx, name: &str, v: KnobValue) {
+pub(crate) fn set(ctx: &mut Ctx, name: &str, v: KnobValue) {
     ctx.env.knobs.insert(name.to_owned(), v);
 }
 

@@ -1,5 +1,5 @@
-//! The placement commands: `place.check`, `place.global`, `place.legalize` and
-//! `place.detailed`.
+//! The placement commands: `place.check`, `place.global`, `place.legalize`,
+//! `place.detailed` and `place.trial`.
 
 use crate::registry::Registry;
 
@@ -8,6 +8,7 @@ mod detailed;
 mod global;
 mod legalize;
 mod timing_weights;
+pub mod trial;
 
 /// Adds the placement commands to `reg`. The knob `kernel.backend.place` is registered here,
 /// once for every placement command that selects a backend, so no command registers it twice.
@@ -17,4 +18,5 @@ pub(crate) fn add_all(reg: &mut Registry) {
     global::add(reg);
     legalize::add(reg);
     detailed::add(reg);
+    trial::add(reg);
 }

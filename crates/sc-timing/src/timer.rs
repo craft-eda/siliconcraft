@@ -262,6 +262,42 @@ impl Timer {
         Ok((t, notes))
     }
 
+    /// As [`Timer::new_hfn`], with the pin locations of `overlay` in place of the placement of
+    /// the design (a trial placement): `timing.wire = steiner` times the nets on the overlay's
+    /// positions, and the design needs no `placed` fact. The overlay is not part of the
+    /// incremental update, so build a new timer after the design changes; do not call
+    /// `Timer::sync` on this one.
+    ///
+    /// # Errors
+    /// As [`Timer::new_hfn`]; `TIM0411` for an overlay of another generation of the design.
+    pub fn new_overlay(
+        snap: &Snapshot,
+        overlay: std::sync::Arc<sc_db::PlacementOverlay>,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        hfn: &HfnKnobs,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        crate::build::checkpoint(Some(job), "timer.entry")?;
+        let src = NetlistSource::with_overlay(snap, overlay, job)?;
+        let libs = snap
+            .design
+            .libs
+            .clone()
+            .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
+        let (t, mut notes) = Timer::with_source(
+            Box::new(src),
+            &libs,
+            &snap.design.constraints,
+            knobs,
+            wire,
+            hfn,
+            job,
+        )?;
+        notes.extend(estimated_note(&snap.design, &libs));
+        Ok((t, notes))
+    }
+
     /// A timer for any source of timing graphs.
     ///
     /// The diagnostics are the notes and warnings of the build: arc kinds not timed, loops

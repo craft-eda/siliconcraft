@@ -30,17 +30,24 @@
 //! region and the sinks of its nets, never the design.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
 use sc_bit::{BModuleId, Lit};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::PinDirection;
-use sc_db::{Db, Design, MasterRef, PortDir, Snapshot};
-use sc_kernel::Job;
-use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704};
+use sc_db::{Db, Design, MasterRef, PlacementOverlay, PortDir, Snapshot};
+use sc_kernel::{Env, Job};
+use sc_synth::WireTrialKnobs;
+
+use crate::place::trial::trial_placement;
+use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704, SYN0705, SYN0706};
 use sc_synth::{
-    Bounds, DelayMode, LitNets, ModuleNets, NetShape, RegionBounds, TimingProvider, WireModel,
+    Bounds, DelayMode, LitNets, ModuleNets, NetShape, PlacedWire, RegionBounds, TimingProvider,
+    WireModel,
 };
 use sc_timing::graph::NONE;
 use sc_timing::prop::tags::ExcState;
@@ -139,6 +146,21 @@ impl Tables {
         (s.0 < self.d.pins.len()).then_some(s.0)
     }
 
+    /// Whether pin `p` of a library cell is an input pin.
+    fn pin_is_input(&self, p: u32) -> bool {
+        let i = *self.d.pins.inst.get(p);
+        let (MasterRef::LibCell(c), Some(libs)) =
+            (*self.d.insts.master.get(i.raw()), self.d.libs.as_deref())
+        else {
+            return false;
+        };
+        let name = self.d.name(*self.d.pins.port.get(p));
+        libs.master(c)
+            .pins
+            .iter()
+            .any(|mp| mp.name == name && mp.direction == PinDirection::Input)
+    }
+
     /// The capacitance of the input pin `p` of a library cell, 0 for anything else.
     fn pin_cap(&self, p: u32) -> f64 {
         let i = *self.d.pins.inst.get(p);
@@ -156,6 +178,46 @@ impl Tables {
     }
 }
 
+/// A provider on the netlist of `snap` for the delay mode and wire model of the knobs. A placed
+/// wire model (`trial`) first runs the trial placement (`synth.wire.*`, nothing committed) and
+/// times the nets on it. Every step that builds a provider goes through here, so none times
+/// `trial` without a placement.
+///
+/// # Errors
+/// The errors of the trial placement and of [`NetlistTiming::new_placed`].
+pub(super) fn build_provider(
+    env: &mut Env,
+    snap: &Snapshot,
+    nets: LitNets,
+    delay: DelayMode,
+    wire: Box<dyn WireModel>,
+) -> Result<NetlistTiming, Diagnostic> {
+    let tk = TimingKnobs::from_values(&env.knobs)?;
+    let wk = WireKnobs::from_values(&env.knobs)?;
+    let hk = HfnKnobs::from_values(&env.knobs)?;
+    let trial = if wire.placed().is_some() {
+        let k = WireTrialKnobs::from_values(&env.knobs)?;
+        let t = trial_placement(snap, &k, env)?;
+        #[allow(clippy::cast_precision_loss, reason = "a count for a metric")]
+        env.events.metric(None, "synth.trial.iters", t.iters as f64);
+        env.events.metric(None, "synth.trial.hpwl.dbu", t.hpwl_dbu);
+        Some((Arc::new(t.overlay), k.refresh_share))
+    } else {
+        None
+    };
+    NetlistTiming::new_placed(
+        snap,
+        &tk,
+        &wk,
+        &hk,
+        ProviderOpts { delay },
+        wire,
+        nets,
+        trial,
+        &env.job,
+    )
+}
+
 /// The timing provider of synthesis on the netlist timer.
 pub struct NetlistTiming {
     timer: Timer,
@@ -166,13 +228,156 @@ pub struct NetlistTiming {
     notes: Vec<Diagnostic>,
     /// The modules that have their `SYN0701` note already.
     noted: BTreeSet<u32>,
+    /// The trial placement a placed wire model reads; `None` for a lumped model.
+    trial: Option<Trial>,
+}
+
+/// The trial placement of a provider with a placed wire model, and what a rebuild needs.
+struct Trial {
+    overlay: Arc<PlacementOverlay>,
+    /// The share of new instances from which the trial is noted as out of date.
+    refresh_share: f64,
+    knobs: TimingKnobs,
+    wire_knobs: WireKnobs,
+    hfn: HfnKnobs,
+}
+
+/// The sums of positions of the neighbours of a new instance.
+#[derive(Default)]
+struct Centroid {
+    x: i64,
+    y: i64,
+    n: i64,
+}
+
+impl Centroid {
+    fn add(&mut self, p: Point) {
+        self.x += i64::from(p.x);
+        self.y += i64::from(p.y);
+        self.n += 1;
+    }
+
+    /// The mean rounded towards minus infinity, or `None` without a point.
+    fn mean(&self) -> Option<Point> {
+        (self.n > 0).then(|| Point {
+            // The mean of 32-bit coordinates fits 32 bits.
+            x: i32::try_from(self.x.div_euclid(self.n)).unwrap_or(0),
+            y: i32::try_from(self.y.div_euclid(self.n)).unwrap_or(0),
+        })
+    }
+}
+
+/// What [`extend_overlay`] did.
+struct Extended {
+    overlay: PlacementOverlay,
+    /// Leaf instances without a place in the old overlay, now placed.
+    added: usize,
+    /// Of those, the ones with no placed neighbour, put at the centre of the core.
+    unanchored: usize,
+    /// Live leaf instances in all.
+    leaves: usize,
+}
+
+/// Gives every live leaf instance without a place in `ov` one: the centroid of the placed
+/// drivers of its input nets (an input port counts as a driver), else of the other placed pins
+/// on its nets, else the centre of the core. Instances go in ID order, so an earlier new one
+/// can anchor a later one. A buffer on a net sits at the place of the driver. The mean rounds
+/// towards minus infinity. Time: the pins of the new instances and the pins on their nets;
+/// memory: a copy of the overlay.
+fn extend_overlay(t: &Tables, ov: &PlacementOverlay) -> Extended {
+    let d = &t.d;
+    let mut out = ov.clone();
+    if out.inst.len() < d.insts.len() as usize {
+        out.inst.resize(d.insts.len() as usize, None);
+    }
+    let centre = Point {
+        x: i32::midpoint(ov.core.lo.x, ov.core.hi.x),
+        y: i32::midpoint(ov.core.lo.y, ov.core.hi.y),
+    };
+    let (mut added, mut unanchored, mut leaves) = (0, 0, 0);
+    for i in 0..d.insts.len() {
+        let id = InstId::new(i);
+        if !*d.insts.alive.get(i) || !matches!(*d.insts.master.get(i), MasterRef::LibCell(_)) {
+            continue;
+        }
+        leaves += 1;
+        if out.inst_place(id).is_some() {
+            continue;
+        }
+        added += 1;
+        let (mut fan_in, mut near) = (Centroid::default(), Centroid::default());
+        for p in t.inst_pins.get(i) {
+            let Some(net) = *d.pins.net.get(p) else {
+                continue;
+            };
+            let input = t.pin_is_input(p);
+            for q in t.net_pins.get(net.raw()).filter(|&q| q != p) {
+                let Some(at) = out.inst_place(*d.pins.inst.get(q)).map(|pl| pl.at) else {
+                    continue;
+                };
+                if input && !t.pin_is_input(q) {
+                    fan_in.add(at);
+                } else {
+                    near.add(at);
+                }
+            }
+            for port in t.net_ports.get(net.raw()) {
+                if let Some(io) = out.io_pin(PortId::new(port)) {
+                    if input && *d.ports.dir.get(port) == PortDir::Input {
+                        fan_in.add(io.at);
+                    } else {
+                        near.add(io.at);
+                    }
+                }
+            }
+        }
+        let at = fan_in.mean().or_else(|| near.mean()).unwrap_or_else(|| {
+            unanchored += 1;
+            centre
+        });
+        out.place(id, at, Orient::N);
+    }
+    Extended {
+        overlay: out,
+        added,
+        unanchored,
+        leaves,
+    }
+}
+
+/// The note that the trial is out of date, when the share of new instances is above the limit
+/// or an instance found no placed neighbour.
+fn stale_note(e: &Extended, limit: f64) -> Option<Diagnostic> {
+    #[allow(clippy::cast_precision_loss, reason = "counts far below 2^53")]
+    let share = if e.leaves == 0 {
+        0.0
+    } else {
+        e.added as f64 / e.leaves as f64
+    };
+    (share > limit || e.unanchored > 0).then(|| {
+        Diagnostic::new(
+            SYN0706,
+            format!(
+                "{} of {} instances have no trial place and sit at the centroid of their fan-in ({:.4} of the netlist, limit synth.wire.refresh_share {}); {} of them had no placed neighbour and sit at the centre of the core; run the trial placement again",
+                e.added, e.leaves, share, limit, e.unanchored
+            ),
+        )
+    })
 }
 
 /// The knobs of the timer for `opts`: the caller's, with the delay calculation of the mode and
 /// no wire (the wire model is the provider's argument).
-fn timer_knobs(knobs: &TimingKnobs, opts: ProviderOpts) -> Result<TimingKnobs, Diagnostic> {
+fn timer_knobs(
+    knobs: &TimingKnobs,
+    opts: ProviderOpts,
+    wire: Option<PlacedWire>,
+) -> Result<TimingKnobs, Diagnostic> {
     let mut k = knobs.clone();
-    "none".clone_into(&mut k.wire);
+    match wire {
+        None => "none",
+        Some(PlacedWire::Steiner) => "steiner",
+    }
+    .clone_into(&mut k.wire);
     match opts.delay {
         DelayMode::Nldm => "correlate".clone_into(&mut k.delay_calc),
         DelayMode::Gain => "gain".clone_into(&mut k.delay_calc),
@@ -233,8 +438,56 @@ impl NetlistTiming {
         nets: LitNets,
         job: &Job,
     ) -> Result<NetlistTiming, Diagnostic> {
-        let k = timer_knobs(knobs, opts)?;
-        let (mut timer, mut notes) = Timer::new_hfn(snap, &k, wire_knobs, hfn, job)?;
+        NetlistTiming::new_placed(snap, knobs, wire_knobs, hfn, opts, wire, nets, None, job)
+    }
+
+    /// As [`NetlistTiming::new_hfn`], with the trial placement `trial` (the overlay and the
+    /// share of new instances from which it is out of date, `synth.wire.refresh_share`) for a
+    /// placed wire model: the timer times the nets on the Steiner trees of the overlay's
+    /// positions. A lumped model ignores `trial`.
+    ///
+    /// # Errors
+    /// As [`NetlistTiming::new_hfn`]; `SYN0705` for a placed wire model and no trial; `TIM0411`
+    /// for an overlay of another generation of the design.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the knob sets of one timer build"
+    )]
+    pub fn new_placed(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire_knobs: &WireKnobs,
+        hfn: &HfnKnobs,
+        opts: ProviderOpts,
+        wire: Box<dyn WireModel>,
+        nets: LitNets,
+        trial: Option<(Arc<PlacementOverlay>, f64)>,
+        job: &Job,
+    ) -> Result<NetlistTiming, Diagnostic> {
+        let placed = wire.placed();
+        if placed.is_some() && trial.is_none() {
+            return Err(Diagnostic::new(
+                SYN0705,
+                format!(
+                    "the wire model {} times nets on a trial placement, and the provider has none",
+                    wire.name()
+                ),
+            ));
+        }
+        let k = timer_knobs(knobs, opts, placed)?;
+        let trial = trial
+            .filter(|_| placed.is_some())
+            .map(|(overlay, share)| Trial {
+                overlay,
+                refresh_share: share,
+                knobs: k.clone(),
+                wire_knobs: wire_knobs.clone(),
+                hfn: hfn.clone(),
+            });
+        let (mut timer, mut notes) = match &trial {
+            Some(t) => Timer::new_overlay(snap, t.overlay.clone(), &k, wire_knobs, hfn, job)?,
+            None => Timer::new_hfn(snap, &k, wire_knobs, hfn, job)?,
+        };
         timer.update_full(job)?;
         notes.extend(timer.notes()?.iter().cloned());
         let tables = Tables::new(snap);
@@ -247,7 +500,21 @@ impl NetlistTiming {
             wire,
             notes,
             noted: BTreeSet::new(),
+            trial,
         })
+    }
+
+    /// The trial placement a placed wire model times on, with the instances that a refresh
+    /// put at the centroid of their fan-in; `None` for a lumped model.
+    #[must_use]
+    pub fn trial_overlay(&self) -> Option<&PlacementOverlay> {
+        self.trial.as_ref().map(|t| &*t.overlay)
+    }
+
+    /// The timer the provider reads, for the queries that take `&mut` (lazy values). Do not
+    /// change its design or constraints.
+    pub fn timer_mut(&mut self) -> &mut Timer {
+        &mut self.timer
     }
 
     /// The timer the provider reads.
@@ -532,9 +799,38 @@ impl TimingProvider for NetlistTiming {
     }
 
     fn refresh(&mut self, db: &Db, nets: LitNets, job: &Job) -> Result<(), Diagnostic> {
+        let snap = db.snapshot();
+        if let Some(tr) = &self.trial {
+            // The overlay is not part of the timer's incremental update: extend it with the
+            // new instances and build the timer again.
+            let tables = Tables::new(&snap);
+            let ext = extend_overlay(&tables, &tr.overlay);
+            let stale = stale_note(&ext, tr.refresh_share);
+            let overlay = Arc::new(ext.overlay);
+            let (mut timer, mut notes) = Timer::new_overlay(
+                &snap,
+                overlay.clone(),
+                &tr.knobs,
+                &tr.wire_knobs,
+                &tr.hfn,
+                job,
+            )?;
+            timer.update_full(job)?;
+            notes.extend(timer.notes()?.iter().cloned());
+            notes.extend(stale);
+            check_wires(&timer, &tables, &*self.wire)?;
+            self.timer = timer;
+            self.tables = tables;
+            self.nets = nets;
+            self.noted.clear();
+            self.notes = notes;
+            if let Some(tr) = &mut self.trial {
+                tr.overlay = overlay;
+            }
+            return Ok(());
+        }
         self.timer.sync(db, job)?;
         self.timer.update_full(job)?;
-        let snap = db.snapshot();
         let tables = Tables::new(&snap);
         check_wires(&self.timer, &tables, &*self.wire)?;
         self.tables = tables;

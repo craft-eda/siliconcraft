@@ -37,7 +37,9 @@ pub use controls::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,
     Unproven, holds::verify_holds, take_controls, take_controls_with, verify_controls,
 };
-pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs};
+pub use knobs::{
+    DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs, WireTrialKnobs,
+};
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, jobs, logic_opt, logic_opt_with,
 };
@@ -62,7 +64,7 @@ pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use stored::{LIT_NETS, MAP_RECORD, MapRecord, StoredLitNets};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{
-    Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, RegionBounds,
-    TimingProvider, WireModel, wire_model,
+    Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
+    TimingProvider, TrialWire, WireModel, wire_model,
 };
 pub use word::{WordRefinement, WordSubject};

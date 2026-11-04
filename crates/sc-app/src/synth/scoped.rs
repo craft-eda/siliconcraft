@@ -24,9 +24,9 @@ use sc_synth::{
     MapRecord, MatchLib, ModuleNets, ModuleTimes, ProviderKnobs, Region, RegionRun, Relax,
     StoredLitNets, cover_region, is_buffer, next_names, region, seq_work, splice,
 };
-use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
+use sc_timing::HfnKnobs;
 
-use super::provider::{NetlistTiming, ProviderOpts};
+use super::provider::NetlistTiming;
 
 /// What a scoped map did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,13 +61,11 @@ pub(super) enum Planned {
 
 /// A provider on the netlist of `snap`.
 pub(super) fn provider(
-    env: &Env,
+    env: &mut Env,
     snap: &Snapshot,
     nets: LitNets,
 ) -> Result<NetlistTiming, Diagnostic> {
     let pk = ProviderKnobs::from_values(&env.knobs)?;
-    let tk = TimingKnobs::from_values(&env.knobs)?;
-    let wk = WireKnobs::from_values(&env.knobs)?;
     #[allow(
         clippy::expect_used,
         reason = "the knob registry keeps synth.provider.delay and .wire to their values"
@@ -76,17 +74,7 @@ pub(super) fn provider(
         DelayMode::from_knob(&pk.delay).expect("a delay mode of the knob"),
         wire_model(&pk.wire).expect("a wire model of the knob"),
     );
-    let hk = HfnKnobs::from_values(&env.knobs)?;
-    NetlistTiming::new_hfn(
-        snap,
-        &tk,
-        &wk,
-        &hk,
-        ProviderOpts { delay },
-        wire,
-        nets,
-        &env.job,
-    )
+    super::provider::build_provider(env, snap, nets, delay, wire)
 }
 
 /// `wire` with the cap of high-fanout nets of `timing.hfn.*` on top, as the timer of the
@@ -338,7 +326,7 @@ struct Job1 {
     reason = "the steps of one scoped map, in order"
 )]
 pub(super) fn plan(
-    env: &Env,
+    env: &mut Env,
     snap: &Snapshot,
     t: &mut sc_db::Txn<'_>,
     bit: &BitIr,

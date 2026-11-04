@@ -80,11 +80,26 @@ pub trait WireModel: Send + Sync {
     /// `set_load`.
     fn net(&self, net: &NetShape) -> Option<NetWire>;
 
+    /// The timer wire source this model names on a trial placement, or `None` for a lumped
+    /// model. A placed model gives no wire through [`WireModel::net`]; the provider times the
+    /// netlist on the placement overlay with the named source, and `sc-app` maps the name to
+    /// the timer. This crate does not name the timer.
+    fn placed(&self) -> Option<PlacedWire> {
+        None
+    }
+
     /// The cap of high-fanout nets (`timing.hfn.*`) that the delay pass applies to a node's
     /// structural load, or `None` for no cap.
     fn hfn(&self) -> Option<HfnCap> {
         None
     }
+}
+
+/// The timer wire source of a placed wire model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacedWire {
+    /// A Steiner tree per net on the trial placement (`timing.wire = steiner`).
+    Steiner,
 }
 
 /// The cap of high-fanout nets: a node with at least `threshold` structural sinks has no wire
@@ -129,6 +144,10 @@ impl WireModel for CappedWire {
         self.inner.net(net)
     }
 
+    fn placed(&self) -> Option<PlacedWire> {
+        self.inner.placed()
+    }
+
     fn hfn(&self) -> Option<HfnCap> {
         Some(self.cap)
     }
@@ -148,11 +167,31 @@ impl WireModel for NoWire {
     }
 }
 
+/// The wire model `trial`: a trial placement, then a Steiner tree per net. It gives no lumped
+/// wire; it names the timer's Steiner source (`WireModel::placed`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrialWire;
+
+impl WireModel for TrialWire {
+    fn name(&self) -> &'static str {
+        "trial"
+    }
+
+    fn net(&self, _: &NetShape) -> Option<NetWire> {
+        None
+    }
+
+    fn placed(&self) -> Option<PlacedWire> {
+        Some(PlacedWire::Steiner)
+    }
+}
+
 /// The wire model of the knob value `name`, or `None` for a name without a model.
 #[must_use]
 pub fn wire_model(name: &str) -> Option<Box<dyn WireModel>> {
     match name {
         "none" => Some(Box::new(NoWire)),
+        "trial" => Some(Box::new(TrialWire)),
         _ => None,
     }
 }
@@ -318,6 +357,29 @@ pub trait TimingProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placed_models_name_their_source() {
+        assert_eq!(wire_model("none").unwrap().placed(), None);
+        let trial = wire_model("trial").unwrap();
+        assert_eq!(trial.name(), "trial");
+        assert_eq!(trial.placed(), Some(PlacedWire::Steiner));
+        let shape = NetShape {
+            sinks: 3,
+            pin_cap_ff: 1.0,
+        };
+        assert_eq!(trial.net(&shape), None);
+        // The cap of high-fanout nets keeps the source.
+        let capped = CappedWire::new(
+            trial,
+            HfnCap {
+                threshold: 10,
+                pin_cap_ff: 1.0,
+            },
+        );
+        assert_eq!(capped.placed(), Some(PlacedWire::Steiner));
+        assert!(wire_model("wlm").is_none());
+    }
 
     #[test]
     fn delay_modes_by_name() {

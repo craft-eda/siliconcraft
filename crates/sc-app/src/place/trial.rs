@@ -1,0 +1,246 @@
+//! The trial placement: a floorplan and a coarse global placement of the whole hierarchy that
+//! live in a [`PlacementOverlay`] and never in the design, and the command `place.trial` that
+//! reports one.
+//!
+//! The steps are `sc_floorplan::init_flat` (utilisation, aspect ratio and margin from
+//! `synth.wire.*`), `PlaceModel::build_overlay` and the `place.global` solver (`sc_place::global`)
+//! with the coarse stop `synth.wire.overflow_stop` and `synth.wire.max_iters`; every other knob
+//! of the solver is that of `place.global` and `place.mlg`. Cells are not legalised: a trial
+//! position is the rounded output of the solver. Movable macros are placed as movable
+//! (mixed-size flow of the solver). See the design page "Slack and wire models".
+//!
+//! Nothing is committed: the functions take a [`Snapshot`], the design keeps its epoch and gets
+//! no `placed` fact, no die, no row and no I/O pin.
+//!
+//! Memory: the model and the solver state of one run, which are freed when the function
+//! returns, plus the overlay, 12 bytes per instance slot and a row and a pin table. Time: one
+//! global placement at a coarse stop.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
+use sc_core::geom::Point;
+use sc_db::{PlacementOverlay, Snapshot};
+use sc_floorplan::{InitParams, MacroMode, init_flat};
+use sc_kernel::{Backend, Ctx, Env, round_dbu};
+use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
+use sc_place::{Init, ObjSrc, PlaceModel, global, hpwl};
+use sc_synth::WireTrialKnobs;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    sc_api::command::Registry::add_knobs(reg, WireTrialKnobs::defs());
+    reg.add(Box::new(PlaceTrialCmd));
+}
+
+/// A trial placement and what it cost.
+#[derive(Debug)]
+pub struct TrialPlacement {
+    /// The floorplan and the position of every instance of the trial.
+    pub overlay: PlacementOverlay,
+    /// The iterations of the solver.
+    pub iters: usize,
+    /// The density overflow of the result.
+    pub overflow: f64,
+    /// The half-perimeter wirelength of the trial positions, in database units.
+    pub hpwl_dbu: f64,
+    /// The number of instances placed.
+    pub cells: u64,
+}
+
+/// The one name of a list knob of the trial, or none.
+fn one_name(list: &[String], knob: &str) -> Result<Option<String>, Diagnostic> {
+    match list {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        more => Err(Diagnostic::new(
+            sc_floorplan::codes::BAD_PARAM,
+            format!(
+                "parameter synth.wire.{knob} is a list of {} names; it must be at most one",
+                more.len()
+            ),
+        )),
+    }
+}
+
+/// Places the design of `snap` coarsely into an overlay.
+///
+/// The design must be uniquified (`PLC0003`, `FLP0044` otherwise) and have a library set.
+///
+/// # Errors
+/// The errors of `init_flat` (`FLP*`: a bad `synth.wire.*` value, no site or layer, a block
+/// instance of no use), of `PlaceModel::build_overlay` and of the solver (`PLC*`), and `KRN0002`
+/// and `KRN0003` from the job. Nothing is changed on an error either.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "knobs k, design d, result r, coordinates x, y"
+)]
+pub fn trial_placement(
+    snap: &Snapshot,
+    k: &WireTrialKnobs,
+    env: &mut Env,
+) -> Result<TrialPlacement, Diagnostic> {
+    env.backend("place", &[Backend::Cpu])?;
+    let d = &snap.design;
+    let params = InitParams {
+        utilisation: k.utilisation,
+        aspect_ratio: k.aspect_ratio,
+        core_margin_um: k.margin_um,
+        site: one_name(&k.site, "site")?,
+        io_layer: one_name(&k.io_layer, "io_layer")?.unwrap_or_default(),
+        macros: Some(MacroMode::Movable),
+    };
+    let _trial = env.live.phase("trial");
+    let plan = init_flat(snap, &params)?;
+    for n in &plan.notes {
+        env.emit(n.clone());
+    }
+    let mut overlay = plan.overlay(d.insts.len() as usize, d.generation);
+    let (model, notes) = PlaceModel::build_overlay(snap, &overlay, &env.job)?;
+    for n in notes {
+        env.emit(n);
+    }
+    let mut gk = PlaceGlobalKnobs::from_values(&env.knobs)?.global_knobs();
+    gk.mlg = PlaceMlgKnobs::from_values(&env.knobs)?.mlg_knobs();
+    gk.overflow_stop = k.overflow_stop;
+    gk.max_iters = usize::try_from(k.max_iters).unwrap_or(usize::MAX);
+    let r = global(&model, Init::Center, &gk, None, env)?;
+    let mut pos = model.objs.at.clone();
+    let mut cells = 0_u64;
+    for (i, at) in pos.iter_mut().enumerate() {
+        if !model.objs.movable[i] {
+            continue;
+        }
+        // `global` clamps every position into the region, whose corners are DBU, and stops
+        // with PLC0403 on any non-finite state, so every position rounds.
+        let (x, y) = (round_dbu(r.x[i]), round_dbu(r.y[i]));
+        debug_assert!(
+            x.is_some() && y.is_some(),
+            "a clamped finite position rounds"
+        );
+        *at = Point {
+            x: x.unwrap_or(at.x),
+            y: y.unwrap_or(at.y),
+        };
+        if let ObjSrc::Inst(inst) = model.objs.src[i] {
+            overlay.place(inst, *at, model.objs.orient[i]);
+            cells += 1;
+        }
+    }
+    let wire = hpwl(&model, &pos, &model.objs.orient);
+    Ok(TrialPlacement {
+        overlay,
+        iters: r.iters,
+        overflow: r.tau,
+        hpwl_dbu: wire.dbu(),
+        cells,
+    })
+}
+
+/// The parameters of `place.trial`: none. The knobs `synth.wire`, `place.global` and
+/// `place.mlg` steer it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceTrialParams {}
+
+/// The output of `place.trial`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PlaceTrialed {
+    /// The number of instances placed.
+    pub cells: u64,
+    /// The number of iterations.
+    pub iters: u64,
+    /// The density overflow of the result.
+    pub overflow: f64,
+    /// The half-perimeter wirelength of the trial positions, in database units.
+    pub hpwl_dbu: f64,
+    /// The width of the core in database units.
+    pub core_width_dbu: i32,
+    /// The height of the core in database units.
+    pub core_height_dbu: i32,
+    /// The number of rows of the trial floorplan.
+    pub rows: u64,
+}
+
+struct PlaceTrialCmd;
+
+impl Command<Ctx> for PlaceTrialCmd {
+    type Params = PlaceTrialParams;
+    type Output = PlaceTrialed;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "place.trial",
+            "Trial placement of the whole hierarchy, committed to nothing",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[
+                "synth.wire",
+                "place.global",
+                "place.mlg",
+                "kernel.backend.place",
+            ],
+            &[],
+        )
+        .with_description(
+            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layer`) and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` and `synth.wire.max_iters`). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
+            The design needs a library set and, when it has module instances, one instance per module (`design.uniquify`, `FLP0044`). Blocks are placed as movable macros. An empty `synth.wire.io_layer` is `FLP0003`, which lists the routing layers; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
+            The output has the instances placed, the iterations, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Place a small design coarsely without committing it",
+            r#"[knobs]
+"synth.wire.site" = ["unithd"]
+"synth.wire.io_layer" = ["met2"]
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "trial"
+command = "place.trial"
+params = {}
+"#,
+        )] })
+        .with_see_also(&["place.global", "floorplan.init"])
+        .with_diagnostics(&["FLP0002", "FLP0003", "FLP0044", "PLC0003", "PLC0401", "KRN0002", "KRN0003"])
+        .with_phases(&["trial"])
+        .with_optional_phases(&["density", "global", "mlg", "filler", "cgp"])
+        .with_progress(&[
+            ("global", "iterations"),
+            ("filler", "iterations"),
+            ("cgp", "iterations"),
+        ])
+        .with_cancellable(true)
+        .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: PlaceTrialParams) -> Result<PlaceTrialed, Diagnostic> {
+        let k = WireTrialKnobs::from_values(&ctx.env.knobs)?;
+        let snap = ctx.db.snapshot();
+        let t = trial_placement(&snap, &k, &mut ctx.env)?;
+        ctx.env
+            .events
+            .metric(None, "place.trial.hpwl.dbu", t.hpwl_dbu);
+        Ok(PlaceTrialed {
+            cells: t.cells,
+            iters: u64::try_from(t.iters).unwrap_or(u64::MAX),
+            overflow: t.overflow,
+            hpwl_dbu: t.hpwl_dbu,
+            core_width_dbu: t.overlay.core_width(),
+            core_height_dbu: t.overlay.core.hi.y - t.overlay.core.lo.y,
+            rows: t.overlay.rows.len() as u64,
+        })
+    }
+}

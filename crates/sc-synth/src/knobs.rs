@@ -51,8 +51,42 @@ sc_api::knobs! {
         /// tables after design-rule buffering. Proposed; the default is set by the rank
         /// correlation of the modes against slack after sizing and after place and route.
         delay: String = "nldm", one_of("nldm", "gain", "nldm_drc"), proposed, experimental, semantic;
-        /// The wire model: `none` times nets by their pin capacitances and `set_load`.
-        wire: String = "none", one_of("none"), proposed, experimental, semantic;
+        /// The wire model: `none` times nets by their pin capacitances and `set_load`; `trial`
+        /// places the cells coarsely (`synth.wire.*`, never committed) and times every net on
+        /// its Steiner tree.
+        wire: String = "none", one_of("none", "trial"), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the trial placement behind the wire model `trial` and the command
+    /// `place.trial`. Registered by the first command that reads them. The other knobs of the
+    /// placement are those of `place.global` and `place.mlg`.
+    pub struct WireTrialKnobs in "synth.wire" {
+        /// Sum of the cell areas over the core area of the trial floorplan. Proposed: the
+        /// utilisation of the reference flow of the correlation experiment X-TRIAL.
+        utilisation: f64 = 0.5, range(0.01, 1.0), proposed, experimental, semantic;
+        /// Core height over core width of the trial floorplan. Proposed.
+        aspect_ratio: f64 = 1.0, range(0.1, 10.0), proposed, experimental, semantic;
+        /// Space between core and die edge in microns. Proposed.
+        margin_um: f64 = 5.0, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The row site, none or one name (a list, because a knob cannot hold free text). None
+        /// takes the only CORE site of the library set; with several the trial stops with
+        /// `FLP0002` and names them.
+        site: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The routing layer of the trial I/O pins, none or one name. There is no default that
+        /// suits every technology: none stops the trial with `FLP0003`, which lists the routing
+        /// layers.
+        io_layer: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The density overflow at which the trial stops (`place.global.overflow_stop` of the
+        /// trial). Proposed: coarse, set by the time and correlation of X-TRIAL.
+        overflow_stop: f64 = 0.3, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The most iterations of the trial (`place.global.max_iters` of the trial). Reaching it
+        /// is noted, not warned. Proposed.
+        max_iters: i64 = 200, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The share of instances that are new since the last trial from which the provider
+        /// notes (`SYN0706`) that the trial is out of date. Proposed.
+        refresh_share: f64 = 0.1, range(0.0, 1.0), proposed, experimental, semantic;
     }
 }
 

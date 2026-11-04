@@ -2246,3 +2246,154 @@ fn clocks_with_a_very_long_common_period_are_reported_by_the_timer() {
          the larger period; their closest edges are 1 ps apart"
     );
 }
+
+/// The overlay of the placed `db`: every live instance at its committed place, no I/O pins.
+fn overlay_of(db: &Db) -> sc_db::PlacementOverlay {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let die = sc_core::geom::Rect {
+        lo: Point { x: 0, y: 0 },
+        hi: Point { x: 1, y: 1 },
+    };
+    let mut ov = sc_db::PlacementOverlay::new(
+        die,
+        die,
+        Vec::new(),
+        Vec::new(),
+        d.insts.len() as usize,
+        d.generation,
+    );
+    for i in 0..d.insts.len() {
+        ov.place(
+            sc_core::id::InstId::new(i),
+            Point {
+                x: *d.insts.x.get(i),
+                y: *d.insts.y.get(i),
+            },
+            *d.insts.orient.get(i),
+        );
+    }
+    ov
+}
+
+/// The design with every instance unplaced.
+fn unplaced_copy(db: &mut Db) -> Snapshot {
+    let mut t = db.begin();
+    for i in 0..t.design().insts.len() {
+        t.place(
+            sc_core::id::InstId::new(i),
+            Point { x: 0, y: 0 },
+            Orient::N,
+            PlaceStatus::Unplaced,
+        )
+        .unwrap();
+    }
+    let _ = t.commit("unplace");
+    db.snapshot()
+}
+
+/// A timer on an overlay gives the bits of a timer on the same positions committed, on a design
+/// that has no `placed` fact (it would be `TIM0404`), and the design does not change.
+#[test]
+fn an_overlay_times_like_the_committed_placement() {
+    let mut db = design_db(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_b"), ("Q", "n_a")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_c"), ("Q", "n_d")],
+            ),
+            ("u_inv2", "INV", &[("A", "n_d"), ("Y", "n_b")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    );
+    let placed = db.snapshot();
+    let ov = std::sync::Arc::new(overlay_of(&db));
+    let sdc = HEAD.to_owned();
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let want = {
+        let (mut t, _) = timer_with(&placed, &sdc, &k).unwrap();
+        let v = at(&mut t, "u_ff2/D");
+        t.slack(v, SC, El::Late).unwrap().unwrap()
+    };
+    let bare = unplaced_copy(&mut db);
+    // The generation is the same: placing does not compact.
+    assert_eq!(bare.design.generation, ov.generation);
+    let e = timer_with(&bare, &sdc, &k).err().unwrap();
+    assert_eq!(*e.code(), WIRE_NOT_PLACED);
+    let epoch = bare.epoch;
+    let src = NetlistSource::with_overlay(&bare, ov.clone(), &Job::new(None)).unwrap();
+    let (mut t, _) = Timer::with_source(
+        Box::new(src),
+        bare.design.libs.as_deref().unwrap(),
+        &parse(&sdc),
+        &k,
+        &WireKnobs::default(),
+        &crate::HfnKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    let v = at(&mut t, "u_ff2/D");
+    let got = t.slack(v, SC, El::Late).unwrap().unwrap();
+    assert_eq!(
+        [got[0].to_bits(), got[1].to_bits()],
+        [want[0].to_bits(), want[1].to_bits()]
+    );
+    assert_eq!(db.snapshot().epoch, epoch, "nothing was committed");
+    assert!(
+        (0..bare.design.insts.len())
+            .all(|i| *bare.design.insts.status.get(i) == PlaceStatus::Unplaced),
+        "no instance became placed"
+    );
+}
+
+/// An overlay without a place for an instance leaves its pins without a location (`TIM0401`),
+/// and an overlay of another generation is `TIM0411`.
+#[test]
+fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
+    let mut db = design_db(
+        &[
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            ("u_inv2", "INV", &[("A", "n_c"), ("Y", "n_a")]),
+        ],
+        &[],
+    );
+    let mut ov = overlay_of(&db);
+    ov.inst[1] = None;
+    let bare = unplaced_copy(&mut db);
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let job = Job::new(None);
+    let make = |ov: sc_db::PlacementOverlay| {
+        Timer::new_overlay(
+            &bare,
+            std::sync::Arc::new(ov),
+            &k,
+            &WireKnobs::default(),
+            &crate::HfnKnobs::default(),
+            &job,
+        )
+    };
+    let e = make(ov.clone()).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0401", "{}", e.message);
+    ov.generation += 1;
+    let e = make(ov).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0411");
+    assert!(
+        e.message.contains("generation 1 with 2 instance slots")
+            && e.message.contains("the design is at generation 0 with 2"),
+        "{}",
+        e.message
+    );
+}
