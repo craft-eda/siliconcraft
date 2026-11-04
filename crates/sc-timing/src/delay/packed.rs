@@ -319,7 +319,11 @@ fn pin_func(pin: &sc_db::library::MasterPin) -> Option<PinFunc> {
     match pin.function.as_ref()? {
         Function::TruthTable { vars, bits } => {
             let (vars, n) = pins_of(vars)?;
-            let mask = if n == 6 { u64::MAX } else { (1u64 << (1u32 << n)) - 1 };
+            let mask = if n == 6 {
+                u64::MAX
+            } else {
+                (1u64 << (1u32 << n)) - 1
+            };
             Some(PinFunc {
                 n,
                 vars,

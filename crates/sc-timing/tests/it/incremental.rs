@@ -1491,12 +1491,13 @@ fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
 /// propagation: its net arc is disabled.
 fn on_constant_net(t: &Timer, p: PinId) -> bool {
     let g = t.graph();
-    g.vertex(sc_timing::source::SrcPin(p.raw())).is_some_and(|v| {
-        g.fanin
-            .row(v as usize)
-            .iter()
-            .any(|a| g.arcs.disabled[a.0 as usize])
-    })
+    g.vertex(sc_timing::source::SrcPin(p.raw()))
+        .is_some_and(|v| {
+            g.fanin
+                .row(v as usize)
+                .iter()
+                .any(|a| g.arcs.disabled[a.0 as usize])
+        })
 }
 
 fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64) -> bool {

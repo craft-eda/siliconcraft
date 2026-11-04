@@ -33,8 +33,8 @@ use crate::graph::Graph;
 use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind, SrcPinRec};
 use crate::types::{ClockId, El, Rf, VertexId};
 
-pub mod clocks;
 mod case;
+pub mod clocks;
 mod drc;
 mod ideal;
 mod io;
@@ -425,6 +425,10 @@ fn walk<'a>(
     (cx, r)
 }
 
+/// The vertices `set_case_analysis` gives a value, in command order, and the diagnostics of
+/// finding them.
+pub type CaseSeeds = (Vec<(VertexId, bool)>, Vec<Diagnostic>);
+
 /// The values `set_case_analysis` gives to ports and pins, as vertices in command order, with
 /// the diagnostics of finding them (`TIM0201`, `TIM0202`, `TIM0204`). Run before [`resolve`],
 /// which skips the command: the values change the graph ([`crate::constants::propagate`]), and
@@ -438,7 +442,7 @@ pub fn case_analysis(
     g: &Graph,
     lib: &PackedLib,
     libs: Option<&LibSet>,
-) -> Result<(Vec<(VertexId, bool)>, Vec<Diagnostic>), Vec<Diagnostic>> {
+) -> Result<CaseSeeds, Vec<Diagnostic>> {
     let env = Env {
         cons,
         src,

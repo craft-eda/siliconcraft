@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cons::clocks::ClockNet;
-use crate::delay::{PackedLib, PinFunc};
 use crate::delay::ArcModel;
+use crate::delay::{PackedLib, PinFunc};
 use crate::graph::{ArcKind, Graph, NONE};
 use crate::prop::VInfo;
 use crate::types::{NetIdx, VertexId};
@@ -47,7 +47,7 @@ type Known = [Option<bool>; 6];
 
 /// The output of `f` under the known inputs when it is the same for every value of the
 /// unknown ones, and for each input whether it can change the output.
-fn eval(f: &PinFunc, known: &Known) -> (Option<bool>, [bool; 6]) {
+fn eval(f: &PinFunc, known: Known) -> (Option<bool>, [bool; 6]) {
     let n = usize::from(f.n);
     let mut base = 0u32;
     let mut free: Vec<usize> = Vec::new();
@@ -209,11 +209,10 @@ impl Prop<'_> {
                 .find(|&&(_, from)| from == p)
                 .and_then(|&(ai, _)| self.val.get(&self.g.arcs.from[ai]).copied());
         }
-        let (out, sens) = eval(&f, &known);
+        let (out, sens) = eval(&f, known);
         for (ai, from) in arcs {
             let var = f.vars[..usize::from(f.n)].iter().position(|&p| p == from);
-            let off = out.is_some()
-                || var.is_some_and(|i| known[i].is_some() || !sens[i]);
+            let off = out.is_some() || var.is_some_and(|i| known[i].is_some() || !sens[i]);
             if off {
                 self.disable(ai, false);
             }

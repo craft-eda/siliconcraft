@@ -1499,7 +1499,11 @@ fn constant_zero_into_and_disables_both_arcs_and_the_flop_check() {
     );
     // The flop data pin is behind a constant net: it is not timed, like a tied pin.
     let tied = only(&diags, TIED_ONLY.as_str());
-    assert!(tied.message.ends_with("first: `u_ff/D`"), "{}", tied.message);
+    assert!(
+        tied.message.ends_with("first: `u_ff/D`"),
+        "{}",
+        tied.message
+    );
     let d = at(&mut t, "u_ff/D");
     assert_eq!(t.arrival(d, SC).unwrap(), Vec::new());
     assert!(t.slack(d, SC, El::Late).unwrap().is_none());
@@ -1536,11 +1540,7 @@ fn constant_through_two_levels() {
                 &[("A", "n_a"), ("B", "n_din"), ("Y", "n_y")],
             ),
             ("u_inv", "INV", &[("A", "n_y"), ("Y", "n_i")]),
-            (
-                "u_or",
-                "OR2",
-                &[("A", "n_i"), ("B", "n_din"), ("Y", "n_z")],
-            ),
+            ("u_or", "OR2", &[("A", "n_i"), ("B", "n_din"), ("Y", "n_z")]),
             (
                 "u_ff",
                 "DFF",
@@ -1597,7 +1597,11 @@ fn ties_at_different_values_make_the_gate_constant() {
     assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
     assert!(cell_arc_off(&t, "u_and/B", "u_and/Y"));
     let tied = only(&diags, TIED_ONLY.as_str());
-    assert!(tied.message.ends_with("first: `u_ff/D`"), "{}", tied.message);
+    assert!(
+        tied.message.ends_with("first: `u_ff/D`"),
+        "{}",
+        tied.message
+    );
 }
 
 #[test]
@@ -1617,8 +1621,7 @@ fn case_analysis_on_a_port() {
         ],
         CONST_PORTS,
     );
-    let sdc =
-        |v: u8| format!("{HEAD}{DIN_DELAY}set_case_analysis {v} [get_ports en]\n");
+    let sdc = |v: u8| format!("{HEAD}{DIN_DELAY}set_case_analysis {v} [get_ports en]\n");
     let (mut t, diags) = timer(&snap, &sdc(0));
     assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
     assert!(cell_arc_off(&t, "u_and/B", "u_and/Y"));

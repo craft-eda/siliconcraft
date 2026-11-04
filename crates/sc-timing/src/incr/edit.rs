@@ -439,9 +439,14 @@ impl Timer {
         // with a case analysis value on a sink pin, may change which arcs are disabled, and
         // a fresh build decides that (`constants::propagate`).
         if !self.graph.sink_const.is_empty()
-            || nets
-                .iter()
-                .any(|&n| self.graph.nets.tie.get(n as usize).copied().unwrap_or(false))
+            || nets.iter().any(|&n| {
+                self.graph
+                    .nets
+                    .tie
+                    .get(n as usize)
+                    .copied()
+                    .unwrap_or(false)
+            })
         {
             return Ok(Patched::Rebuild(Rebuild::Topology));
         }
