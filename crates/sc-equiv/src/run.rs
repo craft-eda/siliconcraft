@@ -55,7 +55,7 @@ use sc_equiv_model::miter::{Miter, MiterSpec, OutputBitRef, StartPair, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
-use sc_equiv_search::bmc::{BmcResult, bmc, covers_counted};
+use sc_equiv_search::bmc::{BmcProgress, BmcResult, bmc_counted, covers_observed};
 use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
@@ -575,6 +575,20 @@ struct State {
     times: Vec<(String, u64)>,
     counts: Vec<(String, u64)>,
     sat_calls: u64,
+    /// The gold start checks of the claims (`claim_refuted`): how many ran, the work units
+    /// they used, how many stopped on their work budget or on the hang guard, and their wall
+    /// time in milliseconds.
+    claims: ClaimStats,
+}
+
+/// What the gold start checks of one search cost.
+#[derive(Default, Clone, Copy)]
+struct ClaimStats {
+    checks: u64,
+    work: u64,
+    work_stops: u64,
+    guard_stops: u64,
+    ms: u64,
 }
 
 struct Ctx<'a> {
@@ -612,6 +626,7 @@ impl Ctx<'_> {
     /// hang guard. The work is recorded in the counts as `budget-<phase>-work`.
     fn search_budget(&self, st: &mut State, phase: &str, work: u64) -> SearchBudget {
         st.counts.push((format!("budget-{phase}-work"), work));
+        flush_stats(self, st);
         SearchBudget {
             conflicts: self.p.budget.conflicts,
             work,
@@ -652,9 +667,7 @@ fn run(
     begin: &dyn Fn(&'static str),
     force_zero: Option<ForceZero>,
 ) -> Report {
-    let load_average = std::fs::read_to_string("/proc/loadavg")
-        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
-        .unwrap_or_default();
+    let load_average = load_average();
     let cx = Ctx {
         p: job,
         runner,
@@ -714,6 +727,29 @@ fn run(
     }
 }
 
+fn load_average() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+/// Writes the statistics so far to `stats.json`, so a run that is killed leaves what it
+/// measured. The final write replaces it. Called at the end of each phase, at the start of
+/// each search and after each claim check, so the file is written a bounded number of times
+/// (the claims are bounded by the number of bits). Best effort: a failed write is ignored.
+fn flush_stats(cx: &Ctx<'_>, st: &State) {
+    let mut times = st.times.clone();
+    times.push(("elapsed".to_owned(), cx.clock.ms()));
+    let stats = Stats {
+        times,
+        peak_rss_bytes: peak_rss(),
+        sat_calls: st.sat_calls,
+        counts: st.counts.clone(),
+        load_average: load_average(),
+    };
+    let _ = write_file(&cx.layout.stats(), stats.to_json().as_bytes());
+}
+
 fn peak_rss() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = s.lines().find(|l| l.starts_with("VmHWM:"))?;
@@ -747,6 +783,7 @@ fn report_text(diags: &[Diagnostic], verdict: &Verdict) -> String {
 fn lap(cx: &Ctx<'_>, st: &mut State, name: &str, since: u64) {
     st.times
         .push((name.to_owned(), cx.clock.ms().saturating_sub(since)));
+    flush_stats(cx, st);
 }
 
 fn refuse(st: &mut State, diags: Vec<Diagnostic>) {
@@ -1918,8 +1955,21 @@ fn counterexamples(
         .collect();
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
     let budget = cx.search_budget(st, "bmc", cx.p.budget.bmc_work);
-    let (results, work) = covers_counted(&sub.aig, cx.p.bmc_depth, &budget);
+    let search_t = cx.clock.ms();
+    let (results, work) = covers_observed(&sub.aig, cx.p.bmc_depth, &budget, &mut |p| {
+        show_progress(cx, st, "bmc", p);
+    });
+    lap(cx, st, "bmc-search", search_t);
     st.counts.push(("work-bmc".to_owned(), work));
+    st.counts
+        .push(("bmc-unproved".to_owned(), unproved.len() as u64));
+    st.counts.push((
+        "bmc-traces".to_owned(),
+        results
+            .iter()
+            .filter(|(_, r)| matches!(r, BmcResult::Trace(_)))
+            .count() as u64,
+    ));
     report_stop(st, "bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
     for (k, r) in results {
@@ -1944,6 +1994,8 @@ fn counterexamples(
             }
         }
     }
+    flush_claims(cx, st);
+    st.times.push(("bmc-claims".to_owned(), st.claims.ms));
     lap(cx, st, "bmc", t);
     found
 }
@@ -1979,8 +2031,18 @@ fn claim_refuted(
     let Some(query) = gold_start_query(m, m0, trace, target) else {
         return false;
     };
-    let r = bmc(&query, 0, 0, budget);
+    let started = cx.clock.ms();
+    let (r, work) = bmc_counted(&query, 0, 0, budget);
     st.sat_calls += 1;
+    st.claims.checks += 1;
+    st.claims.work += work;
+    st.claims.ms += cx.clock.ms().saturating_sub(started);
+    match r {
+        BmcResult::Stopped(SearchStop::Work) => st.claims.work_stops += 1,
+        BmcResult::Stopped(SearchStop::Time) => st.claims.guard_stops += 1,
+        _ => {}
+    }
+    flush_claims(cx, st);
     let steps = trace.steps.len();
     let (refuted, text) = match r {
         BmcResult::NoneUpTo(_) => (
@@ -2017,6 +2079,43 @@ fn claim_refuted(
         ));
     }
     refuted == Some(true)
+}
+
+/// Shows a bounded search while it runs: the counts `<phase>-at-*` hold its progress (replaced
+/// at each call, so they do not grow) and the statistics are flushed. Written at most once per
+/// target and frame.
+fn show_progress(cx: &Ctx<'_>, st: &mut State, phase: &str, p: &BmcProgress) {
+    let prefix = format!("{phase}-at-");
+    st.counts.retain(|(n, _)| !n.starts_with(&prefix));
+    for (name, v) in [
+        ("frame", u64::from(p.frame)),
+        ("open", p.open),
+        ("calls", p.calls),
+        ("work", p.work),
+        ("call-ms", p.ms),
+        ("max-call-ms", p.max_call_ms),
+        ("max-call-work", p.max_call_work),
+    ] {
+        st.counts.push((format!("{prefix}{name}"), v));
+    }
+    flush_stats(cx, st);
+}
+
+/// Records the cost of the gold start checks so far in the counts (`claims-*`, replaced at
+/// each call) and flushes the statistics.
+fn flush_claims(cx: &Ctx<'_>, st: &mut State) {
+    let c = st.claims;
+    st.counts.retain(|(n, _)| !n.starts_with("claims-"));
+    for (name, v) in [
+        ("claims-checked", c.checks),
+        ("claims-work", c.work),
+        ("claims-work-stops", c.work_stops),
+        ("claims-guard-stops", c.guard_stops),
+        ("claims-ms", c.ms),
+    ] {
+        st.counts.push((name.to_owned(), v));
+    }
+    flush_stats(cx, st);
 }
 
 /// The combinational graph of the gold start check of [`claim_refuted`]: the miter without
@@ -2122,7 +2221,11 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
     let red = reduce(cx, &m.cover, m);
     let budget = cx.search_budget(st, "cover-bmc", cx.p.budget.bmc_work);
-    let (results, work) = covers_counted(&red.aig, cx.p.bmc_depth, &budget);
+    let search_t = cx.clock.ms();
+    let (results, work) = covers_observed(&red.aig, cx.p.bmc_depth, &budget, &mut |p| {
+        show_progress(cx, st, "cover-bmc", p);
+    });
+    lap(cx, st, "cover-bmc-search", search_t);
     st.counts.push(("work-cover-bmc".to_owned(), work));
     report_stop(st, "cover-bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
@@ -2152,6 +2255,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
         let (cands, _, _) = lemma_candidates(cx.p, None, &sub);
         let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
+        let ci_t = cx.clock.ms();
         let ind = induct_with(
             &sub.aig,
             &sub.rails,
@@ -2162,6 +2266,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         );
         st.sat_calls += calls(&ind);
         st.counts.push(("work-cover-induct".to_owned(), ind.work));
+        lap(cx, st, "cover-induct", ci_t);
         report_stop(st, "cover-induct", "equiv.induct_work", ind.stopped);
         if ind.stopped.is_none() {
             for k in ind.proves {

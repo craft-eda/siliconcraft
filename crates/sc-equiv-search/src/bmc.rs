@@ -66,6 +66,26 @@ pub enum BmcResult {
     Stopped(SearchStop),
 }
 
+/// What a bounded search has done so far, reported after each solver call: a measurement for
+/// choosing budgets and for seeing a long run before it ends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BmcProgress {
+    /// The frame being searched.
+    pub frame: u32,
+    /// The targets still open.
+    pub open: u64,
+    /// The solver calls so far, in all frames.
+    pub calls: u64,
+    /// The work units charged so far, in all frames.
+    pub work: u64,
+    /// The wall time of the solver calls so far, in milliseconds (a measurement).
+    pub ms: u64,
+    /// The wall time of the longest call so far, in milliseconds (a measurement).
+    pub max_call_ms: u64,
+    /// The work units of the longest call so far.
+    pub max_call_work: u64,
+}
+
 /// Cancels a run at its deadline or when the caller's job is cancelled, and says which.
 struct Watch {
     /// The job the solver runs under.
@@ -221,7 +241,9 @@ impl<'a> Unroll<'a> {
         max_depth: u32,
         conflicts: Option<u64>,
         watch: &Watch,
+        progress: &mut dyn FnMut(&BmcProgress),
     ) -> Vec<BmcResult> {
+        let mut prog = BmcProgress::default();
         let bads: Vec<AigLit> = targets.iter().map(|&t| self.aig.bads()[t].1).collect();
         let mut out: Vec<Option<BmcResult>> = vec![None; targets.len()];
         let stopped = |out: Vec<Option<BmcResult>>, why: SearchStop| {
@@ -247,11 +269,29 @@ impl<'a> Unroll<'a> {
                     clause.push(self.cnf.lit(frame, bads[i]));
                 }
                 self.cnf.solver_mut().add_clause(&clause);
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "a measurement of the call, never part of a result"
+                )]
+                let call_start = Instant::now();
+                let units_before = watch.job.progress().done;
                 let r = self
                     .cnf
                     .solver_mut()
                     .solve(&[act], Budget { conflicts }, &watch.job);
                 self.cnf.solver_mut().add_clause(&[!act]);
+                let call_ms = u64::try_from(call_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let call_work = watch.job.progress().done.saturating_sub(units_before);
+                prog.frame = k;
+                prog.open = open.len() as u64;
+                prog.calls += 1;
+                prog.work = watch.job.progress().done;
+                prog.ms += call_ms;
+                if call_ms >= prog.max_call_ms {
+                    prog.max_call_ms = call_ms;
+                    prog.max_call_work = call_work;
+                }
+                progress(&prog);
                 match r {
                     Err(_) => {
                         // The only other error of a call is the work budget of the job.
@@ -286,6 +326,7 @@ fn search(
     max_depth: u32,
     budget: &SearchBudget,
     caller: &Job,
+    progress: &mut dyn FnMut(&BmcProgress),
 ) -> (Vec<BmcResult>, u64) {
     // Without a watcher a running solver call could not be stopped: no run starts.
     let Some(watch) = Watch::start(budget.work, budget.backstop, caller) else {
@@ -294,7 +335,7 @@ fn search(
             0,
         );
     };
-    let out = Unroll::new(aig).run(targets, max_depth, budget.conflicts, &watch);
+    let out = Unroll::new(aig).run(targets, max_depth, budget.conflicts, &watch, progress);
     (out, watch.job.progress().done)
 }
 
@@ -329,8 +370,36 @@ pub fn bmc_with_job(
         (target as usize) < aig.bads().len(),
         "bmc target {target} out of range"
     );
-    let mut r = search(aig, &[target as usize], max_depth, budget, job).0;
+    let mut r = search(aig, &[target as usize], max_depth, budget, job, &mut |_| {}).0;
     r.remove(0)
+}
+
+/// [`bmc`] that also returns the work units the run used (a measurement for choosing
+/// `SearchBudget::work`).
+///
+/// # Panics
+///
+/// When `target` is not an index of [`Aig::bads`].
+#[must_use]
+pub fn bmc_counted(
+    aig: &Aig,
+    target: u32,
+    max_depth: u32,
+    budget: &SearchBudget,
+) -> (BmcResult, u64) {
+    assert!(
+        (target as usize) < aig.bads().len(),
+        "bmc target {target} out of range"
+    );
+    let (mut r, work) = search(
+        aig,
+        &[target as usize],
+        max_depth,
+        budget,
+        &Job::new(None),
+        &mut |_| {},
+    );
+    (r.remove(0), work)
 }
 
 /// [`bmc`] for every target of `cover`, in target order; the pair is the target and its result.
@@ -351,7 +420,7 @@ pub fn covers_with_job(
     budget: &SearchBudget,
     job: &Job,
 ) -> Vec<(u32, BmcResult)> {
-    covers_run(cover, max_depth, budget, job).0
+    covers_run(cover, max_depth, budget, job, &mut |_| {}).0
 }
 
 fn covers_run(
@@ -359,9 +428,10 @@ fn covers_run(
     max_depth: u32,
     budget: &SearchBudget,
     job: &Job,
+    progress: &mut dyn FnMut(&BmcProgress),
 ) -> (Vec<(u32, BmcResult)>, u64) {
     let targets: Vec<usize> = (0..cover.bads().len()).collect();
-    let (r, work) = search(cover, &targets, max_depth, budget, job);
+    let (r, work) = search(cover, &targets, max_depth, budget, job, progress);
     ((0u32..).zip(r).collect(), work)
 }
 
@@ -373,7 +443,19 @@ pub fn covers_counted(
     max_depth: u32,
     budget: &SearchBudget,
 ) -> (Vec<(u32, BmcResult)>, u64) {
-    covers_run(cover, max_depth, budget, &Job::new(None))
+    covers_run(cover, max_depth, budget, &Job::new(None), &mut |_| {})
+}
+
+/// [`covers_counted`] that calls `progress` after each solver call, at most once per target and
+/// frame, so a caller can show a long run while it goes.
+#[must_use]
+pub fn covers_observed(
+    cover: &Aig,
+    max_depth: u32,
+    budget: &SearchBudget,
+    progress: &mut dyn FnMut(&BmcProgress),
+) -> (Vec<(u32, BmcResult)>, u64) {
+    covers_run(cover, max_depth, budget, &Job::new(None), progress)
 }
 
 #[cfg(test)]
@@ -622,6 +704,23 @@ mod tests {
         assert_eq!(watch.stop(), Some(SearchStop::Time));
         assert!(watch.job.charge(5).is_err());
         assert_eq!(watch.stop(), Some(SearchStop::Work));
+    }
+
+    #[test]
+    fn progress_is_reported_after_each_call() {
+        let aig = shifter();
+        let mut seen = Vec::new();
+        let (r, work) = covers_observed(&aig, 6, &BUDGET, &mut |p| seen.push(*p));
+        assert_eq!(r, covers(&aig, 6, &BUDGET));
+        assert_ne!(seen.len(), 0);
+        // The counters only grow, one call at a time, and the last report has all the work.
+        for w in seen.windows(2) {
+            assert_eq!(w[1].calls, w[0].calls + 1);
+            assert!(w[1].work >= w[0].work && w[1].frame >= w[0].frame);
+        }
+        assert_eq!(seen.last().map(|p| p.work), Some(work));
+        // `open` counts the targets at the start of the call.
+        assert!(seen.iter().all(|p| p.open >= 1));
     }
 
     #[test]

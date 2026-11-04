@@ -591,6 +591,43 @@ fn a_work_stop_and_a_guard_stop_are_reported_apart() {
     assert!(codes.is_empty() && counts.is_empty());
 }
 
+/// The bounded search reports its parts, and the statistics are on disk after the run with
+/// the same counts (they are written at the end of each phase, so a killed run leaves them).
+#[test]
+fn the_bounded_search_reports_its_parts() {
+    let d = tempfile::tempdir().unwrap();
+    let j = netlist_job(d.path(), "net_comb", &comb_mutant());
+    let r = run_netlist(&j, &no_runner(), &meter());
+    let count = |name: &str| {
+        r.stats
+            .counts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+    };
+    assert!(
+        count("bmc-unproved").is_some_and(|n| n > 0),
+        "{:?}",
+        r.stats.counts
+    );
+    assert!(
+        count("bmc-traces").is_some_and(|n| n > 0),
+        "{:?}",
+        r.stats.counts
+    );
+    assert!(count("work-bmc").is_some_and(|n| n > 0));
+    assert_eq!(count("claims-checked"), Some(0));
+    for t in ["bmc-search", "bmc-claims", "bmc", "cover-bmc-search"] {
+        assert!(
+            r.stats.times.iter().any(|(n, _)| n == t),
+            "{t}: {:?}",
+            r.stats.times
+        );
+    }
+    let on_disk = std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap();
+    assert!(on_disk.contains("\"bmc-traces\""), "{on_disk}");
+}
+
 /// The work a search uses and the bits it proves do not depend on the job count or on the
 /// wall time of the run.
 #[test]
