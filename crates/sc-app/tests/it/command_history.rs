@@ -785,6 +785,7 @@ fn tiny_library(path: &std::path::Path) {
             members: vec![sc_core::id::LibCellId::new(0)],
         }],
         thresholds: Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
     };
     let bytes = sc_db::library::encode(

@@ -174,6 +174,15 @@ note = "ASAP7 RVT TT: the five Liberty groups in one library with the 1x tech an
 
 [[capability]]
 area = "Formats"
+name = "Wire RC of the layers as a library build parameter"
+need = "Layer RC for a technology LEF that has none, without changing the LEF"
+reference = "ORFS asap7 setRC.tcl"
+status = "done"
+issues = [883]
+note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.layers`, `wire.clock_layers` or the explicit RC knobs choose the estimate. The bench kit entry of ASAP7 passes the values of `setRC.tcl` to `lib.build` and records the `set_wire_rc` values for the estimate knobs `wire.signal_*` and `wire.clock_*` (explicit RC, no layer count needed; no bench flow passes them yet)"
+
+[[capability]]
+area = "Formats"
 name = "DEF read and write (placed design)"
 need = "Placed design exchange"
 reference = "odb defin/defout"
@@ -423,7 +432,7 @@ need = "Place the cells of the whole hierarchy coarsely without committing a flo
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
 status = "in-progress"
 issues = [407]
-note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse stop, and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed; the correlation gate against placed and routed slack does not set a default wire model yet."
+note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget (the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed, the work budget is measured on the corpus; the correlation gate against placed and routed slack does not set a default wire model yet."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -836,6 +845,15 @@ reference = "OpenSTA"
 status = "done"
 issues = [7]
 note = "sc-timing cons/: constraint resolution"
+
+[[capability]]
+area = "Timing"
+name = "Design-rule check: max transition, capacitance and fanout"
+need = "Per-net violations against SDC and Liberty limits"
+reference = "OpenSTA report_check_types (max slew, max capacitance, max fanout)"
+status = "done"
+issues = [738]
+note = "`timing.drc`: per pin or driver the class, value, limit and source of the limit; the limit is the tighter of `set_max_transition` (with `-clock_path`, `-data_path`, `-rise`, `-fall`), `set_max_capacitance`, `set_max_fanout` and the Liberty pin limit or `default_max_*`; real loads, ideal, constant and ideal-clock nets skipped, fanout needs a limit; agrees with OpenSTA on the pin sets of the pinned designs but for a few pins listed on the timing engine page"
 
 [[capability]]
 area = "Timing"

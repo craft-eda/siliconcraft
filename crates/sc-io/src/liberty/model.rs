@@ -16,6 +16,14 @@ pub struct Library {
     pub delay_model: Option<Spanned<String>>,
     /// The threshold attributes and `slew_derate_from_library`.
     pub thresholds: Thresholds,
+    /// `default_max_transition`, in time units.
+    pub default_max_transition: Option<Spanned<Num>>,
+    /// `default_max_capacitance`, in capacitance units.
+    pub default_max_capacitance: Option<Spanned<Num>>,
+    /// `default_max_fanout`.
+    pub default_max_fanout: Option<Spanned<Num>>,
+    /// `default_fanout_load`.
+    pub default_fanout_load: Option<Spanned<Num>>,
     /// The `lu_table_template` groups.
     pub templates: Vec<Template>,
     /// `bus_naming_style`: how a bus member is named. `None` means the default `%s[%d]`.
@@ -248,6 +256,10 @@ pub struct Pin {
     pub max_transition: Option<Num>,
     /// `max_capacitance`.
     pub max_capacitance: Option<Num>,
+    /// `max_fanout`.
+    pub max_fanout: Option<Num>,
+    /// `fanout_load`.
+    pub fanout_load: Option<Num>,
     /// `clock`.
     pub clock: bool,
     /// `clock_gate_clock_pin`.

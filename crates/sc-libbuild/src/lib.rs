@@ -16,11 +16,13 @@ mod merge;
 mod physical;
 mod route;
 mod synthetic;
+mod techrc;
 mod units;
 
 pub use bookshelf::source;
 pub use build::{
-    Built, LibInputs, SourceFile, build, build_files, build_files_multi, build_multi, build_with,
+    Built, LibInputs, SourceFile, build, build_files, build_files_multi, build_multi,
+    build_multi_rc, build_with,
 };
 pub use fit::{FitKnobs, FitSummary};
 pub use knobs::{LibFitKnobs, LibSyntheticKnobs};
@@ -28,3 +30,4 @@ pub use sc_io::IO0002;
 pub use synthetic::{
     SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
 };
+pub use techrc::{LayerRc, TechRc, ViaRc};

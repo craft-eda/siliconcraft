@@ -359,6 +359,7 @@ fn library_master_identity_is_not_a_module_identity() {
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
         thresholds: Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: vec![],
         layers: vec![],

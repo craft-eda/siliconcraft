@@ -226,6 +226,10 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.thresholds.slew_upper_fall = Some(num_at(stmt, span)?);
         }
         "slew_derate_from_library" => l.thresholds.slew_derate = Some(num_at(stmt, span)?),
+        "default_max_transition" => l.default_max_transition = Some(num_at(stmt, span)?),
+        "default_max_capacitance" => l.default_max_capacitance = Some(num_at(stmt, span)?),
+        "default_max_fanout" => l.default_max_fanout = Some(num_at(stmt, span)?),
+        "default_fanout_load" => l.default_fanout_load = Some(num_at(stmt, span)?),
         "delay_model" => {
             let m = spanned(simple(stmt)?)?;
             let ok = m.value == "table_lookup";
@@ -297,6 +301,8 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
         "fall_capacitance" => p.fall_capacitance = Some(num(v)?),
         "max_transition" => p.max_transition = Some(num(v)?),
         "max_capacitance" => p.max_capacitance = Some(num(v)?),
+        "max_fanout" => p.max_fanout = Some(num(v)?),
+        "fanout_load" => p.fanout_load = Some(num(v)?),
         "clock" => p.clock = boolean(v)?,
         "clock_gate_clock_pin" => p.clock_gate_clock_pin = Some(boolean(v)?),
         "clock_gate_enable_pin" => p.clock_gate_enable_pin = Some(boolean(v)?),
@@ -422,6 +428,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         fall_capacitance: None,
         max_transition: None,
         max_capacitance: None,
+        max_fanout: None,
+        fanout_load: None,
         clock: false,
         clock_gate_clock_pin: None,
         clock_gate_enable_pin: None,
@@ -596,6 +604,10 @@ impl<'f> Reader<'f> {
                         capacitive_load_unit: None,
                         delay_model: None,
                         thresholds: Thresholds::default(),
+                        default_max_transition: None,
+                        default_max_capacitance: None,
+                        default_max_fanout: None,
+                        default_fanout_load: None,
                         templates: Vec::new(),
                         bus_naming_style: None,
                         types: Vec::new(),

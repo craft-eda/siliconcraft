@@ -53,6 +53,10 @@ fn top(m: &Model) -> &Module {
 
 /// Evaluates every output of the top module on the inputs (a missing input is all 0).
 fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+    run_with(m, ins, &Rules::exact())
+}
+
+fn run_with(m: &Model, ins: &[(&str, &str)], rules: &Rules) -> BTreeMap<String, String> {
     let module = top(m);
     let mut aig = AigBuilder::new();
     let mut inputs = BTreeMap::new();
@@ -79,15 +83,8 @@ fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
         }
         inputs.insert(p.sig, xl);
     }
-    let b = blast::comb(
-        module,
-        Encoding::Dual,
-        &Rules::exact(),
-        &mut aig,
-        &inputs,
-        false,
-    )
-    .unwrap_or_else(|r| panic!("blast: {r:?}"));
+    let b = blast::comb(module, Encoding::Dual, rules, &mut aig, &inputs, false)
+        .unwrap_or_else(|r| panic!("blast: {r:?}"));
     let outs: Vec<(String, Vec<XLit>)> = module
         .ports
         .iter()
@@ -685,4 +682,186 @@ fn returned_arms_at_two_depths_merge_under_x_conditions() {
 fn the_budget_counts_the_calls_of_the_arguments_of_one_call() {
     let d = err("subprog_budget_args");
     assert_eq!(d[0].code(), EQV0183, "{}", msgs(&d));
+}
+
+// ---- a return in the items of a case whose selector may be x ----
+
+/// Every value a text of `0`, `1` and `x` can take, as numbers.
+fn concretes(text: &str) -> Vec<u32> {
+    let mut all = vec![0u32];
+    for c in text.chars() {
+        all = all
+            .iter()
+            .flat_map(|v| match c {
+                '0' => vec![v << 1],
+                '1' => vec![(v << 1) | 1],
+                _ => vec![v << 1, (v << 1) | 1],
+            })
+            .collect();
+    }
+    all
+}
+
+/// The merge of the values: a bit they agree on keeps its value, the others are `x` (or `0`
+/// for a two-state result).
+fn merged(values: &[u32], two_state: bool) -> String {
+    (0..4)
+        .rev()
+        .map(|b| {
+            let ones = values.iter().filter(|v| (*v >> b) & 1 == 1).count();
+            if ones == values.len() {
+                '1'
+            } else if ones == 0 || two_state {
+                '0'
+            } else {
+                'x'
+            }
+        })
+        .collect()
+}
+
+fn be_gen(a: u32, sz: u32) -> u32 {
+    match (sz, a) {
+        (2, _) => 0b1111,
+        (1, 0) => 0b0011,
+        (1, 1) => 0b0110,
+        (1, 2) => 0b1100,
+        (0, 0) => 0b0001,
+        (0, 1) => 0b0010,
+        (0, 2) => 0b0100,
+        (0, 3) => 0b1000,
+        _ => 0,
+    }
+}
+
+fn fz(s: u32) -> u32 {
+    match s {
+        4..=7 => 1,
+        2 | 3 => 2,
+        _ => 3,
+    }
+}
+
+fn fu(s: u32) -> u32 {
+    match s {
+        0 => 1,
+        1 => 9,
+        _ => 7,
+    }
+}
+
+fn fa(s: u32) -> u32 {
+    match s {
+        0 => 1,
+        1 => 7,
+        _ => 6,
+    }
+}
+
+fn fi(s: u32, t: u32) -> u32 {
+    match (s, t) {
+        (0, 0) => 2,
+        (0, 1) => 3,
+        (1, _) => 4,
+        _ => 8,
+    }
+}
+
+fn fb(s: u32) -> u32 {
+    match s {
+        0 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+
+/// The input texts for an input of `text` (`0`, `1`, `x`): its value bits and its mask.
+fn vm(text: &str) -> (String, String) {
+    (
+        text.replace('x', "0"),
+        text.chars()
+            .map(|c| if c == 'x' { '1' } else { '0' })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_return_in_case_items_under_an_x_selector_merges_every_path() {
+    let m = ok("subprog_case_ret");
+    let two = ["00", "01", "10", "11", "0x", "1x", "x0", "x1", "xx"];
+    for sz in two {
+        for ad in two {
+            let (sv, sm) = vm(sz);
+            let (av, am) = vm(ad);
+            let ins = [
+                ("size_i", sv.as_str()),
+                ("size_m", sm.as_str()),
+                ("addr_i", av.as_str()),
+                ("addr_m", am.as_str()),
+            ];
+            let all = |f: &dyn Fn(u32, u32) -> u32| -> Vec<u32> {
+                let mut r = Vec::new();
+                for s in concretes(sz) {
+                    for a in concretes(ad) {
+                        r.push(f(s, a));
+                    }
+                }
+                r
+            };
+            // The ariane shape: nested cases, a `default` that does nothing, a return after.
+            let want = merged(&all(&|s, a| be_gen(a, s)), false);
+            assert_eq!(out(&m, &ins, "y_be"), want, "be_gen size {sz} addr {ad}");
+            let want = merged(&all(&fi), false);
+            assert_eq!(out(&m, &ins, "y_inner"), want, "fi {sz} {ad}");
+        }
+        let (vv, vmk) = vm(sz);
+        let ins = [("v_i", vv.as_str()), ("v_m", vmk.as_str())];
+        let vs = concretes(sz);
+        let w =
+            |f: &dyn Fn(u32) -> u32, t| merged(&vs.iter().map(|v| f(*v)).collect::<Vec<_>>(), t);
+        assert_eq!(out(&m, &ins, "y_un"), w(&fu, false), "fu {sz}");
+        assert_eq!(out(&m, &ins, "y_after"), w(&fa, false), "fa {sz}");
+        assert_eq!(out(&m, &ins, "y_two"), w(&fb, true), "fb {sz}");
+    }
+    for z in [
+        "000", "001", "010", "011", "100", "111", "0xx", "x1x", "1xx", "xxx", "x00", "01x",
+    ] {
+        let (zv, zm) = vm(z);
+        let ins = [("z_i", zv.as_str()), ("z_m", zm.as_str())];
+        let vs = concretes(z);
+        let want = merged(&vs.iter().map(|v| fz(*v)).collect::<Vec<_>>(), false);
+        assert_eq!(out(&m, &ins, "y_cz"), want, "fz {z}");
+    }
+}
+
+#[test]
+fn the_statements_after_a_case_on_a_defined_selector_run_once() {
+    let m = ok("subprog_case_ret");
+    for (s, a, want) in [("00", 5u32, 0u32), ("01", 5, 6), ("10", 5, 5), ("11", 9, 9)] {
+        let (at, st) = (bin(a, 4), s);
+        let ins = [("v_i", st), ("a_i", at.as_str())];
+        assert_eq!(out(&m, &ins, "y_dsel"), bin(want, 4), "s = {s}, a = {a}");
+    }
+}
+
+#[test]
+fn mutation_two_state_keeps_x_leaves_the_x_of_a_returned_merge() {
+    use sc_equiv_model::rules::Mutation;
+    let rules = Rules::mutated(Mutation::TwoStateKeepsX);
+    let m = map_with("subprog_case_ret", &rules).unwrap();
+    let ins = [("v_i", "00"), ("v_m", "10")];
+    let got = run_with(&m, &ins, &rules).remove("y_two").unwrap();
+    assert_eq!(got, "00x1", "the merge of 1 and 3 keeps its x");
+}
+
+#[test]
+fn eqv0182_names_the_line_and_column_and_carries_the_position() {
+    let d = err("subprog_nested_ret_x");
+    assert_eq!(d[0].code(), EQV0182, "{}", msgs(&d));
+    assert!(
+        d[0].message.ends_with("at subprog_nested_ret_x.sv:12:5"),
+        "{}",
+        d[0].message
+    );
+    assert!(d[0].payload.get("span").is_some(), "{:?}", d[0].payload);
 }

@@ -651,3 +651,80 @@ fn a_mixed_size_run_opens_its_phases_in_order() {
         ["density", "global", "mlg", "filler", "cgp"]
     );
 }
+
+#[test]
+fn work_budget_cuts_mgp_then_cgp_with_the_note_plc0408() {
+    let m = mixed_500();
+    let (r, diags, _) = run(&m, &GlobalKnobs::default());
+    let r = r.unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let st = r.mixed.as_ref().unwrap();
+    assert!(st.mgp_iters > 10 && st.cgp_iters > 10, "{st:?}");
+    let per = r.work / u64::try_from(r.iters).unwrap();
+    let all = |k: &GlobalKnobs| {
+        let (r, diags, _) = run(&m, k);
+        let r = r.unwrap();
+        let notes: Vec<_> = diags
+            .iter()
+            .filter(|d| d.code().as_str() == "PLC0408")
+            .collect();
+        let other: Vec<_> = diags
+            .iter()
+            .filter(|d| d.code().as_str() != "PLC0408")
+            .map(|d| d.code().as_str().to_string())
+            .collect();
+        (
+            r,
+            notes
+                .into_iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>(),
+            other,
+        )
+    };
+
+    // The budget ends in mGP: 5 iterations, the 20 filler iterations, no cGP iteration.
+    let k = GlobalKnobs {
+        work_budget: per * 5,
+        ..GlobalKnobs::default()
+    };
+    let (r, notes, other) = all(&k);
+    let st = r.mixed.as_ref().unwrap();
+    assert_eq!((st.mgp_iters, st.filler_iters, st.cgp_iters), (5, 20, 0));
+    assert_eq!(r.work, per * 25);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("global placement stopped at the work budget of")
+            && notes[0].contains("after 5 iterations at overflow"),
+        "{}",
+        notes[0]
+    );
+    assert!(other.is_empty(), "{other:?}");
+
+    // mGP reaches its stop; the budget ends in cGP after 3 iterations.
+    let k = GlobalKnobs {
+        work_budget: per * (u64::try_from(st_mgp(&m)).unwrap() + 20 + 3),
+        ..GlobalKnobs::default()
+    };
+    let (r, notes, other) = all(&k);
+    let st = r.mixed.as_ref().unwrap();
+    assert_eq!(st.cgp_iters, 3);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("the global placement of the standard cells after macro legalisation stopped at the work budget of")
+            && notes[0].contains("after 3 iterations at overflow"),
+        "{}",
+        notes[0]
+    );
+    assert!(other.is_empty(), "{other:?}");
+}
+
+/// The mGP iterations of the run without a budget.
+fn st_mgp(m: &PlaceModel) -> usize {
+    run(m, &GlobalKnobs::default())
+        .0
+        .unwrap()
+        .mixed
+        .unwrap()
+        .mgp_iters
+}

@@ -182,6 +182,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | CTS | Clock tree synthesis. |
 | Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |
 | DEF | Design Exchange Format: placed and routed design data. |
+| Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. |
 | DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. |
 | Elmore delay | The first moment of the impulse response of a node of an RC tree, `sum_k R_ki C_k`; the time constant of its one-pole approximation. | `sc_timing::wire::elmore` |
 | Endpoint | A timing path end: a register data pin or a primary output. |

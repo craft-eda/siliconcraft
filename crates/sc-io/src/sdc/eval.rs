@@ -37,7 +37,7 @@ const NAMESPACED: &str = "namespaced variables are not supported (#141)";
 const MAX_NUMBER_LEN: usize = 64;
 
 /// The object queries allowed in brackets.
-const QUERIES: [(&str, QueryKind); 8] = [
+const QUERIES: [(&str, QueryKind); 9] = [
     ("get_ports", QueryKind::Ports),
     ("get_pins", QueryKind::Pins),
     ("get_cells", QueryKind::Cells),
@@ -46,6 +46,7 @@ const QUERIES: [(&str, QueryKind); 8] = [
     ("all_inputs", QueryKind::AllInputs),
     ("all_outputs", QueryKind::AllOutputs),
     ("all_registers", QueryKind::AllRegisters),
+    ("current_design", QueryKind::Design),
 ];
 
 /// What the options of one query have set so far.
@@ -476,7 +477,7 @@ impl<'a> Eval<'a> {
             return Err(self.err(SDC0005, "a command name must be text", raw.start, raw.end));
         };
         let args: Vec<Value> = it.collect();
-        if QUERIES.iter().any(|(q, _)| *q == name.value) {
+        if name.value != "current_design" && QUERIES.iter().any(|(q, _)| *q == name.value) {
             let msg = format!(
                 "`{}` is an object query and only works inside brackets",
                 name.value
@@ -1041,7 +1042,10 @@ impl<'a> Eval<'a> {
         };
         let is_get = !matches!(
             kind,
-            QueryKind::AllInputs | QueryKind::AllOutputs | QueryKind::AllRegisters
+            QueryKind::AllInputs
+                | QueryKind::AllOutputs
+                | QueryKind::AllRegisters
+                | QueryKind::Design
         );
         let mut ok = true;
         let mut seen = Seen::default();
@@ -1076,7 +1080,10 @@ impl<'a> Eval<'a> {
     ) -> bool {
         let get = !matches!(
             out.kind,
-            QueryKind::AllInputs | QueryKind::AllOutputs | QueryKind::AllRegisters
+            QueryKind::AllInputs
+                | QueryKind::AllOutputs
+                | QueryKind::AllRegisters
+                | QueryKind::Design
         );
         let reg = out.kind == QueryKind::AllRegisters;
         match opt.value.as_str() {
@@ -2138,7 +2145,11 @@ mod tests {
 
     #[test]
     fn queries_match_the_table() {
-        let mut a: Vec<&str> = QUERIES.iter().map(|q| q.0).collect();
+        let mut a: Vec<&str> = QUERIES
+            .iter()
+            .map(|q| q.0)
+            .filter(|n| *n != "current_design")
+            .collect();
         let mut b: Vec<&str> = crate::sdc::EVALUATED
             .iter()
             .copied()

@@ -25,6 +25,10 @@ library (tiny) {
   slew_upper_threshold_pct_rise : 80;
   slew_upper_threshold_pct_fall : 80;
   slew_derate_from_library : 1.0;
+  default_max_transition : 1.5;
+  default_max_capacitance : 0.5;
+  default_max_fanout : 8;
+  default_fanout_load : 1;
   lu_table_template (tmpl_2x2) {
     variable_1 : input_net_transition;
     variable_2 : total_output_net_capacitance;
@@ -44,6 +48,7 @@ library (tiny) {
       rise_capacitance : 0.0024;
       fall_capacitance : 0.0022;
       max_transition : 1.5;
+      fanout_load : 2;
       input_threshold_pct_rise : 45;
       input_threshold_pct_fall : 55;
       slew_lower_threshold_pct_rise : 25;
@@ -57,6 +62,7 @@ library (tiny) {
       function : "!A";
       three_state : "!A";
       max_capacitance : 0.1;
+      max_fanout : 4;
       timing () {
         related_pin : "A";
         timing_type : combinational;
@@ -459,6 +465,8 @@ set_max_delay 2.0 -rise_to [get_pins r1/D]
 set_max_delay 2.0 -from [get_pins -regexp -nocase -hierarchical {u.*/Z}] -to [get_cells -regexp -nocase -hierarchical {r.*}]
 set_max_delay 2.0 -from [get_nets -regexp -nocase -hierarchical {n.*}] -to [get_clocks -regexp -nocase -hierarchical {c.*}]
 set_max_fanout 4 [get_ports a]
+set_max_transition -clock_path -data_path -rise -fall 0.5 [current_design]
+set_max_capacitance -clock_path -data_path 0.5 [get_ports a]
 set_hierarchy_separator .
 set names [list u1.a {u1.b}]
 set_false_path -from [get_pins -hsc | {u1|r1|D}] -to [get_cells $names]

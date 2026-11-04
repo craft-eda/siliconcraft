@@ -52,6 +52,8 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         fall_cap_ff: None,
         max_transition_ps: None,
         max_cap_ff: None,
+        max_fanout: None,
+        fanout_load: None,
         function,
         three_state: None,
         shapes: vec![],
@@ -233,6 +235,7 @@ fn libs() -> LibSet {
         families: vec![],
         footprints: vec![Footprint { members }],
         thresholds: Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
     };
     LibSet::from_libraries(

@@ -30,6 +30,12 @@ pub const CEFF_NO_CONVERGE: Code = Code::note("TIM0409");
 pub const CEFF_NO_TABLE: Code = Code::note("TIM0410");
 /// A placement overlay does not belong to the design the timer reads.
 pub const OVERLAY_STALE: Code = Code::error("TIM0411");
+/// A wire RC value and a layer count are both set for one kind of net.
+pub const WIRE_RC_AND_LAYERS: Code = Code::error("TIM0412");
+/// The resistance or the capacitance of the wire RC of one kind of net is set without the other.
+pub const WIRE_RC_HALF: Code = Code::error("TIM0413");
+/// A wire RC knob is negative but not -1.
+pub const WIRE_RC_RANGE: Code = Code::error("TIM0414");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -235,6 +241,26 @@ pub const FEWER_PATHS: Code = Code::note("TIM0706");
 
 /// The timed design has instances of abstract estimated cell views.
 pub const ESTIMATED_TIMING: Code = Code::note("TIM0707");
+/// Pins whose slew is above their transition limit.
+pub const DRC_TRANSITION: Code = Code::warning("TIM0708");
+/// Nets whose load is above the capacitance limit of their driver.
+pub const DRC_CAPACITANCE: Code = Code::warning("TIM0709");
+/// Nets whose fanout load is above the fanout limit of their driver.
+pub const DRC_FANOUT: Code = Code::warning("TIM0710");
+/// Driver pins with no fanout limit.
+pub const DRC_NO_FANOUT_LIMIT: Code = Code::note("TIM0711");
+/// Nets of ideal networks are not checked.
+pub const DRC_IDEAL_SKIPPED: Code = Code::note("TIM0712");
+/// Constant nets are not checked.
+pub const DRC_CONSTANT_SKIPPED: Code = Code::note("TIM0713");
+/// Nets of the ideal clock network are not checked.
+pub const DRC_CLOCK_SKIPPED: Code = Code::note("TIM0714");
+/// Sink terminals without a fanout load count 1.
+pub const DRC_ASSUMED_FANOUT_LOAD: Code = Code::note("TIM0715");
+/// Pins with a transition limit and no slew are not checked.
+pub const DRC_NO_SLEW: Code = Code::note("TIM0716");
+/// The design-rule check needs a timer without the cap of high-fanout nets.
+pub const DRC_CAP_ON: Code = Code::error("TIM0717");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -662,6 +688,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A timer that reads pin locations from a placement overlay needs an overlay made for the generation of the design it times (compaction renumbers instances) with no more instance slots than the design has. The message gives both. Make the overlay again from the current snapshot. Severity: error.",
     },
     CodeInfo {
+        code: WIRE_RC_AND_LAYERS,
+        summary: "wire RC value and layer count for one kind of net",
+        explanation: "The estimate of one kind of net has both an explicit RC (`wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, or the `wire.clock_` pair) and a layer count (`wire.layers`, or `wire.clock_layers`). An explicit RC replaces the layer average, so the count would have no meaning. The message names the knobs. Unset one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_RC_HALF,
+        summary: "wire RC with only one of resistance and capacitance",
+        explanation: "One of `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` (or of the `wire.clock_` pair) is set and the other is not, so the estimate has no complete unit RC. The message names the knob that is missing. Set both, or neither (-1 is unset). Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_RC_RANGE,
+        summary: "wire RC knob negative but not -1",
+        explanation: "A resistance or capacitance knob of the explicit wire RC (`wire.signal_r_kohm_per_um`, `wire.signal_c_ff_per_um`, `wire.clock_r_kohm_per_um`, `wire.clock_c_ff_per_um`) is below 0 and not -1. -1 means unset and every other value must be at least 0. The message names the knob and the value. Severity: error.",
+    },
+    CodeInfo {
         code: PIN_UNPLACED,
         summary: "pin without a location under the steiner wire model",
         explanation: "`timing.wire = steiner` builds a tree from the pin locations of each net \
@@ -673,10 +714,10 @@ pub const CODES: &[CodeInfo] = &[
         code: LAYER_NO_RC,
         summary: "routing layer without resistance, capacitance or direction",
         explanation: "The unit resistance and capacitance of a direction are the mean over the \
-                      routing layers in use (`wire.layers`). A layer in use has no resistance \
+                      routing layers in use (`wire.layers`, or `wire.clock_layers` for the nets of the clock network). A layer in use has no resistance \
                       per micron, no capacitance per micron, or a direction that is neither \
                       horizontal nor vertical. The message names the layer and what is \
-                      missing. Add the values to the technology file, or lower `wire.layers` \
+                      missing. Give the values with the `lib.build` parameter `layer_rc`, or lower the layer count \
                       below the layer. Severity: error.",
     },
     CodeInfo {
@@ -736,10 +777,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_DIRECTION_LAYER,
         summary: "no routing layer of a direction",
-        explanation: "The routing layers in use (`wire.layers`) have no horizontal layer or no \
-                      vertical layer, so one unit resistance and capacitance cannot be \
-                      formed. The message names the direction. Raise `wire.layers`, or add the \
-                      layers to the technology file. Severity: error.",
+        explanation: "The routing layers in use (`wire.layers`, or `wire.clock_layers` for the nets \
+                      of the clock network) have no horizontal layer or no vertical layer, so \
+                      one unit resistance and capacitance cannot be formed. The message names \
+                      the direction. Raise the layer count, or add the layers to the technology \
+                      file. Severity: error.",
     },
     CodeInfo {
         code: GEN_MASTER_UNCLEAR,
@@ -1068,6 +1110,92 @@ pub const CODES: &[CodeInfo] = &[
                       and names the first ten pins. Severity: note.",
     },
     CodeInfo {
+        code: DRC_TRANSITION,
+        summary: "slew above the transition limit",
+        explanation: "The slew at one or more pins is above the limit of the pin: the tighter of \
+                      the Liberty `max_transition` of the pin (else the `default_max_transition` \
+                      of the library) and the SDC `set_max_transition` limits that apply to it. \
+                      The message gives the number of pins, and for the worst one (the largest \
+                      excess) the pin, the edge, the value in ps, the limit in ps and the source \
+                      of the limit. The command output lists every pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRC_CAPACITANCE,
+        summary: "load above the capacitance limit",
+        explanation: "The load that a driver pin sees (the input pins of the net, the port loads \
+                      and the wire, the real load whatever `timing.hfn.mode` is) is above the \
+                      limit of the pin: the tighter of the Liberty `max_capacitance` of the \
+                      pin (else the `default_max_capacitance` of the library) and the SDC \
+                      `set_max_capacitance` limits that apply to it. The message gives the \
+                      number of nets, and for the worst one the driver pin, the value in fF, \
+                      the limit in fF and the source of the limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRC_FANOUT,
+        summary: "fanout above the fanout limit",
+        explanation: "The fanout load of a driver pin (the sum of the Liberty `fanout_load` of \
+                      its sink pins, else `default_fanout_load`, else 1 for each) is above the \
+                      limit of the pin: the tighter of the SDC `set_max_fanout` limits that \
+                      apply to it and the Liberty `max_fanout` of the pin (else the \
+                      `default_max_fanout` of the library). The message gives the number of \
+                      nets, and for the worst one the driver pin, the value, the limit and the \
+                      source of the limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRC_NO_FANOUT_LIMIT,
+        summary: "driver pins with no fanout limit",
+        explanation: "Some driver pins have no fanout limit: no `set_max_fanout` applies, and \
+                      neither the pin nor the library gives `max_fanout` or \
+                      `default_max_fanout`. They are not checked for fanout. The message gives \
+                      the number of driver pins. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_IDEAL_SKIPPED,
+        summary: "nets of ideal networks are not checked",
+        explanation: "A net with an ideal driver (`set_ideal_network`) has no wire and no \
+                      slew, so no design rule is checked on it. The message gives the number \
+                      of nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_CONSTANT_SKIPPED,
+        summary: "constant nets are not checked",
+        explanation: "A net tied to 0 or 1, or driven by the output of a tie cell, does not \
+                      switch and has no slew or arrival, so no design rule is checked on it. \
+                      The message gives the number of nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_CLOCK_SKIPPED,
+        summary: "nets of the ideal clock network are not checked",
+        explanation: "The clock network is ideal: a clock pin has the slew 0, and the check \
+                      leaves its nets out unless `timing.drc` is asked for the clock nets. The \
+                      message gives the number of nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_ASSUMED_FANOUT_LOAD,
+        summary: "sink terminals counted with a fanout load of 1",
+        explanation: "The fanout of a driver is the sum of the `fanout_load` of its sinks. An \
+                      output port, and an input pin whose library gives neither `fanout_load` \
+                      nor `default_fanout_load`, has none: the check counts 1 for it, which is \
+                      the timer's own choice. The message gives the number of such terminals \
+                      on the drivers that have a fanout limit. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_NO_SLEW,
+        summary: "pins without a slew are not checked for transition",
+        explanation: "A pin has a transition limit but no slew, because no launch reaches it: \
+                      an input port without an input delay, a register without a clock, and the \
+                      pins they drive. The timer computes no slew there, so the transition is \
+                      not checked. The message gives the number of pins. Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_CAP_ON,
+        summary: "design rules need the high-fanout cap off",
+        explanation: "The design-rule check uses real loads and wires. A timer built with \
+                      `timing.hfn.mode = cap` times a high-fanout net with a capped load and no \
+                      wire model, so its slews are not the real ones. Build the timer with the \
+                      mode `off`; `timing.drc` does. Severity: error.",
+    },
+    CodeInfo {
         code: ESTIMATED_TIMING,
         summary: "timing through estimated macro views",
         explanation: "Some instances of the design have a master that is an abstract estimated \
@@ -1208,11 +1336,12 @@ mod tests {
                 "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308",
                 "TIM0309", "TIM0310", "TIM0311", "TIM0312", "TIM0313", "TIM0401", "TIM0403",
                 "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410",
-                "TIM0411", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0515", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707"
+                "TIM0411", "TIM0412", "TIM0413", "TIM0414", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0717"
             ]
         );
     }

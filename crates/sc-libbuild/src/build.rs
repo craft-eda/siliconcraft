@@ -11,6 +11,7 @@ use sc_io::IO0002;
 
 use crate::ctx::Ctx;
 use crate::fit::{FitKnobs, FitSummary};
+use crate::techrc::TechRc;
 use crate::{electrical, family, fit, merge, physical, units};
 
 /// One input file: its path as given (for diagnostics and metadata) and its bytes.
@@ -68,7 +69,13 @@ fn cell_lefs_by_digest(inputs: &LibInputs) -> Vec<(&SourceFile, [u8; 32])> {
 
 /// Hashes the inputs in order: the Liberty files in the order given, technology LEF, cell LEFs sorted by digest, then the
 /// fit knob bytes and the tool build id. This is the build cache key.
-fn hash(inputs: &LibInputs, more: &[SourceFile], knobs: &FitKnobs, tool_version: &str) -> [u8; 32] {
+fn hash(
+    inputs: &LibInputs,
+    more: &[SourceFile],
+    knobs: &FitKnobs,
+    rc: &TechRc,
+    tool_version: &str,
+) -> [u8; 32] {
     let mut list: Vec<(InputRole, &[u8])> = vec![(InputRole::Liberty, &inputs.liberty.bytes)];
     list.extend(
         more.iter()
@@ -80,7 +87,9 @@ fn hash(inputs: &LibInputs, more: &[SourceFile], knobs: &FitKnobs, tool_version:
             .into_iter()
             .map(|(f, _)| (InputRole::CellLef, f.bytes.as_slice())),
     );
-    format::input_hash(&list, &knobs.canonical_bytes(), tool_version)
+    let mut extra = knobs.canonical_bytes();
+    extra.extend(rc.canonical_bytes());
+    format::input_hash(&list, &extra, tool_version)
 }
 
 /// Collects the diagnostics of a read into `all` and returns the value when the read
@@ -207,9 +216,30 @@ pub fn build_multi(
     knobs: &FitKnobs,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    let input_hash = hash(inputs, more, knobs, tool_version);
+    build_multi_rc(inputs, more, knobs, &TechRc::default(), tool_version)
+}
+
+/// [`build_multi`] with the wire RC of the layers as a parameter, for a technology LEF that
+/// has none (see [`TechRc`]). The parameter is stored in the layers of the library and the
+/// input hash covers it. An empty parameter gives the hash and the library of
+/// [`build_multi`].
+///
+/// # Errors
+///
+/// As [`build_with`], and `LB0075` for a layer the LEF lacks, `LB0077` for a value out of
+/// range, `LB0078` for a layer given twice.
+#[allow(clippy::too_many_lines, reason = "the steps of one build")]
+pub fn build_multi_rc(
+    inputs: &LibInputs,
+    more: &[SourceFile],
+    knobs: &FitKnobs,
+    rc: &TechRc,
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
+    let input_hash = hash(inputs, more, knobs, rc, tool_version);
     let mut ctx = Ctx::new();
-    if !knobs.check(&mut ctx) {
+    let knobs_ok = knobs.check(&mut ctx);
+    if !rc.check(&mut ctx) || !knobs_ok {
         return Err(ctx.finish());
     }
 
@@ -262,12 +292,19 @@ pub fn build_multi(
     lefs.sort_by_key(|(d, _, _)| *d);
     let lefs: Vec<(&str, &sc_io::lef::Lef)> = lefs.into_iter().map(|(_, p, l)| (p, l)).collect();
 
-    let library = import(&libs, &tech, &inputs.tech_lef.path, &lefs, knobs, &mut ctx).map(
-        |(mut library, summary)| {
-            library.inputs = digests(inputs, more);
-            (library, summary)
-        },
-    );
+    let library = import(
+        &libs,
+        &tech,
+        &inputs.tech_lef.path,
+        &lefs,
+        knobs,
+        rc,
+        &mut ctx,
+    )
+    .map(|(mut library, summary)| {
+        library.inputs = digests(inputs, more);
+        (library, summary)
+    });
     let Some((library, fit_summary)) = library else {
         return Err(ctx.finish());
     };
@@ -342,6 +379,7 @@ fn import(
     tech_path: &str,
     lefs: &[(&str, &sc_io::lef::Lef)],
     knobs: &FitKnobs,
+    rc: &TechRc,
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
     let expanded: Vec<_> = libs
@@ -351,7 +389,8 @@ fn import(
     let libs: Vec<(&str, &sc_io::liberty::Library)> =
         expanded.iter().map(|(p, (l, _))| (*p, &**l)).collect();
     let (lib_path, liberty) = *libs.first()?;
-    let (dbu, grid, layers, mut sites) = physical::tech(tech_lef, tech_path, ctx)?;
+    let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
+    rc.apply(&mut layers, ctx);
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
     for (path, lef) in lefs {
@@ -370,6 +409,7 @@ fn import(
     merge::check(&libs, lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
+    let design_rules = electrical::design_rules(liberty, lib_path, u, &thresholds, ctx);
     for (i, &(path, lib)) in libs.iter().enumerate() {
         let (lu, lt) = if i == 0 {
             (u, thresholds)
@@ -389,6 +429,19 @@ fn import(
             (lu, lt)
         };
         electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
+        if i > 0 {
+            let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
+            if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
+                ctx.emit(
+                    crate::codes::LB0079,
+                    format!(
+                        "{path}: the default design-rule limits differ from those of {lib_path}; \
+                         its pins that set no limit take the defaults of {path}"
+                    ),
+                    Some(lib.span.loc(path)),
+                );
+            }
+        }
     }
     for (_, (_, orders)) in &expanded {
         crate::bus::attach(orders, &mut masters);
@@ -405,6 +458,7 @@ fn import(
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds,
+        design_rules,
         source_units: Some(units::source_units(u)?),
         inputs: Vec::new(),
         layers,
@@ -449,7 +503,16 @@ pub fn build_files(
     knobs: &FitKnobs,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    build_files_multi(liberty, &[], tech_lef, cell_lefs, out, knobs, tool_version)
+    build_files_multi(
+        liberty,
+        &[],
+        tech_lef,
+        cell_lefs,
+        out,
+        knobs,
+        &TechRc::default(),
+        tool_version,
+    )
 }
 
 /// [`build_files`] with further Liberty files of the same corner (see [`build_multi`]).
@@ -457,6 +520,10 @@ pub fn build_files(
 /// # Errors
 ///
 /// As [`build_files`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "files, output, the fit knobs, the wire RC and the tool version"
+)]
 pub fn build_files_multi(
     liberty: &Path,
     more_liberty: &[PathBuf],
@@ -464,6 +531,7 @@ pub fn build_files_multi(
     cell_lefs: &[PathBuf],
     out: &Path,
     knobs: &FitKnobs,
+    rc: &TechRc,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
     let mut errors = Vec::new();
@@ -487,7 +555,7 @@ pub fn build_files_multi(
         tech_lef,
         cell_lefs: cell_lefs.into_iter().flatten().collect(),
     };
-    let built = build_multi(&inputs, &more, knobs, tool_version)?;
+    let built = build_multi_rc(&inputs, &more, knobs, rc, tool_version)?;
     format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
     Ok(built)
 }
@@ -519,9 +587,15 @@ mod tests {
     #[test]
     fn knobs_change_input_hash() {
         let i = dummy_inputs();
-        let base = hash(&i, &[], &FitKnobs::default(), "v");
-        assert_eq!(base, hash(&i, &[], &FitKnobs::default(), "v"));
-        assert_ne!(base, hash(&i, &[], &FitKnobs::default(), "w"));
+        let base = hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "v");
+        assert_eq!(
+            base,
+            hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "v")
+        );
+        assert_ne!(
+            base,
+            hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "w")
+        );
         for k in [
             FitKnobs {
                 slew_hi: 9.0,
@@ -532,7 +606,7 @@ mod tests {
                 ..FitKnobs::default()
             },
         ] {
-            assert_ne!(base, hash(&i, &[], &k, "v"), "{k:?}");
+            assert_ne!(base, hash(&i, &[], &k, &TechRc::default(), "v"), "{k:?}");
         }
     }
 
@@ -543,14 +617,20 @@ mod tests {
             path: "y".into(),
             bytes: b"cell two".to_vec(),
         });
-        let base = hash(&i, &[], &FitKnobs::default(), "v");
+        let base = hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "v");
         let mut swapped = i.clone();
         swapped.cell_lefs.reverse();
-        assert_eq!(base, hash(&swapped, &[], &FitKnobs::default(), "v"));
+        assert_eq!(
+            base,
+            hash(&swapped, &[], &FitKnobs::default(), &TechRc::default(), "v")
+        );
         assert_eq!(digests(&i, &[]), digests(&swapped, &[]));
         let mut other = i.clone();
         other.cell_lefs[1].bytes = b"cell three".to_vec();
-        assert_ne!(base, hash(&other, &[], &FitKnobs::default(), "v"));
+        assert_ne!(
+            base,
+            hash(&other, &[], &FitKnobs::default(), &TechRc::default(), "v")
+        );
     }
 
     #[test]

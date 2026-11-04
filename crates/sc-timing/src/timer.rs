@@ -31,7 +31,7 @@ use crate::codes::{
     NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
-use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
+use crate::cons::{ClockCx, Resolved, resolve};
 use crate::delay::gain::{gain_model, reference_buffer};
 use crate::delay::{
     ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
@@ -352,28 +352,25 @@ impl Timer {
                 format!("{lines} cell arcs are lines in gain, which have no input capacitance"),
             ));
         }
-        let vertex_pins = pin_recs(&input, &graph);
-        let kinds: Vec<PinKind> = vertex_pins
-            .iter()
-            .map(|r| r.map_or(SPARE_INFO.kind, |r| r.kind))
-            .collect();
-        let clk_cx = ClockCx {
-            names: src.names(),
-            kinds: &kinds,
-        };
-        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
-            .map_err(|ds| first_error(&ds))?;
-        diags.extend(rd);
-
-        // What each vertex is.
+        // What each vertex is, then the input is not needed any more. The pins of the input
+        // are in ascending order of ID, so each vertex finds its record by bisection: no table
+        // of the pins is made.
         let nv = graph.vertices();
+        let mut kinds: Vec<PinKind> = Vec::with_capacity(nv);
         let mut info = Vec::with_capacity(nv);
-        for rec in vertex_pins {
+        for src_pin in &graph.vertex_src {
+            let rec = input
+                .pins
+                .binary_search_by_key(&src_pin.0, |p| p.id.0)
+                .ok()
+                .map(|i| &input.pins[i]);
             let Some(rec) = rec else {
                 // A spare slot.
+                kinds.push(SPARE_INFO.kind);
                 info.push(SPARE_INFO);
                 continue;
             };
+            kinds.push(rec.kind);
             let cell = rec.cell.and_then(|c| match input.cells[c as usize].model {
                 CellModel::Lib(id) => Some(id),
                 CellModel::Arcs(_) => None,
@@ -384,6 +381,14 @@ impl Timer {
                 pin: rec.lib_pin.unwrap_or(0),
             });
         }
+        drop(input);
+        let clk_cx = ClockCx {
+            names: src.names(),
+            kinds: &kinds,
+        };
+        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
+            .map_err(|ds| first_error(&ds))?;
+        diags.extend(rd);
 
         // The clock network, which also makes the waveforms of the generated clocks.
         let (clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
@@ -530,18 +535,45 @@ impl Timer {
                 .ok_or_else(|| invariant("the library set has no library"))?
                 .library
                 .clone();
-            let unit = UnitRc::from_layers(
-                &first.layers,
-                u32::try_from(wire.layers).unwrap_or(u32::MAX),
+            // The signal estimate: an explicit RC, or the mean of the lowest `wire.layers`.
+            let signal = UnitRc::explicit(
+                "signal",
+                wire.signal_r_kohm_per_um,
+                wire.signal_c_ff_per_um,
+                wire.layers != 0,
             )?;
+            let clock = UnitRc::explicit(
+                "clock",
+                wire.clock_r_kohm_per_um,
+                wire.clock_c_ff_per_um,
+                wire.clock_layers >= 0,
+            )?;
+            let unit = match signal {
+                Some(u) => u,
+                None => UnitRc::from_layers(
+                    &first.layers,
+                    u32::try_from(wire.layers).unwrap_or(u32::MAX),
+                )?,
+            };
+            // The clock estimate is made lazily: a layer without RC is an error only when a
+            // net of the clock network has a wire model. Without a setting it is the signal one
+            // (a count below 0 takes the signal estimate).
+            let clock_unit = match clock {
+                Some(u) => Ok(u),
+                None if wire.clock_layers < 0 => Ok(unit),
+                None => UnitRc::from_layers(
+                    &first.layers,
+                    u32::try_from(wire.clock_layers).unwrap_or(u32::MAX),
+                ),
+            };
             let lut = Lut::load()?;
             let ctx = WireCtx {
                 unit,
+                clock_unit,
                 dbu_per_um: f64::from(first.dbu_per_micron),
                 knobs: crate::wire::steiner_knobs(knobs),
             };
-            wire_ctx = Some(ctx);
-            Some(build(&WireIn {
+            let model = build(&WireIn {
                 graph: &graph,
                 lib: &lib,
                 clk: &clk,
@@ -550,11 +582,14 @@ impl Timer {
                 src: &*src,
                 names: src.names(),
                 unit: &ctx.unit,
+                clock_unit: &ctx.clock_unit,
                 dbu_per_um: ctx.dbu_per_um,
                 knobs: ctx.knobs,
                 lut,
                 hfn: hfn.as_ref(),
-            })?)
+            })?;
+            wire_ctx = Some(ctx);
+            Some(model)
         } else {
             None
         };
@@ -1238,7 +1273,7 @@ impl Timer {
     /// # Errors
     /// `STN0001` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
     pub fn net_parasitics(&self) -> Result<Option<Parasitics>, Diagnostic> {
-        let Some(ctx) = self.wire_ctx else {
+        let Some(ctx) = &self.wire_ctx else {
             return Ok(None);
         };
         let lut = Lut::load()?;
@@ -1251,6 +1286,7 @@ impl Timer {
             src: &*self.src,
             names: self.src.names(),
             unit: &ctx.unit,
+            clock_unit: &ctx.clock_unit,
             dbu_per_um: ctx.dbu_per_um,
             knobs: ctx.knobs,
             lut,
@@ -1258,6 +1294,7 @@ impl Timer {
         })?;
         Ok(Some(Parasitics {
             unit: ctx.unit,
+            clock_unit: ctx.clock_unit.as_ref().ok().copied(),
             dbu_per_um: ctx.dbu_per_um,
             nets,
         }))
@@ -1671,3 +1708,7 @@ mod reg_tests;
 #[cfg(test)]
 #[path = "hfn_tests.rs"]
 mod hfn_tests;
+
+#[cfg(test)]
+#[path = "drc_tests.rs"]
+mod drc_tests;

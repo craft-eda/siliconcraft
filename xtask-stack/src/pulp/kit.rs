@@ -63,6 +63,55 @@ pub(crate) struct KitEntry {
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
+    /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
+    #[serde(default)]
+    pub layer_rc: Vec<LayerRcRow>,
+    /// The via resistance of the cut layers (`lib.build` `via_rc`).
+    #[serde(default)]
+    pub via_rc: Vec<ViaRcRow>,
+    /// The signal estimate of a timing flow on the kit (`wire.signal_*` knobs).
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
+    )]
+    pub wire_signal: Option<WireRcRow>,
+    /// The clock estimate of a timing flow on the kit (`wire.clock_*` knobs).
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
+    )]
+    pub wire_clock: Option<WireRcRow>,
+}
+
+/// A wire estimate of `bench/reference/synth.toml`: kOhm and fF per um.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    dead_code,
+    reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
+)]
+pub(crate) struct WireRcRow {
+    pub resistance_kohm_per_um: f64,
+    pub capacitance_ff_per_um: f64,
+}
+
+/// A `layer_rc` row of `bench/reference/synth.toml`.
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LayerRcRow {
+    pub layer: String,
+    pub resistance_kohm_per_um: f64,
+    pub capacitance_ff_per_um: f64,
+}
+
+/// A `via_rc` row of `bench/reference/synth.toml`.
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViaRcRow {
+    pub layer: String,
+    pub resistance_kohm: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +187,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 &libertys,
                 &tech,
                 &cells,
+                (&e.layer_rc, &e.via_rc),
                 sc,
             )?];
             Ok(KitFiles {
@@ -162,6 +212,7 @@ fn build_kit(
     libertys: &[PathBuf],
     tech: &Path,
     cells: &[PathBuf],
+    (layer_rc, via_rc): (&[LayerRcRow], &[ViaRcRow]),
     sc: &Path,
 ) -> Result<PathBuf> {
     let dir = root.join("out/designs");
@@ -187,6 +238,13 @@ fn build_kit(
         "--cell-lefs".into(),
     ]);
     args.extend(cells.iter().map(|p| p.display().to_string()));
+    // The technology file has no layer RC; the rows of the kit entry are the parameters.
+    if !layer_rc.is_empty() {
+        args.extend(["--layer-rc".into(), serde_json::to_string(layer_rc)?]);
+    }
+    if !via_rc.is_empty() {
+        args.extend(["--via-rc".into(), serde_json::to_string(via_rc)?]);
+    }
     args.extend(["--out".into(), out.display().to_string()]);
     crate::ref_designs::sc(sc, &args)?;
     Ok(out)
@@ -214,5 +272,18 @@ mod tests {
         // The integrated clock gates stay usable: no pattern names them.
         assert!(e.dont_use.iter().all(|p| !p.starts_with("ICG")));
         assert!(entry(&text, "gt2n").is_err());
+        // The wire RC is that of setRC.tcl at 64939f3: nine metal layers, nine via layers.
+        assert_eq!(e.layer_rc.len(), 9);
+        assert_eq!(e.layer_rc[1].layer, "M2");
+        assert_eq!(e.layer_rc[1].resistance_kohm_per_um, 2.97127E-02);
+        assert_eq!(e.layer_rc[8].capacitance_ff_per_um, 9.28446E-02);
+        assert_eq!(e.via_rc.len(), 9);
+        assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
+        // The estimate is the `set_wire_rc` lines of the same file.
+        let (signal, clock) = (e.wire_signal.unwrap(), e.wire_clock.unwrap());
+        assert_eq!(signal.resistance_kohm_per_um, 2.65684E-02);
+        assert_eq!(signal.capacitance_ff_per_um, 1.65790E-01);
+        assert_eq!(clock.resistance_kohm_per_um, 2.14161E-02);
+        assert_eq!(clock.capacitance_ff_per_um, 1.45426E-01);
     }
 }

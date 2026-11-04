@@ -559,11 +559,11 @@ fn not_constant(at: &Node, what: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0123,
         format!(
-            "{what} at line {} is not a constant after elaboration: it reads a signal or a \
-             variable that is not a constant of the loop",
-            line(at)
+            "{what} is not a constant after elaboration: it reads a signal or a variable that \
+             is not a constant of the loop"
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(at)))
 }
 
 fn over_cap(at: &Node, what: &str, iters: u32, cap: u32) -> Vec<Diagnostic> {

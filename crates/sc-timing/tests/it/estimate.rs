@@ -145,7 +145,10 @@ fn timer(db: &Db, k: &TimingKnobs) -> Timer {
 
 /// [`timer`] with the unit RC of the lowest `layers` routing layers (`wire.layers`).
 fn timer_layers(db: &Db, k: &TimingKnobs, layers: i64) -> Timer {
-    let w = WireKnobs { layers };
+    let w = WireKnobs {
+        layers,
+        ..WireKnobs::default()
+    };
     let (mut t, _) = Timer::from_db(db, k, &w, &Job::new(None)).unwrap_or_else(|d| panic!("{d:?}"));
     t.update(&Job::new(None)).unwrap();
     t

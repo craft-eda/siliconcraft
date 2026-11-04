@@ -47,6 +47,25 @@ pub struct WireModel {
     pub fallbacks: Vec<(u32, Fallback)>,
 }
 
+impl WireIn<'_> {
+    /// The unit RC of the net that driver vertex `driver` drives: the clock estimate for a
+    /// net whose driver is in the clock network, the signal estimate for every other net.
+    /// (A net of the clock network that carries no data is ideal and has no wire model; the
+    /// members that launch data, such as the register outputs behind a generated clock, have
+    /// one.)
+    ///
+    /// # Errors
+    /// `TIM0403` or `TIM0408` for the clock estimate, when it is the one in use and its
+    /// layers cannot give a unit RC.
+    fn unit_of(&self, driver: u32) -> Result<&UnitRc, Diagnostic> {
+        if self.clk.is_member(VertexId(driver)) {
+            self.clock_unit.as_ref().map_err(Clone::clone)
+        } else {
+            Ok(self.unit)
+        }
+    }
+}
+
 /// What building the wire model reads.
 pub struct WireIn<'a> {
     /// The graph.
@@ -63,8 +82,11 @@ pub struct WireIn<'a> {
     pub src: &'a dyn TimingSource,
     /// Names for messages.
     pub names: &'a dyn Names,
-    /// The unit RC.
+    /// The unit RC of signal nets (`wire.layers`).
     pub unit: &'a UnitRc,
+    /// The unit RC of the nets of the clock network (`wire.clock_layers` or the explicit RC).
+    /// An error is raised only when a net of the clock network needs it.
+    pub clock_unit: &'a Result<UnitRc, Diagnostic>,
     /// Database units per micron.
     pub dbu_per_um: f64,
     /// The tree builder parameters.
@@ -109,10 +131,12 @@ pub fn build(w: &WireIn<'_>) -> Result<WireModel, Diagnostic> {
 }
 
 /// What the wire model of a timer keeps to build the model of a net again.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WireCtx {
-    /// The unit RC.
+    /// The unit RC of signal nets.
     pub unit: UnitRc,
+    /// The unit RC of the nets of the clock network, or why it cannot be made.
+    pub clock_unit: Result<UnitRc, Diagnostic>,
     /// Database units per micron.
     pub dbu_per_um: f64,
     /// The tree builder parameters.
@@ -197,8 +221,10 @@ pub struct NetParasitics {
 /// The wiring of all nets of a wire model, from [`crate::Timer::net_parasitics`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parasitics {
-    /// The unit RC of the wires.
+    /// The unit RC of the signal wires.
     pub unit: UnitRc,
+    /// The unit RC of the wires of the clock network, when it can be made.
+    pub clock_unit: Option<UnitRc>,
     /// Database units per micron, for the tree coordinates.
     pub dbu_per_um: f64,
     /// The nets that have a wire model, in net order.
@@ -214,19 +240,25 @@ pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
     let nets: Vec<u32> =
         (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
     let built = try_map(&nets, |_, &n| {
-        Ok(net_tree(w, n)?.map(|tree| {
-            let g = w.graph;
-            let pins: Vec<VertexId> = std::iter::once(g.nets.driver[n as usize])
-                .chain(g.nets.sinks.row(n as usize).iter().copied())
-                .map(VertexId)
-                .collect();
-            let rc = RcTree::build(&tree, w.unit, w.dbu_per_um, &[]);
-            NetParasitics {
-                net: n,
-                pins,
-                tree,
-                rc,
-            }
+        let Some(tree) = net_tree(w, n)? else {
+            return Ok(None);
+        };
+        let g = w.graph;
+        let pins: Vec<VertexId> = std::iter::once(g.nets.driver[n as usize])
+            .chain(g.nets.sinks.row(n as usize).iter().copied())
+            .map(VertexId)
+            .collect();
+        let rc = RcTree::build(
+            &tree,
+            w.unit_of(g.nets.driver[n as usize])?,
+            w.dbu_per_um,
+            &[],
+        );
+        Ok(Some(NetParasitics {
+            net: n,
+            pins,
+            tree,
+            rc,
         }))
     })?;
     Ok(built.into_iter().flatten().collect())
@@ -240,7 +272,12 @@ fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, D
     };
     let caps: [Vec<f64>; 2] =
         Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect());
-    Ok(Some(wire_of_tree(w, &tree, &caps)))
+    Ok(Some(wire_of_tree(
+        w,
+        w.unit_of(g.nets.driver[n as usize])?,
+        &tree,
+        &caps,
+    )))
 }
 
 /// The capacitance sink vertex `s` puts on its net by edge at the sinks, in fF: the input
@@ -260,14 +297,19 @@ pub fn sink_caps(w: &WireIn<'_>, s: u32) -> [f64; 2] {
 
 /// The pi model and the Elmore delays of the sinks of `tree`, whose sink capacitances by edge
 /// at the sinks are `caps` (in sink order).
-fn wire_of_tree(w: &WireIn<'_>, tree: &Tree, caps: &[Vec<f64>; 2]) -> (NetWire, Vec<Fallback>) {
+fn wire_of_tree(
+    w: &WireIn<'_>,
+    unit: &UnitRc,
+    tree: &Tree,
+    caps: &[Vec<f64>; 2],
+) -> (NetWire, Vec<Fallback>) {
     let mut fallbacks = Vec::new();
     let mut pi = [Pi::lumped(0.0); 2];
     let mut el = [Vec::new(), Vec::new()];
     for rf in Rf::ALL {
         let mut cs = vec![0.0];
         cs.extend_from_slice(&caps[rf.idx()]);
-        let rc = RcTree::build(tree, w.unit, w.dbu_per_um, &cs);
+        let rc = RcTree::build(tree, unit, w.dbu_per_um, &cs);
         let (p, fb) = pi_model(&rc);
         if let Some(f) = fb {
             fallbacks.push(f);
@@ -317,5 +359,5 @@ pub fn hypothetical_net(
     let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
     let tree = steiner(&located, &w.knobs, w.lut);
     let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
-    Ok(wire_of_tree(w, &tree, &caps))
+    Ok(wire_of_tree(w, w.unit, &tree, &caps))
 }

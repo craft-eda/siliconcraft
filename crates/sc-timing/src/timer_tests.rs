@@ -488,6 +488,13 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
     set(vec![l])
 }
 
+/// [`libs`] after `f` changed its library (design-rule limits in the tests).
+pub(crate) fn libs_edit(f: impl FnOnce(&mut sc_db::library::Library)) -> LibSet {
+    let mut s = libs();
+    f(std::sync::Arc::make_mut(&mut s.libs[0].library));
+    s
+}
+
 /// A design: instances `(name, cell, [(pin, net)])` and top ports `(name, direction, net)`.
 pub(crate) type Insts<'a> = &'a [(&'a str, &'a str, &'a [(&'a str, &'a str)])];
 pub(crate) type Ports<'a> = &'a [(&'a str, PortDir, &'a str)];
@@ -506,7 +513,7 @@ pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
     design_db_in(libs(), insts, ports)
 }
 
-fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> Db {
+pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let cells: Vec<(String, LibCellId)> = [
         "AND2", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
         "TBUF", "TIEHI",

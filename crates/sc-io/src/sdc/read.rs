@@ -634,6 +634,63 @@ mod tests {
     }
 
     #[test]
+    fn design_rule_limits_are_stored() {
+        use sc_db::constraints::PathClass;
+        let src = "set_max_transition -clock_path -rise 0.2 [get_ports a]";
+        assert_eq!(
+            one(src),
+            Cmd::SetMaxTransition {
+                value: 0.2,
+                rf: RiseFall::Rise,
+                path: PathClass::Clock,
+                objects: vec![ports(src, "[get_ports a]", &["a"])],
+            }
+        );
+        // Both path options, or neither, are every path.
+        let both = "set_max_transition -data_path -clock_path 1 [get_ports a]";
+        assert!(matches!(
+            one(both),
+            Cmd::SetMaxTransition {
+                path: PathClass::Both,
+                rf: RiseFall::Both,
+                ..
+            }
+        ));
+        let src = "set_max_capacitance -data_path 0.5 [current_design]";
+        assert_eq!(
+            one(src),
+            Cmd::SetMaxCapacitance {
+                value: 0.5,
+                path: PathClass::Data,
+                objects: vec![query(src, "", "[current_design]", QueryKind::Design, &[])],
+            }
+        );
+        let src = "set_max_fanout 8 top";
+        assert_eq!(
+            one(src),
+            Cmd::SetMaxFanout {
+                value: 8.0,
+                objects: vec![nm(src, "set_max_fanout 8 ", "top")],
+            }
+        );
+        // The command `current_design NAME` is still a command, and a query needs no name.
+        assert!(matches!(
+            one("current_design top"),
+            Cmd::CurrentDesign { .. }
+        ));
+        // A limit is not negative, and the options are those of the table.
+        assert_eq!(codes(&errs("set_max_fanout -1 a")), ["SDC0005"]);
+        assert_eq!(codes(&errs("set_max_fanout 1")), ["SDC0010"]);
+        assert_eq!(codes(&errs("set_max_fanout -rise 1 a")), ["SDC0006"]);
+        assert_eq!(codes(&errs("set_max_capacitance -rise 1 a")), ["SDC0006"]);
+        assert_eq!(codes(&errs("set_max_transition 1 a b")), ["SDC0014"]);
+        // The minimum capacitance is still skipped with a note.
+        let (c, d) = run("set_min_capacitance 1 a").unwrap();
+        assert_eq!(c.len(), 0);
+        assert_eq!(codes(&d), ["SDC0003"]);
+    }
+
+    #[test]
     fn driving_cell_transitions() {
         let src = "set_driving_cell -lib_cell BUFX2 -library lib -pin Y -from_pin A -rise -min \
                    -input_transition_rise 0.1 -input_transition_fall 2e-1 [get_ports in]";
@@ -865,13 +922,13 @@ mod tests {
 
     #[test]
     fn ignored_commands_fold() {
-        let src = "set_max_fanout 4 a\nset_max_fanout 5 b\nset_max_fanout 6 c\nset_propagated_clock [get_clocks c]\ncurrent_design t";
+        let src = "set_max_area 4\nset_max_area 5\nset_max_area 6\nset_propagated_clock [get_clocks c]\ncurrent_design t";
         let (c, d) = run(src).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(codes(&d), ["SDC0003", "SDC0015"]);
         assert_eq!(d[0].payload["count"], 3);
         assert_eq!(d[0].severity(), Severity::Note);
-        assert_eq!(text(src, &d[0]), "set_max_fanout");
+        assert_eq!(text(src, &d[0]), "set_max_area");
         assert_eq!(d[1].payload["count"], 1);
         assert_eq!(d[1].severity(), Severity::Warning);
         assert!(d[1].message.contains("#121"), "{}", d[1].message);
@@ -1102,7 +1159,8 @@ mod tests {
 
     #[test]
     fn diagnostics_come_in_source_order() {
-        let src = "current_design\nbogus\ncreate_clock -period $nope\nset_max_fanout 1 a\ncurrent_design a b";
+        let src =
+            "current_design\nbogus\ncreate_clock -period $nope\nset_max_area 1\ncurrent_design a b";
         let d = errs(src);
         assert_eq!(
             codes(&d),
@@ -1167,6 +1225,9 @@ mod tests {
                 Cmd::SetDrivingCell { .. } => "set_driving_cell",
                 Cmd::SetInputTransition { .. } => "set_input_transition",
                 Cmd::SetIdealNetwork { .. } => "set_ideal_network",
+                Cmd::SetMaxTransition { .. } => "set_max_transition",
+                Cmd::SetMaxCapacitance { .. } => "set_max_capacitance",
+                Cmd::SetMaxFanout { .. } => "set_max_fanout",
                 Cmd::SetFalsePath { .. } => "set_false_path",
                 Cmd::SetMulticyclePath { .. } => "set_multicycle_path",
                 Cmd::SetMaxDelay { .. } => "set_max_delay",

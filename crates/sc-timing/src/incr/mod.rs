@@ -958,7 +958,7 @@ impl Timer {
     /// # Errors
     /// `TIM0401` for a net with a pin without a location.
     pub(crate) fn rebuild_wire(&mut self, list: &[u32]) -> Result<(), Diagnostic> {
-        if let (Some(mut model), Some(ctx)) = (self.wire.take(), self.wire_ctx) {
+        if let (Some(mut model), Some(ctx)) = (self.wire.take(), self.wire_ctx.clone()) {
             let lut = Lut::load()?;
             let r = rebuild_nets(
                 &WireIn {
@@ -970,6 +970,7 @@ impl Timer {
                     src: &*self.src,
                     names: self.src.names(),
                     unit: &ctx.unit,
+                    clock_unit: &ctx.clock_unit,
                     dbu_per_um: ctx.dbu_per_um,
                     knobs: ctx.knobs,
                     lut,

@@ -25,8 +25,8 @@ use crate::num::Num;
 use crate::{Span, Spanned};
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::constraints::{
-    ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, QueryKind,
-    RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
+    ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass, PathSpec,
+    QueryKind, RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
 };
 use std::rc::Rc;
 
@@ -60,6 +60,9 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
     ("set_driving_cell", set_driving_cell),
     ("set_input_transition", set_input_transition),
     ("set_ideal_network", set_ideal_network),
+    ("set_max_transition", set_max_transition),
+    ("set_max_capacitance", set_max_capacitance),
+    ("set_max_fanout", set_max_fanout),
     ("set_false_path", set_false_path),
     ("set_multicycle_path", set_multicycle_path),
     ("set_max_delay", set_max_delay),
@@ -820,6 +823,58 @@ fn set_input_transition(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         mm: a.mm(),
         ports,
     })
+}
+
+/// The paths of `-clock_path` and `-data_path`: both or neither is every path.
+fn path_class(a: &Args<'_>) -> PathClass {
+    a.pick(
+        "-clock_path",
+        "-data_path",
+        PathClass::Clock,
+        PathClass::Data,
+        PathClass::Both,
+    )
+}
+
+/// The limit and the objects of a design rule command.
+fn limit_and_objects(cx: &mut Cx<'_>, a: &Args<'_>, what: &str) -> Res<(f64, Vec<ObjSpec>)> {
+    a.at_most(cx, 2)?;
+    let value = {
+        let v = a.need(cx, 0, what)?;
+        non_negative(cx, v, what)?
+    };
+    let objects = {
+        let v = a.need(cx, 1, "the designs, clocks, ports or pins")?;
+        cx.some_objects(v, "the object list")?
+    };
+    Ok((value, objects))
+}
+
+fn set_max_transition(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-clock_path", "-data_path", "-rise", "-fall"], &[])?;
+    let (value, objects) = limit_and_objects(cx, &a, "a transition time")?;
+    Ok(Cmd::SetMaxTransition {
+        value,
+        rf: a.rf(),
+        path: path_class(&a),
+        objects,
+    })
+}
+
+fn set_max_capacitance(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-clock_path", "-data_path"], &[])?;
+    let (value, objects) = limit_and_objects(cx, &a, "a capacitance")?;
+    Ok(Cmd::SetMaxCapacitance {
+        value,
+        path: path_class(&a),
+        objects,
+    })
+}
+
+fn set_max_fanout(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    let (value, objects) = limit_and_objects(cx, &a, "a fanout")?;
+    Ok(Cmd::SetMaxFanout { value, objects })
 }
 
 fn set_ideal_network(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {

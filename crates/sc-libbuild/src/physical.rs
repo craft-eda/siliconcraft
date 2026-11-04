@@ -23,6 +23,7 @@ use crate::codes::{
     LB0060, LB0072, LB0073,
 };
 use crate::ctx::Ctx;
+use crate::techrc::TechRc;
 
 /// Replaces `-0.0` with `0.0`.
 fn clean(v: f64) -> f64 {
@@ -91,9 +92,20 @@ fn symmetry(words: &[String]) -> Symmetry {
 /// Reads the DBU, manufacturing grid, layers and sites of a technology LEF.
 ///
 /// Returns `None` when the file has no usable `DATABASE MICRONS` (`LB0006`).
+#[cfg(test)]
 pub(crate) fn tech(
     tech: &Lef,
     file: &str,
+    ctx: &mut Ctx,
+) -> Option<(DbuPerMicron, Dbu, Vec<Layer>, Vec<Site>)> {
+    tech_with(tech, file, &TechRc::default(), ctx)
+}
+
+/// `tech` with the wire RC parameter: a routing layer it covers gets no `LB0011`.
+pub(crate) fn tech_with(
+    tech: &Lef,
+    file: &str,
+    rc: &TechRc,
     ctx: &mut Ctx,
 ) -> Option<(DbuPerMicron, Dbu, Vec<Layer>, Vec<Site>)> {
     let Some(m) = &tech.dbu_per_micron else {
@@ -147,7 +159,7 @@ pub(crate) fn tech(
     let layers = tech
         .layers
         .iter()
-        .map(|l| layer(l, dbu, file, ctx))
+        .map(|l| layer(l, dbu, file, rc.has_layer(&l.name), ctx))
         .collect();
     Some((dbu, grid, layers, sites))
 }
@@ -184,7 +196,13 @@ fn site(s: &sc_io::lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> S
     }
 }
 
-fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Layer {
+fn layer(
+    l: &sc_io::lef::Layer,
+    dbu: DbuPerMicron,
+    file: &str,
+    covered: bool,
+    ctx: &mut Ctx,
+) -> Layer {
     let what = format!("layer {}", l.name);
     let kind = match l.kind.to_ascii_uppercase().as_str() {
         "ROUTING" => LayerKind::Routing,
@@ -268,7 +286,7 @@ fn layer(l: &sc_io::lef::Layer, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) ->
             ctx,
         )
     });
-    let (res, cap, via_res) = unit_rc(l, kind, file, ctx);
+    let (res, cap, via_res) = unit_rc(l, kind, file, covered, ctx);
     Layer {
         name: l.name.clone(),
         kind,
@@ -309,6 +327,7 @@ fn unit_rc(
     lef: &sc_io::lef::Layer,
     kind: LayerKind,
     file: &str,
+    covered: bool,
     ctx: &mut Ctx,
 ) -> (Option<f64>, Option<f64>, Option<f64>) {
     let what = format!("layer {}", lef.name);
@@ -325,7 +344,7 @@ fn unit_rc(
             (Some(csq), Some(edge), Some(wid)) => Some((csq * wid + 2.0 * edge) * 1000.0),
             _ => None,
         };
-        if res.is_none() || cap.is_none() {
+        if !covered && (res.is_none() || cap.is_none()) {
             ctx.fold(
                 LB0011,
                 "routing layer",
@@ -692,6 +711,8 @@ fn master(
             fall_cap_ff: None,
             max_transition_ps: None,
             max_cap_ff: None,
+            max_fanout: None,
+            fanout_load: None,
             function: None,
             three_state: None,
             thresholds: sc_db::library::PinThresholds::default(),

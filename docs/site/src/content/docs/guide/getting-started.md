@@ -37,7 +37,7 @@ target/debug/sc lib build \
 
 ```json out
 {
-  "digest": "blake3:0d16a1e4642e74dc4fe44214e6194ffbb351207f65d140f8f26d71d46d9ddedf",
+  "digest": "blake3:afdd5b51b1c3633ee1f2dcf9cd308740c02d5213fc846ce9c72e358c04d99135",
   "input_hash": "<hash>",
   "out": "out/hd.sclib"
 }
@@ -185,7 +185,7 @@ target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --set ru
 ```
 
 ```text out
-error[APP0602]: the stored checkpoint for step `stats` has hash 4b0b435edd501a1d6993efd9a4ce861e62cb906467abba8535dfe81fb7f6563e, expected 5102cf5473ffe6bc9591b70fcf3a0e79f0fb1b77705f14cbd7808f19e7b13966: a knob, param, input file or the step path changed
+error[APP0602]: the stored checkpoint for step `stats` has hash e6593f2c80c3bafcd507f81826472223da3c25f002603a6210a6b0add5c2260c, expected b163a3e71a942732fc86ee299c4fa1bc8a98d23a1374995893f815b36d8e6941: a knob, param, input file or the step path changed
 ```
 
 Nothing is written for a refused resume. Read on in [Concepts](/guide/concepts/).

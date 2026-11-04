@@ -256,8 +256,39 @@ pub struct LibBuildParams {
     pub tech_lef: String,
     /// The cell LEF files.
     pub cell_lefs: Vec<String>,
+    /// Wire resistance and capacitance of routing layers, for a technology LEF that has none
+    /// (the ASAP7 LEF). A layer that has values in the LEF too takes these (note `LB0076`);
+    /// a layer the LEF lacks is `LB0075`. They are stored in the library and covered by its
+    /// input hash, so one library (one corner) has one set.
+    #[serde(default)]
+    pub layer_rc: Vec<LayerRcParam>,
+    /// Via resistance of cut layers.
+    #[serde(default)]
+    pub via_rc: Vec<ViaRcParam>,
     /// Where to write the `.sclib` file.
     pub out: String,
+}
+
+/// The wire RC of one routing layer (`lib.build` `layer_rc`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerRcParam {
+    /// The layer name in the technology LEF.
+    pub layer: String,
+    /// Resistance in kOhm per micron.
+    pub resistance_kohm_per_um: f64,
+    /// Capacitance in fF per micron.
+    pub capacitance_ff_per_um: f64,
+}
+
+/// The resistance of the vias of one cut layer (`lib.build` `via_rc`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViaRcParam {
+    /// The cut layer name in the technology LEF.
+    pub layer: String,
+    /// Resistance of one via in kOhm.
+    pub resistance_kohm: f64,
 }
 
 /// The output of `lib.build`.
@@ -317,7 +348,7 @@ impl Command<Ctx> for LibBuildCmd {
             &["liberty", "extra_liberty", "tech_lef", "cell_lefs"],
         )
         .with_description(
-            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
+            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. A technology LEF without layer resistance and capacitance gets them from `layer_rc` and `via_rc`; the LEF file is not changed. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
             Run it once per library and corner, then load the result with `lib.load`. The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
             It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
         )
@@ -325,8 +356,9 @@ impl Command<Ctx> for LibBuildCmd {
             Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
         ]})
         .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0074"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0074", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080"])
         .with_outputs(&["out"])
+        .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
@@ -340,6 +372,25 @@ impl Command<Ctx> for LibBuildCmd {
             &cells,
             Path::new(&p.out),
             &knobs,
+            &sc_libbuild::TechRc {
+                layers: p
+                    .layer_rc
+                    .iter()
+                    .map(|l| sc_libbuild::LayerRc {
+                        layer: l.layer.clone(),
+                        resistance_kohm_per_um: l.resistance_kohm_per_um,
+                        capacitance_ff_per_um: l.capacitance_ff_per_um,
+                    })
+                    .collect(),
+                vias: p
+                    .via_rc
+                    .iter()
+                    .map(|v| sc_libbuild::ViaRc {
+                        layer: v.layer.clone(),
+                        resistance_kohm: v.resistance_kohm,
+                    })
+                    .collect(),
+            },
             &self.build.text,
         );
         match built {
@@ -706,6 +757,37 @@ mod tests {
         let (events, _) = ctx.env.events.take_sorted();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].2, warn);
+    }
+
+    #[test]
+    fn lib_build_takes_the_wire_rc_parameters() {
+        let reg = standard();
+        let f = Files::new(b"library (x) { }");
+        let mut p = f.params("o.sclib");
+        p["layer_rc"] = json!([{
+            "layer": "M2", "resistance_kohm_per_um": -1.0, "capacitance_ff_per_um": 0.2
+        }]);
+        let e = run(&reg, "lib.build", &mut lib_ctx(), p.clone()).unwrap_err();
+        assert_eq!(e.code().as_str(), "LB0077");
+        assert!(
+            e.message.contains("resistance of layer `M2`"),
+            "{}",
+            e.message
+        );
+        // A repeated layer is LB0078.
+        let row = json!({
+            "layer": "M2", "resistance_kohm_per_um": 1.0, "capacitance_ff_per_um": 0.2
+        });
+        p["layer_rc"] = json!([row.clone(), row]);
+        let e = run(&reg, "lib.build", &mut lib_ctx(), p.clone()).unwrap_err();
+        assert_eq!(e.code().as_str(), "LB0078");
+        // An unknown field of a row is refused.
+        p["layer_rc"] = json!([{
+            "layer": "M2", "resistance_kohm_per_um": 1.0, "capacitance_ff_per_um": 0.2,
+            "extra": 1.0
+        }]);
+        let e = run(&reg, "lib.build", &mut lib_ctx(), p).unwrap_err();
+        assert!(e.message.contains("extra"), "{}", e.message);
     }
 
     #[test]

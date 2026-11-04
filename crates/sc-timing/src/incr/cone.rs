@@ -541,6 +541,19 @@ impl Timer {
         if self.clk.in_ideal_net(VertexId(driver)) {
             return Err(bad(format!("net `{net_name}` is in an ideal network")));
         }
+        // The overlay times both nets of the move with the signal unit RC, which is not what a
+        // committed buffer on a data-carrying clock net would get.
+        if self.clk.is_member(VertexId(driver))
+            && self
+                .wire_ctx
+                .as_ref()
+                .is_some_and(|c| !matches!(&c.clock_unit, Ok(u) if *u == c.unit))
+        {
+            return Err(bad(format!(
+                "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layers` or \
+                 the `wire.clock_` RC knobs) is not that of the signal nets"
+            )));
+        }
         if g.nets.tie[ni] {
             return Err(bad(format!("net `{net_name}` is a constant")));
         }
@@ -634,6 +647,7 @@ impl Timer {
         if self.wire.is_some() {
             let ctx = self
                 .wire_ctx
+                .as_ref()
                 .ok_or_else(|| invariant("a wire model without its context"))?;
             let lut = Lut::load()?;
             let w = WireIn {
@@ -645,6 +659,7 @@ impl Timer {
                 src: &*self.src,
                 names,
                 unit: &ctx.unit,
+                clock_unit: &ctx.clock_unit,
                 dbu_per_um: ctx.dbu_per_um,
                 knobs: ctx.knobs,
                 lut,

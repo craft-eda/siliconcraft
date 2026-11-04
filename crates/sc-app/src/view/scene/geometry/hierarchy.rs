@@ -785,6 +785,7 @@ mod tests {
             ref_slew: None,
             thresholds: Thresholds::default(),
             source_units: None,
+            design_rules: sc_db::library::DesignRules::default(),
             inputs: vec![],
             layers: vec![Layer {
                 name: "metal".into(),
@@ -825,6 +826,8 @@ mod tests {
                     fall_cap_ff: None,
                     max_transition_ps: None,
                     max_cap_ff: None,
+                    max_fanout: None,
+                    fanout_load: None,
                     function: None,
                     three_state: None,
                     shapes: vec![Shape {

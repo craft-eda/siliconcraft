@@ -188,6 +188,8 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             fall_cap_ff: None,
             max_transition_ps: None,
             max_cap_ff: None,
+            max_fanout: None,
+            fanout_load: None,
             function: None,
             three_state: None,
             thresholds: sc_db::library::PinThresholds::default(),
@@ -342,6 +344,7 @@ pub fn build_synthetic(
         },
         ref_slew: None,
         thresholds: sc_db::library::Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: files
             .iter()

@@ -17,7 +17,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "output_threshold_pct_rise", "output_threshold_pct_fall",
         "slew_lower_threshold_pct_rise", "slew_lower_threshold_pct_fall",
         "slew_upper_threshold_pct_rise", "slew_upper_threshold_pct_fall",
-        "slew_derate_from_library");
+        "slew_derate_from_library", "default_max_transition", "default_max_capacitance",
+        "default_max_fanout", "default_fanout_load");
     Supported("library", "only `table_lookup` is supported, and it is the default when absent";
         "delay_model");
     Supported("lu_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
@@ -33,7 +34,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "clear_preset_var1", "clear_preset_var2");
     Supported("latch", ""; "enable", "data_in", "clear", "preset", "enable_also");
     Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
-        "max_transition", "max_capacitance", "clock", "function", "three_state", "timing",
+        "max_transition", "max_capacitance", "max_fanout", "fanout_load", "clock", "function",
+        "three_state", "timing",
         "clock_gate_clock_pin", "clock_gate_enable_pin", "clock_gate_test_pin",
         "clock_gate_obs_pin", "clock_gate_out_pin", "input_threshold_pct_rise",
         "input_threshold_pct_fall", "slew_lower_threshold_pct_rise",
@@ -98,7 +100,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "power_gating_pin");
     Ignored("pin", "pin attribute lost"; "related_ground_pin", "related_bias_pin", "signal_type",
         "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
-        "isolation_cell_enable_pin", "level_shifter_data_pin", "fanout_load", "max_fanout",
+        "isolation_cell_enable_pin", "level_shifter_data_pin",
         "min_capacitance", "always_on", "internal_node", "state_function",
         "antenna_diode_related_ground_pins",
         "antenna_diode_type", "bit_width", "clamp_0_function", "clamp_1_function",

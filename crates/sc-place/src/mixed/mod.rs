@@ -31,6 +31,9 @@
 //! count and size of mGP (the macros keep their charge, scaled by `rho_t`, when fixed). mLG
 //! uses the unweighted HPWL; a net weigher is asked in mGP and cGP only.
 //!
+//! A `work_budget` bounds the iterations of mGP and cGP together; the filler phase and mLG
+//! always run in full. The note `PLC0408` names the overflow of the result.
+//!
 //! Metrics: mGP as [`crate::gp::global`] (`place.global.*`), the filler-only phase as
 //! `place.global.filler.*`, cGP as `place.global.cgp.*` (each with its own iteration numbers
 //! from 1), and mLG as [`mlg::legalize_macros`] (`place.mlg.*`). Work: the job gets the total
@@ -49,7 +52,8 @@ use crate::codes::CGP_MAX_ITERS;
 use crate::gp::filler;
 use crate::gp::init::Init;
 use crate::gp::nesterov::{
-    Descent, GpResult, Hits, Phase, descend, max_iters_warning, setup, work_per_iter,
+    Descent, GpResult, Hits, Phase, budget_iters, descend, max_iters_warning, setup,
+    work_budget_note, work_per_iter,
 };
 use crate::knobs::GlobalKnobs;
 use crate::model::PlaceModel;
@@ -112,10 +116,10 @@ pub fn run(
     let macros = (0..m.objs.len())
         .filter(|&i| m.objs.movable[i] && m.objs.multi_row[i])
         .count();
-    let iters = knobs
-        .max_iters
-        .saturating_mul(2)
-        .saturating_add(knobs.filler_iters);
+    // A work budget bounds the iterations of mGP and cGP together; the filler phase is fixed.
+    let cap = budget_iters(knobs.work_budget, per_iter);
+    let mgp_max = knobs.max_iters.min(cap);
+    let iters = mgp_max.saturating_mul(2).saturating_add(knobs.filler_iters);
     let moves = knobs
         .mlg
         .outer_iters
@@ -136,7 +140,7 @@ pub fn run(
         &mut s,
         &Phase {
             stop: knobs.overflow_stop,
-            max_iters: knobs.max_iters,
+            max_iters: mgp_max,
             lambda: None,
             buffer: 0,
             prefix: "place.global",
@@ -148,7 +152,9 @@ pub fn run(
     )?;
     drop(phase);
     hits.add(&mgp, 0);
-    if mgp.tau > knobs.overflow_stop {
+    // A budget that ends mGP is noted once, after cGP, with the overflow of the result.
+    let mgp_budget_cut = mgp.tau > knobs.overflow_stop && cap < knobs.max_iters;
+    if mgp.tau > knobs.overflow_stop && !mgp_budget_cut {
         env.emit(max_iters_warning(mgp.iters, mgp.tau, knobs));
     }
 
@@ -201,12 +207,18 @@ pub fn run(
     let mut s = s.relive(live);
     // Not capped when mGP stopped at max_iters (see the module docs).
     let buffer = buffer_iters(mgp.iters, knobs);
+    let cgp_cap = if knobs.work_budget == 0 {
+        usize::MAX
+    } else {
+        cap.saturating_sub(mgp.iters.saturating_add(fill.iters))
+    };
+    let cgp_max = knobs.max_iters.min(cgp_cap);
     let cgp = if s.len() > 0 {
         descend(
             &mut s,
             &Phase {
                 stop: knobs.cgp_overflow_stop,
-                max_iters: knobs.max_iters,
+                max_iters: cgp_max,
                 lambda: Some(mgp.lambda),
                 buffer,
                 prefix: "place.global.cgp",
@@ -222,7 +234,25 @@ pub fn run(
     drop(phase);
     hits.add(&cgp, mgp.iters + fill.iters);
     hits.emit(knobs, env);
-    if cgp.tau > knobs.cgp_overflow_stop {
+    if cgp.tau > knobs.cgp_overflow_stop && mgp_budget_cut {
+        env.emit(work_budget_note(
+            "global placement",
+            "cgp_overflow_stop",
+            mgp.iters,
+            cgp.tau,
+            knobs.cgp_overflow_stop,
+            knobs,
+        ));
+    } else if cgp.tau > knobs.cgp_overflow_stop && cgp_max < knobs.max_iters {
+        env.emit(work_budget_note(
+            "the global placement of the standard cells after macro legalisation",
+            "cgp_overflow_stop",
+            cgp.iters,
+            cgp.tau,
+            knobs.cgp_overflow_stop,
+            knobs,
+        ));
+    } else if cgp.tau > knobs.cgp_overflow_stop {
         env.emit(Diagnostic::new(
             CGP_MAX_ITERS,
             format!(
@@ -247,6 +277,7 @@ pub fn run(
         cgp.tau,
         backtracks,
         Some(stats),
+        per_iter.saturating_mul(as_u64(mgp.iters + fill.iters + cgp.iters)),
     ))
 }
 

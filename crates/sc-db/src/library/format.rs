@@ -329,6 +329,16 @@ fn opt_num(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError> {
     v.map_or(Ok(()), |v| num(v, field))
 }
 
+/// A limit that is given must be finite and not negative.
+fn non_negative(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError> {
+    match v {
+        Some(x) if !(x.is_finite() && x >= 0.0) => {
+            Err(invalid(format!("{field} is negative or not finite")))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn check_table(t: &Table, field: Arguments<'_>) -> Result<(), LibraryError> {
     for (axis, name) in [(&t.index_1, "index_1"), (&t.index_2, "index_2")] {
         for v in axis {
@@ -667,6 +677,10 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         opt_num(p.fall_cap_ff, format_args!("{pf}.fall_cap_ff"))?;
         opt_num(p.max_transition_ps, format_args!("{pf}.max_transition_ps"))?;
         opt_num(p.max_cap_ff, format_args!("{pf}.max_cap_ff"))?;
+        non_negative(p.max_transition_ps, format_args!("{pf}.max_transition_ps"))?;
+        non_negative(p.max_cap_ff, format_args!("{pf}.max_cap_ff"))?;
+        non_negative(p.max_fanout, format_args!("{pf}.max_fanout"))?;
+        non_negative(p.fanout_load, format_args!("{pf}.fanout_load"))?;
         check_opt_function(
             p.function.as_ref(),
             pins,
@@ -833,6 +847,14 @@ impl Library {
             }
         }
         check_thresholds(&self.thresholds)?;
+        for (v, name) in [
+            (self.design_rules.max_transition_ps, "max_transition_ps"),
+            (self.design_rules.max_cap_ff, "max_cap_ff"),
+            (self.design_rules.max_fanout, "max_fanout"),
+            (self.design_rules.fanout_load, "fanout_load"),
+        ] {
+            non_negative(v, format_args!("design_rules.{name}"))?;
+        }
         if let Some(u) = &self.source_units {
             for (v, name) in [(u.time_ps, "time_ps"), (u.cap_ff, "cap_ff")] {
                 num(v, format_args!("source_units.{name}"))?;
@@ -1143,6 +1165,8 @@ mod tests {
             fall_cap_ff: None,
             max_transition_ps: None,
             max_cap_ff: Some(100.0),
+            max_fanout: None,
+            fanout_load: None,
             function,
             three_state: None,
             thresholds: PinThresholds::default(),
@@ -1224,6 +1248,7 @@ mod tests {
                 slew_derate: 0.5,
                 ..Thresholds::default()
             },
+            design_rules: crate::library::DesignRules::default(),
             source_units: Some(SourceUnits {
                 time_ps: 1000.0,
                 cap_ff: 1000.0,
@@ -2241,11 +2266,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "bf3c7f72d869d79224bfe5b7b541a906be2fbe0d587850c4762c1b4a8e41ba11"
+            "15fef5366bc4810efb099031b484c412dd52827550f55fe00870ed974f34c9cc"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "daca49a6fe4cab760a9c6f5d0fbf80e89a51fcab77b279aee3d25afce8bacd9a"
+            "e51bc25d02a10712d3f3838fef7b1e04e4619c1267fcb61e0adbf63560843d30"
         );
     }
 

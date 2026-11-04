@@ -7,6 +7,7 @@ mod determinism;
 mod estimate;
 mod golden;
 mod incremental;
+mod layer_rc;
 mod report_golden;
 mod sky130;
 mod source_trait;

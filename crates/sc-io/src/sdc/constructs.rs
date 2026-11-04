@@ -29,6 +29,9 @@ pub const PARSED: &[&str] = &[
     "set_driving_cell",
     "set_input_transition",
     "set_ideal_network",
+    "set_max_transition",
+    "set_max_capacitance",
+    "set_max_fanout",
     "set_false_path",
     "set_multicycle_path",
     "set_max_delay",
@@ -75,7 +78,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "stored as a constraint";
         "set_driving_cell", "set_input_transition", "set_load", "create_clock",
         "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_uncertainty",
-        "set_ideal_network",
+        "set_ideal_network", "set_max_transition", "set_max_capacitance", "set_max_fanout",
         "set_input_delay", "set_output_delay", "set_false_path", "set_max_delay",
         "set_multicycle_path", "current_design", "set_units");
     Supported("top", "run by the evaluator, not stored";
@@ -90,8 +93,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "set_ideal_transition");
     Warned("top", "clocks stay ideal until propagation is supported (#121)";
         "set_propagated_clock");
-    Ignored("top", "a design rule limit is not checked";
-        "set_max_capacitance", "set_min_capacitance", "set_max_fanout", "set_max_transition");
+    Ignored("top", "a design rule limit is not checked"; "set_min_capacitance");
     Ignored("top", "path groups are not used (#126)"; "group_path");
     Error("top", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost"; "set_disable_timing");
     Ignored("top", "the area limit is not checked"; "set_max_area");
@@ -189,23 +191,18 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_port_fanout_number argument", "fanout loads are not applied, so delays could be too low";
         "value", "port_list");
 
-    Ignored("set_max_capacitance", "a design rule limit is not checked";
-        "-clock_path", "-data_path");
+    Supported("set_max_capacitance", ""; "-clock_path", "-data_path");
 
-    Ignored("set_max_capacitance argument", "a design rule limit is not checked";
-        "value", "object_list");
+    Supported("set_max_capacitance argument", ""; "value", "object_list");
 
     Ignored("set_min_capacitance argument", "a design rule limit is not checked";
         "value", "object_list");
 
-    Ignored("set_max_fanout argument", "a design rule limit is not checked";
-        "value", "object_list");
+    Supported("set_max_fanout argument", ""; "value", "object_list");
 
-    Ignored("set_max_transition", "a design rule limit is not checked";
-        "-clock_path", "-data_path", "-rise", "-fall");
+    Supported("set_max_transition", ""; "-clock_path", "-data_path", "-rise", "-fall");
 
-    Ignored("set_max_transition argument", "a design rule limit is not checked";
-        "value", "object_list");
+    Supported("set_max_transition argument", ""; "value", "object_list");
 
     Supported("create_clock", ""; "-period", "-name", "-waveform", "-add");
     Ignored("create_clock", "comments are dropped"; "-comment");
@@ -562,7 +559,17 @@ mod tests {
         for cmd in PARSED
             .iter()
             // SDC 2.2 gives these no `-comment`.
-            .filter(|c| !matches!(**c, "set_units" | "current_design" | "set_ideal_network"))
+            .filter(|c| {
+                !matches!(
+                    **c,
+                    "set_units"
+                        | "current_design"
+                        | "set_ideal_network"
+                        | "set_max_transition"
+                        | "set_max_capacitance"
+                        | "set_max_fanout"
+                )
+            })
         {
             let row = find(cmd, "-comment").unwrap_or_else(|| panic!("{cmd}"));
             assert_eq!(row.support, Support::Ignored, "{cmd}");
@@ -570,8 +577,8 @@ mod tests {
     }
 
     use sc_db::constraints::{
-        ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathSpec, Query,
-        QueryKind, RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
+        ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass, PathSpec,
+        Query, QueryKind, RiseFall, SetupHold, SrcSpan, StartEnd, Unit,
     };
 
     type Row = (String, &'static str);
@@ -611,6 +618,7 @@ mod tests {
             QueryKind::AllInputs => ("all_inputs", false),
             QueryKind::AllOutputs => ("all_outputs", false),
             QueryKind::AllRegisters => ("all_registers", false),
+            QueryKind::Design => ("current_design", false),
         };
         let mut rows = Vec::new();
         if get {
@@ -844,6 +852,32 @@ mod tests {
                 args("set_ideal_network", &["object_list"]),
             ]
             .concat(),
+            Cmd::SetMaxTransition {
+                value: _,
+                rf: _,
+                path: _,
+                objects: _,
+            } => [
+                opts(
+                    "set_max_transition",
+                    &["-clock_path", "-data_path", "-rise", "-fall"],
+                ),
+                args("set_max_transition", &["value", "object_list"]),
+            ]
+            .concat(),
+            Cmd::SetMaxCapacitance {
+                value: _,
+                path: _,
+                objects: _,
+            } => [
+                opts("set_max_capacitance", &["-clock_path", "-data_path"]),
+                args("set_max_capacitance", &["value", "object_list"]),
+            ]
+            .concat(),
+            Cmd::SetMaxFanout {
+                value: _,
+                objects: _,
+            } => args("set_max_fanout", &["value", "object_list"]),
             Cmd::SetFalsePath { sh: _, rf: _, path } => {
                 let PathSpec {
                     from: _,
@@ -1000,6 +1034,21 @@ mod tests {
             },
             Cmd::SetIdealNetwork {
                 no_propagate: false,
+                objects: o.clone(),
+            },
+            Cmd::SetMaxTransition {
+                value: 0.0,
+                rf: RiseFall::Both,
+                path: PathClass::Both,
+                objects: o.clone(),
+            },
+            Cmd::SetMaxCapacitance {
+                value: 0.0,
+                path: PathClass::Both,
+                objects: o.clone(),
+            },
+            Cmd::SetMaxFanout {
+                value: 0.0,
                 objects: o,
             },
             Cmd::SetFalsePath {
@@ -1043,6 +1092,7 @@ mod tests {
             QueryKind::AllInputs,
             QueryKind::AllOutputs,
             QueryKind::AllRegisters,
+            QueryKind::Design,
         ] {
             let q = Query {
                 kind,
