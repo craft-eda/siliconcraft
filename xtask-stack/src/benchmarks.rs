@@ -206,7 +206,13 @@ fn timing_columns(t: Option<&timing::TimingRow>) -> TimingColumns {
     TimingColumns {
         setup_path_delay_estimate_ns: delay(&t.estimate),
         setup_path_delay_correlate_ns: delay(&t.correlate),
-        setup_path_delay_opensta_ns: delay(&t.opensta),
+        // A file from before `setup_worst` has the delay of the least slack of any check,
+        // which is a recovery check on some variants: not the same metric.
+        setup_path_delay_opensta_ns: t
+            .opensta
+            .as_ref()
+            .filter(|m| m.setup_worst.slack_ns.is_some())
+            .map(|m| norm(m.setup_worst.path_delay_ns)),
         async_path_delay_opensta_ns: t
             .opensta
             .as_ref()
@@ -1029,6 +1035,8 @@ mod tests {
         let mut old = synth_row_json("pulp/c", "ok", Some(1.0), 1.0, "0.5 0 0");
         old["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c",
             "correlate": {"critical_path_ns": 3.5, "startpoint": "a", "endpoint": "b",
+              "timed_endpoints": 3},
+            "opensta": {"critical_path_ns": 4.5, "startpoint": "a", "endpoint": "b",
               "timed_endpoints": 3}});
         let plain = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
         let f = (
@@ -1060,8 +1068,10 @@ mod tests {
             assert!(rows[0].get(k).is_none(), "{k}");
         }
         assert!(rows[1].get("setup_path_delay_estimate_ns").is_none());
-        // The old name of the delay is read as the setup path.
+        // The old name of the delay is read as the setup path of our timer; the OpenSTA delay of
+        // such a file is the least slack of any check and is left out.
         assert_eq!(rows[2]["setup_path_delay_correlate_ns"], 3.5);
+        assert!(rows[2].get("setup_path_delay_opensta_ns").is_none());
     }
 
     #[test]

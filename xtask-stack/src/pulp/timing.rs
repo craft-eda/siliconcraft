@@ -625,7 +625,7 @@ pub(crate) fn sta_script(
     s += &crate::ref_designs::sta_script(first, netlist, top, sdc);
     s.push_str(
         "puts \"CRITICAL_BEGIN\"\n\
-         report_checks -path_delay max -group_path_count 1 -digits 4 -format full\n\
+         report_checks -path_delay max -group_path_count 1 -digits 6 -format full\n\
          puts \"CRITICAL_END\"\n",
     );
     if let Some(pin) = cross_endpoint {
@@ -635,7 +635,7 @@ pub(crate) fn sta_script(
              set sc_end [get_pins -quiet {{{pin}}}]\n\
              if {{[llength $sc_end] == 0}} {{ set sc_end [get_ports -quiet {{{pin}}}] }}\n\
              if {{[llength $sc_end] == 0}} {{ puts \"CROSS_NOT_FOUND\" }} else {{\n\
-             report_checks -path_delay max -to $sc_end -digits 4 -format full }}\n\
+             report_checks -path_delay max -to $sc_end -digits 6 -format full }}\n\
              puts \"CROSS_END\"\n"
         );
     }
@@ -781,18 +781,24 @@ pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
 }
 
 /// The cross column of our worst setup endpoint (`endpoint`, delay `ours_ns`), timed by
-/// `OpenSTA`: the setup path with the least slack of the `CROSS_*` block. `None`: `OpenSTA` does
-/// not know the pin, or has no setup path to it.
+/// `OpenSTA`: the setup path with the least slack of the `CROSS_*` block.
+///
+/// # Errors
+/// `OpenSTA` does not know the pin, or has no setup path to it.
 pub(crate) fn parse_sta_cross(
     text: &str,
     unit_ns: f64,
     endpoint: &str,
     ours_ns: f64,
-) -> Option<CrossPath> {
-    let block = between(text, "CROSS_BEGIN", "CROSS_END")?;
+) -> Result<CrossPath> {
+    let block = between(text, "CROSS_BEGIN", "CROSS_END").context("no cross block")?;
+    if block.contains("CROSS_NOT_FOUND") {
+        bail!("OpenSTA has no pin or port {endpoint}");
+    }
     let paths = sta_paths(block);
-    let p = worst(&paths, false)?;
-    Some(CrossPath::new(endpoint, ours_ns, p.delay * unit_ns))
+    let p =
+        worst(&paths, false).with_context(|| format!("OpenSTA has no setup path to {endpoint}"))?;
+    Ok(CrossPath::new(endpoint, ours_ns, p.delay * unit_ns))
 }
 
 /// The setup slacks of the `report_checks -format end` tables of `OpenSTA`: for each endpoint of
@@ -1129,7 +1135,11 @@ Endpoint: iss/aes_reg[0]\n          (rising edge-triggered flip-flop clocked by 
         assert!(c.agrees, "{c:?}");
         // A pin that OpenSTA does not know.
         let nf = "CROSS_BEGIN\nCROSS_NOT_FOUND\nCROSS_END\n";
-        assert_eq!(parse_sta_cross(nf, 0.001, "x/D", 1.0), None);
+        let e = parse_sta_cross(nf, 0.001, "x/D", 1.0).unwrap_err();
+        assert!(format!("{e:#}").contains("no pin or port x/D"), "{e:#}");
+        let none = "CROSS_BEGIN\nCROSS_END\n";
+        let e = parse_sta_cross(none, 0.001, "x/D", 1.0).unwrap_err();
+        assert!(format!("{e:#}").contains("no setup path to x/D"), "{e:#}");
     }
 
     #[test]

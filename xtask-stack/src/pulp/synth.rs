@@ -889,23 +889,39 @@ fn read_timing(
     };
     match job {
         TimingJob::Opensta => {
-            let mut m = timing::parse_sta(log, unit_ns)?;
-            if let Some(p) = design_period_ns {
-                m.at_design_period = Some(timing::parse_sta_design(log, unit_ns, p)?);
-            }
+            let m = timing::parse_sta(log, unit_ns)?;
+            result.opensta = Some(m);
+            result.opensta_warnings = timing::sta_warnings(log);
+            // The optional parts follow: a failure of one is the error of the step, and the
+            // columns that were read stay.
+            let mut first_error: Option<anyhow::Error> = None;
             if let Some(ours) = result.correlate.as_ref()
                 && let Some(end) = ours.setup_worst.endpoint.as_deref()
             {
+                let c = timing::parse_sta_cross(log, unit_ns, end, ours.setup_worst.path_delay_ns);
                 let cross = result.cross.get_or_insert(timing::Cross {
                     agreement_threshold_relative: timing::AGREEMENT_THRESHOLD,
                     ours_worst_endpoint_in_opensta: None,
                     opensta_worst_endpoint_in_ours: None,
                 });
-                cross.ours_worst_endpoint_in_opensta =
-                    timing::parse_sta_cross(log, unit_ns, end, ours.setup_worst.path_delay_ns);
+                match c {
+                    Ok(c) => cross.ours_worst_endpoint_in_opensta = Some(c),
+                    Err(e) => first_error = Some(e),
+                }
             }
-            result.opensta = Some(m);
-            result.opensta_warnings = timing::sta_warnings(log);
+            if let Some(p) = design_period_ns {
+                match timing::parse_sta_design(log, unit_ns, p) {
+                    Ok(d) => {
+                        if let Some(m) = result.opensta.as_mut() {
+                            m.at_design_period = Some(d);
+                        }
+                    }
+                    Err(e) => first_error = first_error.or(Some(e)),
+                }
+            }
+            if let Some(e) = first_error {
+                return Err(e);
+            }
         }
         TimingJob::Mode(kind) => {
             let dir = format!("timing-{kind}");
