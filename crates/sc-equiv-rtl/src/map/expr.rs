@@ -2272,7 +2272,7 @@ pub fn name_piece(name: &str, selectors: Vec<Selector>) -> NamePiece {
 }
 
 impl ExprCtx<'_> {
-    /// The id of the type of `holder`, through type aliases.
+    /// The id of the type of `holder`, through type aliases and type parameters.
     pub(crate) fn resolved_type(&self, holder: &Node, key: &str) -> R<NodeId> {
         let ast = self.ast;
         let mut cur = match holder.get(key) {
@@ -2282,13 +2282,16 @@ impl ExprCtx<'_> {
         };
         for _ in 0..=MAX_TYPE_DEPTH {
             let t = ast.node(cur).map_err(one)?;
-            if t.kind != "TypeAlias" {
-                return Ok(cur);
-            }
-            cur = match t.get("target") {
+            // A type parameter names the type its instance gives it (6.20.3), as an alias does.
+            let key = match t.kind.as_str() {
+                "TypeAlias" => "target",
+                "TypeParameter" => "type",
+                _ => return Ok(cur),
+            };
+            cur = match t.get(key) {
                 Some(Value::Node(id)) => *id,
                 Some(Value::Link(l)) => ast.target(l).map_err(one)?,
-                _ => return Err(malformed(t, "target")),
+                _ => return Err(malformed(t, key)),
             };
         }
         Err(too_deep("a type"))

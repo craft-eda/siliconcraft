@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0123, EQV0126, EQV0154, EQV0155, EQV0156};
+use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0123, EQV0126, EQV0154, EQV0155, EQV0156, EQV0158};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -160,6 +160,62 @@ fn run(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<String
 
 fn col(got: &[BTreeMap<String, String>], out: &str) -> Vec<String> {
     got.iter().map(|s| s[out].clone()).collect()
+}
+
+#[test]
+fn default_setter_resets_an_unpacked_array_of_packed_structs() {
+    // IEEE 1800-2023 10.9.2: every member of every element takes the default 0.
+    let m = ok("ff_default_struct");
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("rst_n", "0")],
+            &[("rst_n", "1"), ("d", "1011010011")],
+            &[("rst_n", "1"), ("d", "1011010011")],
+            &[("rst_n", "1")],
+        ],
+    );
+    assert_eq!(
+        col(&got, "q"),
+        ["0000000000", "0000000000", "0000000000", "1011010011"]
+    );
+}
+
+#[test]
+fn default_setter_reaches_the_members_of_a_nested_packed_struct() {
+    let m = ok("ff_default_nested");
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("rst_n", "0")],
+            &[("rst_n", "1"), ("d", "11111111111")],
+            &[("rst_n", "1"), ("d", "11111111111")],
+            &[("rst_n", "1")],
+        ],
+    );
+    assert_eq!(
+        col(&got, "q"),
+        ["00000000000", "00000000000", "00000000000", "11111111111"]
+    );
+}
+
+#[test]
+fn default_setter_over_a_member_the_mapping_does_not_read_is_eqv0158_with_position() {
+    let d = err("ff_default_unread");
+    assert_eq!(d[0].code(), EQV0158, "{}", msgs(&d));
+    assert!(
+        d[0].message
+            .contains("the default setter covers a member of a type the mapping does not read"),
+        "{}",
+        msgs(&d)
+    );
+    assert!(
+        d[0].message.contains("ff_default_unread.sv:16:43"),
+        "{}",
+        msgs(&d)
+    );
 }
 
 fn msgs(d: &[Diagnostic]) -> String {
