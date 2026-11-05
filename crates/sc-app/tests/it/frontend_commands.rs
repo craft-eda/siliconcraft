@@ -625,9 +625,12 @@ fn parameter_overrides_reach_the_worker_bundle() {
     let reg = registry();
     let dir = tempfile::tempdir().unwrap();
     let probe = dir.path().join("probe.sh");
+    let path = std::env::var("PATH").unwrap_or_default();
     std::fs::write(
         &probe,
-        "#!/bin/sh\ngrep -o '\"params\":\\[[^]]*\\]' bundle.json >&2\n: > exchange.json\nexit 3\n",
+        format!(
+            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"params\":\\[[^]]*\\]' bundle.json >&2\n: > exchange.json\nexit 3\n"
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -680,9 +683,12 @@ fn slang_option_knobs_reach_the_worker_bundle() {
     let reg = registry();
     let dir = tempfile::tempdir().unwrap();
     let probe = dir.path().join("probe.sh");
+    let path = std::env::var("PATH").unwrap_or_default();
     std::fs::write(
         &probe,
-        "#!/bin/sh\ngrep -o '\"options\":{[^}]*}' bundle.json >&2\n: > exchange.json\nexit 3\n",
+        format!(
+            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"options\":{{[^}}]*}}' bundle.json >&2\n: > exchange.json\nexit 3\n"
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();

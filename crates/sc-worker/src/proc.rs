@@ -541,6 +541,15 @@ impl Drop for Collector {
 /// The absolute path of `name` in `PATH`. Production always spawns a pinned binary, which
 /// `pin::Workers::from_manifest` requires to be absolute, so a test keeps the same shape
 /// instead of assuming a location such as `/bin`.
+///
+/// This module settles on two idioms for a cleared environment, used for different reasons:
+/// `path_of` names one tool's absolute path, for a test that spawns that tool directly as the
+/// program (no script of its own), or that must not hand the child a working `PATH` at all
+/// (`spawn_clears_the_environment_so_the_child_has_no_path` checks exactly that, so it cannot
+/// export one). `start`, below, exports the test's own `PATH` into a generated script that
+/// runs several different tools under a real shell (job control, pipelines, background jobs);
+/// naming each of them would be worse than giving the script a working `PATH`, and that
+/// script's only absolute path is its `#!/bin/sh` shebang, which the kernel itself resolves.
 #[cfg(test)]
 fn path_of(name: &str) -> PathBuf {
     std::env::var_os("PATH")
@@ -678,21 +687,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = File::create(dir.path().join("o")).unwrap();
         let err = File::create(dir.path().join("e")).unwrap();
+        // `echo` is a shell builtin: the script needs no PATH, only the `#!/bin/sh`
+        // shebang, which the kernel resolves by its own absolute path.
+        let script = dir.path().join("echo_env.sh");
+        std::fs::write(&script, "#!/bin/sh\necho $TZ $LC_ALL $MINE\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = [
             (OsString::from("TZ"), OsString::from("X")),
             (OsString::from("LC_ALL"), OsString::from("X")),
             (OsString::from("MINE"), OsString::from("1")),
         ];
-        let mut p = Process::spawn_env(
-            &path_of("sh"),
-            ["-c", "echo $TZ $LC_ALL $MINE"],
-            &env,
-            dir.path(),
-            None,
-            out,
-            err,
-        )
-        .unwrap();
+        let mut p =
+            Process::spawn_env(&script, ["x"; 0], &env, dir.path(), None, out, err).unwrap();
         assert!(p.child.wait().unwrap().success());
         p.ended = true;
         assert_eq!(
@@ -723,7 +729,8 @@ mod tests {
 
     use std::os::unix::fs::PermissionsExt;
 
-    /// Starts a shell script in `dir` with the PATH of the test.
+    /// Starts a shell script in `dir` with the PATH of the test (see `path_of`'s doc comment
+    /// for why this file uses an exported `PATH` here and a named absolute path elsewhere).
     fn start(dir: &Path, script: &str) -> Process {
         let path = std::env::var("PATH").unwrap_or_default();
         let file = dir.join("t.sh");
@@ -940,21 +947,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = File::create(dir.path().join("e")).unwrap();
         let script = dir.path().join("t.sh");
+        // The script runs two tools under one pipeline; it carries the PATH of the test
+        // rather than naming each of them (the `start` idiom below, for the same reason).
+        let path = std::env::var("PATH").unwrap_or_default();
         std::fs::write(
             &script,
-            format!(
-                "#!/bin/sh\n{} -c 3000000 /dev/zero | {} '\\0' a\n",
-                path_of("head").display(),
-                path_of("tr").display()
-            ),
+            format!("#!/bin/sh\nexport PATH='{path}'\nhead -c 3000000 /dev/zero | tr '\\0' a\n"),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let job = Job::default();
         let mut p = Process::spawn(&script, ["x"; 0], dir.path(), None, w, err).unwrap();
-        // The child has no PATH (Process::spawn clears the environment), so `head` and `tr`
-        // are named by the absolute path the dev shell resolves them to, not found by a
-        // shell default that NixOS does not give.
         let r = watch(&mut p, &limits(&job, None)).unwrap();
         assert!(matches!(r.ended, Watched::Exited(_)));
         let (kept, truncated) = c.finish();

@@ -49,15 +49,22 @@ mod tests {
     use sc_worker::{Limits, Workers};
 
     /// A worker that copies `bundle.json` to the file named by `--ast-json`, so a test sees the
-    /// bytes the worker got. It checks the arguments the runner passes.
-    const SCRIPT: &str = "#!/bin/sh\n\
-        [ \"$1\" = --request ] && [ \"$2\" = bundle.json ] && [ \"$3\" = --ast-json ] || exit 2\n\
-        /bin/cp bundle.json \"$4\"\n";
+    /// bytes the worker got. It checks the arguments the runner passes. The worker runs with a
+    /// cleared environment, so the script carries the PATH of the test.
+    fn script() -> String {
+        let path = std::env::var("PATH").unwrap_or_default();
+        format!(
+            "#!/bin/sh\n\
+            export PATH='{path}'\n\
+            [ \"$1\" = --request ] && [ \"$2\" = bundle.json ] && [ \"$3\" = --ast-json ] || exit 2\n\
+            cp bundle.json \"$4\"\n"
+        )
+    }
 
     fn workers(dir: &Path) -> Workers {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("fake-slang.sh");
-        std::fs::write(&bin, SCRIPT).unwrap();
+        std::fs::write(&bin, script()).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let digest = blake3::hash(&std::fs::read(&bin).unwrap())
             .to_hex()

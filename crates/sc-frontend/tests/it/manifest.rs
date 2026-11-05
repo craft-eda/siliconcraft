@@ -21,11 +21,13 @@ fn manifest_and_recorded_job() {
     let fixture = crate_dir().join("tests/exchange/ops_arith.json");
     let script = dir.path().join("sc-slang-worker");
     // The arguments are those of the real worker; the stand-in checks them and answers with
-    // the recorded exchange.
+    // the recorded exchange. The worker runs with a cleared environment, so the script
+    // carries the PATH of the test.
+    let path = std::env::var("PATH").unwrap_or_default();
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+            "#!/bin/sh\nexport PATH='{path}'\n[ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
              [ -s bundle.json ] || exit 2\ncp '{}' exchange.json\n",
             fixture.display()
         ),
