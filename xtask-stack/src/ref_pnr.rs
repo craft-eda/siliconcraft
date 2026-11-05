@@ -558,6 +558,10 @@ fn parse_metrics(log: &str) -> Vec<String> {
 ///
 /// # Errors
 /// A missing tool or environment variable, a bad configuration entry, or an `OpenROAD` failure.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the settings, the reference run and the measure of the corpus placement in one place"
+)]
 pub fn run(root: &Path, o: &Options) -> Result<()> {
     let job = match (&o.variant, &o.design, &o.netlist, &o.sdc, &o.top) {
         (Some(id), ..) => variant_job(root, id, o.kit, o.run_dir.as_deref())?,
