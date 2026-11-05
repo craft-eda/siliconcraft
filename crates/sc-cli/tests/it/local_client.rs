@@ -442,11 +442,11 @@ fn observation_query_local_real_service_round_trip() {
     completion.finish().unwrap();
     // This guard owns only this fixture's temporary child.
     assert!(
-        Command::new("/bin/kill")
+        Command::new("kill")
             .arg("-TERM")
             .arg(server.0.id().to_string())
             .status()
-            .unwrap()
+            .unwrap_or_else(|e| panic!("spawn `kill` from PATH: {e}"))
             .success()
     );
     assert_eq!(server.0.wait().unwrap().code(), Some(143));
@@ -716,11 +716,11 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         drop(client);
         shutdown.finish().unwrap();
         assert!(
-            Command::new("/bin/kill")
+            Command::new("kill")
                 .arg("-TERM")
                 .arg(server.0.id().to_string())
                 .status()
-                .unwrap()
+                .unwrap_or_else(|e| panic!("spawn `kill` from PATH: {e}"))
                 .success()
         );
         assert_eq!(server.0.wait().unwrap().code(), Some(143));
@@ -994,11 +994,11 @@ fn checkpoint_roundtrip(constrained: bool) {
         assert!(e.message.contains("advertised configuration"));
     }
     drop(client);
-    let status = Command::new("/bin/kill")
+    let status = Command::new("kill")
         .arg("-TERM")
         .arg(server.0.id().to_string())
         .status()
-        .unwrap();
+        .unwrap_or_else(|e| panic!("spawn `kill` from PATH: {e}"));
     assert!(status.success());
     assert_eq!(server.0.wait().unwrap().code(), Some(143));
     assert!(!run.join("session.json").exists());

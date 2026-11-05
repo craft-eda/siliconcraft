@@ -27,6 +27,8 @@ use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -536,6 +538,20 @@ impl Drop for Collector {
     }
 }
 
+/// The absolute path of `name` in `PATH`. Production always spawns a pinned binary, which
+/// `pin::Workers::from_manifest` requires to be absolute, so a test keeps the same shape
+/// instead of assuming a location such as `/bin`.
+#[cfg(test)]
+fn path_of(name: &str) -> PathBuf {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("tool `{name}` not found in PATH"))
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::*;
@@ -546,7 +562,7 @@ mod macos_tests {
         let out = File::create(dir.path().join("out")).unwrap();
         let err = File::create(dir.path().join("err")).unwrap();
         let mut process =
-            Process::spawn(Path::new("/bin/sleep"), ["60"], dir.path(), None, out, err).unwrap();
+            Process::spawn(&path_of("sleep"), ["60"], dir.path(), None, out, err).unwrap();
         let job = Job::default();
         let error = watch(
             &mut process,
@@ -572,7 +588,7 @@ mod macos_tests {
         let out = File::create(dir.path().join("out")).unwrap();
         let err = File::create(dir.path().join("err")).unwrap();
         let mut process = Process::spawn(
-            Path::new("/bin/sh"),
+            &path_of("sh"),
             ["-c", "sleep 60 & echo ready > ready; wait"],
             dir.path(),
             None,
@@ -668,7 +684,7 @@ mod tests {
             (OsString::from("MINE"), OsString::from("1")),
         ];
         let mut p = Process::spawn_env(
-            Path::new("/bin/sh"),
+            &path_of("sh"),
             ["-c", "echo $TZ $LC_ALL $MINE"],
             &env,
             dir.path(),

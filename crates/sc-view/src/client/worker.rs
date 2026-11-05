@@ -297,7 +297,12 @@ mod shutdown_tests {
         let (release_tx, release) = std::sync::mpsc::sync_channel(1);
         let (reaped_tx, reaped) = std::sync::mpsc::sync_channel(1);
         client.worker = Some(std::thread::spawn(move || {
-            let process = Process(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+            let process = Process(
+                Command::new("sleep")
+                    .arg("60")
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("spawn `sleep` from PATH: {e}")),
+            );
             started_tx.send(process.0.id()).unwrap();
             while !shared.stop.load(Ordering::Acquire) {
                 std::thread::yield_now();
@@ -331,11 +336,11 @@ mod shutdown_tests {
         reaped.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!early, "completion returned before proxy reaping");
         assert!(
-            !Command::new("/bin/kill")
+            !Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .stderr(Stdio::null())
                 .status()
-                .unwrap()
+                .unwrap_or_else(|e| panic!("spawn `kill` from PATH: {e}"))
                 .success(),
             "owned proxy child survives completion"
         );
@@ -345,7 +350,12 @@ mod shutdown_tests {
         let (mut client, _events) = crate::client::tests::fixture(Limits::default());
         let (started_tx, started) = std::sync::mpsc::sync_channel(1);
         client.worker = Some(std::thread::spawn(move || {
-            let process = Process(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+            let process = Process(
+                Command::new("sleep")
+                    .arg("60")
+                    .spawn()
+                    .unwrap_or_else(|e| panic!("spawn `sleep` from PATH: {e}")),
+            );
             started_tx.send(process.0.id()).unwrap();
             panic!("proxy worker panic");
         }));
@@ -355,11 +365,11 @@ mod shutdown_tests {
             Err("local client worker panicked".into())
         );
         assert!(
-            !Command::new("/bin/kill")
+            !Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .stderr(Stdio::null())
                 .status()
-                .unwrap()
+                .unwrap_or_else(|e| panic!("spawn `kill` from PATH: {e}"))
                 .success()
         );
     }

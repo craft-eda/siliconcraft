@@ -369,9 +369,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("terminal");
         let ready = root.path().join("ready");
-        let child = std::process::Command::new("/bin/sh")
+        let child = std::process::Command::new("sh")
             .args(["-c", "trap 'i=0; while [ \"$i\" -lt 2000 ]; do printf \"draining terminal diagnostics 012345678901234567890123456789012345678901234567890123456789\\n\" >&2; i=$((i+1)); done; printf accepted > \"$1\"; exit 143' TERM; printf ready > \"$2\"; while :; do printf 'diagnostic saturation bytes 012345678901234567890123456789012345678901234567890123456789\\n' >&2; done", "fixture"])
-            .arg(&marker).arg(&ready).stderr(Stdio::piped()).spawn().unwrap();
+            .arg(&marker).arg(&ready).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("spawn `sh` from PATH: {e}"));
         let mut process = Process(child, false);
         let deadline = Instant::now() + Duration::from_secs(2);
         while !ready.is_file() {
@@ -408,10 +408,10 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let directory = tempfile::tempdir_in(root).unwrap();
             let process = Process(
-                std::process::Command::new("/bin/sleep")
+                std::process::Command::new("sleep")
                     .arg("60")
                     .spawn()
-                    .unwrap(),
+                    .unwrap_or_else(|e| panic!("spawn `sleep` from PATH: {e}")),
                 false,
             );
             started_tx
@@ -502,16 +502,16 @@ mod tests {
             let mut leaked = Vec::new();
             for record in records.lines() {
                 let (pid, directory) = record.split_once(' ').unwrap();
-                let alive = std::process::Command::new("/bin/kill")
+                let alive = std::process::Command::new("kill")
                     .args(["-0", pid])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-                    .unwrap()
+                    .unwrap_or_else(|e| panic!("spawn `kill` from PATH: {e}"))
                     .success();
                 if alive {
                     // Exact child from this fixture only. Leave no orphan on regression.
-                    let _ = std::process::Command::new("/bin/kill")
+                    let _ = std::process::Command::new("kill")
                         .args(["-KILL", pid])
                         .status();
                 }
@@ -579,10 +579,10 @@ mod tests {
         let (reaped_tx, reaped) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
             let process = Process(
-                std::process::Command::new("/bin/sleep")
+                std::process::Command::new("sleep")
                     .arg("60")
                     .spawn()
-                    .unwrap(),
+                    .unwrap_or_else(|e| panic!("spawn `sleep` from PATH: {e}")),
                 false,
             );
             while !worker_stop.load(Ordering::Acquire) {
@@ -657,10 +657,10 @@ mod tests {
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let child = Process(
-                std::process::Command::new("/bin/sleep")
+                std::process::Command::new("sleep")
                     .arg("60")
                     .spawn()
-                    .unwrap(),
+                    .unwrap_or_else(|e| panic!("spawn `sleep` from PATH: {e}")),
                 false,
             );
             started_tx.send(()).unwrap();
