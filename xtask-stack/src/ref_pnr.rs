@@ -30,6 +30,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::pulp::pnr::FloorplanRecord;
 use crate::ref_synth::{CONFIG, Config};
 use crate::timing::correlate::{ToolOut, endpoint_report_tail, parse_tool};
 
@@ -114,6 +115,10 @@ struct Job {
     /// The name of the output folder.
     slug: String,
     floorplan: Floorplan,
+    /// The settings the corpus run used (a corpus variant only).
+    record: Option<FloorplanRecord>,
+    /// The placed DEF the corpus run wrote (a corpus variant only).
+    sc_def: Option<PathBuf>,
 }
 
 /// The `initialize_floorplan` shape: aspect ratio and the space between die and core, in um.
@@ -127,12 +132,6 @@ struct Floorplan {
 const PINNED_FLOORPLAN: Floorplan = Floorplan {
     aspect_ratio: 1.0,
     core_space_um: 2.0,
-};
-
-/// The shape `bench corpus pnr` gives `floorplan.init` (same constants, not copies).
-const CORPUS_FLOORPLAN: Floorplan = Floorplan {
-    aspect_ratio: crate::pulp::pnr::FLOORPLAN_ASPECT_RATIO,
-    core_space_um: crate::pulp::pnr::FLOORPLAN_CORE_MARGIN_UM,
 };
 
 /// The newest variant folder of a `bench corpus pnr` sweep for `target` (`sc-pnr-<kit>`) under
@@ -159,6 +158,24 @@ fn latest_variant_dir(pulp_out: &Path, target: &str, variant: &str) -> Result<Pa
     })
 }
 
+/// The floorplan settings the corpus run wrote into its variant folder. Missing, or a knob of
+/// `floorplan.*` among its `--set` arguments (which this command cannot apply), is an error.
+fn read_record(dir: &Path) -> Result<FloorplanRecord> {
+    let file = dir.join(crate::pulp::pnr::KEPT_FLOORPLAN);
+    let text = std::fs::read_to_string(&file).with_context(|| {
+        format!(
+            "cannot read {}: run `cargo xtask bench corpus pnr` again",
+            file.display()
+        )
+    })?;
+    let r: FloorplanRecord =
+        serde_json::from_str(&text).with_context(|| format!("bad {}", file.display()))?;
+    if let Some(s) = r.extra_sets.iter().find(|s| s.starts_with("floorplan.")) {
+        bail!("the corpus run set `{s}`, which `bench ref-pnr` does not apply");
+    }
+    Ok(r)
+}
+
 /// The job of a corpus variant: the netlist and SDC `bench corpus pnr` kept, and the top of
 /// the manifest.
 fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Result<Job> {
@@ -180,11 +197,13 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
             id,
         )?,
     };
-    let (netlist, sdc) = (
-        dir.join(crate::pulp::pnr::KEPT_NETLIST),
-        dir.join(crate::pulp::pnr::KEPT_SDC),
+    let kept = |name: &str| dir.join(name);
+    let (netlist, sdc, def) = (
+        kept(crate::pulp::pnr::KEPT_NETLIST),
+        kept(crate::pulp::pnr::KEPT_SDC),
+        kept(crate::pulp::pnr::KEPT_DEF),
     );
-    for f in [&netlist, &sdc] {
+    for f in [&netlist, &sdc, &def] {
         if !f.is_file() {
             bail!(
                 "{} does not exist: run `cargo xtask bench corpus pnr --variant {id} --kit {kit_name}` first",
@@ -192,13 +211,19 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
             );
         }
     }
+    let record = read_record(&dir)?;
     Ok(Job {
         netlist,
         sdc,
         top: v.top.clone(),
         design: None,
         slug: format!("{id}-{kit_name}"),
-        floorplan: CORPUS_FLOORPLAN,
+        floorplan: Floorplan {
+            aspect_ratio: record.aspect_ratio,
+            core_space_um: record.core_margin_um,
+        },
+        record: Some(record),
+        sc_def: Some(def),
     })
 }
 
@@ -234,6 +259,8 @@ fn pinned_job(root: &Path, name: &str) -> Result<Job> {
         design: Some(name.to_owned()),
         slug: name.to_owned(),
         floorplan: PINNED_FLOORPLAN,
+        record: None,
+        sc_def: None,
     })
 }
 
@@ -328,6 +355,19 @@ const HPWL_PROC: &str = r#"proc sc_report {step} {
   puts "METRIC $step cells [llength [$block getInsts]] hpwl_dbu $total"
 }
 "#;
+
+/// The Tcl script that reads the placed DEF of the corpus run and prints [`HPWL_PROC`]'s line for it.
+fn def_script(files: &KitFiles, def: &Path) -> String {
+    let mut t = String::new();
+    let _ = writeln!(t, "read_lef {}", files.tech_lef.display());
+    for c in &files.cell_lefs {
+        let _ = writeln!(t, "read_lef {}", c.display());
+    }
+    let _ = writeln!(t, "read_def {}", def.display());
+    t.push_str(HPWL_PROC);
+    t.push_str("sc_report sc\n");
+    t
+}
 
 /// The Tcl script: floorplan, global placement, legalisation and detailed placement
 /// \[@openroad-ifp; @openroad-ppl; @openroad-gpl; @openroad-dpl\], then the endpoint report tail
@@ -500,7 +540,13 @@ fn parse_metrics(log: &str) -> Vec<String> {
             match w.as_slice() {
                 ["METRIC", step, "cells", n, "hpwl_dbu", v] if n.parse::<u64>().is_ok() => {
                     let v: f64 = v.parse().ok()?;
-                    Some(format!("OpenROAD after {step}: cells {n}, HPWL {v:.0} dbu"))
+                    let name = match *step {
+                        "global" => "OpenROAD, global placement",
+                        "detailed" => "OpenROAD, detailed placement",
+                        "sc" => "sc placement (placed.def), measured by the same code",
+                        _ => return None,
+                    };
+                    Some(format!("{name}: cells {n}, HPWL {v:.0} dbu"))
                 }
                 _ => None,
             }
@@ -523,6 +569,8 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             design: None,
             slug: top.clone(),
             floorplan: PINNED_FLOORPLAN,
+            record: None,
+            sc_def: None,
         },
         _ => bail!("`bench ref-pnr` needs --design or --netlist, --sdc and --top"),
     };
@@ -532,11 +580,26 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let sc_rev = crate::ref_designs::repo_commit(root);
     let netlist_text = std::fs::read_to_string(&job.netlist)
         .with_context(|| format!("cannot read {}", job.netlist.display()))?;
-    let files = match o.kit {
+    let mut files = match o.kit {
         Kit::Sky130 => sky130_files(root, &netlist_text)?,
         Kit::Asap7 => asap7_files(root)?,
     };
-    let utilisation = setting(o.utilisation, DEFAULT_UTILISATION);
+    let utilisation = if let Some(r) = &job.record {
+        if o.utilisation.is_some() {
+            bail!(
+                "--utilisation is refused with --variant: the corpus run used {}",
+                r.utilisation
+            );
+        }
+        files.site.clone_from(&r.site);
+        files.pin_layers = tech_pin_layers(&files.tech_lef, &r.io_layer)?;
+        Setting {
+            value: r.utilisation,
+            given: true,
+        }
+    } else {
+        setting(o.utilisation, DEFAULT_UTILISATION)
+    };
     let timeout_s = setting(o.timeout_s, DEFAULT_TIMEOUT_S);
     let mem_cap_gib = setting(o.mem_cap_gib, DEFAULT_MEM_CAP_GIB);
     let kit_name = o.kit.name();
@@ -601,6 +664,34 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     for m in parse_metrics(&log) {
         println!("{m}");
     }
+    if let Some(def) = &job.sc_def {
+        let dir = out.join("sc-def");
+        std::fs::create_dir_all(&dir)?;
+        let tcl = dir.join("flow.tcl");
+        std::fs::write(&tcl, def_script(&files, def))?;
+        let argv: Vec<String> = [
+            bin.display().to_string(),
+            "-no_init".to_owned(),
+            "-no_splash".to_owned(),
+            "-exit".to_owned(),
+            tcl.display().to_string(),
+        ]
+        .to_vec();
+        let (m, log) = measure(&exe, &dir, timeout_s.value, mem_cap_gib.value, &argv)?;
+        if m.exit_code != Some(0) {
+            bail!("OpenROAD did not read the placed DEF ({m:?}):\n{log}");
+        }
+        let lines = parse_metrics(&log);
+        if lines.is_empty() {
+            bail!(
+                "no wirelength line in the OpenROAD output for {}:\n{log}",
+                def.display()
+            );
+        }
+        for l in lines {
+            println!("{l}");
+        }
+    }
     if let Some((name, slack)) = worst(&report.slack) {
         println!(
             "{} endpoints; worst slack {name} {slack:.3} ps; placed DEF {}",
@@ -635,6 +726,8 @@ mod tests {
             design: None,
             slug: "top".to_owned(),
             floorplan: PINNED_FLOORPLAN,
+            record: None,
+            sc_def: None,
         }
     }
 
@@ -673,9 +766,8 @@ mod tests {
         LAYER M5\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M5\n\
         LAYER M6\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M6\n";
 
-    /// ASAP7's `M4` is horizontal (the old rule, `io_layer` as vertical and the next layer as
-    /// horizontal, gave `-ver_layers M4`); sky130's `met2` is vertical. A mutation that always
-    /// returns `(next, io_layer)` fails the first assert.
+    /// ASAP7's `M4` is horizontal and sky130's `met2` vertical, so the pair differs by kit. A
+    /// mutation that always returns `(next, io_layer)` fails the first assert.
     #[test]
     fn pin_layers_follow_the_direction_in_the_tech_lef() {
         assert_eq!(
@@ -781,7 +873,10 @@ mod tests {
 
     fn corpus_job() -> Job {
         Job {
-            floorplan: CORPUS_FLOORPLAN,
+            floorplan: Floorplan {
+                aspect_ratio: 1.0,
+                core_space_um: 5.0,
+            },
             ..job()
         }
     }
@@ -797,7 +892,6 @@ mod tests {
             ),
             "{t}"
         );
-        assert_eq!(DEFAULT_UTILISATION, crate::pulp::pnr::FLOORPLAN_UTILISATION);
     }
 
     #[test]
@@ -818,8 +912,8 @@ mod tests {
         assert_eq!(
             parse_metrics(log),
             [
-                "OpenROAD after global: cells 10, HPWL 1234 dbu",
-                "OpenROAD after detailed: cells 10, HPWL 1200 dbu"
+                "OpenROAD, global placement: cells 10, HPWL 1234 dbu",
+                "OpenROAD, detailed placement: cells 10, HPWL 1200 dbu"
             ]
         );
     }
@@ -852,5 +946,50 @@ mod tests {
             e.to_string().contains("bench corpus pnr --variant other"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn the_def_script_reads_the_def_and_measures_it() {
+        let t = def_script(&files(), Path::new("/x/placed.def"));
+        assert!(
+            t.starts_with(
+                "read_lef tech.tlef\nread_lef a.lef\nread_lef b.lef\nread_def /x/placed.def\n"
+            ),
+            "{t}"
+        );
+        assert!(t.ends_with("sc_report sc\n"), "{t}");
+    }
+
+    fn record_dir(json: Option<&str>) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        if let Some(j) = json {
+            std::fs::write(tmp.path().join(crate::pulp::pnr::KEPT_FLOORPLAN), j).unwrap();
+        }
+        tmp
+    }
+
+    const RECORD: &str = r#"{"utilisation":0.5,"aspect_ratio":1.0,"core_margin_um":5.0,"site":"unithd","io_layer":"met2","extra_sets":[]}"#;
+
+    /// The shape comes from the corpus run's record; no record, or a floorplan knob among its
+    /// sets, is refused.
+    #[test]
+    fn the_floorplan_record_is_read_and_missing_or_unapplicable_ones_are_refused() {
+        let r = read_record(record_dir(Some(RECORD)).path()).unwrap();
+        assert_eq!(
+            (r.utilisation, r.core_margin_um, r.site.as_str()),
+            (0.5, 5.0, "unithd")
+        );
+        let e = read_record(record_dir(None).path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("floorplan.json") && e.contains("corpus pnr"),
+            "{e}"
+        );
+        let set = RECORD.replace("\"extra_sets\":[]", "\"extra_sets\":[\"floorplan.x=1\"]");
+        let e = read_record(record_dir(Some(&set)).path())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("floorplan.x=1"), "{e}");
     }
 }

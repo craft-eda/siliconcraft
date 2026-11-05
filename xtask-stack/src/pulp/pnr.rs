@@ -82,13 +82,14 @@ const SYNTH_STEPS: [(&str, &str); 11] = [
 /// `bench/flows/synth-area.toml` does. The last step is named `place_check`, not `check`,
 /// because the synthesis steps already use `check` for `synth.check` and a run directory name
 /// must be unique within a variant.
-const PLACE_STEPS: [(&str, &str); 6] = [
+const PLACE_STEPS: [(&str, &str); 7] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("global", "place.global"),
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
     ("place_check", "place.check"),
+    ("def", "io.write_def"),
 ];
 
 /// The front steps that `synth_area::flow_text` writes from the frontend job (`lib.load`,
@@ -115,6 +116,11 @@ pub(crate) const KEPT_NETLIST: &str = "netlist.v";
 /// `io.read_sdc` step read (the corpus SDC; with the `set_driving_cell` commands dropped on a
 /// kit that lacks their cell).
 pub(crate) const KEPT_SDC: &str = "flow.sdc";
+/// The placed design the flow wrote (`io.write_def` after `place.check`), kept beside the netlist:
+/// the placement `bench ref-pnr --variant` measures with its own wirelength code.
+pub(crate) const KEPT_DEF: &str = "placed.def";
+/// The floorplan settings the run used ([`FloorplanRecord`] as JSON), kept beside the netlist.
+pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
 
 /// The utilisation of `floorplan.init`. There is no published default for utilisation, aspect
 /// ratio or core margin (`crates/sc-app/src/floorplan.rs`); this is the value already used for
@@ -321,10 +327,36 @@ impl Sweep {
     }
 }
 
+/// The floorplan settings of a run, written as `floorplan.json` in the variant folder. `bench ref-pnr
+/// --variant` reads them, so the reference floorplan has the same shape by construction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FloorplanRecord {
+    pub utilisation: f64,
+    pub aspect_ratio: f64,
+    pub core_margin_um: f64,
+    pub site: String,
+    pub io_layer: String,
+    /// The `--set` arguments of the run (`NAME=VALUE`), all knobs of the flow steps.
+    pub extra_sets: Vec<String>,
+}
+
+impl FloorplanRecord {
+    fn new(site: &str, io_layer: &str, extra_sets: &[String]) -> Self {
+        FloorplanRecord {
+            utilisation: FLOORPLAN_UTILISATION,
+            aspect_ratio: FLOORPLAN_ASPECT_RATIO,
+            core_margin_um: FLOORPLAN_CORE_MARGIN_UM,
+            site: site.to_owned(),
+            io_layer: io_layer.to_owned(),
+            extra_sets: extra_sets.to_vec(),
+        }
+    }
+}
+
 /// The `[[step]]` texts of the synthesis steps and the floorplan and placement steps after
-/// them; `sdc` is the constraint file of the variant, `site` and `io_layer` the kit's stage C
-/// knobs, reused for `floorplan.init`.
-fn back_steps(sdc: &Path, site: &str, io_layer: &str) -> Result<String> {
+/// them; `sdc` is the constraint file of the variant, `fp` the floorplan settings.
+fn back_steps(sdc: &Path, fp: &FloorplanRecord) -> Result<String> {
     let mut text = String::new();
     for (path, command) in SYNTH_STEPS {
         let params = if command == "io.write_verilog" {
@@ -340,15 +372,16 @@ fn back_steps(sdc: &Path, site: &str, io_layer: &str) -> Result<String> {
     for (path, command) in PLACE_STEPS {
         let params = match command {
             "floorplan.init" => serde_json::json!({
-                "utilisation": FLOORPLAN_UTILISATION,
-                "aspect_ratio": FLOORPLAN_ASPECT_RATIO,
-                "core_margin_um": FLOORPLAN_CORE_MARGIN_UM,
-                "site": site,
-                "io_layer": io_layer,
+                "utilisation": fp.utilisation,
+                "aspect_ratio": fp.aspect_ratio,
+                "core_margin_um": fp.core_margin_um,
+                "site": fp.site,
+                "io_layer": fp.io_layer,
             }),
             "place.global" => serde_json::json!({"init": "center"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "place.check" => serde_json::json!({"require": "legal"}),
+            "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8"}),
             _ => serde_json::json!({}),
         };
         text += &crate::corpus::step_text(path, command, &params)?;
@@ -532,7 +565,16 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     };
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;
-    let back = back_steps(&sdc, &env.stage_c_kit.site, &env.stage_c_kit.io_layer)?;
+    let fp = FloorplanRecord::new(
+        &env.stage_c_kit.site,
+        &env.stage_c_kit.io_layer,
+        &env.o.extra_sets,
+    );
+    std::fs::write(
+        work.join(KEPT_FLOORPLAN),
+        serde_json::to_string_pretty(&fp)? + "\n",
+    )?;
+    let back = back_steps(&sdc, &fp)?;
     let flow_text = flow_text(&job, env.sclibs, &back)?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
@@ -717,6 +759,16 @@ fn checkpoint_mismatch(all: &[&str], a: &Path, b: &Path) -> Option<String> {
     )
 }
 
+/// True when two files differ in bytes, or one can be read and the other cannot. Two files that
+/// neither run wrote are equal.
+fn file_differs(a: &Path, b: &Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(x), Ok(y)) => x != y,
+        (Err(_), Err(_)) => false,
+        _ => true,
+    }
+}
+
 /// The reason the two runs of the flow disagree, when they do: one run finished and the other
 /// did not, both failed but at different steps, the cells or the HPWL differ, or a checkpoint
 /// hash differs among the steps both runs finished. Two runs that failed at the same step are
@@ -751,26 +803,23 @@ fn compare_runs(
             a.hpwl_dbu, b.hpwl_dbu
         ));
     }
-    if let (Ok(x), Ok(y)) = (
-        std::fs::read(a_dir.join("out/netlist.v")),
-        std::fs::read(b_dir.join("out/netlist.v")),
-    ) && x != y
-    {
-        return Some("the netlist differs at 1 and N threads".to_owned());
+    for (name, what) in [(KEPT_NETLIST, "netlist"), (KEPT_DEF, "placed DEF")] {
+        if file_differs(&a_dir.join("out").join(name), &b_dir.join("out").join(name)) {
+            return Some(format!("the {what} differs at 1 and N threads"));
+        }
     }
     checkpoint_mismatch(all, a_dir, b_dir)
         .map(|step| format!("checkpoint hash of `{step}` differs at 1 and N threads"))
 }
 
-/// Copies the netlist the kept run wrote (`<kept>/out/netlist.v`) to `work/netlist.v`, where
-/// `clean_kept` does not delete it. `Ok(false)` when the run wrote none (it failed before the
-/// `verilog` step).
-fn keep_netlist(kept: &Path, work: &Path) -> std::io::Result<bool> {
-    let from = kept.join("out/netlist.v");
+/// Copies a file the kept run wrote (`<kept>/out/<name>`) to `work/<name>`, where `clean_kept` does
+/// not delete it. `Ok(false)` when the run wrote none (it failed before that step).
+fn keep_output(kept: &Path, work: &Path, name: &str) -> std::io::Result<bool> {
+    let from = kept.join("out").join(name);
     if !from.is_file() {
         return Ok(false);
     }
-    std::fs::copy(from, work.join(KEPT_NETLIST))?;
+    std::fs::copy(from, work.join(name))?;
     Ok(true)
 }
 
@@ -805,9 +854,9 @@ fn run_dirs(work: &Path, threads: u32, compare: bool) -> Vec<(u32, PathBuf)> {
     }
 }
 
-/// Runs one variant through the flow at 1 thread and, when `env.o.threads` is more than 1, at
-/// that thread count too; compares the two runs; keeps the checkpoint of the kept run (the
-/// last one) and deletes the rest.
+/// Runs one variant through the flow at `env.o.threads` (and, with `env.o.compare`, at 1 thread
+/// first, comparing the two runs); keeps the checkpoint and the written files of the last run
+/// and deletes the rest.
 #[allow(
     clippy::too_many_lines,
     reason = "the setup, the two runs, the determinism check and the row in one place"
@@ -862,8 +911,10 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .flatten();
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
-    if let Err(e) = keep_netlist(&dirs[kept].1, &work) {
-        println!("{}: cannot keep the netlist: {e}", v.id);
+    for name in [KEPT_NETLIST, KEPT_DEF] {
+        if let Err(e) = keep_output(&dirs[kept].1, &work, name) {
+            println!("{}: cannot keep {name}: {e}", v.id);
+        }
     }
     // No step name is the empty string, so this clears every `run-*` folder (and `out/`) of
     // the kept run when none of its steps finished.
@@ -1014,6 +1065,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
         bail!("--set run.threads is refused: the thread count is the option --threads");
     }
+    if o.compare && o.threads < 2 {
+        bail!("pnr-determinism compares 1 thread with N threads: --threads must be 2 or more");
+    }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
     }
@@ -1154,6 +1208,7 @@ mod tests {
                 "legalize",
                 "detailed",
                 "place_check",
+                "def",
             ]
         );
     }
@@ -1178,7 +1233,11 @@ mod tests {
 
     #[test]
     fn floorplan_init_gets_the_corpus_utilisation_and_the_kit_site_and_layer() {
-        let text = back_steps(Path::new("/x/default.sdc"), "unithd", "met2").unwrap();
+        let text = back_steps(
+            Path::new("/x/default.sdc"),
+            &FloorplanRecord::new("unithd", "met2", &[]),
+        )
+        .unwrap();
         let floor = text
             .split("[[step]]")
             .find(|s| s.contains("floorplan.init"))
@@ -1591,11 +1650,11 @@ mod tests {
         let (run, work) = (tmp.path().join("t1"), tmp.path().to_path_buf());
         std::fs::create_dir_all(run.join("out")).unwrap();
         assert!(
-            !keep_netlist(&run, &work).unwrap(),
+            !keep_output(&run, &work, KEPT_NETLIST).unwrap(),
             "no netlist written yet"
         );
         std::fs::write(run.join("out/netlist.v"), b"module m;\nendmodule\n").unwrap();
-        assert!(keep_netlist(&run, &work).unwrap());
+        assert!(keep_output(&run, &work, KEPT_NETLIST).unwrap());
         clean_kept(&run, "");
         assert!(!run.join("out").exists());
         assert_eq!(
@@ -1616,5 +1675,64 @@ mod tests {
         );
         assert_eq!(run_dirs(w, 1, true), [(1, PathBuf::from("/w/t1"))]);
         assert_eq!(run_dirs(w, 1, false), [(1, PathBuf::from("/w/t1"))]);
+    }
+
+    /// A file that one run wrote and the other did not is a difference, not a skipped check.
+    #[test]
+    fn compare_runs_flags_a_file_only_one_run_wrote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+        for d in [&a_dir, &b_dir] {
+            std::fs::create_dir_all(d.join("out")).unwrap();
+        }
+        let a = outcome(None, Some(1), Some(1.0));
+        let b = outcome(None, Some(1), Some(1.0));
+        assert_eq!(compare_runs(&steps(), &a, &a_dir, &b, &b_dir), None);
+        std::fs::write(a_dir.join("out/netlist.v"), "x").unwrap();
+        assert_eq!(
+            compare_runs(&steps(), &a, &a_dir, &b, &b_dir),
+            Some("the netlist differs at 1 and N threads".to_owned())
+        );
+        std::fs::write(b_dir.join("out/netlist.v"), "x").unwrap();
+        std::fs::write(b_dir.join("out/placed.def"), "d").unwrap();
+        assert_eq!(
+            compare_runs(&steps(), &a, &a_dir, &b, &b_dir),
+            Some("the placed DEF differs at 1 and N threads".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_determinism_check_refuses_one_thread() {
+        let o = Options {
+            variants: Vec::new(),
+            max_cells: 1,
+            max_size: "1".into(),
+            cpu_limit_s: 1,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: true,
+            extra_sets: Vec::new(),
+        };
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");
+    }
+
+    /// The flow text takes the floorplan from the record, which is what `ref-pnr` reads.
+    #[test]
+    fn the_floorplan_record_is_what_floorplan_init_gets() {
+        let mut fp = FloorplanRecord::new("unithd", "met2", &["a=1".to_owned()]);
+        fp.utilisation = 0.7;
+        let text = back_steps(Path::new("/x/s.sdc"), &fp).unwrap();
+        assert!(text.contains("utilisation = 0.7"), "{text}");
+        let json = serde_json::to_string(&fp).unwrap();
+        assert_eq!(serde_json::from_str::<FloorplanRecord>(&json).unwrap(), fp);
+        assert!(
+            text.contains("path = \"def\"") && text.contains("out/placed.def"),
+            "{text}"
+        );
     }
 }
