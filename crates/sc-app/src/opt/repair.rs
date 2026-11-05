@@ -489,6 +489,10 @@ pub(super) fn repair(
     loop {
         round += 1;
         let phase = ctx.env.live.phase("repair");
+        ctx.env
+            .live
+            .progress(u64::from(round), u64::from(inp.rounds) + 1);
+        let timing = ctx.env.live.phase("timing");
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let Some(libs) = design.libs.as_deref() else {
@@ -506,7 +510,10 @@ pub(super) fn repair(
             inp.fanout_fallback,
             &ctx.env.job,
         )?;
+        drop(timing);
+        let rules = ctx.env.live.phase("rules");
         let rep = tm.design_rules(DrcNets::All)?;
+        drop(rules);
         let counts = DrcCounts::of(&rep);
         if round == 1 && inp.first_notes {
             for n in timer_notes {
@@ -587,7 +594,9 @@ pub(super) fn repair(
             created: &st.created,
             ids: inp.ids,
         };
+        let propose_phase = ctx.env.live.phase("propose");
         let props = try_map(&work, |_, (v, job)| propose(&env, v, job))?;
+        drop(propose_phase);
         // A tree that gave nothing is not asked for again, and its notes come once.
         let n_nets = u64::from(design.nets.len());
         let mut live: Vec<(CommitKey, Prop, Claims)> = Vec::new();
@@ -631,7 +640,9 @@ pub(super) fn repair(
                 (k, (p, c, d))
             })
             .collect();
+        let resolve = ctx.env.live.phase("resolve");
         let won = commit_round(dense, all.len(), |(_, _, d)| d.as_slice())?.won;
+        drop(resolve);
         let won = drop_read_conflicts(won.into_iter().map(|(p, c, _)| (p, c)).collect());
         for k in tried {
             st.buffered.insert(k);
@@ -700,6 +711,7 @@ pub(super) fn repair(
         }
         plans.sort_by_key(|p| p.net);
         resizes.sort_by_key(|r| r.inst);
+        let edit = ctx.env.live.phase("edit");
         let mut names = Names::scan(design, &touched);
         let mut txn = ctx.db.begin();
         let applied = match apply(&mut txn, libs, &mut names, &plans, &resizes) {
@@ -714,6 +726,7 @@ pub(super) fn repair(
             return Err(e);
         }
         let _ = txn.commit("opt.buffer");
+        drop(edit);
         st.commits += 1;
         for n in notes {
             ctx.env.emit(n);

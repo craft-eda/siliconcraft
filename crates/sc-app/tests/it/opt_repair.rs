@@ -421,3 +421,94 @@ fn a_failure_after_a_commit_takes_the_commits_back() {
         "no budget stopped the run after a commit (last {budget})"
     );
 }
+
+/// Collects the live events of a step.
+#[derive(Default)]
+struct Events(std::sync::Mutex<Vec<sc_api::live::LiveEvent>>);
+
+impl sc_api::live::LiveListener for Events {
+    fn live(&self, e: &sc_api::live::LiveEvent) {
+        self.0.lock().unwrap().push(e.clone());
+    }
+}
+
+/// Runs `opt.buffer` on `overloaded()` with a live handle that has the phases of the command
+/// and returns the opened phase paths (`a/b`) and the progress events `(unit, done, total)`.
+fn live_of(threshold: i64) -> (Vec<String>, Vec<(String, u64, u64)>) {
+    use sc_api::live::{Live, LiveEvent};
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &overloaded(), threshold, "");
+    let meta = reg.command("opt.buffer").unwrap().meta();
+    let sink = std::sync::Arc::new(Events::default());
+    c.env.live = Live::new(sink.clone(), "s".into(), meta.phases)
+        .with_optional(meta.optional_phases)
+        .with_units(meta.progress);
+    call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let events = sink.0.lock().unwrap().clone();
+    let phases = events
+        .iter()
+        .filter_map(|e| match e {
+            LiveEvent::Phase {
+                path, begin: true, ..
+            } => Some(path.join("/")),
+            _ => None,
+        })
+        .collect();
+    let progress = events
+        .iter()
+        .filter_map(|e| match e {
+            LiveEvent::Progress {
+                unit, done, total, ..
+            } => Some((unit.clone(), *done, *total)),
+            _ => None,
+        })
+        .collect();
+    (phases, progress)
+}
+
+#[test]
+fn the_tree_building_shows_its_phases_and_nets_live() {
+    let (phases, progress) = live_of(5);
+    let trees: Vec<&str> = phases
+        .iter()
+        .map(String::as_str)
+        .take_while(|p| *p != "repair")
+        .filter(|p| p.starts_with("build"))
+        .collect();
+    assert_eq!(
+        trees,
+        ["build", "build/timing", "build/classify", "build/trees"],
+        "{phases:?}"
+    );
+    assert!(
+        progress.contains(&("nets".to_owned(), 1, 1)),
+        "{progress:?}"
+    );
+}
+
+#[test]
+fn a_repair_round_shows_its_phases_and_its_number_live() {
+    let (phases, progress) = live_of(1000);
+    let first: Vec<&str> = phases
+        .iter()
+        .map(String::as_str)
+        .skip_while(|p| *p != "repair")
+        .collect();
+    assert!(
+        first.starts_with(&[
+            "repair",
+            "repair/timing",
+            "repair/rules",
+            "repair/propose",
+            "repair/resolve",
+            "repair/edit",
+        ]),
+        "{phases:?}"
+    );
+    let rounds: Vec<_> = progress.iter().filter(|p| p.0 == "rounds").collect();
+    assert_eq!(
+        rounds,
+        [&("rounds".to_owned(), 1, 5), &("rounds".to_owned(), 2, 5)],
+        "{progress:?}"
+    );
+}

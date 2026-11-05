@@ -182,8 +182,13 @@ params = {}
             "KRN0003",
         ])
         .with_phases(&["build", "verify", "commit", "repair"])
-        .with_optional_phases(&["trial", "density", "global", "mlg", "filler", "cgp"])
+        .with_optional_phases(&[
+            "trial", "density", "global", "mlg", "filler", "cgp", "timing", "classify", "trees",
+            "rules", "propose", "resolve", "edit",
+        ])
         .with_progress(&[
+            ("trees", "nets"),
+            ("repair", "rounds"),
             ("global", "iterations"),
             ("filler", "iterations"),
             ("cgp", "iterations"),
@@ -433,6 +438,7 @@ fn trees(
     let ov = st.overlay.clone();
     // The timer, the selection and the trees.
     let build = ctx.env.live.phase("build");
+    let timing = ctx.env.live.phase("timing");
     let (tm, notes) = timer(snap, ov.clone(), tk2, wk, hk2, t.fallback, &ctx.env.job)?;
     for n in notes {
         ctx.env.emit(n);
@@ -447,6 +453,7 @@ fn trees(
     } else {
         Vec::new()
     };
+    drop(timing);
     let tm = tm;
     let (bufs, buf_notes) = buffer_list(&tm, libs, ids);
     for n in buf_notes {
@@ -467,6 +474,7 @@ fn trees(
         slacks: &slacks,
     };
     let ix = tm.drc_index();
+    let classify = ctx.env.live.phase("classify");
     let threshold = usize::try_from(hk.threshold).unwrap_or(usize::MAX);
     let mut jobs: Vec<NetJob> = Vec::new();
     for n in 0..tm.net_count() {
@@ -493,15 +501,20 @@ fn trees(
     }
     drop(ix);
     jobs.sort_by_key(|j| j.root);
+    drop(classify);
     let model = TimerModel {
         timer: &tm,
         lumped: logical || !tm.has_wire_model(),
     };
     let bknobs = t.knobs(tm.dbu_per_um(), true);
+    let trees_phase = ctx.env.live.phase("trees");
+    let ticks = Ticks::new(&ctx.env.live, jobs.len());
     let builds = try_map(&jobs, |_, job| {
+        let _tick = ticks.tick();
         let input = source.input(job, &bufs, &model, bknobs)?;
         build_net(&input)
     })?;
+    drop(trees_phase);
     drop(build);
     // Plans in net order, and the notes.
     let mut plans = Vec::new();
@@ -649,6 +662,45 @@ fn record(ctx: &mut Ctx, o: &BufferOut) {
                 c.capacitance,
             );
             count(ctx, &format!("opt.buffer.{when}.fanout"), c.fanout);
+        }
+    }
+}
+
+/// Counts the nets whose tree is built, from any thread, and reports about every 1 % to the
+/// live handle. Most ticks only add to an atomic: `Live::progress` (a lock) is called about
+/// 100 times, and the count does not touch any result.
+struct Ticks<'a> {
+    live: &'a sc_api::live::Live,
+    done: std::sync::atomic::AtomicU64,
+    total: u64,
+    step: u64,
+}
+
+impl<'a> Ticks<'a> {
+    fn new(live: &'a sc_api::live::Live, total: usize) -> Self {
+        let total = total as u64;
+        Ticks {
+            live,
+            done: std::sync::atomic::AtomicU64::new(0),
+            total,
+            step: (total / 100).max(1),
+        }
+    }
+
+    /// Counts the net when the guard drops.
+    fn tick(&self) -> Tick<'_, 'a> {
+        Tick(self)
+    }
+}
+
+struct Tick<'t, 'a>(&'t Ticks<'a>);
+
+impl Drop for Tick<'_, '_> {
+    fn drop(&mut self) {
+        let t = self.0;
+        let n = t.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_multiple_of(t.step) || n == t.total {
+            t.live.progress(n, t.total);
         }
     }
 }
