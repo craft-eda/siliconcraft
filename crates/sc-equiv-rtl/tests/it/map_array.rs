@@ -51,6 +51,19 @@ fn top(m: &Model) -> &Module {
     &m.modules[m.top.index()]
 }
 
+/// The constant that an `Op::Const` node of `m` drives the signal `s` with: `Reg::async_rst`
+/// holds its value as a signal (since #858).
+fn const_of(m: &Module, s: SigId) -> Bits4 {
+    m.nodes
+        .iter()
+        .find(|n| n.out == s)
+        .and_then(|n| match &n.op {
+            Op::Const(b) => Some(b.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sig {s:?} is not driven by a constant"))
+}
+
 fn bin(v: u32, w: usize) -> String {
     (0..w)
         .rev()
@@ -666,9 +679,9 @@ fn register_array_per_element() {
         ["rf[0][7:0]", "rf[1][7:0]", "rf[2][7:0]", "rf[3][7:0]"]
     );
     for r in &t.regs {
-        let (_, level, value) = r.async_rst.clone().expect("async reset");
+        let (_, level, value) = r.async_rst.expect("async reset");
         assert_eq!(level, Level::Low);
-        assert_eq!(value, Bits4::repeat(Bit4::Zero, 8));
+        assert_eq!(const_of(t, value), Bits4::repeat(Bit4::Zero, 8));
         assert_eq!(t.sigs[r.q.index()].width, 8);
     }
     let w = |rst: &'static str, we: &'static str, wa: &'static str, ra: &'static str| {

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::Encoding;
-use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, SigId};
+use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
@@ -57,6 +57,21 @@ fn port(m: &Module, name: &str, dir: Dir) -> SigId {
         .find(|p| p.dir == dir && p.name.pieces[0].prefix == name)
         .unwrap_or_else(|| panic!("no port {name}"))
         .sig
+}
+
+/// The constant that an `Op::Const` node of `m` drives the signal `s` with: `Reg::async_rst`
+/// holds its value as a signal (since #858, so a library flip-flop with both `clear` and
+/// `preset` can compute it from the two controls), and every value this crate's mapper builds
+/// is a plain constant wrapped in one such node.
+fn const_of(m: &Module, s: SigId) -> Bits4 {
+    m.nodes
+        .iter()
+        .find(|n| n.out == s)
+        .and_then(|n| match &n.op {
+            Op::Const(b) => Some(b.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sig {s:?} is not driven by a constant"))
 }
 
 fn bits(s: &str) -> Vec<Bit4> {
@@ -322,10 +337,10 @@ fn async_reset_pattern_is_async_rst() {
     let r = &t.regs[0];
     assert_eq!(r.edge, Edge::Pos);
     assert_eq!(r.clk, port(t, "clk_i", Dir::In));
-    let (sig, level, value) = r.async_rst.clone().expect("async reset");
+    let (sig, level, value) = r.async_rst.expect("async reset");
     assert_eq!(sig, port(t, "rst_ni", Dir::In));
     assert_eq!(level, Level::Low);
-    assert_eq!(value, Bits4::new(bits("0101")));
+    assert_eq!(const_of(t, value), Bits4::new(bits("0101")));
     assert!(r.en.is_none() && r.sync_rst.is_none());
     // The reset shows in its own step (9.2.2.4); before the first reset the register is x.
     let got = run(
@@ -358,10 +373,9 @@ fn async_reset_forms() {
     ];
     for (r, (edge, rst, level, v)) in t.regs.iter().zip(want) {
         assert_eq!(r.edge, edge);
-        assert_eq!(
-            r.async_rst,
-            Some((port(t, rst, Dir::In), level, Bits4::new(bits(v))))
-        );
+        let (s, l, value) = r.async_rst.expect("async reset");
+        assert_eq!((s, l), (port(t, rst, Dir::In), level));
+        assert_eq!(const_of(t, value), Bits4::new(bits(v)));
     }
 }
 
@@ -374,9 +388,9 @@ fn reset_branch_equal_arms_is_constant() {
         .regs
         .iter()
         .map(|r| {
-            let (s, l, v) = r.async_rst.clone().expect("async reset");
+            let (s, l, v) = r.async_rst.expect("async reset");
             assert_eq!((s, l), (port(t, "rst", Dir::In), Level::High));
-            v
+            const_of(t, v)
         })
         .collect();
     assert_eq!(vals, [Bits4::new(bits("1001")), Bits4::new(bits("0110"))]);
@@ -400,7 +414,7 @@ fn reset_branch_unique_no_match_is_dont_care() {
     let vals: Vec<_> = t
         .regs
         .iter()
-        .map(|r| r.async_rst.clone().expect("async reset").2)
+        .map(|r| const_of(t, r.async_rst.expect("async reset").2))
         .collect();
     assert_eq!(vals, [Bits4::new(bits("0101")), Bits4::new(bits("0111"))]);
 }
@@ -410,10 +424,10 @@ fn reset_branch_unassigned_bit_holds() {
     let m = ok("ff_rst_hold");
     let t = top(&m);
     // w_q: bits 3:0 reset to 6, bits 7:4 hold; k_q: the last assignment wins.
-    let resets: Vec<_> = t.regs.iter().filter_map(|r| r.async_rst.clone()).collect();
+    let resets: Vec<_> = t.regs.iter().filter_map(|r| r.async_rst).collect();
     assert_eq!(resets.len(), 2);
-    assert_eq!(resets[0].2, Bits4::new(bits("0110")));
-    assert_eq!(resets[1].2, Bits4::new(bits("0010")));
+    assert_eq!(const_of(t, resets[0].2), Bits4::new(bits("0110")));
+    assert_eq!(const_of(t, resets[1].2), Bits4::new(bits("0010")));
     let held: Vec<_> = t.regs.iter().filter(|r| r.async_rst.is_none()).collect();
     assert_eq!(held.len(), 1);
     // The held bits are enabled while the reset is inactive: the enable is the active-low reset.
@@ -464,8 +478,8 @@ fn reset_branch_different_arms_is_eqv0126() {
 fn reset_branch_with_loop() {
     let m = ok("ff_rst_loop");
     let t = top(&m);
-    let (_, _, v) = t.regs[0].async_rst.clone().expect("async reset");
-    assert_eq!(v.width(), 8);
+    let (_, _, v) = t.regs[0].async_rst.expect("async reset");
+    assert_eq!(t.sigs[v.index()].width, 8);
     let got = run(
         &m,
         "clk",
@@ -643,11 +657,18 @@ fn reset_value_bit_flipped_differs() {
     let m = ok("ff_async");
     let mut bad = m.clone();
     let top_id = bad.top.index();
-    let reg = &mut bad.modules[top_id].regs[0];
-    let (s, l, v) = reg.async_rst.clone().unwrap();
-    let mut b = v.bits().to_vec();
+    let v = bad.modules[top_id].regs[0].async_rst.unwrap().2;
+    let node = bad.modules[top_id]
+        .nodes
+        .iter_mut()
+        .find(|n| n.out == v)
+        .expect("the reset value is driven by a node");
+    let Op::Const(bits) = &mut node.op else {
+        panic!("the reset value is not a constant");
+    };
+    let mut b = bits.bits().to_vec();
     b[1] = Bit4::One;
-    reg.async_rst = Some((s, l, Bits4::new(b)));
+    *bits = Bits4::new(b);
     let steps: &[&[(&str, &str)]] = &[&[("rst_ni", "0")], &[("rst_ni", "0")]];
     let good = col(&run(&m, "clk_i", steps), "q_o");
     let flipped = col(&run(&bad, "clk_i", steps), "q_o");

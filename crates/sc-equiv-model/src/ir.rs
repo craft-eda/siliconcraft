@@ -429,8 +429,13 @@ pub struct Reg {
     pub en: Option<SigId>,
     /// A synchronous reset (1 bit) and the value it loads.
     pub sync_rst: Option<(SigId, Bits4)>,
-    /// An asynchronous reset (1 bit), its active level and the value it loads.
-    pub async_rst: Option<(SigId, Level, Bits4)>,
+    /// An asynchronous reset (1 bit), its active level and the signal of the value it loads (as
+    /// wide as `q`). Usually a constant, but a library cell with both `clear` and `preset`
+    /// computes it from the two controls and the cell's Liberty `clear_preset_var1`/`var2`
+    /// attributes (`cells::functional_module`), because the value depends on which control is
+    /// active, not on `d` or `q`: a self-reference through `q` would make the merge of
+    /// [`crate::seq::lower_async`] a cycle, so the value signal must not read `q`.
+    pub async_rst: Option<(SigId, Level, SigId)>,
     /// The documented initial value.
     pub init: Option<Bits4>,
     /// The stored value.

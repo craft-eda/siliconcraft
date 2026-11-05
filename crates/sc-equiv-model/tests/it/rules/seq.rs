@@ -262,7 +262,8 @@ pub fn check_async_reset_visible_in_active_step(rules: &Rules) -> Res {
     let rst = b.input("rst", 1);
     let (r, q) = b.reg(clk, d, 2);
     b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
-    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 2)));
+    let v = b.konst(Bits4::from_u64(2, 2));
+    b.0.regs[r].async_rst = Some((rst, Level::High, v));
     b.output("q", q);
     let m = model(vec![b.0]);
     // (d, rst) per step. Step 1: rst is 1 while the stored value is 1: q shows 2 at once.
@@ -285,7 +286,8 @@ pub fn check_async_reset_visible_in_active_step(rules: &Rules) -> Res {
     let rst = b2.input("rst", 1);
     let (r, q) = b2.reg(clk, d, 2);
     b2.0.regs[r].init = Some(Bits4::from_u64(2, 0));
-    b2.0.regs[r].async_rst = Some((rst, Level::Low, Bits4::from_u64(2, 2)));
+    let v2 = b2.konst(Bits4::from_u64(2, 2));
+    b2.0.regs[r].async_rst = Some((rst, Level::Low, v2));
     b2.output("q", q);
     let m2 = model(vec![b2.0]);
     let steps = [(1, true), (1, false), (3, true)].map(|(d, r)| cat(&[bits(2, d), vec![r]]));
@@ -341,7 +343,8 @@ pub fn check_async_reset_x_merges(rules: &Rules) -> Res {
     let rst = b.node(Op::And, &[x, a], 1);
     let (r, q) = b.reg(clk, d, 2);
     b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
-    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 1)));
+    let v = b.konst(Bits4::from_u64(2, 1));
+    b.0.regs[r].async_rst = Some((rst, Level::High, v));
     b.output("q", q);
     let m = model(vec![b.0]);
     let steps =
@@ -1257,7 +1260,8 @@ pub fn check_x_label_on_async_reset_output_is_eqv0311(rules: &Rules) -> Res {
     let rst = b.input("rst", 1);
     let (r, q) = b.reg(clk, d, 2);
     b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
-    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 1)));
+    let v = b.konst(Bits4::from_u64(2, 1));
+    b.0.regs[r].async_rst = Some((rst, Level::High, v));
     let label = b.konst(Bits4::new(vec![Bit4::One, Bit4::X]));
     let one = b.konst(Bits4::from_u64(1, 1));
     let zero = b.konst(Bits4::from_u64(1, 0));
@@ -1282,7 +1286,7 @@ pub fn check_x_label_on_async_reset_output_is_eqv0311(rules: &Rules) -> Res {
     has(
         &found,
         "EQV0311",
-        "node 3 (Select) in the top module has a label 0 with an x or z at bit 1",
+        "node 4 (Select) in the top module has a label 0 with an x or z at bit 1",
     )
 }
 
@@ -1295,7 +1299,8 @@ pub fn check_node_reads_async_reset_output(rules: &Rules) -> Res {
     let rst = b.input("rst", 1);
     let (r, q) = b.reg(clk, d, 2);
     b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
-    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 2)));
+    let v = b.konst(Bits4::from_u64(2, 2));
+    b.0.regs[r].async_rst = Some((rst, Level::High, v));
     let y = b.node(Op::Not, &[q], 2);
     b.output("y", y);
     let m = model(vec![b.0]);
@@ -1316,6 +1321,7 @@ pub fn check_async_reset_loop_is_eqv0322(rules: &Rules) -> Res {
     let d = b.input("d", 1);
     let q = b.sig(1);
     let rst = b.node(Op::Not, &[q], 1);
+    let v = b.konst(Bits4::from_u64(1, 1));
     b.0.regs.push(Reg {
         name: RegName(vec![]),
         clk,
@@ -1323,7 +1329,7 @@ pub fn check_async_reset_loop_is_eqv0322(rules: &Rules) -> Res {
         d,
         en: None,
         sync_rst: None,
-        async_rst: Some((rst, Level::High, Bits4::from_u64(1, 1))),
+        async_rst: Some((rst, Level::High, v)),
         init: None,
         q,
     });
@@ -1384,7 +1390,8 @@ pub fn check_async_reset_beats_a_closed_gate(rules: &Rules) -> Res {
     let g = gate(&mut b, clk, en);
     let (r, q) = b.reg(g, d, 2);
     b.0.regs[r].init = Some(Bits4::from_u64(2, 0));
-    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 3)));
+    let v = b.konst(Bits4::from_u64(2, 3));
+    b.0.regs[r].async_rst = Some((rst, Level::High, v));
     b.output("q", q);
     let m = model(vec![b.0]);
     let steps = [(false, 1, false), (false, 1, true), (false, 1, false)]
@@ -1611,7 +1618,8 @@ pub fn check_z_on_async_reset_names_the_register(rules: &Rules) -> Res {
     let d = b.input("d", 1);
     let rst = b.konst(Bits4::repeat(Bit4::Z, 1));
     let (r, q) = b.reg(clk, d, 1);
-    b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(1, 0)));
+    let v = b.konst(Bits4::from_u64(1, 0));
+    b.0.regs[r].async_rst = Some((rst, Level::High, v));
     b.output("q", q);
     let m = model(vec![b.0]);
     let nets = clock_nets_with(&m, &pos("clk"), rules).map_err(|d| fmt(&d))?;
@@ -1828,7 +1836,10 @@ pub fn check_z_in_reset_values_and_init(rules: &Rules) -> Res {
         let (r, q) = b.reg(clk, zero, 1);
         match which {
             0 => b.0.regs[r].sync_rst = Some((zero, z)),
-            1 => b.0.regs[r].async_rst = Some((zero, Level::High, z)),
+            1 => {
+                let v = b.konst(z);
+                b.0.regs[r].async_rst = Some((zero, Level::High, v));
+            }
             _ => b.0.regs[r].init = Some(z),
         }
         b.output("q", q);
@@ -1841,7 +1852,7 @@ pub fn check_z_in_reset_values_and_init(rules: &Rules) -> Res {
         ),
         (
             1,
-            "register 0 in the top module: the asynchronous reset value has a z at bit 0",
+            "register 0 in the top module: the asynchronous reset value may be z at bit 0",
         ),
         (
             2,

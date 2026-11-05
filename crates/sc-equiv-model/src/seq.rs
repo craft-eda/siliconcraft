@@ -444,8 +444,9 @@ fn map_reg(r: &mut crate::ir::Reg, f: &impl Fn(SigId) -> SigId) {
     if let Some((s, _)) = &mut r.sync_rst {
         *s = f(*s);
     }
-    if let Some((s, _, _)) = &mut r.async_rst {
+    if let Some((s, _, v)) = &mut r.async_rst {
         *s = f(*s);
+        *v = f(*v);
     }
 }
 
@@ -554,7 +555,7 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
 fn lower_async(flat: &mut Flat) {
     flat.reg_mux = vec![None; flat.module.regs.len()];
     for i in 0..flat.module.regs.len() {
-        let Some((rst, level, value)) = flat.module.regs[i].async_rst.clone() else {
+        let Some((rst, level, value)) = flat.module.regs[i].async_rst else {
             continue;
         };
         let q = flat.module.regs[i].q;
@@ -568,14 +569,17 @@ fn lower_async(flat: &mut Flat) {
             SigId(u32::try_from(flat.module.sigs.len() - 1).unwrap_or(u32::MAX))
         };
         let stored = sig(flat, w);
-        let rv = sig(flat, w);
+        // `value` is already a signal, driven by whatever `Reg::async_rst` records (a constant
+        // for a single control, a small combinational mux of the two controls and the cell's
+        // Liberty attributes for a library flip-flop with both `clear` and `preset`): no node
+        // is built for it here, unlike `sel` and `mux` below.
+        let rv = value;
         let node = |flat: &mut Flat, op: Op, args: Vec<SigId>, out: SigId| {
             flat.module.nodes.push(Node { op, args, out });
             flat.node_org.push(org);
             flat.node_kind.push(NodeKind::AsyncReset(i));
             flat.module.nodes.len() - 1
         };
-        node(flat, Op::Const(value), Vec::new(), rv);
         let sel = match level {
             Level::High => rst,
             Level::Low => {
@@ -764,7 +768,7 @@ fn z_on_inputs(
             report(const_z(v), "synchronous reset value has a z", &who);
         }
         if let Some((_, _, v)) = &r.async_rst {
-            report(const_z(v), "asynchronous reset value has a z", &who);
+            report(sig_z(*v), "asynchronous reset value may be z", &who);
         }
         if let Some(v) = &r.init {
             report(const_z(v), "initial value has a z", &who);

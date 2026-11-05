@@ -776,7 +776,7 @@ fn x_reach_from(m: &Module, only: Option<usize>) -> Reach {
                     bits(&sig, m, *s).iter().any(|x| *x) || !v.is_two_valued()
                 })
                 || r.async_rst.as_ref().is_some_and(|(s, _, v)| {
-                    bits(&sig, m, *s).iter().any(|x| *x) || !v.is_two_valued()
+                    bits(&sig, m, *s).iter().any(|x| *x) || bits(&sig, m, *v).iter().any(|x| *x)
                 });
             for k in 0..w {
                 let nb = b[k] || d[k] || ctl;

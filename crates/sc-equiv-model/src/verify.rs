@@ -88,8 +88,13 @@ fn uses(module: &Module) -> Vec<Use> {
         if let Some((s, _)) = &r.sync_rst {
             add(*s, UseKind::Read, format!("{label} synchronous reset"));
         }
-        if let Some((s, _, _)) = &r.async_rst {
+        if let Some((s, _, v)) = &r.async_rst {
             add(*s, UseKind::Read, format!("{label} asynchronous reset"));
+            add(
+                *v,
+                UseKind::Read,
+                format!("{label} asynchronous reset value"),
+            );
         }
         add(r.q, UseKind::Drive, label);
     }
@@ -572,12 +577,7 @@ fn check_widths(m: &Model, module: &Module, diags: &mut Vec<Diagnostic>) {
         }
         if let Some((s, _, v)) = &r.async_rst {
             want(diags, format!("{label} asynchronous reset"), w(*s), 1);
-            want(
-                diags,
-                format!("{label} asynchronous reset value"),
-                v.width(),
-                q,
-            );
+            want(diags, format!("{label} asynchronous reset value"), w(*v), q);
         }
         if let Some(v) = &r.init {
             want(diags, format!("{label} initial value"), v.width(), q);

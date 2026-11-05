@@ -646,6 +646,8 @@ fn verify_register_fields_and_names() {
     let rst = b.input("rst", 1);
     let q = b.sig(4);
     b.0.sigs[q.index()].name = Some(dn("q[3:0]"));
+    let arv = b.sig(4);
+    b.node(Op::Const(Bits4::repeat(Bit4::X, 4)), &[], arv);
     b.0.regs.push(Reg {
         name: rn("r[3:0]"),
         clk,
@@ -653,7 +655,7 @@ fn verify_register_fields_and_names() {
         d: d_in,
         en: None,
         sync_rst: Some((rst, Bits4::from_u64(4, 0))),
-        async_rst: Some((rst, Level::Low, Bits4::repeat(Bit4::X, 4))),
+        async_rst: Some((rst, Level::Low, arv)),
         init: Some(Bits4::from_u64(4, 9)),
         q,
     });
@@ -1172,11 +1174,13 @@ fn verify_register_controls_are_read() {
         let q = b.sig(1);
         let floating = b.sig(1);
         b.reg(clk, d, q);
+        let zero = b.sig(1);
+        b.node(Op::Const(Bits4::from_u64(1, 0)), &[], zero);
         let r = &mut b.0.regs[0];
         match which {
             0 => r.en = Some(floating),
             1 => r.sync_rst = Some((floating, Bits4::from_u64(1, 0))),
-            2 => r.async_rst = Some((floating, Level::High, Bits4::from_u64(1, 0))),
+            2 => r.async_rst = Some((floating, Level::High, zero)),
             _ => {}
         }
         b.output("q", q);

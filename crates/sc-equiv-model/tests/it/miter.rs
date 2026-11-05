@@ -83,7 +83,8 @@ fn reg_top(async_rst: bool, sync_rst: bool) -> Model {
     let (r, q) = b.reg(c, d, 2);
     b.0.regs[r].name = RegName::parse("q[1:0]").unwrap();
     if async_rst {
-        b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 1)));
+        let v = b.konst(Bits4::from_u64(2, 1));
+        b.0.regs[r].async_rst = Some((rst, Level::High, v));
     }
     if sync_rst {
         b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 1)));

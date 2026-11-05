@@ -485,13 +485,17 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0338,
-        summary: "flip-flop with both clear and preset",
-        explanation: "A flip-flop of a library cell has both `clear` and `preset`. The model \
-                      register has one asynchronous control with a constant value, so the \
-                      cell cannot be built; an encoding with extra gates would lose a preset \
-                      that arrives while a clock gate is closed. The message names the cell. \
-                      Leave the cell out of the netlist, or wait for a register with both \
-                      controls. Severity: error.",
+        summary: "flip-flop with clear and preset has no buildable override value",
+        explanation: "A flip-flop of a library cell has both `clear` and `preset`, and the \
+                      value it takes while both are active is not one the model can build: \
+                      `clear_preset_var1` is missing (it is always needed, since variable1 is \
+                      the register's own stored output); `clear_preset_var1`, or \
+                      `clear_preset_var2` when an output reads the second state variable, is \
+                      `N` or `T`, which needs the register's own current value from inside its \
+                      own asynchronous override; or `clear_preset_var2` is missing while an \
+                      output reads the second state variable. The message names the cell and \
+                      the attribute. Fix the Liberty cell, or leave it out of the netlist. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0339,

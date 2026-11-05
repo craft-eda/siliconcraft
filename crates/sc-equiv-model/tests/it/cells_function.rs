@@ -347,14 +347,16 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
                 .collect::<Vec<_>>())
         );
     }
-    // The refused cells: the flops with both clear and preset and nothing else. The 18 latch
-    // cells build, one model latch each.
+    // Every cell builds or is empty: `clear_preset_var1 : H` and `var2 : L` (Table 10, p. 158)
+    // on the 6 flops with both `clear` and `preset` build per Table 11 (p. 161), so none is
+    // refused. The 18 latch cells build, one model latch each. Counts read from a run of this
+    // test (`built 410, flops 45, latches 18, none 18, other []`).
     assert!(
         refused_other.is_empty(),
         "refused for another reason: {refused_other:?}"
     );
-    assert_eq!(refused_both.len(), 6, "{refused_both:?}");
-    assert_eq!((built, flops, latches, gates_or_empty), (404, 39, 18, 18));
+    assert_eq!(refused_both.len(), 0, "{refused_both:?}");
+    assert_eq!((built, flops, latches, gates_or_empty), (410, 45, 18, 18));
 }
 
 #[test]
@@ -532,6 +534,44 @@ library (t) {
     pin (QN) { direction : output; function : "IQN"; }
     ff (IQN, IQNN) { clocked_on : "CLK"; next_state : "!D"; }
   }
+  cell (DFFLL) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : L; clear_preset_var2 : L; }
+  }
+  cell (DFFT) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : T; }
+  }
+  cell (DFFNOVAR1) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var2 : L; }
+  }
+  cell (DFFNOVAR2READ) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : L; }
+  }
 }
 "#;
 
@@ -691,19 +731,217 @@ fn the_inverted_clock_is_a_falling_edge() {
 }
 
 #[test]
-fn flops_with_clear_and_preset_are_refused() {
-    let (lib, _) = sky();
-    for c in ["dfbbp_1", "dfbbn_1"] {
-        refused(
-            lib,
-            &format!("sky130_fd_sc_hd__{c}"),
-            "EQV0338",
-            "has both `clear` and `preset`",
-        );
-    }
+fn flops_with_clear_and_preset_build_table_11_values() {
+    // Table 11, p. 161: clear alone gives variable1 0 and variable2 1; preset alone gives 1
+    // and 0; both active give `clear_preset_var1`/`var2` (Table 10, p. 158) independently.
+    // DFFH (`H`/`L`) and DFFL (`L`/`H`) of the `FF` fixture were refused (EQV0338) before
+    // #858; fixing it flips them, and the sky130 cells with both pins, to built.
     let flib = lib_of(FF);
-    refused(&flib, "DFFH", "EQV0338", "one asynchronous control");
-    refused(&flib, "DFFL", "EQV0338", "one asynchronous control");
+    let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
+    let rows = [
+        r(false, false, true),  // clear alone
+        r(false, true, false),  // preset alone
+        r(false, false, false), // both active
+    ];
+    assert_eq!(
+        q_of(&flib, "DFFH", &pos(), "Q", &rows),
+        [Some(false), Some(true), Some(true)]
+    );
+    assert_eq!(
+        q_of(&flib, "DFFH", &pos(), "QN", &rows),
+        [Some(true), Some(false), Some(false)]
+    );
+    assert_eq!(
+        q_of(&flib, "DFFL", &pos(), "Q", &rows),
+        [Some(false), Some(true), Some(false)]
+    );
+    assert_eq!(
+        q_of(&flib, "DFFL", &pos(), "QN", &rows),
+        [Some(true), Some(false), Some(true)]
+    );
+
+    // sky130: `clear_preset_var1 : "H"`, `var2 : "L"` on every cell with both pins.
+    // `dfbbp_1` clocks on the rising edge of `CLK`; `dfbbn_1` on the falling edge of `CLK_N`
+    // (`clocked_on : "!CLK_N"`): both clock forms reach the same Table 11 values.
+    let (lib, _) = sky();
+    let rs = |d, rb, sb| vec![("D", d), ("RESET_B", rb), ("SET_B", sb)];
+    let rows = [
+        rs(false, false, true),
+        rs(false, true, false),
+        rs(false, false, false),
+    ];
+    let q = q_of(lib, "sky130_fd_sc_hd__dfbbp_1", &pos(), "Q", &rows);
+    let qn = q_of(lib, "sky130_fd_sc_hd__dfbbp_1", &pos(), "Q_N", &rows);
+    assert_eq!(q, [Some(false), Some(true), Some(true)], "dfbbp_1 Q");
+    assert_eq!(qn, [Some(true), Some(false), Some(false)], "dfbbp_1 QN");
+    let neg_clk_n = ClockSpec::One {
+        port: "CLK_N".into(),
+        edge: Edge::Neg,
+    };
+    let q = q_of(lib, "sky130_fd_sc_hd__dfbbn_1", &neg_clk_n, "Q", &rows);
+    let qn = q_of(lib, "sky130_fd_sc_hd__dfbbn_1", &neg_clk_n, "Q_N", &rows);
+    assert_eq!(q, [Some(false), Some(true), Some(true)], "dfbbn_1 Q");
+    assert_eq!(qn, [Some(true), Some(false), Some(false)], "dfbbn_1 QN");
+}
+
+#[test]
+fn the_combined_override_reads_independent_values_not_the_complement() {
+    // The soundness crux of #858: `clear_preset_var1 : L` and `var2 : L` (DFFLL) make both
+    // state variables 0 while both inputs assert, so `QN` (variable2) is not `!Q`
+    // (variable1) there, unlike every other row of Table 11. A model that built `QN` as a
+    // plain `Not` of the stored value (the pre-#858 shape) would read `QN = true` in the
+    // third row below instead of `false`.
+    let flib = lib_of(FF);
+    let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
+    let rows = [
+        r(false, false, true),
+        r(false, true, false),
+        r(false, false, false),
+    ];
+    assert_eq!(
+        q_of(&flib, "DFFLL", &pos(), "Q", &rows),
+        [Some(false), Some(true), Some(false)]
+    );
+    assert_eq!(
+        q_of(&flib, "DFFLL", &pos(), "QN", &rows),
+        [Some(true), Some(false), Some(false)]
+    );
+}
+
+#[test]
+fn flops_with_clear_and_preset_refuse_what_the_model_cannot_build() {
+    // `clear_preset_var1 : T` (toggle) needs the register's own current value from inside its
+    // own override, which the model cannot express (Table 10, p. 158).
+    let flib = lib_of(FF);
+    refused(
+        &flib,
+        "DFFT",
+        "EQV0338",
+        "clear_preset_var1` is `T`, which reads the register's own current value",
+    );
+    // `clear_preset_var1` missing: always refused, since variable1 is the register's own
+    // stored output.
+    refused(
+        &flib,
+        "DFFNOVAR1",
+        "EQV0338",
+        "`clear_preset_var1` is not given",
+    );
+    // `clear_preset_var2` missing, but `QN` (variable2) is read: refused. (`DFFQN`-style cells
+    // without a `QN`/variable2-reading output, and the real ASAP7 cell below, show the same
+    // missing attribute builds fine when nothing reads variable2.)
+    refused(
+        &flib,
+        "DFFNOVAR2READ",
+        "EQV0338",
+        "an output reads the second state variable `IQN`, but `clear_preset_var2` is not given",
+    );
+}
+
+/// 9.2.2.4: both controls act without a clock edge, and (like a single asynchronous control,
+/// `clear_gives_zero_at_once_and_the_state_is_kept_after_it` above) the override persists once
+/// they release until a clock edge actually loads a new value. This is the property that
+/// forced `Reg::async_rst`'s value to become a signal (#953): a model that kept a constant
+/// could not express the computed Table 11 value at all, but a signal-valued one must still be
+/// sticky, not just correct the instant both controls are read.
+#[test]
+fn the_combined_override_stays_after_it_releases_with_no_clock_edge() {
+    let lib = lib_of(FF);
+    let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
+    let got = q_of(
+        &lib,
+        "DFFH",
+        &pos(),
+        "Q",
+        &[
+            r(false, true, true),
+            r(false, true, true),
+            r(false, false, false),
+            r(true, true, true),
+            r(true, true, true),
+        ],
+    );
+    // Step 2: both active, Q shows the override (H = 1) at once. Step 3: released, with no
+    // clock edge during the active window the stored value is still the override, so Q stays
+    // 1 although D is now 1 too (coincides, but the point is it does not fall back to the
+    // pre-override 0). Step 4: a clock edge has now happened with no override active, so the
+    // freshly captured D is what q_of's next step would show; this fixture keeps D at 1
+    // throughout step 3 and 4 so the two cannot be told apart by value, see the next test for
+    // the distinguishing form.
+    assert_eq!(
+        got,
+        [Some(false), Some(false), Some(true), Some(true), Some(true)]
+    );
+}
+
+/// As the previous test, but `D` changes after the override releases, so a stale (reverted to
+/// the pre-override value) output and a freshly captured `D` would show different bits: proof
+/// that step 3 above is the override persisting (sticky), not a coincidence of equal values.
+#[test]
+fn the_combined_override_release_is_distinguishable_from_a_fresh_capture() {
+    let lib = lib_of(FF);
+    let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
+    let got = q_of(
+        &lib,
+        "DFFH",
+        &pos(),
+        "Q",
+        &[
+            r(false, true, true),
+            r(false, true, true),
+            r(false, false, false),
+            r(false, true, true),
+            r(false, true, true),
+        ],
+    );
+    // Step 3 (just released, no edge during the active window): still the override, 1, not the
+    // stale pre-override 0. Step 4 (a real edge has now happened with D = 0 and no override):
+    // the freshly captured D, 0.
+    assert_eq!(
+        got,
+        [
+            Some(false),
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(false)
+        ]
+    );
+}
+
+#[test]
+fn asap7_dffasrhqnx1_builds_and_qn_reads_variable1() {
+    // The real ASAP7 cell `DFFASRHQNx1_ASAP7_75t_R`: `ff (IQN, IQNN)`, so variable1 is named
+    // `IQN` and variable2 `IQNN` (the manual's position rule, p. 160: the first name in
+    // `ff(...)` is variable1). Its only output pin is `QN`, with `function : "IQN"`, i.e. the
+    // literal name of variable1, not `IQNN`: QN reads variable1 directly, not its complement,
+    // which is why this build cannot tell variable1 from variable2 by value alone (both
+    // `clear_preset_var1` and `var2` are `L`) and the structural fact (the function string
+    // names variable1's own name) is the proof, checked directly against the Liberty text
+    // above before writing this test. `clear_preset_var2` is missing and `IQNN` is read by no
+    // output, so the cell still builds (unlike `DFFNOVAR2READ`, whose `QN` output does read
+    // variable2).
+    let dir = std::env::var_os("SC_ASAP7").expect("SC_ASAP7 is set by nix develop");
+    let path = std::path::PathBuf::from(dir).join("asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib");
+    let bytes = std::fs::read(&path).unwrap();
+    let (raw, _) = sc_io::liberty::read(&bytes, "asap7_seq.lib").unwrap();
+    let lib = from_liberty(&raw).unwrap();
+    let cell = "DFFASRHQNx1_ASAP7_75t_R";
+    let m = functional_module(&lib, cell).unwrap_or_else(|d| panic!("{cell}: {:?}", codes(&d)));
+    assert!(m.is_some(), "{cell} must build");
+    let clk = ClockSpec::One {
+        port: "CLK".into(),
+        edge: Edge::Pos,
+    };
+    let r = |d, setn, resetn| vec![("D", d), ("SETN", setn), ("RESETN", resetn)];
+    let rows = [
+        r(true, true, true),  // step 0: free initial value (q_of's convention), not yet D
+        r(true, false, true), // clear active (!SETN): QN = 0
+        r(true, true, false), // preset active (!RESETN): QN = 1
+        r(true, false, false), // both active: clear_preset_var1 = L, QN = 0
+    ];
+    let got = q_of(&lib, cell, &clk, "QN", &rows);
+    assert_eq!(got, [Some(false), Some(false), Some(true), Some(false)]);
 }
 
 #[test]

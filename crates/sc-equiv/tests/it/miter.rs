@@ -115,7 +115,8 @@ fn reg_top(async_rst: bool) -> Model {
     let (r, q) = b.reg(c, d, 2);
     let one = Bits4::from_u64(2, 1);
     if async_rst {
-        b.0.regs[r].async_rst = Some((rst, Level::High, one));
+        let v = b.konst(one);
+        b.0.regs[r].async_rst = Some((rst, Level::High, v));
     } else {
         b.0.regs[r].sync_rst = Some((rst, one));
     }
@@ -385,7 +386,8 @@ fn cell_top(inv_in: bool, x_in: bool, clocked: bool) -> Model {
         Some(c) => {
             let rst = b.input("rst", 1);
             let (r, q) = b.reg(c, z, 2);
-            b.0.regs[r].async_rst = Some((rst, Level::High, Bits4::from_u64(2, 0)));
+            let v = b.konst(Bits4::from_u64(2, 0));
+            b.0.regs[r].async_rst = Some((rst, Level::High, v));
             q
         }
         None => z,

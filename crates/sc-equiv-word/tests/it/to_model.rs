@@ -448,10 +448,10 @@ fn next_state(m: &Verified, reg: &Reg, inputs: &[(&str, u128)], q: u128) -> u128
             .map(|(k, x)| u128::from(*x == Bit4::One) << k)
             .sum::<u128>()
     };
-    if let Some((r, level, bits)) = &reg.async_rst {
+    if let Some((r, level, v)) = &reg.async_rst {
         assert_eq!(*level, Level::High);
         if i.get(&mut cx, *r) == 1 {
-            return value(bits);
+            return i.get(&mut cx, *v);
         }
     }
     if let Some((r, bits)) = &reg.sync_rst
@@ -483,13 +483,26 @@ fn unreset_reg_is_free_at_start() {
     );
 }
 
+/// The constant that an `Op::Const` node of `m` drives the signal `s` with: `Reg::async_rst`
+/// holds its value as a signal (since #858).
+fn const_of(m: &Module, s: SigId) -> Bits4 {
+    m.nodes
+        .iter()
+        .find(|n| n.out == s)
+        .and_then(|n| match &n.op {
+            Op::Const(b) => Some(b.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sig {s:?} is not driven by a constant"))
+}
+
 #[test]
 fn async_reset_constant_maps() {
     let m = map(&reg_text("q[3:0]", 4, " rst async %2, %5"), "top");
     let t = top_module(&m);
-    let (sig, level, value) = t.regs[0].async_rst.clone().unwrap();
+    let (sig, level, value) = t.regs[0].async_rst.unwrap();
     assert_eq!(level, Level::High);
-    assert_eq!(value, Bits4::from_u64(4, 1));
+    assert_eq!(const_of(t, value), Bits4::from_u64(4, 1));
     let r = t.ports.iter().find(|p| p.name.to_string() == "r").unwrap();
     assert_eq!(sig, r.sig);
     assert_eq!(t.regs[0].init, None);
