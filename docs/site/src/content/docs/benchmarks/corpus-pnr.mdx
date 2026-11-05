@@ -1,0 +1,17 @@
+---
+title: Corpus floorplan and placement, sky130
+description: Floorplan and placement results of the PULP benchmark corpus on sky130 per run.
+sidebar:
+  order: 4.6
+---
+
+import BenchTarget from "../../../components/BenchTarget.astro";
+import { findTarget } from "../../../lib/benchmarks.ts";
+
+The [benchmark corpus](/benchmarks/corpus-method/) floorplanned and placed on sky130 by `sc-pnr-sky130` (see [the method](/benchmarks/corpus-pnr-method/)): cells, half-perimeter wirelength, density overflow, wall and CPU time and peak memory per design, each at 1 thread and at the thread count of the run. The same corpus on ASAP7 (`--kit asap7`) has no page yet.
+
+{findTarget("corpus/pulp", "sc-pnr-sky130") ? (
+  <BenchTarget suite="corpus/pulp" target="sc-pnr-sky130" />
+) : (
+  <p>No run of this target is recorded yet. The first <code>--record</code> run fills this page.</p>
+)}

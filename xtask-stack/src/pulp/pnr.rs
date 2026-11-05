@@ -1,0 +1,1392 @@
+//! `bench corpus pnr`: floorplan and placement of the corpus variants, after synthesis.
+//!
+//! Only the variants whose manifest `targets` hold `pnr` run (`manifest::applicable`: an SDC
+//! and no memory macro). Each variant runs the synthesis steps of `bench corpus synth` (full
+//! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
+//! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
+//! `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check`
+//! (`require = "legal"`), each the same way. The flow runs twice per variant, once at 1 thread
+//! and once at `--threads N` (skipped when `N` is 1), each in its own run directory so both
+//! sets of checkpoints exist together; the row holds cells, HPWL, overflow, wall time, CPU
+//! time and peak resident set of each run. `AGENTS.md` requires equal HPWL and checkpoint
+//! hashes at any thread count: before either run directory is cleaned, every step that both
+//! runs finished is compared by the SHA-256 of its checkpoint file, and the netlist cell count
+//! and the final HPWL are compared too; a difference fails the variant with a `determinism`
+//! step rather than silently picking one number.
+//!
+//! `bench/results/corpus/pulp/<target>/` keeps tracking-only JSON like `synth` and `elaborate`.
+//! Unlike `synth`, which deletes every checkpoint of a variant because they are large, `pnr`
+//! keeps one: the run directory of the last step that finished (`place_check`, or an earlier
+//! step if the flow failed sooner), from the 1-thread run if `--threads` is 1, else from the
+//! `--threads N` run; the other run's checkpoints are deleted once the comparison above has
+//! read them. Each step of this harness runs as its own `sc run` process with its own
+//! `--run-dir`, so even a query step (`synth.check`, `place.check`) writes a full, self-
+//! contained checkpoint rather than the small alias it would write as part of one multi-step
+//! `sc run` (`StepStore::alias` needs the input "held by this run"); keeping the last step's
+//! run directory alone is therefore enough to open it later, at the cost of one placed
+//! design's full checkpoint per variant (the size of its database, the same order as its
+//! netlist). The written netlist (`out/netlist.v`) is deleted from both runs, as `synth.rs`
+//! does.
+//!
+//! `xtask-stack/src/pulp/synth.rs` runs the same synthesis steps but is not edited by this
+//! module (a different change owns it): the synthesis step list, the knob derivation
+//! (`set_args`), the per-step process measurement (`measure`) and the small helpers around
+//! them are written again here in reduced form, because `synth.rs` keeps them private to its
+//! own module. The step list itself (paths and commands) is the one piece that must read the
+//! same as `synth.rs`'s `BACK_STEPS` in full stage C mode, since the whole point is to continue
+//! the same synthesis flow into placement.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
+use super::filelist;
+use super::kit::{Kit, StageCKit};
+use super::manifest::{MANIFEST, Manifest, Variant, generate};
+use super::proctree::{Killed, Measured};
+use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
+use super::slang_args;
+use super::synth::{StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
+use super::timing;
+use crate::synth_area::{LibCells, design_totals, flow_text, liberty_files_cells};
+
+/// The version of the row layout of a pnr sweep.
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+/// The synthesis steps, as `bench corpus synth` runs them in full stage C mode (`synth.rs`,
+/// `BACK_STEPS`). Duplicated here: see the module doc for why.
+const SYNTH_STEPS: [(&str, &str); 11] = [
+    ("lower", "synth.lower"),
+    ("opt", "synth.logic_opt"),
+    ("constraints", "io.read_sdc"),
+    ("map", "synth.map"),
+    ("ties", "synth.insert_ties"),
+    ("uniquify", "design.uniquify"),
+    ("drc_before", "timing.drc"),
+    ("buffer", "opt.buffer"),
+    ("drc_after", "timing.drc"),
+    ("check", "synth.check"),
+    ("verilog", "io.write_verilog"),
+];
+
+/// The flatten, floorplan and placement steps, after the netlist is written. `floorplan.init`
+/// refuses a design with a module instance (`FLP0006`); the synthesis steps keep the
+/// hierarchy (`io.write_verilog`, `hierarchy = "stored"`), so the flow flattens first, as
+/// `bench/flows/synth-area.toml` does. The last step is named `place_check`, not `check`,
+/// because the synthesis steps already use `check` for `synth.check` and a run directory name
+/// must be unique within a variant.
+const PLACE_STEPS: [(&str, &str); 6] = [
+    ("flatten", "design.flatten"),
+    ("floorplan", "floorplan.init"),
+    ("global", "place.global"),
+    ("legalize", "place.legalize"),
+    ("detailed", "place.detailed"),
+    ("place_check", "place.check"),
+];
+
+/// The front steps that `synth_area::flow_text` writes from the frontend job (`lib.load`,
+/// `rtl.read`, `synth.elaborate`).
+const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
+
+/// The steps of the flow in order.
+pub(crate) fn steps() -> Vec<&'static str> {
+    FRONT_STEPS
+        .iter()
+        .copied()
+        .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
+        .chain(PLACE_STEPS.iter().map(|(p, _)| *p))
+        .collect()
+}
+
+/// The steps that print their output (`sc run --print-output`), which the row reads.
+const OUTPUT_STEPS: [&str; 5] = ["drc_before", "buffer", "drc_after", "global", "detailed"];
+
+/// The utilisation of `floorplan.init`. There is no published default for utilisation, aspect
+/// ratio or core margin (`crates/sc-app/src/floorplan.rs`); this is the value already used for
+/// a full placement leg of the corpus (`bench/flows/synth-area.toml`,
+/// `bench/flows/timing-correlate.toml`).
+const FLOORPLAN_UTILISATION: f64 = 0.5;
+/// See [`FLOORPLAN_UTILISATION`].
+const FLOORPLAN_ASPECT_RATIO: f64 = 1.0;
+/// See [`FLOORPLAN_UTILISATION`].
+const FLOORPLAN_CORE_MARGIN_UM: f64 = 5.0;
+
+/// The target of a pnr sweep.
+fn target(kit: Kit) -> &'static str {
+    match kit {
+        Kit::Sky130 => "sc-pnr-sky130",
+        Kit::Asap7 => "sc-pnr-asap7",
+    }
+}
+
+/// The options of a sweep.
+pub(crate) struct Options {
+    pub variants: Vec<String>,
+    pub max_cells: u64,
+    pub max_size: String,
+    /// The CPU time limit of one run of the flow (the sum over its steps); the flow runs once
+    /// at 1 thread and once at `threads` (skipped when `threads` is 1), each with this budget.
+    pub cpu_limit_s: u64,
+    pub mem_cap_mib: Option<u64>,
+    pub jobs: usize,
+    pub dry: bool,
+    pub record: bool,
+    pub kit: Kit,
+    /// `run.threads` of the second run of every variant; the first always runs at 1.
+    pub threads: u32,
+    pub extra_sets: Vec<String>,
+}
+
+/// One step of one run of one variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ThreadRun {
+    pub threads: u32,
+    pub steps: Vec<StepRow>,
+    pub wall_s: f64,
+    pub cpu_s: f64,
+    pub max_rss_mib: u64,
+    pub sampled_peak_mib: u64,
+}
+
+/// One variant through the flow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Row {
+    /// `pulp/<design.variant>`.
+    pub design_id: String,
+    pub cells_estimate: u64,
+    /// `ok`, or the status of the first step of the kept run that did not end well, or
+    /// `error` at the step `determinism` when the two runs disagree.
+    pub status: Status,
+    pub failed_step: Option<String>,
+    pub first_error: Option<String>,
+    pub error_code: Option<String>,
+    /// Cells of the written netlist, with every module instance counted. Only when the
+    /// netlist was written.
+    pub cells: Option<u64>,
+    /// The half-perimeter wirelength of `place.detailed`, in database units.
+    pub hpwl_dbu: Option<f64>,
+    /// The density overflow of `place.global`.
+    pub overflow: Option<f64>,
+    /// One entry per run: 1 thread, and `--threads N` when `N` is more than 1.
+    pub runs: Vec<ThreadRun>,
+    /// The step of the kept checkpoint (see the module doc), when one was kept.
+    pub kept_step: Option<String>,
+    pub loadavg_start: String,
+    pub loadavg_end: String,
+    /// The folder of the logs, relative to the workspace root (under the ignored `out/`).
+    pub log_dir: String,
+}
+
+/// One sweep of the pnr flow over the corpus.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sweep {
+    pub schema_version: u32,
+    #[serde(rename = "sweep_id")]
+    pub id: String,
+    pub target_id: String,
+    pub corpus_version: String,
+    pub corpus_commit: String,
+    pub corpus_path: String,
+    pub siliconcraft_commit: String,
+    pub siliconcraft_dirty: bool,
+    pub flake_lock_sha256: String,
+    pub tool_version: String,
+    pub library: String,
+    pub dont_use: Vec<String>,
+    /// The CPU time limit of one run of the flow; the wall time limit (a backstop) is
+    /// [`WALL_FACTOR`] times it.
+    pub cpu_limit_s: u64,
+    pub wall_limit_s: u64,
+    pub mem_cap_mib: u64,
+    /// `run.threads` of the second run of every variant.
+    pub threads: u32,
+    pub machine: Machine,
+    pub rows: Vec<Row>,
+    pub skipped: Vec<Skipped>,
+    /// The issue of each failure class, `<step>/<code or status>`; written by hand after the
+    /// sweep, empty when the harness writes the file.
+    #[serde(default)]
+    pub issues: BTreeMap<String, u64>,
+}
+
+impl Sweep {
+    /// The JSON text, with a final newline.
+    pub(crate) fn text(&self) -> Result<String> {
+        if self.schema_version != SCHEMA_VERSION {
+            bail!(
+                "pnr sweep schema version {} is not {SCHEMA_VERSION}",
+                self.schema_version
+            );
+        }
+        let mut s = serde_json::to_string_pretty(self).context("writing the sweep")?;
+        s.push('\n');
+        Ok(s)
+    }
+
+    /// Parses a result file.
+    #[cfg(test)]
+    pub(crate) fn parse(text: &str) -> Result<Sweep> {
+        let s: Sweep = serde_json::from_str(text).context("parsing a sweep")?;
+        if s.schema_version != SCHEMA_VERSION {
+            bail!(
+                "pnr sweep schema version {} is not {SCHEMA_VERSION}",
+                s.schema_version
+            );
+        }
+        Ok(s)
+    }
+
+    /// Writes `<dir>/<target>/<sweep id>.json`; an existing file is an error.
+    pub(crate) fn write(&self, dir: &Path) -> Result<PathBuf> {
+        write_new(dir, &self.target_id, &self.id, &self.text()?)
+    }
+
+    /// One line per variant, then the count per status and per failed step and code.
+    pub(crate) fn summary(&self) -> String {
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\toverflow\twall_s\tcpu_s\tmax_rss_mib\tfirst_error"
+        );
+        let num = |v: Option<u64>| v.map_or("-".to_owned(), |v| v.to_string());
+        let flt = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.0}"));
+        for r in &self.rows {
+            let last = r.runs.last();
+            let _ = writeln!(
+                s,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+                r.design_id,
+                r.status.as_str(),
+                r.failed_step.as_deref().unwrap_or("-"),
+                num(r.cells),
+                flt(r.hpwl_dbu),
+                r.overflow.map_or("-".to_owned(), |v| format!("{v:.3}")),
+                last.map_or(0.0, |x| x.wall_s),
+                last.map_or(0.0, |x| x.cpu_s),
+                last.map_or(0, |x| x.max_rss_mib),
+                r.first_error.as_deref().unwrap_or("-")
+            );
+        }
+        for k in &self.skipped {
+            let _ = writeln!(s, "{}\tskipped\t{}", k.design_id, k.reason);
+        }
+        let mut status: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut failed: BTreeMap<String, u64> = BTreeMap::new();
+        for r in &self.rows {
+            *status.entry(r.status.as_str()).or_default() += 1;
+            if let Some(step) = &r.failed_step {
+                let code = r.error_code.as_deref().unwrap_or(r.status.as_str());
+                *failed.entry(format!("{step}/{code}")).or_default() += 1;
+            }
+        }
+        let list = |items: Vec<String>| {
+            if items.is_empty() {
+                "-".to_owned()
+            } else {
+                items.join(", ")
+            }
+        };
+        let _ = writeln!(
+            s,
+            "status: {}",
+            list(status.iter().map(|(k, v)| format!("{k} {v}")).collect())
+        );
+        let _ = writeln!(
+            s,
+            "failed step/code (variants): {}",
+            list(failed.iter().map(|(k, v)| format!("{k} {v}")).collect())
+        );
+        s
+    }
+}
+
+/// The `[[step]]` texts of the synthesis steps and the floorplan and placement steps after
+/// them; `sdc` is the constraint file of the variant, `site` and `io_layer` the kit's stage C
+/// knobs, reused for `floorplan.init`.
+fn back_steps(sdc: &Path, site: &str, io_layer: &str) -> Result<String> {
+    let mut text = String::new();
+    for (path, command) in SYNTH_STEPS {
+        let params = if command == "io.write_verilog" {
+            serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "io.read_sdc" {
+            serde_json::json!({"files": [sdc.to_string_lossy()]})
+        } else {
+            serde_json::json!({})
+        };
+        text += &crate::corpus::step_text(path, command, &params)?;
+        text.push('\n');
+    }
+    for (path, command) in PLACE_STEPS {
+        let params = match command {
+            "floorplan.init" => serde_json::json!({
+                "utilisation": FLOORPLAN_UTILISATION,
+                "aspect_ratio": FLOORPLAN_ASPECT_RATIO,
+                "core_margin_um": FLOORPLAN_CORE_MARGIN_UM,
+                "site": site,
+                "io_layer": io_layer,
+            }),
+            "place.global" => serde_json::json!({"init": "center"}),
+            "place.legalize" => serde_json::json!({"scope": "all"}),
+            "place.check" => serde_json::json!({"require": "legal"}),
+            _ => serde_json::json!({}),
+        };
+        text += &crate::corpus::step_text(path, command, &params)?;
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The `--set` arguments of a variant, without the thread count: the Slang options as knobs,
+/// the `dont_use` list and the stage C knobs of the kit (always full stage C).
+fn set_args(v: &Variant, dont_use: &[String], stage_c: &StageCKit) -> Result<Vec<String>> {
+    let applied = slang_args::translate(&v.slang_args)?;
+    let mut out = Vec::new();
+    for (name, value) in &applied.knobs {
+        out.push("--set".to_owned());
+        out.push(format!("{name}={}", serde_json::to_string(value)?));
+    }
+    out.push("--set".to_owned());
+    out.push(format!(
+        "synth.dont_use={}",
+        serde_json::to_string(dont_use)?
+    ));
+    out.extend(stage_c.sets()?);
+    // The count without wires is the view of the `no_wire` columns, as in `synth.rs`.
+    out.extend(["--set".to_owned(), "timing.wire=\"none\"".to_owned()]);
+    Ok(out)
+}
+
+/// The command of one step: `sc run <flow> --from S --to S`, resuming from the run of the step
+/// before. `flow` is an absolute path, so the run directory (the current directory of the
+/// process) can be the thread-specific subfolder while one `flow.toml` is shared by both runs.
+fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) -> Vec<String> {
+    let mut a = vec![
+        sc.to_string_lossy().into_owned(),
+        "run".into(),
+        flow.to_string_lossy().into_owned(),
+        "--color".into(),
+        "never".into(),
+        "--run-dir".into(),
+        format!("run-{}", steps[i]),
+        "--from".into(),
+        steps[i].into(),
+        "--to".into(),
+        steps[i].into(),
+    ];
+    if i > 0 {
+        a.push("--input-run".into());
+        a.push(format!("run-{}", steps[i - 1]));
+    }
+    a.extend(sets.iter().cloned());
+    a
+}
+
+/// Runs `argv` in `work` under `bench corpus measure`.
+fn measure(
+    exe: &Path,
+    work: &Path,
+    limits: (u64, u64),
+    cap_kib: u64,
+    tag: &str,
+    argv: &[String],
+) -> Result<(Measured, String)> {
+    let log = work.join(format!("{tag}.log"));
+    let out = work.join(format!("{tag}.measure.json"));
+    let st = Command::new(exe)
+        .args(["bench", "corpus", "measure", "--timeout"])
+        .arg(limits.0.to_string())
+        .arg("--cpu-limit")
+        .arg(limits.1.to_string())
+        .arg("--cap-kib")
+        .arg(cap_kib.to_string())
+        .arg("--log")
+        .arg(&log)
+        .arg("--out")
+        .arg(&out)
+        .arg("--")
+        .args(argv)
+        .current_dir(work)
+        .status()
+        .context("cannot start `bench corpus measure`")?;
+    let m: Measured = read(&out)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .with_context(|| format!("`bench corpus measure` gave no measurement ({st})"))?;
+    Ok((m, std::fs::read_to_string(&log).unwrap_or_default()))
+}
+
+/// The status of a measured step, as `synth.rs`'s `step_status`.
+fn step_status(m: &Measured, log: &str) -> Status {
+    match (m.killed, m.signal, m.exit_code) {
+        (Some(Killed::Timeout | Killed::CpuLimit), _, _) => Status::Timeout,
+        (Some(Killed::MemoryCap), _, _) => Status::MemoryCap,
+        (None, Some(_), _) => Status::Crash,
+        (None, None, Some(0)) => Status::Ok,
+        _ if log
+            .lines()
+            .any(|l| l.contains("WRK") && l.contains("error")) =>
+        {
+            Status::WorkerError
+        }
+        _ => Status::Error,
+    }
+}
+
+/// The seconds left of a limit, rounded up, at least 1; `None` when it is spent.
+fn seconds_left(limit_s: u64, spent: f64) -> Option<u64> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds of a positive budget"
+    )]
+    let left = (limit_s as f64 - spent).ceil() as i64;
+    u64::try_from(left).ok().filter(|l| *l > 0)
+}
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// What ended a run early: step, status, first error, code.
+type Failure = (String, Status, Option<String>, Option<String>);
+
+fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
+    let row = StepRow {
+        step: step.to_owned(),
+        status,
+        wall_s: 0.0,
+        cpu_s: 0.0,
+        max_rss_mib: 0,
+        sampled_peak_mib: 0,
+        exit_code: None,
+        signal: None,
+        first_error: Some(why.clone()),
+    };
+    (row, (step.to_owned(), status, Some(why), None))
+}
+
+/// Everything a variant needs from the sweep.
+struct Env<'a> {
+    root: &'a Path,
+    exe: &'a Path,
+    sc: &'a Path,
+    sclibs: &'a [PathBuf],
+    pkg: &'a Path,
+    logs: &'a Path,
+    dont_use: &'a [String],
+    stage_c_kit: &'a StageCKit,
+    areas: &'a LibCells,
+    o: &'a Options,
+    mem_cap_mib: u64,
+}
+
+/// The variant's folder, the shared flow file and the base `--set` arguments (without the
+/// thread count).
+struct Prepared {
+    work: PathBuf,
+    flow: PathBuf,
+    sets: Vec<String>,
+}
+
+/// Builds the flow file and the knobs of a variant, shared by both thread runs.
+fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
+    let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
+    let dir = env.pkg.join(family).join("variants").join(name);
+    let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
+    let job = filelist::job(env.pkg, &list, &v.top)?;
+    let work = env.logs.join(&v.id);
+    std::fs::create_dir_all(&work)?;
+    let sdc = dir.join("asap7/default.sdc");
+    if !sdc.is_file() {
+        bail!("no {}", sdc.display());
+    }
+    // The design-rule steps build a timer, which refuses a driving cell the kit does not have
+    // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads a copy of the
+    // constraint file without `set_driving_cell` when the kit cannot take it.
+    let sdc = if env.o.kit.keeps_driving_cells() {
+        sdc
+    } else {
+        let copy = work.join("stage-c.sdc");
+        std::fs::write(&copy, timing::without_driving_cells(&read(&sdc)?))?;
+        copy
+    };
+    let back = back_steps(&sdc, &env.stage_c_kit.site, &env.stage_c_kit.io_layer)?;
+    let flow_text = flow_text(&job, env.sclibs, &back)?;
+    let flow = work.join("flow.toml");
+    std::fs::write(&flow, flow_text)?;
+    let sets = set_args(v, env.dont_use, env.stage_c_kit)?;
+    std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
+    Ok(Prepared { work, flow, sets })
+}
+
+/// What one run of the flow (at a fixed thread count) found.
+struct ThreadOutcome {
+    steps: Vec<StepRow>,
+    failure: Option<Failure>,
+    cells: Option<u64>,
+    hpwl_dbu: Option<f64>,
+    overflow: Option<f64>,
+    /// The step of the deepest checkpoint this run wrote, when one step finished.
+    last_ok: Option<String>,
+}
+
+/// Reads the `overflow` or `hpwl_dbu` field of a step's `--print-output` JSON, when the step
+/// prints one of those.
+fn read_output(step: &str, status: Status, log: &str) -> (Option<f64>, Option<f64>) {
+    if status != Status::Ok || !OUTPUT_STEPS.contains(&step) {
+        return (None, None);
+    }
+    let Ok(json) = timing::first_json(log) else {
+        return (None, None);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return (None, None);
+    };
+    match step {
+        "global" => (v.get("overflow").and_then(serde_json::Value::as_f64), None),
+        "detailed" => (None, v.get("hpwl_dbu").and_then(serde_json::Value::as_f64)),
+        _ => (None, None),
+    }
+}
+
+/// Runs every step of the flow, in `run_dir`, at `threads` threads, with a fresh CPU and wall
+/// budget of its own.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one run of the whole flow in one place, as `synth.rs`'s `run_steps`"
+)]
+fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path) -> ThreadOutcome {
+    std::fs::create_dir_all(run_dir.join("out")).ok();
+    let mut sets = p.sets.clone();
+    sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
+    for x in &env.o.extra_sets {
+        sets.extend(["--set".to_owned(), x.clone()]);
+    }
+    let all = steps();
+    let cap_kib = env.mem_cap_mib * 1024;
+    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let mut rows: Vec<StepRow> = Vec::new();
+    let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
+    let mut overflow = None;
+    let mut hpwl_dbu = None;
+    let mut last_ok = None;
+    let mut failure = None;
+    for (i, step) in all.iter().enumerate() {
+        let Some(cpu_left) = seconds_left(env.o.cpu_limit_s, cpu_spent) else {
+            let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
+            let (row, fail) = failed_step(step, Status::Timeout, why);
+            rows.push(row);
+            failure = Some(fail);
+            break;
+        };
+        let Some(wall_left) = seconds_left(wall_limit, wall_spent) else {
+            let why = format!("wall limit of {wall_limit} s spent before the step");
+            let (row, fail) = failed_step(step, Status::Timeout, why);
+            rows.push(row);
+            failure = Some(fail);
+            break;
+        };
+        let mut argv = step_argv(env.sc, &p.flow, &all, i, &sets);
+        if OUTPUT_STEPS.contains(step) {
+            argv.push("--print-output".into());
+        }
+        let measured = measure(
+            env.exe,
+            run_dir,
+            (wall_left, cpu_left),
+            cap_kib,
+            step,
+            &argv,
+        );
+        let (got, log) = match measured {
+            Ok(r) => r,
+            Err(e) => {
+                let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
+                rows.push(row);
+                failure = Some(fail);
+                break;
+            }
+        };
+        cpu_spent += got.cpu_s;
+        wall_spent += got.wall_s;
+        let status = step_status(&got, &log);
+        let (step_overflow, step_hpwl) = read_output(step, status, &log);
+        overflow = overflow.or(step_overflow);
+        hpwl_dbu = hpwl_dbu.or(step_hpwl);
+        let (first_error, code) = if status == Status::Ok {
+            (None, None)
+        } else {
+            let (line, code) = first_error_of(&log);
+            let limit = match (status, got.killed) {
+                (Status::Timeout, Some(Killed::CpuLimit)) => {
+                    Some(format!("CPU limit of {} s", env.o.cpu_limit_s))
+                }
+                (Status::Timeout, _) => Some(format!("wall limit of {wall_limit} s")),
+                (Status::MemoryCap, _) => Some(format!("memory cap of {} MiB", env.mem_cap_mib)),
+                _ => None,
+            };
+            (limit.or(line), code)
+        };
+        println!(
+            "{}: {step} {} {:.1} s wall {:.1} s CPU {} MiB {}",
+            v.id,
+            status.as_str(),
+            got.wall_s,
+            got.cpu_s,
+            got.max_rss_kib / 1024,
+            first_error.as_deref().unwrap_or("")
+        );
+        rows.push(StepRow {
+            step: (*step).to_owned(),
+            status,
+            wall_s: round1(got.wall_s),
+            cpu_s: round1(got.cpu_s),
+            max_rss_mib: got.max_rss_kib / 1024,
+            sampled_peak_mib: got.sampled_peak_kib / 1024,
+            exit_code: got.exit_code,
+            signal: got.signal,
+            first_error: first_error.clone(),
+        });
+        if status != Status::Ok {
+            failure = Some(((*step).to_owned(), status, first_error, code));
+            break;
+        }
+        last_ok = Some((*step).to_owned());
+    }
+    let cells = (last_ok.as_deref() == all.last().copied())
+        .then(|| netlist_cells(env, run_dir))
+        .flatten();
+    ThreadOutcome {
+        steps: rows,
+        failure,
+        cells,
+        hpwl_dbu,
+        overflow,
+        last_ok,
+    }
+}
+
+/// The cell count of the netlist a finished run wrote.
+fn netlist_cells(env: &Env, run_dir: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(run_dir.join("out/netlist.v")).ok()?;
+    design_totals(&text, env.areas).ok().map(|t| t.cells)
+}
+
+/// The first 32 hex digits of the SHA-256 of a step's checkpoint or alias file in `run_dir`,
+/// `None` when the step wrote neither (it did not run, or the run failed before it).
+fn checkpoint_hash(run_dir: &Path, step: &str) -> Option<String> {
+    let dir = run_dir.join(format!("run-{step}")).join("checkpoints");
+    for ext in ["sckpt", "alias"] {
+        if let Ok(bytes) = std::fs::read(dir.join(format!("{step}.{ext}"))) {
+            return Some(sha256_hex(&bytes)[..32].to_owned());
+        }
+    }
+    None
+}
+
+/// The first step whose checkpoint hash differs between the two run directories, among the
+/// steps both runs finished.
+fn checkpoint_mismatch(all: &[&str], a: &Path, b: &Path) -> Option<String> {
+    all.iter().find_map(
+        |step| match (checkpoint_hash(a, step), checkpoint_hash(b, step)) {
+            (Some(x), Some(y)) if x != y => Some((*step).to_owned()),
+            _ => None,
+        },
+    )
+}
+
+/// Deletes every `run-<step>` directory of `dir` but `keep`'s, and `out/`. Each step of this
+/// harness runs as its own `sc run` process with its own `--run-dir` (never several steps of
+/// one `--run-dir`), so a step's checkpoint is never the small alias of a query step that
+/// shares its database with the run before it (`StepStore::alias` needs the input "held by
+/// this run"): every kept step's checkpoint is a full, self-contained copy of the database,
+/// openable on its own, and keeping one is enough.
+fn clean_kept(dir: &Path, keep: &str) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(step) = name.strip_prefix("run-")
+            && step != keep
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir.join("out"));
+}
+
+/// Runs one variant through the flow at 1 thread and, when `env.o.threads` is more than 1, at
+/// that thread count too; compares the two runs; keeps the checkpoint of the kept run (the
+/// last one) and deletes the rest.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the setup, the two runs, the determinism check and the row in one place"
+)]
+fn run_variant(env: &Env, v: &Variant) -> Row {
+    println!("{}: run ({} cells)", v.id, v.size);
+    let load_start = load_average();
+    let work = env.logs.join(&v.id);
+    let prepared = match prepare(env, v) {
+        Err(e) => {
+            let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
+            let (step, status, first_error, error_code) = fail;
+            return Row {
+                design_id: format!("pulp/{}", v.id),
+                cells_estimate: v.cells,
+                status,
+                failed_step: Some(step),
+                first_error,
+                error_code,
+                cells: None,
+                hpwl_dbu: None,
+                overflow: None,
+                runs: vec![ThreadRun {
+                    threads: 1,
+                    steps: vec![row],
+                    wall_s: 0.0,
+                    cpu_s: 0.0,
+                    max_rss_mib: 0,
+                    sampled_peak_mib: 0,
+                }],
+                kept_step: None,
+                loadavg_start: load_start,
+                loadavg_end: load_average(),
+                log_dir: work
+                    .strip_prefix(env.root)
+                    .unwrap_or(&work)
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+        }
+        Ok(p) => p,
+    };
+    let all = steps();
+    let two_runs = env.o.threads > 1;
+    let dirs: Vec<(u32, PathBuf)> = if two_runs {
+        vec![
+            (1, prepared.work.join("t1")),
+            (
+                env.o.threads,
+                prepared.work.join(format!("t{}", env.o.threads)),
+            ),
+        ]
+    } else {
+        vec![(1, prepared.work.join("t1"))]
+    };
+    let outcomes: Vec<ThreadOutcome> = dirs
+        .iter()
+        .map(|(threads, dir)| run_thread(env, v, &prepared, *threads, dir))
+        .collect();
+    let mut determinism_mismatch = None;
+    if two_runs {
+        let (a, b) = (&outcomes[0], &outcomes[1]);
+        determinism_mismatch = if a.failure.is_some() != b.failure.is_some() {
+            Some("the flow finished at one thread count and not the other".to_owned())
+        } else if a.cells != b.cells {
+            Some(format!(
+                "cells differ: {:?} at 1 thread, {:?} at N",
+                a.cells, b.cells
+            ))
+        } else if a.hpwl_dbu != b.hpwl_dbu {
+            Some(format!(
+                "HPWL differs: {:?} dbu at 1 thread, {:?} dbu at N",
+                a.hpwl_dbu, b.hpwl_dbu
+            ))
+        } else {
+            checkpoint_mismatch(&all, &dirs[0].1, &dirs[1].1)
+                .map(|step| format!("checkpoint hash of `{step}` differs at 1 and N threads"))
+        };
+    }
+    let kept = outcomes.len() - 1;
+    let kept_step = outcomes[kept].last_ok.clone();
+    if let Some(keep) = kept_step.as_deref() {
+        clean_kept(&dirs[kept].1, keep);
+    }
+    if !two_runs {
+        // Nothing to compare against; the run folder cleaned above is the only one.
+    } else if let Some(reason) = &determinism_mismatch {
+        println!("{}: determinism: {reason}", v.id);
+    }
+    // The other run (not kept) is deleted whole: it served the comparison above only.
+    for (i, (_, dir)) in dirs.iter().enumerate() {
+        if i != kept {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    let runs: Vec<ThreadRun> = dirs
+        .iter()
+        .zip(&outcomes)
+        .map(|((threads, _), o)| ThreadRun {
+            threads: *threads,
+            steps: o.steps.clone(),
+            wall_s: round1(o.steps.iter().map(|s| s.wall_s).sum()),
+            cpu_s: round1(o.steps.iter().map(|s| s.cpu_s).sum()),
+            max_rss_mib: o.steps.iter().map(|s| s.max_rss_mib).max().unwrap_or(0),
+            sampled_peak_mib: o
+                .steps
+                .iter()
+                .map(|s| s.sampled_peak_mib)
+                .max()
+                .unwrap_or(0),
+        })
+        .collect();
+    let (status, failed_step, first_error, error_code) =
+        match (&determinism_mismatch, &outcomes[kept].failure) {
+            (Some(reason), _) => (
+                Status::Error,
+                Some("determinism".to_owned()),
+                Some(reason.clone()),
+                None,
+            ),
+            (None, Some((step, status, error, code))) => {
+                (*status, Some(step.clone()), error.clone(), code.clone())
+            }
+            (None, None) => (Status::Ok, None, None, None),
+        };
+    Row {
+        design_id: format!("pulp/{}", v.id),
+        cells_estimate: v.cells,
+        status,
+        failed_step,
+        first_error,
+        error_code,
+        cells: outcomes[kept].cells,
+        hpwl_dbu: outcomes[kept].hpwl_dbu,
+        overflow: outcomes[kept].overflow,
+        runs,
+        kept_step,
+        loadavg_start: load_start,
+        loadavg_end: load_average(),
+        log_dir: work
+            .strip_prefix(env.root)
+            .unwrap_or(&work)
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+/// The commit and whether the tree has changes, from `git` run with the given arguments.
+fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
+    let dirty = !git(&DIRTY_ARGS).is_empty();
+    (git(&["rev-parse", "HEAD"]), dirty)
+}
+
+/// Runs `f(0)` to `f(count - 1)`, `jobs` at a time, and calls `done` with each result as it
+/// finishes; the results are in index order. Duplicated from `synth.rs`'s `run_parallel`
+/// (private there): see the module doc.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the threads only wait for independent processes; the rows are put back in index order"
+)]
+fn run_parallel<T: Send>(
+    count: usize,
+    jobs: usize,
+    f: impl Fn(usize) -> T + Sync,
+    done: impl Fn(&T) + Sync,
+) -> Vec<T> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let slots: Mutex<Vec<Option<T>>> = Mutex::new((0..count).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..jobs.clamp(1, count.max(1)) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= count {
+                        break;
+                    }
+                    let r = f(i);
+                    done(&r);
+                    if let Ok(mut g) = slots.lock() {
+                        g[i] = Some(r);
+                    }
+                }
+            });
+        }
+    });
+    slots
+        .into_inner()
+        .map(|v| v.into_iter().flatten().collect())
+        .unwrap_or_default()
+}
+
+/// The variants to run and the ones skipped, with the reason printed: `select` (elaborate.rs)
+/// first (it skips a variant without the `elaborate` target, or above `max_cells`), then the
+/// variants without the `pnr` target (an SDC and no memory macro) too, with their own reason.
+fn select_pnr<'a>(
+    m: &'a Manifest,
+    ids: &[String],
+    max_cells: u64,
+    max_size: &str,
+) -> Result<(Vec<&'a Variant>, Vec<Skipped>)> {
+    let (all, mut skipped) = select(m, ids, max_cells, max_size)?;
+    let mut variants = Vec::new();
+    for v in all {
+        if v.targets.iter().any(|t| t == "pnr") {
+            variants.push(v);
+        } else {
+            skipped.push(Skipped {
+                design_id: format!("pulp/{}", v.id),
+                reason: "the pnr target does not apply".to_owned(),
+            });
+        }
+    }
+    Ok((variants, skipped))
+}
+
+/// Runs the sweep and returns the folder of its logs.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the sweep id is the UTC start time"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the sweep set-up and the result file in one place, as `synth.rs`'s `run`"
+)]
+pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
+    if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
+        bail!("--set run.threads is refused: the thread count is the option --threads");
+    }
+    if o.record && !o.extra_sets.is_empty() {
+        bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
+    let pkg = super::package()?;
+    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+    if generate(&pkg)? != m {
+        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
+    }
+    let out_dir = output_dir(root, o.dry, o.record)?;
+    let (variants, skipped) = select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
+    for s in &skipped {
+        println!("skip {}: {}", s.design_id, s.reason);
+    }
+    let workers = std::env::var("SC_WORKERS")
+        .context("SC_WORKERS is not set; run inside `nix develop .#synth`")?;
+    let (commit, dirty) = source_state(|args| git(root, args));
+    let plain_sc = crate::ref_designs::sc_binary(root)?;
+    let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
+    let sc = plain_sc;
+    let areas = liberty_files_cells(&kit.libertys)?;
+    let dont_use = kit.dont_use.clone();
+    let version = read(&pkg.join("VERSION"))?.trim().to_owned();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let target_id = target(o.kit);
+    let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
+    let logs = root.join("out/corpus/pulp").join(&sweep_id);
+    std::fs::create_dir_all(&logs)?;
+    let exe = std::env::current_exe().context("the xtask binary")?;
+    let machine = machine();
+    let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
+    let env = Env {
+        mem_cap_mib,
+        root,
+        exe: &exe,
+        sc: &sc,
+        sclibs: &kit.sclibs,
+        pkg: &pkg,
+        logs: &logs,
+        dont_use: &dont_use,
+        stage_c_kit: &kit.stage_c,
+        areas: &areas,
+        o,
+    };
+    let partial = logs.join("rows.jsonl");
+    let rows = run_parallel(
+        variants.len(),
+        o.jobs,
+        |i| run_variant(&env, variants[i]),
+        |row| {
+            use std::io::Write as _;
+            if let (Ok(line), Ok(mut f)) = (
+                serde_json::to_string(row),
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&partial),
+            ) {
+                let _ = writeln!(f, "{line}");
+            }
+        },
+    );
+    let sweep = Sweep {
+        schema_version: SCHEMA_VERSION,
+        id: sweep_id,
+        target_id: target_id.to_owned(),
+        corpus_version: version,
+        corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        corpus_path: pkg.to_string_lossy().into_owned(),
+        siliconcraft_commit: commit,
+        siliconcraft_dirty: dirty,
+        flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
+        tool_version: format!("workers {workers}"),
+        library: kit.library.clone(),
+        dont_use,
+        cpu_limit_s: o.cpu_limit_s,
+        wall_limit_s: o.cpu_limit_s * WALL_FACTOR,
+        mem_cap_mib,
+        threads: o.threads,
+        machine,
+        rows,
+        skipped,
+        issues: BTreeMap::new(),
+    };
+    print!("\n{}", sweep.summary());
+    if let Some(dir) = out_dir {
+        let path = sweep.write(&dir)?;
+        println!(
+            "wrote {}",
+            path.strip_prefix(root).unwrap_or(&path).display()
+        );
+    }
+    Ok(logs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_step_list_is_the_synthesis_flow_then_floorplan_and_placement() {
+        assert_eq!(
+            steps(),
+            [
+                "load",
+                "read",
+                "elaborate",
+                "lower",
+                "opt",
+                "constraints",
+                "map",
+                "ties",
+                "uniquify",
+                "drc_before",
+                "buffer",
+                "drc_after",
+                "check",
+                "verilog",
+                "flatten",
+                "floorplan",
+                "global",
+                "legalize",
+                "detailed",
+                "place_check",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_resume_chain_links_every_step_to_the_one_before() {
+        let sc = Path::new("/bin/sc");
+        let flow = Path::new("/work/a.x/flow.toml");
+        let all = steps();
+        let sets = vec!["--set".to_owned(), "x=1".to_owned()];
+        let a0 = step_argv(sc, flow, &all, 0, &sets);
+        assert!(!a0.contains(&"--input-run".to_owned()), "{a0:?}");
+        assert_eq!(a0[2], "/work/a.x/flow.toml");
+        for i in 1..all.len() {
+            let a = step_argv(sc, flow, &all, i, &sets);
+            let p = a.iter().position(|x| x == "--input-run").unwrap();
+            assert_eq!(a[p + 1], format!("run-{}", all[i - 1]), "step {}", all[i]);
+            assert_eq!(a[a.len() - 2], "--set");
+            assert_eq!(a[a.len() - 1], "x=1");
+        }
+    }
+
+    #[test]
+    fn floorplan_init_gets_the_corpus_utilisation_and_the_kit_site_and_layer() {
+        let text = back_steps(Path::new("/x/default.sdc"), "unithd", "met2").unwrap();
+        let floor = text
+            .split("[[step]]")
+            .find(|s| s.contains("floorplan.init"))
+            .unwrap();
+        assert!(floor.contains("utilisation = 0.5"), "{floor}");
+        assert!(floor.contains("aspect_ratio = 1.0"), "{floor}");
+        assert!(floor.contains("core_margin_um = 5.0"), "{floor}");
+        assert!(floor.contains(r#"site = "unithd""#), "{floor}");
+        assert!(floor.contains(r#"io_layer = "met2""#), "{floor}");
+        let global = text
+            .split("[[step]]")
+            .find(|s| s.contains("place.global"))
+            .unwrap();
+        assert!(global.contains(r#"init = "center""#), "{global}");
+        let check = text
+            .split("[[step]]")
+            .find(|s| s.contains("place.check"))
+            .unwrap();
+        assert!(check.contains(r#"require = "legal""#), "{check}");
+        // `verilog` keeps the netlist, and the constraint file is the one given.
+        assert!(text.contains(r#"files = ["/x/default.sdc"]"#), "{text}");
+        assert!(text.contains(r#"out = "out/netlist.v""#), "{text}");
+    }
+
+    fn variant(id: &str, cells: u64, size: &str, macros: &[&str], targets: &[&str]) -> Variant {
+        Variant {
+            id: id.into(),
+            design: "D".into(),
+            description: "d".into(),
+            top: "t".into(),
+            size: size.into(),
+            cells,
+            period: "1.0 ns".into(),
+            asap7_period_ps: None,
+            technologies: vec!["asap7".into()],
+            slang_args: vec![],
+            macros: macros.iter().map(|m| (*m).to_owned()).collect(),
+            targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_variant_without_the_pnr_target_is_skipped_with_its_own_reason() {
+        // `select` (elaborate.rs) already skips a variant without `elaborate`, or above
+        // `max_size`; a variant with `elaborate` and `synth` but not `pnr` (a memory macro, or
+        // no SDC) needs the reason this module adds.
+        let m = Manifest {
+            variant: vec![
+                variant("a.x", 20_000, "20k", &["sram"], &["elaborate", "synth"]),
+                variant(
+                    "b.y",
+                    30_000,
+                    "30k",
+                    &[],
+                    &["elaborate", "synth", "full-flow", "pnr"],
+                ),
+                variant(
+                    "c.z",
+                    10_000_000,
+                    "10M",
+                    &[],
+                    &["elaborate", "synth", "pnr"],
+                ),
+            ],
+        };
+        let (run, skipped) = select_pnr(&m, &[], 5_000_000, "5M").unwrap();
+        assert_eq!(
+            run.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["b.y"]
+        );
+        assert_eq!(
+            skipped,
+            [
+                Skipped {
+                    design_id: "pulp/c.z".into(),
+                    reason: "10M cells is above --max-size 5M".into(),
+                },
+                Skipped {
+                    design_id: "pulp/a.x".into(),
+                    reason: "the pnr target does not apply".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn set_run_threads_and_record_with_set_are_refused() {
+        let base = || Options {
+            variants: Vec::new(),
+            max_cells: 1,
+            max_size: "1".into(),
+            cpu_limit_s: 1,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            extra_sets: Vec::new(),
+        };
+        let mut o = base();
+        o.extra_sets = vec!["run.threads=4".into()];
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--set run.threads is refused: the thread count is the option --threads"
+        );
+        let mut o = base();
+        o.record = true;
+        o.extra_sets = vec!["foo=1".into()];
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--record does not take --set: a recorded run uses the default knobs"
+        );
+    }
+
+    fn step(name: &str, status: Status) -> StepRow {
+        StepRow {
+            step: name.into(),
+            status,
+            wall_s: 1.5,
+            cpu_s: 1.2,
+            max_rss_mib: 100,
+            sampled_peak_mib: 120,
+            exit_code: Some(i32::from(status != Status::Ok)),
+            signal: None,
+            first_error: None,
+        }
+    }
+
+    fn sweep() -> Sweep {
+        Sweep {
+            schema_version: SCHEMA_VERSION,
+            id: "20261030T120000Z-sc-pnr-sky130".into(),
+            target_id: "sc-pnr-sky130".into(),
+            corpus_version: "v0.1.0".into(),
+            corpus_commit: "03d3".into(),
+            corpus_path: "/nix/store/x".into(),
+            siliconcraft_commit: "abc".into(),
+            siliconcraft_dirty: false,
+            flake_lock_sha256: "f".into(),
+            tool_version: "workers w".into(),
+            library: "sky130".into(),
+            dont_use: vec!["x".into()],
+            cpu_limit_s: 2200,
+            wall_limit_s: 8800,
+            mem_cap_mib: 24_576,
+            threads: 8,
+            machine: Machine {
+                host_id: "0123456789abcdef".into(),
+                cpu_model: "cpu".into(),
+                cores: 16,
+                mem_total_mib: 1024,
+                kernel: "6.12".into(),
+            },
+            rows: vec![Row {
+                design_id: "pulp/ibex.minimal".into(),
+                cells_estimate: 20_000,
+                status: Status::Ok,
+                failed_step: None,
+                first_error: None,
+                error_code: None,
+                cells: Some(18_000),
+                hpwl_dbu: Some(123_456.0),
+                overflow: Some(0.09),
+                runs: vec![
+                    ThreadRun {
+                        threads: 1,
+                        steps: vec![step("detailed", Status::Ok)],
+                        wall_s: 30.0,
+                        cpu_s: 28.0,
+                        max_rss_mib: 500,
+                        sampled_peak_mib: 520,
+                    },
+                    ThreadRun {
+                        threads: 8,
+                        steps: vec![step("detailed", Status::Ok)],
+                        wall_s: 10.0,
+                        cpu_s: 32.0,
+                        max_rss_mib: 510,
+                        sampled_peak_mib: 530,
+                    },
+                ],
+                kept_step: Some("place_check".into()),
+                loadavg_start: "1.00 2.00 3.00".into(),
+                loadavg_end: "1.10 2.00 3.00".into(),
+                log_dir: "out/corpus/pulp/x/pulp/ibex.minimal".into(),
+            }],
+            skipped: vec![Skipped {
+                design_id: "pulp/redmule.default".into(),
+                reason: "100M cells is above --max-size 5M".into(),
+            }],
+            issues: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_file_round_trips_and_keeps_both_thread_runs() {
+        let s = sweep();
+        let text = s.text().unwrap();
+        assert_eq!(Sweep::parse(&text).unwrap(), s);
+        assert!(text.contains("\"threads\": 1"), "{text}");
+        assert!(text.contains("\"threads\": 8"), "{text}");
+        assert!(text.contains("\"hpwl_dbu\": 123456.0"), "{text}");
+        assert!(text.contains("\"kept_step\": \"place_check\""), "{text}");
+        let old = text.replacen("\"schema_version\": 1", "\"schema_version\": 2", 1);
+        assert_eq!(
+            Sweep::parse(&old).unwrap_err().to_string(),
+            "pnr sweep schema version 2 is not 1"
+        );
+    }
+
+    #[test]
+    fn a_result_file_is_never_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = sweep().write(tmp.path()).unwrap();
+        assert_eq!(
+            p,
+            tmp.path()
+                .join("sc-pnr-sky130/20261030T120000Z-sc-pnr-sky130.json")
+        );
+        let e = sweep().write(tmp.path()).unwrap_err();
+        assert!(e.to_string().contains("results are never rewritten"), "{e}");
+    }
+
+    #[test]
+    fn the_summary_lists_cells_hpwl_and_overflow() {
+        let s = sweep().summary();
+        assert!(
+            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t0.090\t10.0\t32.0\t510\t-\n"),
+            "{s}"
+        );
+        assert!(s.contains("pulp/redmule.default\tskipped\t"), "{s}");
+        assert!(s.contains("status: ok 1\n"), "{s}");
+    }
+
+    #[test]
+    fn checkpoint_hash_reads_the_checkpoint_or_the_alias_and_detects_a_difference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join("run-detailed/checkpoints")).unwrap();
+            std::fs::write(d.join("run-detailed/checkpoints/detailed.sckpt"), b"same").unwrap();
+            std::fs::create_dir_all(d.join("run-place_check/checkpoints")).unwrap();
+            std::fs::write(
+                d.join("run-place_check/checkpoints/place_check.alias"),
+                b"x",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            checkpoint_hash(&a, "detailed"),
+            checkpoint_hash(&b, "detailed")
+        );
+        assert!(checkpoint_hash(&a, "global").is_none());
+        assert_eq!(checkpoint_mismatch(&steps(), &a, &b), None);
+        std::fs::write(
+            b.join("run-detailed/checkpoints/detailed.sckpt"),
+            b"different",
+        )
+        .unwrap();
+        assert_eq!(
+            checkpoint_mismatch(&steps(), &a, &b),
+            Some("detailed".to_owned())
+        );
+    }
+
+    #[test]
+    fn clean_kept_removes_every_run_folder_but_the_one_to_keep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for step in ["global", "legalize", "detailed", "place_check"] {
+            std::fs::create_dir_all(dir.join(format!("run-{step}"))).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        clean_kept(dir, "place_check");
+        assert!(!dir.join("run-global").exists());
+        assert!(!dir.join("run-legalize").exists());
+        assert!(!dir.join("run-detailed").exists());
+        assert!(dir.join("run-place_check").exists());
+        assert!(!dir.join("out").exists());
+    }
+}

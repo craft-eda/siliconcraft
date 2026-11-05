@@ -10,6 +10,7 @@ pub(crate) mod endpoints;
 pub(crate) mod filelist;
 pub(crate) mod kit;
 pub(crate) mod manifest;
+pub(crate) mod pnr;
 pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
@@ -131,6 +132,54 @@ pub enum Action {
         /// `run.threads` of every `sc run` of the flow. Default: the physical cores of the host
         /// (the distinct core ids of `/sys/devices/system/cpu`; the logical count when the
         /// topology cannot be read). The sweep file records it. A `--set run.threads=N` is
+        /// refused: use this option.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
+        /// the harness. For experiments: the result is not recorded (`--record` is refused).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+    },
+    /// Takes each `pnr` variant (an SDC and no memory macro) through the synthesis flow of
+    /// `synth` (full stage C), then `floorplan.init` (utilisation 0.5, the corpus value),
+    /// `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require =
+    /// "legal"`), and writes a result file (tracking only). The flow runs once at 1 thread and
+    /// once at `--threads N` (skipped when `N` is 1); the row holds cells, HPWL, overflow,
+    /// wall time, CPU time and peak memory of each run, and the checkpoint of the last step of
+    /// the kept run (the `--threads N` one, or the only one) stays so the user interface can
+    /// open it. Needs `nix develop .#synth`.
+    Pnr {
+        /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
+        #[arg(long = "variant", value_name = "ID")]
+        variants: Vec<String>,
+        /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
+        #[arg(long, value_name = "CELLS", default_value = "5M")]
+        max_size: String,
+        /// The CPU time limit of one run of the flow (the sum over its steps and their
+        /// processes), in seconds; the flow runs once at 1 thread and once at `--threads N`,
+        /// each with this budget. The wall time limit is 4 times this.
+        #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
+        cpu_limit: u64,
+        /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
+        /// Default: the memory of the host divided by `--jobs`.
+        #[arg(long, value_name = "GIB")]
+        mem_cap: Option<u64>,
+        /// How many variants run at the same time.
+        #[arg(long, value_name = "N", default_value_t = 1)]
+        jobs: usize,
+        /// Print the summary but write no result file.
+        #[arg(long)]
+        dry: bool,
+        /// Write the result file to `bench/results/` (needs a clean tree and a HEAD reachable from
+        /// `origin/main`). Without it the file goes to `target/bench/`.
+        #[arg(long, conflicts_with = "dry")]
+        record: bool,
+        /// The technology kit: `sky130` (target `sc-pnr-sky130`) or `asap7` (target
+        /// `sc-pnr-asap7`).
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: kit::Kit,
+        /// `run.threads` of the second run of every variant; the first always runs at 1
+        /// thread. Default: the physical cores of the host. A `--set run.threads=N` is
         /// refused: use this option.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
@@ -275,6 +324,34 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 },
                 kit: *kit,
                 stage_c: *stage_c,
+                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
+                extra_sets: set.clone(),
+            },
+        )
+        .map(|_| ()),
+        Action::Pnr {
+            variants,
+            max_size,
+            cpu_limit,
+            mem_cap,
+            jobs,
+            dry,
+            record,
+            kit,
+            threads,
+            set,
+        } => pnr::run(
+            root,
+            &pnr::Options {
+                variants: variants.clone(),
+                max_cells: manifest::parse_cells(max_size)?,
+                max_size: max_size.clone(),
+                cpu_limit_s: *cpu_limit,
+                mem_cap_mib: mem_cap.map(|g| g * 1024),
+                jobs: *jobs,
+                dry: *dry,
+                record: *record,
+                kit: *kit,
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 extra_sets: set.clone(),
             },
