@@ -6,10 +6,10 @@
 //! `OpenROAD` (`SC_OPENROAD`, run as a process only, from `nix develop .#ref`) places a design
 //! that `read_verilog` and `link_design` load (never an already-placed DEF, unlike
 //! `bench timing-correlate`'s `OpenROAD` leg): `initialize_floorplan` and `make_tracks`
-//! [@openroad-ifp], `place_pins` [@openroad-ppl], `global_placement` [@openroad-gpl] (`-skip_io`
-//! then without it, as `bench def-roundtrip` does) and `detailed_placement` [@openroad-dpl],
+//! \[@openroad-ifp\], `place_pins` \[@openroad-ppl\], `global_placement` \[@openroad-gpl\] (`-skip_io`
+//! then without it, as `bench def-roundtrip` does) and `detailed_placement` \[@openroad-dpl\],
 //! which "performs detailed placement of instances to legal locations after global placement"
-//! [@openroad-dpl]: there is no separate legalise command. No power grid and no routing: this
+//! \[@openroad-dpl\]: there is no separate legalise command. No power grid and no routing: this
 //! flow places only and reports the endpoint slack of the placement. No repair step runs
 //! (`repair_design`, `repair_timing`, `repair_clock_nets`): the placed design is reported as it
 //! stands.
@@ -195,7 +195,7 @@ fn pct(utilisation: f64) -> String {
 }
 
 /// The Tcl script: floorplan, global placement, legalisation and detailed placement
-/// [@openroad-ifp; @openroad-ppl; @openroad-gpl; @openroad-dpl], then the endpoint report tail
+/// \[@openroad-ifp; @openroad-ppl; @openroad-gpl; @openroad-dpl\], then the endpoint report tail
 /// of `crate::timing::correlate` (written once, shared with `bench timing-correlate`).
 fn script(job: &Job, files: &KitFiles, out_def: &Path, utilisation: f64) -> String {
     let mut t = String::new();
@@ -233,7 +233,7 @@ fn script(job: &Job, files: &KitFiles, out_def: &Path, utilisation: f64) -> Stri
 }
 
 /// `place_pins` needs a horizontal-preferred layer and a vertical-preferred one
-/// [@openroad-ppl]; the kit data has one `io_layer` only. Metal layers alternate direction, so
+/// \[@openroad-ppl\]; the kit data has one `io_layer` only. Metal layers alternate direction, so
 /// the layer one above `io_layer` is used for `-hor_layers` and `io_layer` itself (vertical in
 /// both kits: sky130's PPL-0045 refuses met2 as horizontal) for `-ver_layers`, the exact pair
 /// (`met2`, `met3`) that `bench def-roundtrip` already uses for sky130. Confirmed against the
