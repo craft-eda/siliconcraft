@@ -129,6 +129,19 @@ fn pairs() -> Vec<(PathBuf, PathBuf)> {
     .iter()
     .map(|(m, w)| (fixture(m), fixture(w)))
     .collect();
+    // The cut models and witnesses of the cone of a partial certificate (`cone.rs` of
+    // `sc-equiv`): the cone alone is rejected, the cut closed under the lemmas is accepted.
+    for n in [
+        "cone-class-old",
+        "cone-class-new",
+        "cone-gate-old",
+        "cone-gate-new",
+    ] {
+        v.push((
+            fixture(&format!("{n}.model.aag")),
+            fixture(&format!("{n}.witness.aag")),
+        ));
+    }
     let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
     for n in ["two_counters", "x_miter"] {
         v.push((
@@ -174,7 +187,7 @@ fn every_pair_of_the_repository() {
             rejected += 1;
         }
     }
-    assert_eq!(rejected, 11);
+    assert_eq!(rejected, 13);
 }
 
 /// Seeded wrong certificates of the search fixtures: every lemma dropped in turn, every

@@ -303,9 +303,34 @@ pub fn check_own(
                 r.stats.claims[i]
             );
         }
+        let _ = writeln!(text, "failed claims: {}", failed_claims(r, usize::MAX));
     }
     std::fs::write(log, text).map_err(|e| io_diag("write the checker log", log, &e))?;
     out
+}
+
+/// The failed claims of a report as text: per obligation the number of claims and the
+/// indices of the first `max` (the shared latch for `Reset` and `Transition`, the model
+/// property for `Safety`, the witness property for `Base` and `Inductive`).
+fn failed_claims(r: &sc_equiv_cert::check::Report, max: usize) -> String {
+    let mut parts = Vec::new();
+    for k in r.failed_kinds() {
+        let idx: Vec<u32> = r
+            .failed
+            .iter()
+            .filter(|c| c.kind == k)
+            .map(|c| c.index)
+            .collect();
+        let shown: Vec<String> = idx.iter().take(max).map(u32::to_string).collect();
+        let more = if idx.len() > max { ", ..." } else { "" };
+        parts.push(format!(
+            "{} {} claims: {}{more}",
+            k.name(),
+            idx.len(),
+            shown.join(", ")
+        ));
+    }
+    parts.join("; ")
 }
 
 /// The outcome line of the own checker's log and the result for the run.
@@ -327,8 +352,9 @@ fn own_outcome(
             Err(Diagnostic::new(
                 EQV0006,
                 format!(
-                    "the own certificate checker rejected the certificate: {} failed",
-                    names.join(", ")
+                    "the own certificate checker rejected the certificate: {} failed ({})",
+                    names.join(", "),
+                    failed_claims(r, 8)
                 ),
             ))
         }
@@ -373,4 +399,39 @@ fn own_outcome(
         }
     };
     (line, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sc_equiv_cert::check::{Claim, Kind, Report, Stats};
+
+    use super::{Limits, own_outcome};
+
+    #[test]
+    fn a_rejection_names_the_failed_claims() {
+        let claim = |kind, index| Claim { kind, index };
+        // In obligation and index order, as the checker reports them.
+        let r = Report {
+            failed: std::iter::once(claim(Kind::Transition, 7))
+                .chain((0..10).map(|i| claim(Kind::Inductive, 100 + i)))
+                .collect(),
+            stats: Stats::default(),
+        };
+        let limits = Limits {
+            time: Duration::from_secs(1),
+            memory_bytes: 0,
+        };
+        let (line, out) = own_outcome(&Ok(r), &limits);
+        assert_eq!(line, "outcome: rejected, failed: Transition, Inductive\n");
+        let d = out.unwrap_err();
+        assert_eq!(d.code().as_str(), "EQV0006");
+        let m = d.message.clone();
+        assert!(m.contains("Transition 1 claims: 7"), "{m}");
+        assert!(
+            m.contains("Inductive 10 claims: 100, 101, 102, 103, 104, 105, 106, 107, ..."),
+            "{m}"
+        );
+    }
 }

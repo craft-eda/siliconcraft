@@ -8,7 +8,8 @@
 //!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
 //!
 //! - `witness-fixtures` rewrites the model and witness files of
-//!   `crates/sc-equiv-search/tests/fixtures/cert/` from the code that writes them. The pinned
+//!   `crates/sc-equiv-search/tests/fixtures/cert/` and the `cone-*` files of
+//!   `crates/sc-equiv-cert/tests/fixtures/` from the code that writes them. The pinned
 //!   certifaiger must then be run on them by hand (`nix develop .#ref`).
 //!
 //! Tests (part of CI) check that every AST kind the slang worker emits is in the checked-in
@@ -44,7 +45,8 @@ pub enum Action {
     /// `nix develop .#synth`).
     CertReal,
     /// Rewrite the model and witness files of `crates/sc-equiv-search/tests/fixtures/cert/`
-    /// (the test `cert_fixtures_are_current` fails when they differ from the code).
+    /// and the `cone-*` files of `crates/sc-equiv-cert/tests/fixtures/` (the tests
+    /// `cert_fixtures_are_current` fail when they differ from the code).
     WitnessFixtures,
     /// Run the worker's `--ast-json` mode on the cases `crates/sc-equiv-rtl/tests/rtl/read_*.sv`
     /// and store the JSON in `tests/ast/`. Needs `nix develop .#synth`.
@@ -191,6 +193,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 "run",
                 "-p",
                 "sc-equiv-search",
+                "-p",
+                "sc-equiv",
                 "cert_fixtures_are_current",
             ],
             None,

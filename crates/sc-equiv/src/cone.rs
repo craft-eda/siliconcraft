@@ -2,7 +2,8 @@
 //! against.
 //!
 //! [`cut`] keeps every input, and the latches and gates that the kept bads and `first` read,
-//! directly or through the next state of a latch; the other latches and gates go. This is the
+//! directly or through the next state of a latch, and the variables of every lemma that touches
+//! them; the other latches and gates go. This is the
 //! cone of influence reduction \[@clarke99\]: the cut holds every node that a kept bad
 //! depends on, with the same gates, next states and initial values, so in every run on the same
 //! inputs each kept bad has the same value in the cut as in the whole model. A proof of a kept
@@ -13,8 +14,8 @@
 //! [`lemmas`] keeps the lemmas whose literals and guards all lie in the cut, in the cut's
 //! literals. A dropped lemma can only make the witness fail the check, never pass it.
 //!
-//! Cost: one pass over the model to mark the cone (each node once) and one to copy it, `O(size)`
-//! time and one word per variable.
+//! Cost: one worklist pass over the model and the lemma variables to mark the cone ([`cone_marks`])
+//! and one pass to copy it: `O(size + lemma variables)` time and a few words per variable.
 
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
@@ -42,27 +43,142 @@ impl Cut {
     }
 }
 
-/// `aig` cut to the cone of the bads `keep` (indices, in that order) and of `first`; see the
-/// module description.
-pub(crate) fn cut(aig: &Aig, keep: &[u32], first: Lit) -> Cut {
-    let vars = aig.num_vars() as usize;
-    let mut inside = vec![false; vars + 1];
+/// The variables of the lemma `c`: its literals and the x rails of its guards.
+fn lemma_vars(c: &Candidate, rails: &RailMap) -> Vec<u32> {
+    let mut out = Vec::new();
+    for l in c.lits() {
+        out.push(l.var());
+        if let Some(x) = rails.get(l) {
+            out.push(x.var());
+        }
+    }
+    out.retain(|&v| v != 0);
+    out
+}
+
+/// A compressed list of lists, `rows[r]` for `r < n`, built from `(row, item)` pairs.
+struct Csr {
+    start: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl Csr {
+    fn new(n: usize, pairs: &[(u32, u32)]) -> Self {
+        let mut start = vec![0u32; n + 1];
+        for &(r, _) in pairs {
+            start[r as usize + 1] += 1;
+        }
+        for r in 0..n {
+            start[r + 1] += start[r];
+        }
+        let mut fill = start.clone();
+        let mut items = vec![0u32; pairs.len()];
+        for &(r, x) in pairs {
+            items[fill[r as usize] as usize] = x;
+            fill[r as usize] += 1;
+        }
+        Self { start, items }
+    }
+
+    fn row(&self, r: usize) -> &[u32] {
+        &self.items[self.start[r] as usize..self.start[r + 1] as usize]
+    }
+}
+
+/// The variables of the cut: the cone of the kept bads and of `first`, closed under the
+/// lemmas. A lemma touches the cone when one of its variables (or the x rail of a guard) is a
+/// function of a latch of the cone, directly or through gates; it is taken, its variables
+/// come into the cone with their fan-in and the next states of their latches, and the new
+/// latches may make further lemmas touch it, until no lemma touches the cone that is not in
+/// it. Inputs do not count: a lemma holds for every input.
+///
+/// Why: the lemmas hold together, and a lemma inside the cone can be inductive only through a
+/// lemma that relates a latch of the cone to a latch outside it (two registers of the cone are
+/// equal because each equals a register outside it) or that constrains a gate which no bad
+/// reads but which is a function of latches of the cone. The lemmas that stay outside are
+/// functions of latches outside the cone and of the inputs, which the cone does not read.
+/// With `first` 0, any state of the cone extends by the outside part of any state one step
+/// after reset: all lemmas hold there for every input (Base and Inductive on the model), and
+/// the cone does not read that part. With `first` 1 the lemmas hold vacuously. So the lemmas
+/// inside the cut are inductive on the cut when all lemmas are on the model.
+///
+/// Cost: one worklist pass. Each variable is marked once, is made a function of the cone once,
+/// and each gate operand edge, each lemma variable and each lemma is visited once:
+/// `O(size + lemma variables)` time, and a few words per variable and per lemma variable.
+fn cone_marks(
+    aig: &Aig,
+    keep: &[u32],
+    first: Lit,
+    lemmas: &[Candidate],
+    rails: &RailMap,
+) -> Vec<bool> {
+    let n = aig.num_vars() as usize + 1;
+    // Fan-out of every variable into the gates that read it, and the lemmas of every variable.
+    let mut reads = Vec::with_capacity(2 * aig.num_ands());
+    for (g, lhs, rhs) in aig.ands() {
+        reads.extend([(lhs.var(), g), (rhs.var(), g)]);
+    }
+    let fanout = Csr::new(n, &reads);
+    let vars: Vec<Vec<u32>> = lemmas.iter().map(|c| lemma_vars(c, rails)).collect();
+    let mut tied = Vec::new();
+    for (k, vs) in vars.iter().enumerate() {
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        tied.extend(vs.iter().map(|&v| (v, k)));
+    }
+    let of_var = Csr::new(n, &tied);
+
+    let mut taken = vec![false; lemmas.len()];
+    let mut inside = vec![false; n];
+    // `reach[v]`: `v` is a function of a latch of the cone. `fresh` holds those not yet spread.
+    let mut reach = vec![false; n];
+    let mut fresh: Vec<u32> = Vec::new();
     let mut stack: Vec<u32> = keep
         .iter()
         .filter_map(|&k| aig.bads().get(k as usize).map(|(_, l)| l.var()))
         .chain([first.var()])
         .collect();
-    while let Some(v) = stack.pop() {
-        if v == 0 || inside[v as usize] {
-            continue;
+    loop {
+        while let Some(v) = stack.pop() {
+            if v == 0 || inside[v as usize] {
+                continue;
+            }
+            inside[v as usize] = true;
+            match aig.node(v) {
+                Some(Node::And(lhs, rhs)) => stack.extend([lhs.var(), rhs.var()]),
+                Some(Node::Latch(id)) => {
+                    stack.push(aig.latches()[id.index()].next.var());
+                    reach[v as usize] = true;
+                    fresh.push(v);
+                }
+                Some(Node::Input(_)) | None => {}
+            }
         }
-        inside[v as usize] = true;
-        match aig.node(v) {
-            Some(Node::And(lhs, rhs)) => stack.extend([lhs.var(), rhs.var()]),
-            Some(Node::Latch(id)) => stack.push(aig.latches()[id.index()].next.var()),
-            Some(Node::Input(_)) | None => {}
+        let Some(v) = fresh.pop() else { break };
+        for &g in fanout.row(v as usize) {
+            if !std::mem::replace(&mut reach[g as usize], true) {
+                fresh.push(g);
+            }
+        }
+        for &k in of_var.row(v as usize) {
+            if !std::mem::replace(&mut taken[k as usize], true) {
+                stack.extend(&vars[k as usize]);
+            }
         }
     }
+    inside
+}
+
+/// `aig` cut to the cone of the bads `keep` (indices, in that order) and of `first`, closed
+/// under `lemmas` (see [`cone_marks`]); see the module description.
+pub(crate) fn cut(
+    aig: &Aig,
+    keep: &[u32],
+    first: Lit,
+    lemmas: &[Candidate],
+    rails: &RailMap,
+) -> Cut {
+    let vars = aig.num_vars() as usize;
+    let inside = cone_marks(aig, keep, first, lemmas, rails);
     let names: Vec<&str> = aig.inputs().map(|(name, _)| name).collect();
     let mut out = Aig::builder();
     let mut map = vec![0u32; vars + 1];
@@ -141,8 +257,14 @@ pub(crate) fn lemmas(
     reason = "the signals of a small hand-made graph"
 )]
 mod tests {
-    use sc_equiv_aig::{Aig, Init, Lit, RailMap};
+    use std::collections::BTreeMap;
+
+    use sc_equiv_aig::{Aig, Form, Init, Lit, RailMap, write};
+    use sc_equiv_cert::aiger::Aig as CertAig;
+    use sc_equiv_cert::check::{Kind, Options, check};
+    use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
     use sc_equiv_search::sim::Candidate;
+    use sc_equiv_search::witness::witness;
 
     use super::{cut, lemmas};
 
@@ -172,7 +294,7 @@ mod tests {
     #[test]
     fn the_cut_keeps_the_cone_of_the_kept_bads_and_first() {
         let (m, [i, f, a, b, p, na]) = model();
-        let c = cut(&m, &[0], f);
+        let c = cut(&m, &[0], f, &[], &RailMap::new());
         // Both inputs; latches first and a, not b; the gates of a's next state and of p.
         assert_eq!(c.aig.inputs().count(), 2);
         let names: Vec<&str> = c.aig.latches().iter().map(|l| l.name.as_str()).collect();
@@ -193,7 +315,7 @@ mod tests {
         assert_eq!(c.aig.latches()[0].next, Lit::FALSE);
         assert_eq!(c.aig.bads()[0].1, cp);
         // The cone of q: first, b and its gate.
-        let c = cut(&m, &[1], f);
+        let c = cut(&m, &[1], f, &[], &RailMap::new());
         let names: Vec<&str> = c.aig.latches().iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["first", "b"]);
         assert_eq!(c.aig.ands().count(), 1);
@@ -203,7 +325,7 @@ mod tests {
     #[test]
     fn only_lemmas_inside_the_cut_are_kept() {
         let (m, [i, f, a, b, _, _]) = model();
-        let c = cut(&m, &[0], f);
+        let c = cut(&m, &[0], f, &[], &RailMap::new());
         let mut rails = RailMap::new();
         rails.insert(a, i);
         let (kept, r) = lemmas(
@@ -226,5 +348,284 @@ mod tests {
         rails.insert(a, b);
         let (kept, _) = lemmas(&c, &[Candidate::Const(a, false)], &rails);
         assert_eq!(kept, []);
+    }
+
+    /// A small DPLL with unit propagation, enough for the CNFs of a model of a few latches.
+    struct Dpll;
+
+    fn dpll(clauses: &[Vec<i32>], assign: &mut Vec<i8>) -> bool {
+        let mut trail = Vec::new();
+        loop {
+            let mut changed = false;
+            for c in clauses {
+                let (mut sat, mut free, mut n_free) = (false, 0, 0);
+                for &l in c {
+                    let v = assign[l.unsigned_abs() as usize];
+                    if v == 0 {
+                        n_free += 1;
+                        free = l;
+                    } else if (v > 0) == (l > 0) {
+                        sat = true;
+                        break;
+                    }
+                }
+                if sat {
+                    continue;
+                }
+                if n_free == 0 {
+                    for v in trail {
+                        assign[v] = 0;
+                    }
+                    return false;
+                }
+                if n_free == 1 {
+                    assign[free.unsigned_abs() as usize] = if free > 0 { 1 } else { -1 };
+                    trail.push(free.unsigned_abs() as usize);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let Some(v) = (1..assign.len()).find(|&v| assign[v] == 0) else {
+            return true;
+        };
+        for val in [1, -1] {
+            assign[v] = val;
+            if dpll(clauses, assign) {
+                return true;
+            }
+        }
+        assign[v] = 0;
+        for v in trail {
+            assign[v] = 0;
+        }
+        false
+    }
+
+    impl Solver for Dpll {
+        fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+            let clauses: Vec<Vec<i32>> = cnf
+                .lits
+                .split(|&l| l == 0)
+                .take(cnf.clauses as usize)
+                .map(<[i32]>::to_vec)
+                .collect();
+            let mut assign = vec![0i8; cnf.vars as usize + 1];
+            Ok(if dpll(&clauses, &mut assign) {
+                Answer::Sat
+            } else {
+                Answer::Unsat
+            })
+        }
+    }
+
+    fn read(g: &Aig) -> CertAig {
+        let mut bytes = Vec::new();
+        write(g, &mut bytes, Form::Binary).unwrap();
+        sc_equiv_cert::aiger::read(bytes.as_slice()).unwrap()
+    }
+
+    /// Input `i`; latches `first`, `c`, `e`, `a`, `b`, `d`, `u`, `w` (all reset 0 but `first`);
+    /// `c`, `e`, `a`, `b`, `u`, `w` take `i`, `d` takes `a & !b`; the bad is `d`. The cone of the
+    /// bad is `first`, `a`, `b`, `d`. `x` is `a & !b` built a second time, a gate that no bad
+    /// reads. `a` and `b` are always equal, which the cone alone cannot see.
+    struct Fixture {
+        m: Aig,
+        first: Lit,
+        l: BTreeMap<&'static str, Lit>,
+        x: Lit,
+    }
+
+    fn fixture() -> Fixture {
+        let mut g = Aig::builder();
+        let i = g.input("i");
+        let f = g.latch("first", Init::One);
+        let mut ids = Vec::new();
+        for name in ["c", "e", "a", "b", "d", "u", "w"] {
+            ids.push((name, g.latch(name, Init::Zero)));
+        }
+        let l: BTreeMap<&'static str, Lit> =
+            ids.iter().map(|&(n, id)| (n, g.latch_lit(id))).collect();
+        let nd = g.and(l["a"], !l["b"]);
+        let x = g.and(l["a"], !l["b"]);
+        g.set_next(f, Lit::FALSE);
+        for &(name, id) in &ids {
+            g.set_next(id, if name == "d" { nd } else { i });
+        }
+        g.bad("p", l["d"]);
+        let m = g.finish().unwrap();
+        let first = Lit::new(m.latches()[0].var, false);
+        Fixture { m, first, l, x }
+    }
+
+    /// The cut of the fixture (closed under `lemma_set`, or the cone alone) with the witness of
+    /// the lemmas that lie in it.
+    fn cut_and_witness(
+        fx: &Fixture,
+        lemma_set: &[Candidate],
+        rails: &RailMap,
+        closed: bool,
+    ) -> (Aig, Aig, usize) {
+        let given: &[Candidate] = if closed { lemma_set } else { &[] };
+        let cutm = cut(&fx.m, &[0], fx.first, given, rails);
+        let (kept, kr) = lemmas(&cutm, lemma_set, rails);
+        let w = witness(&cutm.aig, &kept, &kr, cutm.lit(fx.first).unwrap(), &[0]).unwrap();
+        (cutm.aig, w, kept.len())
+    }
+
+    /// The latch names of the cut, the number of lemmas it keeps and the failed obligations of
+    /// the checker on it.
+    fn run(
+        fx: &Fixture,
+        lemma_set: &[Candidate],
+        rails: &RailMap,
+        closed: bool,
+    ) -> (Vec<String>, usize, Vec<Kind>) {
+        let (m, w, kept) = cut_and_witness(fx, lemma_set, rails, closed);
+        let r = check(&read(&m), &read(&w), &Dpll, &Options::default()).unwrap();
+        let names = m.latches().iter().map(|l| l.name.clone()).collect();
+        (names, kept, r.failed_kinds())
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn class_lemmas(fx: &Fixture) -> Vec<Candidate> {
+        let l = &fx.l;
+        vec![
+            Candidate::Equal(l["c"], l["a"]),
+            Candidate::Equal(l["c"], l["b"]),
+            Candidate::Const(l["d"], false),
+        ]
+    }
+
+    fn gate_lemmas(fx: &Fixture) -> Vec<Candidate> {
+        vec![
+            Candidate::Const(fx.x, false),
+            Candidate::Const(fx.l["d"], false),
+        ]
+    }
+
+    /// Registers `a` and `b` of the cone are equal because each equals `c`, a register
+    /// outside the cone (the representative of their class). Cutting to the cone alone drops
+    /// the two equalities and `d = 0` is not inductive on the cut; the closed cut keeps them
+    /// and the checker accepts.
+    #[test]
+    fn a_register_class_with_its_representative_outside_the_cone_is_cut_whole() {
+        let fx = fixture();
+        let set = class_lemmas(&fx);
+        let rails = RailMap::new();
+        assert_eq!(
+            run(&fx, &set, &rails, false),
+            (names(&["first", "a", "b", "d"]), 1, vec![Kind::Inductive])
+        );
+        assert_eq!(
+            run(&fx, &set, &rails, true),
+            (names(&["first", "c", "a", "b", "d"]), 3, vec![])
+        );
+    }
+
+    /// A lemma on a gate that no bad reads, but that is a function of latches of the cone
+    /// (`x = a & !b`, `x = 0`), is what `d = 0` needs. It shares no variable with the cone, so
+    /// only the latches in its fan-in tie it to the cut.
+    #[test]
+    fn a_lemma_on_a_gate_outside_the_cone_that_reads_the_cone_is_kept() {
+        let fx = fixture();
+        let set = gate_lemmas(&fx);
+        let rails = RailMap::new();
+        assert_eq!(
+            run(&fx, &set, &rails, false),
+            (names(&["first", "a", "b", "d"]), 1, vec![Kind::Inductive])
+        );
+        assert_eq!(
+            run(&fx, &set, &rails, true),
+            (names(&["first", "a", "b", "d"]), 2, vec![])
+        );
+    }
+
+    /// `c = a` brings `c` into the cut, which makes `e = c` touch it, which brings `e`, and so
+    /// on: the closure runs to a fixed point.
+    #[test]
+    fn the_closure_follows_a_chain_of_lemmas() {
+        let fx = fixture();
+        let l = &fx.l;
+        let set = [
+            Candidate::Equal(l["c"], l["a"]),
+            Candidate::Equal(l["e"], l["c"]),
+            Candidate::Equal(l["u"], l["e"]),
+            Candidate::Const(l["d"], false),
+        ];
+        let (latches, kept, _) = run(&fx, &set, &RailMap::new(), true);
+        assert_eq!(latches, names(&["first", "c", "e", "a", "b", "d", "u"]));
+        assert_eq!(kept, 4);
+    }
+
+    /// A lemma between latches that the cone does not touch stays out, with its latches.
+    #[test]
+    fn a_lemma_outside_the_cone_stays_out() {
+        let fx = fixture();
+        let l = &fx.l;
+        let set = [
+            Candidate::Equal(l["u"], l["w"]),
+            Candidate::Equal(l["c"], l["a"]),
+        ];
+        let (latches, kept, _) = run(&fx, &set, &RailMap::new(), true);
+        assert_eq!(latches, names(&["first", "c", "a", "b", "d"]));
+        assert_eq!(kept, 1);
+    }
+
+    /// A lemma between latches outside the cone is tied to it only through the x rail of a
+    /// guard that is a latch of the cone: it comes in with its latches and its rail.
+    #[test]
+    fn a_lemma_tied_to_the_cone_only_through_its_x_rail_is_kept() {
+        let fx = fixture();
+        let l = &fx.l;
+        let set = [Candidate::Equal(l["u"], l["w"])];
+        let mut rails = RailMap::new();
+        rails.insert(l["u"], l["a"]);
+        let (latches, kept, _) = run(&fx, &set, &rails, true);
+        assert_eq!(latches, names(&["first", "a", "b", "d", "u", "w"]));
+        assert_eq!(kept, 1);
+        let (latches, kept, _) = run(&fx, &set, &RailMap::new(), true);
+        assert_eq!(latches, names(&["first", "a", "b", "d"]));
+        assert_eq!(kept, 0);
+    }
+
+    /// The files `tests/fixtures/cone-*.aag` of `sc-equiv-cert` (the cut models and witnesses
+    /// of the two lemma sets above, cut to the cone alone and closed) are what this code
+    /// writes: certifaiger and the own checker are compared on them by the `agree` tests. With
+    /// `SC_UPDATE_FIXTURES=1` the test rewrites them: `cargo xtask equiv witness-fixtures`.
+    #[test]
+    fn cone_cert_fixtures_are_current() {
+        // Read at run time: `env!` keeps the path of the worktree whose build was cloned.
+        let manifest = std::env::var("CARGO_MANIFEST_DIR")
+            .unwrap_or_else(|_| panic!("run the tests with cargo test or nextest"));
+        let dir = std::path::Path::new(&manifest).join("../sc-equiv-cert/tests/fixtures");
+        let update = std::env::var_os("SC_UPDATE_FIXTURES").is_some();
+        let fx = fixture();
+        let rails = RailMap::new();
+        for (tag, set) in [("class", class_lemmas(&fx)), ("gate", gate_lemmas(&fx))] {
+            for (form, closed) in [("old", false), ("new", true)] {
+                let (m, w, _) = cut_and_witness(&fx, &set, &rails, closed);
+                for (kind, aig) in [("model", &m), ("witness", &w)] {
+                    let mut bytes = Vec::new();
+                    write(aig, &mut bytes, Form::Ascii).unwrap();
+                    let path = dir.join(format!("cone-{tag}-{form}.{kind}.aag"));
+                    if update {
+                        std::fs::write(&path, &bytes).unwrap();
+                    }
+                    let held =
+                        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    assert!(
+                        held == bytes,
+                        "{} differs from what the code writes",
+                        path.display()
+                    );
+                }
+            }
+        }
     }
 }

@@ -1637,7 +1637,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
             proves.clone(),
         )
     } else {
-        let c = cone::cut(&m.model, &proves, first);
+        let c = cone::cut(&m.model, &proves, first, &lemmas, &rails);
         // Every proved index names a bad of `model.aig`, so the cut holds one bad per index;
         // anything else would certify bads the cut does not hold.
         if c.aig.bads().len() != proves.len() {
