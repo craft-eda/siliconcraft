@@ -24,7 +24,7 @@ The run is under the hidden `bench corpus measure` (its own process, so the repo
 
 ## Gate
 
-The suite has no gate: it is the reference placement that the wire-model correlation gate (#61, #336) compares our own placement timing against, not a pass or fail test on its own. It replaces the ad hoc Tcl script of the X-TRIAL experiment (#407).
+The suite has no gate: it is the reference placement that the wire-model correlation gate (#61, #336) compares our own placement timing against, not a pass or fail test on its own.
 
 ## Results
 
