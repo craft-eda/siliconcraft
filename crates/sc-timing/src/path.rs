@@ -1429,101 +1429,100 @@ impl Timer {
     /// # Errors
     /// As [`Timer::slack`]; `TIM0001` when a walk finds no arc.
     pub fn critical_paths(&mut self, n: usize, f: &PathFilter) -> Result<Vec<Path>, Diagnostic> {
+        let mut out = Vec::new();
+        self.critical_paths_each(n, f, &mut |_, p| {
+            out.push(p);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// [`Timer::critical_paths`] that hands each path to `sink`, in the same order, and keeps
+    /// none of them. Returns the number of paths given.
+    ///
+    /// Memory, without `through`: one walked path at a time (the sink decides what it keeps),
+    /// plus the candidate list (one small record per tag slot and edge at a constrained
+    /// endpoint), the count per endpoint and the names of the endpoints without a capture,
+    /// all of which follow the endpoints and not `n` or the length of the paths. With
+    /// `through`: every path through the pin is built and sorted before the first is given
+    /// (`through_paths`), so the bound is those paths (one per tag and edge at the pin and
+    /// per endpoint reached), plus the same counts. The walk is serial, so there is no
+    /// per-thread term.
+    ///
+    /// # Errors
+    /// As [`Timer::critical_paths`]; the first error of `sink` stops the walk. The notes of
+    /// [`Timer::path_notes`] are then empty.
+    pub fn critical_paths_each(
+        &mut self,
+        n: usize,
+        f: &PathFilter,
+        sink: &mut dyn FnMut(&Timer, Path) -> Result<(), Diagnostic>,
+    ) -> Result<usize, Diagnostic> {
         self.ensure()?;
         let el = f.el;
-        let mut found = Found::default();
-        if let Some(t) = f.through {
-            let mut paths = self.through_paths(t, f)?;
-            let key = |p: &Path| Cand {
-                slack: p.slack,
-                src: self.graph.vertex_src[p.endpoint.0 as usize].0,
-                rf: p.rf,
-                tag: p.tag,
-                ei: 0,
-                slot: 0,
-            };
-            paths.sort_by(|a, b| cmp_cand(&key(a), &key(b)));
-            for p in paths {
-                if found.out.len() >= n {
-                    break;
+        let mut found = Found::new(sink);
+        let walked = (|| -> Result<(), Diagnostic> {
+            if let Some(t) = f.through {
+                let mut paths = self.through_paths(t, f)?;
+                let key = |p: &Path| Cand {
+                    slack: p.slack,
+                    src: self.graph.vertex_src[p.endpoint.0 as usize].0,
+                    rf: p.rf,
+                    tag: p.tag,
+                    ei: 0,
+                    slot: 0,
+                };
+                paths.sort_by(|a, b| cmp_cand(&key(a), &key(b)));
+                for p in paths {
+                    if found.taken >= n {
+                        break;
+                    }
+                    found.take(self, f, p)?;
                 }
-                found.take(self, f, p);
-            }
-        } else {
-            let mut cands: Vec<Cand> = Vec::new();
-            for ei in 0..self.endpoints.len() {
-                let v = self.endpoints[ei].vertex;
-                if !self.constrained[ei] || f.endpoint.is_some_and(|e| e != v) {
-                    continue;
-                }
-                cands.extend(
-                    self.candidates(ei, el)
-                        .into_iter()
-                        .filter(|c| f.tag.is_none_or(|t| t == c.tag)),
-                );
-            }
-            cands.sort_by(cmp_cand);
-            for c in cands {
-                if found.out.len() >= n {
-                    break;
-                }
-                let v = self.endpoints[c.ei].vertex;
-                if found.count(v) >= self.paths_per_endpoint {
-                    continue;
-                }
-                if let Some(clock) = f.clock
-                    && self
-                        .capture_of(c.ei, c.slot, el, c.rf)?
-                        .is_none_or(|x| x.clock != clock)
-                {
-                    continue;
-                }
-                let walk = self.walk(v, c.slot, el, c.rf)?;
-                let p = self.build_path(c.ei, &walk, el)?;
-                found.take(self, f, p);
-            }
-        }
-        let mut notes = Vec::new();
-        if found.no_capture_paths > 0 {
-            let names: Vec<String> = found
-                .no_capture
-                .iter()
-                .take(LISTED)
-                .map(|n| format!("`{n}`"))
-                .collect();
-            let (np, nq) = (found.no_capture_paths, found.no_capture.len());
-            let (paths, end) = if np == 1 {
-                ("path", "ends")
             } else {
-                ("paths", "end")
-            };
-            let pins = if nq == 1 { "pin" } else { "pins" };
-            notes.push(Diagnostic::new(
-                NO_OWN_CHECK,
-                format!(
-                    "{np} {paths} {end} at {nq} {pins} where the required time is set by the \
-                     logic behind the {pins}, not by a check of {} own; the {paths} {} no \
-                     capture; first: {}",
-                    if nq == 1 { "its" } else { "their" },
-                    if np == 1 { "has" } else { "have" },
-                    names.join(", ")
-                ),
-            ));
+                let mut cands: Vec<Cand> = Vec::new();
+                for ei in 0..self.endpoints.len() {
+                    let v = self.endpoints[ei].vertex;
+                    if !self.constrained[ei] || f.endpoint.is_some_and(|e| e != v) {
+                        continue;
+                    }
+                    cands.extend(
+                        self.candidates(ei, el)
+                            .into_iter()
+                            .filter(|c| f.tag.is_none_or(|t| t == c.tag)),
+                    );
+                }
+                cands.sort_by(cmp_cand);
+                for c in cands {
+                    if found.taken >= n {
+                        break;
+                    }
+                    let v = self.endpoints[c.ei].vertex;
+                    if found.count(v) >= self.paths_per_endpoint {
+                        continue;
+                    }
+                    if let Some(clock) = f.clock
+                        && self
+                            .capture_of(c.ei, c.slot, el, c.rf)?
+                            .is_none_or(|x| x.clock != clock)
+                    {
+                        continue;
+                    }
+                    let walk = self.walk(v, c.slot, el, c.rf)?;
+                    let p = self.build_path(c.ei, &walk, el)?;
+                    found.take(self, f, p)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = walked {
+            // A failed query leaves no notes of an earlier one.
+            self.path_notes = Vec::new();
+            return Err(e);
         }
-        if found.out.len() < n {
-            notes.push(Diagnostic::new(
-                FEWER_PATHS,
-                format!(
-                    "{n} {} asked for and {} found; the filters and \
-                     `timing.paths_per_endpoint` ({}) leave no more",
-                    if n == 1 { "path was" } else { "paths were" },
-                    found.out.len(),
-                    self.paths_per_endpoint
-                ),
-            ));
-        }
-        self.path_notes = notes;
-        Ok(found.out)
+        let taken = found.taken;
+        self.path_notes = found.notes(n, self.paths_per_endpoint);
+        Ok(taken)
     }
 
     /// The number of walks back from an endpoint or a pin that the timer has made. A work
@@ -1610,35 +1609,89 @@ impl Timer {
 }
 
 /// The paths a query keeps, the paths per endpoint and the endpoints without a capture.
-#[derive(Default)]
-struct Found {
-    out: Vec<Path>,
+struct Found<'a> {
+    sink: &'a mut dyn FnMut(&Timer, Path) -> Result<(), Diagnostic>,
+    taken: usize,
     per_endpoint: BTreeMap<VertexId, usize>,
     no_capture_paths: usize,
     no_capture: std::collections::BTreeSet<String>,
 }
 
-impl Found {
+impl<'a> Found<'a> {
+    fn new(sink: &'a mut dyn FnMut(&Timer, Path) -> Result<(), Diagnostic>) -> Self {
+        Found {
+            sink,
+            taken: 0,
+            per_endpoint: BTreeMap::new(),
+            no_capture_paths: 0,
+            no_capture: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// The notes of a finished query for `n` paths: `TIM0705` and `TIM0706`.
+    fn notes(&self, n: usize, paths_per_endpoint: usize) -> Vec<Diagnostic> {
+        let mut notes = Vec::new();
+        if self.no_capture_paths > 0 {
+            let names: Vec<String> = self
+                .no_capture
+                .iter()
+                .take(LISTED)
+                .map(|n| format!("`{n}`"))
+                .collect();
+            let (np, nq) = (self.no_capture_paths, self.no_capture.len());
+            let (paths, end) = if np == 1 {
+                ("path", "ends")
+            } else {
+                ("paths", "end")
+            };
+            let pins = if nq == 1 { "pin" } else { "pins" };
+            notes.push(Diagnostic::new(
+                NO_OWN_CHECK,
+                format!(
+                    "{np} {paths} {end} at {nq} {pins} where the required time is set by the \
+                     logic behind the {pins}, not by a check of {} own; the {paths} {} no \
+                     capture; first: {}",
+                    if nq == 1 { "its" } else { "their" },
+                    if np == 1 { "has" } else { "have" },
+                    names.join(", ")
+                ),
+            ));
+        }
+        if self.taken < n {
+            notes.push(Diagnostic::new(
+                FEWER_PATHS,
+                format!(
+                    "{n} {} asked for and {} found; the filters and \
+                     `timing.paths_per_endpoint` ({paths_per_endpoint}) leave no more",
+                    if n == 1 { "path was" } else { "paths were" },
+                    self.taken,
+                ),
+            ));
+        }
+        notes
+    }
+
     fn count(&self, endpoint: VertexId) -> usize {
         self.per_endpoint.get(&endpoint).copied().unwrap_or(0)
     }
 
     /// Keeps `p` when it passes the limit per endpoint and the clock filter.
-    fn take(&mut self, t: &Timer, f: &PathFilter, p: Path) {
+    fn take(&mut self, t: &Timer, f: &PathFilter, p: Path) -> Result<(), Diagnostic> {
         if self.count(p.endpoint) >= t.paths_per_endpoint {
-            return;
+            return Ok(());
         }
         if let Some(clock) = f.clock
             && p.capture.as_ref().is_none_or(|c| c.capture.clock != clock)
         {
-            return;
+            return Ok(());
         }
         if p.capture.is_none() {
             self.no_capture_paths += 1;
             self.no_capture.insert(p.endpoint_name.clone());
         }
         *self.per_endpoint.entry(p.endpoint).or_insert(0) += 1;
-        self.out.push(p);
+        self.taken += 1;
+        (self.sink)(t, p)
     }
 }
 

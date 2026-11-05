@@ -1193,3 +1193,119 @@ fn timing_drc_clock_nets_only_and_ideal_nets() {
     let e = run(&reg, "timing.drc", &mut ctx, json!({"nets": "some"})).unwrap_err();
     assert_eq!(e.code().as_str(), "API0001");
 }
+
+/// The files of `timing.report` are those of the whole texts: `paths.txt` is the text of all
+/// setup paths, a line break and the text of all hold paths, `paths.json` is the pretty JSON of
+/// both lists. Every size is checked: none, one, fewer and more than the design has.
+#[test]
+fn timing_report_streamed_files_equal_the_whole_texts() {
+    use sc_timing::report::{ReportOpts, text::paths_text};
+    use sc_timing::{El, PathFilter};
+
+    use super::query::{CheckParam, PathOut, path_out};
+
+    /// The layout reference of `paths.json`: the whole file as one value.
+    #[derive(serde::Serialize)]
+    struct PathsFile {
+        setup: Vec<PathOut>,
+        hold: Vec<PathOut>,
+    }
+
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let filter = |el| PathFilter {
+        clock: None,
+        endpoint: None,
+        through: None,
+        tag: None,
+        el,
+    };
+    for paths in [0_u32, 1, 3, 100] {
+        let out = dir.path().join(format!("rpt{paths}"));
+        let mut p = report_params(dir.path());
+        p["out_dir"] = json!(out.display().to_string());
+        p["paths"] = json!(paths);
+        let reported = run(&reg, "timing.report", &mut ctx, p).unwrap();
+
+        let mut t = super::timer(&mut ctx).unwrap();
+        let n = paths as usize;
+        let setup = t.critical_paths(n, &filter(El::Late)).unwrap();
+        let hold = t.critical_paths(n, &filter(El::Early)).unwrap();
+        assert_eq!(reported["setup_paths"], setup.len());
+        assert_eq!(reported["hold_paths"], hold.len());
+        let opts = ReportOpts {
+            digits: 3,
+            fanout: true,
+            cap: true,
+            nets: true,
+        };
+        let txt = format!(
+            "{}\n{}",
+            paths_text(&setup, &opts),
+            paths_text(&hold, &opts)
+        );
+        let file = PathsFile {
+            setup: setup
+                .iter()
+                .map(|x| path_out(&t, CheckParam::Setup, x))
+                .collect(),
+            hold: hold
+                .iter()
+                .map(|x| path_out(&t, CheckParam::Hold, x))
+                .collect(),
+        };
+        let js = serde_json::to_string_pretty(&file).unwrap() + "\n";
+        assert_eq!(
+            std::fs::read_to_string(out.join("paths.txt")).unwrap(),
+            txt,
+            "paths.txt, paths = {paths}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("paths.json")).unwrap(),
+            js,
+            "paths.json, paths = {paths}"
+        );
+    }
+}
+
+/// A report that fails after the paths are streamed leaves the files of the report before it,
+/// all three, and no `.tmp` file. The failure is a directory in the place of `summary.txt.tmp`.
+#[test]
+fn a_failed_report_leaves_the_earlier_files_whole() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let out = dir.path().join("rpt");
+    run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
+    let read = |f: &str| std::fs::read(out.join(f)).unwrap();
+    let before = ["summary.txt", "paths.txt", "paths.json"].map(read);
+
+    std::fs::create_dir(out.join("summary.txt.tmp")).unwrap();
+    let mut p = report_params(dir.path());
+    // A different report: one path, so a half-written file would differ.
+    p["paths"] = json!(1);
+    let e = run(&reg, "timing.report", &mut ctx, p).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0701");
+    assert!(
+        e.message.starts_with("cannot write summary.txt in "),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        ["summary.txt", "paths.txt", "paths.json"].map(read),
+        before,
+        "the files of the first report"
+    );
+    for f in ["paths.txt.tmp", "paths.json.tmp"] {
+        assert!(!out.join(f).exists(), "{f} is left");
+    }
+
+    // Without the obstacle the same report goes through and replaces all three.
+    std::fs::remove_dir(out.join("summary.txt.tmp")).unwrap();
+    let mut p = report_params(dir.path());
+    p["paths"] = json!(1);
+    run(&reg, "timing.report", &mut ctx, p).unwrap();
+    assert_ne!(read("paths.json"), before[2]);
+    assert_ne!(read("summary.txt"), b"");
+}

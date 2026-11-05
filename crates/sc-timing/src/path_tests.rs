@@ -395,6 +395,50 @@ fn fork() -> sc_db::Snapshot {
 }
 
 #[test]
+fn critical_paths_each_gives_the_same_paths_and_stops_at_a_sink_error() {
+    let snap = fork();
+    let sdc = format!(
+        "{HEAD}set_input_delay 100 -clock clk [get_ports din]\n\
+         set_input_transition 20 [get_ports din]\n"
+    );
+    let (mut t, _) = timer(&snap, &sdc);
+    let whole = t.critical_paths(10, &LATE).unwrap();
+    assert_eq!(whole.len(), 2);
+    let mut got = Vec::new();
+    let n = t
+        .critical_paths_each(10, &LATE, &mut |_, p| {
+            got.push(p);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(got, whole);
+    // `n` limits the paths given, the same as for the whole list.
+    let mut first = 0;
+    let n = t
+        .critical_paths_each(1, &LATE, &mut |_, _| {
+            first += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((n, first), (1, 1));
+    // The first error of the sink stops the walk and is the error of the query; the notes of
+    // the query before are gone.
+    t.critical_paths(10, &LATE).unwrap();
+    assert!(!t.path_notes().is_empty(), "TIM0706: 10 asked for, 2 found");
+    let mut calls = 0;
+    let e = t
+        .critical_paths_each(10, &LATE, &mut |_, _| {
+            calls += 1;
+            Err(Diagnostic::new(crate::codes::INVARIANT, "stop"))
+        })
+        .unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(e.message, "stop");
+    assert!(t.path_notes().is_empty());
+}
+
+#[test]
 fn through_filter() {
     let snap = fork();
     let sdc = format!(

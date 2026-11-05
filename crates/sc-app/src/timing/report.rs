@@ -1,5 +1,7 @@
 //! `timing.report`: the summary, the worst paths and the metrics of the timer.
 
+use std::io::BufWriter;
+use std::io::Write as _;
 use std::path::Path as FsPath;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
@@ -10,12 +12,12 @@ use sc_timing::codes::{INVARIANT, REPORT_DIR, REPORT_PARAM};
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::ReportOpts;
 use sc_timing::report::summary::{Histogram, SummaryView, histogram, summary_text};
-use sc_timing::report::text::paths_text;
+use sc_timing::report::text::path_text;
 use sc_timing::{El, PathFilter, Scenario};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::query::{CheckParam, PathOut, path_out};
+use super::query::{CheckParam, path_out};
 use super::{KNOBS, timer};
 use crate::registry::Registry;
 
@@ -69,15 +71,6 @@ pub struct Reported {
     pub hold_paths: u64,
 }
 
-/// The content of `paths.json`.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct PathsFile {
-    /// The worst setup paths.
-    pub setup: Vec<PathOut>,
-    /// The worst hold paths.
-    pub hold: Vec<PathOut>,
-}
-
 /// A count for a metric. Metrics are `f64`; the counts are far below 2^53.
 #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
 fn as_f64(n: u64) -> f64 {
@@ -122,9 +115,143 @@ fn check_params(p: &ReportParams) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn write(dir: &FsPath, name: &str, text: &str, shown: &str) -> Result<(), Diagnostic> {
-    std::fs::write(dir.join(name), text)
-        .map_err(|e| Diagnostic::new(REPORT_DIR, format!("cannot write {name} in {shown}: {e}")))
+/// The three report files, as they are named when they are done.
+const FILES: [&str; 3] = ["summary.txt", "paths.txt", "paths.json"];
+
+/// The name a file has while it is written.
+fn tmp_name(name: &str) -> String {
+    format!("{name}.tmp")
+}
+
+fn cannot_write(name: &str, shown: &str, e: &std::io::Error) -> Diagnostic {
+    Diagnostic::new(REPORT_DIR, format!("cannot write {name} in {shown}: {e}"))
+}
+
+/// `paths.txt` and `paths.json`, written one path at a time. The bytes are those of the whole
+/// texts: the paths of one check are joined by an empty line, the two checks by a line break,
+/// and the JSON is `serde_json::to_string_pretty` of a `{setup, hold}` object with a final line
+/// break.
+///
+/// Every file is written under a `.tmp` name and put in place by [`PathFiles::commit`], which
+/// runs only after the summary is made. A report that fails on the way (a walk error, a full
+/// disk, a summary error) leaves the files of an earlier report as they were, and the `.tmp`
+/// files are removed when this is dropped.
+struct PathFiles {
+    txt: BufWriter<std::fs::File>,
+    json: BufWriter<std::fs::File>,
+    dir: std::path::PathBuf,
+    shown: String,
+}
+
+impl Drop for PathFiles {
+    fn drop(&mut self) {
+        // After a commit the files are gone already; a failed removal is not an error.
+        for name in FILES {
+            let _ = std::fs::remove_file(self.dir.join(tmp_name(name)));
+        }
+    }
+}
+
+impl PathFiles {
+    /// Opens the two files and writes the start of `paths.json`.
+    fn create(dir: &FsPath, shown: &str) -> Result<PathFiles, Diagnostic> {
+        let open = |name: &str| {
+            std::fs::File::create(dir.join(tmp_name(name)))
+                .map(BufWriter::new)
+                .map_err(|e| cannot_write(name, shown, &e))
+        };
+        let mut files = PathFiles {
+            txt: open("paths.txt")?,
+            json: open("paths.json")?,
+            dir: dir.to_owned(),
+            shown: shown.to_owned(),
+        };
+        files.json("{\n")?;
+        Ok(files)
+    }
+
+    fn put(
+        w: &mut BufWriter<std::fs::File>,
+        name: &str,
+        shown: &str,
+        s: &str,
+    ) -> Result<(), Diagnostic> {
+        w.write_all(s.as_bytes())
+            .map_err(|e| cannot_write(name, shown, &e))
+    }
+
+    fn txt(&mut self, s: &str) -> Result<(), Diagnostic> {
+        Self::put(&mut self.txt, "paths.txt", &self.shown, s)
+    }
+
+    fn json(&mut self, s: &str) -> Result<(), Diagnostic> {
+        Self::put(&mut self.json, "paths.json", &self.shown, s)
+    }
+
+    /// The paths of one check, and the number written. Peak memory: one `Path` with its text
+    /// and its JSON, whatever `n` is; the walk is serial.
+    fn section(
+        &mut self,
+        t: &mut sc_timing::Timer,
+        n: usize,
+        f: &PathFilter,
+        check: CheckParam,
+        opts: ReportOpts,
+        key: &str,
+    ) -> Result<usize, Diagnostic> {
+        self.json(&format!("  \"{key}\": ["))?;
+        let mut first = true;
+        let count = t.critical_paths_each(n, f, &mut |t, path| {
+            if !first {
+                self.txt("\n")?;
+            }
+            self.txt(&path_text(&path, &opts))?;
+            let one = serde_json::to_string_pretty(&path_out(t, check, &path)).map_err(|e| {
+                Diagnostic::new(INVARIANT, format!("cannot encode paths.json: {e}"))
+            })?;
+            self.json(if first { "\n" } else { ",\n" })?;
+            // Indent to the depth of the array elements, as the pretty printer does. A string
+            // holds no raw line break, so the lines are those of the layout.
+            for (i, line) in one.lines().enumerate() {
+                if i > 0 {
+                    self.json("\n")?;
+                }
+                self.json("    ")?;
+                self.json(line)?;
+            }
+            first = false;
+            Ok(())
+        })?;
+        self.json(if first { "]" } else { "\n  ]" })?;
+        Ok(count)
+    }
+
+    /// Between the setup and the hold paths.
+    fn between(&mut self) -> Result<(), Diagnostic> {
+        self.txt("\n")?;
+        self.json(",\n")
+    }
+
+    /// Ends `paths.json` and flushes both files.
+    fn finish(&mut self) -> Result<(), Diagnostic> {
+        self.json("\n}\n")?;
+        for (w, name) in [(&mut self.txt, "paths.txt"), (&mut self.json, "paths.json")] {
+            w.flush().map_err(|e| cannot_write(name, &self.shown, &e))?;
+        }
+        Ok(())
+    }
+
+    /// Writes `summary.txt` under its `.tmp` name, then puts the three files in place.
+    fn commit(self, summary: &str) -> Result<(), Diagnostic> {
+        let tmp = |name: &str| self.dir.join(tmp_name(name));
+        std::fs::write(tmp("summary.txt"), summary)
+            .map_err(|e| cannot_write("summary.txt", &self.shown, &e))?;
+        for name in FILES {
+            std::fs::rename(tmp(name), self.dir.join(name))
+                .map_err(|e| cannot_write(name, &self.shown, &e))?;
+        }
+        Ok(())
+    }
 }
 
 struct ReportCmd;
@@ -201,14 +328,44 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             tag: None,
             el,
         };
-        let setup = t.critical_paths(n, &filter(El::Late))?;
+        let opts = ReportOpts {
+            digits: p.digits,
+            fanout: p.fanout,
+            cap: p.cap,
+            nets: p.nets,
+        };
+        let dir = FsPath::new(&p.out_dir);
+        std::fs::create_dir_all(dir).map_err(|e| {
+            Diagnostic::new(
+                REPORT_DIR,
+                format!("cannot create the report directory {}: {e}", p.out_dir),
+            )
+        })?;
+        let mut out = PathFiles::create(dir, &p.out_dir)?;
+        let setup = out.section(
+            &mut t,
+            n,
+            &filter(El::Late),
+            CheckParam::Setup,
+            opts,
+            "setup",
+        )?;
         for note in t.path_notes() {
             ctx.env.emit(note.clone());
         }
-        let hold = t.critical_paths(n, &filter(El::Early))?;
+        out.between()?;
+        let hold = out.section(
+            &mut t,
+            n,
+            &filter(El::Early),
+            CheckParam::Hold,
+            opts,
+            "hold",
+        )?;
         for note in t.path_notes() {
             ctx.env.emit(note.clone());
         }
+        out.finish()?;
         let rows = t.summary(SC)?;
         let estimated = {
             let snap = ctx.db.snapshot();
@@ -268,13 +425,6 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             }
         }
 
-        // The files.
-        let opts = ReportOpts {
-            digits: p.digits,
-            fanout: p.fanout,
-            cap: p.cap,
-            nets: p.nets,
-        };
         let summary = summary_text(
             &SummaryView {
                 estimated: &estimated,
@@ -286,33 +436,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             },
             &opts,
         );
-        let paths_txt = format!(
-            "{}\n{}",
-            paths_text(&setup, &opts),
-            paths_text(&hold, &opts)
-        );
-        let json = PathsFile {
-            setup: setup
-                .iter()
-                .map(|x| path_out(&t, CheckParam::Setup, x))
-                .collect(),
-            hold: hold
-                .iter()
-                .map(|x| path_out(&t, CheckParam::Hold, x))
-                .collect(),
-        };
-        let json = serde_json::to_string_pretty(&json)
-            .map_err(|e| Diagnostic::new(INVARIANT, format!("cannot encode paths.json: {e}")))?;
-        let dir = FsPath::new(&p.out_dir);
-        std::fs::create_dir_all(dir).map_err(|e| {
-            Diagnostic::new(
-                REPORT_DIR,
-                format!("cannot create the report directory {}: {e}", p.out_dir),
-            )
-        })?;
-        write(dir, "summary.txt", &summary, &p.out_dir)?;
-        write(dir, "paths.txt", &paths_txt, &p.out_dir)?;
-        write(dir, "paths.json", &(json + "\n"), &p.out_dir)?;
+        out.commit(&summary)?;
         Ok(Reported {
             out_dir: p.out_dir,
             files: ["summary.txt", "paths.txt", "paths.json"]
@@ -321,8 +445,8 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             endpoints: endpoints as u64,
             timed_setup: timed[0] as u64,
             timed_hold: timed[1] as u64,
-            setup_paths: setup.len() as u64,
-            hold_paths: hold.len() as u64,
+            setup_paths: setup as u64,
+            hold_paths: hold as u64,
         })
     }
 }
