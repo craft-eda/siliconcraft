@@ -999,7 +999,7 @@ mod tests {
         assert!(e.contains("floorplan.x=1"), "{e}");
     }
 
-    /// OpenROAD runs in another folder, so every path in its script is absolute; a relative
+    /// `OpenROAD` runs in another folder, so every path in its script is absolute; a relative
     /// `--run-dir` is resolved first. A mutation that drops `std::path::absolute` fails this.
     #[test]
     fn a_relative_run_dir_gives_absolute_paths_in_the_job() {
