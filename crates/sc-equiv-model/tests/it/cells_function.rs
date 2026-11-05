@@ -801,8 +801,8 @@ fn the_inverted_clock_is_a_falling_edge() {
 fn flops_with_clear_and_preset_build_table_11_values() {
     // Table 11, p. 161: clear alone gives variable1 0 and variable2 1; preset alone gives 1
     // and 0; both active give `clear_preset_var1`/`var2` (Table 10, p. 158) independently.
-    // DFFH (`H`/`L`) and DFFL (`L`/`H`) of the `FF` fixture were refused (EQV0338) before
-    // #858; fixing it flips them, and the sky130 cells with both pins, to built.
+    // DFFH (`H`/`L`) and DFFL (`L`/`H`) of the `FF` fixture build, as do the sky130 cells
+    // with both pins.
     let flib = lib_of(FF);
     let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
     let rows = [
@@ -853,7 +853,7 @@ fn flops_with_clear_and_preset_build_table_11_values() {
 
 #[test]
 fn variable2_that_must_hold_its_own_value_is_refused() {
-    // #858 F1: with both controls active the two state variables take `clear_preset_var1` and
+    // With both controls active the two state variables take `clear_preset_var1` and
     // `clear_preset_var2` (Table 11, p. 161). When both release with no clock edge nothing
     // assigns variable2 again, so it keeps its own value. The model stores only variable1 and
     // reads variable2 as its complement, which is the held value only for (H,L) and (L,H)
@@ -1032,8 +1032,7 @@ fn asap7_dffasrhqnx1_builds_and_qn_reads_variable1() {
     // literal name of variable1, not `IQNN`: QN reads variable1 directly, not its complement,
     // which is why this build cannot tell variable1 from variable2 by value alone (both
     // `clear_preset_var1` and `var2` are `L`) and the structural fact (the function string
-    // names variable1's own name) is the proof, checked directly against the Liberty text
-    // above before writing this test. `clear_preset_var2` is missing and `IQNN` is read by no
+    // names variable1's own name) is the proof. `clear_preset_var2` is missing and `IQNN` is read by no
     // output, so the cell still builds (unlike `DFFNOVAR2READ`, whose `QN` output does read
     // variable2).
     let dir = std::env::var_os("SC_ASAP7").expect("SC_ASAP7 is set by nix develop");
@@ -1289,7 +1288,7 @@ fn every_liberty_operator_matches_the_independent_evaluator() {
 #[test]
 fn asap7_sequential_cells_all_build_and_none_needs_a_held_variable2() {
     // Every cell of the ASAP7 sequential library builds or has no function; none is refused
-    // with `EQV0338` or `EQV0343` (#858). Counts read from a run of this test.
+    // with `EQV0338` or `EQV0343`.
     let dir = std::env::var_os("SC_ASAP7").expect("SC_ASAP7 is set by nix develop");
     let path = std::path::PathBuf::from(dir).join("asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib");
     let bytes = std::fs::read(&path).unwrap();

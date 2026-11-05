@@ -484,7 +484,7 @@ fn unreset_reg_is_free_at_start() {
 }
 
 /// The constant that an `Op::Const` node of `m` drives the signal `s` with: `Reg::async_rst`
-/// holds its value as a signal (since #858).
+/// holds its value as a signal.
 fn const_of(m: &Module, s: SigId) -> Bits4 {
     m.nodes
         .iter()

@@ -60,8 +60,8 @@ fn port(m: &Module, name: &str, dir: Dir) -> SigId {
 }
 
 /// The constant that an `Op::Const` node of `m` drives the signal `s` with: `Reg::async_rst`
-/// holds its value as a signal (since #858, so a library flip-flop with both `clear` and
-/// `preset` can compute it from the two controls), and every value this crate's mapper builds
+/// holds its value as a signal (a library flip-flop with both `clear` and `preset` computes
+/// it from the two controls), and every value this crate's mapper builds
 /// is a plain constant wrapped in one such node.
 fn const_of(m: &Module, s: SigId) -> Bits4 {
     m.nodes

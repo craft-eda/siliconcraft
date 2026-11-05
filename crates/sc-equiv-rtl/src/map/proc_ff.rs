@@ -758,9 +758,8 @@ fn build(
                             _ => Bit4::X,
                         })
                         .collect();
-                    // `Reg::async_rst` holds the value as a signal (since #858, for a library
-                    // flip-flop with both `clear` and `preset`): the constant folded from the
-                    // reset branch is wrapped in a constant signal, no other change.
+                    // `Reg::async_rst` holds the value as a signal; the constant folded from
+                    // the reset branch is wrapped in a constant signal.
                     let v = bm.ctx.emit(Op::Const(Bits4::new(bits)), &[], w)?;
                     async_rst = Some((r.sig, r.level, v));
                 }

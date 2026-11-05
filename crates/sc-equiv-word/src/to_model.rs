@@ -520,7 +520,7 @@ impl Cx<'_> {
             let konst = (ir.op_kind(rv_op) == OpKind::Const).then(|| bits4(ir, rv_op));
             match (kind, konst) {
                 // `rv` is already a mapped signal; it is used directly as the value of
-                // `Reg::async_rst` (a `SigId` since #858), with no new node.
+                // `Reg::async_rst`, with no new node.
                 (ResetKind::Async, Some(_)) => async_rst = Some((r, Level::High, rv)),
                 (ResetKind::Async, None) => self.errs.push(Diagnostic::new(
                     EQV0215,
