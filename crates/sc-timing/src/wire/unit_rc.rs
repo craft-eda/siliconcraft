@@ -1,15 +1,17 @@
 //! The unit resistance and capacitance of the two routing directions.
 //!
 //! One average per direction over the routing layers in use, as the timing engine design
-//! says (section 5). The mean is the arithmetic mean of the per-layer values of each
-//! direction; vias are ignored. The layer values come from the technology file, in kOhm and
-//! fF per micron.
+//! says (section 5). The layers in use are a range of the routing layers named by its lowest
+//! and its highest layer, or every routing layer. The mean is the arithmetic mean of the
+//! per-layer values of each direction; vias are ignored. The layer values come from the
+//! technology file, in kOhm and fF per micron.
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{Direction, Layer, LayerKind};
 
 use crate::codes::{
-    LAYER_NO_RC, NO_DIRECTION_LAYER, WIRE_RC_AND_LAYERS, WIRE_RC_HALF, WIRE_RC_RANGE,
+    LAYER_NO_RC, LAYER_RANGE_COUNT, LAYER_RANGE_ORDER, LAYER_RANGE_UNKNOWN, NO_DIRECTION_LAYER,
+    WIRE_RC_AND_RANGE, WIRE_RC_HALF, WIRE_RC_RANGE,
 };
 
 /// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction.
@@ -21,26 +23,90 @@ pub struct UnitRc {
     pub v: (f64, f64),
 }
 
+/// The value of a layer range knob (`knob` is its name): no name is every routing layer, two
+/// names are the lowest and the highest routing layer in use, in this order. `None` for no
+/// name.
+///
+/// # Errors
+/// `TIM0415` for any other number of names.
+pub fn layer_range<'a>(
+    knob: &str,
+    names: &'a [String],
+) -> Result<Option<(&'a str, &'a str)>, Diagnostic> {
+    match names {
+        [] => Ok(None),
+        [low, high] => Ok(Some((low.as_str(), high.as_str()))),
+        _ => Err(Diagnostic::new(
+            LAYER_RANGE_COUNT,
+            format!(
+                "`{knob}` has {} names; it takes none (every routing layer) or two, the lowest \
+                 and the highest routing layer in use",
+                names.len()
+            ),
+        )),
+    }
+}
+
+/// The routing layers in use, in layer order: those from the lowest to the highest layer of
+/// `range`, both included, or every routing layer for `None`. `knob` names the range in the
+/// messages.
+///
+/// # Errors
+/// `TIM0416` when a name of the range is not a routing layer of `layers`; `TIM0417` when the
+/// lowest layer of the range is above its highest.
+pub fn routing_layers<'a>(
+    layers: &'a [Layer],
+    range: Option<(&str, &str)>,
+    knob: &str,
+) -> Result<Vec<&'a Layer>, Diagnostic> {
+    let routing: Vec<&Layer> = layers
+        .iter()
+        .filter(|l| l.kind == LayerKind::Routing)
+        .collect();
+    let Some((low, high)) = range else {
+        return Ok(routing);
+    };
+    let find = |name: &str| {
+        routing.iter().position(|l| l.name == name).ok_or_else(|| {
+            let names: Vec<&str> = routing.iter().map(|l| l.name.as_str()).collect();
+            Diagnostic::new(
+                LAYER_RANGE_UNKNOWN,
+                format!(
+                    "`{knob}` names `{name}`, which is not a routing layer; the routing layers \
+                     are, from the lowest: {}",
+                    names.join(", ")
+                ),
+            )
+        })
+    };
+    let (lo, hi) = (find(low)?, find(high)?);
+    if lo > hi {
+        return Err(Diagnostic::new(
+            LAYER_RANGE_ORDER,
+            format!(
+                "`{knob}` goes from `{low}` to `{high}`, and `{low}` is above `{high}`; name the \
+                 lowest layer first"
+            ),
+        ));
+    }
+    Ok(routing[lo..=hi].to_vec())
+}
+
 impl UnitRc {
     /// The explicit RC of one kind of net (`kind` is `signal` or `clock`): `r` kOhm per um and
     /// `c` fF per um, the same in both directions. -1 is unset. `None` when
-    /// both are unset (the layer average applies). `count_set` is whether the layer count of
-    /// the same kind is set.
+    /// both are unset (the layer average applies). `range_set` is whether the layer range of
+    /// the same kind (`wire.<kind>_layer_range`) is set.
     ///
     /// # Errors
-    /// `TIM0414` for a negative value that is not -1; `TIM0413` when only one of the two is set; `TIM0412` when both are set and so is the
-    /// layer count.
+    /// `TIM0414` for a negative value that is not -1; `TIM0413` when only one of the two is
+    /// set; `TIM0418` when both are set and so is the layer range.
     pub fn explicit(
         kind: &str,
         r: f64,
         c: f64,
-        count_set: bool,
+        range_set: bool,
     ) -> Result<Option<UnitRc>, Diagnostic> {
-        let layers = if kind == "signal" {
-            "wire.layers"
-        } else {
-            "wire.clock_layers"
-        };
         for (what, v) in [("r_kohm_per_um", r), ("c_ff_per_um", c)] {
             if v < 0.0 && v.to_bits() != (-1.0_f64).to_bits() {
                 return Err(Diagnostic::new(
@@ -65,11 +131,11 @@ impl UnitRc {
                     ),
                 ))
             }
-            (true, true) if count_set => Err(Diagnostic::new(
-                WIRE_RC_AND_LAYERS,
+            (true, true) if range_set => Err(Diagnostic::new(
+                WIRE_RC_AND_RANGE,
                 format!(
                     "`wire.{kind}_r_kohm_per_um` and `wire.{kind}_c_ff_per_um` are set, and so \
-                     is `{layers}`; set one of them"
+                     is `wire.{kind}_layer_range`; set one of them"
                 ),
             )),
             (true, true) => Ok(Some(UnitRc {
@@ -79,27 +145,17 @@ impl UnitRc {
         }
     }
 
-    /// The mean over the routing layers, limited to the lowest `lowest_n` of them in layer
-    /// order (0 takes all).
+    /// The mean over the routing layers in use (from [`routing_layers`]).
     ///
     /// # Errors
     /// `TIM0403` naming a layer in use that has no resistance, no capacitance, or a direction
     /// that is not horizontal or vertical; `TIM0408` when the layers in use have no layer of
     /// one direction.
-    pub fn from_layers(layers: &[Layer], lowest_n: u32) -> Result<UnitRc, Diagnostic> {
-        let limit = if lowest_n == 0 {
-            usize::MAX
-        } else {
-            lowest_n as usize
-        };
+    pub fn from_layers(in_use: &[&Layer]) -> Result<UnitRc, Diagnostic> {
         // Sums and counts per direction: [horizontal, vertical].
         let mut sum = [(0.0_f64, 0.0_f64); 2];
         let mut n = [0_u32; 2];
-        for l in layers
-            .iter()
-            .filter(|l| l.kind == LayerKind::Routing)
-            .take(limit)
-        {
+        for l in in_use {
             let missing = |what: &str| {
                 Diagnostic::new(
                     LAYER_NO_RC,
@@ -154,6 +210,8 @@ mod tests {
 
     use super::*;
 
+    const KNOB: &str = "wire.signal_layer_range";
+
     fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: f64, c: f64) -> Layer {
         Layer {
             name: name.to_owned(),
@@ -179,39 +237,114 @@ mod tests {
         ]
     }
 
+    /// The unit RC of `layers` over `range`.
+    fn unit(layers: &[Layer], range: Option<(&str, &str)>) -> Result<UnitRc, Diagnostic> {
+        UnitRc::from_layers(&routing_layers(layers, range, KNOB)?)
+    }
+
     #[test]
     fn mean_over_routing_layers_of_each_direction() {
-        let u = UnitRc::from_layers(&stack(), 0).unwrap();
+        let u = unit(&stack(), None).unwrap();
         assert_eq!(u.h, ((0.3 + 0.7) / 2.0, (0.4 + 0.8) / 2.0));
         assert_eq!(u.v, ((0.1 + 0.5) / 2.0, (0.2 + 0.6) / 2.0));
     }
 
     #[test]
-    fn lowest_n_limits_the_layers() {
-        // The three lowest routing layers are li1, met1, met2; the cut layer does not count.
-        let u = UnitRc::from_layers(&stack(), 3).unwrap();
+    fn the_range_limits_the_layers() {
+        // From li1 to met2: the cut layer between them does not count.
+        let u = unit(&stack(), Some(("li1", "met2"))).unwrap();
         assert_eq!(u.h, (0.3, 0.4));
         assert_eq!(u.v, ((0.1 + 0.5) / 2.0, (0.2 + 0.6) / 2.0));
+        // A range can leave out the lowest layer too.
+        let u = unit(&stack(), Some(("met1", "met2"))).unwrap();
+        assert_eq!((u.h, u.v), ((0.3, 0.4), (0.5, 0.6)));
+        let s = stack();
+        let names: Vec<&str> = routing_layers(&s, Some(("met2", "met3")), KNOB)
+            .unwrap()
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, ["met2", "met3"]);
+    }
+
+    #[test]
+    fn the_knob_takes_none_or_two_names() {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(layer_range(KNOB, &[]).unwrap(), None);
+        let two = names(&["met1", "met3"]);
+        assert_eq!(layer_range(KNOB, &two).unwrap(), Some(("met1", "met3")));
+        for n in [names(&["met1"]), names(&["li1", "met1", "met2"])] {
+            let e = layer_range(KNOB, &n).unwrap_err();
+            assert_eq!(*e.code(), LAYER_RANGE_COUNT);
+            assert!(
+                e.message
+                    .contains(&format!("`wire.signal_layer_range` has {} names", n.len())),
+                "{}",
+                e.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_routing_layer_is_tim0416() {
+        // A cut layer is no routing layer, and neither is a name the stack lacks.
+        for (range, bad) in [(("mcon", "met3"), "mcon"), (("li1", "met9"), "met9")] {
+            let e = routing_layers(&stack(), Some(range), KNOB).unwrap_err();
+            assert_eq!(*e.code(), LAYER_RANGE_UNKNOWN);
+            assert!(
+                e.message.contains(&format!(
+                    "`wire.signal_layer_range` names `{bad}`, which is not a routing layer"
+                )),
+                "{}",
+                e.message
+            );
+            assert!(
+                e.message.ends_with("li1, met1, met2, met3"),
+                "{}",
+                e.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_range_from_high_to_low_is_tim0417() {
+        let e =
+            routing_layers(&stack(), Some(("met2", "met1")), "wire.clock_layer_range").unwrap_err();
+        assert_eq!(*e.code(), LAYER_RANGE_ORDER);
+        assert!(
+            e.message.contains(
+                "`wire.clock_layer_range` goes from `met2` to `met1`, and `met2` is above `met1`"
+            ),
+            "{}",
+            e.message
+        );
+        // One layer is a range.
+        assert_eq!(
+            routing_layers(&stack(), Some(("met1", "met1")), KNOB)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn layer_without_rc_is_tim0403() {
         let mut s = stack();
         s[3].c_ff_per_um = None;
-        let e = UnitRc::from_layers(&s, 0).unwrap_err();
+        let e = unit(&s, None).unwrap_err();
         assert_eq!(*e.code(), LAYER_NO_RC);
         assert!(e.message.contains("`met2`"), "{}", e.message);
         assert!(e.message.contains("capacitance"), "{}", e.message);
         let mut s = stack();
         s[2].r_kohm_per_um = None;
-        let e = UnitRc::from_layers(&s, 0).unwrap_err();
+        let e = unit(&s, None).unwrap_err();
         assert!(e.message.contains("`met1`") && e.message.contains("resistance"));
         let mut s = stack();
         s[4].direction = None;
-        let e = UnitRc::from_layers(&s, 0).unwrap_err();
+        let e = unit(&s, None).unwrap_err();
         assert!(e.message.contains("`met3`") && e.message.contains("direction"));
-        // Below `wire.layers` the bad layer is not in use.
-        assert!(UnitRc::from_layers(&s, 3).is_ok());
+        // Outside the range the bad layer is not in use.
+        assert!(unit(&s, Some(("li1", "met2"))).is_ok());
     }
 
     #[test]
@@ -237,8 +370,12 @@ mod tests {
             e.message
         );
         let e = UnitRc::explicit("clock", 0.1, 0.1, true).unwrap_err();
-        assert_eq!(*e.code(), WIRE_RC_AND_LAYERS);
-        assert!(e.message.contains("`wire.clock_layers`"), "{}", e.message);
+        assert_eq!(*e.code(), WIRE_RC_AND_RANGE);
+        assert!(
+            e.message.contains("so is `wire.clock_layer_range`"),
+            "{}",
+            e.message
+        );
         // Only exactly -1 is unset.
         let e = UnitRc::explicit("signal", -0.5, -0.5, false).unwrap_err();
         assert_eq!(*e.code(), WIRE_RC_RANGE);
@@ -260,7 +397,7 @@ mod tests {
     fn diagonal_layer_is_tim0403() {
         let mut s = stack();
         s[2].direction = Some(Direction::Diag45);
-        let e = UnitRc::from_layers(&s, 0).unwrap_err();
+        let e = unit(&s, None).unwrap_err();
         assert_eq!(*e.code(), LAYER_NO_RC);
         assert!(e.message.contains("`met1`") && e.message.contains("diagonal"));
     }
@@ -268,7 +405,7 @@ mod tests {
     #[test]
     fn missing_direction_is_tim0408() {
         // The lowest layer is vertical only.
-        let e = UnitRc::from_layers(&stack(), 1).unwrap_err();
+        let e = unit(&stack(), Some(("li1", "li1"))).unwrap_err();
         assert_eq!(*e.code(), NO_DIRECTION_LAYER);
         assert!(e.message.contains("horizontal"), "{}", e.message);
     }

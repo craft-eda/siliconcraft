@@ -1466,6 +1466,12 @@ title = "OpenROAD: I/O pin placement, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ppl/README.md"
 note = "src/ppl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: place_pins -hor_layers and -ver_layers name the layer or layers of the metal shapes of pins placed in horizontal and vertical tracks respectively; both are optional."
 
+[openroad-grt]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: global routing, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/grt/README.md"
+note = "src/grt/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e, Set Routing Layers: set_routing_layers sets the minimum and maximum routing layers for signal and clock nets; -signal and -clock each take the min and max routing layer names in the format %s-%s. Example: set_routing_layers -signal Metal2-Metal10 -clock Metal6-Metal9."
+
 [openroad-gpl]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: global placement, user guide"

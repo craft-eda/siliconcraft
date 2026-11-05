@@ -75,16 +75,8 @@ fn the_build_of_a_timer_holds_no_input_beyond_the_build() {
     ALLOC.start();
     let base = ALLOC.live();
     ALLOC.reset_peak();
-    let (timer, _) = Timer::from_db(
-        &db,
-        &knobs,
-        &WireKnobs {
-            layers: 0,
-            ..WireKnobs::default()
-        },
-        &Job::new(None),
-    )
-    .unwrap_or_else(|d| panic!("{d:?}"));
+    let (timer, _) = Timer::from_db(&db, &knobs, &WireKnobs::default(), &Job::new(None))
+        .unwrap_or_else(|d| panic!("{d:?}"));
     let during = ALLOC.peak() - base;
     let kept = ALLOC.live() - base;
     ALLOC.stop();

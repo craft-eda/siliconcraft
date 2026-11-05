@@ -2218,6 +2218,7 @@ mod tests {
                 buffers: vec![],
                 site: String::new(),
                 io_layer: String::new(),
+                signal_layer_range: Vec::new(),
             },
             areas: &areas,
             o: &o,
@@ -2335,6 +2336,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layer: String::new(),
+                signal_layer_range: Vec::new(),
             },
             areas: &areas,
             o: &o,
@@ -2521,6 +2523,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             buffers: vec!["b1".into(), "b2".into()],
             site: "s".into(),
             io_layer: "l".into(),
+            signal_layer_range: Vec::new(),
         };
         let sets = set_args(&broken_variant("a.b"), &[], None, Some(&kit)).unwrap();
         for k in [
@@ -2842,6 +2845,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layer: String::new(),
+                signal_layer_range: Vec::new(),
             },
             areas: &areas,
             o: &o,

@@ -550,8 +550,8 @@ impl Timer {
                 .is_some_and(|c| !matches!(&c.clock_unit, Ok(u) if *u == c.unit))
         {
             return Err(bad(format!(
-                "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layers` or \
-                 the `wire.clock_` RC knobs) is not that of the signal nets"
+                "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layer_range` \
+                 or the `wire.clock_` RC knobs) is not that of the signal nets"
             )));
         }
         if g.nets.tie[ni] {

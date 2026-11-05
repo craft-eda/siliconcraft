@@ -53,7 +53,7 @@ Both cross columns agree on every row, and each timer chose the same endpoint. T
 
 ### Results
 
-The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `sc` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.layers = 0`): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps.
+The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `sc` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.signal_layer_range` unset): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps.
 
 | | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|
@@ -87,5 +87,5 @@ What the numbers show:
 ## Revisit when
 
 - The driver slew of `ceff` or the estimate model changes: the limits are then measured again.
-- Routing exists: extraction from routed geometry checks the wire model and `wire.layers` itself, which these references cannot, since they get our unit RC.
+- Routing exists: extraction from routed geometry checks the wire model and `wire.signal_layer_range` itself, which these references cannot, since they get our unit RC.
 - A newer OpenSTA or OpenROAD is needed for a command the pinned one lacks, or nixpkgs packages either at a version we can use.

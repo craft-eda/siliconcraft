@@ -50,9 +50,14 @@ use crate::prop::{Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
-use crate::wire::unit_rc::UnitRc;
+use crate::wire::unit_rc::{UnitRc, layer_range, routing_layers};
 use crate::wire::{FallbackLog, require_placed};
 use sc_steiner::Lut;
+
+/// The knob of the routing layers of signal nets.
+const SIGNAL_RANGE: &str = "wire.signal_layer_range";
+/// The knob of the routing layers of clock nets.
+const CLOCK_RANGE: &str = "wire.clock_layer_range";
 
 /// Values by tag: `[el][rf]` for each tag that reaches a vertex.
 pub type PerTag = Vec<(TagId, Arr)>;
@@ -638,36 +643,37 @@ impl Timer {
                 .ok_or_else(|| invariant("the library set has no library"))?
                 .library
                 .clone();
-            // The signal estimate: an explicit RC, or the mean of the lowest `wire.layers`.
+            // The signal estimate: an explicit RC, or the mean over `wire.signal_layer_range`.
+            let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
+            let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
             let signal = UnitRc::explicit(
                 "signal",
                 wire.signal_r_kohm_per_um,
                 wire.signal_c_ff_per_um,
-                wire.layers != 0,
+                signal_range.is_some(),
             )?;
             let clock = UnitRc::explicit(
                 "clock",
                 wire.clock_r_kohm_per_um,
                 wire.clock_c_ff_per_um,
-                wire.clock_layers >= 0,
+                clock_range.is_some(),
             )?;
+            // The names of both ranges are checked first, whether a net uses them or not.
+            let signal_layers = routing_layers(&first.layers, signal_range, SIGNAL_RANGE)?;
+            let clock_in_use = clock_range
+                .map(|r| routing_layers(&first.layers, Some(r), CLOCK_RANGE))
+                .transpose()?;
             let unit = match signal {
                 Some(u) => u,
-                None => UnitRc::from_layers(
-                    &first.layers,
-                    u32::try_from(wire.layers).unwrap_or(u32::MAX),
-                )?,
+                None => UnitRc::from_layers(&signal_layers)?,
             };
-            // The clock estimate is made lazily: a layer without RC is an error only when a
-            // net of the clock network has a wire model. Without a setting it is the signal one
-            // (a count below 0 takes the signal estimate).
-            let clock_unit = match clock {
-                Some(u) => Ok(u),
-                None if wire.clock_layers < 0 => Ok(unit),
-                None => UnitRc::from_layers(
-                    &first.layers,
-                    u32::try_from(wire.clock_layers).unwrap_or(u32::MAX),
-                ),
+            // The clock mean is made lazily: a layer without RC is an error only when a net of
+            // the clock network has a wire model. Without a range or an explicit RC it is the
+            // signal estimate.
+            let clock_unit = match (clock, clock_in_use) {
+                (Some(u), _) => Ok(u),
+                (None, None) => Ok(unit),
+                (None, Some(l)) => UnitRc::from_layers(&l),
             };
             let lut = Lut::load()?;
             let ctx = WireCtx {

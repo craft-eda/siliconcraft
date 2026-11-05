@@ -121,24 +121,29 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the wire model.
     pub struct WireKnobs in "wire" {
-        /// The unit resistance and capacitance are the mean over the lowest this many routing
-        /// layers; 0 uses all of them. Proposed; the correlation against the reference timer
-        /// cannot tell which layers the routes will use, see the design page.
-        layers: i64 = 0, range(0, i64::MAX), proposed, experimental, semantic;
+        /// The routing layers of signal nets, none or two names (a list, because a knob cannot
+        /// hold free text): the lowest and the highest routing layer in use, by their names in
+        /// the technology file, both included, the way a physical flow names the routing
+        /// layers of signal nets. None uses every routing layer. The unit resistance and
+        /// capacitance are the mean over the layers in use. Proposed; the correlation against
+        /// the reference timer cannot tell which layers the routes will use, see the design
+        /// page.
+        signal_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The same for the nets of the clock network that have a wire model (the analogue of
-        /// the clock estimate of a physical flow); -1 takes the signal estimate (`wire.layers` or the explicit signal RC). A clock network
-        /// net that carries no data is ideal and has no wire. Proposed.
-        clock_layers: i64 = -1, range(-1, i64::MAX), proposed, experimental, semantic;
+        /// the clock routing layers of a physical flow); none takes the signal estimate
+        /// (`wire.signal_layer_range` or the explicit signal RC). A clock network net that
+        /// carries no data is ideal and has no wire. Proposed.
+        clock_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Resistance of signal nets in kOhm per um, instead of the layer average (the
         /// analogue of the signal wire RC of a physical flow). -1 is unset. Both this and
-        /// `wire.signal_c_ff_per_um` are set or neither, and a value excludes a nonzero
-        /// `wire.layers`. Proposed.
+        /// `wire.signal_c_ff_per_um` are set or neither, and a value excludes
+        /// `wire.signal_layer_range`. Proposed.
         signal_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// Capacitance of signal nets in fF per um; see `wire.signal_r_kohm_per_um`.
         signal_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
         /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
-        /// and a value excludes `wire.clock_layers`. Proposed.
+        /// and a value excludes `wire.clock_layer_range`. Proposed.
         clock_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// Capacitance of the nets of the clock network in fF per um; see
         /// `wire.clock_r_kohm_per_um`.

@@ -30,12 +30,20 @@ pub const CEFF_NO_CONVERGE: Code = Code::note("TIM0409");
 pub const CEFF_NO_TABLE: Code = Code::note("TIM0410");
 /// A placement overlay does not belong to the design the timer reads.
 pub const OVERLAY_STALE: Code = Code::error("TIM0411");
-/// A wire RC value and a layer count are both set for one kind of net.
-pub const WIRE_RC_AND_LAYERS: Code = Code::error("TIM0412");
+// `TIM0412` (an explicit wire RC with a layer count) is retired and never reused: `TIM0418` is
+// an explicit wire RC with a layer range.
 /// The resistance or the capacitance of the wire RC of one kind of net is set without the other.
 pub const WIRE_RC_HALF: Code = Code::error("TIM0413");
 /// A wire RC knob is negative but not -1.
 pub const WIRE_RC_RANGE: Code = Code::error("TIM0414");
+/// A layer range knob has neither none nor two names.
+pub const LAYER_RANGE_COUNT: Code = Code::error("TIM0415");
+/// A layer range knob names a layer that is not a routing layer of the library.
+pub const LAYER_RANGE_UNKNOWN: Code = Code::error("TIM0416");
+/// The lowest layer of a layer range knob is above its highest.
+pub const LAYER_RANGE_ORDER: Code = Code::error("TIM0417");
+/// A wire RC value and a layer range are both set for one kind of net.
+pub const WIRE_RC_AND_RANGE: Code = Code::error("TIM0418");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -696,9 +704,24 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A timer that reads pin locations from a placement overlay needs an overlay made for the generation of the design it times (compaction renumbers instances). Places for instance slots beyond the design are allowed: an undo removes instances and IDs are not reused. The message gives both generations. Make the overlay again from the current snapshot. Severity: error.",
     },
     CodeInfo {
-        code: WIRE_RC_AND_LAYERS,
-        summary: "wire RC value and layer count for one kind of net",
-        explanation: "The estimate of one kind of net has both an explicit RC (`wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, or the `wire.clock_` pair) and a layer count (`wire.layers`, or `wire.clock_layers`). An explicit RC replaces the layer average, so the count would have no meaning. The message names the knobs. Unset one of them. Severity: error.",
+        code: WIRE_RC_AND_RANGE,
+        summary: "wire RC value and layer range for one kind of net",
+        explanation: "The estimate of one kind of net has both an explicit RC (`wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, or the `wire.clock_` pair) and a layer range (`wire.signal_layer_range`, or `wire.clock_layer_range`). An explicit RC replaces the layer average, so the range would have no meaning. The message names the knobs. Unset one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: LAYER_RANGE_COUNT,
+        summary: "layer range knob with neither none nor two names",
+        explanation: "A layer range knob (`wire.signal_layer_range`, `wire.clock_layer_range`) is a list of no name, for every routing layer, or of two names, the lowest and the highest routing layer in use. The list has another number of names. The message names the knob and the number. Severity: error.",
+    },
+    CodeInfo {
+        code: LAYER_RANGE_UNKNOWN,
+        summary: "layer range names no routing layer of the library",
+        explanation: "A layer range knob (`wire.signal_layer_range`, `wire.clock_layer_range`) names a layer that is not a routing layer of the technology of the first library: the name is not in the stack, or it is a cut or another layer that is not routing. The message names the knob and the name and lists the routing layers from the lowest. Severity: error.",
+    },
+    CodeInfo {
+        code: LAYER_RANGE_ORDER,
+        summary: "layer range from a higher to a lower layer",
+        explanation: "The first name of a layer range knob (`wire.signal_layer_range`, `wire.clock_layer_range`) is the lowest routing layer in use and the second the highest. The first is above the second in the layer order of the technology. The message names the knob and both layers. Swap them. Severity: error.",
     },
     CodeInfo {
         code: WIRE_RC_HALF,
@@ -722,11 +745,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LAYER_NO_RC,
         summary: "routing layer without resistance, capacitance or direction",
         explanation: "The unit resistance and capacitance of a direction are the mean over the \
-                      routing layers in use (`wire.layers`, or `wire.clock_layers` for the nets of the clock network). A layer in use has no resistance \
+                      routing layers in use (`wire.signal_layer_range`, or `wire.clock_layer_range` for the nets of the clock network; no range is every routing layer). A layer in use has no resistance \
                       per micron, no capacitance per micron, or a direction that is neither \
                       horizontal nor vertical. The message names the layer and what is \
-                      missing. Give the values with the `lib.build` parameter `layer_rc`, or lower the layer count \
-                      below the layer. Severity: error.",
+                      missing. Give the values with the `lib.build` parameter `layer_rc`, or set the layer range \
+                      so that it leaves the layer out. Severity: error.",
     },
     CodeInfo {
         code: WIRE_NOT_PLACED,
@@ -785,10 +808,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_DIRECTION_LAYER,
         summary: "no routing layer of a direction",
-        explanation: "The routing layers in use (`wire.layers`, or `wire.clock_layers` for the nets \
-                      of the clock network) have no horizontal layer or no vertical layer, so \
+        explanation: "The routing layers in use (`wire.signal_layer_range`, or `wire.clock_layer_range` for the \
+                      nets of the clock network) have no horizontal layer or no vertical layer, so \
                       one unit resistance and capacitance cannot be formed. The message names \
-                      the direction. Raise the layer count, or add the layers to the technology \
+                      the direction. Widen the layer range, or add the layers to the technology \
                       file. Severity: error.",
     },
     CodeInfo {
@@ -1386,13 +1409,13 @@ mod tests {
                 "TIM0283", "TIM0284", "TIM0285", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
                 "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0310", "TIM0311", "TIM0312",
                 "TIM0313", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0412", "TIM0413", "TIM0414",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
-                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
-                "TIM0609", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
-                "TIM0714", "TIM0715", "TIM0716", "TIM0717"
+                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415",
+                "TIM0416", "TIM0417", "TIM0418", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
+                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
+                "TIM0513", "TIM0514", "TIM0515", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
+                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0717"
             ]
         );
     }

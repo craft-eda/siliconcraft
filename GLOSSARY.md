@@ -88,6 +88,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
+| Layer range | The routing layers a kind of net (signal or clock) is assumed to use: from a lowest to a highest routing layer named by the technology LEF, both included; none is every routing layer. The knobs `wire.signal_layer_range` and `wire.clock_layer_range`. | `sc_timing::wire::unit_rc::routing_layers` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
 | Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
 | Literal table | The net of each Bit IR literal and the gate of each cover root, per module, that `map_design` returns with the netlist it writes. The timing provider names cut points by these literals. | `sc_synth::LitNets` |
@@ -222,7 +223,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
-| Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers, which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
+| Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |
 | Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). |

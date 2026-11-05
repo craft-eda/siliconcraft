@@ -148,7 +148,9 @@ via_rc = [
 # are line 11 (`set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01`) and line
 # 12 (`set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`) of the same file at
 # the same commit, the values the OpenROAD reference flow reads. With
-# these values set, no layer count (`wire.layers`, `wire.clock_layers`) is used or needed.
+# these values set, no layer range (`wire.signal_layer_range`, `wire.clock_layer_range`) is used
+# or needed. Without them, the bench harness sets `wire.signal_layer_range` from the first to the
+# last `layer_rc` row (M1 to M9), so the layer `Pad`, which has no row, is not in use.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
 

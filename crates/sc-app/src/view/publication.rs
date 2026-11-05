@@ -629,6 +629,10 @@ impl ViewCatalog {
         clippy::too_many_lines,
         reason = "startup reserves the complete fixed budget before allocation"
     )]
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "the frozen configuration is a fixed-size value, copied into every slot without an allocation"
+    )]
     fn construct(
         limits: &Limits,
         config: ViewConfig,

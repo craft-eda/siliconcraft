@@ -6,12 +6,12 @@
 //! No placed sky130 design is reachable from this crate, so the nets are random: the pins of
 //! each net are drawn uniformly in a square whose side is log-uniform from 20 to 2000 um, the
 //! Steiner tree is built by the timer's own builder, and the unit RC is the mean of the three
-//! lowest sky130 routing layers (`wire.layers = 3`). Drivers and sinks are sky130 high-density
-//! buffers, inverters and gates; nets whose total capacitance is above the maximum capacitance
-//! of the driver pin are skipped. The driver delay and slew come from the delay tables
-//! (correlate mode). For each net, rising and falling output edge and input slew, the result
-//! of 1 to 16 steps is compared with a solve of 100 steps, over the solves of 100 steps that
-//! converged; the others are counted and reported separately.
+//! lowest sky130 routing layers (`wire.signal_layer_range` from li1 to met2). Drivers and
+//! sinks are sky130 high-density buffers, inverters and gates; nets whose total capacitance is
+//! above the maximum capacitance of the driver pin are skipped. The driver delay and slew come
+//! from the delay tables (correlate mode). For each net, rising and falling output edge and
+//! input slew, the result of 1 to 16 steps is compared with a solve of 100 steps, over the
+//! solves of 100 steps that converged; the others are counted and reported separately.
 #![allow(
     clippy::unwrap_used,
     clippy::cast_precision_loss,
@@ -33,7 +33,7 @@ use sc_timing::wire::Fallback;
 use sc_timing::wire::ceff::ceff;
 use sc_timing::wire::elmore::{RcTree, pin_caps_ff};
 use sc_timing::wire::pi::pi_model;
-use sc_timing::wire::unit_rc::UnitRc;
+use sc_timing::wire::unit_rc::{UnitRc, routing_layers};
 use sc_timing::{Rf, TimingKnobs};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -85,9 +85,9 @@ impl Rng {
     }
 }
 
-/// `wire.layers` for the measurement: the three lowest routing layers (li1, met1, met2), which
-/// carry the short nets of a placed design.
-const WIRE_LAYERS: u32 = 3;
+/// `wire.signal_layer_range` for the measurement: the three lowest routing layers (li1, met1,
+/// met2), which carry the short nets of a placed design.
+const WIRE_LAYERS: (&str, &str) = ("li1", "met2");
 
 fn quantile(v: &mut [f64], q: f64) -> f64 {
     v.sort_by(f64::total_cmp);
@@ -99,7 +99,10 @@ fn quantile(v: &mut [f64], q: f64) -> f64 {
 fn measure_ceff_iterations() {
     let set = set();
     let (lib, _) = PackedLib::build(&set).unwrap();
-    let unit = UnitRc::from_layers(set.layers(), WIRE_LAYERS).unwrap();
+    let unit = UnitRc::from_layers(
+        &routing_layers(set.layers(), Some(WIRE_LAYERS), "wire.signal_layer_range").unwrap(),
+    )
+    .unwrap();
     let dbu = f64::from(set.libs[0].library.dbu_per_micron);
     let lut = Lut::load().unwrap();
     let knobs = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
@@ -226,7 +229,7 @@ fn measure_ceff_iterations() {
         }
     }
     eprintln!(
-        "wire.layers {WIRE_LAYERS}, unit RC {unit:?}\ncases {cases}, full pi {full_pi}, \
+        "wire.signal_layer_range {WIRE_LAYERS:?}, unit RC {unit:?}\ncases {cases}, full pi {full_pi}, \
          skipped over max capacitance {over_max_cap}, pi fallbacks {pi_fallbacks}, \
          references with TIM0406 {ref_fallback}, references not converged {ref_not_converged}"
     );

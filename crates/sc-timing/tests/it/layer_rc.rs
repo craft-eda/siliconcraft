@@ -1,5 +1,6 @@
 //! The wire RC of the ASAP7 kit comes from the `lib.build` parameter, and the two estimate
-//! knobs `wire.layers` (signal nets) and `wire.clock_layers` (clock nets) choose from it
+//! knobs `wire.signal_layer_range` (signal nets) and `wire.clock_layer_range` (clock nets) choose
+//! from it
 //! (needs `SC_ASAP7`). The tech LEF of the kit has no layer RC and is read as it is.
 #![allow(
     clippy::unwrap_used,
@@ -208,10 +209,19 @@ fn timer_with(
     Ok(t)
 }
 
-fn timer(libs: &LibSet, layers: i64, clock_layers: i64) -> Result<Timer, sc_api::diag::Diagnostic> {
+/// The names of a layer range knob.
+fn range(names: &[&str]) -> Vec<String> {
+    names.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn timer(
+    libs: &LibSet,
+    signal: &[&str],
+    clock: &[&str],
+) -> Result<Timer, sc_api::diag::Diagnostic> {
     let w = WireKnobs {
-        layers,
-        clock_layers,
+        signal_layer_range: range(signal),
+        clock_layer_range: range(clock),
         ..WireKnobs::default()
     };
     timer_with(libs, true, &w)
@@ -236,7 +246,7 @@ fn mean(n: usize, horizontal: bool) -> (f64, f64) {
 
 #[test]
 fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
-    let t = timer(with_rc(), 4, -1).unwrap();
+    let t = timer(with_rc(), &["M1", "M4"], &[]).unwrap();
     let p = t.net_parasitics().unwrap().unwrap();
     assert_eq!(p.unit.h, mean(4, true));
     assert_eq!(p.unit.v, mean(4, false));
@@ -247,23 +257,105 @@ fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
 
 #[test]
 fn without_the_parameter_the_lef_gives_tim0403() {
-    let e = timer(without_rc(), 4, -1).err().unwrap();
+    let e = timer(without_rc(), &["M1", "M4"], &[]).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0403");
     assert!(e.message.contains("`M1`"), "{}", e.message);
 }
 
 #[test]
 fn a_layer_with_neither_source_stays_tim0403() {
-    // `wire.layers = 0` takes every routing layer, `Pad` too, which the parameter does not name.
-    let e = timer(with_rc(), 0, -1).err().unwrap();
+    // No `wire.signal_layer_range` takes every routing layer, `Pad` too, which the parameter
+    // does not name.
+    let e = timer(with_rc(), &[], &[]).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0403");
     assert!(e.message.contains("`Pad`"), "{}", e.message);
 }
 
 #[test]
-fn clock_layers_change_the_clock_nets_only() {
-    let same = timer(with_rc(), 3, -1).unwrap();
-    let split = timer(with_rc(), 3, 8).unwrap();
+fn the_range_of_the_rc_rows_leaves_pad_out() {
+    // M1 to M9, the layers the parameter names (the range the bench kit sets).
+    let t = timer(with_rc(), &["M1", "M9"], &[]).unwrap();
+    let p = t.net_parasitics().unwrap().unwrap();
+    assert_eq!(p.unit.h, mean(9, true));
+    assert_eq!(p.unit.v, mean(9, false));
+    // A range can leave out the lowest layers, which a count could not: M3 to M9.
+    let t = timer(with_rc(), &["M3", "M9"], &[]).unwrap();
+    let p = t.net_parasitics().unwrap().unwrap();
+    let of = |horizontal: bool| {
+        // M3, M5, M7, M9 are vertical (index 2, 4, 6, 8); M4, M6, M8 horizontal.
+        let v: Vec<&(f64, f64)> = RC[2..]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (i % 2 == 1) == horizontal)
+            .map(|(_, v)| v)
+            .collect();
+        let k = v.len() as f64;
+        (
+            v.iter().map(|x| x.0).sum::<f64>() / k,
+            v.iter().map(|x| x.1).sum::<f64>() / k,
+        )
+    };
+    assert_eq!(p.unit.h, of(true));
+    assert_eq!(p.unit.v, of(false));
+}
+
+#[test]
+fn a_range_name_that_is_no_routing_layer_is_tim0416() {
+    // `V1` is a cut layer of the stack; `M10` is no layer at all.
+    for bad in ["V1", "M10"] {
+        let e = timer(with_rc(), &["M1", bad], &[]).err().unwrap();
+        assert_eq!(e.code().as_str(), "TIM0416");
+        assert!(
+            e.message.contains(&format!(
+                "`wire.signal_layer_range` names `{bad}`, which is not a routing layer"
+            )),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.message
+                .ends_with("M1, M2, M3, M4, M5, M6, M7, M8, M9, Pad"),
+            "{}",
+            e.message
+        );
+    }
+    // The names of the clock range are checked even when no clock net has a wire.
+    let w = WireKnobs {
+        clock_layer_range: range(&["M1", "V1"]),
+        ..WireKnobs::default()
+    };
+    let e = timer_with(with_rc(), false, &w).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0416");
+    assert!(
+        e.message.contains("`wire.clock_layer_range` names `V1`"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_range_from_high_to_low_is_tim0417_and_one_name_is_tim0415() {
+    let e = timer(with_rc(), &["M9", "M1"], &[]).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0417");
+    assert!(
+        e.message
+            .contains("`wire.signal_layer_range` goes from `M9` to `M1`, and `M9` is above `M1`"),
+        "{}",
+        e.message
+    );
+    let e = timer(with_rc(), &["M1", "M9"], &["M1"]).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0415");
+    assert!(
+        e.message.contains("`wire.clock_layer_range` has 1 names"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn the_clock_range_changes_the_clock_nets_only() {
+    let same = timer(with_rc(), &["M1", "M3"], &[]).unwrap();
+    let split = timer(with_rc(), &["M1", "M3"], &["M1", "M8"]).unwrap();
     let a = same.net_parasitics().unwrap().unwrap();
     let b = split.net_parasitics().unwrap().unwrap();
     assert_eq!(a.unit, b.unit);
@@ -309,7 +401,7 @@ fn explicit() -> WireKnobs {
 
 #[test]
 fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
-    // The layer `Pad` has no RC and `wire.layers` is 0 (all layers): the values are enough.
+    // The layer `Pad` has no RC and no layer range is set (all layers): the values are enough.
     // The library without the parameter works too: the layer RC is not read at all.
     for libs in [with_rc(), without_rc()] {
         let t = timer_with(libs, true, &explicit()).unwrap();
@@ -354,26 +446,28 @@ fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
 }
 
 #[test]
-fn a_value_and_a_layer_count_for_one_kind_is_tim0412() {
+fn a_value_and_a_layer_range_for_one_kind_is_tim0418() {
     let w = WireKnobs {
-        layers: 3,
+        signal_layer_range: range(&["M1", "M3"]),
         ..explicit()
     };
     let e = timer_with(with_rc(), true, &w).err().unwrap();
-    assert_eq!(e.code().as_str(), "TIM0412");
+    assert_eq!(e.code().as_str(), "TIM0418");
     assert!(
-        e.message.contains("wire.signal_r_kohm_per_um") && e.message.contains("`wire.layers`"),
+        e.message.contains("wire.signal_r_kohm_per_um")
+            && e.message.contains("`wire.signal_layer_range`"),
         "{}",
         e.message
     );
     let w = WireKnobs {
-        clock_layers: 2,
+        clock_layer_range: range(&["M1", "M2"]),
         ..explicit()
     };
     let e = timer_with(with_rc(), true, &w).err().unwrap();
-    assert_eq!(e.code().as_str(), "TIM0412");
+    assert_eq!(e.code().as_str(), "TIM0418");
     assert!(
-        e.message.contains("wire.clock_c_ff_per_um") && e.message.contains("`wire.clock_layers`"),
+        e.message.contains("wire.clock_c_ff_per_um")
+            && e.message.contains("`wire.clock_layer_range`"),
         "{}",
         e.message
     );
@@ -409,10 +503,10 @@ fn only_one_of_resistance_and_capacitance_is_tim0413() {
 
 #[test]
 fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
-    // `wire.clock_layers = 0` takes every layer, `Pad` included.
+    // A clock range up to `Pad`, which has no RC.
     let w = WireKnobs {
-        layers: 3,
-        clock_layers: 0,
+        signal_layer_range: range(&["M1", "M3"]),
+        clock_layer_range: range(&["M1", "Pad"]),
         ..WireKnobs::default()
     };
     // With a generated clock on a register output, clock-member nets have wires.
@@ -445,20 +539,20 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
     };
     // The same RC for both kinds: the move is evaluated.
     let same = WireKnobs {
-        layers: 3,
+        signal_layer_range: range(&["M1", "M3"]),
         ..WireKnobs::default()
     };
     run(&same).unwrap();
     // Another clock RC: the cone would time the new nets with the signal RC.
     let split = WireKnobs {
-        layers: 3,
-        clock_layers: 8,
+        signal_layer_range: range(&["M1", "M3"]),
+        clock_layer_range: range(&["M1", "M8"]),
         ..WireKnobs::default()
     };
     let e = run(&split).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0606");
     assert!(
-        e.message.contains("`n_div`") && e.message.contains("wire.clock_layers"),
+        e.message.contains("`n_div`") && e.message.contains("wire.clock_layer_range"),
         "{}",
         e.message
     );

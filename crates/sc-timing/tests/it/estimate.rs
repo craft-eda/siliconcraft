@@ -140,13 +140,13 @@ fn knobs(mode: &str, wire: &str, net_model: &str) -> TimingKnobs {
 }
 
 fn timer(db: &Db, k: &TimingKnobs) -> Timer {
-    timer_layers(db, k, 0)
+    timer_layers(db, k, &[])
 }
 
-/// [`timer`] with the unit RC of the lowest `layers` routing layers (`wire.layers`).
-fn timer_layers(db: &Db, k: &TimingKnobs, layers: i64) -> Timer {
+/// [`timer`] with the unit RC of the routing layers `range` (`wire.signal_layer_range`).
+fn timer_layers(db: &Db, k: &TimingKnobs, range: &[&str]) -> Timer {
     let w = WireKnobs {
-        layers,
+        signal_layer_range: range.iter().map(|s| (*s).to_owned()).collect(),
         ..WireKnobs::default()
     };
     let (mut t, _) = Timer::from_db(db, k, &w, &Job::new(None)).unwrap_or_else(|d| panic!("{d:?}"));
@@ -619,7 +619,7 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
 fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
     let libs = common::sky130();
     // With `vertical` the net runs along y, on the vertical layers.
-    let run_on = |len: f64, wire: &str, model: &str, layers: i64, vertical: bool| {
+    let run_on = |len: f64, wire: &str, model: &str, layers: &[&str], vertical: bool| {
         let at = |d: f64| if vertical { (5.0, d) } else { (d, 0.0) };
         let mut s = Spec::default();
         s.port("a", PortDir::Input, "a", (0.0, 0.0));
@@ -638,7 +638,7 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
         let sink = slew(&mut t, "u1/A");
         (drv, sink, out_of_range(&mut t))
     };
-    let run = |len: f64, wire: &str, model: &str| run_on(len, wire, model, 0, false);
+    let run = |len: f64, wire: &str, model: &str| run_on(len, wire, model, &[], false);
     for model in ["ceff", "lumped"] {
         let (mut prev, mut prev_gap) = ([0.0; 2], [0.0; 2]);
         for len in [10.0, 100.0, 300.0, 1000.0, 3000.0] {
@@ -681,11 +681,11 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
     // it.
     let (drv, sink, _) = run(100.0, "steiner", "ceff");
     assert_bits(sink, drv, "ceff, 100 um");
-    // A vertical net of 300 um with the lowest two routing layers (`wire.layers = 2`): its
-    // vertical layer is the local interconnect, far more resistive than the mean of all
+    // A vertical net of 300 um on the lowest two routing layers (`wire.signal_layer_range`
+    // from li1 to met1): its vertical layer is the local interconnect, far more resistive than the mean of all
     // layers, so the Elmore delay is a sizeable part of the driver ramp and the Ceff sink slew
     // is well above the driver slew.
-    let (drv, sink, _) = run_on(300.0, "steiner", "ceff", 2, true);
+    let (drv, sink, _) = run_on(300.0, "steiner", "ceff", &["li1", "met1"], true);
     for rf in Rf::ALL {
         let i = rf.idx();
         assert!(

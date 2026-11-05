@@ -477,7 +477,7 @@ fn measure_trial() {
     use std::time::Instant;
 
     use sc_api::knob::KnobType;
-    use sc_timing::wire::unit_rc::UnitRc;
+    use sc_timing::wire::unit_rc::{UnitRc, layer_range, routing_layers};
 
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
     let out = std::path::PathBuf::from(var("SC_TRIAL_OUT"));
@@ -596,21 +596,19 @@ fn measure_trial() {
     let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
     let hk = HfnKnobs::from_values(&ctx.env.knobs).unwrap();
-    let unit = match UnitRc::explicit(
+    let unit = UnitRc::explicit(
         "signal",
         wk.signal_r_kohm_per_um,
         wk.signal_c_ff_per_um,
-        wk.layers != 0,
+        !wk.signal_layer_range.is_empty(),
     )
     .unwrap()
-    {
-        Some(u) => u,
-        None => UnitRc::from_layers(
-            snap.design.libs.as_ref().unwrap().layers(),
-            u32::try_from(wk.layers).unwrap(),
-        )
-        .unwrap(),
-    };
+    .unwrap_or_else(|| {
+        let knob = "wire.signal_layer_range";
+        let range = layer_range(knob, &wk.signal_layer_range).unwrap();
+        let layers = snap.design.libs.as_ref().unwrap().layers();
+        UnitRc::from_layers(&routing_layers(layers, range, knob).unwrap()).unwrap()
+    });
     std::fs::write(
         out.join("unit_rc.json"),
         json!({"h": [unit.h.0, unit.h.1], "v": [unit.v.0, unit.v.1]}).to_string(),

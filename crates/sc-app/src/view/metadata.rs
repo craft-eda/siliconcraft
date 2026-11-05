@@ -98,6 +98,10 @@ pub(super) struct FrozenMetadata {
     pub configuration: Option<FrozenTimingConfig>,
 }
 impl FrozenMetadata {
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "the frozen configuration is a fixed-size value, stored here without an allocation"
+    )]
     pub fn new(
         slot: usize,
         policy: FrozenMetadataPolicy,

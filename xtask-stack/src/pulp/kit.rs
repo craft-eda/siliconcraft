@@ -129,13 +129,17 @@ struct KitTable {
     kit: BTreeMap<String, KitEntry>,
 }
 
-/// The knobs of stage C that depend on the kit: the buffers it may insert and the site and the
-/// I/O pin layer of its trial placement.
+/// The knobs of stage C that depend on the kit: the buffers it may insert, the site and the
+/// I/O pin layer of its trial placement, and the routing layers of the wire estimate of signal
+/// nets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StageCKit {
     pub buffers: Vec<String>,
     pub site: String,
     pub io_layer: String,
+    /// `wire.signal_layer_range`: none (every routing layer, the knob is not set) or the
+    /// lowest and the highest layer.
+    pub signal_layer_range: Vec<String>,
 }
 
 impl StageCKit {
@@ -154,10 +158,12 @@ impl StageCKit {
             buffers: buffers.to_vec(),
             site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
             io_layer: io_layer.ok_or_else(|| miss("`io_layer`"))?.to_owned(),
+            signal_layer_range: Vec::new(),
         })
     }
 
-    /// The `--set` arguments of the three knobs.
+    /// The `--set` arguments of the knobs; `wire.signal_layer_range` only when the kit names a
+    /// range.
     pub(crate) fn sets(&self) -> Result<Vec<String>> {
         let one = |name: &str, v: String| ["--set".to_owned(), format!("{name}={v}")];
         let mut out = Vec::new();
@@ -170,6 +176,12 @@ impl StageCKit {
             "synth.wire.io_layer",
             serde_json::to_string(&[&self.io_layer])?,
         ));
+        if !self.signal_layer_range.is_empty() {
+            out.extend(one(
+                "wire.signal_layer_range",
+                serde_json::to_string(&self.signal_layer_range)?,
+            ));
+        }
         Ok(out)
     }
 }
@@ -259,15 +271,29 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                     .join("+"),
                 libertys,
                 sclibs,
-                stage_c: StageCKit::new(
-                    "asap7",
-                    &e.buffers,
-                    e.site.as_deref(),
-                    e.io_layer.as_deref(),
-                )?,
+                stage_c: StageCKit {
+                    signal_layer_range: rc_range(&e.layer_rc),
+                    ..StageCKit::new(
+                        "asap7",
+                        &e.buffers,
+                        e.site.as_deref(),
+                        e.io_layer.as_deref(),
+                    )?
+                },
                 dont_use: e.dont_use,
             })
         }
+    }
+}
+
+/// The routing layers of the wire estimate of a kit whose tech LEF has no layer RC: from the
+/// first to the last `layer_rc` row (in layer order in the configuration), so that every
+/// layer in use has the RC of a row and no layer without one (above or below them) is in use.
+/// None for a kit without rows: every routing layer, whose RC the tech LEF gives.
+fn rc_range(rows: &[LayerRcRow]) -> Vec<String> {
+    match (rows.first(), rows.last()) {
+        (Some(lo), Some(hi)) => vec![lo.layer.clone(), hi.layer.clone()],
+        _ => Vec::new(),
     }
 }
 
@@ -351,6 +377,9 @@ mod tests {
         );
         assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
         assert_eq!(sets[5], r#"synth.wire.io_layer=["met2"]"#);
+        // The tech LEF gives the RC of every routing layer: no range, every layer in use.
+        assert_eq!(c.signal_layer_range, Vec::<String>::new());
+        assert_eq!(sets.len(), 6, "{sets:?}");
     }
 
     #[test]
@@ -401,6 +430,20 @@ mod tests {
         assert_eq!(e.layer_rc[8].capacitance_ff_per_um, 9.28446E-02);
         assert_eq!(e.via_rc.len(), 9);
         assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
+        // The range of the wire estimate is that of the RC rows: M1 to M9, so `Pad` is not in
+        // use.
+        let range = rc_range(&e.layer_rc);
+        assert_eq!(range, ["M1", "M9"]);
+        let c = StageCKit {
+            signal_layer_range: range,
+            ..c
+        };
+        let sets = c.sets().unwrap();
+        assert_eq!(
+            &sets[6..],
+            ["--set", r#"wire.signal_layer_range=["M1","M9"]"#]
+        );
+        assert_eq!(rc_range(&[]), Vec::<String>::new());
         // The estimate is the `set_wire_rc` lines of the same file.
         let (signal, clock) = (e.wire_signal.unwrap(), e.wire_clock.unwrap());
         assert_eq!(signal.resistance_kohm_per_um, 2.65684E-02);

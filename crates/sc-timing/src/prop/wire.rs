@@ -68,9 +68,9 @@ pub struct WireIn<'a> {
     pub src: &'a dyn TimingSource,
     /// Names for messages.
     pub names: &'a dyn Names,
-    /// The unit RC of signal nets (`wire.layers`).
+    /// The unit RC of signal nets (`wire.signal_layer_range` or the explicit RC).
     pub unit: &'a UnitRc,
-    /// The unit RC of the nets of the clock network (`wire.clock_layers` or the explicit RC).
+    /// The unit RC of the nets of the clock network (`wire.clock_layer_range` or the explicit RC).
     /// An error is raised only when a net of the clock network needs it.
     pub clock_unit: &'a Result<UnitRc, Diagnostic>,
     /// Database units per micron.

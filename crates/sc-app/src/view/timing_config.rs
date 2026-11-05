@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 pub struct ResolvedTimingConfig {
     timing: TimingKnobs,
     wire: WireKnobs,
+    signal_range: FrozenLayerRange,
+    clock_range: FrozenLayerRange,
     digest: Digest32,
 }
 
@@ -40,6 +42,59 @@ pub enum FrozenTimingBackend {
     Cpu,
 }
 
+/// The longest layer name, in bytes, that a frozen layer range holds.
+pub const LAYER_NAME_MAX: usize = 64;
+
+/// A layer range knob (`wire.signal_layer_range`, `wire.clock_layer_range`) held without an
+/// allocation: no name, or the lowest and the highest layer, each at most [`LAYER_NAME_MAX`]
+/// bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrozenLayerRange {
+    set: bool,
+    len: [u8; 2],
+    bytes: [[u8; LAYER_NAME_MAX]; 2],
+}
+impl FrozenLayerRange {
+    /// The range of the knob `knob` with the value `names`.
+    /// # Errors
+    /// The timer's code for a count that is not 0 or 2 (`TIM0415`); a name longer than
+    /// [`LAYER_NAME_MAX`] bytes is invalid.
+    fn new(knob: &str, names: &[String]) -> Result<Self, Diagnostic> {
+        let mut out = Self {
+            set: false,
+            len: [0; 2],
+            bytes: [[0; LAYER_NAME_MAX]; 2],
+        };
+        let Some((low, high)) = sc_timing::wire::unit_rc::layer_range(knob, names)? else {
+            return Ok(out);
+        };
+        out.set = true;
+        for (i, name) in [low, high].into_iter().enumerate() {
+            let b = name.as_bytes();
+            let len = u8::try_from(b.len())
+                .ok()
+                .filter(|&n| usize::from(n) <= LAYER_NAME_MAX)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "layer `{name}` of `{knob}` is longer than {LAYER_NAME_MAX} bytes"
+                    ))
+                })?;
+            out.len[i] = len;
+            out.bytes[i][..b.len()].copy_from_slice(b);
+        }
+        Ok(out)
+    }
+    /// The names: none, or the lowest and the highest layer.
+    #[must_use]
+    pub fn names(&self) -> Option<[&str; 2]> {
+        let name = |i: usize| {
+            std::str::from_utf8(&self.bytes[i][..usize::from(self.len[i])])
+                .unwrap_or_else(|_| unreachable!("copied from a string"))
+        };
+        self.set.then(|| [name(0), name(1)])
+    }
+}
+
 /// Complete resolved analysis policy, with no owned allocations or execution-knob defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrozenTimingConfig {
@@ -59,8 +114,8 @@ pub struct FrozenTimingConfig {
     pub overflow_rebuild: f64,
     pub cone_limit: i64,
     pub preset_clear_arcs: bool,
-    pub wire_layers: i64,
-    pub wire_clock_layers: i64,
+    pub wire_signal_layer_range: FrozenLayerRange,
+    pub wire_clock_layer_range: FrozenLayerRange,
     pub wire_signal_r_kohm_per_um: f64,
     pub wire_signal_c_ff_per_um: f64,
     pub wire_clock_r_kohm_per_um: f64,
@@ -102,8 +157,8 @@ impl FrozenTimingConfig {
             overflow_rebuild: t.overflow_rebuild,
             cone_limit: t.cone_limit,
             preset_clear_arcs: t.preset_clear_arcs,
-            wire_layers: config.wire().layers,
-            wire_clock_layers: config.wire().clock_layers,
+            wire_signal_layer_range: config.signal_range,
+            wire_clock_layer_range: config.clock_range,
             wire_signal_r_kohm_per_um: config.wire().signal_r_kohm_per_um,
             wire_signal_c_ff_per_um: config.wire().signal_c_ff_per_um,
             wire_clock_r_kohm_per_um: config.wire().clock_r_kohm_per_um,
@@ -189,9 +244,15 @@ impl ResolvedTimingConfig {
         }
         let canonical = serde_json::json!({"domain":"siliconcraft.view.timing.configuration", "schema":1, "knobs":values});
         let digest = Digest32(*blake3::hash(&sc_api::json::canonical_bytes(&canonical)).as_bytes());
+        let wire = WireKnobs::from_values(&values)?;
         Ok(Self {
             timing: TimingKnobs::from_values(&values)?,
-            wire: WireKnobs::from_values(&values)?,
+            signal_range: FrozenLayerRange::new(
+                "wire.signal_layer_range",
+                &wire.signal_layer_range,
+            )?,
+            clock_range: FrozenLayerRange::new("wire.clock_layer_range", &wire.clock_layer_range)?,
+            wire,
             digest,
         })
     }
@@ -212,8 +273,14 @@ impl ResolvedTimingConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn names(v: &[&str]) -> KnobValue {
+        KnobValue::List(v.iter().map(|s| (*s).to_owned()).collect())
+    }
+    fn list(r: FrozenLayerRange) -> KnobValue {
+        names(&r.names().map_or_else(Vec::new, |n| n.to_vec()))
+    }
     fn fields() -> BTreeMap<String, KnobValue> {
-        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"timing.preset_clear_arcs":false,"wire.layers":0,"wire.clock_layers":-1,"wire.signal_r_kohm_per_um":-1.0,"wire.signal_c_ff_per_um":-1.0,"wire.clock_r_kohm_per_um":-1.0,"wire.clock_c_ff_per_um":-1.0,"kernel.backend.sta":"cpu"}"#).unwrap()
+        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"timing.preset_clear_arcs":false,"wire.signal_layer_range":[],"wire.clock_layer_range":[],"wire.signal_r_kohm_per_um":-1.0,"wire.signal_c_ff_per_um":-1.0,"wire.clock_r_kohm_per_um":-1.0,"wire.clock_c_ff_per_um":-1.0,"kernel.backend.sta":"cpu"}"#).unwrap()
     }
     #[test]
     #[allow(
@@ -221,7 +288,7 @@ mod tests {
         reason = "roundtrip coverage enumerates every current resolved field and finite mode"
     )]
     fn frozen_configuration_roundtrips_every_registered_field_without_owner() {
-        fn fields_of(f: FrozenTimingConfig) -> BTreeMap<String, KnobValue> {
+        fn fields_of(f: &FrozenTimingConfig) -> BTreeMap<String, KnobValue> {
             [
                 ("timing.grain", KnobValue::Int(f.grain)),
                 (
@@ -279,8 +346,8 @@ mod tests {
                     "timing.preset_clear_arcs",
                     KnobValue::Bool(f.preset_clear_arcs),
                 ),
-                ("wire.layers", KnobValue::Int(f.wire_layers)),
-                ("wire.clock_layers", KnobValue::Int(f.wire_clock_layers)),
+                ("wire.signal_layer_range", list(f.wire_signal_layer_range)),
+                ("wire.clock_layer_range", list(f.wire_clock_layer_range)),
                 (
                     "wire.signal_r_kohm_per_um",
                     KnobValue::Float(f.wire_signal_r_kohm_per_um),
@@ -332,8 +399,8 @@ mod tests {
                     ("timing.overflow_rebuild", KnobValue::Float(0.04)),
                     ("timing.cone_limit", KnobValue::Int(20001)),
                     ("timing.preset_clear_arcs", KnobValue::Bool(true)),
-                    ("wire.layers", KnobValue::Int(3)),
-                    ("wire.clock_layers", KnobValue::Int(2)),
+                    ("wire.signal_layer_range", names(&["M1", "M3"])),
+                    ("wire.clock_layer_range", names(&["M2", "M4"])),
                     ("wire.signal_r_kohm_per_um", KnobValue::Float(0.5)),
                     ("wire.signal_c_ff_per_um", KnobValue::Float(0.25)),
                     ("wire.clock_r_kohm_per_um", KnobValue::Float(0.75)),
@@ -347,7 +414,7 @@ mod tests {
             let frozen = FrozenTimingConfig::from_resolved(&resolved);
             let digest = resolved.digest();
             drop(resolved);
-            let output = fields_of(frozen);
+            let output = fields_of(&frozen);
             assert_eq!(output, input);
             assert_eq!(
                 output.keys().cloned().collect::<Vec<_>>(),
@@ -402,7 +469,7 @@ mod tests {
             ("timing.pd_alpha", KnobValue::Float(f64::NAN)),
             ("timing.pd_alpha", KnobValue::Float(f64::INFINITY)),
             ("timing.pd_alpha", KnobValue::Float(1.01)),
-            ("wire.layers", KnobValue::Int(-1)),
+            ("wire.signal_layer_range", KnobValue::Int(0)),
         ] {
             let mut f = fields();
             f.insert(name.into(), value);
@@ -415,6 +482,41 @@ mod tests {
         let e = ResolvedTimingConfig::resolve(f).unwrap_err();
         assert_eq!(e.code(), crate::codes::VIEW_PARAMS);
         assert!(e.message.contains("requires kernel.backend.sta=cpu"));
+    }
+    #[test]
+    fn layer_ranges_take_none_or_two_names_of_bounded_length() {
+        let mut f = fields();
+        f.insert("wire.clock_layer_range".into(), names(&["M1"]));
+        let e = ResolvedTimingConfig::resolve(f).unwrap_err();
+        assert_eq!(e.code().as_str(), "TIM0415");
+        assert!(
+            e.message.contains("`wire.clock_layer_range` has 1 names"),
+            "{}",
+            e.message
+        );
+        let long = "M".repeat(LAYER_NAME_MAX + 1);
+        let mut f = fields();
+        f.insert("wire.signal_layer_range".into(), names(&["M1", &long]));
+        let e = ResolvedTimingConfig::resolve(f).unwrap_err();
+        assert_eq!(e.code(), crate::codes::VIEW_PARAMS);
+        assert!(
+            e.message.contains(&format!(
+                "layer `{long}` of `wire.signal_layer_range` is longer than 64 bytes"
+            )),
+            "{}",
+            e.message
+        );
+        // The longest name that fits is held exactly.
+        let edge = "M".repeat(LAYER_NAME_MAX);
+        let mut f = fields();
+        f.insert("wire.signal_layer_range".into(), names(&[&edge, "M9"]));
+        let r = ResolvedTimingConfig::resolve(f).unwrap();
+        let frozen = FrozenTimingConfig::from_resolved(&r);
+        assert_eq!(
+            frozen.wire_signal_layer_range.names(),
+            Some([edge.as_str(), "M9"])
+        );
+        assert_eq!(frozen.wire_clock_layer_range.names(), None);
     }
     #[test]
     fn every_current_field_changes_identity_or_has_canonical_equivalence() {
@@ -434,8 +536,8 @@ mod tests {
             ("timing.latch_iterations", KnobValue::Int(17)),
             ("timing.exc_states", KnobValue::Int(65537)),
             ("timing.check_full", KnobValue::Bool(true)),
-            ("wire.layers", KnobValue::Int(1)),
-            ("wire.clock_layers", KnobValue::Int(1)),
+            ("wire.signal_layer_range", names(&["M1", "M2"])),
+            ("wire.clock_layer_range", names(&["M1", "M2"])),
             ("wire.signal_r_kohm_per_um", KnobValue::Float(0.5)),
             ("wire.signal_c_ff_per_um", KnobValue::Float(0.5)),
             ("wire.clock_r_kohm_per_um", KnobValue::Float(0.5)),
