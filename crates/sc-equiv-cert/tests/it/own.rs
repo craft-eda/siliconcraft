@@ -63,7 +63,7 @@ fn recorded_verdicts_of_certifaiger() {
 
 #[test]
 fn search_certificates_are_accepted() {
-    for name in ["two_counters", "x_miter"] {
+    for name in ["two_counters", "x_miter", "x_cover_pair", "x_cover_triple"] {
         let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
         let m = d.join(format!("{name}.model.aag"));
         let w = d.join(format!("{name}.witness.aag"));

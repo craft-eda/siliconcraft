@@ -99,8 +99,10 @@ pub(crate) fn build(model: &Aig, lemmas: &[Candidate], rails: &RailMap, first: L
         };
         let violated = match lemma.relation {
             Candidate::Equal(x, y) => ne(&mut b, mapped(&map, x), mapped(&map, y)),
-            Candidate::EqualWhen(..) => {
-                unreachable!("`lemma` gives an `EqualWhen` as `Equal` with its excuse as a guard")
+            Candidate::EqualWhen(..) | Candidate::Or2(..) | Candidate::Or3(..) => {
+                unreachable!(
+                    "`lemma` gives these as an `Equal` or a `Const` with excuses as guards"
+                )
             }
             Candidate::Inverse(x, y) => !ne(&mut b, mapped(&map, x), mapped(&map, y)),
             Candidate::Const(x, v) => {

@@ -56,7 +56,8 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
 use sc_equiv_search::bmc::{BmcProgress, BmcResult, bmc_counted, covers_observed};
-use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
+use sc_equiv_search::cover::{CoverParams, Simulation};
+use sc_equiv_search::induct::{Induction, StepCheck, induct_covered, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds};
@@ -1318,6 +1319,27 @@ fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Ind
     }
     round_counts(st, "all", &ind);
     st.sat_calls += calls(&ind);
+    for (k, b) in staged.batches.iter().enumerate() {
+        let stage = format!("batch{}", k + 2);
+        round_counts(st, &stage, b);
+        st.sat_calls += calls(b);
+        st.counts.push((format!("work-{stage}"), b.work));
+        st.counts
+            .push((format!("lemmas-{stage}"), b.lemmas.len() as u64));
+        st.counts
+            .push((format!("proved-bads-{stage}"), b.proves.len() as u64));
+        let ms: u64 = b.log.iter().map(|r| r.ms).sum();
+        st.times.push((format!("induct-{stage}"), ms));
+    }
+    for (name, n) in [
+        ("cover-batches", u64::from(staged.cover.batches)),
+        ("cover-ctis", u64::from(staged.cover.ctis)),
+        ("cover-ctis-too-long", u64::from(staged.cover.too_long)),
+        ("cover-pairs", staged.cover.pairs),
+        ("cover-triples", staged.cover.triples),
+    ] {
+        st.counts.push((name.to_owned(), n));
+    }
     st.counts.push(("work-all".to_owned(), ind.work));
     st.counts.push((
         "work-paired".to_owned(),
@@ -1327,6 +1349,11 @@ fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Ind
         ind.rounds += one.rounds;
         ind.drops.by_model += one.drops.by_model;
         ind.drops.by_lanes += one.drops.by_lanes;
+    }
+    for b in &staged.batches {
+        ind.rounds += b.rounds;
+        ind.drops.by_model += b.drops.by_model;
+        ind.drops.by_lanes += b.drops.by_lanes;
     }
     ind
 }
@@ -1436,7 +1463,10 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
         let (g, i, inverted) = match c {
             Candidate::Equal(g, i) => (g, i, false),
             Candidate::Inverse(g, i) => (g, i, true),
-            Candidate::Const(..) | Candidate::EqualWhen(..) => continue,
+            Candidate::Const(..)
+            | Candidate::EqualWhen(..)
+            | Candidate::Or2(..)
+            | Candidate::Or3(..) => continue,
         };
         let (Some(&(Side::Gold, gold)), Some(&(Side::Impl, imp))) =
             (m.reg_bits.get(&g), m.reg_bits.get(&i))
@@ -1568,7 +1598,12 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let budget = cx.search_budget(st, "induct", cx.p.budget.induct_work);
     // The name and register pairs go to a fixed point on their own first, then their lemmas
     // with the simulation candidates (`induct_staged`). Both loops share the budget.
-    let staged = induct_staged(
+    let cover = CoverParams::new(Simulation {
+        rounds: cx.p.sim_rounds,
+        steps: SIM_STEPS,
+        seed: cx.p.seed,
+    });
+    let staged = induct_covered(
         &red.aig,
         &red.rails,
         red.first,
@@ -1576,6 +1611,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         simulated,
         &budget,
         cx.step_check(),
+        &cover,
     );
     let stop = staged.stop;
     let ind = staged_counts(st, staged);

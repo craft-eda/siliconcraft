@@ -1660,6 +1660,19 @@ pages = "500-517"
 doi = "10.1007/3-540-45251-6_29"
 url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
 
+[case07]
+authors = ["Michael L. Case", "Alan Mishchenko", "Robert K. Brayton"]
+title = "Automated extraction of inductive invariants to aid model checking"
+venue = "Formal Methods in Computer-Aided Design (FMCAD 2007)"
+year = 2007
+pages = "165-172"
+
+[bradley07]
+authors = ["Aaron R. Bradley", "Zohar Manna"]
+title = "Checking safety by inductive generalization of counterexamples to induction"
+venue = "Formal Methods in Computer-Aided Design (FMCAD 2007)"
+year = 2007
+
 [lrat17]
 authors = [
   "Luis Cruz-Filipe",

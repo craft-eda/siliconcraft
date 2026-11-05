@@ -304,7 +304,10 @@ pub fn seeds(
             Candidate::Equal(g, _) | Candidate::Inverse(g, _) => {
                 rails.get(Lit::new(g.var(), false))
             }
-            Candidate::Const(..) | Candidate::EqualWhen(..) => None,
+            Candidate::Const(..)
+            | Candidate::EqualWhen(..)
+            | Candidate::Or2(..)
+            | Candidate::Or3(..) => None,
         })
         .filter(|x| !x.is_negated() && matches!(aig.node(x.var()), Some(Node::Latch(_))))
         .map(|x| Candidate::Const(x, false))
@@ -323,7 +326,10 @@ pub fn seeds(
             Candidate::Equal(a, b) | Candidate::Inverse(a, b) => {
                 regs_of.contains(&a.var()) && regs_of.contains(&b.var())
             }
-            Candidate::Const(..) | Candidate::EqualWhen(..) => false,
+            Candidate::Const(..)
+            | Candidate::EqualWhen(..)
+            | Candidate::Or2(..)
+            | Candidate::Or3(..) => false,
         })
         .collect();
     // The simulation constants of the gates that make x where no x latch is 1 (an index read

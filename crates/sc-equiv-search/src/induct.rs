@@ -58,6 +58,8 @@
 //! When a budget is used up the result holds no lemma and no proof: a half-done loop is not
 //! inductive.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -69,6 +71,7 @@ use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver};
 
+use crate::cover::{self, CoverParams, CoverReport, Cube, Cut};
 use crate::sat::Cnf;
 use crate::sim::Candidate;
 use crate::{SearchBudget, SearchStop};
@@ -212,8 +215,10 @@ fn items(aig: &Aig, rails: &RailMap, first: Lit, cands: &[Candidate]) -> Vec<Ite
         excuse.extend(lemma.guards);
         let rel = match lemma.relation {
             Candidate::Equal(a, b) => Rel::Equal(a, b),
-            Candidate::EqualWhen(..) => {
-                unreachable!("`lemma` gives an `EqualWhen` as `Equal` with its excuse as a guard")
+            Candidate::EqualWhen(..) | Candidate::Or2(..) | Candidate::Or3(..) => {
+                unreachable!(
+                    "`lemma` gives these as an `Equal` or a `Const` with excuses as guards"
+                )
             }
             Candidate::Inverse(a, b) => Rel::Inverse(a, b),
             Candidate::Const(a, v) => Rel::Holds(if v { a } else { !a }),
@@ -455,6 +460,11 @@ pub struct Staged {
     /// Why the last loop that ran stopped, if it did. It stays set when the lemmas and proofs
     /// of the first loop are kept, because the stop still limits the proved set.
     pub stop: Option<SearchStop>,
+    /// The later batches of [`induct_covered`], in order, also one that stopped. Empty
+    /// otherwise.
+    pub batches: Vec<Induction>,
+    /// What the covering clauses did ([`induct_covered`]).
+    pub cover: CoverReport,
 }
 
 /// [`induct_with`] in two loops: the pairs of names and registers alone to their fixed point
@@ -476,19 +486,41 @@ pub fn induct_staged(
     budget: &SearchBudget,
     check: StepCheck,
 ) -> Staged {
-    let merge = |mut seeds: Vec<Candidate>, more: Vec<Candidate>| {
-        let mut seen: std::collections::HashSet<Candidate> = seeds.iter().copied().collect();
-        seeds.extend(more.into_iter().filter(|c| seen.insert(*c)));
-        seeds
-    };
+    staged_loops(aig, rails, first, paired, simulated, budget, check, None)
+}
+
+fn merge_candidates(mut seeds: Vec<Candidate>, more: Vec<Candidate>) -> Vec<Candidate> {
+    let mut seen: HashSet<Candidate> = seeds.iter().copied().collect();
+    seeds.extend(more.into_iter().filter(|c| seen.insert(*c)));
+    seeds
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `induct_staged` and the recorder of the covering clauses"
+)]
+fn staged_loops(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    paired: Vec<Candidate>,
+    simulated: Vec<Candidate>,
+    budget: &SearchBudget,
+    check: StepCheck,
+    cover: Option<&CoverParams>,
+) -> Staged {
+    let mut report = CoverReport::default();
     if paired.is_empty() || simulated.is_empty() {
-        let all = merge(paired, simulated);
-        let last = induct_with(aig, rails, first, all, budget, check);
-        let stop = last.stopped;
+        let all = merge_candidates(paired, simulated);
+        let (last, batches) =
+            covered_loop(aig, rails, first, &all, budget, check, cover, &mut report);
+        let stop = batches.iter().find_map(|b| b.stopped).or(last.stopped);
         return Staged {
             paired: None,
             last,
             stop,
+            batches,
+            cover: report,
         };
     }
     #[allow(
@@ -496,7 +528,16 @@ pub fn induct_staged(
         reason = "wall time only splits the hang guard; the certificate decides"
     )]
     let started = Instant::now();
-    let one = induct_with(aig, rails, first, paired.clone(), budget, check);
+    let (one, batches) = covered_loop(
+        aig,
+        rails,
+        first,
+        &paired,
+        budget,
+        check,
+        cover,
+        &mut report,
+    );
     // The first fixed point is inductive by itself: when it proves every bad there is nothing
     // for the second loop to add, and when the second loop stops its proofs still stand.
     let first_result = |log: Vec<RoundLog>, rounds: u32, drops: Drops, work: u64| Induction {
@@ -514,6 +555,8 @@ pub fn induct_staged(
             paired: Some(one),
             last,
             stop: None,
+            batches,
+            cover: report,
         };
     }
     let seeds = if one.stopped.is_some() {
@@ -521,12 +564,21 @@ pub fn induct_staged(
     } else {
         one.lemmas.clone()
     };
+    let used = one.work + batches.iter().map(|b| b.work).sum::<u64>();
     let rest = SearchBudget {
-        work: budget.work.saturating_sub(one.work),
+        work: budget.work.saturating_sub(used),
         backstop: budget.backstop.saturating_sub(started.elapsed()),
         ..*budget
     };
-    let mut last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
+    let mut last = induct_rec(
+        aig,
+        rails,
+        first,
+        &merge_candidates(seeds, simulated),
+        &rest,
+        check,
+        None,
+    );
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
     // second on a tie), and the first when the second stops.
     let stop = last.stopped;
@@ -543,7 +595,265 @@ pub fn induct_staged(
         paired: Some(one),
         last,
         stop,
+        batches,
+        cover: report,
     }
+}
+
+/// [`induct_rec`] on `cands`; with `cover`, loops of covering clauses (see [`induct_covered`]).
+/// Returns the finished loop with the most proved bads (the earlier on a tie; the last loop,
+/// with no lemma, when none finished) and every other loop in order, probes included.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of the loop, the bounds of the covering clauses and their report"
+)]
+fn covered_loop(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    cands: &[Candidate],
+    budget: &SearchBudget,
+    check: StepCheck,
+    cover: Option<&CoverParams>,
+    report: &mut CoverReport,
+) -> (Induction, Vec<Induction>) {
+    let Some(cover) = cover else {
+        return (
+            induct_rec(aig, rails, first, cands, budget, check, None),
+            Vec::new(),
+        );
+    };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wall time only splits the hang guard; the certificate decides"
+    )]
+    let started = Instant::now();
+    let rec = RefCell::new(Recorder::new(rails, first, cover));
+    let mut all: Vec<Candidate> = cands.to_vec();
+    let mut used = 0u64;
+    let mut handled = 0;
+    // Every loop in order, and the finished one with the most proved bads (the earlier on a tie).
+    let mut loops: Vec<Induction> = Vec::new();
+    let mut best: Option<usize> = None;
+    let mut final_next = false;
+    loop {
+        let rest = SearchBudget {
+            work: budget.work.saturating_sub(used),
+            backstop: budget.backstop.saturating_sub(started.elapsed()),
+            ..*budget
+        };
+        if !loops.is_empty() && rest.work == 0 {
+            // No work left for another loop.
+            if best.is_none()
+                && let Some(l) = loops.last_mut()
+            {
+                l.stopped = Some(SearchStop::Work);
+            }
+            break;
+        }
+        // Every loop but the last one allowed stops at the end of its first round that
+        // recorded a CTI: its lemmas are not used, only the CTIs.
+        let probe = !final_next && loops.len() + 1 < cover.max_batches;
+        rec.borrow_mut().begin(probe);
+        let mut ind = induct_rec(aig, rails, first, &all, &rest, check, Some(&rec));
+        let (early, fresh) = {
+            let r = rec.borrow();
+            (r.probe_done(), r.fresh)
+        };
+        used += ind.work;
+        if early {
+            ind.lemmas.clear();
+            ind.proves.clear();
+        }
+        let stopped = ind.stopped.is_some();
+        let all_proved = ind.proves.len() == aig.bads().len();
+        if !stopped && !early && best.is_none_or(|k| ind.proves.len() > loops[k].proves.len()) {
+            best = Some(loops.len());
+        }
+        loops.push(ind);
+        if stopped || fresh == 0 || all_proved || loops.len() >= cover.max_batches {
+            break;
+        }
+        // The clauses of the CTIs this loop recorded.
+        let cubes: Vec<Cube> = rec.borrow().cubes[handled..].to_vec();
+        handled += cubes.len();
+        let clauses = cover::cover_clauses(aig, rails, &cubes, &cover.sim);
+        report.pairs += clauses.pairs.len() as u64;
+        report.triples += clauses.triples.len() as u64;
+        let known: HashSet<Candidate> = all.iter().copied().collect();
+        let new: Vec<Candidate> = clauses
+            .pairs
+            .into_iter()
+            .chain(clauses.triples)
+            .filter(|c| !known.contains(c))
+            .collect();
+        if new.is_empty() && !early {
+            break;
+        }
+        // A probe with nothing new to add runs the same candidates to their fixed point.
+        final_next = new.is_empty();
+        all.extend(new);
+    }
+    report.batches = u32::try_from(loops.len()).unwrap_or(u32::MAX);
+    let r = rec.borrow();
+    report.ctis = u32::try_from(r.cubes.len()).unwrap_or(u32::MAX);
+    report.too_long = r.too_long;
+    drop(r);
+    let result = loops.remove(best.unwrap_or(loops.len().saturating_sub(1)));
+    (result, loops)
+}
+
+/// The CTIs of the x claims of a run: the cubes the covering clauses are made from.
+#[derive(Debug)]
+struct Recorder {
+    rails: RailMap,
+    first: Lit,
+    max_cube: usize,
+    max_ctis: usize,
+    /// The CTIs the running loop may still record.
+    room: usize,
+    /// The variables of the x latches of the rails.
+    xvars: HashSet<u32>,
+    /// Per item of the loop that is running, the literal of an x claim `l == 0` (it is
+    /// violated when `l` is 1 at frame 1).
+    claim: Vec<Option<Lit>>,
+    /// Per item, whether the loop has recorded a CTI of it (one for each claim and loop).
+    done: Vec<bool>,
+    cubes: Vec<Cube>,
+    too_long: u32,
+    /// Whether the running loop stops at the end of its first round that records a CTI.
+    probe: bool,
+    /// The CTIs the running loop has recorded.
+    fresh: usize,
+    /// The cubes the running loop has cut, kept or not: they are bounded too.
+    cuts: usize,
+}
+
+impl Recorder {
+    fn new(rails: &RailMap, first: Lit, p: &CoverParams) -> Recorder {
+        Recorder {
+            rails: rails.clone(),
+            first,
+            max_cube: p.max_cube,
+            max_ctis: p.max_ctis,
+            room: p.max_ctis,
+            xvars: rails.iter().map(|(_, x)| x.var()).collect(),
+            claim: Vec::new(),
+            done: Vec::new(),
+            cubes: Vec::new(),
+            too_long: 0,
+            probe: false,
+            fresh: 0,
+            cuts: 0,
+        }
+    }
+
+    /// The start of a loop: its own room for CTIs.
+    fn begin(&mut self, probe: bool) {
+        self.probe = probe;
+        self.fresh = 0;
+        self.cuts = 0;
+        self.room = self.max_ctis;
+    }
+
+    /// Whether the running loop is a probe that has its CTIs.
+    fn probe_done(&self) -> bool {
+        self.probe && self.fresh > 0
+    }
+
+    /// The x claims among the items of the next loop: a candidate `x == 0` of an x latch.
+    fn prepare(&mut self, items: &[Item], cands: &[Candidate]) {
+        self.claim = items
+            .iter()
+            .map(|it| match it.kind {
+                Kind::Cand(i) => match cands[i] {
+                    Candidate::Const(l, false) if self.xvars.contains(&l.var()) => Some(l),
+                    _ => None,
+                },
+                Kind::Reset | Kind::Prop(_) => None,
+            })
+            .collect();
+        self.done = vec![false; items.len()];
+    }
+
+    /// Whether the CTI of item `k` is wanted.
+    fn wants(&self, k: usize) -> bool {
+        self.room > 0
+            && self.cuts < 4 * self.max_ctis
+            && self.claim.get(k).is_some_and(Option::is_some)
+            && !self.done[k]
+    }
+
+    /// Records the CTI (`state` per latch, `inputs` per input) of the x claim `k`.
+    fn record(&mut self, aig: &Aig, k: usize, state: &[bool], inputs: &[bool]) {
+        let Some(claim) = self.claim[k] else {
+            return;
+        };
+        self.done[k] = true;
+        self.cuts += 1;
+        match cover::cube_of(
+            aig,
+            &self.rails,
+            self.first,
+            claim,
+            state,
+            inputs,
+            self.max_cube,
+        ) {
+            Cut::Cube(c) => {
+                // The same cube gives the same clauses.
+                if !self.cubes.contains(&c) {
+                    self.room -= 1;
+                    self.fresh += 1;
+                    self.cubes.push(c);
+                }
+            }
+            Cut::TooLong => {
+                self.room -= 1;
+                self.too_long += 1;
+            }
+            Cut::NotViolated => {}
+        }
+    }
+}
+
+/// [`induct_staged`] with covering clauses for its first loop (the only loop when one of the
+/// two lists is empty). The x claims that the step case refutes give counterexamples to
+/// induction (CTIs, recorded for each loop, at most `cover.max_ctis` each). The clauses of two and
+/// three literals that exclude a CTI and that no sampled valid state falsifies
+/// ([`cover::cover_clauses`]) join the candidates, and the loop runs again from all candidates
+/// (the houdini loop \[@houdini01\]). Every loop but the last one allowed stops at the end of the
+/// first round that records a CTI (a probe: only its CTIs are used), so the loops that cannot keep
+/// the claims cost a few rounds. The loops end when one finishes with no new CTI, proves every bad
+/// or stops on its budget, or `cover.max_batches` loops have run. The result is the finished
+/// loop with the most proved bads, the earlier on a tie; a loop that stops on its budget gives
+/// nothing. A clause is a candidate only: what a finished loop proves is inductive and the
+/// certificate decides. The same arguments give the same result.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `induct_staged` and the bounds of the covering clauses"
+)]
+pub fn induct_covered(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    paired: Vec<Candidate>,
+    simulated: Vec<Candidate>,
+    budget: &SearchBudget,
+    check: StepCheck,
+    cover: &CoverParams,
+) -> Staged {
+    staged_loops(
+        aig,
+        rails,
+        first,
+        paired,
+        simulated,
+        budget,
+        check,
+        Some(cover),
+    )
 }
 
 /// [`induct`] with the step case of `check`. With [`StepCheck::Each`] the result is an
@@ -561,6 +871,19 @@ pub fn induct_with(
     budget: &SearchBudget,
     check: StepCheck,
 ) -> Induction {
+    induct_rec(aig, rails, first, &candidates, budget, check, None)
+}
+
+/// [`induct_with`] that records the CTIs of the x claims in `rec`.
+fn induct_rec(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    candidates: &[Candidate],
+    budget: &SearchBudget,
+    check: StepCheck,
+    rec: Option<&RefCell<Recorder>>,
+) -> Induction {
     let run = Run::new(*budget);
     let mut out = Induction {
         lemmas: Vec::new(),
@@ -571,7 +894,9 @@ pub fn induct_with(
         log: Vec::new(),
         work: 0,
     };
-    match fixed_point(aig, rails, first, &candidates, &run, check, true, &mut out) {
+    match fixed_point(
+        aig, rails, first, candidates, &run, check, true, rec, &mut out,
+    ) {
         Ok((lemmas, proves)) => {
             out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
             out.proves = proves;
@@ -599,9 +924,13 @@ fn fixed_point(
     run: &Run,
     check: StepCheck,
     reduce: bool,
+    rec: Option<&RefCell<Recorder>>,
     out: &mut Induction,
 ) -> Result<(Vec<usize>, Vec<u32>), SearchStop> {
     let items = items(aig, rails, first, cands);
+    if let Some(r) = rec {
+        r.borrow_mut().prepare(&items, cands);
+    }
     let n = items.len();
     let mut alive = vec![true; n];
 
@@ -632,7 +961,7 @@ fn fixed_point(
         && reduce
         && let Some(cx) = step::Ctx::new(aig, &items, first, rails)
     {
-        reduced_rounds(&cx, run, conflicts, lanes_on, &mut alive, out)?;
+        reduced_rounds(&cx, run, conflicts, lanes_on, rec, &mut alive, out)?;
         return Ok(read_off(&items, &alive));
     }
     // `StepCheck::Any`: one solver, the hypotheses switched by assumptions.
@@ -677,6 +1006,7 @@ fn fixed_point(
             items: &items,
             latch0,
             input0,
+            rec: None,
         };
         let result = match check {
             StepCheck::Any => {
@@ -757,6 +1087,7 @@ fn reduced_rounds(
     run: &Run,
     conflicts: u64,
     lanes_on: bool,
+    rec: Option<&RefCell<Recorder>>,
     alive: &mut [bool],
     out: &mut Induction,
 ) -> Result<(), SearchStop> {
@@ -767,6 +1098,7 @@ fn reduced_rounds(
         items: cx.items,
         latch0: &latch0,
         input0: &input0,
+        rec,
     };
     while alive.iter().any(|&a| a) {
         if out.rounds >= run.budget.rounds {
@@ -811,6 +1143,10 @@ fn reduced_rounds(
             .unwrap_or(u64::MAX);
         out.log.push(log);
         result?;
+        // A probe ends at the first round that gave it a CTI.
+        if rec.is_some_and(|r| r.borrow().probe_done()) {
+            break;
+        }
         // Without a latch no call takes a hypothesis, so a drop changes no other answer: one
         // round is the fixed point.
         if log.dropped == 0 || cx.first.is_none() {
@@ -933,6 +1269,8 @@ struct Lanes<'a> {
     items: &'a [Item],
     latch0: &'a [SLit],
     input0: &'a [SLit],
+    /// Where the CTIs of the x claims go, if they are recorded.
+    rec: Option<&'a RefCell<Recorder>>,
 }
 
 impl Lanes<'_> {
@@ -957,7 +1295,7 @@ impl Lanes<'_> {
         let state: Vec<bool> = self.latch0.iter().map(|&l| model.lit_value(l)).collect();
         let frame0_in: Vec<bool> = self.input0.iter().map(|&l| model.lit_value(l)).collect();
         let by_lanes = if self.on {
-            lanes_drop(self.aig, self.items, alive, &state, &frame0_in, round)
+            lanes_drop(self.aig, self.items, alive, &state, &frame0_in, round, None)
         } else {
             0
         };
@@ -1011,6 +1349,7 @@ fn lanes_drop(
     state: &[bool],
     inputs: &[bool],
     round: u64,
+    rec: Option<&RefCell<Recorder>>,
 ) -> u64 {
     let ni = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
     let nl = u32::try_from(state.len()).unwrap_or(u32::MAX);
@@ -1041,10 +1380,24 @@ fn lanes_drop(
     let in1: Vec<u64> = (0..ni).map(|i| r.row(ni + i)[0]).collect();
     let v1 = eval_words(aig, &in1, &st1);
     let mut dropped = 0;
-    for (item, live) in items.iter().zip(alive.iter_mut()) {
-        if *live && !holds(item, &v1) & valid != 0 {
+    for (k, (item, live)) in items.iter().zip(alive.iter_mut()).enumerate() {
+        if !*live {
+            continue;
+        }
+        let fails = !holds(item, &v1) & valid;
+        if fails != 0 {
             *live = false;
             dropped += 1;
+            // The lane is a CTI of the item like the model's state.
+            if let Some(r) = rec
+                && r.borrow().wants(k)
+            {
+                let lane = fails.trailing_zeros();
+                let bit = |w: u64| w >> lane & 1 == 1;
+                let lane_state: Vec<bool> = st0.iter().map(|&w| bit(w)).collect();
+                let lane_in: Vec<bool> = in0.iter().map(|&w| bit(w)).collect();
+                r.borrow_mut().record(aig, k, &lane_state, &lane_in);
+            }
         }
     }
     dropped
@@ -1103,7 +1456,15 @@ mod tests {
         let cand = |k: usize| its.iter().position(|it| it.kind == Kind::Cand(k)).unwrap();
         // From a = b = c = 0 a successor sets c (random input) and nothing else.
         let mut alive = vec![true; its.len()];
-        let n = lanes_drop(&aig, &its, &mut alive, &[false, false, false], &[false], 1);
+        let n = lanes_drop(
+            &aig,
+            &its,
+            &mut alive,
+            &[false, false, false],
+            &[false],
+            1,
+            None,
+        );
         assert_eq!(n, 1);
         assert_eq!(
             (alive[cand(0)], alive[cand(1)], alive[cand(2)]),
@@ -1112,7 +1473,15 @@ mod tests {
         // From b = 1 the successor sets a, but the state violates `b == 0`, a live item, so
         // it is no counterexample to induction and nothing is dropped.
         let mut alive = vec![true; its.len()];
-        let n = lanes_drop(&aig, &its, &mut alive, &[false, true, false], &[false], 1);
+        let n = lanes_drop(
+            &aig,
+            &its,
+            &mut alive,
+            &[false, true, false],
+            &[false],
+            1,
+            None,
+        );
         assert_eq!(n, 0);
         assert!(alive.iter().all(|&a| a));
     }
@@ -1502,6 +1871,17 @@ mod tests {
         assert_eq!(r.lemmas.len(), 1);
         check("x_miter.model.aag", &aig);
         check("x_miter.witness.aag", &wit(&aig, &r, &rails, first));
+        // The certificate of an x claim that only a covering clause keeps.
+        for (name, triple) in [("x_cover_pair", false), ("x_cover_triple", true)] {
+            let d = covered(triple);
+            let r = run_covered(&d, &params());
+            assert_eq!(r.last.proves, vec![0], "{name}");
+            check(&format!("{name}.model.aag"), &d.aig);
+            check(
+                &format!("{name}.witness.aag"),
+                &wit(&d.aig, &r.last, &d.rails, d.first),
+            );
+        }
     }
 
     #[test]
@@ -2057,7 +2437,9 @@ mod tests {
             log: Vec::new(),
             work: 0,
         };
-        match fixed_point(aig, rails, first, candidates, &run, check, false, &mut out) {
+        match fixed_point(
+            aig, rails, first, candidates, &run, check, false, None, &mut out,
+        ) {
             Ok((lemmas, proves)) => {
                 out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
                 out.proves = proves;
@@ -2755,5 +3137,286 @@ mod tests {
         assert!(r.log[0].merges > 0, "{:?}", r.log);
         let plain = induct_plain(&aig, &none, Lit::FALSE, &[], UNLIMITED);
         assert_eq!(plain.proves, r.proves);
+    }
+
+    /// An x claim that holds in every reachable state and fails the step case in an unreachable
+    /// one. `first` is the reset marker; the gold bit `g` has the x latch `xg`, which loads the
+    /// conjunction of the latches the claim needs (`u & w`, or `u & v & w` with `triple`), and
+    /// the bad is `xg`. The latches never are 1 together (`u' = i1 & !i2`, `w' = i2 & !i1`;
+    /// with `triple`: `u' = i1`, `v' = i2`, `w' = i3 & !(i1 & i2)`, so each pair is reachable).
+    struct Covered {
+        aig: Aig,
+        first: Lit,
+        rails: RailMap,
+        claim: Candidate,
+        u: Lit,
+        v: Lit,
+        w: Lit,
+    }
+
+    fn covered(triple: bool) -> Covered {
+        let mut b = Aig::builder();
+        let (i1, i2, i3) = (b.input("i1"), b.input("i2"), b.input("i3"));
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let ids: Vec<_> = ["u", "v", "w", "xg", "g"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        let (nu, nv, nw) = if triple {
+            let both = b.and(i1, i2);
+            (i1, i2, b.and(i3, !both))
+        } else {
+            (b.and(i1, !i2), Lit::FALSE, b.and(i2, !i1))
+        };
+        b.set_next(ids[0], nu);
+        b.set_next(ids[1], nv);
+        b.set_next(ids[2], nw);
+        let uw = b.and(l[0], l[2]);
+        let all = if triple { b.and(uw, l[1]) } else { uw };
+        b.set_next(ids[3], all);
+        b.set_next(ids[4], i3);
+        b.bad("xg", l[3]);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(l[4], l[3]);
+        Covered {
+            aig,
+            first,
+            rails,
+            claim: Candidate::Const(l[3], false),
+            u: l[0],
+            v: l[1],
+            w: l[2],
+        }
+    }
+
+    fn params() -> CoverParams {
+        CoverParams::new(cover::Simulation {
+            rounds: 8,
+            steps: 16,
+            seed: 1,
+        })
+    }
+
+    fn run_covered(d: &Covered, p: &CoverParams) -> Staged {
+        induct_covered(
+            &d.aig,
+            &d.rails,
+            d.first,
+            vec![d.claim],
+            Vec::new(),
+            &budget(),
+            EACH,
+            p,
+        )
+    }
+
+    #[test]
+    fn a_pair_clause_keeps_the_x_claim_that_the_step_case_refutes() {
+        let d = covered(false);
+        let plain = induct_staged(
+            &d.aig,
+            &d.rails,
+            d.first,
+            vec![d.claim],
+            Vec::new(),
+            &budget(),
+            EACH,
+        );
+        assert_eq!(
+            plain.last.proves,
+            Vec::<u32>::new(),
+            "the batch alone drops it"
+        );
+        assert_eq!(plain.last.lemmas, Vec::new());
+        let r = run_covered(&d, &params());
+        let clause = Candidate::or2(!d.u, !d.w);
+        assert_eq!(r.cover.batches, 2);
+        assert_eq!((r.cover.ctis, r.cover.pairs, r.cover.triples), (1, 1, 0));
+        assert_eq!(r.last.proves, vec![0]);
+        assert!(r.last.lemmas.contains(&d.claim), "{:?}", r.last.lemmas);
+        assert!(r.last.lemmas.contains(&clause), "{:?}", r.last.lemmas);
+        assert_eq!(r.batches.len(), 1);
+        // The result is inductive and the bad never occurs.
+        let w = wit(&d.aig, &r.last, &d.rails, d.first);
+        never_bad(&w, &[]);
+        assert!(is_inductive(&w));
+    }
+
+    #[test]
+    fn a_triple_clause_keeps_the_claim_when_every_pair_is_reachable() {
+        let d = covered(true);
+        let r = run_covered(&d, &params());
+        let clause = Candidate::or3(!d.u, !d.v, !d.w);
+        assert_eq!((r.cover.ctis, r.cover.pairs, r.cover.triples), (1, 0, 1));
+        assert_eq!(r.last.proves, vec![0]);
+        assert!(r.last.lemmas.contains(&clause), "{:?}", r.last.lemmas);
+        assert!(r.last.lemmas.contains(&d.claim));
+        let w = wit(&d.aig, &r.last, &d.rails, d.first);
+        never_bad(&w, &[]);
+        assert!(is_inductive(&w));
+    }
+
+    #[test]
+    fn a_clause_that_the_induction_does_not_prove_is_not_a_lemma() {
+        // `u' = i1 & !i2`, `w' = i2 & !i1` as in the pair design, but the clause is `!u | !i`
+        // style false: `u` and `v` (which loads `i2`) are 1 together in reachable states.
+        let d = covered(true);
+        let false_clause = Candidate::or2(!d.u, !d.v);
+        let r = induct_rec(
+            &d.aig,
+            &d.rails,
+            d.first,
+            &[d.claim, false_clause],
+            &budget(),
+            EACH,
+            None,
+        );
+        assert!(!r.lemmas.contains(&false_clause), "{:?}", r.lemmas);
+        assert!(!r.lemmas.contains(&d.claim));
+        assert_eq!(r.proves, Vec::<u32>::new());
+        // The same clause among the covering candidates of a run is dropped too.
+        let r = run_covered(&d, &params());
+        assert!(!r.last.lemmas.contains(&false_clause));
+    }
+
+    #[test]
+    fn the_bounds_of_the_covering_clauses_hold() {
+        let d = covered(false);
+        // No CTI may be recorded: one batch, the claim is dropped.
+        let none = CoverParams {
+            max_ctis: 0,
+            ..params()
+        };
+        let r = run_covered(&d, &none);
+        assert_eq!((r.cover.batches, r.cover.ctis), (1, 0));
+        assert_eq!(r.last.proves, Vec::<u32>::new());
+        // A cube over the bound gives no clause and is counted.
+        let short = CoverParams {
+            max_cube: 1,
+            ..params()
+        };
+        let r = run_covered(&d, &short);
+        assert_eq!((r.cover.batches, r.cover.ctis, r.cover.too_long), (1, 0, 1));
+        assert_eq!(r.last.proves, Vec::<u32>::new());
+        // One batch only.
+        let one = CoverParams {
+            max_batches: 1,
+            ..params()
+        };
+        let r = run_covered(&d, &one);
+        assert_eq!(r.cover.batches, 1);
+        assert_eq!(r.last.proves, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn the_covering_clauses_are_deterministic() {
+        for triple in [false, true] {
+            let d = covered(triple);
+            assert_eq!(run_covered(&d, &params()), run_covered(&d, &params()));
+        }
+    }
+
+    #[test]
+    fn a_run_without_work_left_for_the_next_loop_stops_on_work() {
+        let d = covered(false);
+        let probe = run_covered(&d, &params()).batches[0].work;
+        let run = |work: u64| {
+            induct_covered(
+                &d.aig,
+                &d.rails,
+                d.first,
+                vec![d.claim],
+                Vec::new(),
+                &SearchBudget { work, ..budget() },
+                EACH,
+                &params(),
+            )
+        };
+        // The probe uses all the work: no second loop, and no lemma comes of the probe.
+        let r = run(probe);
+        assert_eq!(r.cover.batches, 1);
+        assert_eq!(
+            (r.stop, r.last.stopped),
+            (Some(SearchStop::Work), Some(SearchStop::Work))
+        );
+        assert_eq!((r.last.lemmas, r.last.proves), (Vec::new(), Vec::new()));
+        // A little left: the second loop starts, stops on the budget and gives nothing.
+        let r = run(probe + 1);
+        assert_eq!(r.cover.batches, 2);
+        assert_eq!(r.stop, Some(SearchStop::Work));
+        assert_eq!((r.last.lemmas, r.last.proves), (Vec::new(), Vec::new()));
+        // Enough: the claim is kept.
+        let r = run(u64::MAX);
+        assert_eq!((r.cover.batches, r.stop, r.last.proves), (2, None, vec![0]));
+    }
+
+    /// Two x claims `xa' = i1 & u & v` and `xb' = i2 & v` (rails on `ga`, `gb`); both fail the
+    /// step case where `v` is 1 (`xa` also needs `u`). Returns the AIG, `first`, the rails, the
+    /// claims and `u`, `v`.
+    fn two_claims() -> (Aig, Lit, RailMap, Vec<Candidate>, Lit, Lit) {
+        let mut b = Aig::builder();
+        let (i1, i2) = (b.input("i1"), b.input("i2"));
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let ids: Vec<_> = ["u", "v", "xa", "ga", "xb", "gb"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        b.set_next(ids[0], Lit::FALSE);
+        b.set_next(ids[1], Lit::FALSE);
+        let uv = b.and(i1, l[0]);
+        let na = b.and(uv, l[1]);
+        let nb = b.and(i2, l[1]);
+        b.set_next(ids[2], na);
+        b.set_next(ids[3], i1);
+        b.set_next(ids[4], nb);
+        b.set_next(ids[5], i2);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(l[3], l[2]);
+        rails.insert(l[5], l[4]);
+        let claims = vec![Candidate::Const(l[2], false), Candidate::Const(l[4], false)];
+        (aig, first, rails, claims, l[0], l[1])
+    }
+
+    fn record(max_ctis: usize) -> (Induction, Vec<Cube>) {
+        let (aig, first, rails, claims, _, _) = two_claims();
+        let p = CoverParams {
+            max_ctis,
+            ..params()
+        };
+        let rec = RefCell::new(Recorder::new(&rails, first, &p));
+        let r = induct_rec(&aig, &rails, first, &claims, &budget(), EACH, Some(&rec));
+        let cubes = rec.borrow().cubes.clone();
+        (r, cubes)
+    }
+
+    #[test]
+    fn a_claim_dropped_by_the_lanes_gets_a_cube_of_its_lane() {
+        let (_, _, _, _, u, v) = two_claims();
+        let (r, cubes) = record(16);
+        // One solver model (the claim `xa`); `xb` is dropped by a lane around it and never gets
+        // a call of its own, yet both have a cube.
+        assert_eq!(r.log[0].sat, 1, "{:?}", r.log);
+        assert!(r.drops.by_lanes >= 1, "{:?}", r.drops);
+        assert_eq!(
+            cubes,
+            vec![Cube { lits: vec![u, v] }, Cube { lits: vec![v] }]
+        );
+    }
+
+    #[test]
+    fn the_first_ctis_in_item_order_are_the_ones_kept() {
+        let (_, _, _, _, u, v) = two_claims();
+        let (_, cubes) = record(1);
+        assert_eq!(cubes, vec![Cube { lits: vec![u, v] }]);
+        let (_, none) = record(0);
+        assert_eq!(none, Vec::new());
     }
 }

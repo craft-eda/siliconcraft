@@ -143,7 +143,7 @@ fn pairs() -> Vec<(PathBuf, PathBuf)> {
         ));
     }
     let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
-    for n in ["two_counters", "x_miter"] {
+    for n in ["two_counters", "x_miter", "x_cover_pair", "x_cover_triple"] {
         v.push((
             d.join(format!("{n}.model.aag")),
             d.join(format!("{n}.witness.aag")),
@@ -199,7 +199,7 @@ fn seeded_wrong_certificates() {
     let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
     let mut rejected = [0u32; 3];
     let mut total = [0u32; 3];
-    for name in ["two_counters", "x_miter"] {
+    for name in ["two_counters", "x_miter", "x_cover_pair", "x_cover_triple"] {
         let m = d.join(format!("{name}.model.aag"));
         let w = load(&d.join(format!("{name}.witness.aag")));
         let n_model = load(&m).props.len();

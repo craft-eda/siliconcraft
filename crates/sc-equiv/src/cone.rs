@@ -246,6 +246,8 @@ pub(crate) fn lemmas(
             Candidate::Inverse(a, b) => Candidate::Inverse(m(a), m(b)),
             Candidate::Const(a, v) => Candidate::Const(m(a), v),
             Candidate::EqualWhen(a, b, g) => Candidate::EqualWhen(m(a), m(b), m(g)),
+            Candidate::Or2(a, b) => Candidate::or2(m(a), m(b)),
+            Candidate::Or3(a, b, c) => Candidate::or3(m(a), m(b), m(c)),
         });
     }
     (out, new_rails)
@@ -343,6 +345,17 @@ mod tests {
             vec![Candidate::Const(na, false), Candidate::Inverse(ni, na)]
         );
         assert_eq!(r.get(na), Some(ni));
+        // A clause keeps the polarity of its literals; one with a literal outside the cut goes.
+        let (kept, _) = lemmas(
+            &c,
+            &[
+                Candidate::or2(!a, i),
+                Candidate::or3(a, !i, b),
+                Candidate::or2(a, b),
+            ],
+            &RailMap::new(),
+        );
+        assert_eq!(kept, vec![Candidate::or2(!na, ni)]);
         // A guard outside the cut drops the lemma.
         let mut rails = RailMap::new();
         rails.insert(a, b);

@@ -379,6 +379,30 @@ impl Reduced {
                     Some(Candidate::EqualWhen(x, y, when))
                 }
             }
+            // A clause keeps the polarity the map gives its literals. A literal that is 1
+            // makes it true (nothing to say), a literal that is 0 leaves the rest, a literal
+            // and its complement make it true.
+            Candidate::Or2(..) | Candidate::Or3(..) => {
+                let mut lits: Vec<Lit> = Vec::new();
+                for l in c.lits() {
+                    let l = m(l);
+                    if l == Lit::TRUE {
+                        return None;
+                    }
+                    if l != Lit::FALSE && !lits.contains(&l) {
+                        lits.push(l);
+                    }
+                }
+                if lits.iter().any(|&l| lits.contains(&!l)) {
+                    return None;
+                }
+                match lits[..] {
+                    [a] => Some(Candidate::Const(a.positive(), !a.is_negated())),
+                    [a, b] => Some(Candidate::or2(a, b)),
+                    [a, b, c3] => Some(Candidate::or3(a, b, c3)),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -730,6 +754,21 @@ mod tests {
         assert_eq!(
             red.lemma_back(Candidate::Inverse(rq, ri)),
             Some(Candidate::Inverse(lq, i))
+        );
+        assert_eq!(
+            red.lemma_back(Candidate::or2(!rq, ri)),
+            Some(Candidate::or2(!lq, i))
+        );
+        assert_eq!(
+            red.lemma_back(Candidate::or3(!rq, ri, Lit::FALSE)),
+            Some(Candidate::or2(!lq, i)),
+            "a literal at 0 leaves the rest"
+        );
+        assert_eq!(red.lemma_back(Candidate::or2(rq, !rq)), None, "a tautology");
+        assert_eq!(red.lemma_back(Candidate::or2(ri, Lit::TRUE)), None);
+        assert_eq!(
+            red.lemma_back(Candidate::or2(!rq, Lit::FALSE)),
+            Some(Candidate::Const(lq, false))
         );
         assert_eq!(
             red.lemma_back(Candidate::Const(rq, true)),

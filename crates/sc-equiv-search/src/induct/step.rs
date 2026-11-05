@@ -1394,12 +1394,32 @@ pub(super) fn run_round(
                 alive[i] = false;
                 out.drops.by_model += 1;
                 log.dropped += 1;
-                if lanes.on {
+                // Only the step from a free state is a CTI; the reset step is a reachable one.
+                let rec = if matches!(mode, Mode::Step) {
+                    lanes.rec
+                } else {
+                    None
+                };
+                let wanted = rec.is_some_and(|r| r.borrow().wants(i));
+                if lanes.on || wanted {
                     let state: Vec<bool> = latch_g.iter().map(|&l| t.value(&model, l)).collect();
                     let ins: Vec<bool> = input_g.iter().map(|&l| t.value(&model, l)).collect();
-                    let d = super::lanes_drop(lanes.aig, lanes.items, alive, &state, &ins, round);
-                    out.drops.by_lanes += d;
-                    log.dropped += d;
+                    if let (true, Some(r)) = (wanted, rec) {
+                        r.borrow_mut().record(aig, i, &state, &ins);
+                    }
+                    if lanes.on {
+                        let d = super::lanes_drop(
+                            lanes.aig,
+                            lanes.items,
+                            alive,
+                            &state,
+                            &ins,
+                            round,
+                            rec,
+                        );
+                        out.drops.by_lanes += d;
+                        log.dropped += d;
+                    }
                 }
             }
             SatResult::Exhausted => {
