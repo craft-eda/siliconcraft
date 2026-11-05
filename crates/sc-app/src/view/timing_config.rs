@@ -57,7 +57,7 @@ pub struct FrozenLayerRange {
 impl FrozenLayerRange {
     /// The range of the knob `knob` with the value `names`.
     /// # Errors
-    /// The timer's code for a count that is not 0 or 2 (`TIM0415`); a name longer than
+    /// The timer's code for a number of names other than 0 or 2 (`TIM0415`); a name longer than
     /// [`LAYER_NAME_MAX`] bytes is invalid.
     fn new(knob: &str, names: &[String]) -> Result<Self, Diagnostic> {
         let mut out = Self {
@@ -490,7 +490,7 @@ mod tests {
         let e = ResolvedTimingConfig::resolve(f).unwrap_err();
         assert_eq!(e.code().as_str(), "TIM0415");
         assert!(
-            e.message.contains("`wire.clock_layer_range` has 1 names"),
+            e.message.contains("`wire.clock_layer_range` has one name;"),
             "{}",
             e.message
         );

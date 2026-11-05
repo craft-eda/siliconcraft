@@ -272,7 +272,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 libertys,
                 sclibs,
                 stage_c: StageCKit {
-                    signal_layer_range: rc_range(&e.layer_rc),
+                    signal_layer_range: rc_range(&e.layer_rc, &routing_stack(&tech)?)?,
                     ..StageCKit::new(
                         "asap7",
                         &e.buffers,
@@ -286,15 +286,57 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
     }
 }
 
-/// The routing layers of the wire estimate of a kit whose tech LEF has no layer RC: from the
-/// first to the last `layer_rc` row (in layer order in the configuration), so that every
-/// layer in use has the RC of a row and no layer without one (above or below them) is in use.
-/// None for a kit without rows: every routing layer, whose RC the tech LEF gives.
-fn rc_range(rows: &[LayerRcRow]) -> Vec<String> {
-    match (rows.first(), rows.last()) {
-        (Some(lo), Some(hi)) => vec![lo.layer.clone(), hi.layer.clone()],
-        _ => Vec::new(),
+/// The routing layers of the tech LEF `path`, from the lowest, as the timer orders them.
+fn routing_stack(path: &Path) -> Result<Vec<String>> {
+    let name = path.display().to_string();
+    let bytes = std::fs::read(path).with_context(|| name.clone())?;
+    let (lef, _) = sc_io::lef::read(&bytes, &name).map_err(|d| anyhow::anyhow!("{name}: {d:?}"))?;
+    Ok(lef
+        .layers
+        .into_iter()
+        .filter(|l| l.kind == "ROUTING")
+        .map(|l| l.name)
+        .collect())
+}
+
+/// The routing layers of the wire estimate of a kit whose tech LEF has no layer RC: the lowest
+/// and the highest routing layer of `stack` (the routing layers of the LEF, from the lowest)
+/// that a `layer_rc` row names, so that every layer in use has the RC of a row and no layer
+/// without one (above or below them) is in use. The order of the rows does not matter. None
+/// for a kit without rows: every routing layer, whose RC the tech LEF gives.
+///
+/// # Errors
+/// A row that names no routing layer of the stack, or a routing layer between the lowest and
+/// the highest row that no row names.
+fn rc_range(rows: &[LayerRcRow], stack: &[String]) -> Result<Vec<String>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
     }
+    let mut at = Vec::with_capacity(rows.len());
+    for r in rows {
+        let i = stack.iter().position(|l| *l == r.layer).with_context(|| {
+            format!(
+                "{CONFIG}: `layer_rc` row `{}` is not a routing layer of the tech LEF (routing \
+                 layers from the lowest: {})",
+                r.layer,
+                stack.join(", ")
+            )
+        })?;
+        at.push(i);
+    }
+    let (lo, hi) = (
+        at.iter().copied().min().unwrap_or(0),
+        at.iter().copied().max().unwrap_or(0),
+    );
+    if let Some(gap) = (lo..=hi).find(|i| !at.contains(i)) {
+        bail!(
+            "{CONFIG}: routing layer `{}` is between `{}` and `{}` and has no `layer_rc` row",
+            stack[gap],
+            stack[lo],
+            stack[hi]
+        );
+    }
+    Ok(vec![stack[lo].clone(), stack[hi].clone()])
 }
 
 /// `sc lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
@@ -432,7 +474,11 @@ mod tests {
         assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
         // The range of the wire estimate is that of the RC rows: M1 to M9, so `Pad` is not in
         // use.
-        let range = rc_range(&e.layer_rc);
+        // The real tech LEF: ten routing layers, `M1` to `M9` and `Pad`.
+        let stack = routing_stack(&sc_io::testdata::asap7().join(&e.tech_lef)).unwrap();
+        assert_eq!(stack.len(), 10);
+        assert_eq!(stack.last().map(String::as_str), Some("Pad"));
+        let range = rc_range(&e.layer_rc, &stack).unwrap();
         assert_eq!(range, ["M1", "M9"]);
         let c = StageCKit {
             signal_layer_range: range,
@@ -443,12 +489,49 @@ mod tests {
             &sets[6..],
             ["--set", r#"wire.signal_layer_range=["M1","M9"]"#]
         );
-        assert_eq!(rc_range(&[]), Vec::<String>::new());
+        assert_eq!(rc_range(&[], &stack).unwrap(), Vec::<String>::new());
         // The estimate is the `set_wire_rc` lines of the same file.
         let (signal, clock) = (e.wire_signal.unwrap(), e.wire_clock.unwrap());
         assert_eq!(signal.resistance_kohm_per_um, 2.65684E-02);
         assert_eq!(signal.capacitance_ff_per_um, 1.65790E-01);
         assert_eq!(clock.resistance_kohm_per_um, 2.14161E-02);
         assert_eq!(clock.capacitance_ff_per_um, 1.45426E-01);
+    }
+
+    #[test]
+    fn the_rc_range_follows_the_stack_order_and_refuses_gaps() {
+        let stack: Vec<String> = ["M1", "M2", "M3", "Pad"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let row = |l: &str| LayerRcRow {
+            layer: l.to_owned(),
+            resistance_kohm_per_um: 0.1,
+            capacitance_ff_per_um: 0.1,
+        };
+        // The rows in reverse give the same range: the stack orders them.
+        let rows = [row("M3"), row("M2"), row("M1")];
+        assert_eq!(rc_range(&rows, &stack).unwrap(), ["M1", "M3"]);
+        // A range may start above the lowest layer.
+        assert_eq!(
+            rc_range(&[row("M3"), row("M2")], &stack).unwrap(),
+            ["M2", "M3"]
+        );
+        // A layer between two rows without a row of its own is refused.
+        let err = rc_range(&[row("M1"), row("M3")], &stack).unwrap_err();
+        assert!(
+            format!("{err}")
+                .contains("routing layer `M2` is between `M1` and `M3` and has no `layer_rc` row"),
+            "{err}"
+        );
+        // A row that names no routing layer is refused.
+        let err = rc_range(&[row("V1")], &stack).unwrap_err();
+        assert!(
+            format!("{err}").contains(
+                "`layer_rc` row `V1` is not a routing layer of the tech LEF (routing layers from \
+                 the lowest: M1, M2, M3, Pad)"
+            ),
+            "{err}"
+        );
     }
 }

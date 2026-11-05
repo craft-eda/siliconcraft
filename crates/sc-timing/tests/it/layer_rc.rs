@@ -278,7 +278,7 @@ fn the_range_of_the_rc_rows_leaves_pad_out() {
     let p = t.net_parasitics().unwrap().unwrap();
     assert_eq!(p.unit.h, mean(9, true));
     assert_eq!(p.unit.v, mean(9, false));
-    // A range can leave out the lowest layers, which a count could not: M3 to M9.
+    // A range can leave out the lowest layers: M3 to M9.
     let t = timer(with_rc(), &["M3", "M9"], &[]).unwrap();
     let p = t.net_parasitics().unwrap().unwrap();
     let of = |horizontal: bool| {
@@ -297,6 +297,24 @@ fn the_range_of_the_rc_rows_leaves_pad_out() {
     };
     assert_eq!(p.unit.h, of(true));
     assert_eq!(p.unit.v, of(false));
+}
+
+#[test]
+fn a_layer_inside_the_range_without_rc_is_tim0403() {
+    // The parameter without its `M5` row: `M5` is inside `M1` to `M9` and has no RC.
+    let mut rc = tech_rc();
+    rc.layers.retain(|l| l.layer != "M5");
+    let libs = libs(&rc);
+    let e = timer(&libs, &["M1", "M9"], &[]).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0403");
+    assert!(
+        e.message
+            .contains("routing layer `M5` has no resistance per micron"),
+        "{}",
+        e.message
+    );
+    // A range below it does not use it.
+    timer(&libs, &["M1", "M4"], &[]).unwrap();
 }
 
 #[test]
@@ -346,7 +364,7 @@ fn a_range_from_high_to_low_is_tim0417_and_one_name_is_tim0415() {
     let e = timer(with_rc(), &["M1", "M9"], &["M1"]).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0415");
     assert!(
-        e.message.contains("`wire.clock_layer_range` has 1 names"),
+        e.message.contains("`wire.clock_layer_range` has one name;"),
         "{}",
         e.message
     );

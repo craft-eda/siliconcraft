@@ -39,9 +39,13 @@ pub fn layer_range<'a>(
         _ => Err(Diagnostic::new(
             LAYER_RANGE_COUNT,
             format!(
-                "`{knob}` has {} names; it takes none (every routing layer) or two, the lowest \
-                 and the highest routing layer in use",
-                names.len()
+                "`{knob}` has {}; it takes none (every routing layer) or two, the lowest and the \
+                 highest routing layer in use",
+                if names.len() == 1 {
+                    "one name".to_owned()
+                } else {
+                    format!("{} names", names.len())
+                }
             ),
         )),
     }
@@ -273,12 +277,15 @@ mod tests {
         assert_eq!(layer_range(KNOB, &[]).unwrap(), None);
         let two = names(&["met1", "met3"]);
         assert_eq!(layer_range(KNOB, &two).unwrap(), Some(("met1", "met3")));
-        for n in [names(&["met1"]), names(&["li1", "met1", "met2"])] {
+        for (n, want) in [
+            (names(&["met1"]), "one name"),
+            (names(&["li1", "met1", "met2"]), "3 names"),
+        ] {
             let e = layer_range(KNOB, &n).unwrap_err();
             assert_eq!(*e.code(), LAYER_RANGE_COUNT);
             assert!(
                 e.message
-                    .contains(&format!("`wire.signal_layer_range` has {} names", n.len())),
+                    .contains(&format!("`wire.signal_layer_range` has {want};")),
                 "{}",
                 e.message
             );
