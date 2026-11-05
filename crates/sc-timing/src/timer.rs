@@ -125,6 +125,8 @@ pub struct Timer {
     pub(crate) wire_knobs: WireKnobs,
     /// The high-fanout knobs the timer was made with, for a rebuild.
     pub(crate) hfn_knobs: HfnKnobs,
+    /// The fanout limit of a driver that has none from the constraints or the library.
+    pub(crate) fanout_fallback: Option<f64>,
     /// The cap of high-fanout nets, when `timing.hfn.mode` is `cap`.
     pub(crate) hfn: Option<Hfn>,
     /// What the wire model needs to build a net again.
@@ -690,6 +692,7 @@ impl Timer {
             knobs: knobs.clone(),
             wire_knobs: wire.clone(),
             hfn_knobs: hfn_knobs.clone(),
+            fanout_fallback: None,
             hfn,
             wire_ctx,
             bound: None,

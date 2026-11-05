@@ -19,6 +19,16 @@ pub const BAD_PLAN: Code = Code::error("OPT0025");
 pub const NOT_SCANNED: Code = Code::error("OPT0026");
 /// A plan puts a cell in as a buffer that is not one.
 pub const PLAN_NOT_A_BUFFER: Code = Code::error("OPT0027");
+/// A transition violation is left after the repair.
+pub const LEFT_TRANSITION: Code = Code::warning("OPT0006");
+/// A capacitance violation is left after the repair.
+pub const LEFT_CAPACITANCE: Code = Code::warning("OPT0007");
+/// A fanout violation is left after the repair.
+pub const LEFT_FANOUT: Code = Code::warning("OPT0008");
+/// The repair stopped at the round limit.
+pub const ROUND_LIMIT: Code = Code::warning("OPT0009");
+/// The repair stopped: a round made no change.
+pub const NO_MOVE: Code = Code::note("OPT0019");
 /// A net got a buffer tree.
 pub const BUFFERED: Code = Code::note("OPT0005");
 /// A net was skipped: it is driven from the clock network.
@@ -126,6 +136,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A plan puts in as a buffer a cell that is not a buffer by function. This is a bug in the tool, not in the input. Severity: error.",
     },
     CodeInfo {
+        code: LEFT_TRANSITION,
+        summary: "transition violation left after the repair",
+        explanation: "A pin is above its transition limit after the repair stopped. The message names the pin, the driver, the net, the slew, the limit and where the limit comes from. The repair resizes a driver only to a strictly larger cell of its family and buffers a net once, so what is left needs a change that this stage does not make: a longer chain, a smaller sink load, a placement change or a looser limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: LEFT_CAPACITANCE,
+        summary: "capacitance violation left after the repair",
+        explanation: "A net is above the capacitance limit of its driver after the repair stopped. The message names the driver, the net, the load, the limit and where the limit comes from. Severity: warning.",
+    },
+    CodeInfo {
+        code: LEFT_FANOUT,
+        summary: "fanout violation left after the repair",
+        explanation: "A net is above the fanout limit of its driver after the repair stopped. The message names the driver, the net, the fanout load, the limit and where the limit comes from (`opt.max_fanout` where neither the constraints nor the library give one). Severity: warning.",
+    },
+    CodeInfo {
+        code: ROUND_LIMIT,
+        summary: "repair stopped at the round limit",
+        explanation: "The repair ran `opt.buffer.rounds` rounds and design-rule violations are left. The message gives the limit and the violations left per class. Raise `opt.buffer.rounds` to let it continue. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_MOVE,
+        summary: "repair stopped: no move left",
+        explanation: "A round of the repair made no change: no violating net has a driver that can go to a strictly larger cell of its family or a net that was not buffered yet and that a tree improves. Every move is strictly monotone, so the moves run out. The message gives the violations left per class. Severity: note.",
+    },
+    CodeInfo {
         code: BUFFERED,
         summary: "net buffered",
         explanation: "`opt.buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the load left on the driver. The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
@@ -153,7 +188,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MODE_DRC,
         summary: "mode drc builds no trees",
-        explanation: "`opt.buffer.mode = drc` repairs design-rule violations only; this stage builds the trees of high-fanout nets, so nothing was built. Severity: note.",
+        explanation: "`opt.buffer.mode = drc` repairs design-rule violations only: the trees of the nets at the high-fanout threshold are not built, and a net gets a tree only when it violates a rule. Severity: note.",
     },
     CodeInfo {
         code: LOGICAL,
@@ -247,6 +282,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 27);
+        assert_eq!(CODES.len(), 32);
     }
 }

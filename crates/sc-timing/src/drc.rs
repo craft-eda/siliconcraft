@@ -47,6 +47,9 @@ pub enum LimitSource {
     LibertyPin,
     /// The `default_max_*` of the Liberty file.
     LibertyDefault,
+    /// The fallback fanout limit of the caller ([`Timer::set_fanout_fallback`]), used where no
+    /// other limit applies.
+    Fallback,
 }
 
 impl LimitSource {
@@ -59,6 +62,7 @@ impl LimitSource {
             LimitSource::SdcDesign => "sdc_design",
             LimitSource::LibertyPin => "liberty_pin",
             LimitSource::LibertyDefault => "liberty_default",
+            LimitSource::Fallback => "fallback",
         }
     }
 }
@@ -156,6 +160,9 @@ pub struct NetLimits {
     pub sinks: Vec<SinkLimit>,
     /// The limits that apply to every driver of the net.
     pub generic: GenericLimits,
+    /// The SDC limits at the driver pin, those of `generic` and the ones on the driver pin
+    /// itself, without the Liberty limits: they still hold when the driver changes its cell.
+    pub driver_sdc: GenericLimits,
 }
 
 impl NetLimits {
@@ -410,7 +417,20 @@ impl Timer {
                 );
             }
         }
+        if class == DrcClass::Fanout
+            && best.0.is_none()
+            && let Some(f) = self.fanout_fallback
+        {
+            best.offer(f, LimitSource::Fallback);
+        }
         best.0
+    }
+
+    /// Sets the fanout limit that a driver gets when neither the constraints nor the library
+    /// give one (`None`: no limit, the default). It counts for [`Timer::design_rules`] and
+    /// [`Timer::net_limits`]; the timer has none until the caller sets it.
+    pub fn set_fanout_fallback(&mut self, limit: Option<f64>) {
+        self.fanout_fallback = limit;
     }
 
     /// The late load in fF that the driver of net `n` sees, the larger edge, with the real
@@ -444,7 +464,7 @@ impl Timer {
     /// The fanout load of the sinks of net `n` and how many of its sinks had no `fanout_load`
     /// (the pin's own, else the library's) and counted 1: an output port or a pin of a library
     /// that gives none. The 1 is our assumption, not a published default.
-    fn fanout_load(&self, n: usize) -> (f64, u64) {
+    pub(crate) fn fanout_load(&self, n: usize) -> (f64, u64) {
         let mut sum = 0.0;
         let mut assumed = 0;
         for &s in self.graph.nets.sinks.row(n) {
@@ -522,8 +542,21 @@ impl Timer {
                     .map(|l| l.0)
             })
             .reduce(f64::min);
+        let mut cd2 = None;
+        let pin = |class: DrcClass, rf: Rf, cd: &mut Option<Vec<ClockId>>| {
+            self.sdc_limit(ix, class, dv, rf, cd, true).0.map(|l| l.0)
+        };
+        let driver_sdc = GenericLimits {
+            cap: pin(DrcClass::Capacitance, Rf::Rise, &mut cd2),
+            fanout: pin(DrcClass::Fanout, Rf::Rise, &mut cd2),
+            transition: Rf::ALL
+                .iter()
+                .filter_map(|&rf| pin(DrcClass::Transition, rf, &mut cd2))
+                .reduce(f64::min),
+        };
         Some(NetLimits {
             net: n,
+            driver_sdc,
             driver: dv,
             driver_transition: both(dv),
             cap: self.limit_of(ix, DrcClass::Capacitance, dv, Rf::Rise),

@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::{PlacementOverlay, Snapshot};
 use sc_kernel::Job;
 use sc_timing::cons::DrcClass;
-use sc_timing::drc::{DrcNets, DrcReport};
+use sc_timing::drc::DrcReport;
 use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
 /// The timer knobs of the stage: no cap, and a wire model only when positions exist.
@@ -30,12 +30,14 @@ pub(super) fn timer(
     tk: &TimingKnobs,
     wk: &WireKnobs,
     hk: &HfnKnobs,
+    fanout_fallback: Option<f64>,
     job: &Job,
 ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
     let (mut t, mut notes) = match overlay {
         Some(ov) => Timer::new_overlay(snap, ov, tk, wk, hk, job)?,
         None => Timer::new_hfn(snap, tk, wk, hk, job)?,
     };
+    t.set_fanout_fallback(fanout_fallback);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());
     Ok((t, notes))
@@ -62,21 +64,4 @@ impl DrcCounts {
             fanout: n(DrcClass::Fanout),
         }
     }
-}
-
-/// The counts of the design of `snap` on `overlay`.
-///
-/// # Errors
-/// The errors of the build, the update and the check.
-pub(super) fn counts(
-    snap: &Snapshot,
-    overlay: Option<Arc<PlacementOverlay>>,
-    tk: &TimingKnobs,
-    wk: &WireKnobs,
-    hk: &HfnKnobs,
-    job: &Job,
-) -> Result<DrcCounts, Diagnostic> {
-    let (mut t, _) = timer(snap, overlay, tk, wk, hk, job)?;
-    let r = t.design_rules(DrcNets::All)?;
-    Ok(DrcCounts::of(&r))
 }

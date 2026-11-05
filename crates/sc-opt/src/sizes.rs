@@ -1,0 +1,93 @@
+//! The sizes of a cell: the cells that can stand for it and are strictly larger.
+
+use sc_core::id::LibCellId;
+use sc_db::LibSet;
+use sc_db::library::{Master, MasterClass, PinDirection};
+use sc_synth::DontUse;
+
+use crate::verify::compatible;
+
+/// The groups of cells that can replace each other (same pins, directions, functions and
+/// sequential behaviour, the check `verify` makes of a resize), each sorted by (area, ID).
+///
+/// Only cells that may be used (no `synth.dont_use` match, no Liberty `dont_use`, no special
+/// purpose, an area, a Liberty model) are targets; any cell may be the one that is replaced.
+pub struct Sizes {
+    /// The group of each cell, `u32::MAX` for none.
+    group_of: Vec<u32>,
+    /// The targets of each group in (area, ID) order, with their areas.
+    groups: Vec<Vec<(f64, LibCellId)>>,
+    /// The area of each cell.
+    area: Vec<f64>,
+}
+
+/// A plain cell the repair may resize from or to: a core cell with a Liberty model whose
+/// outputs all have a function (two cells without one would pass for each other), no
+/// estimated macro.
+fn eligible(m: &Master) -> bool {
+    m.class == MasterClass::Core
+        && !m.estimated
+        && m.pins
+            .iter()
+            .filter(|p| p.direction == PinDirection::Output)
+            .all(|p| p.function.is_some())
+}
+
+fn usable(m: &Master, dont_use: &DontUse) -> bool {
+    !dont_use.matches(&m.name)
+        && !m.dont_use
+        && m.special.is_empty()
+        && m.has_liberty
+        && m.area_um2.is_some_and(f64::is_finite)
+}
+
+impl Sizes {
+    /// Groups the cells of `libs`. The cost is the cells times the groups, once.
+    #[must_use]
+    pub fn new(libs: &LibSet, dont_use: &DontUse) -> Sizes {
+        let n = libs.cell_count() as usize;
+        let mut group_of = vec![u32::MAX; n];
+        let mut area = vec![f64::NAN; n];
+        let mut reps: Vec<LibCellId> = Vec::new();
+        let mut groups: Vec<Vec<(f64, LibCellId)>> = Vec::new();
+        for i in 0..n {
+            let id = LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX));
+            let m = libs.master(id);
+            let Some(a) = m.area_um2.filter(|a| a.is_finite()).filter(|_| eligible(m)) else {
+                continue;
+            };
+            area[i] = a;
+            let hit = reps.iter().position(|&r| compatible(libs.master(r), m));
+            let g = hit.unwrap_or_else(|| {
+                reps.push(id);
+                groups.push(Vec::new());
+                reps.len() - 1
+            });
+            group_of[i] = u32::try_from(g).unwrap_or(u32::MAX);
+            if usable(m, dont_use) {
+                groups[g].push((a, id));
+            }
+        }
+        for g in &mut groups {
+            g.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        }
+        Sizes {
+            group_of,
+            groups,
+            area,
+        }
+    }
+
+    /// The cells that can stand for `cell` and have a strictly larger area, in (area, ID) order.
+    pub fn larger(&self, cell: LibCellId) -> impl Iterator<Item = LibCellId> + '_ {
+        let i = cell.raw() as usize;
+        let a = self.area.get(i).copied().unwrap_or(f64::NAN);
+        let g = self.group_of.get(i).copied().unwrap_or(u32::MAX);
+        self.groups
+            .get(g as usize)
+            .into_iter()
+            .flatten()
+            .filter(move |(x, _)| *x > a)
+            .map(|&(_, c)| c)
+    }
+}

@@ -1,0 +1,739 @@
+//! The logical repair of design-rule violations after the trees of `opt.buffer`.
+//!
+//! Rounds, at most `opt.buffer.rounds`. Each round checks the design on the trial placement
+//! with a fresh timer (`drc_view`), takes the nets that violate, and proposes one move per net
+//! in parallel: the driver goes to a strictly larger cell of its family that meets the limits
+//! of the violating classes, else the net gets a tree (once per driver), else the driver goes
+//! to the first larger cell that fixes the first violating class. Proposals claim the driver
+//! instance and the nets of the flat net (an upsize also reads the nets of its input pins); `sc_kernel::commit_round` keeps
+//! the lowest key (class, flat net) of each conflict, and the winners are applied in one
+//! transaction after `sc_opt::verify`. The losers need no list: the next round checks again.
+//!
+//! The loop stops when nothing violates, when a round commits nothing (`OPT0019`: every move is
+//! strictly monotone, an upsize goes to a larger cell only and a driver gets a tree once, so
+//! the moves run out, and a round may leave the count unchanged or higher, for example when an
+//! upsize puts the violation on the input net), or at the round limit (`OPT0009`).
+//!
+//! Memory: one timer and one hierarchy index per round, and per thread the arrays of the net it
+//! works on (as in `opt.buffer`); the proposals of a round are held until its commit, and the
+//! commit uses a dense index of the claimed resources.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Orient;
+use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
+use sc_db::{LibSet, PlacementOverlay};
+use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
+use sc_opt::codes::{
+    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_TRANSITION, NO_MOVE, ROUND_LIMIT,
+};
+use sc_opt::{
+    BufferPlan, BuildKnobs, Entry, Hier, Names, ResizePlan, Sizes, apply, build_net, verify,
+};
+use sc_synth::DontUse;
+use sc_timing::cons::DrcClass;
+use sc_timing::drc::{DrcNets, DrcRecord, DrcReport};
+use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use super::drc_view::{DrcCounts, timer};
+use super::source::{Buf, NetJob, Source, TimerModel};
+
+/// What drives a flat net, for the rule that a driver gets a tree once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Drv {
+    /// A pin of a leaf cell.
+    Pin(PinId),
+    /// An input port of the top module.
+    Port(PortId),
+}
+
+impl Drv {
+    /// The driver of the flat net of `job`.
+    pub(super) fn of(job: &NetJob) -> Option<Drv> {
+        match job.segs.driver() {
+            Entry::Driver(p) => Some(Drv::Pin(p)),
+            Entry::TopPort(p) => Some(Drv::Port(p)),
+            _ => None,
+        }
+    }
+}
+
+/// Why the repair stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    /// Nothing violates.
+    Clean,
+    /// A round committed nothing (`OPT0019`).
+    NoMove,
+    /// The round limit (`OPT0009`).
+    RoundLimit,
+}
+
+/// One round.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RoundOut {
+    /// The violations at the start of the round.
+    pub violations: DrcCounts,
+    /// The drivers that went to a larger cell.
+    pub upsized: u64,
+    /// The nets that got a tree.
+    pub buffered_nets: u64,
+    /// The buffers inserted.
+    pub buffers: u64,
+}
+
+/// The output of the repair.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairOut {
+    /// The rounds that changed the design, in order.
+    pub rounds: Vec<RoundOut>,
+    /// Why it stopped.
+    pub stop: Stop,
+    /// The violations at the first check, before any move.
+    pub start: DrcCounts,
+    /// The violations at the end.
+    pub left: DrcCounts,
+    /// The drivers that went to a larger cell.
+    pub upsized: u64,
+    /// The nets that got a tree.
+    pub buffered_nets: u64,
+    /// The buffers inserted.
+    pub buffers: u64,
+}
+
+/// What the repair reads, fixed over the rounds.
+pub(super) struct RepairIn<'a> {
+    /// Whether the first round emits the notes of the timer and of the buffer list (when the
+    /// trees did not run).
+    pub first_notes: bool,
+    pub rounds: u32,
+    pub tk: &'a TimingKnobs,
+    pub wk: &'a WireKnobs,
+    pub hk: &'a HfnKnobs,
+    pub fanout_fallback: Option<f64>,
+    pub ids: &'a [LibCellId],
+    pub dont_use: &'a DontUse,
+    pub logical: bool,
+    pub bknobs: BuildKnobs,
+    /// `opt.buffer.dp_step_um`; the step in database units comes from each round's timer.
+    pub dp_step_um: f64,
+}
+
+/// The state the repair carries over the rounds.
+pub(super) struct RepairState {
+    /// The trial placement with the buffers placed, `None` for logical.
+    pub overlay: Option<Arc<PlacementOverlay>>,
+    /// The drivers that got a tree or were tried.
+    pub buffered: BTreeSet<Drv>,
+    /// The buffers made by this stage.
+    pub created: BTreeSet<InstId>,
+    /// The commits made by the repair.
+    pub commits: u32,
+}
+
+/// The classes in the order of the repair.
+const CLASSES: [DrcClass; 3] = [
+    DrcClass::Capacitance,
+    DrcClass::Transition,
+    DrcClass::Fanout,
+];
+
+fn class_ix(c: DrcClass) -> usize {
+    CLASSES.iter().position(|&x| x == c).unwrap_or(0)
+}
+
+/// A net that violates, with its classes.
+struct NetViol {
+    net: u32,
+    classes: [bool; 3],
+}
+
+impl NetViol {
+    /// The first violating class in repair order.
+    fn first(&self) -> usize {
+        self.classes.iter().position(|&b| b).unwrap_or(0)
+    }
+}
+
+fn group(rep: &DrcReport) -> Vec<NetViol> {
+    let mut out: Vec<NetViol> = Vec::new();
+    for r in &rep.records {
+        if out.last().is_none_or(|l| l.net != r.net) {
+            out.push(NetViol {
+                net: r.net,
+                classes: [false; 3],
+            });
+        }
+        if let Some(l) = out.last_mut() {
+            l.classes[class_ix(r.class)] = true;
+        }
+    }
+    out
+}
+
+/// One move for a net.
+enum Move {
+    Resize(ResizePlan),
+    Buffer {
+        plan: Box<BufferPlan>,
+        levels: u32,
+        root_load_ff: f64,
+        net_name: String,
+    },
+    /// Nothing; `tried` when a tree was asked for and gave none.
+    Nothing,
+}
+
+struct Prop {
+    flat: u32,
+    drv: Option<Drv>,
+    tried: bool,
+    notes: Vec<Diagnostic>,
+    mv: Move,
+    inst: Option<InstId>,
+}
+
+/// What `propose` reads.
+struct Env<'a> {
+    tm: &'a Timer,
+    source: &'a Source<'a>,
+    model: &'a TimerModel<'a>,
+    bufs: &'a [Buf],
+    sizes: &'a Sizes,
+    knobs: BuildKnobs,
+    fallback: Option<f64>,
+    logical: bool,
+    buffered: &'a BTreeSet<Drv>,
+    created: &'a BTreeSet<InstId>,
+    ids: &'a [LibCellId],
+}
+
+fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic> {
+    let tm = env.tm;
+    let d = env.source.design;
+    let mut p = Prop {
+        flat: v.net,
+        drv: Drv::of(job),
+        tried: false,
+        notes: Vec::new(),
+        mv: Move::Nothing,
+        inst: None,
+    };
+    let Some(ns) = tm.net_stage(v.net) else {
+        return Ok(p);
+    };
+    let lumped = env.logical || !tm.has_wire_model();
+    let at = ns.at.unwrap_or(sc_core::geom::Point { x: 0, y: 0 });
+    let first = v.first();
+    // The strictly larger cells of the driver: the first that meets the limits of every
+    // violating class, and the first that meets the first violating class.
+    let mut all = None;
+    let mut one = None;
+    let mut driver_inst = None;
+    if let Some((pin, cell, out_pin)) = ns.driver {
+        let inst = *d.pins.inst.get(pin.raw());
+        driver_inst = Some(inst);
+        let sink_trans = job
+            .limits
+            .sinks
+            .iter()
+            .filter_map(sc_timing::drc::SinkLimit::min_transition)
+            .fold(f64::INFINITY, f64::min);
+        let pin_cap_sum: f64 = ns.sinks.iter().map(|s| s.cap_ff).sum();
+        // A buffer of this stage stays within the list of buffers.
+        let ours = env.created.contains(&inst);
+        for cand in env.sizes.larger(cell) {
+            if ours && !env.ids.contains(&cand) {
+                continue;
+            }
+            let lim = tm.pin_limits(&job.limits.driver_sdc, cand, out_pin);
+            let fo_lim = lim.max_fanout.or(env.fallback);
+            let ok_fo = fo_lim.is_none_or(|m| ns.fanout_load <= m);
+            // The wire only adds to the pin capacitance: a cell that cannot carry the pins
+            // cannot carry the net.
+            if lim.max_cap.is_some_and(|m| pin_cap_sum > m) {
+                continue;
+            }
+            let est = tm.driver_stage_estimate(cand, out_pin, at, &ns.sinks, lumped)?;
+            let ok_cap = lim.max_cap.is_none_or(|m| est.load_ff <= m);
+            let tmax = lim.max_transition.unwrap_or(f64::INFINITY).min(sink_trans);
+            let ok_tr = est.worst_slew_ps <= tmax;
+            let ok = [ok_cap, ok_tr, ok_fo];
+            if (0..3).all(|c| !v.classes[c] || ok[c]) {
+                all = Some(ResizePlan {
+                    inst,
+                    from: cell,
+                    to: cand,
+                });
+                break;
+            }
+            if one.is_none() && ok[first] {
+                one = Some(ResizePlan {
+                    inst,
+                    from: cell,
+                    to: cand,
+                });
+            }
+        }
+    }
+    p.inst = driver_inst;
+    if let Some(r) = all {
+        p.mv = Move::Resize(r);
+        return Ok(p);
+    }
+    let fresh = p.drv.is_some_and(|k| !env.buffered.contains(&k))
+        && !driver_inst.is_some_and(|i| env.created.contains(&i));
+    if fresh && !env.bufs.is_empty() {
+        p.tried = true;
+        let input = env.source.input(job, env.bufs, env.model, env.knobs)?;
+        let b = build_net(&input)?;
+        p.notes = b.notes;
+        if !b.given_up && !b.plan.buffers.is_empty() {
+            let mut plan = b.plan;
+            plan.net = Some(job.root);
+            p.mv = Move::Buffer {
+                plan: Box::new(plan),
+                levels: b.levels,
+                root_load_ff: b.root_load_ff,
+                net_name: tm.net_name(v.net),
+            };
+            return Ok(p);
+        }
+    }
+    if let Some(r) = one {
+        p.mv = Move::Resize(r);
+    }
+    Ok(p)
+}
+
+/// A proposal with its claims and their dense index.
+type Proposed = (Prop, Claims, Vec<u32>);
+
+/// What a proposal touches, in one number space (nets by ID; instances after them).
+struct Claims {
+    /// Held exclusively: the driver instance and the design nets of the flat net.
+    excl: Vec<u64>,
+    /// The design nets of the flat net.
+    own: Vec<u64>,
+    /// The nets that an upsize puts more input capacitance on: read, not held. Two upsizes
+    /// may share an input net (both only add load), but not with a move of that net's own
+    /// driver stage, which was decided on the load it has now.
+    reads: Vec<u64>,
+}
+
+fn claims(d: &sc_db::Design, tm: &Timer, p: &Prop, n_nets: u64) -> Claims {
+    let mut own: Vec<u64> = tm
+        .design_nets(p.flat)
+        .iter()
+        .map(|n| u64::from(n.raw()))
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    let mut excl = own.clone();
+    let mut reads = Vec::new();
+    if let Some(i) = p.inst {
+        excl.push(n_nets + u64::from(i.raw()));
+        if matches!(p.mv, Move::Resize(_)) {
+            for q in d.pins_of(i) {
+                if let Some(n) = *d.pins.net.get(q.raw()) {
+                    let n = u64::from(n.raw());
+                    if own.binary_search(&n).is_err() {
+                        reads.push(n);
+                    }
+                }
+            }
+            reads.sort_unstable();
+            reads.dedup();
+        }
+    }
+    Claims { excl, own, reads }
+}
+
+/// Keeps the winners, in key order, that do not read a net that an earlier one holds as its
+/// own, and do not hold one that an earlier one reads.
+fn drop_read_conflicts(won: Vec<(Prop, Claims)>) -> Vec<Prop> {
+    let mut owned: BTreeSet<u64> = BTreeSet::new();
+    let mut read: BTreeSet<u64> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (p, c) in won {
+        if c.reads.iter().any(|n| owned.contains(n)) || c.own.iter().any(|n| read.contains(n)) {
+            continue;
+        }
+        owned.extend(c.own.iter().copied());
+        read.extend(c.reads.iter().copied());
+        out.push(p);
+    }
+    out
+}
+
+/// One diagnostic per net and class that is left: the pin with the largest excess, and how many
+/// pins of the net violate.
+fn left_notes(tm: &Timer, rep: &DrcReport) -> Vec<Diagnostic> {
+    let mut worst: BTreeMap<(u32, usize), (&DrcRecord, u64)> = BTreeMap::new();
+    for r in &rep.records {
+        let e = worst.entry((r.net, class_ix(r.class))).or_insert((r, 0));
+        if r.excess() > e.0.excess() {
+            e.0 = r;
+        }
+        e.1 += 1;
+    }
+    worst
+        .into_values()
+        .map(|(r, n)| {
+            let (code, what, unit) = match r.class {
+                DrcClass::Transition => (LEFT_TRANSITION, "transition", " ps"),
+                DrcClass::Capacitance => (LEFT_CAPACITANCE, "load", " fF"),
+                DrcClass::Fanout => (LEFT_FANOUT, "fanout load", ""),
+            };
+            let pins = if n > 1 {
+                format!(" ({n} pins violate, this has the largest excess)")
+            } else {
+                String::new()
+            };
+            Diagnostic::new(
+                code,
+                format!(
+                    "net `{}`, driver `{}`, pin `{}`: {what} {}{unit} is above the limit \
+                     {}{unit} ({}){pins}",
+                    tm.net_name(r.net),
+                    tm.net_driver(r.net).map(|v| tm.name(v)).unwrap_or_default(),
+                    tm.name(r.vertex),
+                    r.value,
+                    r.limit,
+                    r.source.name()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The note of `timing.drc` that says which drivers have no fanout limit (`TIM0711`).
+fn no_fanout_limit_note(tm: &Timer, rep: &DrcReport) -> Option<Diagnostic> {
+    tm.drc_diagnostics(rep)
+        .into_iter()
+        .find(|d| d.code().as_str() == "TIM0711")
+}
+
+fn counts_text(c: DrcCounts) -> String {
+    format!(
+        "{} capacitance, {} transition, {} fanout",
+        c.capacitance, c.transition, c.fanout
+    )
+}
+
+/// The buffers that may be inserted this round: the cells of `ids` the timer sees as buffers.
+pub(super) fn buffer_list(
+    tm: &Timer,
+    libs: &LibSet,
+    ids: &[LibCellId],
+) -> (Vec<Buf>, Vec<Diagnostic>) {
+    super::source::usable(
+        ids.iter()
+            .map(|&c| {
+                let m = libs.master(c);
+                super::source::Cand {
+                    cell: c,
+                    name: m.name.clone(),
+                    area: m.area_um2,
+                    timing: tm.buffer_timing(c),
+                }
+            })
+            .collect(),
+    )
+}
+
+fn count(ctx: &mut Ctx, round: u32, name: &str, v: u64) {
+    #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+    ctx.env
+        .events
+        .metric(Some(round), &format!("opt.buffer.repair.{name}"), v as f64);
+}
+
+/// Runs the rounds.
+///
+/// # Errors
+/// What the timer, the tree builder, the edit and its check report. Commits of earlier rounds
+/// are counted in `st.commits`, so the caller can take them back.
+#[allow(clippy::too_many_lines, reason = "the steps of a round in order")]
+pub(super) fn repair(
+    ctx: &mut Ctx,
+    inp: &RepairIn<'_>,
+    st: &mut RepairState,
+) -> Result<RepairOut, Diagnostic> {
+    let mut out = RepairOut {
+        rounds: Vec::new(),
+        stop: Stop::Clean,
+        start: DrcCounts::default(),
+        left: DrcCounts::default(),
+        upsized: 0,
+        buffered_nets: 0,
+        buffers: 0,
+    };
+    // The cells that can replace each other, once.
+    let sizes = {
+        let snap = ctx.db.snapshot();
+        let Some(libs) = snap.design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                sc_timing::codes::NO_LIBRARY,
+                "the design has no library set",
+            ));
+        };
+        Sizes::new(libs, inp.dont_use)
+    };
+    let mut round = 0_u32;
+    loop {
+        round += 1;
+        let phase = ctx.env.live.phase("repair");
+        let snap = ctx.db.snapshot();
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                sc_timing::codes::NO_LIBRARY,
+                "the design has no library set",
+            ));
+        };
+        let (mut tm, timer_notes) = timer(
+            &snap,
+            st.overlay.clone(),
+            inp.tk,
+            inp.wk,
+            inp.hk,
+            inp.fanout_fallback,
+            &ctx.env.job,
+        )?;
+        let rep = tm.design_rules(DrcNets::All)?;
+        let counts = DrcCounts::of(&rep);
+        if round == 1 && inp.first_notes {
+            for n in timer_notes {
+                ctx.env.emit(n);
+            }
+        }
+        count(ctx, round, "violations.capacitance", counts.capacitance);
+        count(ctx, round, "violations.transition", counts.transition);
+        count(ctx, round, "violations.fanout", counts.fanout);
+        if round == 1 {
+            out.start = counts;
+        }
+        out.left = counts;
+        if rep.records.is_empty() {
+            out.stop = Stop::Clean;
+            if let Some(n) = no_fanout_limit_note(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            break;
+        }
+        if round > inp.rounds {
+            out.stop = Stop::RoundLimit;
+            ctx.env.emit(Diagnostic::new(
+                ROUND_LIMIT,
+                format!(
+                    "the repair stopped at `opt.buffer.rounds` = {}; left: {}",
+                    inp.rounds,
+                    counts_text(counts)
+                ),
+            ));
+            for n in left_notes(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            if let Some(n) = no_fanout_limit_note(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            break;
+        }
+        // The moves.
+        let viols = group(&rep);
+        let hier = Hier::new(design, libs)?;
+        let source = Source {
+            timer: &tm,
+            hier: &hier,
+            design,
+            libs,
+            logical: inp.logical,
+            slacks: &[],
+        };
+        let ix = tm.drc_index();
+        let work: Vec<(NetViol, NetJob)> = viols
+            .into_iter()
+            .filter_map(|v| source.classify(&ix, v.net).ok().map(|j| (v, j)))
+            .collect();
+        drop(ix);
+        let (bufs, buf_notes) = buffer_list(&tm, libs, inp.ids);
+        if round == 1 && inp.first_notes {
+            for n in buf_notes {
+                ctx.env.emit(n);
+            }
+        }
+        let model = TimerModel {
+            timer: &tm,
+            lumped: inp.logical || !tm.has_wire_model(),
+        };
+        let mut bknobs = inp.bknobs;
+        bknobs.step_dbu = super::buffer::step_dbu(inp.dp_step_um, tm.dbu_per_um());
+        let env = Env {
+            tm: &tm,
+            source: &source,
+            model: &model,
+            bufs: &bufs,
+            sizes: &sizes,
+            knobs: bknobs,
+            fallback: inp.fanout_fallback,
+            logical: inp.logical,
+            buffered: &st.buffered,
+            created: &st.created,
+            ids: inp.ids,
+        };
+        let props = try_map(&work, |_, (v, job)| propose(&env, v, job))?;
+        // A tree that gave nothing is not asked for again, and its notes come once.
+        let n_nets = u64::from(design.nets.len());
+        let mut live: Vec<(CommitKey, Prop, Claims)> = Vec::new();
+        let mut tried: Vec<Drv> = Vec::new();
+        for ((v, _), p) in work.iter().zip(props) {
+            if p.tried
+                && !matches!(p.mv, Move::Buffer { .. })
+                && let Some(k) = p.drv
+            {
+                tried.push(k);
+                for n in &p.notes {
+                    ctx.env.emit(n.clone());
+                }
+            }
+            if matches!(p.mv, Move::Nothing) {
+                continue;
+            }
+            let c = claims(design, &tm, &p, n_nets);
+            let key = CommitKey {
+                priority: i64::try_from(v.first()).unwrap_or(0),
+                id: u64::from(v.net),
+            };
+            live.push((key, p, c));
+        }
+        // A dense index of the claimed resources.
+        let mut all: Vec<u64> = live
+            .iter()
+            .flat_map(|(_, _, c)| c.excl.iter().copied())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        let dense: Vec<(CommitKey, Proposed)> = live
+            .into_iter()
+            .map(|(k, p, c)| {
+                let d: Vec<u32> = c
+                    .excl
+                    .iter()
+                    .filter_map(|r| all.binary_search(r).ok())
+                    .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                    .collect();
+                (k, (p, c, d))
+            })
+            .collect();
+        let won = commit_round(dense, all.len(), |(_, _, d)| d.as_slice())?.won;
+        let won = drop_read_conflicts(won.into_iter().map(|(p, c, _)| (p, c)).collect());
+        for k in tried {
+            st.buffered.insert(k);
+        }
+        if won.is_empty() {
+            out.stop = Stop::NoMove;
+            ctx.env.emit(Diagnostic::new(
+                NO_MOVE,
+                format!(
+                    "the repair stopped after {} rounds with no move left; left: {}",
+                    round - 1,
+                    counts_text(counts)
+                ),
+            ));
+            for n in left_notes(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            if let Some(n) = no_fanout_limit_note(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            break;
+        }
+        // The edit.
+        let mut plans: Vec<BufferPlan> = Vec::new();
+        let mut resizes: Vec<ResizePlan> = Vec::new();
+        let mut touched: Vec<ModuleId> = Vec::new();
+        let mut r_out = RoundOut {
+            violations: counts,
+            upsized: 0,
+            buffered_nets: 0,
+            buffers: 0,
+        };
+        let mut notes: Vec<Diagnostic> = Vec::new();
+        for p in won {
+            if let (Some(k), Move::Buffer { .. }) = (p.drv, &p.mv) {
+                st.buffered.insert(k);
+            }
+            match p.mv {
+                Move::Resize(r) => {
+                    r_out.upsized += 1;
+                    resizes.push(r);
+                }
+                Move::Buffer {
+                    plan,
+                    levels,
+                    root_load_ff,
+                    net_name,
+                } => {
+                    r_out.buffered_nets += 1;
+                    r_out.buffers += plan.buffers.len() as u64;
+                    touched.extend(plan.nets.iter().copied());
+                    touched.extend(plan.buffers.iter().map(|x| x.module));
+                    notes.extend(p.notes);
+                    notes.push(Diagnostic::new(
+                        BUFFERED,
+                        format!(
+                            "net `{net_name}`: {} buffers in {levels} levels, {root_load_ff} \
+                             fF left on the driver",
+                            plan.buffers.len(),
+                        ),
+                    ));
+                    plans.push(*plan);
+                }
+                Move::Nothing => {}
+            }
+        }
+        plans.sort_by_key(|p| p.net);
+        resizes.sort_by_key(|r| r.inst);
+        let mut names = Names::scan(design, &touched);
+        let mut txn = ctx.db.begin();
+        let applied = match apply(&mut txn, libs, &mut names, &plans, &resizes) {
+            Ok(a) => a,
+            Err(e) => {
+                drop(txn);
+                return Err(e);
+            }
+        };
+        if let Err(e) = verify(&hier, &txn) {
+            drop(txn);
+            return Err(e);
+        }
+        let _ = txn.commit("opt.buffer");
+        st.commits += 1;
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        st.created.extend(applied.buffers.iter().map(|b| b.0));
+        if let Some(o) = st.overlay.take() {
+            let mut o = (*o).clone();
+            for &(inst, at) in &applied.buffers {
+                o.place(inst, at, Orient::N);
+            }
+            st.overlay = Some(Arc::new(o));
+        }
+        out.upsized += r_out.upsized;
+        out.buffered_nets += r_out.buffered_nets;
+        out.buffers += r_out.buffers;
+        count(ctx, round, "upsized", r_out.upsized);
+        count(ctx, round, "buffered_nets", r_out.buffered_nets);
+        count(ctx, round, "buffers", r_out.buffers);
+        out.rounds.push(r_out);
+        drop(phase);
+    }
+    Ok(out)
+}

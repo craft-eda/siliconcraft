@@ -71,7 +71,70 @@ pub struct LeafPin {
     pub vertex: u32,
 }
 
+/// A net of the graph as its driver sees it: for the repair of a design-rule violation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetStage {
+    /// The driver when it is a pin of a leaf cell: the pin, its cell and the index of the
+    /// output pin among the pins of the cell. `None` for an input port.
+    pub driver: Option<(PinId, LibCellId, u16)>,
+    /// Where the driver is.
+    pub at: Option<Point>,
+    /// The sinks in the order of the graph: pin or port load and place (the driver's place,
+    /// else the origin, where the source gives none).
+    pub sinks: Vec<StageSink>,
+    /// The `fanout_load` of the sinks.
+    pub fanout_load: f64,
+}
+
 impl Timer {
+    /// The driver and the sinks of net `n` of the graph, as a stage. `None` when nothing drives
+    /// the net.
+    #[must_use]
+    pub fn net_stage(&self, n: u32) -> Option<NetStage> {
+        let d = self.graph.nets.driver[n as usize];
+        if d == crate::graph::NONE {
+            return None;
+        }
+        let di = self.info[d as usize];
+        let dsrc = self.graph.vertex_src[d as usize];
+        let at = self.src.location(dsrc);
+        let driver = di.cell.map(|c| (PinId::new(dsrc.0), c, di.pin));
+        let mut sinks = Vec::new();
+        for &s in self.graph.nets.sinks.row(n as usize) {
+            let i = self.info[s as usize];
+            let src = self.graph.vertex_src[s as usize];
+            let loc = self.src.location(src);
+            let cap_ff = match i
+                .cell
+                .and_then(|c| self.lib.pins_of(c).get(usize::from(i.pin)))
+            {
+                Some(p) => p.cap_ff[0].max(p.cap_ff[1]),
+                None => self
+                    .res
+                    .out_load
+                    .binary_search_by_key(&VertexId(s), |l| l.0)
+                    .map_or(0.0, |k| self.res.out_load[k].1[El::Late.idx()]),
+            };
+            sinks.push(StageSink {
+                at: loc.or(at).unwrap_or(Point { x: 0, y: 0 }),
+                cap_ff,
+            });
+        }
+        Some(NetStage {
+            driver,
+            at,
+            sinks,
+            fanout_load: self.fanout_load(n as usize).0,
+        })
+    }
+
+    /// The driver pin of net `n` of the graph, `None` when nothing drives it.
+    #[must_use]
+    pub fn net_driver(&self, n: u32) -> Option<VertexId> {
+        let d = self.graph.nets.driver[n as usize];
+        (d != crate::graph::NONE).then_some(VertexId(d))
+    }
+
     /// The number of nets of the graph.
     #[must_use]
     pub fn net_count(&self) -> u32 {

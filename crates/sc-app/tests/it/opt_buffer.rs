@@ -25,10 +25,10 @@ const SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
                    set_input_transition 0.02 [get_ports a]\n";
 
 /// The cell library name of an inverter of strength 1.
-const INV: &str = "sky130_fd_sc_hd__inv_1";
-const BUF: &str = "sky130_fd_sc_hd__buf_1";
+pub(super) const INV: &str = "sky130_fd_sc_hd__inv_1";
+pub(super) const BUF: &str = "sky130_fd_sc_hd__buf_1";
 
-fn sinks(w: &str, tag: &str, n: usize) -> String {
+pub(super) fn sinks(w: &str, tag: &str, n: usize) -> String {
     let mut s = String::new();
     for i in 0..n {
         writeln!(s, "  wire o{tag}{i};").unwrap();
@@ -61,7 +61,7 @@ fn setup(dir: &Path, verilog: &str, threshold: i64) -> (std::sync::Arc<sc_app::R
 }
 
 /// `setup` with more SDC lines.
-fn setup_with(
+pub(super) fn setup_with(
     dir: &Path,
     verilog: &str,
     threshold: i64,
@@ -93,7 +93,7 @@ fn setup_with(
     (reg, c)
 }
 
-fn codes(c: &mut Ctx) -> Vec<String> {
+pub(super) fn codes(c: &mut Ctx) -> Vec<String> {
     emitted(c)
         .iter()
         .map(|d| d.code().as_str().to_owned())
@@ -101,7 +101,7 @@ fn codes(c: &mut Ctx) -> Vec<String> {
 }
 
 /// The instances of `module` named `g<k>` that are buffers.
-fn new_buffers(c: &Ctx, module: &str) -> usize {
+pub(super) fn new_buffers(c: &Ctx, module: &str) -> usize {
     let d = c.db.snapshot().design;
     (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
@@ -194,20 +194,6 @@ fn logical_topology_is_noted_and_builds_trees() {
     assert_eq!(out["nets_buffered"], 1, "{out}");
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0015".to_owned()), "{cs:?}");
-}
-
-#[test]
-fn mode_drc_builds_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = setup(dir.path(), &upward(1200), 1000);
-    c.env
-        .knobs
-        .insert("opt.buffer.mode".into(), KnobValue::Str("drc".into()));
-    let before = c.db.snapshot().epoch;
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["buffers"], 0, "{out}");
-    assert_eq!(c.db.snapshot().epoch, before);
-    assert!(codes(&mut c).contains(&"OPT0014".to_owned()));
 }
 
 #[test]

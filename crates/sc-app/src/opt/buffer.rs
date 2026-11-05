@@ -3,13 +3,14 @@
 //! The command runs the trial placement itself, times the design on it, reads the nets at
 //! `timing.hfn.threshold` terminals, builds a tree for each in parallel (`sc_opt::build_net`)
 //! and commits all trees in one transaction, in net ID order, after the independent
-//! self-check. Nothing is committed on any error.
+//! self-check. The design rules that are left are then repaired in rounds (`repair.rs`).
+//! Nothing is committed on any error.
 //!
 //! Memory: the timer and the hierarchy index of the snapshot, the trial placement, the segments
 //! of the selected nets, and per thread the arrays of the net it works on (see
 //! `sc_opt::run`). The plans of all nets are held until the commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
@@ -17,8 +18,8 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Orient;
-use sc_core::id::ModuleId;
-use sc_db::Snapshot;
+use sc_core::id::{LibCellId, ModuleId};
+use sc_db::{LibSet, Snapshot};
 use sc_kernel::{Ctx, try_map};
 use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
@@ -33,8 +34,9 @@ use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::drc_view::{DrcCounts, counts, knobs as timer_knobs, timer};
-use super::source::{Cand, NetJob, Skip, Source, TimerModel, usable};
+use super::drc_view::{DrcCounts, knobs as timer_knobs, timer};
+use super::repair::{Drv, RepairIn, RepairOut, RepairState, buffer_list, repair};
+use super::source::{NetJob, Skip, Source, TimerModel};
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
 use crate::registry::Registry;
@@ -97,8 +99,12 @@ pub struct BufferOut {
     pub skipped: Skipped,
     /// The violations on the trial placement before the trees, `null` if no wire model is used.
     pub drc_before: Option<DrcCounts>,
-    /// The violations on the trial placement after the trees.
+    /// The violations on the trial placement after the trees, before the repair.
+    pub drc_trees: Option<DrcCounts>,
+    /// The violations on the trial placement after the repair.
     pub drc_after: Option<DrcCounts>,
+    /// The repair of the violations.
+    pub repair: Option<RepairOut>,
 }
 
 struct BufferCmd;
@@ -129,11 +135,11 @@ impl Command<Ctx> for BufferCmd {
         )
         .with_description(
             "Builds a buffer tree for each net with at least `timing.hfn.threshold` load terminals, so that the stage of every driver meets the capacitance, transition and fanout limits of the library and the constraints. It needs a uniquified design (`design.uniquify`, `OPT0003`).\n\n\
-            With `opt.buffer.topology = placed` the command runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it) and times the design on it. With `logical` every sink is taken at its driver and loads are the sum of the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` no tree is built (`OPT0014`).\n\n\
+            With `opt.buffer.topology = placed` the command runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it) and times the design on it. With `logical` every sink is taken at its driver and loads are the sum of the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` no tree is built for the nets at the threshold (`OPT0014`) and only the violations are repaired.\n\n\
             A net is read per module segment: the part of the net inside one module. Trees are built per segment; a port is never rebound, so a module keeps its ports. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. Each cluster gets the smallest buffer that meets the limits with a load of at most `opt.fanout_gain` times its input capacitance (0 takes `map.gain`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number; when terminals are too far apart for one stage, buffers are put along the Steiner edges between them (repeaters, by dynamic programming), and what still cannot be met is `OPT0018` with the reason. When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the output ports of a module on one net put more load on it than one stage drives, the module gets one new output port (`opt.buffer.punch`, `OPT0032`): the loads behind the ports that lead to nets of the parent module that can move are joined on one new net there, which has its own tree, and a buffer drives the new port from the net. The former ports keep their pins on nets left without a load. Where that is not possible (the top module, fewer than two such ports, the rest still above one stage), the net is left as it is (`OPT0024`). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
             With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions every `opt.buffer.dp_step_um`: the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
             Nets of the clock network, ideal nets, constant nets, nets with several drivers, a fixed driver or a three-state driver, and nets with a segment in a module of a multiply instantiated block are left out and counted (`OPT0010` to `OPT0013`, `OPT0021` to `OPT0023`, `OPT0028`). The buffers are the cells of `opt.buffers`, or every buffer of the library set that `synth.dont_use` and the Liberty `dont_use` flag do not exclude. New cells are named `g<k>` and new nets `sc_hfn<k>`; both are unplaced.\n\n\
-            All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. The command then checks the design rules on the trial placement and reports the counts per class before and after.",
+            All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. Each round checks the design on the trial placement (a fresh timer) and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout). The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Buffer the nets of two or more sinks of a small netlist",
@@ -169,12 +175,13 @@ params = {}
         )] })
         .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
         .with_diagnostics(&[
-            "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011",
+            "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
+            "OPT0009", "OPT0019", "OPT0010", "OPT0011",
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
             "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "FLP0044", "KRN0002",
             "KRN0003",
         ])
-        .with_phases(&["build", "verify", "commit", "check"])
+        .with_phases(&["build", "verify", "commit", "repair"])
         .with_optional_phases(&["trial", "density", "global", "mlg", "filler", "cgp"])
         .with_progress(&[
             ("global", "iterations"),
@@ -196,7 +203,7 @@ params = {}
 }
 
 /// The candidate step in database units, at least 1; 0 without a wire model.
-fn step_dbu(um: f64, dbu_per_um: Option<f64>) -> i64 {
+pub(super) fn step_dbu(um: f64, dbu_per_um: Option<f64>) -> i64 {
     dbu_per_um.map_or(0, |d| {
         #[allow(clippy::cast_possible_truncation, reason = "a rounded step in dbu")]
         let v = (um * d).round() as i64;
@@ -251,14 +258,17 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         max_root_load_ff: 0.0,
         skipped: Skipped::default(),
         drc_before: None,
+        drc_trees: None,
         drc_after: None,
+        repair: None,
     };
-    if bk.mode == "drc" {
+    let drc_mode = bk.mode == "drc";
+    if drc_mode {
         ctx.env.emit(Diagnostic::new(
             MODE_DRC,
-            "`opt.buffer.mode = drc` builds no trees in this stage",
+            "`opt.buffer.mode = drc` builds no trees for the nets at the threshold; only the \
+             violations are repaired",
         ));
-        return Ok(out);
     }
     let logical = bk.topology == "logical";
     if logical {
@@ -284,13 +294,146 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         Ok(ids) => ids,
         Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
     };
+    // The hierarchy index first: a shared module is `OPT0003` before any placement.
     let hier = Hier::new(design, libs)?;
     // The trial placement.
     let ov = overlay(ctx, &snap, !logical)?;
+    let (tk2, hk2) = timer_knobs(&tk, &hk, !logical);
+    let fallback = (ok.max_fanout > 0).then(|| {
+        #[allow(clippy::cast_precision_loss, reason = "a limit")]
+        let v = ok.max_fanout as f64;
+        v
+    });
+    let mut st = RepairState {
+        overlay: ov,
+        buffered: BTreeSet::new(),
+        created: BTreeSet::new(),
+        commits: 0,
+    };
+    let tin = TreeIn {
+        ok: &ok,
+        bk: &bk,
+        tk: &tk,
+        tk2: &tk2,
+        wk: &wk,
+        hk: &hk,
+        hk2: &hk2,
+        fallback,
+        map_gain,
+        logical,
+        libs,
+        ids: &ids,
+    };
+    let mut commits = 0_u32;
+    if !drc_mode {
+        commits = u32::from(trees(ctx, &snap, &hier, &tin, &mut st, &mut out)?);
+    }
+    // The repair of the violations that are left.
+    let rin = RepairIn {
+        first_notes: drc_mode,
+        rounds: u32::try_from(bk.rounds).unwrap_or(u32::MAX),
+        tk: &tk2,
+        wk: &wk,
+        hk: &hk2,
+        fanout_fallback: fallback,
+        ids: &ids,
+        dont_use: &dont_use,
+        logical,
+        bknobs: tin.knobs(None, false),
+        dp_step_um: bk.dp_step_um,
+    };
+    let rep = match repair(ctx, &rin, &mut st) {
+        Ok(r) => r,
+        Err(e) => {
+            // A failed run leaves the design as it was: take the commits of this command back.
+            let mut e = e;
+            for left in (1..=commits + st.commits).rev() {
+                if let Err(u) = ctx.db.undo() {
+                    e.message = format!(
+                        "{} (and {left} commits of the earlier rounds could not be taken back: {u})",
+                        e.message
+                    );
+                    break;
+                }
+            }
+            ctx.db.discard_redo();
+            return Err(e);
+        }
+    };
+    if drc_mode {
+        out.drc_before = Some(rep.start);
+    }
+    out.drc_trees = Some(rep.start);
+    out.drc_after = Some(rep.left);
+    out.repair = Some(rep);
+    record(ctx, &out);
+    Ok(out)
+}
+
+/// The inputs of the trees that stay as they are over the command.
+struct TreeIn<'a> {
+    ok: &'a OptKnobs,
+    bk: &'a OptBufferKnobs,
+    tk: &'a TimingKnobs,
+    tk2: &'a TimingKnobs,
+    wk: &'a WireKnobs,
+    hk: &'a HfnKnobs,
+    hk2: &'a HfnKnobs,
+    fallback: Option<f64>,
+    map_gain: f64,
+    logical: bool,
+    libs: &'a LibSet,
+    ids: &'a [LibCellId],
+}
+
+impl TreeIn<'_> {
+    /// The knobs of the builder. `full` is for the trees of the nets at the threshold; the
+    /// repair does not use the required times.
+    fn knobs(&self, dbu_per_um: Option<f64>, full: bool) -> BuildKnobs {
+        BuildKnobs {
+            share: self.bk.limit_share,
+            gain: if self.ok.fanout_gain > 0.0 {
+                self.ok.fanout_gain
+            } else {
+                self.map_gain
+            },
+            max_fanout: if self.ok.max_fanout > 0 {
+                #[allow(clippy::cast_precision_loss, reason = "a limit")]
+                let v = self.ok.max_fanout as f64;
+                v
+            } else {
+                f64::INFINITY
+            },
+            logical: self.logical,
+            steiner: steiner_knobs(self.tk),
+            full: full && self.bk.mode == "full",
+            critical_slack: self.ok.critical_slack,
+            vg: self.bk.builder == "vg",
+            dp_sinks: usize::try_from(self.bk.dp_sinks).unwrap_or(usize::MAX),
+            punch: self.bk.punch,
+            step_dbu: step_dbu(self.bk.dp_step_um, dbu_per_um),
+        }
+    }
+}
+
+/// The trees of the nets at the threshold, committed in one transaction. Returns whether
+/// anything was committed.
+#[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
+fn trees(
+    ctx: &mut Ctx,
+    snap: &Snapshot,
+    hier: &Hier<'_>,
+    t: &TreeIn<'_>,
+    st: &mut RepairState,
+    out: &mut BufferOut,
+) -> Result<bool, Diagnostic> {
+    let design = &snap.design;
+    let (libs, ids, logical, hk) = (t.libs, t.ids, t.logical, t.hk);
+    let (tk2, hk2, wk) = (t.tk2, t.hk2, t.wk);
+    let ov = st.overlay.clone();
     // The timer, the selection and the trees.
     let build = ctx.env.live.phase("build");
-    let (tk2, hk2) = timer_knobs(&tk, &hk, !logical);
-    let (tm, notes) = timer(&snap, ov.clone(), &tk2, &wk, &hk2, &ctx.env.job)?;
+    let (tm, notes) = timer(snap, ov.clone(), tk2, wk, hk2, t.fallback, &ctx.env.job)?;
     for n in notes {
         ctx.env.emit(n);
     }
@@ -299,25 +442,13 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     let rep = tm.design_rules(before)?;
     out.drc_before = Some(DrcCounts::of(&rep));
     // The required times of the sinks, in mode `full`.
-    let slacks = if bk.mode == "full" && !logical {
+    let slacks = if t.bk.mode == "full" && !logical {
         tm.pin_slack_all(sc_timing::Scenario(0), sc_timing::El::Late)?
     } else {
         Vec::new()
     };
     let tm = tm;
-    let (bufs, buf_notes) = usable(
-        ids.iter()
-            .map(|&c| {
-                let m = libs.master(c);
-                Cand {
-                    cell: c,
-                    name: m.name.clone(),
-                    area: m.area_um2,
-                    timing: tm.buffer_timing(c),
-                }
-            })
-            .collect(),
-    );
+    let (bufs, buf_notes) = buffer_list(&tm, libs, ids);
     for n in buf_notes {
         ctx.env.emit(n);
     }
@@ -329,7 +460,7 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     }
     let source = Source {
         timer: &tm,
-        hier: &hier,
+        hier,
         design,
         libs,
         logical,
@@ -366,29 +497,7 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         timer: &tm,
         lumped: logical || !tm.has_wire_model(),
     };
-    let bknobs = BuildKnobs {
-        share: bk.limit_share,
-        gain: if ok.fanout_gain > 0.0 {
-            ok.fanout_gain
-        } else {
-            map_gain
-        },
-        max_fanout: if ok.max_fanout > 0 {
-            #[allow(clippy::cast_precision_loss, reason = "a limit")]
-            let v = ok.max_fanout as f64;
-            v
-        } else {
-            f64::INFINITY
-        },
-        logical,
-        steiner: steiner_knobs(&tk),
-        full: bk.mode == "full",
-        critical_slack: ok.critical_slack,
-        vg: bk.builder == "vg",
-        dp_sinks: usize::try_from(bk.dp_sinks).unwrap_or(usize::MAX),
-        punch: bk.punch,
-        step_dbu: step_dbu(bk.dp_step_um, tm.dbu_per_um()),
-    };
+    let bknobs = t.knobs(tm.dbu_per_um(), true);
     let builds = try_map(&jobs, |_, job| {
         let input = source.input(job, &bufs, &model, bknobs)?;
         build_net(&input)
@@ -396,6 +505,7 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     drop(build);
     // Plans in net order, and the notes.
     let mut plans = Vec::new();
+    let mut buffered: Vec<Drv> = Vec::new();
     let mut touched: Vec<ModuleId> = Vec::new();
     for (job, b) in jobs.iter().zip(builds) {
         let name = tm.net_name(job.flat);
@@ -404,6 +514,8 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         for n in b.notes {
             ctx.env.emit(n);
         }
+        // A driver that was tried is not asked for another tree by the repair.
+        buffered.extend(Drv::of(job));
         if b.given_up {
             out.nets_given_up += 1;
             continue;
@@ -449,7 +561,7 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
             return Err(e);
         }
     };
-    if let Err(e) = verify(&hier, &txn) {
+    if let Err(e) = verify(hier, &txn) {
         drop(txn);
         return Err(e);
     }
@@ -459,24 +571,17 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         let _ = txn.commit("opt.buffer");
     }
     drop(commit_phase);
-    // The check on the result.
-    let check = ctx.env.live.phase("check");
-    let after = ctx.db.snapshot();
-    let ov_after = ov.map(|o| {
+    // The new buffers are placed at their centroids; the buffered drivers are not asked again.
+    if let Some(o) = st.overlay.take() {
         let mut o = (*o).clone();
         for &(inst, at) in &applied.buffers {
             o.place(inst, at, Orient::N);
         }
-        Arc::new(o)
-    });
-    // The netlist is committed: a check that fails now only leaves the counts out.
-    match counts(&after, ov_after, &tk2, &wk, &hk2, &ctx.env.job) {
-        Ok(c) => out.drc_after = Some(c),
-        Err(e) => ctx.env.emit(e),
+        st.overlay = Some(Arc::new(o));
     }
-    drop(check);
-    record(ctx, &out);
-    Ok(out)
+    st.created.extend(applied.buffers.iter().map(|b| b.0));
+    st.buffered.extend(buffered);
+    Ok(!plans.is_empty())
 }
 
 fn skip_notes(ctx: &mut Ctx, s: &Skipped) {
@@ -518,10 +623,24 @@ fn record(ctx: &mut Ctx, o: &BufferOut) {
     count(ctx, "opt.buffer.vg_work", o.vg_work);
     count(ctx, "opt.buffer.vg_candidates", o.vg_candidates);
     metric(ctx, "opt.buffer.root_load_ff", o.max_root_load_ff);
+    if let Some(r) = &o.repair {
+        count(ctx, "opt.buffer.repair.total.rounds", r.rounds.len() as u64);
+        count(ctx, "opt.buffer.repair.total.upsized", r.upsized);
+        count(
+            ctx,
+            "opt.buffer.repair.total.buffered_nets",
+            r.buffered_nets,
+        );
+        count(ctx, "opt.buffer.repair.total.buffers", r.buffers);
+    }
     for (cell, n) in &o.by_cell {
         count(ctx, &format!("opt.buffer.cell.{cell}"), *n);
     }
-    for (when, c) in [("drc_before", o.drc_before), ("drc_after", o.drc_after)] {
+    for (when, c) in [
+        ("drc_before", o.drc_before),
+        ("drc_trees", o.drc_trees),
+        ("drc_after", o.drc_after),
+    ] {
         if let Some(c) = c {
             count(ctx, &format!("opt.buffer.{when}.transition"), c.transition);
             count(

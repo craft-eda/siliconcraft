@@ -12,6 +12,7 @@ mod live;
 mod nested_params;
 mod opt_buffer;
 mod opt_edit;
+mod opt_repair;
 mod pdn_sky130;
 mod place_resume;
 mod place_sky130;

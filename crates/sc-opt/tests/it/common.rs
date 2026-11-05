@@ -83,6 +83,7 @@ fn gate1(name: &str, area: f64, out: &str, bits: u64) -> Master {
 /// - `BUFXOR`: pins of `BUF1`, an inverter function.
 /// - `INV1`, `INV2`: inverters `A` to `Y`. Used as drivers and sinks.
 /// - `AND2`: `A`, `B` to `X`.
+/// - `BLK1`, `BLK2`: blocks with the same ports, no function.
 /// - `TRI`: a cell with a bidirectional pin `IO`.
 fn cells() -> Vec<Master> {
     let mut buf1seq = gate1("BUF1SEQ", 2.0, "X", 0b10);
@@ -114,6 +115,31 @@ fn cells() -> Vec<Master> {
         {
             let mut m = gate1("BUFTRI", 2.0, "X", 0b10);
             m.pins[1].three_state = Some(table(&[0], 0b01));
+            m
+        },
+        // Two blocks with the same ports and no function: they must not pass for each other.
+        {
+            let mut m = master(
+                "BLK1",
+                4.0,
+                vec![
+                    pin("A", PinDirection::Input, None),
+                    pin("Y", PinDirection::Output, None),
+                ],
+            );
+            m.class = MasterClass::Block;
+            m
+        },
+        {
+            let mut m = master(
+                "BLK2",
+                8.0,
+                vec![
+                    pin("A", PinDirection::Input, None),
+                    pin("Y", PinDirection::Output, None),
+                ],
+            );
+            m.class = MasterClass::Block;
             m
         },
         master(

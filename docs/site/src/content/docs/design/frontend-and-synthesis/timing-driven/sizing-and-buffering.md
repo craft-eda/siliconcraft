@@ -1,9 +1,9 @@
 ---
 title: Sizing and buffering
-description: Buffer trees for high-fanout nets on a trial placement (built), and the design of design-rule repair, gain-based sizing, greedy upsizing and area recovery (not built).
+description: Buffer trees for high-fanout nets and the logical repair of design-rule violations on a trial placement (built), and the design of the dynamic program, gain-based sizing, greedy upsizing and area recovery (not built).
 ---
 
-`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges. `opt.size` and the repair of the other design-rule violations are not; the sections for them state the design the code follows.
+`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges, and then the repair of the design-rule violations that are left. `opt.size` is not; its section states the design the code follows.
 
 ## Decision
 
@@ -18,7 +18,7 @@ description: Buffer trees for high-fanout nets on a trial placement (built), and
 
 ### `opt.buffer`
 
-The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). It runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it), builds a timer on it with `timing.hfn.mode = off` and `timing.wire = steiner`, and works on each net with at least `timing.hfn.threshold` load terminals. With `opt.buffer.topology = logical` it skips the trial, takes every sink at its driver and sums the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` it builds nothing (`OPT0014`). Mode `full` reads the slack of every sink pin from the timer (the late slack, with unconstrained pins at a large value) and puts the critical sinks near the root.
+The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). It runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it), builds a timer on it with `timing.hfn.mode = off` and `timing.wire = steiner`, and works on each net with at least `timing.hfn.threshold` load terminals. With `opt.buffer.topology = logical` it skips the trial, takes every sink at its driver and sums the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` it builds no tree for the nets at the threshold (`OPT0014`) and only repairs violations. Mode `full` reads the slack of every sink pin from the timer (the late slack, with unconstrained pins at a large value) and puts the critical sinks near the root.
 
 **Left alone, and counted.** Nets of the clock network (`OPT0010`), ideal nets (`OPT0011`), nets with a fixed driver (`OPT0012`), several drivers (`OPT0013`), a three-state driver (`OPT0021`), constant nets (`OPT0022`), nets with a segment in a module that a multiply instantiated block reaches, where the database refuses edits (`OPT0023`), and nets with no driver, a bidirectional terminal or no place in the hierarchy (`OPT0028`).
 
@@ -32,7 +32,7 @@ The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). 
 
 **Commit.** The plans of all nets are applied in net ID order in one transaction, with names `g<k>` for instances and `sc_hfn<k>` for nets allocated in order, then checked by `verify`, which reads the log of the edit and not the plans, and committed. A failure drops the transaction. New cells are unplaced and are placed in the trial overlay at their centroid for the check that follows. The result is the same at any thread count.
 
-**Check.** After the commit the command checks the design rules on the trial placement (new timer, same overlay with the new buffers) and reports the violations per class before and after: `opt.buffer.drc_before.*` and `opt.buffer.drc_after.*`.
+**Check.** The command reports the violations per class on the trial placement before the trees (`opt.buffer.drc_before.*`), after them (`drc_trees`) and after the repair (`drc_after`).
 
 **Buffers left out.** A cell of the buffer list that the timer does not see as a buffer (`OPT0029`) or that has no area (`OPT0030`) is left out with a note.
 
@@ -43,6 +43,26 @@ The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). 
 **Repeaters.** When a level of the clustering cannot reduce the terminals of a segment because they are too far apart for one stage, the dynamic program runs on the terminals of the segment with the segment's driver (or one stage of the largest buffer, for a segment entered by a pin) as the source, the fixed port loads of the segment counted in the stage at the entry, and buffers along the Steiner edges between the far terminals and at the entry. The terminals left on the input net are the unbuffered terminals and the inputs of the top buffers, and the levels go on from them. Repeaters are built once per segment, for at most `opt.buffer.dp_sinks` terminals and on a placed topology. `OPT0018` stays for what the repeaters cannot bridge, and the message gives the reason: more terminals than `dp_sinks`, no placement of buffers at the candidate step within the limits, no buffer needed by the program although the levels do not fit, or the terminals still not fitting after the repeaters; also no wire model. The call from the level step and the use of the program along edges between segment terminals, with the driver stage as the source, are ours.
 
 **What is ours.** The cut of the Steiner order into clusters, the bisection on its length, the buffer choice, `opt.buffer.limit_share`, the transition limit as the assumed input slew of a stage, the segment and upward rules and the stop and progress rules are our own; the bottom-up clustering of sinks under a bound on each group is that of [@alpert02], the gain target is that of [@rezvani03], the dynamic program is that of [@vanginneken90] with the buffer library of [@lillis96] and the objective of [@hu07]. The candidate step, the two-number dominance test, the call of the program from the level step and its use along the edges between terminals, the entry candidate and the hold-out of critical sinks are ours. Nothing here is a published algorithm as a whole.
+
+### Design-rule repair
+
+After the trees the command repairs the violations that are left, in at most `opt.buffer.rounds` rounds. A round builds a fresh timer on the trial overlay (the new buffers placed at their centroids, `timing.hfn.mode = off`), checks the design rules with `Timer::design_rules` and handles each net that violates in parallel, in the order capacitance, transition, fanout of its violations. The timer is rebuilt every round.
+
+**Moves.** For a net the first of these that applies:
+
+1. The driver goes to a strictly larger cell of its family: a cell of larger area that `verify` accepts as a resize (same pins, directions, functions and sequential behaviour), not excluded by `synth.dont_use`, the Liberty `dont_use` flag or a special purpose, tried by area and then ID. The first one whose stage, estimated by the timer's wire model for the driver cell (`Timer::driver_stage_estimate`, the assumed input slew being the transition limit of the input pin), meets the limit of every class the net violates is taken. The limit of the new cell is its own Liberty limit under the SDC limits at the driver pin (`NetLimits::driver_sdc`), so a limit on a sink pin or on the driver pin holds after the change. Port drivers and fixed cells are never resized, and nothing is downsized in this stage.
+2. Else the net gets a tree from the builder of the first stage (`ClusterSteiner`), once per driver: a driver that got a tree, or that was tried and gave none, is not tried again, and the net of a buffer that this stage made never gets one.
+3. Else the driver goes to the first larger cell that meets the first violating class alone.
+
+**Conflicts.** A move claims the driver instance and the design nets of its flat net; `commit_round` keeps the lowest key (first violating class, flat net) of each conflict and the others are decided again by the next check. An upsize also changes the input capacitance of the nets of its input pins. It does not hold them, because two upsizes only add load to a shared input net; but it is dropped, in key order, when an earlier winner holds one of those nets as its own, which was decided on the load it had, and a winner is dropped when an earlier upsize reads one of its nets. Without that rule the upsizes of all drivers on a shared input net, such as a reset, would run one per round.
+
+**Edit.** The winners are applied in one transaction (`apply`, then `verify`), as the trees are.
+
+**Stop.** The loop stops when nothing violates; when a round commits nothing (`OPT0019`, with the violations left per class); or after `opt.buffer.rounds` rounds (`OPT0009`, followed by one more check). Every move is strictly monotone (an upsize goes to a larger area, a driver gets a tree once), so over a finite library the moves run out, and no rule on the count of violations is needed: a round may leave the count unchanged or higher, for example when an upsize puts more capacitance on the input net, and the next round repairs that net. Each violation that is left gets one diagnostic: `OPT0006` for a pin above its transition limit, `OPT0007` for a net above its capacitance limit and `OPT0008` for a fanout, each with the net, the driver, the pin, the value, the limit and where the limit comes from. A failed run takes its commits back.
+
+**Fanout limit.** The limit of a driver is `set_max_fanout`, else the Liberty `max_fanout`, else `opt.max_fanout`; with none of them the net has no fanout limit and `timing.drc` says so (`TIM0711`). `opt.max_fanout` reaches the timer as a fallback limit (`LimitSource::Fallback`), so the counts and the repair see the same limit. The trees also keep every stage within `opt.max_fanout`.
+
+**What is ours.** The order of the classes, the order of the moves, the claim rule, the stop rule and the use of the stage estimate for a resize are our own. Fixing slew, capacitance and fanout by resizing and buffering before timing optimisation is the idea of [@karandikar07].
 
 ### `opt.size`
 
@@ -66,13 +86,14 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 |---|---|---|
 | `opt.buffers` | every usable buffer of the library set | |
 | `opt.fanout_gain` | 0, which takes `map.gain` | [@rezvani03] |
-| `opt.max_fanout` | 0: no extra limit | |
+| `opt.max_fanout` | 0: none | a fallback limit and a cap on a stage |
 | `opt.buffer.mode` | `threshold` | |
 | `opt.buffer.topology` | `placed` | |
 | `opt.buffer.builder` | `cluster` | |
 | `opt.buffer.dp_sinks` | 64 | ours |
 | `opt.buffer.dp_step_um` | 20 | ours |
 | `opt.critical_slack` | 0 | mode `full` |
+| `opt.buffer.rounds` | 4 | ours, proposed |
 | `opt.buffer.limit_share` | 0.9 | ours, proposed |
 | `opt.buffer.punch` | true | ours, proposed |
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
@@ -90,34 +111,25 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 
 ### Measurements
 
-Inputs: the netlists of `cva6.default` (200k cells) and `snitch_cluster.minimal` (1M cells) from `cargo xtask bench corpus synth` with sky130 hd and the constraints of the corpus, uniquified, `timing.hfn.threshold = 1000`, the default trial placement (`synth.wire.*`, work budget 200,000,000 units, which ends the trial of cva6 at an overflow of 0.83, above the stop of 0.3, with `PLC0408`), a release build, one run at a time on a shared host of 16 threads. Load averages (1 minute) were 4 to 19 during the runs, so times are indicative.
+Inputs: the netlists of `cva6.default` (200k cells) and `snitch_cluster.minimal` (1M cells) from the corpus synthesis flow with sky130 hd and the constraints of the corpus, uniquified, `timing.hfn.threshold = 1000`, `opt.buffer.rounds = 4`, the clustering builder, the default trial placement (`synth.wire.*` with the per-cell work budget), a release build, one run at a time on a shared host of 16 threads, measured on the commit of the per-cell trial budget. The flow is `lib.load`, `io.read_verilog`, `io.read_sdc`, `design.uniquify`, `timing.drc` (no wires), `opt.buffer`, `timing.drc`. Each pair is the release binary of the trees alone and of the trees with the repair, run back to back. The 1-minute load average at the start of the runs was 3 to 20, so times are indicative.
 
-| Design | Threads | `opt.buffer` flow (s wall / CPU) | Peak RSS (MiB) | Trial (s) | Build (s) | Check (s) |
-|---|---|---|---|---|---|---|
-| cva6 | 1 | 87.4 / 86.3 | 1500 | 22.5 | 30.4 | 28.9 |
-| cva6 | 16 | 21.4 / 119.9 | 1559 | 4.4 | 5.0 | 7.3 |
-| snitch_cluster.minimal | 1 | 322.4 / 300.6 | 5374 | 26.6 | 137.6 | 128.0 |
-| snitch_cluster.minimal | 16 | 65.1 / 363.7 | 5458 | 6.7 | 25.7 | 14.2 |
-
-The flow is `lib.load`, `io.read_verilog`, `io.read_sdc`, `design.uniquify`, `timing.drc`, `opt.buffer`, `timing.drc`; "build" is the timer build, the check of the design rules before, the selection and the trees; "check" is the design-rule check on the result. The same flow without `opt.buffer`, on the commit before the refactor of `timing.drc` and on this one, back to back: cva6 3.8 s and 873 MiB against 4.0 s and 875 MiB at one thread; snitch_cluster.minimal 15.4 s and 2767 MiB against 16.3 s and 2767 MiB. The result is the same bytes at 1, 8 and 16 threads (test).
-
-Violations by class after the trial placement (transition pins, capacitance nets, fanout nets):
-
-| Design | Nets selected, buffered, given up | Buffers | Buffer area (um^2) | With trial wires before | With trial wires after | Without wires before | Without wires after |
-|---|---|---|---|---|---|---|---|
-| cva6 | 21, 8, 6 | 4627 | 124,182 | 88,417 / 9,047 / 0 | 57,613 / 9,043 / 0 | 0 / 8,364 / 0 | 0 / 8,358 / 0 |
-| snitch_cluster.minimal | 328, 322, 0 | 43,427 | 1,183,438 | 155,420 / 6,419 / 0 | 44,118 / 6,103 / 0 | 0 / 5,563 / 0 | 0 / 5,246 / 0 |
-
-Most violating nets have fewer than 1000 terminals and are not selected, so the capacitance count barely moves: repair of those nets is not built. The six cva6 nets given up have fixed port boundaries over one stage (`OPT0024`, a new port is needed). With the repeaters the trees of the global reset no longer stop with `OPT0018`: the same run with the repeaters switched off in the code gives 45 segments with `OPT0018` and 4591 buffers, and with them 0 and 4657 buffers; transition violations with trial wires after the trees go from 58,246 to 58,142, the capacitance count stays at 8969 against 8966.
-
-**Dynamic program.** Work of the program on a line with a growing number of candidates (hand stage model, two buffer sizes, step 500 units; the work is one unit per pair of solutions joined and per solution and buffer tried at a candidate):
-
-| Candidates | 20 | 40 | 80 | 160 |
+| Design | Threads | Trees only (s wall / CPU) | Trees and repair (s wall / CPU) | Peak RSS, trees only / with repair (MiB) |
 |---|---|---|---|---|
-| Work, objective required time | 232 | 512 | 1074 | 2196 |
-| Work, objective area | 78 | 158 | 318 | 638 |
+| cva6 | 1 | 149.2 / 148.8 | 385.4 / 334.0 | 1496 / 1098 |
+| cva6 | 16 | 31.6 / 252.0 | 68.3 / 389.4 | 1576 / 1172 |
+| snitch_cluster.minimal | 1 | 851.5 / 774.1 | 1196.6 / 1112.2 | 5359 / 3572 |
+| snitch_cluster.minimal | 16 | 135.2 / 918.0 | 239.5 / 1412.4 | 5553 / 3680 |
 
-On a line the solution sets stay small, so the work is linear in the candidates; at a join the pairs multiply, so a tree with many branches grows faster. On `cva6.default` (the netlist above, 16 threads, load average 6 to 9, one run each) the default threshold gives 627,937 work units over 3416 candidates in the repeaters. With `timing.hfn.threshold = 100` and `builder = vg`, 876 nets are selected, 654 are above `dp_sinks` = 64 (`OPT0017`) and go to the clustering; 786 nets get 14,493 buffers (383,403 um²) with 1,107,001 work units over 5584 candidates, and the transition violations after the trees fall from 90,077 to 30,946. With mode `full` the work is 15,161,081 units (the required-time dominance keeps more solutions at a join) and the buffers 14,543. Wall time is 17.4 s at the default threshold, 18.0 s and 25.2 s for the two runs, peak RSS 1.6 GiB, 1.6 GiB and 1.8 GiB.
+A round is one timer build and update, the design-rule check, the moves and the commit. The repair adds the time of its rounds and of the final check to the flow: at one thread about 240 s on cva6 (four rounds and the final check, about 45 s each) and about 350 s on snitch_cluster.minimal (about 70 s each). The timer is rebuilt every round. The peak memory is lower than that of the trees alone because the check after the trees no longer builds a second timer next to the one of the selection. The result is the same bytes at 1, 8 and 16 threads (tests).
+
+Violations by class after the trial placement (transition pins, capacitance nets, fanout nets), with the trial wires and without wires (`timing.drc`, `timing.wire = none`; no transition pin violates without wires):
+
+| Design | With trial wires: before | after the trees | after the repair | Without wires: before | after the trees | after the repair |
+|---|---|---|---|---|---|---|
+| cva6 | 126,557 / 9,575 / 0 | 94,832 / 9,571 / 0 | 36,036 / 7,061 / 0 | 0 / 8,330 / 0 | 0 / 8,324 / 0 | 0 / 7,055 / 0 |
+| snitch_cluster.minimal | 584,124 / 11,239 / 0 | 197,272 / 11,229 / 0 | 57,607 / 3,209 / 0 | 0 / 5,359 / 0 | 0 / 5,319 / 0 | 0 / 2,109 / 0 |
+
+Both repairs end at the round limit (`OPT0009`) with moves still being made: cva6 made 1397, 584, 35 and 2 upsizes and buffered 750, 29, 4 and 0 nets (12,447, 413, 56 and 0 buffers); snitch_cluster.minimal made 5093, 2066, 55 and 1 upsizes and buffered 1886, 102, 14 and 0 nets (28,263, 1597, 979 and 0 buffers). Fanout has no limit in either library or constraint set, so its count is 0. What is left is named net by net by `OPT0006` to `OPT0008`. The notes of the trees show `OPT0018` (the modules sit far apart after the coarse trial) and `OPT0024` (fixed port boundaries over one stage, a new port is needed) on the nets involved. The nets with the largest load after the repair are driven by a buffer of the trees (`g0/X`, 10 pF against a limit of 5 pF on snitch_cluster.minimal). A net that already has a tree is not given a second one.
 
 ## Revisit when
 

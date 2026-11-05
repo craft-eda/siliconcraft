@@ -5,6 +5,7 @@ mod common;
 mod edit;
 mod punch;
 mod segment;
+mod sizes;
 mod tree;
 mod verify;
 mod vg;

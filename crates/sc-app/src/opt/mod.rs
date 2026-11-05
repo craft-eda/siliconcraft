@@ -8,6 +8,7 @@ use crate::registry::Registry;
 
 mod buffer;
 mod drc_view;
+mod repair;
 mod source;
 
 /// Adds the commands of the stage to `reg`.

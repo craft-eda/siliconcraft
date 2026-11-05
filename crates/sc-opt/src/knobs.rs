@@ -11,8 +11,9 @@ sc_api::knobs! {
         /// The largest load per input capacitance that a buffer stage may have. 0 takes
         /// `map.gain`.
         fanout_gain: f64 = 0.0, range(0.0, 1.0e6), proposed, experimental, semantic;
-        /// The largest fanout of a net in `fanout_load` units, on top of the library and the
-        /// constraints. 0 sets none.
+        /// The largest fanout of a net in `fanout_load` units: the limit of a driver that has
+        /// none from the constraints or the library, and a cap on a stage of a tree on top of
+        /// them. 0 sets none.
         max_fanout: i64 = 0, range(0, 1_000_000_000), proposed, experimental, semantic;
         /// Sinks with a slack in ps below this value are critical, in mode `full`.
         critical_slack: f64 = 0.0, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
