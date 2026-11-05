@@ -701,6 +701,26 @@ mod tests {
         );
     }
 
+    /// The cleared environment gives the child no `PATH`; a worker names every tool it
+    /// needs by an absolute path for exactly this reason (`capture_keeps_the_cap_and_drops_the_rest`
+    /// does the same for its own script).
+    #[test]
+    fn spawn_clears_the_environment_so_the_child_has_no_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("o")).unwrap();
+        let err = File::create(dir.path().join("e")).unwrap();
+        // `env` with no arguments lists the child's own environment, one `NAME=VALUE` line
+        // per variable; it needs no PATH itself, since it is spawned by its own absolute path.
+        let mut p = Process::spawn(&path_of("env"), ["x"; 0], dir.path(), None, out, err).unwrap();
+        assert!(p.child.wait().unwrap().success());
+        p.ended = true;
+        let vars = std::fs::read_to_string(dir.path().join("o")).unwrap();
+        assert!(
+            !vars.lines().any(|line| line.starts_with("PATH=")),
+            "child environment carried a PATH: {vars:?}"
+        );
+    }
+
     use std::os::unix::fs::PermissionsExt;
 
     /// Starts a shell script in `dir` with the PATH of the test.
@@ -922,13 +942,19 @@ mod tests {
         let script = dir.path().join("t.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' a\n",
+            format!(
+                "#!/bin/sh\n{} -c 3000000 /dev/zero | {} '\\0' a\n",
+                path_of("head").display(),
+                path_of("tr").display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let job = Job::default();
         let mut p = Process::spawn(&script, ["x"; 0], dir.path(), None, w, err).unwrap();
-        // No PATH in the script: `head` and `tr` are found by the shell's default path.
+        // The child has no PATH (Process::spawn clears the environment), so `head` and `tr`
+        // are named by the absolute path the dev shell resolves them to, not found by a
+        // shell default that NixOS does not give.
         let r = watch(&mut p, &limits(&job, None)).unwrap();
         assert!(matches!(r.ended, Watched::Exited(_)));
         let (kept, truncated) = c.finish();
