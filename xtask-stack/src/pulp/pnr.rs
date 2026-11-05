@@ -704,6 +704,44 @@ fn checkpoint_mismatch(all: &[&str], a: &Path, b: &Path) -> Option<String> {
     )
 }
 
+/// The reason the two runs of the flow disagree, when they do: one run finished and the other
+/// did not, both failed but at different steps, the cells or the HPWL differ, or a checkpoint
+/// hash differs among the steps both runs finished. Two runs that failed at the same step are
+/// not flagged here: their failure already carries the row's status.
+fn compare_runs(
+    all: &[&str],
+    a: &ThreadOutcome,
+    a_dir: &Path,
+    b: &ThreadOutcome,
+    b_dir: &Path,
+) -> Option<String> {
+    if a.failure.is_some() != b.failure.is_some() {
+        return Some("the flow finished at one thread count and not the other".to_owned());
+    }
+    if let (Some(af), Some(bf)) = (&a.failure, &b.failure)
+        && af.0 != bf.0
+    {
+        return Some(format!(
+            "the flow failed at different steps at 1 and N threads: `{}` and `{}`",
+            af.0, bf.0
+        ));
+    }
+    if a.cells != b.cells {
+        return Some(format!(
+            "cells differ: {:?} at 1 thread, {:?} at N",
+            a.cells, b.cells
+        ));
+    }
+    if a.hpwl_dbu != b.hpwl_dbu {
+        return Some(format!(
+            "HPWL differs: {:?} dbu at 1 thread, {:?} dbu at N",
+            a.hpwl_dbu, b.hpwl_dbu
+        ));
+    }
+    checkpoint_mismatch(all, a_dir, b_dir)
+        .map(|step| format!("checkpoint hash of `{step}` differs at 1 and N threads"))
+}
+
 /// Deletes every `run-<step>` directory of `dir` but `keep`'s, and `out/`. Each step of this
 /// harness runs as its own `sc run` process with its own `--run-dir` (never several steps of
 /// one `--run-dir`), so a step's checkpoint is never the small alias of a query step that
@@ -784,31 +822,14 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .iter()
         .map(|(threads, dir)| run_thread(env, v, &prepared, *threads, dir))
         .collect();
-    let mut determinism_mismatch = None;
-    if two_runs {
-        let (a, b) = (&outcomes[0], &outcomes[1]);
-        determinism_mismatch = if a.failure.is_some() != b.failure.is_some() {
-            Some("the flow finished at one thread count and not the other".to_owned())
-        } else if a.cells != b.cells {
-            Some(format!(
-                "cells differ: {:?} at 1 thread, {:?} at N",
-                a.cells, b.cells
-            ))
-        } else if a.hpwl_dbu != b.hpwl_dbu {
-            Some(format!(
-                "HPWL differs: {:?} dbu at 1 thread, {:?} dbu at N",
-                a.hpwl_dbu, b.hpwl_dbu
-            ))
-        } else {
-            checkpoint_mismatch(&all, &dirs[0].1, &dirs[1].1)
-                .map(|step| format!("checkpoint hash of `{step}` differs at 1 and N threads"))
-        };
-    }
+    let determinism_mismatch = two_runs
+        .then(|| compare_runs(&all, &outcomes[0], &dirs[0].1, &outcomes[1], &dirs[1].1))
+        .flatten();
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
-    if let Some(keep) = kept_step.as_deref() {
-        clean_kept(&dirs[kept].1, keep);
-    }
+    // No step name is the empty string, so this clears every `run-*` folder (and `out/`) of
+    // the kept run when none of its steps finished.
+    clean_kept(&dirs[kept].1, kept_step.as_deref().unwrap_or(""));
     if !two_runs {
         // Nothing to compare against; the run folder cleaned above is the only one.
     } else if let Some(reason) = &determinism_mismatch {
@@ -1388,5 +1409,105 @@ mod tests {
         assert!(!dir.join("run-detailed").exists());
         assert!(dir.join("run-place_check").exists());
         assert!(!dir.join("out").exists());
+    }
+
+    #[test]
+    fn clean_kept_with_no_step_to_keep_removes_everything() {
+        // A run whose first step already failed has no `last_ok`; `run_variant` then calls
+        // `clean_kept` with an empty keep string, which no step name ever equals.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("run-load")).unwrap();
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        clean_kept(dir, "");
+        assert!(!dir.join("run-load").exists());
+        assert!(!dir.join("out").exists());
+    }
+
+    fn outcome(
+        failure: Option<Failure>,
+        cells: Option<u64>,
+        hpwl_dbu: Option<f64>,
+    ) -> ThreadOutcome {
+        ThreadOutcome {
+            steps: Vec::new(),
+            failure,
+            cells,
+            hpwl_dbu,
+            overflow: None,
+            last_ok: None,
+        }
+    }
+
+    #[test]
+    fn compare_runs_flags_one_run_finishing_without_the_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+        let ok = outcome(None, Some(100), Some(1.0));
+        let failed = outcome(
+            Some(("map".to_owned(), Status::Error, None, None)),
+            None,
+            None,
+        );
+        assert_eq!(
+            compare_runs(&steps(), &ok, &a_dir, &failed, &b_dir),
+            Some("the flow finished at one thread count and not the other".to_owned())
+        );
+    }
+
+    #[test]
+    fn compare_runs_flags_a_failure_at_different_steps_but_not_the_same_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+        let at_map = outcome(
+            Some(("map".to_owned(), Status::Error, None, None)),
+            None,
+            None,
+        );
+        let at_buffer = outcome(
+            Some(("buffer".to_owned(), Status::Timeout, None, None)),
+            None,
+            None,
+        );
+        assert_eq!(
+            compare_runs(&steps(), &at_map, &a_dir, &at_buffer, &b_dir),
+            Some(
+                "the flow failed at different steps at 1 and N threads: `map` and `buffer`"
+                    .to_owned()
+            )
+        );
+        // The same step on both sides is not a determinism finding; it is already the row's
+        // failed step and status.
+        let at_map_too = outcome(
+            Some(("map".to_owned(), Status::Error, None, None)),
+            None,
+            None,
+        );
+        assert_eq!(
+            compare_runs(&steps(), &at_map, &a_dir, &at_map_too, &b_dir),
+            None
+        );
+    }
+
+    #[test]
+    fn compare_runs_flags_differing_cells_and_hpwl_and_agrees_otherwise() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+        for d in [&a_dir, &b_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let a = outcome(None, Some(100), Some(1.0));
+        let b = outcome(None, Some(101), Some(1.0));
+        assert_eq!(
+            compare_runs(&steps(), &a, &a_dir, &b, &b_dir),
+            Some("cells differ: Some(100) at 1 thread, Some(101) at N".to_owned())
+        );
+        let b = outcome(None, Some(100), Some(2.0));
+        assert_eq!(
+            compare_runs(&steps(), &a, &a_dir, &b, &b_dir),
+            Some("HPWL differs: Some(1.0) dbu at 1 thread, Some(2.0) dbu at N".to_owned())
+        );
+        let b = outcome(None, Some(100), Some(1.0));
+        assert_eq!(compare_runs(&steps(), &a, &a_dir, &b, &b_dir), None);
     }
 }
