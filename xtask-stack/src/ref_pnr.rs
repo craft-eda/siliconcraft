@@ -197,6 +197,8 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
             id,
         )?,
     };
+    let dir =
+        std::path::absolute(&dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let kept = |name: &str| dir.join(name);
     let (netlist, sdc, def) = (
         kept(crate::pulp::pnr::KEPT_NETLIST),
@@ -567,8 +569,8 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         (Some(id), ..) => variant_job(root, id, o.kit, o.run_dir.as_deref())?,
         (None, Some(name), ..) => pinned_job(root, name)?,
         (None, None, Some(netlist), Some(sdc), Some(top)) => Job {
-            netlist: netlist.clone(),
-            sdc: sdc.clone(),
+            netlist: std::path::absolute(netlist)?,
+            sdc: std::path::absolute(sdc)?,
             top: top.clone(),
             design: None,
             slug: top.clone(),
@@ -995,5 +997,36 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("floorplan.x=1"), "{e}");
+    }
+
+    /// OpenROAD runs in another folder, so every path in its script is absolute; a relative
+    /// `--run-dir` is resolved first. A mutation that drops `std::path::absolute` fails this.
+    #[test]
+    fn a_relative_run_dir_gives_absolute_paths_in_the_job() {
+        let root = crate::xtask_dir().join("..");
+        let tmp = tempfile::tempdir_in(".").unwrap();
+        let dir = tmp.path();
+        for n in [
+            crate::pulp::pnr::KEPT_NETLIST,
+            crate::pulp::pnr::KEPT_SDC,
+            crate::pulp::pnr::KEPT_DEF,
+        ] {
+            std::fs::write(dir.join(n), "x").unwrap();
+        }
+        std::fs::write(dir.join(crate::pulp::pnr::KEPT_FLOORPLAN), RECORD).unwrap();
+        let rel = dir
+            .strip_prefix(std::env::current_dir().unwrap())
+            .unwrap_or(dir);
+        assert!(rel.is_relative(), "{}", rel.display());
+        let manifest = std::fs::read_to_string(root.join(crate::pulp::manifest::MANIFEST)).unwrap();
+        let id = crate::pulp::manifest::Manifest::parse(&manifest)
+            .unwrap()
+            .variant[0]
+            .id
+            .clone();
+        let job = variant_job(&root, &id, Kit::Sky130, Some(rel)).unwrap();
+        for p in [&job.netlist, &job.sdc, job.sc_def.as_ref().unwrap()] {
+            assert!(p.is_absolute(), "{}", p.display());
+        }
     }
 }
