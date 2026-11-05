@@ -4,7 +4,7 @@ title: Incremental timing
 
 ## Decision
 
-A timer follows the epochs of its database. After an edit it marks what changed and computes again only what a reader needs, and every value it gives is bit for bit the value of a full update of the same design. The scheme is the timer's own formulation, written for this code: no held source describes it (see "Evidence").
+A timer follows the epochs of its database. After an edit it marks what changed and computes again only what a reader needs, and every value it gives is bit for bit the value of a full update of the same design. The principle is published: propagate changes in level order and stop where a value does not change [@alpern90], so that the work follows the size of the change [@rr96]. The scheme itself (change log, spare slots, tag order, cone evaluation) is the timer's own formulation, written for this code (see "Evidence").
 
 ### What changed: the change log
 
@@ -125,7 +125,21 @@ flowchart TD
 
 ## Evidence
 
-**Sources.** No held text describes this scheme, so none is cited for it. Related work, not held, not read for this code and not used as a source: the incremental update of OpenTimer v2 [@opentimer2] and the incremental timing contest TAU 2015 [@tau15].
+**Sources.** What was read, and what it gives this design:
+
+- Alpern et al. [@alpern90] pose the incremental circuit value problem (new gate values after a change of a circuit's parameters or topology, as in timing analysis) and give an algorithm whose cost depends on the size of the change, not of the circuit, with a priority order of the nodes kept up to date. Read: the abstract. We take the principle (recompute in level order, from the changed nodes) and not their algorithm.
+- Ramalingam and Reps [@rr96] measure an incremental algorithm against the size of the change of input plus the change of output, and call it bounded if its cost is a function of that size only. Read: the abstract. We take the measure: a sync costs in proportion to the vertices it marks and the vertices whose value changes. Early stop on equal bits is what keeps the second part small. We do not claim the timer is bounded in their sense.
+- Pearce and Kelly [@pk06] keep a topological order of a DAG under edge insertions and deletions, and are fastest on sparse graphs. Read: the abstract. They are the published form of keeping levels under edits; the timer does not use their algorithm. It gives new pins spare slots of their levels and checks the tag order after a patch (see "Topology edits").
+- OpenTimer v2 [@opentimer2], read in full for its incremental part (sections on design modifiers and graph-based analysis). A modifier names frontier pins; the forward cone of each frontier pin, and then the backward cone of every pin in it, are the pins to update; a net with new parasitics adds the root of its RC network to the frontier; a full update puts all pins in the frontier; operations are queued and run when a query needs them. This matches our marking of pins, the lazy reads and the per-net wire rebuild. It differs in two ways: its cones are the maximum region, while we stop where bits are equal, and it gives no equality guarantee against a full update, which our design states and checks (`timing.check_full`).
+- The TAU 2015 contest [@tau15] sets the task: edit a design, then query timing, with incremental CPPR. Read: the title and the description of the contest, not the benchmarks or the entries. It is cited for the problem only.
+
+No held text describes the change log, the spare slots, the tag order rule or the evaluation of a move on a cone; these are our own, and the tests below decide their correctness, not a source.
+
+**Measurements** (16 threads on a shared host with 8 cores; the load average is given with each):
+
+- `opt.buffer` repair on `snitch_cluster.minimal` replays four rounds and a final clean check, each with a timer built again (the edits move pins of module instances between flat nets, so no round is patched). Each build with the first full update takes 11.2 s wall at 16 threads and 88 to 90 s at 1 thread. Five builds are 56 s of 159 s wall at 16 threads (35 percent) and about 448 s of 948 s at 1 thread (47 percent). The design rule check, the hierarchy index and the classification are each under 2 percent of a round. Peak RSS is 2.7 GiB. `pulp_c910.default` takes 170 s wall and 1700 s CPU at 16 threads. These numbers are the cost that patching a topology edit removes; round 1 (162 034 dirty instances) stays a full build.
+- `synth-1m` (1 000 000 cells, 2 870 683 pins; `cargo xtask bench timing --design synth-1m --repeat 3`, load 8.9 before and 8.6 after): the median insertion is 68.6 ms, the removal 108.0 ms, the resize 1.09 ms and `Timer::evaluate` 1.16 ms, with 73 topology edits patched and no rebuild, at 363.9 bytes per pin. A full update of the same design takes 5.3 s in estimate mode. A topology edit is therefore about 60 to 100 times a resize and linear in the graph (see [Timing speed](/design/timing/timing-speed/)).
+
 **Crates** (checked on 2026-10-28): `salsa` 0.28.5 (Apache-2.0 OR MIT) memoises queries by their inputs; a query per vertex would cost a map lookup and a dependency record per vertex and would not keep the level arrays and their single writers. `adapton` 0.3.31 is MPL-2.0. Neither is used.
 
 **Tests** (`tests/it/incremental.rs`, `src/incr/tests.rs`, `src/incr/edit_tests.rs`, `sc-db` `db::tests`; sky130 cells, fixed seeds):
@@ -147,6 +161,9 @@ flowchart TD
 
 ## Revisit when
 
+- a new published scheme for incremental timing, or a reading of the parts of [@alpern90], [@rr96] and [@pk06] beyond their abstracts, gives a bound or a level upkeep that is better than the spare slots and the tag order check;
+- the rebuilds of a repair run are no longer the flat-net splits and merges of module instance pins that the measurements show (a different design class, or punching of ports in every round), or the timer builds stay below a tenth of a repair round;
+- the cost of a topology edit on `synth-1m` stays linear in the graph after the patch is made local, or the median insertion is no longer more than ten times a resize;
 - `Timer::cone_stats` on an optimisation run, with its truncated samples read apart, shows cones that disagree with the commit on the endpoints they reached, or the cones of buffer moves differ from the commits often enough that the overlay needs the levels of the vertices behind the buffer;
 - a datapath source exists (then `Move::SwapCandidate` is evaluated, not `TIM0604`);
 - the edit trace of an optimisation loop shows readers further back than the measured `CHANGE_LOG_LEN`, buffer insertions that use more spare slots than `timing.level_spare` gives, or passes that slow down under the overflow that `timing.overflow_rebuild` allows (both are `proposed`: the trace of the speed page does not tell their values apart);

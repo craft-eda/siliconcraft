@@ -487,9 +487,42 @@ year = 2015
 doi = "10.1109/iccad.2015.7372664"
 
 [opentimer2]
-authors = ["T.-W. Huang", "et al."]
-venue = "IEEE TCAD"
+authors = ["Tsung-Wei Huang", "Guannan Guo", "Chun-Xun Lin", "Martin D. F. Wong"]
+title = "OpenTimer v2: A New Parallel Incremental Timing Analysis Engine"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "40"
+pages = "776-789"
 year = 2021
+doi = "10.1109/tcad.2020.3007319"
+
+[alpern90]
+authors = [
+  "Bowen Alpern",
+  "Roger Hoover",
+  "Barry K. Rosen",
+  "Peter F. Sweeney",
+  "F. Kenneth Zadeck",
+]
+title = "Incremental evaluation of computational circuits"
+venue = "SODA"
+year = 1990
+
+[rr96]
+authors = ["G. Ramalingam", "Thomas Reps"]
+title = "On the computational complexity of dynamic graph problems"
+venue = "Theoretical Computer Science"
+volume = "158"
+pages = "233-277"
+year = 1996
+doi = "10.1016/0304-3975(95)00079-8"
+
+[pk06]
+authors = ["David J. Pearce", "Paul H. J. Kelly"]
+title = "A dynamic topological sort algorithm for directed acyclic graphs"
+venue = "ACM Journal of Experimental Algorithmics"
+volume = "11"
+year = 2006
+doi = "10.1145/1187436.1210590"
 
 # Logic, SAT and compilers
 
