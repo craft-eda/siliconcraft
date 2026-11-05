@@ -282,18 +282,54 @@ fn a_ring_through_a_flop_is_no_loop_but_a_ring_of_gates_is() {
 
 #[test]
 fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
-    // Two flops with both clear and preset (EQV0338), each used twice.
+    // Every sky130 hd cell builds, so the two cells that cannot be built come from a small
+    // library: clear and preset both active hold the register (`N`, EQV0338), and a read
+    // second state variable that must hold its own `L` (EQV0343). Each is used twice.
+    let text = r#"library (t) {
+  cell (FFN) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : N; clear_preset_var2 : N; }
+  }
+  cell (FFLL) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : L; clear_preset_var2 : L; }
+  }
+}"#;
+    let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+    let cells = from_liberty(&lib).unwrap();
+    let deps = CellDeps::from_liberty(&lib);
     let src = "module t (clk, d, r, s, q1, q2, q3, q4); input clk, d, r, s; output q1, q2, q3, q4;
-        sky130_fd_sc_hd__dfbbp_1 u1 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q1));
-        sky130_fd_sc_hd__dfbbp_1 u2 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q2));
-        sky130_fd_sc_hd__dfbbn_1 u3 (.CLK_N(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q3));
-        sky130_fd_sc_hd__dfbbn_1 u4 (.CLK_N(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q4)); endmodule";
-    let d = map(src, "t").unwrap_err();
-    let got: Vec<(&str, bool)> = d
+        FFN u1 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q1));
+        FFN u2 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q2));
+        FFLL u3 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q3));
+        FFLL u4 (.CLK(clk), .D(d), .RB(r), .SB(s), .Q(q4)); endmodule";
+    let d = map_netlist_with(&parse(src), "t", &cells, &deps, &Rules::exact()).unwrap_err();
+    let got: Vec<(&str, bool, bool)> = d
         .iter()
-        .map(|d| (d.code().as_str(), d.message.contains("dfbbp_1")))
+        .map(|d| {
+            (
+                d.code().as_str(),
+                d.message.contains("`FFN`"),
+                d.message.contains("`FFLL`"),
+            )
+        })
         .collect();
-    assert_eq!(got, [("EQV0338", true), ("EQV0338", false)], "{d:?}");
+    assert_eq!(
+        got,
+        [("EQV0338", true, false), ("EQV0343", false, true)],
+        "{d:?}"
+    );
 }
 
 #[test]
