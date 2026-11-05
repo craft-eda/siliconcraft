@@ -309,6 +309,8 @@ fn unreachable_source_is_tim0271() {
     let src = crate::source::netlist::NetlistSource::new(&snap).unwrap();
     let e = Timer::with_source(
         Box::new(src),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &cons,
         &knobs(),
@@ -1101,7 +1103,7 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     cons.add_constraints("t.sdc", crate::timer::tests::parse(TOGGLE_SDC).cmds)
         .unwrap();
     let _ = cons.commit("sdc");
-    let (mut t, _) = Timer::from_db(
+    let (mut t, _) = Timer::from_db_committed(
         &db,
         &k,
         &crate::knobs::WireKnobs::default(),
@@ -1127,10 +1129,10 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     )
     .unwrap();
     let _ = x.commit("move");
-    t.sync(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0);
     let fresh = |db: &sc_db::Db| {
-        let (mut f, _) = Timer::from_db(
+        let (mut f, _) = Timer::from_db_committed(
             db,
             &k,
             &crate::knobs::WireKnobs::default(),
@@ -1161,7 +1163,7 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     let mut x = db.begin();
     x.connect(pin_ck, Some(n_b1)).unwrap();
     let _ = x.commit("rewire");
-    t.sync(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
     assert!(t.incr_stats().rebuilds > before);
     let y = at(&mut t, "u_b2/Y");
     assert!(!t.clock_net().is_member(y));

@@ -163,6 +163,8 @@ impl TimerModel<'_> {
 /// What a net is read from.
 pub(super) struct Source<'a> {
     pub timer: &'a Timer,
+    /// The positions the timer was built at: the trial overlay or the committed placement.
+    pub at: &'a dyn sc_db::PlacementView,
     pub hier: &'a Hier<'a>,
     pub design: &'a Design,
     pub libs: &'a LibSet,
@@ -267,7 +269,7 @@ impl Source<'_> {
         for seg in &job.segs.segs {
             let mut sinks = Vec::with_capacity(seg.sinks.len());
             for &p in &seg.sinks {
-                let pin = t.leaf_pin(p).ok_or_else(|| {
+                let pin = t.leaf_pin(p, self.at).ok_or_else(|| {
                     Diagnostic::new(
                         PIN_UNPLACED,
                         format!(
@@ -293,14 +295,18 @@ impl Source<'_> {
                 let open_out = pe.link == Link::Open
                     && d.top == Some(seg.module)
                     && *d.ports.dir.get(pe.port.raw()) == PortDir::Output;
-                port_loads.push(match t.top_port(pe.port) {
+                port_loads.push(match t.top_port(pe.port, self.at) {
                     Some((_, cap)) if open_out => (cap, 1.0),
                     _ => (0.0, 0.0),
                 });
             }
             let entry_at = match seg.entry {
-                Entry::Driver(p) => place("the driver pin", t.leaf_pin(p).and_then(|l| l.at))?,
-                Entry::TopPort(p) => place("the input port", t.top_port(p).and_then(|l| l.0))?,
+                Entry::Driver(p) => {
+                    place("the driver pin", t.leaf_pin(p, self.at).and_then(|l| l.at))?
+                }
+                Entry::TopPort(p) => {
+                    place("the input port", t.top_port(p, self.at).and_then(|l| l.0))?
+                }
                 _ => sc_opt::cluster::centroid(sinks.iter().map(|s| s.at)),
             };
             segments.push(SegInput {
@@ -318,7 +324,7 @@ impl Source<'_> {
         }
         let driver = match job.segs.driver() {
             Entry::Driver(p) => {
-                let pin = t.leaf_pin(p).ok_or_else(|| {
+                let pin = t.leaf_pin(p, self.at).ok_or_else(|| {
                     Diagnostic::new(
                         PIN_UNPLACED,
                         format!(

@@ -23,3 +23,85 @@ fn manifest_dir() -> &'static str {
         })
     })
 }
+
+thread_local! {
+    /// The estimator of each timer `from_db` made, by estimator ID, so every sync of a timer
+    /// gets the estimator it was built with, as an optimiser holds it.
+    static PARAS: std::cell::RefCell<std::collections::BTreeMap<u64, sc_timing::Estimator>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The estimator the cursor of `t` names, or a new one when it has none.
+fn take_para(t: &sc_timing::Timer) -> sc_timing::Estimator {
+    t.para_cursor()
+        .and_then(|(id, _)| PARAS.with(|m| m.borrow_mut().remove(&id)))
+        .unwrap_or_default()
+}
+
+fn put_para(p: sc_timing::Estimator) {
+    PARAS.with(|m| m.borrow_mut().insert(p.id(), p));
+}
+
+/// Tests: a timer on the committed placement of its database, with the estimator it was
+/// built with (`from_db`).
+pub(crate) trait Committed {
+    /// [`sc_timing::Timer::sync`] on the committed placement of `db`.
+    fn sync_db(
+        &mut self,
+        db: &sc_db::Db,
+        job: &sc_kernel::Job,
+    ) -> Result<(), sc_api::diag::Diagnostic>;
+    /// [`sc_timing::Timer::evaluate`] on the committed placement of `db`.
+    fn evaluate_db(
+        &mut self,
+        db: &sc_db::Db,
+        mv: &sc_timing::Move,
+        limit: u32,
+        job: &sc_kernel::Job,
+    ) -> Result<sc_timing::Delta, sc_api::diag::Diagnostic>;
+}
+
+impl Committed for sc_timing::Timer {
+    fn sync_db(
+        &mut self,
+        db: &sc_db::Db,
+        job: &sc_kernel::Job,
+    ) -> Result<(), sc_api::diag::Diagnostic> {
+        let snap = db.snapshot();
+        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let mut p = take_para(self);
+        let r = self.sync(db, &at, &mut p, job);
+        put_para(p);
+        r
+    }
+
+    fn evaluate_db(
+        &mut self,
+        db: &sc_db::Db,
+        mv: &sc_timing::Move,
+        limit: u32,
+        job: &sc_kernel::Job,
+    ) -> Result<sc_timing::Delta, sc_api::diag::Diagnostic> {
+        let snap = db.snapshot();
+        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let mut p = take_para(self);
+        let r = self.evaluate(mv, limit, &at, &mut p, job);
+        put_para(p);
+        r
+    }
+}
+
+/// Tests: [`sc_timing::Timer::from_db`] on the committed placement of `db`.
+pub(crate) fn from_db(
+    db: &sc_db::Db,
+    knobs: &sc_timing::TimingKnobs,
+    wire: &sc_timing::WireKnobs,
+    job: &sc_kernel::Job,
+) -> Result<(sc_timing::Timer, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+    let snap = db.snapshot();
+    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let mut p = sc_timing::Estimator::new();
+    let r = sc_timing::Timer::from_db(db, &at, &mut p, knobs, wire, job);
+    put_para(p);
+    r
+}

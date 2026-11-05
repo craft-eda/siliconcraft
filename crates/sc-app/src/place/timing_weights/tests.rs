@@ -688,7 +688,12 @@ fn assert_pin_locations(ctx: &Ctx) -> usize {
         let pin = SrcPin(u32::try_from(p).unwrap());
         // A pin on no net is not in the model and has no location in the buffer.
         if let Some(at) = w.buf.get(pin) {
-            assert_eq!(Some(at), src.location(pin), "pin {p}");
+            let placed = sc_db::DesignPlacement::new(&snap);
+            assert_eq!(
+                Some(at),
+                src.location(pin, &sc_timing::para::Placed::of(&placed)),
+                "pin {p}"
+            );
             seen += 1;
         }
     }

@@ -224,7 +224,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
         mv: Move::Nothing,
         inst: None,
     };
-    let Some(ns) = tm.net_stage(v.net) else {
+    let Some(ns) = tm.net_stage(v.net, env.source.at) else {
         return Ok(p);
     };
     let lumped = env.logical || !tm.has_wire_model();
@@ -501,9 +501,15 @@ pub(super) fn repair(
                 "the design has no library set",
             ));
         };
+        let overlay = st.overlay.clone();
+        let committed = sc_db::DesignPlacement::new(&snap);
+        let at: &dyn sc_db::PlacementView = match &overlay {
+            Some(o) => &**o,
+            None => &committed,
+        };
         let (mut tm, timer_notes) = timer(
             &snap,
-            st.overlay.clone(),
+            at,
             inp.tk,
             inp.wk,
             inp.hk,
@@ -557,6 +563,7 @@ pub(super) fn repair(
         let hier = Hier::new(design, libs)?;
         let source = Source {
             timer: &tm,
+            at,
             hier: &hier,
             design,
             libs,

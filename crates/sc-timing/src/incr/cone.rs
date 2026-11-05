@@ -59,16 +59,19 @@ use crate::codes::{MOVE_NO_DATAPATH, MOVE_SHAPE, MOVE_TAGS, MOVE_UNUSABLE};
 use crate::delay::{ArcModel, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
+use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::fwd::{cell_hop, eval, id_row, sink_hop, slots};
-use crate::prop::wire::{HypoPin, NetWire, WireIn, hypothetical_net, sink_caps};
+use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
 use crate::source::netlist::NetlistSource;
 use crate::source::{PinKind, SrcPin};
 use crate::timer::{Timer, invariant, net_load, sinks_load};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::Fallback;
+use sc_db::PlacementView;
 use sc_steiner::Lut;
+use std::sync::Arc;
 
 /// A change to the design that an optimiser asks the timer to judge before it commits it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -174,10 +177,11 @@ struct Journal {
     models: Vec<(usize, ArcModel)>,
     info: Vec<(usize, VInfo)>,
     loads: Vec<(usize, NetLoad)>,
-    wire: Vec<(usize, Option<NetWire>)>,
+    wire: Vec<(usize, Option<Arc<NetWire>>)>,
     fallbacks: Option<Vec<(u32, Fallback)>>,
-    /// The masters the source reads, which a resize changes for the locations of the pins.
-    masters: Vec<(InstId, MasterRef)>,
+    /// The scratch masters of the estimator, which a resize sets for the locations of the
+    /// pins, as they were.
+    masters: Vec<(InstId, Option<MasterRef>)>,
 }
 
 /// The values of one vertex before the cone wrote them.
@@ -220,13 +224,14 @@ struct Raw {
 /// Puts the journal back when it is dropped, so a panic in a cone leaves the timer as it was.
 struct Restore<'a> {
     t: &'a mut Timer,
+    para: &'a mut Estimator,
     j: Journal,
 }
 
 impl Drop for Restore<'_> {
     fn drop(&mut self) {
         let j = std::mem::take(&mut self.j);
-        self.t.restore(j);
+        self.t.restore(j, self.para);
     }
 }
 
@@ -272,17 +277,27 @@ impl Timer {
     /// the move cut at `cone_limit` vertices (in the order of level, then source pin). The
     /// timer is brought up to date first; its values, tables and caches are as they were when
     /// this returns, error or not. The move is kept (with its answer) until the next sync, for
-    /// [`Timer::cone_stats`].
+    /// [`Timer::cone_stats`]. The wire models of the move are at the positions of `placement`
+    /// (the one of the last sync) with the scratch masters of `para`, which are put back too;
+    /// they are scratch models: nothing of the estimator's entries changes.
     ///
     /// Charges `job` one unit per vertex of the cone, before the vertex is computed.
     ///
     /// # Errors
     /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0605` for a resize to a cell of another
     /// shape; `TIM0606` for a move that names an instance, net, pin or cell it cannot use;
-    /// `TIM0607` when the move changes the tags of a vertex; `TIM0401` for a pin of a changed
+    /// `TIM0607` when the move changes the tags of a vertex; `TIM0610` with a wire model for a
+    /// placement other than the one of the timer's last build or sync; `TIM0401` for a pin of a changed
     /// net without a location under `timing.wire = steiner`; the errors of [`Timer::update`];
     /// `KRN0002` or `KRN0003` from the job.
-    pub fn evaluate(&mut self, mv: &Move, cone_limit: u32, job: &Job) -> Result<Delta, Diagnostic> {
+    pub fn evaluate(
+        &mut self,
+        mv: &Move,
+        cone_limit: u32,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<Delta, Diagnostic> {
         if let Move::SwapCandidate { region, candidate } = mv {
             return Err(Diagnostic::new(
                 MOVE_NO_DATAPATH,
@@ -292,13 +307,29 @@ impl Timer {
                 ),
             ));
         }
+        // Without a wire model no position is read, so any placement gives the same answer.
+        if self.wire.is_some() && self.place_at != Some((placement.id(), placement.version())) {
+            return Err(Diagnostic::new(
+                crate::codes::EVAL_PLACEMENT,
+                format!(
+                    "the move is evaluated at placement {} version {}; the timer is at {}",
+                    placement.id(),
+                    placement.version(),
+                    self.place_at
+                        .map_or("no placement".to_owned(), |(i, v)| format!(
+                            "placement {i} version {v}"
+                        ))
+                ),
+            ));
+        }
         self.update(job)?;
         let run = {
             let mut g = Restore {
                 t: self,
+                para,
                 j: Journal::default(),
             };
-            g.t.run_cone(mv, cone_limit, job, &mut g.j)
+            g.t.run_cone(mv, cone_limit, placement, g.para, job, &mut g.j)
             // Dropped here, error or not: the journal is put back.
         };
         let raw = run?;
@@ -367,21 +398,26 @@ impl Timer {
         &mut self,
         mv: &Move,
         limit: u32,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         job: &Job,
         j: &mut Journal,
     ) -> Result<Raw, Diagnostic> {
         let (seeds, ends, hop) = match mv {
-            Move::Resize { inst, to } => match self.prepare_resize(*inst, *to, j)? {
-                Some((seeds, ends)) => (seeds, ends, None),
-                None => return Ok(Raw::default()),
-            },
+            Move::Resize { inst, to } => {
+                match self.prepare_resize(*inst, *to, placement, para, j)? {
+                    Some((seeds, ends)) => (seeds, ends, None),
+                    None => return Ok(Raw::default()),
+                }
+            }
             Move::Buffer {
                 net,
                 cell,
                 sinks,
                 at,
             } => {
-                let (seeds, hop) = self.prepare_buffer(*net, *cell, sinks, *at, j)?;
+                let (seeds, hop) =
+                    self.prepare_buffer(*net, *cell, sinks, *at, &para.placed(placement), j)?;
                 (seeds, BTreeSet::new(), Some(hop))
             }
             Move::SwapCandidate { .. } => return Err(invariant("a swap reached the cone")),
@@ -397,6 +433,8 @@ impl Timer {
         &mut self,
         inst: InstId,
         to: LibCellId,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         j: &mut Journal,
     ) -> Result<Option<Touched>, Diagnostic> {
         let bad = |m: String| Diagnostic::new(MOVE_UNUSABLE, m);
@@ -490,17 +528,15 @@ impl Timer {
             seeds.extend(self.graph.nets.sinks.row(ni).iter().copied());
         }
         // The pins of the new cell are elsewhere in the cell, and the wire model reads where.
-        if let Some(nl) = self.src.as_netlist_mut() {
-            let old = nl.swap_master(inst, MasterRef::LibCell(to));
-            j.masters.push((inst, old));
-        }
+        let old = para.swap_master(inst, Some(MasterRef::LibCell(to)));
+        j.masters.push((inst, old));
         if let Some(m) = &self.wire {
             j.fallbacks = Some(m.fallbacks.clone());
             for &net in &list {
                 j.wire.push((net as usize, m.nets[net as usize].clone()));
             }
         }
-        self.rebuild_wire(&list)?;
+        self.scratch_wire(&list, placement, para)?;
         Ok(Some((seeds, ends)))
     }
 
@@ -517,6 +553,7 @@ impl Timer {
         cell: LibCellId,
         sinks: &[PinId],
         at: Point,
+        placed: &Placed<'_>,
         j: &mut Journal,
     ) -> Result<(BTreeSet<u32>, Hop), Diagnostic> {
         let bad = |m: String| Diagnostic::new(MOVE_UNUSABLE, m);
@@ -650,25 +687,11 @@ impl Timer {
                 .as_ref()
                 .ok_or_else(|| invariant("a wire model without its context"))?;
             let lut = Lut::load()?;
-            let w = WireIn {
-                graph: &self.graph,
-                lib: &self.lib,
-                clk: &self.clk,
-                info: &self.info,
-                res: &self.res,
-                src: &*self.src,
-                names,
-                unit: &ctx.unit,
-                clock_unit: &ctx.clock_unit,
-                dbu_per_um: ctx.dbu_per_um,
-                knobs: ctx.knobs,
-                lut,
-                hfn: self.hfn.as_ref(),
-            };
+            let w = self.wire_in(ctx, lut, *placed);
             let pin = |v: u32, cap: [f64; 2]| {
                 let s = self.graph.vertex_src[v as usize];
                 HypoPin {
-                    at: self.src.location(s),
+                    at: self.src.location(s, placed),
                     id: s.0,
                     name: names.pin(s),
                     cap,
@@ -716,13 +739,13 @@ impl Timer {
                     // The buffer input sits at `buf_ix` among the sinks in front of it.
                     let at = k + usize::from(k >= buf_ix);
                     for rf in Rf::ALL {
-                        elmore[rf.idx()][i] = f.elmore[rf.idx()][at];
+                        elmore[rf.idx()][i] = f.elmore(rf)[at];
                     }
                     k += 1;
                 }
             }
             j.wire.push((ni, model.nets[ni].clone()));
-            model.nets[ni] = Some(NetWire { pi: f.pi, elmore });
+            model.nets[ni] = Some(Arc::new(NetWire::new(f.pi, elmore)));
         }
         let mut seeds: BTreeSet<u32> = BTreeSet::new();
         seeds.insert(driver);
@@ -1019,7 +1042,7 @@ impl Timer {
     }
 
     /// Puts back what a cone wrote and what its patch changed, newest first.
-    fn restore(&mut self, j: Journal) {
+    fn restore(&mut self, j: Journal, para: &mut Estimator) {
         for s in j.verts.into_iter().rev() {
             self.vals.arrival[s.lo * 4..s.lo * 4 + s.arrival.len()].copy_from_slice(&s.arrival);
             self.vals.slew[s.v * 4..s.v * 4 + 4].copy_from_slice(&s.slew);
@@ -1028,9 +1051,7 @@ impl Timer {
             }
         }
         for (inst, old) in j.masters.into_iter().rev() {
-            if let Some(nl) = self.src.as_netlist_mut() {
-                nl.swap_master(inst, old);
-            }
+            para.swap_master(inst, old);
         }
         for (m, old) in j.models.into_iter().rev() {
             self.graph.models[m] = old;

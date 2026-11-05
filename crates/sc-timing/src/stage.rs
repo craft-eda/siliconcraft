@@ -14,11 +14,12 @@ use sc_db::library::{ArcKind as LibArcKind, Sense};
 use sc_steiner::Lut;
 
 use crate::delay::calc;
+use crate::para::{HypoPin, Placed, hypothetical_net};
 use crate::prop::fwd::sink_hop;
-use crate::prop::wire::{HypoPin, WireIn, hypothetical_net};
 use crate::source::SrcPin;
 use crate::timer::Timer;
 use crate::types::{El, Rf, VertexId};
+use sc_db::PlacementView;
 
 /// A sink of a stage.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,23 +88,24 @@ pub struct NetStage {
 }
 
 impl Timer {
-    /// The driver and the sinks of net `n` of the graph, as a stage. `None` when nothing drives
-    /// the net.
+    /// The driver and the sinks of net `n` of the graph, as a stage, at the positions of
+    /// `placement`. `None` when nothing drives the net.
     #[must_use]
-    pub fn net_stage(&self, n: u32) -> Option<NetStage> {
+    pub fn net_stage(&self, n: u32, placement: &dyn PlacementView) -> Option<NetStage> {
+        let placed = Placed::of(placement);
         let d = self.graph.nets.driver[n as usize];
         if d == crate::graph::NONE {
             return None;
         }
         let di = self.info[d as usize];
         let dsrc = self.graph.vertex_src[d as usize];
-        let at = self.src.location(dsrc);
+        let at = self.src.location(dsrc, &placed);
         let driver = di.cell.map(|c| (PinId::new(dsrc.0), c, di.pin));
         let mut sinks = Vec::new();
         for &s in self.graph.nets.sinks.row(n as usize) {
             let i = self.info[s as usize];
             let src = self.graph.vertex_src[s as usize];
-            let loc = self.src.location(src);
+            let loc = self.src.location(src, &placed);
             let cap_ff = match i
                 .cell
                 .and_then(|c| self.lib.pins_of(c).get(usize::from(i.pin)))
@@ -184,10 +186,11 @@ impl Timer {
         })
     }
 
-    /// The location, input capacitance and fanout load of the pin `pin` of a leaf cell of the
-    /// design. `None` when the pin is not a vertex of the graph or has no library pin.
+    /// The location (at the positions of `placement`), input capacitance and fanout load of the
+    /// pin `pin` of a leaf cell of the design. `None` when the pin is not a vertex of the graph
+    /// or has no library pin.
     #[must_use]
-    pub fn leaf_pin(&self, pin: PinId) -> Option<LeafPin> {
+    pub fn leaf_pin(&self, pin: PinId, placement: &dyn PlacementView) -> Option<LeafPin> {
         let s = SrcPin(pin.raw());
         let v = self.graph.vertex(s)?;
         let i = self.info[v as usize];
@@ -196,7 +199,7 @@ impl Timer {
         Some(LeafPin {
             cell,
             lib_pin: i.pin,
-            at: self.src.location(s),
+            at: self.src.location(s, &Placed::of(placement)),
             cap_ff: rec.cap_ff[0].max(rec.cap_ff[1]),
             fanout_load: rec.limits.fanout_load.map(|l| l.value),
             vertex: v,
@@ -234,10 +237,14 @@ impl Timer {
         })
     }
 
-    /// The location of the pin of top-level port `port` (an I/O pin of the placement) and the
+    /// The location of the pin of top-level port `port` (an I/O pin of `placement`) and the
     /// load the constraints put on it (`set_load`), in fF.
     #[must_use]
-    pub fn top_port(&self, port: PortId) -> Option<(Option<Point>, f64)> {
+    pub fn top_port(
+        &self,
+        port: PortId,
+        placement: &dyn PlacementView,
+    ) -> Option<(Option<Point>, f64)> {
         let nl = self.src.as_netlist()?;
         let s = SrcPin(nl.pin_base() + port.raw());
         let v = self.graph.vertex(s)?;
@@ -246,7 +253,7 @@ impl Timer {
             .out_load
             .binary_search_by_key(&VertexId(v), |l| l.0)
             .map_or(0.0, |k| self.res.out_load[k].1[El::Late.idx()]);
-        Some((self.src.location(s), load))
+        Some((self.src.location(s, &Placed::of(placement)), load))
     }
 
     /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
@@ -333,21 +340,7 @@ impl Timer {
         let wire = match (&self.wire_ctx, lumped) {
             (Some(ctx), false) => {
                 let lut = Lut::load()?;
-                let w = WireIn {
-                    graph: &self.graph,
-                    lib: &self.lib,
-                    clk: &self.clk,
-                    info: &self.info,
-                    res: &self.res,
-                    src: &*self.src,
-                    names: self.src.names(),
-                    unit: &ctx.unit,
-                    clock_unit: &ctx.clock_unit,
-                    dbu_per_um: ctx.dbu_per_um,
-                    knobs: ctx.knobs,
-                    lut,
-                    hfn: None,
-                };
+                let env = ctx.env(lut);
                 let drv = HypoPin {
                     at: Some(at),
                     id: 0,
@@ -364,7 +357,7 @@ impl Timer {
                         cap: [s.cap_ff; 2],
                     })
                     .collect();
-                Some(hypothetical_net(&w, "the stage", &drv, &pins)?.0)
+                Some(hypothetical_net(&env, "the stage", &drv, &pins)?.0)
             }
             _ => None,
         };

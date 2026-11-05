@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, PortId};
 
+use crate::{Design, PlaceStatus};
+
 /// One placement row of the overlay: the fields of a database row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayRow {
@@ -35,7 +37,7 @@ pub struct OverlayRow {
 }
 
 /// One I/O pin of the overlay.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct OverlayPin {
     /// The top-module port.
     pub port: PortId,
@@ -73,8 +75,11 @@ static NEXT_VIEW_ID: AtomicU64 = AtomicU64::new(0);
 /// the version it last saw asks [`Self::moved_since`] for what to rederive. Same idiom as
 /// `Db::changes_since`. A cursor on a view matches only when [`Self::id`] and the version
 /// both match.
-pub trait PlacementView {
-    /// A number that no other placement view of this process has.
+///
+/// `Send + Sync`: readers look positions up from parallel work.
+pub trait PlacementView: Send + Sync {
+    /// A number that no other placement view of this process has (the committed placement of
+    /// one database is one placement: see [`DesignPlacement::of`]).
     fn id(&self) -> u64;
     /// The version: zero for a new view, and one more for each move.
     fn version(&self) -> u64;
@@ -84,6 +89,11 @@ pub trait PlacementView {
     fn moved_since(&self, since: u64) -> Option<Vec<InstId>>;
     /// The place of instance `i`, if it has one.
     fn inst_place(&self, i: InstId) -> Option<OverlayPlace>;
+    /// The I/O pin of top-module port `p`, if it has one.
+    fn io_pin(&self, p: PortId) -> Option<OverlayPin>;
+    /// The `generation` of the design the view is of: compaction renumbers instances, so a
+    /// view of another generation names other instances.
+    fn generation(&self) -> u32;
 }
 
 /// Die, rows, I/O pins and instance places held outside the committed design.
@@ -265,6 +275,127 @@ impl PlacementView for PlacementOverlay {
     fn inst_place(&self, i: InstId) -> Option<OverlayPlace> {
         PlacementOverlay::inst_place(self, i)
     }
+
+    fn io_pin(&self, p: PortId) -> Option<OverlayPin> {
+        PlacementOverlay::io_pin(self, p).copied()
+    }
+
+    fn generation(&self) -> u32 {
+        self.generation
+    }
+}
+
+/// The ID bit of the committed placement of a database: views of the database have the
+/// database ID with this bit, overlays count up from 0 and never reach it.
+const COMMITTED: u64 = 1 << 63;
+
+/// The committed placement of a design snapshot as a [`PlacementView`]: the instance columns
+/// (an instance with status `Unplaced` has no place) and the first placed I/O pin of each port.
+///
+/// Its version is the epoch of the snapshot and it reports no moves: the moves of a committed
+/// placement are in the change log of the database (`Db::changes_since`), which a reader of
+/// both reads anyway. Memory: one 4-byte slot per port; the design is borrowed.
+#[derive(Debug)]
+pub struct DesignPlacement<'a> {
+    id: u64,
+    design: &'a Design,
+    version: u64,
+    /// The first placed I/O pin row of each port, or `u32::MAX`.
+    port_io: Vec<u32>,
+}
+
+impl<'a> DesignPlacement<'a> {
+    /// The committed placement of `snap`, the latest snapshot of the database with ID `db_id`
+    /// (`Db::id`). Every view of one database has one ID, so a reader that keeps the cursor of
+    /// an earlier snapshot sees the same placement at a higher version.
+    #[must_use]
+    pub fn of(db_id: u64, snap: &'a crate::Snapshot) -> DesignPlacement<'a> {
+        Self::with_id(Self::id_of(db_id), &snap.design, snap.epoch.0)
+    }
+
+    /// The ID of the committed placement of the database with ID `db_id`, so a reader can
+    /// check that a view with it is of the latest snapshot (its version is the epoch).
+    #[must_use]
+    pub fn id_of(db_id: u64) -> u64 {
+        COMMITTED | db_id
+    }
+
+    /// The committed placement of `snap`, a view of its own (a new ID).
+    #[must_use]
+    pub fn new(snap: &'a crate::Snapshot) -> DesignPlacement<'a> {
+        Self::with_id(
+            NEXT_VIEW_ID.fetch_add(1, Ordering::Relaxed),
+            &snap.design,
+            snap.epoch.0,
+        )
+    }
+
+    fn with_id(id: u64, d: &'a Design, version: u64) -> DesignPlacement<'a> {
+        let mut port_io = vec![u32::MAX; d.ports.len() as usize];
+        for p in 0..d.io_pins.len() {
+            if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
+                let slot = &mut port_io[d.io_pins.port.get(p).index()];
+                if *slot == u32::MAX {
+                    *slot = p;
+                }
+            }
+        }
+        DesignPlacement {
+            id,
+            design: d,
+            version,
+            port_io,
+        }
+    }
+}
+
+impl PlacementView for DesignPlacement<'_> {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn moved_since(&self, since: u64) -> Option<Vec<InstId>> {
+        (since <= self.version).then(Vec::new)
+    }
+
+    fn inst_place(&self, i: InstId) -> Option<OverlayPlace> {
+        let d = self.design;
+        if i.raw() >= d.insts.len()
+            || !*d.insts.alive.get(i.raw())
+            || *d.insts.status.get(i.raw()) == PlaceStatus::Unplaced
+        {
+            return None;
+        }
+        Some(OverlayPlace {
+            at: Point {
+                x: *d.insts.x.get(i.raw()),
+                y: *d.insts.y.get(i.raw()),
+            },
+            orient: *d.insts.orient.get(i.raw()),
+        })
+    }
+
+    fn io_pin(&self, p: PortId) -> Option<OverlayPin> {
+        let row = *self.port_io.get(p.index())?;
+        if row == u32::MAX {
+            return None;
+        }
+        let d = self.design;
+        Some(OverlayPin {
+            port: p,
+            at: *d.io_pins.at.get(row),
+            orient: *d.io_pins.orient.get(row),
+            shape: *d.io_pins.shape.get(row),
+        })
+    }
+
+    fn generation(&self) -> u32 {
+        self.design.generation
+    }
 }
 
 #[cfg(test)]
@@ -402,5 +533,66 @@ mod tests {
         o.place(i, pt(1, 1), Orient::N);
         assert!(o.version() > v2);
         assert_eq!(o.moved_since(v1), Some(ids(&[0])));
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "a, b instances, p, q ports, t a transaction"
+    )]
+    fn the_committed_placement_reads_the_design_columns() {
+        use crate::{Db, MasterRef, PlaceStatus, PortDir};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let a = t.add_inst("a", top, MasterRef::Module(top)).unwrap();
+        let b = t.add_inst("b", top, MasterRef::Module(top)).unwrap();
+        let p = t.add_port(top, "p", None, PortDir::Input).unwrap();
+        let q = t.add_port(top, "q", None, PortDir::Input).unwrap();
+        let unplaced = t.add_io_pin(p).unwrap();
+        let first = t.add_io_pin(p).unwrap();
+        let _ = t.add_io_pin(q).unwrap();
+        t.place(a, pt(3, 4), Orient::FS, PlaceStatus::Placed)
+            .unwrap();
+        t.place_io_pin(first, pt(7, 8), Orient::N, PlaceStatus::Fixed)
+            .unwrap();
+        let _ = unplaced;
+        let _ = t.commit("setup");
+        let snap = db.snapshot();
+        let v = DesignPlacement::of(db.id(), &snap);
+        assert_eq!(
+            v.inst_place(a),
+            Some(OverlayPlace {
+                at: pt(3, 4),
+                orient: Orient::FS
+            })
+        );
+        assert_eq!(v.inst_place(b), None, "an unplaced instance has no place");
+        assert_eq!(v.inst_place(InstId::new(99)), None);
+        assert_eq!(
+            v.io_pin(p).map(|x| x.at),
+            Some(pt(7, 8)),
+            "the first placed pin"
+        );
+        assert_eq!(v.io_pin(q), None, "a port without a placed pin has none");
+        assert_eq!(v.version(), snap.epoch.0);
+        assert_eq!(
+            v.moved_since(0),
+            Some(Vec::new()),
+            "moves are in the change log"
+        );
+        assert_eq!(v.moved_since(v.version() + 1), None);
+        let mut t = db.begin();
+        t.place(b, pt(1, 1), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let _ = t.commit("move");
+        let snap2 = db.snapshot();
+        let w = DesignPlacement::of(db.id(), &snap2);
+        assert_eq!(w.id(), v.id(), "one database, one committed placement");
+        assert!(w.version() > v.version());
+        assert_ne!(DesignPlacement::new(&snap2).id(), w.id());
+        assert_ne!(overlay().id(), w.id());
+        assert_eq!(w.generation(), snap2.design.generation);
     }
 }

@@ -28,7 +28,7 @@ use sc_kernel::Job;
 use sc_steiner::{Lut, SteinerKnobs, Tree, steiner, steiner_counted};
 use sc_timing::wire::elmore::{RcTree, elmore};
 use sc_timing::wire::unit_rc::UnitRc;
-use sc_timing::{Timer, TimingKnobs, WireKnobs};
+use sc_timing::{TimingKnobs, WireKnobs};
 
 use super::bench::knobs;
 use super::design::{ibex, sky130, synthetic};
@@ -71,12 +71,12 @@ pub struct Placed {
 pub fn placed(db: &sc_db::Db) -> Result<Placed> {
     let job = Job::new(None);
     let k: TimingKnobs = knobs(&[])?;
-    let (mut t, _) = Timer::from_db(db, &k, &WireKnobs::default(), &job)
+    let (mut t, _para) = super::bench::timer_of(db, &k, &WireKnobs::default(), &job)
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     t.update_full(&job)
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let p = t
-        .net_parasitics()
+        .net_parasitics(&sc_db::DesignPlacement::of(db.id(), &db.snapshot()))
         .map_err(|d| anyhow::anyhow!("{}", d.message))?
         .context("the timer has no wire model")?;
     let nets = p

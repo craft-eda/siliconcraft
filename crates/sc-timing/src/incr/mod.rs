@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_db::{Db, Snapshot};
+use sc_db::{Db, PlacementView, Snapshot};
 use sc_kernel::{Job, for_chunks_mut};
 
 use crate::checks::flop::{CheckEnv, required_at};
@@ -44,15 +44,18 @@ use crate::checks::latch::{Seeds, behind, changed, initial};
 use crate::codes::{CACHE_MISMATCH, GRAPH_MISMATCH, INCR_MISMATCH};
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
-use crate::knobs::{TimingKnobs, WireKnobs};
+use crate::knobs::{HfnKnobs, TimingKnobs, WireKnobs};
+use crate::para::{Estimator, Placed};
 use crate::prop::bwd::{carries_required, fanout_required, merge_req};
 use crate::prop::fwd::{eval, id_row};
-use crate::prop::wire::{WireIn, rebuild_nets};
+use crate::prop::wire::request;
 use crate::prop::{Arr, VOut};
+use crate::source::netlist::NetlistSource;
 use crate::source::{PinKind, SrcPin};
-use crate::timer::{Step, Timer, invariant, net_load};
+use crate::timer::{Step, Timer, Wires, invariant, net_load, same_generation};
 use crate::types::{El, Rf, TagId, VertexId};
 use sc_steiner::Lut;
+use std::sync::Arc;
 
 pub mod cone;
 #[cfg(test)]
@@ -63,6 +66,8 @@ pub(crate) mod edit;
 mod local_tests;
 #[cfg(test)]
 mod resolution_tests;
+#[cfg(test)]
+mod stores_tests;
 pub(crate) mod tag_levels;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -162,55 +167,97 @@ fn vid(v: usize) -> VertexId {
 }
 
 impl Timer {
-    /// A timer for the latest snapshot of `db`, bound to it: a later [`Timer::sync`] with
-    /// the same database updates the timer in place.
+    /// A timer for the latest snapshot of `db` at the positions of `placement`, with its wire
+    /// models from `para`, bound to all three: a later [`Timer::sync`] with the same database,
+    /// placement and estimator updates the timer in place. `para` is synced first.
     ///
     /// # Errors
-    /// As [`Timer::new`].
+    /// As [`Timer::new_placed`] and [`Estimator::sync`].
     pub fn from_db(
         db: &Db,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        para.sync(db, placement, job)?;
         let snap = db.snapshot();
-        let (mut t, diags) = Timer::new(&snap, knobs, wire, job)?;
+        let (mut t, diags) = Timer::new_placed(
+            &snap,
+            placement,
+            para,
+            knobs,
+            wire,
+            &HfnKnobs::default(),
+            job,
+        )?;
         t.bound = Some((db.id(), snap.epoch));
+        t.para_at = Some((para.id(), para.version()));
+        t.place_at = Some((placement.id(), placement.version()));
         Ok((t, diags))
     }
 
-    /// Brings the timer up to date with the latest snapshot of `db`.
+    /// Brings the timer up to date with the latest snapshot of `db`, the positions of
+    /// `placement` and the wire models of `para`.
     ///
-    /// The timer builds everything again (graph, constraints, values) when it was not bound
-    /// to `db` ([`Timer::from_db`] or an earlier sync), when the change log of `db` does not
-    /// reach back to its epoch (compaction, a step boundary, a trimmed log), or when the
-    /// library set, the constraints or the flat netlist changed. Otherwise it patches what
-    /// the changes touch and marks the vertices to compute again; the readers then propagate
-    /// lazily. One charge of `job` per marked vertex and net. With `timing.check_full` the
-    /// update runs to the end at once and is compared with a full recompute.
+    /// The estimator is synced first ([`Estimator::sync`]: it only marks). The timer builds
+    /// everything again (graph, constraints, values) when it was not bound to `db`
+    /// ([`Timer::from_db`] or an earlier sync), when the change log of `db` does not reach back
+    /// to its epoch (compaction, a step boundary, a trimmed log), or when the library set, the
+    /// constraints or the flat netlist changed; the rebuild takes its configuration (knobs,
+    /// `fanout_fallback`) from the timer and the models from `para`. Otherwise it patches what
+    /// the changes touch, asks `para` for the models of the nets it marks and of the nets the
+    /// estimator marked since its cursor (all nets, marked where the model changed, when the
+    /// cursor is of another estimator or the estimator's log does not reach back), and marks
+    /// the vertices to compute again; the readers then propagate lazily. A cursor matches only
+    /// when ID and version both match, so a `place` with no commit is seen. One charge of `job`
+    /// per marked vertex and net. With `timing.check_full` the update runs to the end at once
+    /// and is compared with a fresh estimator and timer.
     ///
     /// # Errors
-    /// The errors of [`Timer::new`] on a rebuild; `TIM0401` when a changed net has a pin
-    /// without a location under `timing.wire = steiner`; `TIM0601`, `TIM0602` and `TIM0603`
-    /// from `timing.check_full`; `TIM0106` for a new pin that is not a pin of its cell;
-    /// `KRN0002` or `KRN0003` from the job. After an error the next sync builds again, and
-    /// until then every reader returns the error.
-    pub fn sync(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
-        let r = self.sync_inner(db, job);
+    /// The errors of [`Timer::new`] on a rebuild; `TIM0411` for a placement of another
+    /// generation; `TIM0401` when a changed net has a pin without a location under
+    /// `timing.wire = steiner`; `TIM0601`, `TIM0602` and `TIM0603` from `timing.check_full`;
+    /// `TIM0106` for a new pin that is not a pin of its cell; `KRN0002` or `KRN0003` from the
+    /// job. After an error the next sync builds again, and until then every reader returns the
+    /// error.
+    pub fn sync(
+        &mut self,
+        db: &Db,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        let r = self.sync_inner(db, placement, para, job);
         match &r {
             Ok(()) => self.failed = None,
             Err(e) => {
                 self.failed = Some(e.clone());
                 self.bound = None;
+                self.para_at = None;
+                self.place_at = None;
             }
         }
         r
     }
 
-    fn sync_inner(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
+    fn sync_inner(
+        &mut self,
+        db: &Db,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
         let snap = db.snapshot();
+        same_generation(placement, &snap.design)?;
+        para.sync(db, placement, job)?;
         let since = self.bound.filter(|b| b.0 == db.id()).map(|b| b.1);
-        if since == Some(snap.epoch) {
+        let para_now = (para.id(), para.version());
+        if since == Some(snap.epoch) && (self.wire.is_none() || self.para_at == Some(para_now)) {
+            // No model reads a position that changed: the estimator marked no net since the
+            // timer's cursor (or there is no wire model), so the timer is at this placement.
+            self.place_at = Some((placement.id(), placement.version()));
             return Ok(());
         }
         // A comparison pending from an earlier sync is of values this sync is about to move.
@@ -229,16 +276,19 @@ impl Timer {
         let why = match plan {
             Plan::Rebuild(why) => Some(why),
             Plan::Local(local) => {
-                let why = self.apply(&snap, &local, job)?;
+                let why = self.apply(&snap, &local, placement, para, job)?;
+                if why.is_none() {
+                    self.refresh_para(placement, para, job)?;
+                }
                 if why.is_none() && self.knobs.check_full {
                     self.update(job)?;
-                    self.check_full(&snap, job)?;
+                    self.check_full(&snap, placement, para, job)?;
                 }
                 why
             }
         };
         if let Some(why) = why {
-            self.rebuild(&snap, job)?;
+            self.rebuild(&snap, placement, para, job)?;
             match why {
                 Rebuild::NoLog => self.stats.rebuilds_no_log += 1,
                 Rebuild::Library => self.stats.rebuilds_library += 1,
@@ -253,7 +303,73 @@ impl Timer {
         self.cone_stats = cone_stats;
         self.cone_check = check;
         self.bound = Some((db.id(), snap.epoch));
+        self.para_at = Some((para.id(), para.version()));
+        self.place_at = Some((placement.id(), placement.version()));
         Ok(())
+    }
+
+    /// Asks `para` again for the models of the nets the estimator marked since the timer's
+    /// cursor, and marks those nets. When the cursor is of another estimator, or the
+    /// estimator's log does not reach back, every net is asked for and only the nets whose
+    /// model changed (by bits) are marked.
+    ///
+    /// # Errors
+    /// `TIM0401` for a net with a pin without a location; `KRN0002` or `KRN0003` from the job.
+    fn refresh_para(
+        &mut self,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        if self.wire.is_none() {
+            return Ok(());
+        }
+        let marked = match self.para_at {
+            Some((id, v)) if id == para.id() => para.dirty_since(v),
+            _ => None,
+        };
+        let nl = self
+            .src
+            .as_netlist()
+            .ok_or_else(|| invariant("a local update of a timer whose source is not a netlist"))?;
+        if let Some(ds) = marked {
+            let list: BTreeSet<u32> = ds.iter().filter_map(|&n| nl.flat_net_of(n)).collect();
+            let list: Vec<u32> = list.into_iter().collect();
+            job.charge(list.len() as u64)?;
+            return self.mark_nets(
+                &list,
+                BTreeSet::new(),
+                BTreeSet::new(),
+                Some((placement, para)),
+            );
+        }
+        let all: Vec<u32> =
+            (0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE)).collect();
+        job.charge(all.len() as u64)?;
+        let Some(ctx) = self.wire_ctx.clone() else {
+            return Ok(());
+        };
+        let lut = Lut::load()?;
+        let built = request(&self.wire_in(&ctx, lut, Placed::of(placement)), para, &all)?;
+        let model = self
+            .wire
+            .as_mut()
+            .ok_or_else(|| invariant("a wire context without a wire model"))?;
+        let changed: Vec<u32> = all
+            .iter()
+            .zip(&built)
+            .filter(|&(&n, b)| {
+                let old = model.nets.get(n as usize).and_then(Option::as_ref);
+                match (old, b) {
+                    (None, None) => false,
+                    (Some(a), Some((b, _))) => !(Arc::ptr_eq(a, b) || a.same_bits(b)),
+                    _ => true,
+                }
+            })
+            .map(|(&n, _)| n)
+            .collect();
+        model.set(&all, built);
+        self.mark_nets(&changed, BTreeSet::new(), BTreeSet::new(), None)
     }
 
     /// Brings every value up to date: a full update when the state is stale, otherwise the
@@ -280,14 +396,24 @@ impl Timer {
     }
 
     /// Marks the load, the wire model and every vertex of every net, as a bulk placement
-    /// change does, after the locations that the source gives changed.
+    /// change does, after the locations that the source gives changed; the models come from
+    /// `para` at the positions of `placement`.
     ///
     /// # Errors
     /// `TIM0401` for a net with a pin without a location under `timing.wire = steiner`.
-    pub fn locations_changed(&mut self) -> Result<(), Diagnostic> {
+    pub fn locations_changed(
+        &mut self,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+    ) -> Result<(), Diagnostic> {
         let all: Vec<u32> =
             (0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE)).collect();
-        self.mark_nets(&all, BTreeSet::new(), BTreeSet::new())
+        self.mark_nets(
+            &all,
+            BTreeSet::new(),
+            BTreeSet::new(),
+            Some((placement, para)),
+        )
     }
 
     /// What the syncs and incremental updates did so far.
@@ -315,7 +441,7 @@ impl Timer {
     }
 
     /// The error of the last sync, when it failed: the state is then not of any epoch.
-    fn usable(&self) -> Result<(), Diagnostic> {
+    pub(crate) fn usable(&self) -> Result<(), Diagnostic> {
         self.failed.clone().map_or(Ok(()), Err)
     }
 
@@ -843,14 +969,48 @@ impl Timer {
             .collect()
     }
 
-    /// Builds the timer again from `snap`, keeping its knobs and statistics.
-    fn rebuild(&mut self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
-        let (t, _) = Timer::new_hfn(snap, &self.knobs, &self.wire_knobs, &self.hfn_knobs, job)?;
+    /// Builds the timer again from `snap` with its configuration, at the positions of
+    /// `placement` and with the models of `para`, keeping its statistics.
+    fn rebuild(
+        &mut self,
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        let t = self.fresh(snap, placement, para, job)?;
         let stats = self.stats;
         *self = t;
         self.stats = stats;
         self.stats.rebuilds += 1;
         Ok(())
+    }
+
+    /// A timer built from `snap` with the configuration of this one, at the positions of
+    /// `placement` and with the models of `para`.
+    ///
+    /// # Errors
+    /// The errors of [`Timer::new`].
+    pub(crate) fn fresh(
+        &self,
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        job: &Job,
+    ) -> Result<Timer, Diagnostic> {
+        let src = NetlistSource::new_with_job(snap, job)?;
+        let libs = snap.design.libs.clone().ok_or_else(|| {
+            Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
+        })?;
+        let (t, _) = Timer::build(
+            Box::new(src),
+            Wires::Estimate { placement, para },
+            &libs,
+            &snap.design.constraints,
+            &self.config(),
+            job,
+        )?;
+        Ok(t)
     }
 
     /// The vertices of the pins of instance `inst` in `snap`.
@@ -885,6 +1045,8 @@ impl Timer {
         &mut self,
         snap: &Snapshot,
         local: &Local,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         job: &Job,
     ) -> Result<Option<Rebuild>, Diagnostic> {
         let mut verts: BTreeSet<u32> = BTreeSet::new();
@@ -952,17 +1114,19 @@ impl Timer {
         }
         job.charge((verts.len() + nets.len()) as u64)?;
         let list: Vec<u32> = nets.into_iter().collect();
-        self.mark_nets(&list, verts, ends)?;
+        self.mark_nets(&list, verts, ends, Some((placement, para)))?;
         Ok(None)
     }
 
-    /// Computes the loads and the wire models of `nets` (ascending) again and marks their
-    /// pins, with `verts` and `ends`, as the frontier.
+    /// Computes the loads of `nets` (ascending) again, and their wire models from `wires` (the
+    /// positions and the estimator) when given, and marks their pins, with `verts` and `ends`,
+    /// as the frontier.
     fn mark_nets(
         &mut self,
         list: &[u32],
         mut verts: BTreeSet<u32>,
         ends: BTreeSet<u32>,
+        wires: Option<(&dyn PlacementView, &mut Estimator)>,
     ) -> Result<(), Diagnostic> {
         for &n in list {
             self.loads[n as usize] = net_load(
@@ -984,7 +1148,9 @@ impl Timer {
             }
             verts.extend(self.graph.nets.sinks.row(n as usize).iter().copied());
         }
-        self.rebuild_wire(list)?;
+        if let Some((placement, para)) = wires {
+            self.rebuild_wire(list, placement, para)?;
+        }
         if !self.stale && (!verts.is_empty() || !ends.is_empty()) {
             for v in verts {
                 self.mark_fwd(v);
@@ -996,35 +1162,49 @@ impl Timer {
         Ok(())
     }
 
-    /// Builds the wire model of `list` (ascending) again, with `timing.wire = steiner`; every
-    /// other net keeps its model.
+    /// Asks `para` for the wire models of `list` (ascending) at the positions of `placement`,
+    /// with `timing.wire = steiner`; every other net keeps its model.
     ///
     /// # Errors
     /// `TIM0401` for a net with a pin without a location.
-    pub(crate) fn rebuild_wire(&mut self, list: &[u32]) -> Result<(), Diagnostic> {
-        if let (Some(mut model), Some(ctx)) = (self.wire.take(), self.wire_ctx.clone()) {
-            let lut = Lut::load()?;
-            let r = rebuild_nets(
-                &WireIn {
-                    graph: &self.graph,
-                    lib: &self.lib,
-                    clk: &self.clk,
-                    info: &self.info,
-                    res: &self.res,
-                    src: &*self.src,
-                    names: self.src.names(),
-                    unit: &ctx.unit,
-                    clock_unit: &ctx.clock_unit,
-                    dbu_per_um: ctx.dbu_per_um,
-                    knobs: ctx.knobs,
-                    lut,
-                    hfn: self.hfn.as_ref(),
-                },
-                &mut model,
-                list,
-            );
-            self.wire = Some(model);
-            r?;
+    pub(crate) fn rebuild_wire(
+        &mut self,
+        list: &[u32],
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+    ) -> Result<(), Diagnostic> {
+        let Some(ctx) = self.wire_ctx.clone() else {
+            return Ok(());
+        };
+        let lut = Lut::load()?;
+        let built = request(&self.wire_in(&ctx, lut, Placed::of(placement)), para, list)?;
+        if let Some(model) = self.wire.as_mut() {
+            model.set(list, built);
+        }
+        Ok(())
+    }
+
+    /// As [`Timer::rebuild_wire`], with the scratch models of `para` (its scratch masters
+    /// apply, nothing of it changes): the cone of a move.
+    ///
+    /// # Errors
+    /// `TIM0401` for a net with a pin without a location.
+    pub(crate) fn scratch_wire(
+        &mut self,
+        list: &[u32],
+        placement: &dyn PlacementView,
+        para: &Estimator,
+    ) -> Result<(), Diagnostic> {
+        let Some(ctx) = self.wire_ctx.clone() else {
+            return Ok(());
+        };
+        let lut = Lut::load()?;
+        let built = {
+            let w = self.wire_in(&ctx, lut, para.placed(placement));
+            para.scratch(&ctx, lut, list, |n| crate::prop::wire::spec_for(&w, n))?
+        };
+        if let Some(model) = self.wire.as_mut() {
+            model.set(list, built);
         }
         Ok(())
     }
@@ -1072,11 +1252,19 @@ impl Timer {
         }
     }
 
-    /// Compares every value, arc delay and net cache with a full recompute of `snap`.
-    fn check_full(&self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
+    /// Compares every value, arc delay and net cache with a full recompute of `snap` by a
+    /// fresh estimator and a fresh timer of the same configuration at `placement`, and every
+    /// entry of `para` whose spec equals the fresh one with the fresh entry.
+    fn check_full(
+        &self,
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &Estimator,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
         self.check_resolution(snap)?;
-        let (mut fresh, _) =
-            Timer::new_hfn(snap, &self.knobs, &self.wire_knobs, &self.hfn_knobs, job)?;
+        let mut fresh_para = Estimator::new();
+        let mut fresh = self.fresh(snap, placement, &mut fresh_para, job)?;
         fresh.update_full(job)?;
         if let Some(m) = self.graph_difference(&fresh) {
             return Err(Diagnostic::new(GRAPH_MISMATCH, m));
@@ -1085,6 +1273,9 @@ impl Timer {
             return Err(Diagnostic::new(INCR_MISMATCH, m));
         }
         if let Some(m) = self.cache_difference(&fresh) {
+            return Err(Diagnostic::new(CACHE_MISMATCH, m));
+        }
+        if let Some(m) = para_difference(para, &fresh_para) {
             return Err(Diagnostic::new(CACHE_MISMATCH, m));
         }
         Ok(())
@@ -1445,8 +1636,97 @@ impl Timer {
     }
 }
 
+/// The first entry of `para` that was built with the spec of an entry of `fresh` and differs
+/// from it: an entry the estimator shares must be the model of its spec.
+fn para_difference(para: &Estimator, fresh: &Estimator) -> Option<String> {
+    for k in fresh.keys() {
+        let (Some((a, fa)), Some((b, fb))) = (para.entry(k), fresh.entry(k)) else {
+            continue;
+        };
+        if fa == fb && !a.same_bits(b) {
+            return Some(format!(
+                "the estimator entry of net {k} is {a:?} and {b:?} when computed from scratch"
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the estimator of each timer the helpers below made, by estimator ID, so every
+    /// sync of a timer gets the estimator it was built with, as an optimiser holds it.
+    static PARAS: std::cell::RefCell<BTreeMap<u64, Estimator>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
 #[cfg(test)]
 impl Timer {
+    /// Tests: the estimator the timer's cursor names, or a new one when it has none (a
+    /// failed sync clears the cursor; the next sync builds again).
+    fn take_para(&self) -> Estimator {
+        self.para_at
+            .and_then(|(id, _)| PARAS.with(|m| m.borrow_mut().remove(&id)))
+            .unwrap_or_default()
+    }
+
+    fn put_para(p: Estimator) {
+        PARAS.with(|m| m.borrow_mut().insert(p.id(), p));
+    }
+
+    /// Tests: [`Timer::from_db`] on the committed placement of `db`; the estimator is kept for
+    /// the syncs of the timer ([`Timer::sync_db`]).
+    pub(crate) fn from_db_committed(
+        db: &Db,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        let snap = db.snapshot();
+        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let mut p = Estimator::new();
+        let r = Timer::from_db(db, &at, &mut p, knobs, wire, job);
+        Self::put_para(p);
+        r
+    }
+
+    /// Tests: [`Timer::sync`] on the committed placement of `db` with the estimator of the
+    /// timer.
+    pub(crate) fn sync_db(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
+        let snap = db.snapshot();
+        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let mut p = self.take_para();
+        let r = self.sync(db, &at, &mut p, job);
+        Self::put_para(p);
+        r
+    }
+
+    /// Tests: [`Timer::evaluate`] at the committed placement the timer was last synced to
+    /// (the design the timer holds), with its estimator.
+    pub(crate) fn evaluate_here(
+        &mut self,
+        mv: &crate::incr::cone::Move,
+        cone_limit: u32,
+        job: &Job,
+    ) -> Result<crate::incr::cone::Delta, Diagnostic> {
+        let (id, version) = self
+            .place_at
+            .ok_or_else(|| invariant("a timer at no placement"))?;
+        let nl = self
+            .src
+            .as_netlist()
+            .ok_or_else(|| invariant("a timer whose source is not a netlist"))?;
+        let snap = Snapshot {
+            design: nl.design().clone(),
+            epoch: sc_db::Epoch(version),
+        };
+        let at = sc_db::DesignPlacement::of(id & !(1 << 63), &snap);
+        let mut p = self.take_para();
+        let r = self.evaluate(mv, cone_limit, &at, &mut p, job);
+        Self::put_para(p);
+        r
+    }
+
     /// Gives the first tag slot of vertex `v` another tag ID, so that the next computation of
     /// `v` finds other tags than its slots hold.
     pub(crate) fn corrupt_tag_slot(&mut self, v: VertexId) {

@@ -25,9 +25,10 @@ use sc_place::codes::{
 use sc_place::knobs::PlaceTimingKnobs;
 use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality};
 use sc_timing::codes::NO_LIBRARY;
+use sc_timing::para::Placed;
 use sc_timing::source::netlist::NetlistSource;
 use sc_timing::source::{Names, ObjectIndex, SrcPin, TimingSource};
-use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
+use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, WireKnobs};
 
 /// The locations of the pins the timer reads, indexed by source pin number. The array is
 /// replaced as a whole between timer calls, while the timer is idle, so a read sees one set.
@@ -76,7 +77,8 @@ impl TimingSource for PlacedSource {
         self.inner.names()
     }
 
-    fn location(&self, pin: SrcPin) -> Option<Point> {
+    /// The positions are the buffer's; `at` is not read.
+    fn location(&self, pin: SrcPin, _at: &Placed<'_>) -> Option<Point> {
         self.buf.get(pin)
     }
 }
@@ -115,6 +117,11 @@ pub(crate) struct UpdateStat {
 /// iteration at or after `start_iter` that starts at an overflow of at most `start_overflow`.
 pub(crate) struct TimerWeigher {
     timer: Timer,
+    /// The estimator the wire models of the timer come from.
+    para: Estimator,
+    /// The snapshot the timer was built on: its committed placement is the view the timer is
+    /// given, which the source ignores (its positions are the buffer's).
+    snap: Snapshot,
     buf: Arc<PositionBuf>,
     /// Source pin number of each model pin slot.
     slot_pin: Vec<u32>,
@@ -189,8 +196,11 @@ impl TimerWeigher {
             ..timing.clone()
         };
         let before = job.progress().done;
+        let mut para = Estimator::new();
         let (timer, mut notes) = Timer::with_source(
             Box::new(src),
+            &sc_db::DesignPlacement::new(snap),
+            &mut para,
             &libs,
             &snap.design.constraints,
             &timing,
@@ -219,6 +229,8 @@ impl TimerWeigher {
         let (start, interval) = knobs.schedule();
         Ok(Self {
             timer,
+            para,
+            snap: snap.clone(),
             buf,
             slot_pin,
             pins,
@@ -364,7 +376,8 @@ impl TimerWeigher {
         self.buf
             .replace(Self::locations(m, &at, &self.slot_pin, self.pins));
         let before = job.progress().done;
-        self.timer.locations_changed()?;
+        self.timer
+            .locations_changed(&sc_db::DesignPlacement::new(&self.snap), &mut self.para)?;
         #[cfg(test)]
         let updated = if self.incremental {
             self.timer.update(job)

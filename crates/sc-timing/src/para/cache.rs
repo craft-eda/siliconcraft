@@ -1,86 +1,89 @@
-//! The wire models of all nets: one entry per net of the timer's graph, in net order, and the
-//! fallbacks of the entries.
+//! The wire model of one net ([`NetWire`]) and the wire models a timer holds: one shared
+//! model per net of its graph, in net order, and the fallbacks of the nets.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::try_map;
+use std::sync::Arc;
 
-use super::{NetSpec, ParaEnv, wire_of_spec};
+use crate::types::Rf;
 use crate::wire::Fallback;
 use crate::wire::pi::Pi;
 
-/// The wire model of one net.
+/// The wire model of one net. Memory: 64 bytes and 16 bytes per sink (the Elmore delays of both
+/// edges in one allocation).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetWire {
     /// The pi model of the whole net by the edge at the sinks.
     pub pi: [Pi; 2],
-    /// The Elmore delay in ps of each sink by the edge at the sinks, in sink order.
-    pub elmore: [Vec<f64>; 2],
+    /// The Elmore delays in ps: the sinks in sink order for a rising edge at the sinks, then
+    /// for a falling one.
+    elmore: Box<[f64]>,
 }
 
-/// The wire models of all nets. A net without a driver or without sinks has none.
+impl NetWire {
+    /// The model with pi models `pi` and the Elmore delay of each sink by edge, in sink order.
+    /// Both edges have the same sinks.
+    #[must_use]
+    pub fn new(pi: [Pi; 2], elmore: [Vec<f64>; 2]) -> NetWire {
+        debug_assert_eq!(elmore[0].len(), elmore[1].len());
+        let [r, f] = elmore;
+        let mut all = r;
+        all.extend_from_slice(&f);
+        NetWire {
+            pi,
+            elmore: all.into_boxed_slice(),
+        }
+    }
+
+    /// The Elmore delay in ps of each sink for edge `rf` at the sinks, in sink order.
+    #[must_use]
+    pub fn elmore(&self, rf: Rf) -> &[f64] {
+        let n = self.elmore.len() / 2;
+        match rf {
+            Rf::Rise => &self.elmore[..n],
+            Rf::Fall => &self.elmore[n..],
+        }
+    }
+
+    /// The number of sinks.
+    #[must_use]
+    pub fn sinks(&self) -> usize {
+        self.elmore.len() / 2
+    }
+
+    /// Tests: the Elmore delays of both edges, to change.
+    #[cfg(test)]
+    pub(crate) fn elmore_mut(&mut self) -> &mut [f64] {
+        &mut self.elmore
+    }
+
+    /// Whether `other` is this model bit for bit (`-0.0` is not `0.0`, a NaN equals its bits).
+    #[must_use]
+    pub fn same_bits(&self, other: &NetWire) -> bool {
+        let pi = |p: &Pi| [p.c1, p.r, p.c2].map(f64::to_bits);
+        self.pi.iter().map(pi).eq(other.pi.iter().map(pi))
+            && self.elmore.len() == other.elmore.len()
+            && self
+                .elmore
+                .iter()
+                .zip(other.elmore.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+}
+
+/// The wire models a timer holds between syncs, so its readers need no estimator. A net
+/// without a driver or without sinks has none. Memory: 8 bytes per net (the shared model is
+/// the estimator's), and the fallbacks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WireModel {
     /// By net.
-    pub nets: Vec<Option<NetWire>>,
+    pub nets: Vec<Option<Arc<NetWire>>>,
     /// The pi models that were not usable: the net and the reason, in net order.
     pub fallbacks: Vec<(u32, Fallback)>,
 }
 
-fn one(
-    env: &ParaEnv<'_>,
-    spec_of: &(impl Fn(u32) -> Option<NetSpec> + Sync),
-    n: u32,
-) -> Result<Option<(NetWire, Vec<Fallback>)>, Diagnostic> {
-    match spec_of(n) {
-        Some(spec) => wire_of_spec(env, &spec).map(Some),
-        None => Ok(None),
-    }
-}
-
 impl WireModel {
-    /// Builds the model of the nets `0..count`; `spec_of` gives the spec of a net, `None` for a
-    /// net that has no wire model. One net per item of a fallible parallel map, in net order.
-    ///
-    /// # Errors
-    /// The error of the lowest net that fails (`TIM0401` for a pin without a location).
-    pub fn build(
-        env: &ParaEnv<'_>,
-        count: u32,
-        spec_of: impl Fn(u32) -> Option<NetSpec> + Sync,
-    ) -> Result<WireModel, Diagnostic> {
-        let nets: Vec<u32> = (0..count).collect();
-        let built = try_map(&nets, |_, &n| one(env, &spec_of, n))?;
-        let mut fallbacks = Vec::new();
-        let mut out = Vec::with_capacity(built.len());
-        for (n, b) in built.into_iter().enumerate() {
-            match b {
-                Some((nw, fb)) => {
-                    for f in fb {
-                        fallbacks.push((u32::try_from(n).unwrap_or(u32::MAX), f));
-                    }
-                    out.push(Some(nw));
-                }
-                None => out.push(None),
-            }
-        }
-        Ok(WireModel {
-            nets: out,
-            fallbacks,
-        })
-    }
-
-    /// Builds the model of `nets` (ascending, no repeats) again in place, with their fallbacks;
-    /// every other net keeps its model. The result is what [`WireModel::build`] gives for them.
-    ///
-    /// # Errors
-    /// The error of the lowest of `nets` that fails (`TIM0401`).
-    pub fn rebuild(
-        &mut self,
-        env: &ParaEnv<'_>,
-        nets: &[u32],
-        spec_of: impl Fn(u32) -> Option<NetSpec> + Sync,
-    ) -> Result<(), Diagnostic> {
-        let built = try_map(nets, |_, &n| one(env, &spec_of, n))?;
+    /// Puts the models `built` of `nets` (ascending, no repeats) in place, with their
+    /// fallbacks; every other net keeps its model and its fallbacks.
+    pub fn set(&mut self, nets: &[u32], built: Vec<Option<(Arc<NetWire>, Vec<Fallback>)>>) {
         let mut fallbacks: Vec<(u32, Fallback)> = self
             .fallbacks
             .iter()
@@ -88,7 +91,11 @@ impl WireModel {
             .copied()
             .collect();
         for (&n, b) in nets.iter().zip(built) {
-            self.nets[n as usize] = match b {
+            let slot = n as usize;
+            if slot >= self.nets.len() {
+                self.nets.resize(slot + 1, None);
+            }
+            self.nets[slot] = match b {
                 Some((nw, fb)) => {
                     fallbacks.extend(fb.into_iter().map(|f| (n, f)));
                     Some(nw)
@@ -99,6 +106,51 @@ impl WireModel {
         // A stable sort keeps the order of the fallbacks of one net.
         fallbacks.sort_by_key(|f| f.0);
         self.fallbacks = fallbacks;
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_elmore_delays_of_both_edges_read_back_by_edge() {
+        let w = NetWire::new(
+            [Pi::lumped(1.0), Pi::lumped(2.0)],
+            [vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]],
+        );
+        assert_eq!(w.sinks(), 3);
+        assert_eq!(w.elmore(Rf::Rise), &[1.0, 2.0, 3.0]);
+        assert_eq!(w.elmore(Rf::Fall), &[4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn set_replaces_the_given_nets_and_their_fallbacks_only() {
+        let w = |c: f64| Arc::new(NetWire::new([Pi::lumped(c); 2], [vec![c], vec![c]]));
+        let mut m = WireModel::default();
+        m.set(
+            &[0, 1, 2],
+            vec![
+                Some((w(0.0), vec![Fallback::Pi])),
+                Some((w(1.0), vec![Fallback::Pi, Fallback::Pi])),
+                None,
+            ],
+        );
+        assert_eq!(
+            m.fallbacks,
+            vec![(0, Fallback::Pi), (1, Fallback::Pi), (1, Fallback::Pi)]
+        );
+        m.set(
+            &[1, 3],
+            vec![
+                Some((w(5.0), Vec::new())),
+                Some((w(3.0), vec![Fallback::Pi])),
+            ],
+        );
+        assert_eq!(m.nets.len(), 4);
+        assert_eq!(m.nets[0].as_deref(), Some(&*w(0.0)));
+        assert_eq!(m.nets[1].as_deref(), Some(&*w(5.0)));
+        assert_eq!(m.nets[2], None);
+        assert_eq!(m.fallbacks, vec![(0, Fallback::Pi), (3, Fallback::Pi)]);
     }
 }

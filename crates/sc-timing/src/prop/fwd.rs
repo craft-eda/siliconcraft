@@ -110,7 +110,7 @@ fn eval_cell(
 ) -> Option<ArcOut> {
     let n = env.drives[v];
     let pi = (n != NONE)
-        .then(|| env.wire.and_then(|w| w.nets[n as usize].as_ref()))
+        .then(|| env.wire.and_then(|w| w.nets[n as usize].as_deref()))
         .flatten()
         .map(|nw| nw.pi[out_rf.idx()]);
     let (r, fb) = cell_hop(
@@ -177,7 +177,7 @@ fn net_eval(
     rf: Rf,
     drv_slew: f64,
 ) -> (f64, f64, Option<Fallback>) {
-    let nw = env.wire.and_then(|w| w.nets[n as usize].as_ref());
+    let nw = env.wire.and_then(|w| w.nets[n as usize].as_deref());
     sink_hop(
         env.ceff,
         nw,
@@ -205,7 +205,7 @@ pub(crate) fn sink_hop(
     let Some(nw) = nw else {
         return (0.0, drv_slew, None);
     };
-    let t = nw.elmore[rf.idx()][sink];
+    let t = nw.elmore(rf)[sink];
     let (Some(a), Some(b)) = (sthr.or(dthr), dthr.or(sthr)) else {
         // A net between two ports: no thresholds to take the waveform from.
         return (t, drv_slew, Some(Fallback::Sink));

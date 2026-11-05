@@ -240,6 +240,8 @@ pub const MOVE_UNUSABLE: Code = Code::error("TIM0606");
 pub const MOVE_TAGS: Code = Code::error("TIM0607");
 /// A topology edit kept a table of the resolved constraints that a global resolution changes.
 pub const RESOLUTION_KEPT: Code = Code::error("TIM0609");
+/// `Timer::evaluate` at a placement other than the one of the timer's last build or sync.
+pub const EVAL_PLACEMENT: Code = Code::error("TIM0610");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -700,8 +702,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: OVERLAY_STALE,
-        summary: "placement overlay does not belong to the design",
-        explanation: "A timer that reads pin locations from a placement overlay needs an overlay made for the generation of the design it times (compaction renumbers instances). Places for instance slots beyond the design are allowed: an undo removes instances and IDs are not reused. The message gives both generations. Make the overlay again from the current snapshot. Severity: error.",
+        summary: "placement view does not belong to the design",
+        explanation: "A timer that reads pin locations from a placement view (a placement overlay, or the committed placement of a snapshot) needs a view made for the generation of the design it times (compaction renumbers instances). Places for instance slots beyond the design are allowed: an undo removes instances and IDs are not reused. The message gives both generations. Make the view again from the current snapshot. Severity: error.",
     },
     CodeInfo {
         code: WIRE_RC_AND_RANGE,
@@ -1371,6 +1373,16 @@ pub const CODES: &[CodeInfo] = &[
                       message names the table. The local check missed a dependence of the \
                       resolution on the connectivity or on a name. Severity: error.",
     },
+    CodeInfo {
+        code: EVAL_PLACEMENT,
+        summary: "move evaluated at a placement the timer is not at",
+        explanation: "With a wire model (`timing.wire = steiner`), `Timer::evaluate` builds the wire models of the nets a move touches at the \
+                      positions of the placement it is given and reads every other net as the \
+                      timer holds it, which is at the placement of its last build or sync. A \
+                      placement of another ID or version would mix two placements in one \
+                      answer. The message names both. Sync the timer with the placement first. \
+                      Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1413,9 +1425,10 @@ mod tests {
                 "TIM0416", "TIM0417", "TIM0418", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
                 "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
                 "TIM0513", "TIM0514", "TIM0515", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
-                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0701", "TIM0702", "TIM0703",
-                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
-                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0717"
+                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0701", "TIM0702",
+                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
+                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
+                "TIM0717"
             ]
         );
     }

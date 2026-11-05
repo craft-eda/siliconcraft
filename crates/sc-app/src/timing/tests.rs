@@ -762,7 +762,8 @@ fn write_spef_matches_timer_trees() {
     let (t, _) =
         sc_timing::Timer::new(&snap, &k, &WireKnobs::default(), &sc_kernel::Job::new(None))
             .unwrap();
-    let p = t.net_parasitics().unwrap().unwrap();
+    let placed = sc_db::DesignPlacement::new(&snap);
+    let p = t.net_parasitics(&placed).unwrap().unwrap();
     assert_eq!(p.nets.len(), 7);
     let (mut res, mut caps) = (0, 0);
     for (r, n) in read.iter().zip(&p.nets) {
@@ -824,7 +825,7 @@ fn write_spef_matches_timer_trees() {
         unit("vertical", "c_ff_per_um"),
     );
     assert!(hr > 0.0 && hc > 0.0 && vr > 0.0 && vc > 0.0, "{out}");
-    let at = |name: &str| t.location(t.vertex(name).unwrap()).unwrap();
+    let at = |name: &str| t.location(t.vertex(name).unwrap(), &placed).unwrap();
     let (d, q) = (at("u2/X"), at("y"));
     let dx = f64::from((d.x - q.x).abs()) / p.dbu_per_um;
     let dy = f64::from((d.y - q.y).abs()) / p.dbu_per_um;

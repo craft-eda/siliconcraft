@@ -1179,8 +1179,10 @@ impl Timer {
         Ok(endpoint)
     }
 
-    /// Builds the timer again from the design its source holds, which renumbers the graph,
-    /// keeping its binding to the database and its statistics.
+    /// Builds the timer again from the design its source holds with its configuration, which
+    /// renumbers the graph, keeping its cursors, its statistics and its wire models (the nets,
+    /// their pins, sink order and positions are those of the graph it replaces, so each net
+    /// keeps the model it had; no placement or estimator is read).
     ///
     /// # Errors
     /// The errors of [`Timer::new`].
@@ -1196,21 +1198,30 @@ impl Timer {
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
         let src = NetlistSource::from_design(design.clone())?;
-        let (t, _) = Timer::with_source(
+        let kept = self
+            .wire
+            .as_ref()
+            .map(|w| crate::prop::wire::keep(&self.graph, w))
+            .unwrap_or_default();
+        let (t, _) = Timer::build(
             Box::new(src),
+            crate::timer::Wires::Kept(&kept),
             &libs,
             &design.constraints,
-            &self.knobs,
-            &self.wire_knobs,
-            &self.hfn_knobs,
+            &self.config(),
             job,
         )?;
-        let (stats, bound) = (self.stats, self.bound);
+        let (stats, bound, para_at, place_at) =
+            (self.stats, self.bound, self.para_at, self.place_at);
+        let failed = self.failed.take();
         *self = t;
         self.stats = stats;
         self.stats.rebuilds += 1;
         self.stats.rebuilds_overflow += 1;
         self.bound = bound;
+        self.para_at = para_at;
+        self.place_at = place_at;
+        self.failed = failed;
         Ok(())
     }
 }

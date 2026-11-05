@@ -1,0 +1,533 @@
+//! The parasitics estimator as a store with cursors: the wire model of each net entry, keyed by
+//! the root database net of the flat net, and what changed since a version.
+//!
+//! The estimator cannot build an entry alone: what a net's model needs is partly timing state
+//! (its pins in the timer's sink order, the sink capacitances, the unit RC class), which the
+//! timer gives as a [`NetSpec`]. So [`Estimator::sync`] only invalidates: it reads the change log
+//! of the database and the moves of the placement since its cursors and records the database
+//! nets on changed or moved pins in its log ([`Estimator::dirty_since`]); a timer maps them to
+//! its flat nets and asks for them again ([`Estimator::request`]). An entry is built again when
+//! the spec it was built with differs from the one asked for (a resize, a sink order a re-level
+//! changed, a moved pin, new members), so a reader never gets a model of another spec. A log
+//! that no longer reaches back and a change of the whole placement mark every net; a failed
+//! sync leaves the estimator in "rebuild all": every entry dropped, every net marked, no cursor.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{InstId, NetId};
+use sc_db::{Db, Design, Epoch, MasterRef, PlacementView};
+use sc_kernel::{Job, try_map};
+use sc_steiner::Lut;
+
+use super::{NetSpec, NetWire, WireCtx, wire_of_spec};
+use crate::wire::Fallback;
+
+/// The most marks the log of [`Estimator::dirty_since`] keeps. One mark is a 4-byte net ID, so
+/// the log is at most 256 KiB (the bound is by length, never by run time). A reader further
+/// back rebuilds what it derived, which is what `None` tells it.
+pub const DIRTY_LOG_LEN: usize = 1 << 16;
+
+/// The numbers of the estimators of this process.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Where the pins of a source are: a placement view and the scratch masters of the estimator
+/// (the cell of a resize under evaluation, whose pins sit elsewhere in the cell).
+#[derive(Clone, Copy)]
+pub struct Placed<'a> {
+    /// The positions of instances and I/O pins.
+    pub view: &'a dyn PlacementView,
+    /// Instances whose master is read from here and not from the design.
+    pub masters: &'a BTreeMap<InstId, MasterRef>,
+}
+
+/// No scratch master.
+static NO_MASTERS: BTreeMap<InstId, MasterRef> = BTreeMap::new();
+
+impl<'a> Placed<'a> {
+    /// The positions of `view` with no scratch master.
+    #[must_use]
+    pub fn of(view: &'a dyn PlacementView) -> Placed<'a> {
+        Placed {
+            view,
+            masters: &NO_MASTERS,
+        }
+    }
+
+    /// The master of instance `i`: the scratch one, else `own` (the design's).
+    #[must_use]
+    pub fn master(&self, i: InstId, own: MasterRef) -> MasterRef {
+        self.masters.get(&i).copied().unwrap_or(own)
+    }
+}
+
+/// The answer to a request: per asked net, in order, its shared model and fallbacks, `None` for
+/// a net with no wire model.
+pub type Models = Vec<Option<(Arc<NetWire>, Vec<Fallback>)>>;
+
+/// The 128-bit fingerprint of a spec, as two words so an entry needs no 16-byte alignment.
+pub type Fingerprint = [u64; 2];
+
+/// One entry: the model and the fingerprint of the spec it was built with. 24 bytes.
+#[derive(Clone, Debug)]
+struct Entry {
+    wire: Arc<NetWire>,
+    spec: Fingerprint,
+}
+
+/// What the estimator did. Counts of work, never time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParaStats {
+    /// Entries built (not taken from the cache).
+    pub nets_rebuilt: u64,
+    /// Requests answered from the cache.
+    pub nets_reused: u64,
+    /// Instances read from the moves of a placement.
+    pub moves_read: u64,
+    /// Times the estimator marked every net.
+    pub all_marked: u64,
+    /// Times the estimator dropped every entry ("rebuild all").
+    pub rebuilds: u64,
+}
+
+/// The parasitics estimator: the wire models of the nets of one design with cursors on the
+/// database and the placement.
+///
+/// Memory: one 24-byte slot per root net ID (the ID space of the design's nets) and each built
+/// model (64 bytes and 16 bytes per sink, shared with the timers that hold it), the fallbacks of
+/// the nets that have one, the log (at most [`DIRTY_LOG_LEN`] marks of 4 bytes) and the scratch
+/// masters of one evaluation.
+#[derive(Debug)]
+pub struct Estimator {
+    id: u64,
+    version: u64,
+    /// The marks of the last versions, oldest first; mark `k` made version `floor + k + 1`.
+    log: VecDeque<NetId>,
+    /// The version before the oldest mark of `log`: a reader at an older version rebuilds.
+    floor: u64,
+    /// The database (`Db::id`) and the epoch the entries are of.
+    db: Option<(u64, Epoch)>,
+    /// The placement (`PlacementView::id`) and the version the entries are of.
+    place: Option<(u64, u64)>,
+    /// What the entries were built with besides their spec.
+    ctx: Option<WireCtx>,
+    /// By root net ID.
+    entries: Vec<Option<Entry>>,
+    /// The fallbacks of the entries that have any, by root net ID.
+    fallbacks: BTreeMap<u32, Vec<Fallback>>,
+    /// The scratch masters of an evaluation.
+    masters: BTreeMap<InstId, MasterRef>,
+    stats: ParaStats,
+}
+
+impl Default for Estimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Estimator {
+    /// An empty estimator with no cursor, at version 0.
+    #[must_use]
+    pub fn new() -> Estimator {
+        Estimator {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            version: 0,
+            log: VecDeque::new(),
+            floor: 0,
+            db: None,
+            place: None,
+            ctx: None,
+            entries: Vec::new(),
+            fallbacks: BTreeMap::new(),
+            masters: BTreeMap::new(),
+            stats: ParaStats::default(),
+        }
+    }
+
+    /// A number that no other estimator of this process has. A cursor on the estimator
+    /// matches only when this and the version both match.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The version: one more for every net marked, and one more for every "rebuild all".
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// What the estimator did so far.
+    #[must_use]
+    pub fn stats(&self) -> ParaStats {
+        self.stats
+    }
+
+    /// The database nets marked after version `since`, sorted and without repeats. `None` when
+    /// the log no longer reaches back to `since` (at most [`DIRTY_LOG_LEN`] marks, or a
+    /// "rebuild all" since) or `since` is a version this estimator has not reached: the reader
+    /// asks for every net again.
+    #[must_use]
+    pub fn dirty_since(&self, since: u64) -> Option<Vec<NetId>> {
+        if since > self.version || since < self.floor {
+            return None;
+        }
+        let skip = usize::try_from(since - self.floor).ok()?;
+        let mut v: Vec<NetId> = self.log.iter().skip(skip).copied().collect();
+        v.sort_unstable();
+        v.dedup();
+        Some(v)
+    }
+
+    /// The positions of `view` with the scratch masters of this estimator.
+    #[must_use]
+    pub fn placed<'a>(&'a self, view: &'a dyn PlacementView) -> Placed<'a> {
+        Placed {
+            view,
+            masters: &self.masters,
+        }
+    }
+
+    /// Gives instance `inst` the scratch master `m` for the positions of its pins (`None`: the
+    /// design's again) and returns the scratch master it had. The cone of a move puts the old
+    /// one back from its journal.
+    pub fn swap_master(&mut self, inst: InstId, m: Option<MasterRef>) -> Option<MasterRef> {
+        match m {
+            Some(m) => self.masters.insert(inst, m),
+            None => self.masters.remove(&inst),
+        }
+    }
+
+    /// Brings the cursors to the latest snapshot of `db` and to `placement`, and marks the
+    /// database nets on the pins that changed or moved since. Builds nothing.
+    ///
+    /// Every net is marked (the log starts again, so a reader at an earlier version asks for
+    /// every net) when the estimator had no cursor, the change log of `db` does not reach back
+    /// to its epoch, a bulk change of the netlist, the placement or the floorplan happened, or
+    /// `placement` is another view (another ID) or no longer reaches back to its version. A
+    /// cursor matches only when ID and version both match. The entries stay: an entry is
+    /// shared only for a request of its own spec, which holds every position it read.
+    ///
+    /// Charges `job` one unit per change set read and per instance moved.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job. The estimator is then in "rebuild all": every entry
+    /// dropped, every net marked and no cursor.
+    pub fn sync(
+        &mut self,
+        db: &Db,
+        placement: &dyn PlacementView,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        let r = self.sync_inner(db, placement, job);
+        if r.is_err() {
+            self.rebuild_all();
+            self.db = None;
+            self.place = None;
+        }
+        r
+    }
+
+    fn sync_inner(
+        &mut self,
+        db: &Db,
+        placement: &dyn PlacementView,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        let snap = db.snapshot();
+        let here = (placement.id(), placement.version());
+        // The committed placement of this database must be of its latest snapshot: its moves
+        // are the change log, which is read to the latest epoch.
+        if here.0 == sc_db::DesignPlacement::id_of(db.id()) && here.1 != snap.epoch.0 {
+            return Err(Diagnostic::new(
+                crate::codes::INVARIANT,
+                format!(
+                    "the committed placement given is of epoch {}; the database is at epoch {}",
+                    here.1, snap.epoch.0
+                ),
+            ));
+        }
+        if self.db == Some((db.id(), snap.epoch)) && self.place == Some(here) {
+            return Ok(());
+        }
+        let mut all = false;
+        let mut nets: Vec<NetId> = Vec::new();
+        // The database.
+        match self.db {
+            Some((id, e)) if id == db.id() => {
+                if e != snap.epoch {
+                    job.charge(1)?;
+                    match db.changes_since(e) {
+                        Some(d) if !(d.netlist || d.all_placement || d.floorplan) => {
+                            for &n in &d.nets {
+                                nets.push(n);
+                                self.drop_dead(&snap.design, n);
+                            }
+                            for &i in &d.insts {
+                                pin_nets(&snap.design, i, &mut nets);
+                            }
+                        }
+                        _ => all = true,
+                    }
+                }
+            }
+            _ => all = true,
+        }
+        // The placement.
+        match self.place {
+            Some((id, v)) if id == here.0 => {
+                if v != here.1 {
+                    match placement.moved_since(v) {
+                        Some(moved) => {
+                            job.charge(moved.len() as u64)?;
+                            self.stats.moves_read += moved.len() as u64;
+                            for i in moved {
+                                pin_nets(&snap.design, i, &mut nets);
+                            }
+                        }
+                        None => all = true,
+                    }
+                }
+            }
+            _ => all = true,
+        }
+        if all {
+            self.mark_all();
+        } else {
+            for n in nets {
+                self.mark(n);
+            }
+        }
+        self.db = Some((db.id(), snap.epoch));
+        self.place = Some(here);
+        Ok(())
+    }
+
+    /// Records a mark of net `n`, dropping the oldest when the log is full.
+    fn mark(&mut self, n: NetId) {
+        self.version += 1;
+        if self.log.len() == DIRTY_LOG_LEN {
+            self.log.pop_front();
+            self.floor += 1;
+        }
+        self.log.push_back(n);
+    }
+
+    /// Drops the entry of net `n` when the net is gone.
+    fn drop_dead(&mut self, d: &Design, n: NetId) {
+        let gone = n.raw() >= d.nets.len() || !*d.nets.alive.get(n.raw());
+        if gone && let Some(e) = self.entries.get_mut(n.index()) {
+            *e = None;
+            self.fallbacks.remove(&n.raw());
+        }
+    }
+
+    /// Marks every net: the log starts again, so a reader at any earlier version asks for
+    /// every net.
+    fn mark_all(&mut self) {
+        self.version += 1;
+        self.log.clear();
+        self.floor = self.version;
+        self.stats.all_marked += 1;
+    }
+
+    /// "Rebuild all": every entry dropped and every net marked.
+    fn rebuild_all(&mut self) {
+        self.entries.clear();
+        self.fallbacks.clear();
+        self.mark_all();
+        self.stats.rebuilds += 1;
+    }
+
+    /// The models of `nets`, in their order: `spec_of` gives the key (the root database net of
+    /// the flat net) and the spec of a net, `None` for a net with no wire model. An entry whose
+    /// spec and context equal the request is shared; every other one is built, one net per item
+    /// of a fallible parallel map, and stored.
+    ///
+    /// # Errors
+    /// The error of the lowest net that fails (`TIM0401` for a pin without a location, the unit
+    /// RC errors).
+    pub fn request(
+        &mut self,
+        ctx: &WireCtx,
+        lut: &Lut,
+        nets: &[u32],
+        spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
+    ) -> Result<Models, Diagnostic> {
+        if self.ctx.as_ref() != Some(ctx) {
+            self.entries.clear();
+            self.fallbacks.clear();
+            self.ctx = Some(ctx.clone());
+        }
+        let built = self.answer(ctx, lut, nets, spec_of)?;
+        let mut out = Vec::with_capacity(built.len());
+        for b in built {
+            let Some((key, fp, wire, fb, new)) = b else {
+                out.push(None);
+                continue;
+            };
+            if new {
+                self.stats.nets_rebuilt += 1;
+                if key.index() >= self.entries.len() {
+                    self.entries.resize(key.index() + 1, None);
+                }
+                self.entries[key.index()] = Some(Entry {
+                    wire: Arc::clone(&wire),
+                    spec: fp,
+                });
+                if fb.is_empty() {
+                    self.fallbacks.remove(&key.raw());
+                } else {
+                    self.fallbacks.insert(key.raw(), fb.clone());
+                }
+            } else {
+                self.stats.nets_reused += 1;
+            }
+            out.push(Some((wire, fb)));
+        }
+        Ok(out)
+    }
+
+    /// As [`Estimator::request`], for scratch models (the cone of a move): an entry of the same
+    /// spec is shared, nothing is stored and nothing of the estimator changes.
+    ///
+    /// # Errors
+    /// As [`Estimator::request`].
+    pub fn scratch(
+        &self,
+        ctx: &WireCtx,
+        lut: &Lut,
+        nets: &[u32],
+        spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
+    ) -> Result<Models, Diagnostic> {
+        Ok(self
+            .answer(ctx, lut, nets, spec_of)?
+            .into_iter()
+            .map(|b| b.map(|(_, _, w, fb, _)| (w, fb)))
+            .collect())
+    }
+
+    /// The answer to a request: per net the key, the fingerprint, the model, its fallbacks and
+    /// whether it was built.
+    #[allow(clippy::type_complexity, reason = "one tuple per answered net")]
+    fn answer(
+        &self,
+        ctx: &WireCtx,
+        lut: &Lut,
+        nets: &[u32],
+        spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
+    ) -> Result<Vec<Option<(NetId, Fingerprint, Arc<NetWire>, Vec<Fallback>, bool)>>, Diagnostic>
+    {
+        let same_ctx = self.ctx.as_ref() == Some(ctx);
+        let env = ctx.env(lut);
+        try_map(nets, |_, &n| {
+            let Some((key, spec)) = spec_of(n) else {
+                return Ok(None);
+            };
+            let fp = fingerprint(&spec);
+            if same_ctx
+                && let Some(Some(e)) = self.entries.get(key.index())
+                && e.spec == fp
+            {
+                let fb = self.fallbacks.get(&key.raw()).cloned().unwrap_or_default();
+                return Ok(Some((key, fp, Arc::clone(&e.wire), fb, false)));
+            }
+            let (w, fb) = wire_of_spec(&env, &spec)?;
+            Ok(Some((key, fp, Arc::new(w), fb, true)))
+        })
+    }
+
+    /// The model of the entry of `key` and the fingerprint of the spec it was built with.
+    #[must_use]
+    pub fn entry(&self, key: NetId) -> Option<(&NetWire, Fingerprint)> {
+        self.entries
+            .get(key.index())
+            .and_then(Option::as_ref)
+            .map(|e| (&*e.wire, e.spec))
+    }
+
+    /// The keys of the entries, ascending.
+    pub fn keys(&self) -> impl Iterator<Item = NetId> + '_ {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.is_some())
+            .map(|(k, _)| NetId::new(u32::try_from(k).unwrap_or(u32::MAX)))
+    }
+
+    /// The cursors of the estimator, for tests: database and placement.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity, reason = "the two cursors as they are stored")]
+    pub(crate) fn cursors(&self) -> (Option<(u64, Epoch)>, Option<(u64, u64)>) {
+        (self.db, self.place)
+    }
+
+    /// Tests: gives the entry of the highest key another model and keeps its spec, so the
+    /// entry is no longer the model of its spec.
+    #[cfg(test)]
+    pub(crate) fn corrupt_last_entry(&mut self) {
+        self.corrupt_last_entry_with(|w| w.pi[0].c1 += 1.0);
+    }
+
+    /// Tests: changes the model of the entry of the highest key with `f` and keeps its spec.
+    #[cfg(test)]
+    pub(crate) fn corrupt_last_entry_with(&mut self, f: impl FnOnce(&mut NetWire)) {
+        let e = self
+            .entries
+            .iter_mut()
+            .rev()
+            .flatten()
+            .next()
+            .expect("an entry");
+        let mut w = (*e.wire).clone();
+        f(&mut w);
+        e.wire = Arc::new(w);
+    }
+}
+
+/// The database nets of the pins of instance `i` in `d`; none for an instance that is gone.
+fn pin_nets(d: &Design, i: InstId, out: &mut Vec<NetId>) {
+    if i.raw() >= d.insts.len() || !*d.insts.alive.get(i.raw()) {
+        return;
+    }
+    for p in d.pins_of(i) {
+        if let Some(n) = *d.pins.net.get(p.raw()) {
+            out.push(n);
+        }
+    }
+}
+
+/// A 128-bit fingerprint of everything of `spec` the model reads: the pins (location and ID,
+/// in order), the sink capacitances (bits) and the unit class. The name is for messages only.
+/// Two SipHash-1-3 runs with fixed keys and different prefixes; compared within one process
+/// only, never stored.
+#[must_use]
+pub fn fingerprint(spec: &NetSpec) -> Fingerprint {
+    let run = |salt: u8| {
+        let mut h = DefaultHasher::new();
+        salt.hash(&mut h);
+        spec.pins.len().hash(&mut h);
+        for p in &spec.pins {
+            p.at.map(|Point { x, y }| (x, y)).hash(&mut h);
+            p.id.hash(&mut h);
+        }
+        for caps in &spec.sink_caps {
+            caps.len().hash(&mut h);
+            for c in caps {
+                c.to_bits().hash(&mut h);
+            }
+        }
+        spec.clock_unit.hash(&mut h);
+        h.finish()
+    };
+    [run(0), run(1)]
+}
+
+#[cfg(test)]
+#[path = "estimator_tests.rs"]
+mod tests;

@@ -49,7 +49,8 @@ pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
 pub use overlay::{
-    OverlayPin, OverlayPlace, OverlayRow, PLACE_LOG_LEN, PlacementOverlay, PlacementView,
+    DesignPlacement, OverlayPin, OverlayPlace, OverlayRow, PLACE_LOG_LEN, PlacementOverlay,
+    PlacementView,
 };
 pub use route_tables::{
     GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,

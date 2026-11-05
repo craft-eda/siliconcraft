@@ -880,7 +880,7 @@ need = "Fast incremental and sub-graph timing for optimisers"
 reference = "OpenSTA incremental, rsz estimates"
 status = "in-progress"
 issues = [7, 117]
-note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place; `Timer::evaluate` gives the setup slack change of a resize or a buffer insertion on a local cone, without changing the timer; datapath candidates are not evaluated; the cone limit and the change log length are measured, the speed targets are measured and missed on a large design (`cargo xtask bench timing`)"
+note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place; positions from a placement view and wire models from a parasitics estimator, each with a cursor, so a move of a trial placement without a commit is seen and a rebuild shares the models of unchanged nets; `Timer::evaluate` gives the setup slack change of a resize or a buffer insertion on a local cone, without changing the timer; datapath candidates are not evaluated; the cone limit and the change log length are measured, the speed targets are measured and missed on a large design (`cargo xtask bench timing`)"
 
 [[capability]]
 area = "Timing"

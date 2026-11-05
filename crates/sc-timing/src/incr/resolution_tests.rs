@@ -24,7 +24,7 @@ fn after_buffer(text: &str, name: &str, sink: (&str, &str)) -> super::IncrStats 
     add_sdc(&mut db, text);
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, name, &[sink]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_fresh(&mut t, &db);
     t.incr_stats()
 }
@@ -88,12 +88,12 @@ fn a_non_matching_edit_visits_only_its_names() {
     add_sdc(&mut db, sdc);
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.resolution_kept, s.resolution_names), (1, 4), "{s:?}");
     // The removal of the buffer looks up the cell and its two pins.
     remove_buf(&mut db, "b1");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.resolution_kept, s.resolution_names), (2, 7), "{s:?}");
 }
@@ -106,7 +106,7 @@ fn a_forced_keep_raises_tim0609() {
     let mut t = timer(&db, &knobs(0.125, 1.0));
     t.force_keep = true;
     insert_buffer(&mut db, "g9", &[("g3", "A")]);
-    let e = t.sync(&db, &Job::new(None)).unwrap_err();
+    let e = t.sync_db(&db, &Job::new(None)).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0609", "{e:?}");
     assert!(e.message.contains("exceptions"), "{e:?}");
 }
@@ -169,7 +169,7 @@ fn random_run() -> (super::IncrStats, String) {
             sinks.push((name.clone(), "A"));
             live.push(name);
         }
-        t.sync(&db, &Job::new(None)).unwrap();
+        t.sync_db(&db, &Job::new(None)).unwrap();
     }
     assert_fresh(&mut t, &db);
     (t.incr_stats(), format!("{:?}", t.resolved()))

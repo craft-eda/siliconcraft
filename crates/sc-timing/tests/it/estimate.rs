@@ -17,6 +17,7 @@
     reason = "test code: t is a timer, p a packed library; um to DBU and shares of counts"
 )]
 
+use crate::Committed;
 use crate::common;
 
 use std::fmt::Write as _;
@@ -149,7 +150,7 @@ fn timer_layers(db: &Db, k: &TimingKnobs, range: &[&str]) -> Timer {
         signal_layer_range: range.iter().map(|s| (*s).to_owned()).collect(),
         ..WireKnobs::default()
     };
-    let (mut t, _) = Timer::from_db(db, k, &w, &Job::new(None)).unwrap_or_else(|d| panic!("{d:?}"));
+    let (mut t, _) = crate::from_db(db, k, &w, &Job::new(None)).unwrap_or_else(|d| panic!("{d:?}"));
     t.update(&Job::new(None)).unwrap();
     t
 }
@@ -572,7 +573,7 @@ fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
             txn.set_master(ids[1], MasterRef::LibCell(libs.cell(&cell).unwrap()))
                 .unwrap();
             let _ = txn.commit("resize");
-            t.sync(&db, &Job::new(None)).unwrap();
+            t.sync_db(&db, &Job::new(None)).unwrap();
         }
         // The input port: arrival 0 and the input transition on both edges.
         assert_bits(late(&mut t, "a"), [0.0, 0.0], "a");
@@ -1467,14 +1468,14 @@ fn queries_out_of_the_fit_range_are_reported() {
     txn.set_master(ids[0], MasterRef::LibCell(libs.cell(&hd("inv_4")).unwrap()))
         .unwrap();
     let _ = txn.commit("resize");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_eq!(out_of_range(&mut t), 0);
     // And back.
     let mut txn = db.begin();
     txn.set_master(ids[0], MasterRef::LibCell(libs.cell(&hd("inv_1")).unwrap()))
         .unwrap();
     let _ = txn.commit("resize back");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_eq!(out_of_range(&mut t), 4);
 }
 

@@ -1,7 +1,9 @@
 //! The parasitics estimator: what the timer tells it about a net (`NetSpec`) in, the wire model
 //! of the net out (Steiner tree, RC tree, pi model, Elmore delays).
 //!
-//! - `cache`: the wire models of all nets, one entry per net, and the fallbacks of the entries.
+//! - `cache`: the wire model of a net and the models a timer holds, one per net of its graph.
+//! - `estimator`: the store of the models with cursors on the database and the placement
+//!   ([`Estimator`]), the positions of pins ([`Placed`]) and the spec fingerprint.
 //! - `hypo`: the wire model of a net that is not in the graph (`hypothetical_net`).
 //! - `write`: the trees as the model builds them, for a parasitics writer.
 //!
@@ -12,6 +14,7 @@
 //! the estimator never reads the graph, the constraints or the netlist source.
 
 pub mod cache;
+pub mod estimator;
 pub mod hypo;
 pub mod write;
 
@@ -26,6 +29,7 @@ use crate::wire::unit_rc::UnitRc;
 use crate::wire::{Fallback, NetPin, located_pins};
 
 pub use cache::{NetWire, WireModel};
+pub use estimator::{DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, fingerprint};
 pub use hypo::{HypoPin, hypothetical_net};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 
@@ -41,6 +45,35 @@ pub struct NetSpec {
     pub sink_caps: [Vec<f64>; 2],
     /// Whether the net takes the unit RC of the clock network (its driver is a member).
     pub clock_unit: bool,
+}
+
+/// What the models of a timer are built with besides the spec of a net: its wire knobs as unit
+/// RCs and tree parameters. An estimator keeps the one its entries were built with and drops
+/// them for another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireCtx {
+    /// The unit RC of signal nets.
+    pub unit: UnitRc,
+    /// The unit RC of the nets of the clock network, or why it cannot be made.
+    pub clock_unit: Result<UnitRc, Diagnostic>,
+    /// Database units per micron.
+    pub dbu_per_um: f64,
+    /// The tree builder parameters.
+    pub knobs: SteinerKnobs,
+}
+
+impl WireCtx {
+    /// What the estimator reads, with the FLUTE tables `lut`.
+    #[must_use]
+    pub fn env<'a>(&'a self, lut: &'a Lut) -> ParaEnv<'a> {
+        ParaEnv {
+            unit: &self.unit,
+            clock_unit: &self.clock_unit,
+            dbu_per_um: self.dbu_per_um,
+            knobs: self.knobs,
+            lut,
+        }
+    }
 }
 
 /// What the estimator reads besides the spec of a net.
@@ -125,7 +158,7 @@ pub(crate) fn wire_of_tree(
             .map(|s| delays[rc.node[s + 1] as usize])
             .collect();
     }
-    (NetWire { pi, elmore: el }, fallbacks)
+    (NetWire::new(pi, el), fallbacks)
 }
 
 #[cfg(test)]
@@ -297,7 +330,7 @@ mod tests {
                 assert_eq!(bad, Vec::<String>::new(), "{}", p.display());
             }
         }
-        assert!(files >= 10);
+        assert!(files >= 11);
     }
 
     #[test]

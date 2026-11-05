@@ -108,8 +108,8 @@ type Records = (SpefWritten, Vec<SpefNet>, Vec<(String, SpefDir)>);
 
 /// The SPEF records of the nets of `t`, the ports they reach and the counts of resistors and
 /// capacitors.
-fn records(t: &Timer) -> Result<Records, Diagnostic> {
-    let p = t.net_parasitics()?.ok_or_else(|| {
+fn records(t: &Timer, at: &dyn sc_db::PlacementView) -> Result<Records, Diagnostic> {
+    let p = t.net_parasitics(at)?.ok_or_else(|| {
         Diagnostic::new(
             INVARIANT,
             "the timer of `timing.write_spef` has no wire model",
@@ -122,7 +122,7 @@ fn records(t: &Timer) -> Result<Records, Diagnostic> {
     for n in &p.nets {
         let mut conns = Vec::with_capacity(n.pins.len());
         for (i, &v) in n.pins.iter().enumerate() {
-            let xy = t.location(v).map(|at| (um(at.x), um(at.y)));
+            let xy = t.location(v, at).map(|at| (um(at.x), um(at.y)));
             let d = dir(t.pin_kind(v));
             match (node(t, n, i)?, t.cell_name(v)) {
                 (SpefNode::Pin { inst, pin }, Some(cell)) => conns.push(SpefConn::Pin {
@@ -278,7 +278,7 @@ params = { path = "out/help/flat.spef" }
                 .name(*snap.design.modules.name.get(m.raw()))
                 .to_owned()
         });
-        let (mut out, nets, ports) = records(&t)?;
+        let (mut out, nets, ports) = records(&t, &sc_db::DesignPlacement::new(&snap))?;
         let text = write_spef_string(
             &SpefHeader {
                 design,

@@ -102,7 +102,8 @@ fn checked(db: &Db) -> Timer {
         check_full: true,
         ..TimingKnobs::default()
     };
-    let (mut t, _) = Timer::from_db(db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) =
+        Timer::from_db_committed(db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     t
 }
@@ -129,7 +130,7 @@ fn check_full_passes_a_correct_update() {
     let (mut db, flop) = chain();
     let mut t = checked(&db);
     nudge(&mut db, flop);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0);
 }
 
@@ -141,7 +142,7 @@ fn check_full_reports_tim0601_on_injected_error() {
     let a = arc(&t, "g1/Y", "g2/A");
     t.corrupt_arc_delay(a, true);
     nudge(&mut db, flop);
-    let e = t.sync(&db, &Job::new(None)).unwrap_err();
+    let e = t.sync_db(&db, &Job::new(None)).unwrap_err();
     assert_eq!(*e.code(), INCR_MISMATCH);
     let m = &e.message;
     assert!(
@@ -162,7 +163,7 @@ fn check_full_reports_tim0601_on_injected_error() {
     let again = t.arrival(v, crate::Scenario(0)).unwrap_err();
     assert_eq!(*again.code(), INCR_MISMATCH);
     nudge(&mut db, flop);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
 }
 
@@ -174,7 +175,7 @@ fn check_full_reports_tim0602_on_a_stale_cache_entry() {
     let a = arc(&t, "g1/Y", "g3/A");
     t.corrupt_arc_delay(a, false);
     nudge(&mut db, flop);
-    let e = t.sync(&db, &Job::new(None)).unwrap_err();
+    let e = t.sync_db(&db, &Job::new(None)).unwrap_err();
     assert_eq!(*e.code(), CACHE_MISMATCH);
     let m = &e.message;
     assert!(
@@ -199,7 +200,7 @@ fn a_resize_on_a_floating_net_computes_its_load_again() {
     )
     .unwrap();
     let _ = x.commit("resize");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0);
 }
 
@@ -210,7 +211,8 @@ fn a_resize_on_a_floating_net_computes_its_load_again() {
 fn a_full_update_stopped_by_the_budget_leaves_the_timer_stale() {
     let (mut db, _) = chain();
     let k = TimingKnobs::default();
-    let (mut t, _) = Timer::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) =
+        Timer::from_db_committed(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let g1 = db
         .snapshot()
@@ -221,7 +223,7 @@ fn a_full_update_stopped_by_the_budget_leaves_the_timer_stale() {
         .position(|n| db.name(*n) == "g1")
         .unwrap();
     nudge(&mut db, InstId::new(u32::try_from(g1).unwrap()));
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     // `in0` drives the net of `g1/A`, so it is computed first, at level 0, and finds other
     // tags than its slots hold.
     let in0 = t.vertex("in0").unwrap();
@@ -230,7 +232,8 @@ fn a_full_update_stopped_by_the_budget_leaves_the_timer_stale() {
     assert_eq!(e.code().as_str(), "KRN0002");
     assert_eq!(t.incr_stats().tag_changes, 1);
     let sc = crate::Scenario(0);
-    let (mut f, _) = Timer::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut f, _) =
+        Timer::from_db_committed(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     let bits = |a: crate::timer::PerTag| -> Vec<u64> {
         a.iter()
             .flat_map(|(id, x)| {

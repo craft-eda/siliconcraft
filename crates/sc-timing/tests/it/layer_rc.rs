@@ -12,6 +12,7 @@
     reason = "test code: the unit RC is a mean of the values given"
 )]
 
+use crate::Committed;
 use std::sync::{Arc, OnceLock};
 
 use sc_core::geom::{Orient, Point};
@@ -202,11 +203,11 @@ fn timer_with(
     libs: &LibSet,
     generated: bool,
     w: &WireKnobs,
-) -> Result<Timer, sc_api::diag::Diagnostic> {
+) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
     let d = toggle(libs, generated);
-    let (mut t, _) = Timer::from_db(&d.db, &knobs(), w, &Job::new(None))?;
+    let (mut t, _) = crate::from_db(&d.db, &knobs(), w, &Job::new(None))?;
     t.update(&Job::new(None)).unwrap();
-    Ok(t)
+    Ok((t, d.db.snapshot()))
 }
 
 /// The names of a layer range knob.
@@ -218,7 +219,7 @@ fn timer(
     libs: &LibSet,
     signal: &[&str],
     clock: &[&str],
-) -> Result<Timer, sc_api::diag::Diagnostic> {
+) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
     let w = WireKnobs {
         signal_layer_range: range(signal),
         clock_layer_range: range(clock),
@@ -246,8 +247,11 @@ fn mean(n: usize, horizontal: bool) -> (f64, f64) {
 
 #[test]
 fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
-    let t = timer(with_rc(), &["M1", "M4"], &[]).unwrap();
-    let p = t.net_parasitics().unwrap().unwrap();
+    let (t, snap) = timer(with_rc(), &["M1", "M4"], &[]).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .unwrap()
+        .unwrap();
     assert_eq!(p.unit.h, mean(4, true));
     assert_eq!(p.unit.v, mean(4, false));
     // Without a clock estimate the clock nets use the signal values.
@@ -274,13 +278,19 @@ fn a_layer_with_neither_source_stays_tim0403() {
 #[test]
 fn the_range_of_the_rc_rows_leaves_pad_out() {
     // M1 to M9, the layers the parameter names (the range the bench kit sets).
-    let t = timer(with_rc(), &["M1", "M9"], &[]).unwrap();
-    let p = t.net_parasitics().unwrap().unwrap();
+    let (t, snap) = timer(with_rc(), &["M1", "M9"], &[]).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .unwrap()
+        .unwrap();
     assert_eq!(p.unit.h, mean(9, true));
     assert_eq!(p.unit.v, mean(9, false));
     // A range can leave out the lowest layers: M3 to M9.
-    let t = timer(with_rc(), &["M3", "M9"], &[]).unwrap();
-    let p = t.net_parasitics().unwrap().unwrap();
+    let (t, snap) = timer(with_rc(), &["M3", "M9"], &[]).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .unwrap()
+        .unwrap();
     let of = |horizontal: bool| {
         // M3, M5, M7, M9 are vertical (index 2, 4, 6, 8); M4, M6, M8 horizontal.
         let v: Vec<&(f64, f64)> = RC[2..]
@@ -372,10 +382,16 @@ fn a_range_from_high_to_low_is_tim0417_and_one_name_is_tim0415() {
 
 #[test]
 fn the_clock_range_changes_the_clock_nets_only() {
-    let same = timer(with_rc(), &["M1", "M3"], &[]).unwrap();
-    let split = timer(with_rc(), &["M1", "M3"], &["M1", "M8"]).unwrap();
-    let a = same.net_parasitics().unwrap().unwrap();
-    let b = split.net_parasitics().unwrap().unwrap();
+    let (same, snap_same) = timer(with_rc(), &["M1", "M3"], &[]).unwrap();
+    let (split, snap_split) = timer(with_rc(), &["M1", "M3"], &["M1", "M8"]).unwrap();
+    let a = same
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap_same))
+        .unwrap()
+        .unwrap();
+    let b = split
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap_split))
+        .unwrap()
+        .unwrap();
     assert_eq!(a.unit, b.unit);
     let clock = b.clock_unit.unwrap();
     assert_eq!(clock.h, mean(8, true));
@@ -422,8 +438,11 @@ fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
     // The layer `Pad` has no RC and no layer range is set (all layers): the values are enough.
     // The library without the parameter works too: the layer RC is not read at all.
     for libs in [with_rc(), without_rc()] {
-        let t = timer_with(libs, true, &explicit()).unwrap();
-        let p = t.net_parasitics().unwrap().unwrap();
+        let (t, snap) = timer_with(libs, true, &explicit()).unwrap();
+        let p = t
+            .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+            .unwrap()
+            .unwrap();
         assert_eq!((p.unit.h, p.unit.v), (SIGNAL, SIGNAL));
         let clock = p.clock_unit.unwrap();
         assert_eq!((clock.h, clock.v), (CLOCK, CLOCK));
@@ -455,9 +474,9 @@ fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
         signal_c_ff_per_um: SIGNAL.1,
         ..WireKnobs::default()
     };
-    let p = timer_with(without_rc(), true, &w)
-        .unwrap()
-        .net_parasitics()
+    let (t, snap) = timer_with(without_rc(), true, &w).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     assert_eq!(p.clock_unit, Some(p.unit));
@@ -532,8 +551,11 @@ fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
     assert_eq!(e.code().as_str(), "TIM0403");
     assert!(e.message.contains("`Pad`"), "{}", e.message);
     // Without one, the clock network is ideal and the setting is not read.
-    let t = timer_with(with_rc(), false, &w).unwrap();
-    let p = t.net_parasitics().unwrap().unwrap();
+    let (t, snap) = timer_with(with_rc(), false, &w).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .unwrap()
+        .unwrap();
     // The error is kept, not swallowed: the clock estimate is unusable.
     assert_eq!(p.clock_unit, None);
 }
@@ -551,9 +573,9 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
     };
     let run = |w: &WireKnobs| {
         let d = toggle(libs, true);
-        let (mut t, _) = Timer::from_db(&d.db, &knobs(), w, &Job::new(None)).unwrap();
+        let (mut t, _) = crate::from_db(&d.db, &knobs(), w, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
-        t.evaluate(&mv(&d), u32::MAX, &Job::new(None))
+        t.evaluate_db(&d.db, &mv(&d), u32::MAX, &Job::new(None))
     };
     // The same RC for both kinds: the move is evaluated.
     let same = WireKnobs {

@@ -140,7 +140,7 @@ impl TimingSource for ToySource {
         self
     }
 
-    fn location(&self, pin: SrcPin) -> Option<Point> {
+    fn location(&self, pin: SrcPin, _at: &sc_timing::para::Placed<'_>) -> Option<Point> {
         Some(Point {
             x: i32::try_from(pin.0).unwrap() * 10,
             y: 0,
@@ -176,5 +176,10 @@ fn toy_source_builds_without_db() {
         .unwrap();
     assert_eq!(found, [ObjRef::Port(SrcPin(0)), ObjRef::Port(SrcPin(9))]);
     assert!(!src.objects().kinds().contains(QueryKind::Cell));
-    assert_eq!(src.location(SrcPin(3)), Some(Point { x: 30, y: 0 }));
+    let snap = sc_db::Db::new().snapshot();
+    let at = sc_db::DesignPlacement::new(&snap);
+    assert_eq!(
+        src.location(SrcPin(3), &sc_timing::para::Placed::of(&at)),
+        Some(Point { x: 30, y: 0 })
+    );
 }

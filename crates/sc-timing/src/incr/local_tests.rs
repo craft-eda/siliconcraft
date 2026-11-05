@@ -60,7 +60,7 @@ fn move_pin(db: &mut Db, i: &str, p: &str, n: NetId) {
 }
 
 fn synced(db: &mut Db, t: &mut Timer) -> IncrStats {
-    t.sync(db, &Job::new(None)).unwrap();
+    t.sync_db(db, &Job::new(None)).unwrap();
     t.incr_stats()
 }
 
@@ -335,7 +335,7 @@ fn tag_counts_follow_the_slots_through_a_sequence_of_edits() {
             insert_buffer(&mut db, &name, &[("g3", "A")]);
             live.push(name);
         }
-        t.sync(&db, &Job::new(None)).unwrap();
+        t.sync_db(&db, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
         assert!(t.tag_counts_match_scan(), "step {step}");
         assert!(t.tag_levels.entries() > 0);
@@ -375,7 +375,7 @@ proptest! {
                 sinks.push((name.clone(), "A"));
                 live.push(name);
             }
-            t.sync(&db, &Job::new(None)).unwrap();
+            t.sync_db(&db, &Job::new(None)).unwrap();
             t.update(&Job::new(None)).unwrap();
             prop_assert!(t.tag_counts_match_scan(), "after op {}", k);
         }
@@ -542,7 +542,7 @@ fn random_run() -> (IncrStats, Vec<u64>) {
             insert_buffer(&mut db, &name, &[(target.as_str(), "A")]);
             live.push(name);
         }
-        t.sync(&db, &Job::new(None)).unwrap();
+        t.sync_db(&db, &Job::new(None)).unwrap();
     }
     t.update(&Job::new(None)).unwrap();
     let mut bits = Vec::new();

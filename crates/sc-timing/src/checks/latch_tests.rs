@@ -567,10 +567,11 @@ fn a_rising_flop_feeds_a_positive_latch_one_period_later() {
 fn a_stopped_latch_iteration_resumes_from_no_borrow() {
     let mut db = wired_db();
     let job = Job::new(None);
-    let (mut t, _) = Timer::from_db(&db, &wired_knobs(false), &WireKnobs::default(), &job).unwrap();
+    let (mut t, _) =
+        Timer::from_db_committed(&db, &wired_knobs(false), &WireKnobs::default(), &job).unwrap();
     t.update(&job).unwrap();
     move_to(&mut db, 1, 200);
-    t.sync(&db, &job).unwrap();
+    t.sync_db(&db, &job).unwrap();
     let e = t.update(&Job::new(Some(1))).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0002");
     t.update(&job).unwrap();
@@ -810,16 +811,16 @@ fn incremental_with_latches_equals_full() {
     let mut db = wired_db();
     let job = Job::new(None);
     let (mut checked, _) =
-        Timer::from_db(&db, &wired_knobs(true), &WireKnobs::default(), &job).unwrap();
+        Timer::from_db_committed(&db, &wired_knobs(true), &WireKnobs::default(), &job).unwrap();
     checked.update(&job).unwrap();
     let (mut lazy, _) =
-        Timer::from_db(&db, &wired_knobs(false), &WireKnobs::default(), &job).unwrap();
+        Timer::from_db_committed(&db, &wired_knobs(false), &WireKnobs::default(), &job).unwrap();
     let before = late_bits(&mut lazy, "u_l2/Q");
     let mut seen = vec![before];
     for x in [200, 120, 400, 60] {
         move_to(&mut db, 1, x);
-        checked.sync(&db, &job).unwrap();
-        lazy.sync(&db, &job).unwrap();
+        checked.sync_db(&db, &job).unwrap();
+        lazy.sync_db(&db, &job).unwrap();
         let got = late_bits(&mut lazy, "u_l2/Q");
         let (mut fresh, _) = Timer::new(
             &db.snapshot(),

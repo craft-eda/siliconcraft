@@ -9,6 +9,12 @@ use sc_kernel::Job;
 
 use super::netlist::NetlistSource;
 use super::{ObjRef, PinKind, QueryKind, SrcPin, TimingSource};
+use crate::para::Placed;
+
+/// The location of `p` in `src` at the committed placement of `snap`.
+fn loc(src: &NetlistSource, snap: &sc_db::Snapshot, p: SrcPin) -> Option<Point> {
+    src.location(p, &Placed::of(&sc_db::DesignPlacement::new(snap)))
+}
 use crate::codes::{
     LOOKUP_BUDGET, MULTI_DRIVER, NO_LIBRARY, NO_TOP, PIN_NOT_IN_CELL, SHARED_MODULE,
 };
@@ -474,16 +480,16 @@ fn locations_follow_the_instance_and_its_orientation() {
         .id;
     let port = inp.iter().find(|p| p.kind == PinKind::OutPort).unwrap().id;
     // Unplaced: no location.
-    assert_eq!(src.location(y), None);
-    assert_eq!(src.location(port), None);
+    assert_eq!(loc(&src, &fx.snap(), y), None);
+    assert_eq!(loc(&src, &fx.snap(), port), None);
     // `Y` has a shape with centre (40, 50) and `A` has none.
     fx.edit(|t| {
         t.place(i, Point { x: 100, y: 200 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
-    assert_eq!(src.location(y), Some(Point { x: 140, y: 250 }));
-    assert_eq!(src.location(a_pin), None);
+    assert_eq!(loc(&src, &fx.snap(), y), Some(Point { x: 140, y: 250 }));
+    assert_eq!(loc(&src, &fx.snap(), a_pin), None);
     // West: the cell is 460 x 2720, turned by 90 degrees, and the pin is at (2720 - 50, 40).
     fx.edit(|t| {
         t.place(i, Point { x: 100, y: 200 }, Orient::W, PlaceStatus::Placed)
@@ -491,7 +497,7 @@ fn locations_follow_the_instance_and_its_orientation() {
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
     assert_eq!(
-        src.location(y),
+        loc(&src, &fx.snap(), y),
         Some(Point {
             x: 100 + 2670,
             y: 200 + 40
@@ -510,7 +516,7 @@ fn locations_follow_the_instance_and_its_orientation() {
             .unwrap();
     });
     let src = NetlistSource::new(&fx.snap()).unwrap();
-    assert_eq!(src.location(port), Some(Point { x: 1005, y: 5 }));
+    assert_eq!(loc(&src, &fx.snap(), port), Some(Point { x: 1005, y: 5 }));
 }
 
 /// An inout port `p` and a pad cell's `IO` pin on net `n`, and the output `Y` of an inverter on

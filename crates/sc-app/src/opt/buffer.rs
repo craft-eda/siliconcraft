@@ -436,10 +436,15 @@ fn trees(
     let (libs, ids, logical, hk) = (t.libs, t.ids, t.logical, t.hk);
     let (tk2, hk2, wk) = (t.tk2, t.hk2, t.wk);
     let ov = st.overlay.clone();
+    let committed = sc_db::DesignPlacement::new(snap);
+    let at: &dyn sc_db::PlacementView = match &ov {
+        Some(o) => &**o,
+        None => &committed,
+    };
     // The timer, the selection and the trees.
     let build = ctx.env.live.phase("build");
     let timing = ctx.env.live.phase("timing");
-    let (tm, notes) = timer(snap, ov.clone(), tk2, wk, hk2, t.fallback, &ctx.env.job)?;
+    let (tm, notes) = timer(snap, at, tk2, wk, hk2, t.fallback, &ctx.env.job)?;
     for n in notes {
         ctx.env.emit(n);
     }
@@ -467,6 +472,7 @@ fn trees(
     }
     let source = Source {
         timer: &tm,
+        at,
         hier,
         design,
         libs,

@@ -24,7 +24,7 @@ use sc_core::geom::{Dbu, Point, centre2, oriented2};
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
 use sc_db::library::{Master, PinDirection, SeqKind};
-use sc_db::{Design, MasterRef, PlaceStatus, PlacementOverlay, PortDir, Snapshot};
+use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_io::glob::Pattern;
 use sc_kernel::Job;
 
@@ -34,8 +34,9 @@ use super::{
     TimingSource,
 };
 use crate::build::checkpoint;
-use crate::codes::{INVARIANT, LOOKUP_BUDGET, OVERLAY_STALE, PIN_NOT_IN_CELL};
+use crate::codes::{INVARIANT, LOOKUP_BUDGET, PIN_NOT_IN_CELL};
 use crate::delay::PackedLib;
+use crate::para::Placed;
 
 const NONE: u32 = u32::MAX;
 
@@ -56,9 +57,6 @@ pub struct NetlistSource {
     literal: [OnceLock<HashMap<String, Vec<ObjRef>>>; 5],
     /// The live design nets of each flat net, ascending, built on the first use.
     members: OnceLock<Vec<Vec<u32>>>,
-    /// Pin locations that stand in for the design's own placement and I/O pins (a trial
-    /// placement). `None` for a committed design.
-    overlay: Option<Arc<PlacementOverlay>>,
 }
 
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
@@ -139,39 +137,7 @@ impl NetlistSource {
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
-            overlay: None,
         })
-    }
-
-    /// As [`Self::new_with_job`], with pin locations from `overlay` in place of the placement
-    /// and the I/O pins of the design: an instance without an overlay place has no location,
-    /// and a port without an overlay pin has none. Nothing of the design changes and it needs
-    /// no `placed` fact. The overlay is not part of the incremental update: a timer on this
-    /// source is built again after the design changes, never synced.
-    ///
-    /// # Errors
-    /// `TIM0411` when the overlay was made for another generation of the design; the errors of
-    /// [`Self::new_with_job`]. Slots beyond the design are allowed: an undo removes instances
-    /// and IDs are not reused, so a place for a dead instance stays and no pin reads it.
-    pub fn with_overlay(
-        snap: &Snapshot,
-        overlay: Arc<PlacementOverlay>,
-        job: &Job,
-    ) -> Result<NetlistSource, Diagnostic> {
-        let d = &snap.design;
-        if overlay.generation() != d.generation {
-            return Err(Diagnostic::new(
-                OVERLAY_STALE,
-                format!(
-                    "the overlay was made for generation {}; the design is at generation {}",
-                    overlay.generation(),
-                    d.generation
-                ),
-            ));
-        }
-        let mut src = Self::new_checked(snap, Some(job))?;
-        src.overlay = Some(overlay);
-        Ok(src)
     }
 
     /// Flatten an owned design through the checked storage builder.
@@ -188,7 +154,6 @@ impl NetlistSource {
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
-            overlay: None,
         })
     }
 
@@ -212,29 +177,25 @@ impl NetlistSource {
         Self::shifted(at, off)
     }
 
-    /// Gives instance `inst` the master `m` in the design the source reads and returns the
-    /// master it had. The pins keep their places in the source (only the locations of the
-    /// pins follow the new cell): a scratch change for the cone of a move, which puts the old
-    /// master back.
-    pub(crate) fn swap_master(&mut self, inst: InstId, m: MasterRef) -> MasterRef {
-        let old = *self.d.insts.master.get(inst.raw());
-        self.d.insts.master.set(inst.raw(), m);
-        old
-    }
-
-    /// The location of `pin` from the overlay: the I/O pin of its port, or the master pin of
-    /// its cell at the overlay place and orientation.
-    fn overlay_location(&self, ov: &PlacementOverlay, pin: SrcPin) -> Option<Point> {
+    /// The location of `pin` at `at`: the I/O pin of its port, or the master pin of its cell
+    /// (the scratch master of `at` where it has one) at the place and orientation of the
+    /// instance.
+    fn placed_location(&self, at: &Placed<'_>, pin: SrcPin) -> Option<Point> {
         let d = &self.d;
         if pin.0 >= self.flat.pin_base {
-            let p = ov.io_pin(PortId::new(pin.0 - self.flat.pin_base))?;
+            let p = at.view.io_pin(PortId::new(pin.0 - self.flat.pin_base))?;
             let c2 = centre2(std::iter::once(p.shape))?;
             return Self::shifted(p.at, oriented2(c2, [0, 0], p.orient));
         }
         let cell = self.leaf_pin(pin.0)?;
         let inst = self.flat.cell_inst[cell as usize];
-        let place = ov.inst_place(InstId::new(inst))?;
-        let (_, master) = self.master_of(inst)?;
+        let place = at.view.inst_place(InstId::new(inst))?;
+        let own = *d.insts.master.get(inst);
+        let master = match at.master(InstId::new(inst), own) {
+            m if m == own => self.master_of(inst)?.1,
+            MasterRef::LibCell(c) => self.libs()?.master(c),
+            MasterRef::Module(_) => return None,
+        };
         let name = d.names.get(d.pins.port.get(pin.0).raw());
         let ix = master.pins.iter().position(|mp| mp.name == **name)?;
         Self::point_in(master, ix, place.at, place.orient)
@@ -780,39 +741,7 @@ impl TimingSource for NetlistSource {
         Some(self)
     }
 
-    fn location(&self, pin: SrcPin) -> Option<Point> {
-        let d = &self.d;
-        if let Some(ov) = &self.overlay {
-            return self.overlay_location(ov, pin);
-        }
-        if pin.0 >= self.flat.pin_base {
-            let io = *self
-                .flat
-                .port_io
-                .get((pin.0 - self.flat.pin_base) as usize)?;
-            if io == NONE {
-                return None;
-            }
-            let c2 = centre2(std::iter::once(*d.io_pins.shape.get(io)))?;
-            let off = oriented2(c2, [0, 0], *d.io_pins.orient.get(io));
-            return Self::shifted(*d.io_pins.at.get(io), off);
-        }
-        let cell = self.leaf_pin(pin.0)?;
-        let inst = self.flat.cell_inst[cell as usize];
-        if *d.insts.status.get(inst) == PlaceStatus::Unplaced {
-            return None;
-        }
-        let (_, master) = self.master_of(inst)?;
-        let name = d.names.get(d.pins.port.get(pin.0).raw());
-        let ix = master.pins.iter().position(|mp| mp.name == **name)?;
-        Self::point_in(
-            master,
-            ix,
-            Point {
-                x: *d.insts.x.get(inst),
-                y: *d.insts.y.get(inst),
-            },
-            *d.insts.orient.get(inst),
-        )
+    fn location(&self, pin: SrcPin, at: &Placed<'_>) -> Option<Point> {
+        self.placed_location(at, pin)
     }
 }

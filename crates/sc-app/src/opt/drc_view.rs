@@ -2,14 +2,12 @@
 //! high-fanout nets off, so every net has its wire and its real load, and the counts of
 //! `Timer::design_rules` per class.
 
-use std::sync::Arc;
-
 use sc_api::diag::Diagnostic;
-use sc_db::{PlacementOverlay, Snapshot};
+use sc_db::{PlacementView, Snapshot};
 use sc_kernel::Job;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::DrcReport;
-use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
+use sc_timing::{Estimator, HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
 /// The timer knobs of the stage: no cap, and a wire model only when positions exist.
 pub(super) fn knobs(tk: &TimingKnobs, hk: &HfnKnobs, placed: bool) -> (TimingKnobs, HfnKnobs) {
@@ -20,23 +18,21 @@ pub(super) fn knobs(tk: &TimingKnobs, hk: &HfnKnobs, placed: bool) -> (TimingKno
     (tk, hk)
 }
 
-/// A timer on `snap`, updated: on the overlay when there is one.
+/// A timer on `snap` at the positions of `at` (the trial overlay, or the committed placement),
+/// updated.
 ///
 /// # Errors
 /// The errors of the build and of the update.
 pub(super) fn timer(
     snap: &Snapshot,
-    overlay: Option<Arc<PlacementOverlay>>,
+    at: &dyn PlacementView,
     tk: &TimingKnobs,
     wk: &WireKnobs,
     hk: &HfnKnobs,
     fanout_fallback: Option<f64>,
     job: &Job,
 ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-    let (mut t, mut notes) = match overlay {
-        Some(ov) => Timer::new_overlay(snap, ov, tk, wk, hk, job)?,
-        None => Timer::new_hfn(snap, tk, wk, hk, job)?,
-    };
+    let (mut t, mut notes) = Timer::new_placed(snap, at, &mut Estimator::new(), tk, wk, hk, job)?;
     t.set_fanout_fallback(fanout_fallback);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());

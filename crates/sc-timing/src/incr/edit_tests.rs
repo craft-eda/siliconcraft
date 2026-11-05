@@ -27,7 +27,8 @@ pub(crate) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
 
 /// A timer of `db`, up to date.
 pub(crate) fn timer(db: &Db, k: &TimingKnobs) -> Timer {
-    let (mut t, _) = Timer::from_db(db, k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) =
+        Timer::from_db_committed(db, k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     t
 }
@@ -142,7 +143,7 @@ fn a_bulk_transaction_rebuilds_the_topology() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer_in(&mut db, "b1", &[("g3", "A")], true);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!(
         (s.rebuilds, s.rebuilds_topology, s.topology),
@@ -161,7 +162,7 @@ fn buffer_insert_uses_spare_slot() {
     let y = t.vertex("g3/Y").unwrap();
     let before = t.graph().vlevel[y.0 as usize];
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let g = t.graph();
@@ -189,7 +190,7 @@ fn buffer_insert_without_spare_goes_to_overflow() {
     let mut t = timer(&db, &knobs(0.0, 1.0));
     let end = *t.graph().level_start.last().unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let g = t.graph();
@@ -213,7 +214,7 @@ fn overflow_threshold_triggers_rebuild() {
     let mut t = timer(&db, &knobs(0.0, 0.01));
     let mut u = timer(&db, &knobs(0.0, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!(
         (s.rebuilds, s.rebuilds_overflow, s.topology),
@@ -223,7 +224,7 @@ fn overflow_threshold_triggers_rebuild() {
     assert_eq!(t.graph().overflow_len(), 0);
     assert_fresh(&mut t, &db);
     // Under the bound the sync patches, and a full update renumbers.
-    u.sync(&db, &Job::new(None)).unwrap();
+    u.sync_db(&db, &Job::new(None)).unwrap();
     assert!(u.graph().overflow_len() > 0);
     assert_eq!(u.incr_stats().rebuilds, 0);
     u.update_full(&Job::new(None)).unwrap();
@@ -244,7 +245,7 @@ fn remove_buffer() {
     let before = t.graph().vlevel[d.0 as usize];
     let (a, x) = (t.vertex("g2/A").unwrap(), t.vertex("g2/X").unwrap());
     remove_buf(&mut db, "g2");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let g = t.graph();
@@ -253,7 +254,7 @@ fn remove_buffer() {
     assert!(t.vertex("g2/A").is_none());
     assert_fresh(&mut t, &db);
     insert_buffer(&mut db, "b1", &[("f1", "D")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert_eq!(t.vertex("b1/A"), Some(a));
@@ -267,7 +268,7 @@ fn buffer_on_a_clock_net_rebuilds() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "cb", &[("f1", "CLK")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.rebuilds_clock_network), (1, 1), "{s:?}");
     assert!(t.clock_net().is_member(t.vertex("cb/X").unwrap()));
@@ -287,7 +288,7 @@ fn a_new_pin_in_a_through_list_rebuilds() {
     let _ = x.commit("exception");
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.rebuilds_resolution), (1, 1), "{s:?}");
     assert_fresh(&mut t, &db);
@@ -310,9 +311,9 @@ fn tag_ids_follow_the_levels_a_topology_edit_moves() {
     let mut t = timer(&db, &knobs(0.125, 1.0));
     assert!(t.tags().unwrap().states().len() >= 3);
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     insert_buffer(&mut db, "b2", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert!(s.tag_changes >= 1, "{s:?}");
@@ -352,7 +353,7 @@ fn paths_through_an_inserted_buffer_equal_a_fresh_timer() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let mut f = timer(&db, &TimingKnobs::default());
     for (through, end) in [("in0", "out0"), ("g1/Y", "out0"), ("b1/X", "out0")] {
         let a = through_text(&mut t, through, end);
@@ -375,7 +376,7 @@ fn a_topology_sync_charges_the_job() {
     let live = u64::try_from(t.graph().live()).unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     let job = Job::new(None);
-    t.sync(&db, &job).unwrap();
+    t.sync_db(&db, &job).unwrap();
     assert_eq!(t.incr_stats().topology, 1);
     assert!(
         job.progress().done >= live,
@@ -384,9 +385,9 @@ fn a_topology_sync_charges_the_job() {
     );
     // A budget too small for it stops the sync; the next one builds again.
     insert_buffer(&mut db, "b2", &[("g2", "A")]);
-    let e = t.sync(&db, &Job::new(Some(3))).unwrap_err();
+    let e = t.sync_db(&db, &Job::new(Some(3))).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0002");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds_no_log, 1);
     assert_fresh(&mut t, &db);
 }
@@ -404,7 +405,7 @@ fn a_loop_made_by_a_topology_edit_rebuilds_with_tim0103() {
     let mut x = db.begin();
     x.connect(a, Some(n)).unwrap();
     let _ = x.commit("loop");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
     let notes: Vec<&str> = t.build_notes().iter().map(|d| d.code().as_str()).collect();
@@ -425,7 +426,7 @@ fn check_full_reports_tim0603_on_a_corrupted_graph() {
     x.place(flop, Point { x: 460, y: 0 }, Orient::N, PlaceStatus::Placed)
         .unwrap();
     let _ = x.commit("move");
-    let e = t.sync(&db, &Job::new(None)).unwrap_err();
+    let e = t.sync_db(&db, &Job::new(None)).unwrap_err();
     assert_eq!(*e.code(), crate::codes::GRAPH_MISMATCH);
     let m = &e.message;
     assert!(m.starts_with("the fan-out of vertex `g1/Y` is "), "{m}");
@@ -442,15 +443,15 @@ fn undo_of_a_buffer_insert_is_patched() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     db.undo().unwrap();
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert!(t.vertex("b1/A").is_none());
     assert_fresh(&mut t, &db);
     db.redo().unwrap();
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 3), "{s:?}");
     assert_fresh(&mut t, &db);
@@ -463,9 +464,9 @@ fn undo_of_a_buffer_removal_is_patched() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.125, 1.0));
     remove_buf(&mut db, "g2");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     db.undo().unwrap();
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert!(t.vertex("g2/X").is_some());
@@ -509,7 +510,7 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
         t.connect(py, Some(out)).unwrap();
         t.connect(za, Some(out)).unwrap();
     });
-    t.sync(&fx.db, &Job::new(None)).unwrap();
+    t.sync_db(&fx.db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     assert!(level(&t, io) > level(&t, a));
@@ -540,9 +541,9 @@ fn undo_of_two_buffer_inserts_is_patched() {
             .unwrap();
     }
     let _ = x.commit("two buffers");
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     db.undo().unwrap();
-    t.sync(&db, &Job::new(None)).unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert_fresh(&mut t, &db);
@@ -586,7 +587,7 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
         t.connect(py, Some(out)).unwrap();
         t.connect(sa, Some(out)).unwrap();
     });
-    t.sync(&fx.db, &Job::new(None)).unwrap();
+    t.sync_db(&fx.db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let g = t.graph();
@@ -635,9 +636,10 @@ fn an_undo_of_a_buffer_insert_leaves_slots_beyond_the_design_and_the_overlay_tim
     assert_eq!(snap.design.insts.len(), slots, "the undo removed the rows");
     assert!(ov.slots() > slots as usize, "the overlay keeps the slot");
     let k = knobs(0.125, 1.0);
-    let (mut t, _) = Timer::new_overlay(
+    let (mut t, _) = Timer::new_placed(
         &snap,
-        std::sync::Arc::new(ov),
+        &ov,
+        &mut crate::para::Estimator::new(),
         &k,
         &WireKnobs::default(),
         &crate::HfnKnobs::default(),

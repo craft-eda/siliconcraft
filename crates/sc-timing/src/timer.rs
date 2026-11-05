@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::IoDir;
-use sc_db::{Epoch, LibSet, Snapshot};
+use sc_db::{DesignPlacement, Epoch, LibSet, PlacementView, Snapshot};
 use sc_kernel::Job;
 
 use crate::checks::clock_arrival;
@@ -40,12 +40,13 @@ use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::hfn::Hfn;
 use crate::incr::{IncrStats, Pending};
 use crate::knobs::{HfnKnobs, TimingKnobs, WireKnobs};
+use crate::para::{Estimator, Placed, WireCtx};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::delays::ArcDelays;
 use crate::prop::fwd::{VFallbacks, forward};
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
-use crate::prop::wire::{Parasitics, WireCtx, WireIn, WireModel, any_placed, build, parasitics};
+use crate::prop::wire::{Kept, Parasitics, WireIn, WireModel, any_placed, from_kept, parasitics};
 use crate::prop::{Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
@@ -162,6 +163,12 @@ pub struct Timer {
     pub(crate) wire_ctx: Option<WireCtx>,
     /// The database (`Db::id`) and the epoch the state is of.
     pub(crate) bound: Option<(u64, Epoch)>,
+    /// The estimator (`Estimator::id`) and its version the wire models are of; `None` before
+    /// the first sync and after a failed one.
+    pub(crate) para_at: Option<(u64, u64)>,
+    /// The placement (`PlacementView::id`) and its version the wire models are at; `None`
+    /// before the first build at a placement and after a failed sync.
+    pub(crate) place_at: Option<(u64, u64)>,
     /// The diagnostics of the last build.
     pub(crate) build_notes: Vec<Diagnostic>,
     /// The error of the last sync, when it failed; the readers return it until a sync works.
@@ -302,6 +309,45 @@ fn constant_notes(
     out
 }
 
+/// Where a timer takes its wire models from when it is built.
+pub(crate) enum Wires<'a> {
+    /// From the estimator, at the positions of a placement.
+    Estimate {
+        placement: &'a dyn PlacementView,
+        para: &'a mut Estimator,
+    },
+    /// Those of the timer a renumbering replaces (same nets, pins, order and positions).
+    Kept(&'a Kept),
+}
+
+/// The configuration a timer was made with. Every rebuild (a sync that builds again, a
+/// renumbering, the fresh timer of `timing.check_full`) makes the new timer from it.
+#[derive(Clone, Debug)]
+pub(crate) struct Config {
+    pub(crate) knobs: TimingKnobs,
+    pub(crate) wire: WireKnobs,
+    pub(crate) hfn: HfnKnobs,
+    pub(crate) fanout_fallback: Option<f64>,
+}
+
+/// `TIM0411` when `placement` is of another generation of the design than `d`.
+pub(crate) fn same_generation(
+    placement: &dyn PlacementView,
+    d: &sc_db::Design,
+) -> Result<(), Diagnostic> {
+    if placement.generation() == d.generation {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        crate::codes::OVERLAY_STALE,
+        format!(
+            "the placement was made for generation {}; the design is at generation {}",
+            placement.generation(),
+            d.generation
+        ),
+    ))
+}
+
 impl Timer {
     /// A timer for the design of `snap` and its stored constraints.
     ///
@@ -317,7 +363,10 @@ impl Timer {
         Timer::new_hfn(snap, knobs, wire, &HfnKnobs::default(), job)
     }
 
-    /// As [`Timer::new`], with the high-fanout knobs `hfn` (`new` has mode `off`).
+    /// As [`Timer::new`], with the high-fanout knobs `hfn` (`new` has mode `off`). The wire
+    /// model is on the committed placement of `snap`, from an estimator of its own that the
+    /// timer does not keep: a timer for one query. A timer that follows edits is made with
+    /// [`Timer::new_placed`] or [`Timer::from_db`].
     ///
     /// # Errors
     /// As [`Timer::new`]; `TIM0311` for `timing.hfn.mode = effort`.
@@ -328,60 +377,73 @@ impl Timer {
         hfn: &HfnKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        crate::build::checkpoint(Some(job), "timer.entry")?;
-        let src = NetlistSource::new_with_job(snap, job)?;
-        let libs = snap
-            .design
-            .libs
-            .clone()
-            .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-        let (t, mut notes) = Timer::with_source(
-            Box::new(src),
-            &libs,
-            &snap.design.constraints,
+        Timer::new_placed(
+            snap,
+            &DesignPlacement::new(snap),
+            &mut Estimator::new(),
             knobs,
             wire,
             hfn,
             job,
-        )?;
-        notes.extend(estimated_note(&snap.design, &libs));
-        Ok((t, notes))
+        )
     }
 
-    /// As [`Timer::new_hfn`], with the pin locations of `overlay` in place of the placement of
-    /// the design (a trial placement): `timing.wire = steiner` times the nets on the overlay's
-    /// positions, and the design needs no `placed` fact. The overlay is not part of the
-    /// incremental update, so build a new timer after the design changes; do not call
-    /// `Timer::sync` on this one.
+    /// As [`Timer::new_hfn`], with the pin locations of `placement` (the committed placement,
+    /// or a trial placement that the design does not hold, which needs no `placed` fact) and
+    /// the wire models from `para`. The timer keeps neither: a later [`Timer::sync`] is given
+    /// both again.
     ///
     /// # Errors
-    /// As [`Timer::new_hfn`]; `TIM0411` for an overlay of another generation of the design.
-    pub fn new_overlay(
+    /// As [`Timer::new_hfn`]; `TIM0411` for a placement of another generation of the design.
+    pub fn new_placed(
         snap: &Snapshot,
-        overlay: std::sync::Arc<sc_db::PlacementOverlay>,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
         hfn: &HfnKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
-        let src = NetlistSource::with_overlay(snap, overlay, job)?;
+        same_generation(placement, &snap.design)?;
+        let src = NetlistSource::new_with_job(snap, job)?;
         let libs = snap
             .design
             .libs
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-        let (t, mut notes) = Timer::with_source(
+        let (t, mut notes) = Timer::build(
             Box::new(src),
+            Wires::Estimate { placement, para },
             &libs,
             &snap.design.constraints,
-            knobs,
-            wire,
-            hfn,
+            &Config {
+                knobs: knobs.clone(),
+                wire: wire.clone(),
+                hfn: hfn.clone(),
+                fanout_fallback: None,
+            },
             job,
         )?;
         notes.extend(estimated_note(&snap.design, &libs));
         Ok((t, notes))
+    }
+
+    /// The estimator (`Estimator::id`) and its version the wire models of the timer are of,
+    /// `None` before the first build from an estimator and after a failed sync.
+    #[must_use]
+    pub fn para_cursor(&self) -> Option<(u64, u64)> {
+        self.para_at
+    }
+
+    /// The configuration the timer was made with, for a rebuild.
+    pub(crate) fn config(&self) -> Config {
+        Config {
+            knobs: self.knobs.clone(),
+            wire: self.wire_knobs.clone(),
+            hfn: self.hfn_knobs.clone(),
+            fanout_fallback: self.fanout_fallback,
+        }
     }
 
     /// A timer for any source of timing graphs.
@@ -396,9 +458,14 @@ impl Timer {
     /// cell arc given as a line in gain; `TIM0404` and `TIM0401` for
     /// `timing.wire = steiner` on a design that is not placed; the errors of the graph build
     /// and of the source.
-    #[allow(clippy::too_many_lines, reason = "one step per table the passes read")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the source, its positions and estimator, the design and the knobs"
+    )]
     pub fn with_source(
         src: Box<dyn TimingSource>,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
         libs: &LibSet,
         cons: &sc_db::constraints::Constraints,
         knobs: &TimingKnobs,
@@ -406,6 +473,36 @@ impl Timer {
         hfn_knobs: &HfnKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::build(
+            src,
+            Wires::Estimate { placement, para },
+            libs,
+            cons,
+            &Config {
+                knobs: knobs.clone(),
+                wire: wire.clone(),
+                hfn: hfn_knobs.clone(),
+                fanout_fallback: None,
+            },
+            job,
+        )
+    }
+
+    /// The one constructor of a timer: every build and rebuild comes here with the whole
+    /// configuration, so a rebuild times the design the timer timed.
+    ///
+    /// # Errors
+    /// As [`Timer::with_source`].
+    #[allow(clippy::too_many_lines, reason = "one step per table the passes read")]
+    pub(crate) fn build(
+        src: Box<dyn TimingSource>,
+        wires: Wires<'_>,
+        libs: &LibSet,
+        cons: &sc_db::constraints::Constraints,
+        cfg: &Config,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        let (knobs, wire, hfn_knobs) = (&cfg.knobs, &cfg.wire, &cfg.hfn);
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
         let (mut lib, mut diags) = PackedLib::build_with_job(libs, job)?;
@@ -635,8 +732,16 @@ impl Timer {
 
         // The wire model.
         let mut wire_ctx = None;
+        let mut para_at = None;
+        // The placement the timer is at, whatever the wire knob; a renumbering keeps the old.
+        let place_at = match &wires {
+            Wires::Estimate { placement, .. } => Some((placement.id(), placement.version())),
+            Wires::Kept(_) => None,
+        };
         let wire_model = if knobs.wire == "steiner" {
-            require_placed(any_placed(&graph, &*src))?;
+            if let Wires::Estimate { placement, .. } = &wires {
+                require_placed(any_placed(&graph, &*src, &Placed::of(*placement)))?;
+            }
             let first = libs
                 .libs
                 .first()
@@ -682,21 +787,30 @@ impl Timer {
                 dbu_per_um: f64::from(first.dbu_per_micron),
                 knobs: crate::wire::steiner_knobs(knobs),
             };
-            let model = build(&WireIn {
-                graph: &graph,
-                lib: &lib,
-                clk: &clk,
-                info: &info,
-                res: &res,
-                src: &*src,
-                names: src.names(),
-                unit: &ctx.unit,
-                clock_unit: &ctx.clock_unit,
-                dbu_per_um: ctx.dbu_per_um,
-                knobs: ctx.knobs,
-                lut,
-                hfn: hfn.as_ref(),
-            })?;
+            let model = match wires {
+                Wires::Estimate { placement, para } => {
+                    let w = WireIn {
+                        graph: &graph,
+                        lib: &lib,
+                        clk: &clk,
+                        info: &info,
+                        res: &res,
+                        src: &*src,
+                        at: Placed::of(placement),
+                        names: src.names(),
+                        ctx: &ctx,
+                        lut,
+                        hfn: hfn.as_ref(),
+                    };
+                    let nets: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
+                    let built = crate::prop::wire::request(&w, para, &nets)?;
+                    para_at = Some((para.id(), para.version()));
+                    let mut m = WireModel::default();
+                    m.set(&nets, built);
+                    m
+                }
+                Wires::Kept(kept) => from_kept(&graph, &clk, hfn.as_ref(), kept)?,
+            };
             wire_ctx = Some(ctx);
             Some(model)
         } else {
@@ -745,10 +859,12 @@ impl Timer {
             knobs: knobs.clone(),
             wire_knobs: wire.clone(),
             hfn_knobs: hfn_knobs.clone(),
-            fanout_fallback: None,
+            fanout_fallback: cfg.fanout_fallback,
             hfn,
             wire_ctx,
             bound: None,
+            para_at,
+            place_at,
             build_notes: diags.clone(),
             failed: None,
             stale: true,
@@ -786,6 +902,7 @@ impl Timer {
     /// `KRN0002` or `KRN0003` from the job; `TIM0001` when the arrays outgrow 32 bits; the
     /// errors of [`Timer::new`] when the graph is renumbered.
     pub fn update_full(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        self.usable()?;
         if self.graph.overflow_len() > 0 {
             self.renumber(job)?;
         }
@@ -1396,32 +1513,43 @@ impl Timer {
     ///
     /// # Errors
     /// `STN0001` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
-    pub fn net_parasitics(&self) -> Result<Option<Parasitics>, Diagnostic> {
+    pub fn net_parasitics(
+        &self,
+        placement: &dyn PlacementView,
+    ) -> Result<Option<Parasitics>, Diagnostic> {
         let Some(ctx) = &self.wire_ctx else {
             return Ok(None);
         };
         let lut = Lut::load()?;
-        let nets = parasitics(&WireIn {
-            graph: &self.graph,
-            lib: &self.lib,
-            clk: &self.clk,
-            info: &self.info,
-            res: &self.res,
-            src: &*self.src,
-            names: self.src.names(),
-            unit: &ctx.unit,
-            clock_unit: &ctx.clock_unit,
-            dbu_per_um: ctx.dbu_per_um,
-            knobs: ctx.knobs,
-            lut,
-            hfn: self.hfn.as_ref(),
-        })?;
+        let nets = parasitics(&self.wire_in(ctx, lut, Placed::of(placement)))?;
         Ok(Some(Parasitics {
             unit: ctx.unit,
             clock_unit: ctx.clock_unit.as_ref().ok().copied(),
             dbu_per_um: ctx.dbu_per_um,
             nets,
         }))
+    }
+
+    /// What the wire model of this timer reads, with the unit RCs `ctx` and the positions `at`.
+    pub(crate) fn wire_in<'a>(
+        &'a self,
+        ctx: &'a WireCtx,
+        lut: &'a Lut,
+        at: Placed<'a>,
+    ) -> WireIn<'a> {
+        WireIn {
+            graph: &self.graph,
+            lib: &self.lib,
+            clk: &self.clk,
+            info: &self.info,
+            res: &self.res,
+            src: &*self.src,
+            at,
+            names: self.src.names(),
+            ctx,
+            lut,
+            hfn: self.hfn.as_ref(),
+        }
     }
 
     /// The net of the graph (an index of [`Graph::nets`]) that design net `net` joins in the
@@ -1453,10 +1581,16 @@ impl Timer {
         self.info[v.0 as usize].kind
     }
 
-    /// The location of the pin of vertex `v` in DBU, if it has one.
+    /// The location of the pin of vertex `v` in DBU at the positions of `placement`, if it has
+    /// one. The timer keeps no position.
     #[must_use]
-    pub fn location(&self, v: VertexId) -> Option<sc_core::geom::Point> {
-        self.src.location(self.graph.vertex_src[v.0 as usize])
+    pub fn location(
+        &self,
+        v: VertexId,
+        placement: &dyn PlacementView,
+    ) -> Option<sc_core::geom::Point> {
+        self.src
+            .location(self.graph.vertex_src[v.0 as usize], &Placed::of(placement))
     }
 
     pub(crate) fn slots(&self, v: VertexId) -> Range<usize> {

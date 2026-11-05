@@ -610,6 +610,8 @@ pub(crate) fn timer_with(
     let src = NetlistSource::new(snap).unwrap();
     Timer::with_source(
         Box::new(src),
+        &sc_db::DesignPlacement::new(snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(sdc),
         k,
@@ -1317,6 +1319,8 @@ fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
         let src = NetlistSource::new(&snap).unwrap();
         Timer::with_source(
             Box::new(src),
+            &sc_db::DesignPlacement::new(&snap),
+            &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &cons,
             &knobs(),
@@ -1702,13 +1706,14 @@ fn net_parasitics_are_the_trees_the_timer_times() {
         &[("clk", PortDir::Input, "n_clk")],
     );
     let (t, _) = timer(&snap, HEAD);
-    assert!(t.net_parasitics().unwrap().is_none());
+    let at = sc_db::DesignPlacement::new(&snap);
+    assert!(t.net_parasitics(&at).unwrap().is_none());
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
         ..knobs()
     };
     let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
-    let p = t.net_parasitics().unwrap().unwrap();
+    let p = t.net_parasitics(&at).unwrap().unwrap();
     assert_eq!(p.unit.h, (0.01, 0.1));
     let mut names: Vec<String> = p.nets.iter().map(|n| t.net_name(n.net)).collect();
     assert!(
@@ -1728,8 +1733,8 @@ fn net_parasitics_are_the_trees_the_timer_times() {
         // One edge of the Manhattan length of the two pins: 0.01 kOhm and 0.1 fF per um, the
         // wire C half at each end, no pin capacitance.
         let (a, b) = (
-            t.location(n.pins[0]).unwrap(),
-            t.location(n.pins[1]).unwrap(),
+            t.location(n.pins[0], &at).unwrap(),
+            t.location(n.pins[1], &at).unwrap(),
         );
         let um = f64::from((a.x - b.x).abs() + (a.y - b.y).abs()) / p.dbu_per_um;
         assert!(um > 0.0, "{pins:?}");
@@ -1749,7 +1754,7 @@ fn net_parasitics_are_the_trees_the_timer_times() {
             let model = wire.nets[n.net as usize].as_ref().unwrap();
             assert_eq!(
                 d[rc.node[1] as usize].to_bits(),
-                model.elmore[rf.idx()][0].to_bits(),
+                model.elmore(rf)[0].to_bits(),
                 "{pins:?} {rf:?}"
             );
         }
@@ -1787,8 +1792,8 @@ impl crate::source::TimingSource for LineSource {
         self.0.names()
     }
 
-    fn location(&self, pin: crate::source::SrcPin) -> Option<Point> {
-        self.0.location(pin)
+    fn location(&self, pin: crate::source::SrcPin, at: &crate::para::Placed<'_>) -> Option<Point> {
+        self.0.location(pin, at)
     }
 }
 
@@ -1804,6 +1809,8 @@ fn a_cell_arc_given_as_a_line_in_gain_is_tim0109() {
     let src = LineSource(NetlistSource::new(&snap).unwrap());
     let e = Timer::with_source(
         Box::new(src),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(HEAD),
         &knobs(),
@@ -2241,6 +2248,8 @@ fn a_waveform_that_does_not_fit_the_period_is_tim0277() {
         let src = NetlistSource::new(&snap).unwrap();
         let e = Timer::with_source(
             Box::new(src),
+            &sc_db::DesignPlacement::new(&snap),
+            &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &cons,
             &knobs(),
@@ -2362,9 +2371,11 @@ fn an_overlay_times_like_the_committed_placement() {
     let e = timer_with(&bare, &sdc, &k).err().unwrap();
     assert_eq!(*e.code(), WIRE_NOT_PLACED);
     let epoch = bare.epoch;
-    let src = NetlistSource::with_overlay(&bare, ov.clone(), &Job::new(None)).unwrap();
+    let src = NetlistSource::new(&bare).unwrap();
     let (mut t, _) = Timer::with_source(
         Box::new(src),
+        &*ov,
+        &mut crate::para::Estimator::new(),
         bare.design.libs.as_deref().unwrap(),
         &parse(&sdc),
         &k,
@@ -2420,9 +2431,10 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
     };
     let job = Job::new(None);
     let make = |ov: sc_db::PlacementOverlay| {
-        Timer::new_overlay(
+        Timer::new_placed(
             &bare,
-            std::sync::Arc::new(ov),
+            &ov,
+            &mut crate::para::Estimator::new(),
             &k,
             &WireKnobs::default(),
             &crate::HfnKnobs::default(),
@@ -2445,7 +2457,7 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
     let e = make(stale).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0411");
     assert!(
-        e.message.contains("made for generation 1;")
+        e.message.contains("placement was made for generation 1;")
             && e.message.contains("the design is at generation 0"),
         "{}",
         e.message

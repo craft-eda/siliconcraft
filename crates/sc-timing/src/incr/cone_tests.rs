@@ -207,7 +207,7 @@ fn bits(t: &Timer, d: &Delta) -> Vec<(String, [u64; 2])> {
 }
 
 fn commit_and_read(t: &mut Timer, db: &Db) -> Vec<[f64; 2]> {
-    t.sync(db, &NOJOB()).unwrap();
+    t.sync_db(db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
     slacks(t)
 }
@@ -235,18 +235,18 @@ fn evaluate_does_not_change_state() {
         ];
         for mv in &moves {
             for limit in [BIG, 2, 1] {
-                let d = t.evaluate(mv, limit, &NOJOB()).unwrap();
+                let d = t.evaluate_here(mv, limit, &NOJOB()).unwrap();
                 assert!(limit == BIG || d.truncated, "{mv:?} at {limit}");
                 assert!(fingerprint(&t) == before, "{wire}: {mv:?} at {limit}");
             }
             // A budget spent in the middle of the cone.
-            let e = t.evaluate(mv, BIG, &Job::new(Some(2))).unwrap_err();
+            let e = t.evaluate_here(mv, BIG, &Job::new(Some(2))).unwrap_err();
             assert_eq!(e.code().as_str(), "KRN0002", "{mv:?}");
             assert!(fingerprint(&t) == before, "{wire}: {mv:?} after the budget");
         }
         // Errors leave the state as it was too.
         let bad = resize_move(&db, "g1", "buf_1");
-        assert!(t.evaluate(&bad, BIG, &NOJOB()).is_err());
+        assert!(t.evaluate_here(&bad, BIG, &NOJOB()).is_err());
         assert_eq!(fingerprint(&t), before);
     }
 }
@@ -273,7 +273,9 @@ fn evaluate_resize_matches_commit_on_small_cone() {
                 };
                 let mut t = timer(&db, &k);
                 let before = slacks(&mut t);
-                let d = t.evaluate(&resize_move(&db, i, to), BIG, &NOJOB()).unwrap();
+                let d = t
+                    .evaluate_here(&resize_move(&db, i, to), BIG, &NOJOB())
+                    .unwrap();
                 let what = format!("{i} to {to}, wire {wire}, {model}");
                 assert!(!d.truncated, "{what}");
                 assert!(!d.endpoints.is_empty(), "{what} changes no endpoint");
@@ -293,7 +295,7 @@ fn evaluate_buffer_matches_commit_without_wires() {
     let mut t = timer(&db, &TimingKnobs::default());
     let before = slacks(&mut t);
     let mv = buffer_move(&db, &[("g3", "A")]);
-    let d = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+    let d = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     assert!(!d.truncated);
     assert_ne!(d.endpoints.len(), 0);
     let got = bits(&t, &d);
@@ -307,12 +309,12 @@ fn cone_limit_truncates_and_flags() {
     let (db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let mv = resize_move(&db, "g1", "inv_2");
-    let full = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+    let full = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     assert!(!full.truncated);
     // The smallest limit that does not cut the cone gives the full answer, and every smaller
     // one is flagged.
     let sizes: Vec<(u32, bool)> = (1..40)
-        .map(|l| (l, t.evaluate(&mv, l, &NOJOB()).unwrap().truncated))
+        .map(|l| (l, t.evaluate_here(&mv, l, &NOJOB()).unwrap().truncated))
         .collect();
     let first_whole = sizes
         .iter()
@@ -324,19 +326,21 @@ fn cone_limit_truncates_and_flags() {
         sizes.iter().all(|&(l, cut)| cut == (l < first_whole)),
         "{sizes:?}"
     );
-    let whole = t.evaluate(&mv, first_whole, &NOJOB()).unwrap();
+    let whole = t.evaluate_here(&mv, first_whole, &NOJOB()).unwrap();
     assert_eq!(whole, full);
     // The job is charged for the vertices of the cone, before it computes them.
     let n = u64::from(first_whole);
-    t.evaluate(&mv, BIG, &Job::new(Some(n))).unwrap();
-    let e = t.evaluate(&mv, BIG, &Job::new(Some(n - 1))).unwrap_err();
+    t.evaluate_here(&mv, BIG, &Job::new(Some(n))).unwrap();
+    let e = t
+        .evaluate_here(&mv, BIG, &Job::new(Some(n - 1)))
+        .unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0002");
     let cancelled = Job::new(None);
     cancelled.cancel();
-    let e = t.evaluate(&mv, BIG, &cancelled).unwrap_err();
+    let e = t.evaluate_here(&mv, BIG, &cancelled).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0003");
     // A cone cut before the endpoints reaches none of them.
-    let cut = t.evaluate(&mv, 1, &NOJOB()).unwrap();
+    let cut = t.evaluate_here(&mv, 1, &NOJOB()).unwrap();
     assert!(cut.truncated && cut.endpoints.is_empty());
     assert_ne!(cut, full);
 }
@@ -349,7 +353,7 @@ fn swap_candidate_is_tim0604() {
         region: sc_core::id::DpRegionId::new(0),
         candidate: 3,
     };
-    let e = t.evaluate(&mv, BIG, &NOJOB()).unwrap_err();
+    let e = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0604");
     assert!(e.message.contains("candidate 3"), "{}", e.message);
 }
@@ -360,7 +364,7 @@ fn moves_that_do_not_apply_are_tim0605_and_tim0606() {
     let mut t = timer(&db, &TimingKnobs::default());
     // An inverter becomes a buffer: another shape.
     let e = t
-        .evaluate(&resize_move(&db, "g1", "buf_1"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "buf_1"), BIG, &NOJOB())
         .unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0605");
     assert!(e.message.contains("g1"), "{}", e.message);
@@ -399,7 +403,7 @@ fn moves_that_do_not_apply_are_tim0605_and_tim0606() {
         (inverter, "inv_1"),
         (flop, "dfxtp_1"),
     ] {
-        let e = t.evaluate(&mv, BIG, &NOJOB()).unwrap_err();
+        let e = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap_err();
         assert_eq!(e.code().as_str(), "TIM0606", "{what}");
         assert!(e.message.contains(what), "{what}: {}", e.message);
     }
@@ -435,11 +439,11 @@ fn a_resize_that_loses_a_delay_table_is_tim0607() {
     let ((db, _), _) = crate::incr::tests::chain_in(without_delay_tables("dfxtp_2"), false);
     let mut t = timer(&db, &TimingKnobs::default());
     // The control: the same shape with its tables is a move that applies.
-    t.evaluate(&resize_move(&db, "f1", "dfxtp_4"), BIG, &NOJOB())
+    t.evaluate_here(&resize_move(&db, "f1", "dfxtp_4"), BIG, &NOJOB())
         .unwrap();
     let before = fingerprint(&t);
     let e = t
-        .evaluate(&resize_move(&db, "f1", "dfxtp_2"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "f1", "dfxtp_2"), BIG, &NOJOB())
         .unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0607");
     assert!(
@@ -458,11 +462,11 @@ fn cone_stats_count_disagreement() {
     let mut t = timer(&db, &TimingKnobs::default());
     assert_eq!(t.cone_stats(), ConeStats::default());
     let mv = resize_move(&db, "g1", "inv_2");
-    let _ = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+    let _ = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     // Evaluating alone counts nothing.
     assert_eq!(t.cone_stats(), ConeStats::default());
     resize(&mut db, "g1", "inv_2");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
     assert_eq!(
         t.cone_stats(),
@@ -477,20 +481,20 @@ fn cone_stats_count_disagreement() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
         .unwrap();
     resize(&mut db, "g1", "inv_2");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
     assert_eq!(t.cone_stats(), ConeStats::default());
     // A buffer move is compared with its commit as well.
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+        .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
         .unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
     assert_eq!(
         t.cone_stats(),
@@ -504,14 +508,16 @@ fn cone_stats_count_disagreement() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     for (i, to) in [("g1", "inv_2"), ("g3", "inv_4")] {
-        let _ = t.evaluate(&resize_move(&db, i, to), BIG, &NOJOB()).unwrap();
+        let _ = t
+            .evaluate_here(&resize_move(&db, i, to), BIG, &NOJOB())
+            .unwrap();
     }
     let (g1, g3) = (inst(&db, "g1"), inst(&db, "g3"));
     let mut x = db.begin();
     x.set_master(g1, MasterRef::LibCell(cell("inv_2"))).unwrap();
     x.set_master(g3, MasterRef::LibCell(cell("inv_4"))).unwrap();
     let _ = x.commit("both");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
     assert_eq!(t.cone_stats(), ConeStats::default());
 }
@@ -522,7 +528,7 @@ fn cone_stats_survive_a_rebuild() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
     resize(&mut db, "g1", "inv_2");
     synced(&mut t, &db);
@@ -561,10 +567,10 @@ fn wns_and_tns_are_the_change_over_the_endpoints_of_the_cone() {
     let (w0, n0) = t.wns_tns(SC, El::Late).unwrap();
     assert!(n0 < 0.0, "the design has no violation: {n0}");
     let d = t
-        .evaluate(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
         .unwrap();
     resize(&mut db, "g3", "inv_4");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     let (w1, n1) = t.wns_tns(SC, El::Late).unwrap();
     // Every violating endpoint is in the cone of this resize, so the changes are the design's.
     let tol = 1e-9;
@@ -582,12 +588,12 @@ fn evaluating_after_a_sync_brings_the_timer_up_to_date_first() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     resize(&mut db, "g1", "inv_2");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     // Not updated yet: the evaluation of a second move starts from the values of the new epoch.
     let mut f = timer(&db, &TimingKnobs::default());
     let mv = resize_move(&db, "g3", "inv_4");
-    let a = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
-    let b = f.evaluate(&mv, BIG, &NOJOB()).unwrap();
+    let a = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
+    let b = f.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     assert_eq!(a, b);
 }
 
@@ -601,7 +607,7 @@ fn evaluate_after_a_topology_edit_orders_by_level() {
     let mut t = timer(&db, &knobs(0.125, 1.0));
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     insert_buffer(&mut db, "b2", &[("g2", "A")]);
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     assert!(t.incr_stats().topology >= 1);
     assert!(
         t.graph().overflow_len() > 0,
@@ -615,14 +621,16 @@ fn evaluate_after_a_topology_edit_orders_by_level() {
         let mv = resize_move(&db, i, to);
         let size = |t: &mut Timer| {
             (1..100)
-                .find(|&l| !t.evaluate(&mv, l, &NOJOB()).unwrap().truncated)
+                .find(|&l| !t.evaluate_here(&mv, l, &NOJOB()).unwrap().truncated)
                 .unwrap()
         };
         assert_eq!(size(&mut t), size(&mut f), "{i}");
     }
     for (i, to) in [("g1", "inv_2"), ("g3", "inv_4")] {
         let before = slacks(&mut t);
-        let d = t.evaluate(&resize_move(&db, i, to), BIG, &NOJOB()).unwrap();
+        let d = t
+            .evaluate_here(&resize_move(&db, i, to), BIG, &NOJOB())
+            .unwrap();
         assert!(!d.truncated && !d.endpoints.is_empty());
         let got = bits(&t, &d);
         resize(&mut db, i, to);
@@ -647,7 +655,9 @@ fn evaluate_buffer_matches_commit_with_wires() {
             };
             let mut t = timer(&db, &k);
             let before = slacks(&mut t);
-            let d = t.evaluate(&buffer_move(&db, sinks), BIG, &NOJOB()).unwrap();
+            let d = t
+                .evaluate_here(&buffer_move(&db, sinks), BIG, &NOJOB())
+                .unwrap();
             assert!(!d.truncated && !d.endpoints.is_empty());
             let got = bits(&t, &d);
             insert_buffer(&mut db, "b1", sinks);
@@ -677,7 +687,7 @@ fn evaluate_buffer_moves_the_exception_states_of_a_moved_sink() {
     let mut t = timer(&db, &TimingKnobs::default());
     let before = slacks(&mut t);
     let d = t
-        .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+        .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
         .unwrap();
     assert!(!d.truncated && !d.endpoints.is_empty());
     let got = bits(&t, &d);
@@ -688,7 +698,7 @@ fn evaluate_buffer_moves_the_exception_states_of_a_moved_sink() {
 }
 
 fn synced(t: &mut Timer, db: &Db) {
-    t.sync(db, &NOJOB()).unwrap();
+    t.sync_db(db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
 }
 
@@ -707,8 +717,8 @@ fn cone_stats_use_the_last_evaluation_of_a_move() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let mv = resize_move(&db, "g1", "inv_2");
-    let _ = t.evaluate(&mv, 1, &NOJOB()).unwrap();
-    let whole = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+    let _ = t.evaluate_here(&mv, 1, &NOJOB()).unwrap();
+    let whole = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
     assert!(!whole.truncated);
     resize(&mut db, "g1", "inv_2");
     synced(&mut t, &db);
@@ -722,11 +732,11 @@ fn cone_stats_ignore_a_move_the_design_already_holds() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let noop = t
-        .evaluate(&resize_move(&db, "g1", "inv_1"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_1"), BIG, &NOJOB())
         .unwrap();
     assert!(noop.endpoints.is_empty() && !noop.truncated);
     let _ = t
-        .evaluate(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
         .unwrap();
     resize(&mut db, "g3", "inv_4");
     synced(&mut t, &db);
@@ -743,7 +753,7 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
         let mut t = timer(&db, &TimingKnobs::default());
         let mv = resize_move(&db, "g1", "inv_2");
         let reached = if evaluate {
-            let d = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+            let d = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
             let v = t.vertex("out1").unwrap();
             let old = t.slack(v, SC, El::Late).unwrap().unwrap();
             let base = t.src.as_netlist().unwrap().pin_base();
@@ -761,7 +771,7 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
             0
         };
         resize(&mut db, "g1", "inv_2");
-        t.sync(&db, &NOJOB()).unwrap();
+        t.sync_db(&db, &NOJOB()).unwrap();
         let job = Job::new(None);
         t.update(&job).unwrap();
         (job.progress().done, reached, t.cone_stats().evaluated)
@@ -775,10 +785,10 @@ fn cone_stats_cost_the_endpoints_of_the_cone() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
     resize(&mut db, "g1", "inv_2");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     let e = t.update(&Job::new(Some(without))).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0002");
     assert_eq!(t.cone_stats(), ConeStats::default());
@@ -793,7 +803,7 @@ fn cone_stats_skip_a_commit_that_touches_other_objects() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
     let (g1, g3) = (inst(&db, "g1"), inst(&db, "g3"));
     let mut x = db.begin();
@@ -812,7 +822,7 @@ fn cone_stats_skip_a_commit_that_touches_other_objects() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+        .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
         .unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     let g1 = inst(&db, "g1");
@@ -830,12 +840,12 @@ fn a_second_sync_drops_the_pending_comparison() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
     resize(&mut db, "g1", "inv_2");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     resize(&mut db, "g3", "inv_4");
-    t.sync(&db, &NOJOB()).unwrap();
+    t.sync_db(&db, &NOJOB()).unwrap();
     t.update(&NOJOB()).unwrap();
     assert_eq!(t.cone_stats(), ConeStats::default());
 }
@@ -847,7 +857,7 @@ fn cone_stats_count_a_disagreeing_endpoint() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let _ = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_2"), BIG, &NOJOB())
         .unwrap();
     t.last_eval.values_mut().next().unwrap().reached[0].pred[0] ^= 1;
     resize(&mut db, "g1", "inv_2");
@@ -878,7 +888,7 @@ fn a_panic_in_a_cone_restores_the_timer() {
             for level in [0, 1, 2] {
                 super::cone::PANIC_AT_LEVEL.with(|p| p.set(Some(level)));
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    t.evaluate(&mv, BIG, &NOJOB())
+                    t.evaluate_here(&mv, BIG, &NOJOB())
                 }));
                 super::cone::PANIC_AT_LEVEL.with(|p| p.set(None));
                 assert!(r.is_err(), "{wire} {mv:?} level {level}: no panic");
@@ -888,7 +898,7 @@ fn a_panic_in_a_cone_restores_the_timer() {
                 );
             }
             // And it still answers.
-            let d = t.evaluate(&mv, BIG, &NOJOB()).unwrap();
+            let d = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap();
             assert_ne!(d.endpoints.len(), 0);
         }
     }
@@ -910,7 +920,7 @@ fn evaluate_buffer_matches_commit_with_a_retained_port() {
         let mut t = timer(&db, &k);
         let before = slacks(&mut t);
         let d = t
-            .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+            .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
             .unwrap();
         assert!(!d.truncated && !d.endpoints.is_empty());
         let got = bits(&t, &d);
@@ -927,21 +937,21 @@ fn last_evaluations_are_kept_once_per_move() {
     let mut t = timer(&db, &TimingKnobs::default());
     let g1 = resize_move(&db, "g1", "inv_2");
     for limit in 1..200 {
-        let _ = t.evaluate(&g1, limit, &NOJOB()).unwrap();
+        let _ = t.evaluate_here(&g1, limit, &NOJOB()).unwrap();
     }
     assert_eq!(t.last_eval.len(), 1);
     let _ = t
-        .evaluate(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g3", "inv_4"), BIG, &NOJOB())
         .unwrap();
     let _ = t
-        .evaluate(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
+        .evaluate_here(&buffer_move(&db, &[("g3", "A")]), BIG, &NOJOB())
         .unwrap();
     assert_eq!(t.last_eval.len(), 3);
     // The kept answer of the first is the last one asked for.
-    let _ = t.evaluate(&g1, 1, &NOJOB()).unwrap();
+    let _ = t.evaluate_here(&g1, 1, &NOJOB()).unwrap();
     let cut = t.last_eval.get(&g1).unwrap();
     assert!(cut.truncated && cut.reached.is_empty());
-    let whole = t.evaluate(&g1, BIG, &NOJOB()).unwrap();
+    let whole = t.evaluate_here(&g1, BIG, &NOJOB()).unwrap();
     assert!(!whole.truncated);
     let kept = t.last_eval.get(&g1).unwrap();
     assert!(!kept.truncated && kept.reached.len() == 2);
@@ -965,15 +975,15 @@ fn cone_stats_need_the_place_of_the_buffer() {
         at: Point { x, y: 0 },
     };
     // Evaluated at P = 5000, committed at Q = 920 (where `insert_buffer` places it).
-    let _ = t.evaluate(&at(5000), BIG, &NOJOB()).unwrap();
+    let _ = t.evaluate_here(&at(5000), BIG, &NOJOB()).unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     synced(&mut t, &db);
     assert_eq!(t.cone_stats(), ConeStats::default());
     // Evaluated at Q it is the move.
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
-    let _ = t.evaluate(&at(5000), BIG, &NOJOB()).unwrap();
-    let _ = t.evaluate(&at(920), BIG, &NOJOB()).unwrap();
+    let _ = t.evaluate_here(&at(5000), BIG, &NOJOB()).unwrap();
+    let _ = t.evaluate_here(&at(920), BIG, &NOJOB()).unwrap();
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     synced(&mut t, &db);
     assert_eq!(t.cone_stats(), stats(1, 0));
@@ -985,7 +995,7 @@ fn cone_stats_count_the_truncated_samples() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &TimingKnobs::default());
     let d = t
-        .evaluate(&resize_move(&db, "g1", "inv_2"), 1, &NOJOB())
+        .evaluate_here(&resize_move(&db, "g1", "inv_2"), 1, &NOJOB())
         .unwrap();
     assert!(d.truncated);
     resize(&mut db, "g1", "inv_2");

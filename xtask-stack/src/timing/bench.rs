@@ -32,7 +32,7 @@ use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, PinId};
 use sc_db::{Db, LibSet, MasterRef, PlaceStatus};
 use sc_kernel::{Job, run_at};
-use sc_timing::{El, Move, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+use sc_timing::{El, Estimator, Move, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 use serde::Deserialize;
 
 use super::design::{ibex, sky130, synthetic};
@@ -410,6 +410,40 @@ fn resolve_vertices(t: &Timer, trace: &Trace) -> HashMap<String, VertexId> {
     out
 }
 
+/// A timer on the committed placement of `db` with the estimator of its wire models.
+///
+/// # Errors
+/// The errors of `Timer::from_db`.
+pub(crate) fn timer_of(
+    db: &Db,
+    k: &TimingKnobs,
+    wk: &WireKnobs,
+    job: &Job,
+) -> std::result::Result<(Timer, Estimator), sc_api::diag::Diagnostic> {
+    let snap = db.snapshot();
+    let mut para = Estimator::new();
+    let (t, _) = Timer::from_db(
+        db,
+        &sc_db::DesignPlacement::of(db.id(), &snap),
+        &mut para,
+        k,
+        wk,
+        job,
+    )?;
+    Ok((t, para))
+}
+
+/// Brings `t` and its estimator `para` up to date with `db` on its committed placement.
+fn sync(
+    t: &mut Timer,
+    para: &mut Estimator,
+    db: &Db,
+    job: &Job,
+) -> std::result::Result<(), sc_api::diag::Diagnostic> {
+    let snap = db.snapshot();
+    t.sync(db, &sc_db::DesignPlacement::of(db.id(), &snap), para, job)
+}
+
 /// One step of a replay.
 struct Sample {
     kind: usize,
@@ -437,6 +471,7 @@ struct Replay {
 fn replay(
     db: &mut Db,
     t: &mut Timer,
+    para: &mut Estimator,
     trace: &Trace,
     res: &Resolved,
     libs: &LibSet,
@@ -452,8 +487,7 @@ fn replay(
         let commit_us = us(c0);
         let s0 = now();
         let rebuilds = t.incr_stats().rebuilds;
-        t.sync(db, job)
-            .map_err(|d| anyhow::anyhow!("sync: {}", d.message))?;
+        sync(t, para, db, job).map_err(|d| anyhow::anyhow!("sync: {}", d.message))?;
         let sync_us = us(s0);
         if t.incr_stats().rebuilds != rebuilds {
             // The vertices were numbered again.
@@ -488,12 +522,11 @@ fn replay(
 
 /// Takes back every group committed after the history had `base` groups, never one before,
 /// and brings the timer to the design again.
-fn undo_to(db: &mut Db, t: &mut Timer, base: usize, job: &Job) -> Result<()> {
+fn undo_to(db: &mut Db, t: &mut Timer, para: &mut Estimator, base: usize, job: &Job) -> Result<()> {
     while db.history().len() > base {
         db.undo().map_err(|e| anyhow::anyhow!("undo: {e:?}"))?;
     }
-    t.sync(db, job)
-        .map_err(|d| anyhow::anyhow!("sync: {}", d.message))?;
+    sync(t, para, db, job).map_err(|d| anyhow::anyhow!("sync: {}", d.message))?;
     t.update(job)
         .map_err(|d| anyhow::anyhow!("update: {}", d.message))
 }
@@ -603,37 +636,36 @@ pub fn measure(
         load: [load_average(), f64::NAN],
         ..Metrics::default()
     };
-    let new = |k: &TimingKnobs, db: &Db| -> Result<Timer> {
-        Timer::from_db(db, k, &wk, &job)
-            .map(|x| x.0)
-            .map_err(|d| anyhow::anyhow!("{name}: {}", d.message))
+    let new = |k: &TimingKnobs, db: &Db| -> Result<(Timer, Estimator)> {
+        timer_of(db, k, &wk, &job).map_err(|d| anyhow::anyhow!("{name}: {}", d.message))
     };
     let upd = |t: &mut Timer| -> Result<()> {
         t.update_full(&job)
             .map_err(|d| anyhow::anyhow!("{name}: {}", d.message))
     };
-    // Memory: the live bytes of a timer after the first full update. A first timer loads the
-    // FLUTE tables, which are static and not per pin.
+    // Memory: the live bytes of a timer and its estimator after the first full update. A
+    // first timer loads the FLUTE tables, which are static and not per pin.
     {
-        let mut warm = new(&est, db)?;
+        let (mut warm, _p) = new(&est, db)?;
         upd(&mut warm)?;
     }
     alloc.start();
     let l0 = alloc.live();
-    let mut t = new(&est, db)?;
+    let (mut t, tp) = new(&est, db)?;
     upd(&mut t)?;
     let l1 = alloc.live();
     alloc.stop();
     m.bytes = i64::try_from(l1 - l0).unwrap_or(i64::MAX);
     m.bytes_per_pin = m.bytes as f64 / pins as f64;
     drop(t);
+    drop(tp);
     // The full updates, best of `repeat`.
     let mut builds = Vec::new();
     let mut fulls = Vec::new();
     let mut t = None;
     for _ in 0..repeat {
         let b0 = now();
-        let mut x = new(&est, db)?;
+        let (mut x, xp) = new(&est, db)?;
         builds.push(secs(b0));
         let u0 = now();
         upd(&mut x)?;
@@ -642,13 +674,13 @@ pub fn measure(
         let u1 = now();
         upd(&mut x)?;
         fulls.push(secs(u1));
-        t = Some(x);
+        t = Some((x, xp));
     }
     m.build_s = best(builds);
     m.full_estimate_s = best(fulls);
     let mut cs = Vec::new();
     {
-        let mut x = new(&cor, db)?;
+        let (mut x, _xp) = new(&cor, db)?;
         for _ in 0..repeat {
             let u0 = now();
             upd(&mut x)?;
@@ -656,7 +688,7 @@ pub fn measure(
         }
     }
     m.correlate_ceff_s = best(cs);
-    let mut t = t.context("repeat must be at least 1")?;
+    let (mut t, mut para) = t.context("repeat must be at least 1")?;
     // The lazy replay, undone and run again `repeat` times.
     let res = resolve_design(db, trace)?;
     let base = db.history().len();
@@ -664,7 +696,7 @@ pub fn measure(
     for _ in 0..repeat {
         t.update(&job)
             .map_err(|d| anyhow::anyhow!("update: {}", d.message))?;
-        let r = replay(db, &mut t, trace, &res, libs, &job)?;
+        let r = replay(db, &mut t, &mut para, trace, &res, libs, &job)?;
         m.rebuilds = r.rebuilds;
         m.topology = r.topology;
         m.work = r.work.map(|x| x as f64 / trace.steps.len().max(1) as f64);
@@ -673,7 +705,7 @@ pub fn measure(
         let a = t
             .wns_tns(SC, El::Late)
             .map_err(|d| anyhow::anyhow!("wns: {}", d.message))?;
-        let mut f = new(&est, db)?;
+        let (mut f, _fp) = new(&est, db)?;
         upd(&mut f)?;
         let b = f
             .wns_tns(SC, El::Late)
@@ -682,7 +714,7 @@ pub fn measure(
             bail!("{name}: the incremental timer gives {a:?} after the trace, a fresh one {b:?}");
         }
         drop(f);
-        undo_to(db, &mut t, base, &job)?;
+        undo_to(db, &mut t, &mut para, base, &job)?;
     }
     let ok = |s: &&Sample| s.kind == 0;
     m.resize_slack_us = best(
@@ -717,8 +749,10 @@ pub fn measure(
             if let Some(mv) = resize_move(&s.edit, &res, libs) {
                 t.update(&job)
                     .map_err(|d| anyhow::anyhow!("update: {}", d.message))?;
+                let snap = db.snapshot();
+                let at = sc_db::DesignPlacement::of(db.id(), &snap);
                 let e0 = now();
-                let r = t.evaluate(&mv, limit, &job);
+                let r = t.evaluate(&mv, limit, &at, &mut para, &job);
                 let dt = us(e0);
                 match r {
                     Ok(d) => {
@@ -730,7 +764,7 @@ pub fn measure(
                 }
             }
             apply(db, &s.edit, &res, libs, &mut bufs)?;
-            t.sync(db, &job)
+            sync(&mut t, &mut para, db, &job)
                 .map_err(|d| anyhow::anyhow!("sync: {}", d.message))?;
             t.update(&job)
                 .map_err(|d| anyhow::anyhow!("update: {}", d.message))?;
@@ -739,7 +773,7 @@ pub fn measure(
         m.cone = [c.evaluated, c.disagreed, c.truncated];
         m.evaluated = counts;
         ev.push(med(times.into_iter()));
-        undo_to(db, &mut t, base, &job)?;
+        undo_to(db, &mut t, &mut para, base, &job)?;
     }
     m.evaluate_us = best(ev);
     // A full update after each of the first steps: build, update, one query.
@@ -748,12 +782,12 @@ pub fn measure(
     for s in trace.steps.iter().take(FULL_STEPS) {
         apply(db, &s.edit, &res, libs, &mut bufs)?;
         let f0 = now();
-        let mut f = new(&est, db)?;
+        let (mut f, _fp) = new(&est, db)?;
         upd(&mut f)?;
         full.push(secs(f0));
     }
     m.full_step_s = med(full.into_iter());
-    undo_to(db, &mut t, base, &job)?;
+    undo_to(db, &mut t, &mut para, base, &job)?;
     m.load[1] = load_average();
     Ok(m)
 }
@@ -1100,15 +1134,15 @@ fn change_log(name: &str, db: &mut Db, libs: &LibSet, trace: &Trace, set: &[Stri
     let k = knobs(set)?;
     let wk = wire_knobs(set)?;
     let res = resolve_design(db, trace)?;
-    let (mut t, _) =
-        Timer::from_db(db, &k, &wk, &job).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let (mut t, mut para) =
+        timer_of(db, &k, &wk, &job).map_err(|d| anyhow::anyhow!("{}", d.message))?;
     t.update(&job)
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let mut fresh = Vec::new();
     for _ in 0..3 {
         let f0 = now();
-        let (mut f, _) =
-            Timer::from_db(db, &k, &wk, &job).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        let (mut f, _fp) =
+            timer_of(db, &k, &wk, &job).map_err(|d| anyhow::anyhow!("{}", d.message))?;
         f.update_full(&job)
             .map_err(|d| anyhow::anyhow!("{}", d.message))?;
         fresh.push(secs(f0));
@@ -1136,8 +1170,7 @@ fn change_log(name: &str, db: &mut Db, libs: &LibSet, trace: &Trace, set: &[Stri
                 apply(db, &s.edit, &res, libs, &mut bufs)?;
             }
             let t0 = now();
-            t.sync(db, &job)
-                .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+            sync(&mut t, &mut para, db, &job).map_err(|d| anyhow::anyhow!("{}", d.message))?;
             t.update(&job)
                 .map_err(|d| anyhow::anyhow!("{}", d.message))?;
             times.push(secs(t0));
@@ -1291,7 +1324,7 @@ mod tests {
         let res = resolve_design(&db, &trace).unwrap();
         let job = Job::new(None);
         let k = knobs(&[]).unwrap();
-        let (mut t, _) = Timer::from_db(&db, &k, &WireKnobs::default(), &job).unwrap();
+        let (mut t, mut para) = timer_of(&db, &k, &WireKnobs::default(), &job).unwrap();
         t.update(&job).unwrap();
         let mut bufs = HashMap::new();
         for s in &trace.steps {
@@ -1299,11 +1332,11 @@ mod tests {
         }
         assert!(!db.snapshot().design.content_eq(&orig));
         assert_eq!(db.history().len(), base + trace.steps.len());
-        undo_to(&mut db, &mut t, base, &job).unwrap();
+        undo_to(&mut db, &mut t, &mut para, base, &job).unwrap();
         assert!(db.snapshot().design.content_eq(&orig));
         assert_eq!(db.history().len(), base);
         // Asked again, it takes back nothing: the setup stays.
-        undo_to(&mut db, &mut t, base, &job).unwrap();
+        undo_to(&mut db, &mut t, &mut para, base, &job).unwrap();
         assert_eq!(db.history().len(), base);
         assert!(db.snapshot().design.content_eq(&orig));
     }

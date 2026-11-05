@@ -78,6 +78,8 @@ fn build_with(
 ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
     Timer::with_source(
         Box::new(NetlistSource::new(snap).unwrap()),
+        &sc_db::DesignPlacement::new(snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{}{extra}", sdc())),
         &knobs(),

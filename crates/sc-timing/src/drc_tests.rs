@@ -74,6 +74,8 @@ fn fanout(libs: LibSet, k: usize) -> Snapshot {
 fn timer_of(snap: &Snapshot, sdc: &str, h: &HfnKnobs) -> Timer {
     Timer::with_source(
         Box::new(NetlistSource::new(snap).unwrap()),
+        &sc_db::DesignPlacement::new(snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}{IO}{sdc}")),
         &knobs(),
@@ -469,6 +471,8 @@ fn records_are_in_net_order_and_do_not_depend_on_the_grain() {
         };
         let mut t = Timer::with_source(
             Box::new(NetlistSource::new(&snap).unwrap()),
+            &sc_db::DesignPlacement::new(&snap),
+            &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &parse(&format!("{HEAD}{IO}{sdc}")),
             &k,
@@ -500,6 +504,8 @@ fn limits_leave_the_resolution_in_ps_and_ff() {
                set_max_fanout 7 [get_pins g0/Y]\n";
     let t = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!(
             "create_clock -name clk -period 1 [get_ports clk]\n{sdc}"
@@ -526,6 +532,8 @@ fn a_limit_on_an_object_that_does_not_exist_is_tim0201() {
     let snap = fanout(libs_edit(|_| {}), 1);
     let r = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}set_max_fanout 3 [get_pins nope/Y]\n")),
         &knobs(),
@@ -552,6 +560,8 @@ fn the_report_is_bit_identical_at_1_8_16_threads() {
         sc_kernel::run_at(threads, || {
             let mut t = Timer::with_source(
                 Box::new(NetlistSource::new(&snap).unwrap()),
+                &sc_db::DesignPlacement::new(&snap),
+                &mut crate::para::Estimator::new(),
                 snap.design.libs.as_deref().unwrap(),
                 &parse(&format!("{HEAD}{IO}{sdc}")),
                 &k,
@@ -608,6 +618,8 @@ fn a_bare_design_name_is_the_design_after_current_design() {
     // Without `current_design` the name is no object.
     let r = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}set_max_transition 1 top\n")),
         &knobs(),
@@ -639,6 +651,8 @@ fn a_pin_no_launch_reaches_has_no_slew_and_is_counted() {
     let snap = fanout(libs_edit(|_| {}), 2);
     let mut t = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}set_max_transition 1 [current_design]\n")),
         &knobs(),

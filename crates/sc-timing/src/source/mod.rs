@@ -244,9 +244,10 @@ pub trait TimingSource: Send + Sync {
     /// Names for messages.
     fn names(&self) -> &dyn Names;
 
-    /// The location of a pin in DBU, or `None` when the pin is not placed (the wire model then
-    /// has no length to use).
-    fn location(&self, pin: SrcPin) -> Option<Point>;
+    /// The location of a pin in DBU at the positions `at`, or `None` when the pin is not placed
+    /// (the wire model then has no length to use). The netlist source reads `at`; a source with
+    /// positions of its own may ignore it.
+    fn location(&self, pin: SrcPin, at: &crate::para::Placed<'_>) -> Option<Point>;
 
     /// The source as a [`netlist::NetlistSource`], which the timer can bring up to date with
     /// a later snapshot of its database (`Timer::sync`). Every other source has none, and a

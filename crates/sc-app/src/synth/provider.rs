@@ -528,7 +528,15 @@ impl NetlistTiming {
                 hfn: hfn.clone(),
             });
         let (mut timer, mut notes) = match &trial {
-            Some(t) => Timer::new_overlay(snap, t.overlay.clone(), &k, wire_knobs, hfn, job)?,
+            Some(t) => Timer::new_placed(
+                snap,
+                &*t.overlay,
+                &mut sc_timing::Estimator::new(),
+                &k,
+                wire_knobs,
+                hfn,
+                job,
+            )?,
             None => Timer::new_hfn(snap, &k, wire_knobs, hfn, job)?,
         };
         timer.update_full(job)?;
@@ -851,9 +859,10 @@ impl TimingProvider for NetlistTiming {
             let since = tr.extended + ext.added;
             let stale = stale_notes(&ext, since, tr.refresh_share);
             let overlay = Arc::new(ext.overlay);
-            let (mut timer, mut notes) = Timer::new_overlay(
+            let (mut timer, mut notes) = Timer::new_placed(
                 &snap,
-                overlay.clone(),
+                &*overlay,
+                &mut sc_timing::Estimator::new(),
                 &tr.knobs,
                 &tr.wire_knobs,
                 &tr.hfn,
@@ -874,7 +883,14 @@ impl TimingProvider for NetlistTiming {
             }
             return Ok(());
         }
-        self.timer.sync(db, job)?;
+        // The committed placement. A provider without a trial has no wire model
+        // (`timing.wire = none`), so the estimator is not read.
+        self.timer.sync(
+            db,
+            &sc_db::DesignPlacement::of(db.id(), &snap),
+            &mut sc_timing::Estimator::new(),
+            job,
+        )?;
         self.timer.update_full(job)?;
         let tables = Tables::new(&snap);
         check_wires(&self.timer, &tables, &*self.wire)?;

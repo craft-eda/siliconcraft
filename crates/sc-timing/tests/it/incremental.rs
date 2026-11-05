@@ -6,6 +6,7 @@
     reason = "test code: t is a timer, f a fresh one, d a design, k the knobs"
 )]
 
+use crate::Committed;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -650,7 +651,7 @@ fn run_edits(
         ..knobs(if correlate { "correlate" } else { "estimate" })
     };
     let mut d = design_with(cells, seed, libs(), extra);
-    let (mut t, notes) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, notes) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     if extra == Extra::Clocks {
         // The constructs are there: a generated clock, groups and constant nets.
@@ -703,7 +704,7 @@ fn run_edits(
     }
     for (i, &e) in edits.iter().enumerate() {
         apply(&mut d, e);
-        t.sync(&d.db, &Job::new(None)).unwrap();
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
         if (i + 1) % every == 0 || i + 1 == edits.len() {
             let mut f = fresh(&d.db, &k);
             assert_query(&mut t, &mut f, e.a ^ e.b);
@@ -844,11 +845,11 @@ fn local_edits(seed: u64, n: usize) -> Vec<Edit> {
 fn undo_redo_equals_full() {
     let k = knobs("estimate");
     let mut d = design(2_000, 3, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     for e in local_edits(5, 12) {
         apply(&mut d, e);
     }
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     assert_equal_full(&mut t, &d.db, &k, "after the edits");
     let mut rng = Rng(9);
     for step in 0..24 {
@@ -859,7 +860,7 @@ fn undo_redo_equals_full() {
         } else if d.db.undo().is_err() {
             d.db.redo().unwrap();
         }
-        t.sync(&d.db, &Job::new(None)).unwrap();
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
         assert_equal_full(&mut t, &d.db, &k, &format!("after undo or redo {step}"));
     }
     let s = t.incr_stats();
@@ -898,7 +899,7 @@ fn measure_latch_rounds() {
 fn compaction_forces_rebuild() {
     let k = knobs("estimate");
     let mut d = design(2_000, 4, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     // A dead instance, so that compaction renumbers.
     let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
@@ -907,7 +908,7 @@ fn compaction_forces_rebuild() {
     let dead = x.add_inst("dead", top, MasterRef::LibCell(inv)).unwrap();
     x.delete_inst(dead).unwrap();
     let _ = x.commit("dead");
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     let before = t.incr_stats().rebuilds;
     d.db.compact().unwrap();
     apply(
@@ -918,7 +919,7 @@ fn compaction_forces_rebuild() {
             b: 99,
         },
     );
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, before + 1);
     assert_eq!(t.incr_stats().rebuilds_no_log, 1);
     assert_equal_full(&mut t, &d.db, &k, "after compaction");
@@ -930,7 +931,7 @@ fn compaction_forces_rebuild() {
 fn constraint_change_rebuilds_resolution() {
     let k = knobs("estimate");
     let mut d = design(2_000, 6, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     let late_rise = |t: &mut Timer| {
         let v = t.vertex("in7").unwrap();
         t.arrival(v, SC).unwrap()[0].1[El::Late.idx()][0]
@@ -942,7 +943,7 @@ fn constraint_change_rebuilds_resolution() {
     x.add_constraints("e.sdc", common::sdc(sdc, "e.sdc"))
         .unwrap();
     let _ = x.commit("delay");
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
     assert_eq!(t.incr_stats().rebuilds_constraints, 1);
     let after = late_rise(&mut t);
@@ -969,17 +970,17 @@ fn resume_equals_continuous() {
     let (a, b) = all.split_at(15);
     // In one session.
     let mut d = file_design(dir.path(), 8);
-    let (mut cont, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut cont, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     for &e in &all {
         apply(&mut d, e);
-        cont.sync(&d.db, &Job::new(None)).unwrap();
+        cont.sync_db(&d.db, &Job::new(None)).unwrap();
     }
     // Through a checkpoint.
     let mut r = file_design(dir.path(), 8);
-    let (mut res, _) = Timer::from_db(&r.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut res, _) = crate::from_db(&r.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     for &e in a {
         apply(&mut r, e);
-        res.sync(&r.db, &Job::new(None)).unwrap();
+        res.sync_db(&r.db, &Job::new(None)).unwrap();
     }
     let ck = dir.path().join("ck");
     sc_db::checkpoint::write(
@@ -996,11 +997,11 @@ fn resume_equals_continuous() {
     r.db = db2;
     // Another database: the first sync builds again, the later ones are incremental.
     let before = res.incr_stats().rebuilds;
-    res.sync(&r.db, &Job::new(None)).unwrap();
+    res.sync_db(&r.db, &Job::new(None)).unwrap();
     assert_eq!(res.incr_stats().rebuilds, before + 1);
     for &e in b {
         apply(&mut r, e);
-        res.sync(&r.db, &Job::new(None)).unwrap();
+        res.sync_db(&r.db, &Job::new(None)).unwrap();
     }
     let (x, y) = (everything(&mut cont), everything(&mut res));
     assert!(x.0 == y.0, "values differ after resume");
@@ -1017,12 +1018,12 @@ fn check_full_agrees_over_random_edits() {
         ..knobs("correlate")
     };
     let mut d = design(2_000, 15, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let all = edits(16, 40);
     for &e in &all {
         apply(&mut d, e);
-        t.sync(&d.db, &Job::new(None)).unwrap();
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
     }
     let s = t.incr_stats();
     let rebuilt = all.iter().filter(|e| e.kind == 7 || e.kind == 9).count();
@@ -1041,7 +1042,7 @@ fn early_stop_limits_work() {
         ..knobs("estimate")
     };
     let mut d = design(5_000, 12, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     let full = Job::new(None);
     t.update_full(&full).unwrap();
     // Of the gates with a family to resize within and an arrival at every pin, the one whose
@@ -1089,7 +1090,7 @@ fn early_stop_limits_work() {
         .unwrap();
     let _ = x.commit("resize");
     let job = Job::new(None);
-    t.sync(&d.db, &job).unwrap();
+    t.sync_db(&d.db, &job).unwrap();
     t.update(&job).unwrap();
     let (inc, all) = (job.progress().done, full.progress().done);
     let s = t.incr_stats();
@@ -1115,7 +1116,7 @@ fn a_change_that_changes_nothing_stops_at_once() {
         ..knobs("estimate")
     };
     let mut d = design(5_000, 13, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     // The gate with the largest fan-out cone.
     let snap = d.db.snapshot();
@@ -1137,7 +1138,7 @@ fn a_change_that_changes_nothing_stops_at_once() {
     x.place(inst, Point { x: 1, y: 1 }, Orient::N, PlaceStatus::Placed)
         .unwrap();
     let _ = x.commit("move");
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert!(
@@ -1158,7 +1159,7 @@ fn a_change_that_changes_nothing_stops_at_once() {
 fn queries_propagate_only_as_far_as_they_need() {
     let k = knobs("estimate");
     let mut d = design(5_000, 14, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let snap = d.db.snapshot();
     let libs = snap.design.libs.clone().unwrap();
@@ -1185,7 +1186,7 @@ fn queries_propagate_only_as_far_as_they_need() {
     x.set_master(inst, MasterRef::LibCell(same_family(&libs, c)[0]))
         .unwrap();
     let _ = x.commit("resize");
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     let port = t.vertex("in0").unwrap();
     assert!(port.0 < t.graph().level_start[1]);
     let _ = t.arrival(port, SC).unwrap();
@@ -1222,12 +1223,12 @@ fn incremental_bit_identical_1_8_16_on_20k() {
         run_at(threads, || {
             let mut d = design(20_000, 20_261_027, libs());
             let (mut t, _) =
-                Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+                crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
             t.update(&Job::new(None)).unwrap();
             let mut f = fresh(&d.db, &k);
             for (i, e) in local_edits(31, 30).into_iter().enumerate() {
                 apply(&mut d, e);
-                t.sync(&d.db, &Job::new(None)).unwrap();
+                t.sync_db(&d.db, &Job::new(None)).unwrap();
                 if i % 10 == 9 {
                     f = fresh(&d.db, &k);
                     assert_query(&mut t, &mut f, e.a ^ e.b);
@@ -1272,11 +1273,11 @@ fn estimate_incremental_bit_identical_1_8_16() {
         run_at(threads, || {
             let mut d = design(5_000, 59, libs());
             let (mut t, _) =
-                Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+                crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
             t.update(&Job::new(None)).unwrap();
             for e in local_edits(59, 30) {
                 apply(&mut d, e);
-                t.sync(&d.db, &Job::new(None)).unwrap();
+                t.sync_db(&d.db, &Job::new(None)).unwrap();
             }
             let mut f = fresh(&d.db, &k);
             assert_equal(&mut t, &mut f, &format!("{threads} threads"));
@@ -1300,12 +1301,12 @@ fn estimate_incremental_bit_identical_1_8_16() {
 fn a_spent_budget_loses_no_pending_work() {
     let k = knobs("estimate");
     let mut d = design(2_000, 17, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     for e in local_edits(18, 10) {
         apply(&mut d, e);
     }
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     let e = t.update(&Job::new(Some(3))).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0002");
     // More small budgets, each spent at some level, then one without a bound.
@@ -1323,12 +1324,12 @@ fn a_spent_budget_loses_no_pending_work() {
 fn stored_values_after_a_lazy_read_are_of_the_new_epoch() {
     let k = knobs("estimate");
     let mut d = design(2_000, 19, libs());
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     for e in local_edits(20, 3) {
         apply(&mut d, e);
     }
-    t.sync(&d.db, &Job::new(None)).unwrap();
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
     // Level 0 only.
     let _ = t.arrival(VertexId(0), SC).unwrap();
     let mut f = fresh(&d.db, &k);
@@ -1369,9 +1370,13 @@ impl sc_timing::TimingSource for Moved {
         self.inner.names()
     }
 
-    fn location(&self, pin: sc_timing::source::SrcPin) -> Option<Point> {
+    fn location(
+        &self,
+        pin: sc_timing::source::SrcPin,
+        at: &sc_timing::para::Placed<'_>,
+    ) -> Option<Point> {
         let moved = self.at.lock().unwrap().get(&pin.0).copied();
-        moved.or_else(|| self.inner.location(pin))
+        moved.or_else(|| self.inner.location(pin, at))
     }
 }
 
@@ -1385,14 +1390,18 @@ fn locations_changed_equals_a_fresh_timer() {
     let d = design(2_000, 21, libs());
     let snap = d.db.snapshot();
     let libs = snap.design.libs.clone().unwrap();
+    let placed = sc_db::DesignPlacement::new(&snap);
+    let mut para = sc_timing::Estimator::new();
     let at: Arc<Mutex<BTreeMap<u32, Point>>> = Arc::default();
-    let make = |at: &Arc<Mutex<BTreeMap<u32, Point>>>| {
+    let make = |at: &Arc<Mutex<BTreeMap<u32, Point>>>, para: &mut sc_timing::Estimator| {
         let src = Moved {
             inner: NetlistSource::new(&snap).unwrap(),
             at: Arc::clone(at),
         };
         Timer::with_source(
             Box::new(src),
+            &placed,
+            para,
             &libs,
             &snap.design.constraints,
             &k,
@@ -1403,22 +1412,24 @@ fn locations_changed_equals_a_fresh_timer() {
         .unwrap()
         .0
     };
-    let mut t = make(&at);
+    let mut t = make(&at, &mut para);
     let before = state(&mut t);
     // Ten cells move 50 um to the right.
     let plain = NetlistSource::new(&snap).unwrap();
     for &i in d.insts.iter().take(10) {
         for p in snap.design.pins_of(i) {
             let pin = sc_timing::source::SrcPin(p.raw());
-            let mut l = plain.location(pin).unwrap();
+            let mut l = plain
+                .location(pin, &sc_timing::para::Placed::of(&placed))
+                .unwrap();
             l.x += 50_000;
             at.lock().unwrap().insert(pin.0, l);
         }
     }
-    t.locations_changed().unwrap();
+    t.locations_changed(&placed, &mut para).unwrap();
     let job = Job::new(None);
     t.update(&job).unwrap();
-    let mut f = make(&at);
+    let mut f = make(&at, &mut sc_timing::Estimator::new());
     let full = Job::new(None);
     f.update_full(&full).unwrap();
     let after = state(&mut t);
@@ -1541,7 +1552,7 @@ fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64)
                 return false;
             };
             if kind == Topology::InsertUndo {
-                t.sync(&d.db, &Job::new(None)).unwrap();
+                t.sync_db(&d.db, &Job::new(None)).unwrap();
                 d.db.undo().unwrap();
             } else {
                 d.buffers.push(inst);
@@ -1566,7 +1577,7 @@ fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64)
             remove_in(&mut x, inst);
             let _ = x.commit("remove");
             if kind == Topology::RemoveUndo {
-                t.sync(&d.db, &Job::new(None)).unwrap();
+                t.sync_db(&d.db, &Job::new(None)).unwrap();
                 d.db.undo().unwrap();
             } else {
                 d.buffers.remove(i);
@@ -1618,7 +1629,7 @@ fn run_topology(
         ..knobs(if correlate { "correlate" } else { "estimate" })
     };
     let mut d = design_with(cells, seed, libs(), Extra::All);
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     assert!(t.tags().unwrap().states().len() > 1);
     let (mut topology_edits, mut patched_after_overflow, mut undos) = (0, false, 0);
@@ -1648,7 +1659,7 @@ fn run_topology(
             }
             None => apply(&mut d, e),
         }
-        t.sync(&d.db, &Job::new(None)).unwrap();
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
         if i == 8 {
             // A full update renumbers a graph with overflow.
             t.update_full(&Job::new(None)).unwrap();
@@ -1864,7 +1875,7 @@ fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
     let k = knobs("estimate");
     let libs = libs();
     let mut d = design_with(1500, 61, libs.clone(), Extra::Mixed);
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     assert!(
         t.resolved().clocks.len() >= 4,
@@ -1879,11 +1890,13 @@ fn evaluate_matches_commit_with_exceptions_and_generated_clocks() {
         };
         let before = setups(&mut t);
         let state_before = state(&mut t);
-        let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
+        let delta = t
+            .evaluate_db(&d.db, &mv, u32::MAX, &Job::new(None))
+            .unwrap();
         assert!(state(&mut t) == state_before, "{mv:?} changed the state");
         assert!(!delta.truncated);
         commit_resize(&mut d, &mv);
-        t.sync(&d.db, &Job::new(None)).unwrap();
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
         let after = setups(&mut t);
         assert_eq!(
@@ -1928,7 +1941,7 @@ fn evaluate_in_a_design_with_latches_leaves_the_state() {
     let k = knobs("estimate");
     let libs = libs();
     let d = design_with(1500, 63, libs.clone(), Extra::Latches);
-    let (mut t, _) = Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     assert!(t.latch_rounds().unwrap() > 1, "no latch borrows");
     let before = state(&mut t);
@@ -1937,7 +1950,9 @@ fn evaluate_in_a_design_with_latches_leaves_the_state() {
         let Some(mv) = bigger(&d, &libs, *inst) else {
             continue;
         };
-        let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
+        let delta = t
+            .evaluate_db(&d.db, &mv, u32::MAX, &Job::new(None))
+            .unwrap();
         ok += 1;
         held += usize::from(delta.truncated);
     }
@@ -1962,7 +1977,7 @@ fn evaluate_bit_identical_1_8_16_on_20k() {
             let mut d = design(20_000, 20_261_027, libs());
             let libs = libs();
             let (mut t, _) =
-                Timer::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+                crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
             t.update(&Job::new(None)).unwrap();
             let mut moves: Vec<sc_timing::Move> = d
                 .insts
@@ -1992,7 +2007,7 @@ fn evaluate_bit_identical_1_8_16_on_20k() {
             for (n, mv) in moves.iter().enumerate() {
                 // Every third move with its cone cut short.
                 let limit = if n % 3 == 2 { 40 } else { u32::MAX };
-                match t.evaluate(mv, limit, &Job::new(None)) {
+                match t.evaluate_db(&d.db, mv, limit, &Job::new(None)) {
                     Ok(delta) => {
                         out.push(u64::from(delta.truncated));
                         for (v, x) in delta_bits(&delta) {
@@ -2017,9 +2032,11 @@ fn evaluate_bit_identical_1_8_16_on_20k() {
             assert!(whole.len() >= 5, "{} whole resizes", whole.len());
             for mv in whole.into_iter().take(5) {
                 let a = setups(&mut t);
-                let delta = t.evaluate(&mv, u32::MAX, &Job::new(None)).unwrap();
+                let delta = t
+                    .evaluate_db(&d.db, &mv, u32::MAX, &Job::new(None))
+                    .unwrap();
                 commit_resize(&mut d, &mv);
-                t.sync(&d.db, &Job::new(None)).unwrap();
+                t.sync_db(&d.db, &Job::new(None)).unwrap();
                 t.update(&Job::new(None)).unwrap();
                 let b = setups(&mut t);
                 assert_eq!(delta_bits(&delta), setup_changes(&t, &a, &b), "{mv:?}");

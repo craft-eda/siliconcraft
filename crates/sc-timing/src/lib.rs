@@ -49,6 +49,7 @@ pub use codes::CODES;
 pub use graph::Graph;
 pub use incr::cone::{ConeStats, Delta, Move};
 pub use knobs::{HfnKnobs, TimingKnobs, WireKnobs};
+pub use para::{Estimator, ParaStats};
 pub use path::{Path, PathFilter};
 pub use source::TimingSource;
 pub use timer::Timer;
