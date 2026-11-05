@@ -218,10 +218,17 @@ pub struct Graph {
     /// their net arc is disabled and they carry no arrival. Empty unless
     /// `constants::propagate` ran with such a seed.
     pub sink_const: Vec<u32>,
-    /// Whether `constants::propagate` disabled an arc or made a net constant. Levels
-    /// count those arcs (a build levelises before the pass), so a topology edit that would
-    /// level the graph again builds it instead.
+    /// Whether `constants::propagate` disabled an arc or made a net constant.
     pub derived: bool,
+    /// The vertices that hold a constant, ascending: the pins of constant nets, the pins
+    /// with a case value (also one on no net) and the outputs whose function the constants
+    /// hold, on a net or not. A topology edit that touches none of them, and no net with one
+    /// of them, changes no constant (`incr::edit`). As many as the cone of the constants.
+    pub const_pins: Vec<u32>,
+    /// The arcs `constants::propagate` disabled, ascending. They still count for the levels,
+    /// since a build levelises before the pass, and a topology edit levels as a build does.
+    /// As many as the arcs of the cone of the constants.
+    pub prop_off: Vec<u32>,
 }
 
 impl Graph {

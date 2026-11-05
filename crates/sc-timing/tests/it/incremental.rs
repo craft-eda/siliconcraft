@@ -50,6 +50,10 @@ const GATES: [(&str, &[&str], &str); 7] = [
     ("sky130_fd_sc_hd__a21oi_1", &["A1", "A2", "B1"], "Y"),
 ];
 
+/// The case analysis of [`hier_design`] with constants.
+const CASE_SDC: &str = "set_case_analysis 0 [get_ports mode]\n\
+                        set_case_analysis 1 [get_pins hc/B]\n";
+
 const SDC: &str = "set_units -time ps -capacitance fF\n\
                    create_clock -name clk -period 2000 -waveform {0 1000} [get_ports clk]\n\
                    set_input_delay 100 -clock clk [get_ports in*]\n\
@@ -2068,12 +2072,15 @@ fn evaluate_bit_identical_1_8_16_on_20k() {
 /// In `top` the inputs of each child read the input ports and the outputs of the children
 /// before it. With `child_first` the nets of the children are made before those of `top`, so a
 /// flat net across a boundary has a net of a child as its root; otherwise one of `top`. All
-/// cells and I/O pins are placed.
+/// cells and I/O pins are placed. With `case`, constants too: each child has a tie cell `t0`
+/// whose two nets its cells may read, `top` an input port `mode` held at 0 by case analysis
+/// that the children and the gates of `top` may read, and an AND gate `hc` with a case value 1
+/// on its input `B` ([`CASE_SDC`]); so values pass module boundaries and the cells.
 #[allow(
     clippy::too_many_lines,
     reason = "the children, then the top, in order"
 )]
-fn hier_design(seed: u64, child_first: bool) -> Db {
+fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     const CHILDREN: usize = 4;
     const CHILD_GATES: usize = 24;
     const TOP_GATES: usize = 8;
@@ -2082,6 +2089,8 @@ fn hier_design(seed: u64, child_first: bool) -> Db {
     let libs = libs();
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let tie = libs.cell("sky130_fd_sc_hd__conb_1").unwrap();
+    let and2 = libs.cell("sky130_fd_sc_hd__and2_1").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
@@ -2116,6 +2125,17 @@ fn hier_design(seed: u64, child_first: bool) -> Db {
         let mut pool: Vec<NetId> = (0..3)
             .map(|i| port_net(&mut t, &format!("i{i}"), PortDir::Input))
             .collect();
+        if case {
+            let i = t.add_inst("t0", m, MasterRef::LibCell(tie)).unwrap();
+            for p in ["HI", "LO"] {
+                let n = t.add_net(&format!("{p}_n"), m).unwrap();
+                let pin = t.add_pin(i, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+                pool.push(n);
+            }
+            t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
+                .unwrap();
+        }
         for g in 0..CHILD_GATES {
             let out = t.add_net(&format!("n{g}"), m).unwrap();
             if rng.below(6) == 0 {
@@ -2184,6 +2204,11 @@ fn hier_design(seed: u64, child_first: bool) -> Db {
         io_port(&mut t, &format!("in{i}"), PortDir::Input, n);
     }
     let mut pool: Vec<NetId> = tn[..INS].to_vec();
+    if case {
+        let n = t.add_net("mode_n", top).unwrap();
+        io_port(&mut t, "mode", PortDir::Input, n);
+        pool.push(n);
+    }
     let mut next = INS;
     for (k, &m) in subs.iter().enumerate() {
         let u = t
@@ -2218,12 +2243,29 @@ fn hier_design(seed: u64, child_first: bool) -> Db {
         t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
             .unwrap();
     }
+    if case {
+        let i = t.add_inst("hc", top, MasterRef::LibCell(and2)).unwrap();
+        for p in ["A", "B"] {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(pool[rng.below(pool.len())])).unwrap();
+        }
+        let n = t.add_net("hc_n", top).unwrap();
+        let pin = t.add_pin(i, "X").unwrap();
+        t.connect(pin, Some(n)).unwrap();
+        t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        pool.push(n);
+    }
     for o in 0..OUTS {
         let n = pool[INS + rng.below(pool.len() - INS)];
         io_port(&mut t, &format!("out{o}"), PortDir::Output, n);
     }
     t.add_constraints("h.sdc", common::sdc(SDC, "h.sdc"))
         .unwrap();
+    if case {
+        t.add_constraints("case.sdc", common::sdc(CASE_SDC, "case.sdc"))
+            .unwrap();
+    }
     let _ = t.commit("hierarchy");
     db
 }
@@ -2414,7 +2456,13 @@ struct HierRun {
 /// Runs `edits` on [`hier_design`]: a sync after each (checked by `timing.check_full` when
 /// `check`), the graph and every value against a fresh timer after every fifth edit, and every
 /// value through the readers at the end.
-fn run_hier(edits: &[Edit], seed: u64, child_first: bool, wires: bool, check: bool) -> HierRun {
+fn run_hier(
+    edits: &[Edit],
+    seed: u64,
+    (child_first, case): (bool, bool),
+    wires: bool,
+    check: bool,
+) -> HierRun {
     let k = TimingKnobs {
         wire: if wires { "steiner" } else { "none" }.to_owned(),
         check_full: check,
@@ -2422,7 +2470,7 @@ fn run_hier(edits: &[Edit], seed: u64, child_first: bool, wires: bool, check: bo
         overflow_rebuild: 1.0,
         ..knobs("estimate")
     };
-    let mut db = hier_design(seed, child_first);
+    let mut db = hier_design(seed, child_first, case);
     let (mut t, _) = crate::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let (mut buffers, mut added, mut changed, mut depth) = (Vec::new(), 0, 0, (0, 0));
@@ -2463,7 +2511,9 @@ proptest! {
     /// nets across the hierarchy), their removals, undos and redos, and module inputs moved
     /// onto other nets, on a uniquified hierarchy, each sync checked by `timing.check_full`:
     /// the timer patches them into the graph and reads what a fresh timer reads, bit for bit,
-    /// at 1, 8 and 16 threads, whichever side of a boundary holds the root of a flat net.
+    /// at 1, 8 and 16 threads, whichever side of a boundary holds the root of a flat net. With
+    /// constants (tie cells, a case value on a port and one on a pin), an edit that touches a
+    /// constant builds again on the rule for constants and every other one is patched.
     #[test]
     fn hierarchy_edits_equal_full(
         edits in prop::collection::vec(
@@ -2473,16 +2523,23 @@ proptest! {
         seed in any::<u64>(),
         wires in any::<bool>(),
     ) {
-        for child_first in [true, false] {
-            let one = run_at(1, || run_hier(&edits, seed, child_first, wires, true)).unwrap();
+        for shape in [(true, false), (false, false), (true, true), (false, true)] {
+            let one = run_at(1, || run_hier(&edits, seed, shape, wires, true)).unwrap();
             let s = one.stats;
-            // No edit moves a clock pin, a port or a constant: every sync that changed the
-            // design is patched.
-            prop_assert_eq!(s.rebuilds, 0, "{:?}", s);
-            prop_assert!(s.topology >= one.edits, "{} of {}: {:?}", s.topology, one.edits, s);
-            prop_assert!(s.nets_rejoined > 0, "{:?}", s);
+            // No edit moves a clock pin or a port: every sync that changed the design is
+            // patched, but for those that touch a constant.
+            prop_assert_eq!(s.rebuilds, s.rebuilds_constants, "{:?}", s);
+            prop_assert!(
+                s.topology + s.rebuilds_constants >= one.edits,
+                "{} of {}: {:?}", s.topology, one.edits, s
+            );
+            prop_assert!(s.topology > 0, "{:?}", s);
+            if !shape.1 {
+                prop_assert_eq!(s.rebuilds, 0, "{:?}", s);
+                prop_assert!(s.nets_rejoined > 0, "{:?}", s);
+            }
             for threads in [8, 16] {
-                let other = run_at(threads, || run_hier(&edits, seed, child_first, wires, false))
+                let other = run_at(threads, || run_hier(&edits, seed, shape, wires, false))
                     .unwrap();
                 prop_assert!(other.bits == one.bits, "{threads} threads differ from 1 thread");
                 prop_assert_eq!(&other.text, &one.text);

@@ -33,6 +33,10 @@ pub enum Rebuild {
     /// changed to one of another shape, or the patch found a loop, a net with two drivers or
     /// other endpoints.
     Topology,
+    /// A topology edit touched a constant: a constant net (tied, driven by a tie cell or made
+    /// constant by propagation), a pin with a case value or a net with such a pin, or it makes
+    /// a net constant.
+    Constants,
     /// A topology edit changed the clock network.
     ClockNetwork,
     /// A topology edit changed what the constraints resolve to.

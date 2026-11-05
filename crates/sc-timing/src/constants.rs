@@ -93,6 +93,8 @@ struct Prop<'a> {
     seeded: BTreeSet<u32>,
     /// The vertices to evaluate, by level and number.
     work: BTreeSet<(u32, u32)>,
+    /// The outputs whose function the constants hold, also those on no net.
+    held: BTreeSet<u32>,
     out: Propagated,
 }
 
@@ -120,6 +122,7 @@ impl Prop<'_> {
     fn disable(&mut self, a: usize, net: bool) {
         if !self.g.arcs.disabled[a] {
             self.g.arcs.disabled[a] = true;
+            self.g.prop_off.push(u32::try_from(a).unwrap_or(NONE));
             if net {
                 self.out.net_arcs += 1;
             } else {
@@ -217,6 +220,9 @@ impl Prop<'_> {
                 self.disable(ai, false);
             }
         }
+        if out.is_some() {
+            self.held.insert(v);
+        }
         if let Some(b) = out
             && let Some(n) = self.net_of_driver(v)
             && !self.g.nets.tie[n as usize]
@@ -264,7 +270,9 @@ impl Prop<'_> {
 /// Work is proportional to the cone of the constants: vertices are taken in level order from a
 /// queue that holds only the outputs a new value reaches. The pass is serial, so the result
 /// does not depend on the number of threads, and seeds are applied in vertex order whatever
-/// order they come in. Values do not leave a sequential cell or enter its state.
+/// order they come in. Values do not leave a sequential cell or enter its state. The vertices
+/// that hold a constant go to `Graph::const_pins` and the arcs the pass disabled to
+/// `Graph::prop_off`, both sized by the cone of the constants.
 pub(crate) fn propagate(
     graph: &mut Graph,
     lib: &PackedLib,
@@ -278,6 +286,7 @@ pub(crate) fn propagate(
         val: BTreeMap::new(),
         seeded: BTreeSet::new(),
         work: BTreeSet::new(),
+        held: BTreeSet::new(),
         out: Propagated::default(),
     };
     // The constants of the build: the sinks of a tied net take its value.
@@ -306,6 +315,13 @@ pub(crate) fn propagate(
     p.g.derived = p.out.nets + p.out.sink_pins + p.out.cell_arcs + p.out.net_arcs > 0;
     p.g.sink_const.sort_unstable();
     p.g.sink_const.dedup();
+    p.g.prop_off.sort_unstable();
+    p.g.prop_off.dedup();
+    let mut held: BTreeSet<u32> = std::mem::take(&mut p.held);
+    held.extend(p.val.keys().copied());
+    held.extend(p.seeded.iter().copied());
+    held.extend(p.out.unconnected.iter().copied());
+    p.g.const_pins = held.into_iter().collect();
     p.out.conflicts.sort_unstable();
     p.out.conflicts.dedup();
     p.out

@@ -115,10 +115,14 @@ impl Graph {
                 .push(u32::try_from(base.items.len()).unwrap_or(NONE));
         }
         self.nets.sinks = Rows::new(base);
-        for v in &mut self.sink_const {
-            *v = renamed(&new_of, *v);
+        // The vertices that hold a constant are live, so each has a new ID; the arcs keep
+        // theirs, so `prop_off` stays as it is.
+        for list in [&mut self.sink_const, &mut self.const_pins] {
+            for v in list.iter_mut() {
+                *v = renamed(&new_of, *v);
+            }
+            list.sort_unstable();
         }
-        self.sink_const.sort_unstable();
         Some(Renumbered {
             new_of,
             old_of,

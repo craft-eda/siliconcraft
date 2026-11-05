@@ -489,7 +489,8 @@ pub fn resolve(
 }
 
 /// [`resolve`], and the log of the lookups it made ([`QueryLog`]), which tells a later
-/// topology edit whether the result still holds.
+/// topology edit whether the result still holds. The log also holds the lookups of
+/// `set_case_analysis` ([`case_analysis`]), which `resolve` skips.
 ///
 /// # Errors
 /// As [`resolve`].
@@ -509,6 +510,10 @@ pub fn resolve_logged(
         lib,
         libs,
     };
+    // The lookups of `set_case_analysis` go into the log too: a new pin a pattern of it
+    // matches, or a removed one it named, changes the constants. Its values and diagnostics
+    // come from `case_analysis`.
+    let _ = walk(env, None, false, true);
     let (mut cx, mut r) = walk(env, None, false, false);
     let net;
     if cx.restart {

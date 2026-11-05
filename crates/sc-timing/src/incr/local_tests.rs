@@ -183,7 +183,7 @@ fn a_reconnect_into_a_constant_cone_rebuilds() {
     let mut t = timer(&db, &knobs(0.125, 1.0));
     move_pin(&mut db, "f1", "D", cone);
     let s = synced(&mut db, &mut t);
-    assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
+    assert_eq!((s.rebuilds, s.rebuilds_constants), (1, 1), "{s:?}");
     assert_fresh(&mut t, &db);
 }
 

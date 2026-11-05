@@ -77,9 +77,12 @@ pub(crate) enum Patched {
     Rebuild(Rebuild),
 }
 
-/// Whether arc `a` counts for the levels: not cut, not disabled, not a check.
+/// Whether arc `a` counts for the levels: not cut, not a check, and not disabled, unless
+/// constant propagation disabled it (a build levelises before that pass, `Graph::prop_off`).
 fn counts(g: &Graph, a: usize) -> bool {
-    !g.arcs.cut[a] && !g.arcs.disabled[a] && !matches!(g.arcs.kind[a], ArcKind::Check(_))
+    !g.arcs.cut[a]
+        && !matches!(g.arcs.kind[a], ArcKind::Check(_))
+        && (!g.arcs.disabled[a] || g.prop_off.binary_search(&id32(a)).is_ok())
 }
 
 /// Inserts `v` into the ascending list `list`.
@@ -310,7 +313,8 @@ struct Changes<'a> {
 
 /// Gives net `n` of `g` the driver, sinks and constant of `np`: its net arcs from a driver
 /// that stays are kept for the sinks that stay, the others go and new ones are made.
-/// `drives` is the net each vertex drives.
+/// `drives` is the net each vertex drives. A net arc is disabled when the net is a constant
+/// or its sink has a case value (`Graph::sink_const`), and a constant net keeps its value.
 fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Changes<'_>) {
     let ni = n as usize;
     let old = g.nets.driver[ni];
@@ -331,8 +335,9 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
         let s = g.arcs.to[ai];
         if keep && np.sinks.contains(&s) {
             have.insert(s);
-            if g.arcs.disabled[ai] != np.tie {
-                g.arcs.disabled[ai] = np.tie;
+            let off = np.tie || g.sink_const.binary_search(&s).is_ok();
+            if g.arcs.disabled[ai] != off {
+                g.arcs.disabled[ai] = off;
                 ch.fanin.insert(s);
                 ch.starts.insert(old);
                 ch.reset.push(a);
@@ -349,7 +354,11 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
             if have.contains(&s) {
                 continue;
             }
-            let a = g.push_arc(d, s, ArcKind::Net(NetIdx(n)), np.tie);
+            let off = np.tie || g.sink_const.binary_search(&s).is_ok();
+            // A disabled new arc would be one of constant propagation, which counts for the
+            // levels (`Graph::prop_off`); the rule for constants builds again before that.
+            debug_assert!(!off, "a new net arc of a constant net or a case value");
+            let a = g.push_arc(d, s, ArcKind::Net(NetIdx(n)), off);
             let mut inn = g.fanin.row(s as usize).to_vec();
             inn.push(a);
             g.fanin.set(s as usize, inn);
@@ -362,8 +371,8 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
         }
     }
     g.nets.driver[ni] = np.driver.unwrap_or(NONE);
+    g.nets.val[ni] = np.tie && g.nets.tie[ni] && g.nets.val[ni];
     g.nets.tie[ni] = np.tie;
-    g.nets.val[ni] = false;
     g.nets.sinks.set(ni, np.sinks.clone());
     if old != NONE && Some(old) != np.driver && drives.get(old as usize) == Some(&n) {
         drives[old as usize] = NONE;
@@ -728,7 +737,7 @@ impl Timer {
         if self.listed_net(&net_edit.dissolved) {
             return Ok(Patched::Rebuild(Rebuild::Resolution));
         }
-        if net_edit.dissolved.iter().chain(&nets_old).any(|&n| {
+        if net_edit.dissolved.iter().chain(&changed_old).any(|&n| {
             self.graph
                 .nets
                 .tie
@@ -736,7 +745,7 @@ impl Timer {
                 .copied()
                 .unwrap_or(false)
         }) {
-            return Ok(Patched::Rebuild(Rebuild::Topology));
+            return Ok(Patched::Rebuild(Rebuild::Constants));
         }
         // Making the joins is one pass over the ports and pins, once per source.
         job.charge(net_edit.built)?;
@@ -816,28 +825,18 @@ impl Timer {
             }
         }
 
-        // Constants propagate through the cells of a net: an edit on a constant net, a graph
-        // whose levels count arcs that propagation disabled, or constraints with case analysis
-        // may change which arcs are disabled, and a fresh build decides that
-        // (`constants::propagate`).
-        if self.graph.derived
-            || !self.graph.sink_const.is_empty()
-            || snap
-                .design
-                .constraints
-                .cmds
-                .iter()
-                .any(|k| matches!(k.cmd, sc_db::constraints::Cmd::SetCaseAnalysis { .. }))
-            || nets.iter().any(|&n| {
-                self.graph
-                    .nets
-                    .tie
-                    .get(n as usize)
-                    .copied()
-                    .unwrap_or(false)
-            })
-        {
-            return Ok(Patched::Rebuild(Rebuild::Topology));
+        // Constants propagate forward from tie cells, tied nets and case values, through the
+        // cells an input with a value reaches (`constants::propagate`). An edit whose pins
+        // hold no constant changes none: a new cell has no input with a value, so it is not
+        // evaluated, and no value reaches a pin that moved. So a fresh build decides only when
+        // a changed net is a constant, or a pin of a changed net (driver and sinks before the
+        // patch), a pin that moved, a pin of a dissolved net or a pin of a removed cell holds
+        // a constant (`Graph::const_pins`, which has the outputs the constants hold on no net
+        // and the case values on no net). A net that becomes constant is found below. The
+        // nets of a reconnected cell whose pins did not move keep their constants and the
+        // disabled arcs of their case values (`set_net`). The work is the pins of the edit.
+        if self.touches_constants(&changed, &shifted_pins, &gone, &pool) {
+            return Ok(Patched::Rebuild(Rebuild::Constants));
         }
 
         // A net that was a constant before its driver changed: tied, or tied and driven by a
@@ -1010,7 +1009,7 @@ impl Timer {
             np.tie |= np.driver.is_some_and(|d| self.is_tie_output(d));
             if np.tie && !g.nets.tie.get(n as usize).copied().unwrap_or(false) {
                 // A net that becomes constant: a fresh build propagates its value.
-                return Ok(Patched::Rebuild(Rebuild::Topology));
+                return Ok(Patched::Rebuild(Rebuild::Constants));
             }
             set_net(
                 &mut self.graph,
@@ -1211,6 +1210,33 @@ impl Timer {
         hit
     }
 
+    /// Whether a topology edit touches a constant (see `apply_topology`): a net of `changed`
+    /// (new numbering, rows as before the patch) is a constant or has a driver or sink that
+    /// holds one, or a pin of `shifted`, a vertex of `gone` or of `pool` holds one. Each look
+    /// is a binary search of `Graph::const_pins`.
+    fn touches_constants(
+        &self,
+        changed: &BTreeSet<u32>,
+        shifted: &[SrcPin],
+        gone: &[u32],
+        pool: &[u32],
+    ) -> bool {
+        let g = &self.graph;
+        let held = |v: u32| v != NONE && g.const_pins.binary_search(&v).is_ok();
+        changed.iter().any(|&n| {
+            let ni = n as usize;
+            ni < g.nets.driver.len()
+                && (g.nets.tie[ni]
+                    || held(g.nets.driver[ni])
+                    || g.nets.sinks.row(ni).iter().any(|&s| held(s)))
+        }) || shifted
+            .iter()
+            .filter_map(|&p| g.vertex(p))
+            .chain(gone.iter().copied())
+            .chain(pool.iter().copied())
+            .any(held)
+    }
+
     /// Whether a lookup of the resolution returned one of the flat nets `dissolved` (in the
     /// numbering before the edit): its pins change, so the resolution may.
     fn listed_net(&self, dissolved: &[u32]) -> bool {
@@ -1403,12 +1429,13 @@ impl Timer {
             job.charge(1)?;
             visits += 1;
             let g = &self.graph;
-            let base = self.src.as_netlist().is_some_and(|nl| {
-                nl.net_of(g.vertex_src[v as usize]).is_some_and(|n| {
-                    g.nets.tie.get(n as usize).copied().unwrap_or(false)
-                        && g.nets.driver[n as usize] != v
-                })
-            });
+            let base = g.sink_const.binary_search(&v).is_ok()
+                || self.src.as_netlist().is_some_and(|nl| {
+                    nl.net_of(g.vertex_src[v as usize]).is_some_and(|n| {
+                        g.nets.tie.get(n as usize).copied().unwrap_or(false)
+                            && g.nets.driver[n as usize] != v
+                    })
+                });
             let new = crate::constants::tied_at(g, &self.clk, &self.tied, v, base);
             let id = VertexId(v);
             if new == self.tied.contains(id) {

@@ -60,6 +60,8 @@ use std::sync::Arc;
 pub mod cone;
 #[cfg(test)]
 mod cone_tests;
+#[cfg(test)]
+mod const_tests;
 pub mod dirty;
 pub(crate) mod edit;
 #[cfg(test)]
@@ -112,6 +114,9 @@ pub struct IncrStats {
     pub rebuilds_constraints: u64,
     /// Of those: the flat netlist changed in a way a topology edit does not patch.
     pub rebuilds_topology: u64,
+    /// Of those: a topology edit touched a constant: a constant net, a pin with a case
+    /// value or a net with such a pin, or it makes a net constant.
+    pub rebuilds_constants: u64,
     /// Of those: a topology edit changed the clock network.
     pub rebuilds_clock_network: u64,
     /// Of those: a topology edit changed what the constraints resolve to, such as the pins of
@@ -318,6 +323,7 @@ impl Timer {
                 Rebuild::Library => self.stats.rebuilds_library += 1,
                 Rebuild::Constraints => self.stats.rebuilds_constraints += 1,
                 Rebuild::Topology => self.stats.rebuilds_topology += 1,
+                Rebuild::Constants => self.stats.rebuilds_constants += 1,
                 Rebuild::ClockNetwork => self.stats.rebuilds_clock_network += 1,
                 Rebuild::Resolution => self.stats.rebuilds_resolution += 1,
             }
@@ -1355,9 +1361,17 @@ impl Timer {
         reason = "the vertices, then the nets, in the order of the message"
     )]
     pub fn graph_difference(&self, full: &Timer) -> Option<String> {
-        // An arc as the other end's pin, its kind with its model, its flags, and for a net arc
-        // the root of its net.
-        type ArcKey = (crate::source::SrcPin, u8, Option<ArcModel>, bool, bool, u32);
+        // An arc as the other end's pin, its kind with its model, its flags (disabled, by
+        // constant propagation, cut), and for a net arc the root of its net.
+        type ArcKey = (
+            crate::source::SrcPin,
+            u8,
+            Option<ArcModel>,
+            bool,
+            bool,
+            bool,
+            u32,
+        );
         let (g, fg) = (&self.graph, &full.graph);
         let both = |what: String, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             Some(format!(
@@ -1369,6 +1383,13 @@ impl Timer {
                 "the number of vertices and nets".to_owned(),
                 &(g.live(), g.nets.driver.len()),
                 &(fg.live(), fg.nets.driver.len()),
+            );
+        }
+        if g.derived != fg.derived {
+            return both(
+                "whether constants were propagated".to_owned(),
+                &g.derived,
+                &fg.derived,
             );
         }
         let root = |g: &crate::graph::Graph, n: u32| {
@@ -1385,6 +1406,9 @@ impl Timer {
                 k,
                 m,
                 g.arcs.disabled[a],
+                g.prop_off
+                    .binary_search(&u32::try_from(a).unwrap_or(u32::MAX))
+                    .is_ok(),
                 g.arcs.cut[a],
                 net,
             )
@@ -1428,6 +1452,16 @@ impl Timer {
                     "the flag that only constant nets reach it",
                     self.tied.contains(vid(v)),
                     full.tied.contains(vid(w)),
+                ),
+                (
+                    "the flag that it holds a constant",
+                    g.const_pins.binary_search(&vid(v).0).is_ok(),
+                    fg.const_pins.binary_search(&vid(w).0).is_ok(),
+                ),
+                (
+                    "the case value on it as a sink",
+                    g.sink_const.binary_search(&vid(v).0).is_ok(),
+                    fg.sink_const.binary_search(&vid(w).0).is_ok(),
                 ),
             ] {
                 if mine != fresh {
@@ -1476,6 +1510,7 @@ impl Timer {
                     .map(|&s| pin(g, s))
                     .collect::<Vec<_>>(),
                 g.nets.tie[n],
+                g.nets.val[n],
             );
             let theirs = (
                 pin(fg, fg.nets.driver[m]),
@@ -1486,10 +1521,11 @@ impl Timer {
                     .map(|&s| pin(fg, s))
                     .collect::<Vec<_>>(),
                 fg.nets.tie[m],
+                fg.nets.val[m],
             );
             if mine != theirs {
                 return both(
-                    format!("the driver, sinks and constant of {}", name()),
+                    format!("the driver, sinks, constant and value of {}", name()),
                     &mine,
                     &theirs,
                 );

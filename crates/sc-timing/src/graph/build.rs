@@ -450,6 +450,8 @@ impl Graph {
                 nets,
                 sink_const: Vec::new(),
                 derived: false,
+                const_pins: Vec::new(),
+                prop_off: Vec::new(),
             },
             diags,
         ))
