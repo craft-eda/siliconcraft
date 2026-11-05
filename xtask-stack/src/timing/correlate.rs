@@ -187,6 +187,16 @@ pub struct Script<'a> {
     pub paths_json: Option<&'a Path>,
 }
 
+/// `UNITS <time scale> <capacitance scale>`, then an `EP <pin> <slack>` line per endpoint
+/// (`sta::endpoints`, the late slack, worst of rise and fall). Shared by [`script`] and
+/// `ref_pnr`'s own script, which runs the same tail after `OpenROAD` places a design, so the
+/// one print loop that `parse_tool` reads is written once.
+pub(crate) fn endpoint_report_tail() -> &'static str {
+    "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
+     foreach p [sta::endpoints] {\n  \
+     puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n"
+}
+
 /// The Tcl script of one run. It prints `UNITS` (seconds and farads per library unit), then
 /// an `EP <pin> <slack>` line per endpoint, and with `pin_caps` a `PINCAP <pin> <cap>` line per
 /// cell input pin. With `paths_json` it writes the worst late path of every endpoint there
@@ -229,11 +239,7 @@ pub fn script(s: &Script<'_>) -> String {
             out.display()
         );
     }
-    t.push_str(
-        "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
-         foreach p [sta::endpoints] {\n  \
-         puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n",
-    );
+    t.push_str(endpoint_report_tail());
     if let Some(p) = s.paths_json {
         let _ = writeln!(
             t,
@@ -295,6 +301,30 @@ mod tests {
         assert_eq!(o.partial, Some(0));
         assert_eq!(o.diagnostics.len(), 1);
         assert!(parse_tool("EP a 1\n").is_err());
+    }
+
+    /// `ref_pnr` builds its own script by concatenating its placement commands with this tail;
+    /// `script` must use the exact same text, so `parse_tool` reads both outputs the same way.
+    #[test]
+    fn endpoint_tail_is_the_one_script_uses() {
+        let tail = endpoint_report_tail();
+        assert!(
+            tail.contains("puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n")
+        );
+        assert!(tail.contains("foreach p [sta::endpoints] {\n"));
+        assert!(tail.contains("puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n"));
+        let base = Script {
+            lefs: &[],
+            liberty: Path::new("hd.lib"),
+            design: Path::new("n.v"),
+            top: "top",
+            sdc: Path::new("c.sdc"),
+            spef: None,
+            estimate: None,
+            pin_caps: false,
+            paths_json: None,
+        };
+        assert!(script(&base).ends_with(tail));
     }
 
     #[test]

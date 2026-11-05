@@ -1421,6 +1421,30 @@ title = "OpenROAD-flow-scripts: wire RC script of the asap7 platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/64939f3717ad7c694199ba04cb98924b98022868/flow/platforms/asap7/setRC.tcl"
 note = "flow/platforms/asap7/setRC.tcl at commit 64939f3717ad7c694199ba04cb98924b98022868: set_layer_rc for M1 to M9 (lines 1 to 9), set_wire_rc -signal and -clock (lines 11 and 12), set_layer_rc -via for V1 to V9 (lines 14 to 22)."
 
+[openroad-ifp]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: initial floorplanning, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ifp/README.md"
+note = "src/ifp/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): initialize_floorplan takes -utilization (percentage, double in (0, 100]), -aspect_ratio (default 1.0, floats [0, 1.0]), -core_space and -site; make_tracks with no layer argument makes tracks for every layer, from the LEF technology pitch and offset unless overridden."
+
+[openroad-ppl]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: I/O pin placement, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ppl/README.md"
+note = "src/ppl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: place_pins -hor_layers and -ver_layers name the layer or layers of the metal shapes of pins placed in horizontal and vertical tracks respectively; both are optional."
+
+[openroad-gpl]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: global placement, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/gpl/README.md"
+note = "src/gpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: global_placement -skip_io ignores the IO ports when computing wirelength during placement, default false; -density default 0.7."
+
+[openroad-dpl]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: detailed placement, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/dpl/README.md"
+note = "src/dpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: detailed_placement performs detailed placement of instances to legal locations after global placement, its own wording; there is no separate legalise command."
+
 [openroad-pdn]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: power distribution network generator, user guide"

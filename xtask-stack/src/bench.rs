@@ -135,6 +135,39 @@ pub enum Suite {
         #[arg(long)]
         update_fixture: bool,
     },
+    /// The `OpenROAD` reference place-and-route flow: floorplan, global placement,
+    /// legalisation and detailed placement of a netlist and SDC, with no power grid, no
+    /// routing and no repair step. Prints the tool version, the settings used and the endpoint
+    /// slack in the form `bench timing-correlate` reads. Needs `SC_OPENROAD` (run inside
+    /// `nix develop .#ref`).
+    RefPnr {
+        /// A pinned design of `bench/designs.toml` (sky130 only); its netlist comes from
+        /// `bench ref-synth --design NAME`.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["netlist", "sdc", "top", "kit"])]
+        design: Option<String>,
+        /// The netlist; required with `--sdc` and `--top` unless `--design` is given.
+        #[arg(long, value_name = "FILE", required_unless_present = "design", requires_all = ["sdc", "top"])]
+        netlist: Option<PathBuf>,
+        /// The SDC of the netlist.
+        #[arg(long, value_name = "FILE", requires = "netlist")]
+        sdc: Option<PathBuf>,
+        /// The top module of the netlist.
+        #[arg(long, value_name = "NAME", requires = "netlist")]
+        top: Option<String>,
+        /// The technology kit of an explicit netlist; every pinned design is sky130.
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: crate::ref_pnr::Kit,
+        /// Fraction of the core area `initialize_floorplan -utilization` fills, 0 to 1.
+        /// Default 0.5, printed as such when not given (no silent default).
+        #[arg(long, value_name = "FRACTION")]
+        utilisation: Option<f64>,
+        /// Wall time limit of the `OpenROAD` run, in seconds. Default 1800.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of the `OpenROAD` run, in GiB. Default 8.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+    },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -636,6 +669,30 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::DefRoundtrip { update_fixture } => {
             return crate::def_roundtrip::run(root, *update_fixture);
         }
+        Suite::RefPnr {
+            design,
+            netlist,
+            sdc,
+            top,
+            kit,
+            utilisation,
+            timeout,
+            mem_cap_gib,
+        } => {
+            return crate::ref_pnr::run(
+                root,
+                &crate::ref_pnr::Options {
+                    design: design.clone(),
+                    netlist: netlist.clone(),
+                    sdc: sdc.clone(),
+                    top: top.clone(),
+                    kit: *kit,
+                    utilisation: *utilisation,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                },
+            );
+        }
         Suite::Corpus { action } => return crate::pulp::run(root, action),
         Suite::Timing {
             designs,
@@ -734,6 +791,74 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use clap::Parser as _;
+
+    /// A standalone parser for `Suite`, so its `clap` option groups (`conflicts_with_all`,
+    /// `requires_all`, `required_unless_present`) are tested without the full `Cli`.
+    #[derive(clap::Parser)]
+    struct RefPnrCli {
+        #[command(subcommand)]
+        suite: Suite,
+    }
+
+    fn parse_ref_pnr(args: &[&str]) -> std::result::Result<(), clap::Error> {
+        RefPnrCli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).map(|_| ())
+    }
+
+    /// Exactly one of `--design` or the `--netlist`/`--sdc`/`--top` trio is required; proved by
+    /// a mutation that drops `required_unless_present` from `netlist`, which would make the
+    /// first case (no argument at all) parse.
+    #[test]
+    fn ref_pnr_needs_design_or_the_netlist_trio() {
+        let e = parse_ref_pnr(&["ref-pnr"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(parse_ref_pnr(&["ref-pnr", "--design", "ibex-small"]).is_ok());
+        let e = parse_ref_pnr(&["ref-pnr", "--netlist", "n.v"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(
+            parse_ref_pnr(&[
+                "ref-pnr",
+                "--netlist",
+                "n.v",
+                "--sdc",
+                "c.sdc",
+                "--top",
+                "t"
+            ])
+            .is_ok()
+        );
+    }
+
+    /// `--design` names a pinned design, always sky130: it conflicts with an explicit netlist
+    /// and with `--kit`; proved by a mutation that removes `kit` from `conflicts_with_all`.
+    #[test]
+    fn ref_pnr_design_conflicts_with_an_explicit_netlist_and_kit() {
+        let e = parse_ref_pnr(&[
+            "ref-pnr",
+            "--design",
+            "ibex-small",
+            "--netlist",
+            "n.v",
+            "--sdc",
+            "c.sdc",
+            "--top",
+            "t",
+        ])
+        .unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let e =
+            parse_ref_pnr(&["ref-pnr", "--design", "ibex-small", "--kit", "asap7"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    /// `--sdc` and `--top` alone (no `--netlist`) are refused, with the missing argument named.
+    #[test]
+    fn ref_pnr_sdc_and_top_need_netlist() {
+        let e = parse_ref_pnr(&["ref-pnr", "--sdc", "c.sdc", "--top", "t"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(e.to_string().contains("--netlist"), "{e}");
+    }
 
     fn sample() -> String {
         let mut s = String::from(

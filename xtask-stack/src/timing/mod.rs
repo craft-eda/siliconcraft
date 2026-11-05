@@ -312,8 +312,9 @@ fn metric(work: &Path, name: &str) -> Result<f64> {
         .with_context(|| format!("no metric {name} in the run"))
 }
 
-/// The tech LEF and the LEF of every cell the netlist uses.
-fn lefs(hd: &Path, netlist: &str) -> Vec<String> {
+/// The tech LEF and the LEF of every cell the netlist uses. Shared with `ref_pnr`, which reads
+/// the same sky130 cells for its own `OpenROAD` floorplan and placement run.
+pub(crate) fn lefs(hd: &Path, netlist: &str) -> Vec<String> {
     let cells: BTreeSet<&str> = netlist
         .split_whitespace()
         .filter(|w| w.starts_with("sky130_fd_sc_hd__"))
