@@ -13,7 +13,7 @@ flowchart TD
   net["Net: pins, pins[0] the driver"] --> sort["Sort by x, y, pin ID"]
   sort --> deg{"pins <= timing.pd_degree?"}
   deg -- yes --> flute["FLUTE: tables up to 9 pins, net breaking above"]
-  deg -- no --> graph["Rectilinear spanning graph: four octant sweeps"]
+  deg -- no --> graph["Rectilinear spanning graph: eight octant sweeps"]
   graph --> pd["Prim-Dijkstra with timing.pd_alpha on the graph, then Steinerisation"]
   flute --> tree["Tree: pins, Steiner points, edges in preorder"]
   pd --> tree
@@ -101,7 +101,7 @@ The ISPD 2005 nets of 12 pins and more at the stand-in placement of the second i
 - **Eight octants, not four.** The four octants of the upper half plane alone are the graph of [@zsn02] and hold a minimum spanning tree, but at `alpha = 0.45` they gave the ISPD nets of 12 to 63 pins a mean radius ratio of 1.0076, with 4.94 percent of the nets above 1.05 and 1.14 percent above 1.20 (largest 1.98), PL 1.0053 and WL 0.9977; at 64 to 255 pins 5.33 and 0.54 percent. Eight octants bring that to the table above for about 1.3 times the time and 1.6 times the work units (6.92 against 5.30 s on the 224455 nets, the four octants measured at a load average of 8 to 17; 4.9 against 3.8 s on the net of 759006 pins).
 - **Time.** On the nets of 12 to 255 pins the graph takes 2.1 to 2.4 times the time of the scan over all pairs (31 against 14 us per net of 12 to 63 pins): two sorts, eight sweeps and a heap cost more than a scan of a few dozen pins. From a few hundred pins on the graph is faster: 0.13 against 2.04 s on the six ISPD nets of 4096 pins and more, 0.11 against 4.72 s at 40000 uniform pins. One uniform net of 759006 pins, the size of the largest net of the PULP design `redmule`, takes 4.9 s at `alpha = 0.45` (6.0 s at 0, 4.2 s at 1) and $3.3 \cdot 10^8$ work units; over all pairs its extrapolation is about 1750 s.
 - **Steinerisation degree.** The largest tree degree of a node is 3 to 6 on the random nets at every `alpha` and 4 or 5 on the ISPD nets at `alpha` 0 and 0.45; at `alpha = 1` it reaches 10 to 20. A driver below a row of sinks is a graph neighbour of every sink: at `alpha` 0 and 0.45 the tree still has degree 3 (0.026 s for 20000 pins), but at `alpha = 1` ties hang every sink from the driver, degree 9907 for 20000 pins, and the Steinerisation at that node takes 2.7 s, growing with the square of the degree.
-- **Timing.** `cargo xtask bench corpus synth --dry --threads 8`, main (`70fc6c373`) and this tree back to back, load average 10 to 17. The slacks are those of the written netlist at the period of the variant (`timing.wire = none`), so the trees act only through the buffers of `opt.buffer`, which times its trial placement on them:
+- **Timing.** `cargo xtask bench corpus synth --dry --threads 8`, main (`70fc6c373`) and the graph back to back, load average 10 to 17. The slacks are those of the written netlist at the period of the variant (`timing.wire = none`), so the trees act only through the buffers of `opt.buffer`, which times its trial placement on them:
 
 | Variant | Kit | Mode | WNS main | WNS graph | TNS main | TNS graph | Buffers main / graph | `opt.buffer` CPU main / graph |
 |---|---|---|---|---|---|---|---|---|
