@@ -60,7 +60,10 @@ mod cone_tests;
 pub mod dirty;
 pub(crate) mod edit;
 #[cfg(test)]
+mod local_tests;
+#[cfg(test)]
 mod resolution_tests;
+pub(crate) mod tag_levels;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -112,6 +115,13 @@ pub struct IncrStats {
     /// Of those: the resolved constraints were kept without resolving them again, since no
     /// name, removed object or touched net of the edit is in the log of the queries.
     pub resolution_kept: u64,
+    /// Of those: the clock network was kept without a trace, since no pin of a touched net is
+    /// a member of it or reaches a clock pin.
+    pub clock_kept: u64,
+    /// The pins of touched nets and removed cells the clock rule looked at.
+    pub clock_pins_checked: u64,
+    /// The vertices whose flag of constant reach a topology edit computed again.
+    pub flags_recomputed: u64,
     /// The names of added and removed objects looked up in the log of the queries.
     pub resolution_names: u64,
     /// Vertices that got their tag slots in the append area.
@@ -210,7 +220,9 @@ impl Timer {
         let check = self.take_cone_check(&snap, changes.as_ref());
         let cone_stats = self.cone_stats;
         let plan = match (changes, self.src.as_netlist_mut()) {
-            (Some(d), Some(nl)) => classify(nl.design(), &snap.design, &d, &self.lib),
+            (Some(d), Some(nl)) => {
+                classify(nl.design(), &snap.design, &d, &self.lib, &self.port_nets)
+            }
             _ => Plan::Rebuild(Rebuild::NoLog),
         };
         self.bound = None;
@@ -352,8 +364,8 @@ impl Timer {
             self.forward_until(u32::MAX, job)?;
         }
         if self.pending.tag_check && !self.stale {
-            // A walk over every tag slot.
-            job.charge(self.graph.live() as u64)?;
+            // A walk over the tags (`TagLevels`), not over their slots.
+            job.charge(self.tags.len() as u64)?;
             if !self.tags_in_order() {
                 self.stats.tag_changes += 1;
                 return self.update_values(job);
@@ -370,20 +382,15 @@ impl Timer {
     /// must follow `(first level, tag)` with every tag held by some vertex, and the state IDs
     /// `(first level, entries)`.
     pub(crate) fn tags_in_order(&self) -> bool {
+        // The counts must be those of the slots, or the check is wrong in silence: a test
+        // reads them against a scan every time.
+        #[cfg(test)]
+        assert!(
+            self.tag_counts_match_scan(),
+            "the counts of the tag levels differ from a scan"
+        );
         let nt = self.tags.len();
-        let mut first = vec![NONE; nt];
-        for v in 0..self.graph.vertices() {
-            let l = self.graph.vlevel[v];
-            if l == NONE {
-                continue;
-            }
-            for s in self.vals.slots(v) {
-                let id = self.vals.tag_slots[s].0 as usize;
-                if id < nt {
-                    first[id] = first[id].min(l);
-                }
-            }
-        }
+        let first: Vec<u32> = self.tag_levels.firsts(nt);
         let clock_tags = 2 * self.res.clocks.len();
         let mut prev: Option<(u32, crate::prop::tags::Tag)> = None;
         for (id, &fl) in first.iter().enumerate().skip(clock_tags) {
@@ -417,6 +424,34 @@ impl Timer {
             sprev = Some((fl, e));
         }
         true
+    }
+
+    /// The lowest level of each tag found by a walk over every tag slot: what `TagLevels`
+    /// must give.
+    #[cfg(test)]
+    pub(crate) fn first_levels_scan(&self) -> Vec<u32> {
+        let mut first = vec![NONE; self.tags.len()];
+        for v in 0..self.graph.vertices() {
+            let l = self.graph.vlevel[v];
+            if l == NONE {
+                continue;
+            }
+            for s in self.vals.slots(v) {
+                let id = self.vals.tag_slots[s].0 as usize;
+                if id < first.len() {
+                    first[id] = first[id].min(l);
+                }
+            }
+        }
+        first
+    }
+
+    /// Whether the counts of `TagLevels` equal a fresh count from the slots.
+    #[cfg(test)]
+    pub(crate) fn tag_counts_match_scan(&self) -> bool {
+        self.tag_levels.firsts(self.tags.len()) == self.first_levels_scan()
+            && self.tag_levels
+                == tag_levels::TagLevels::from_slots(&self.graph, &self.vals, self.tags.len())
     }
 
     /// The time borrowing iteration of `checks::latch` over the incremental forward
@@ -627,8 +662,10 @@ impl Timer {
     fn append_slots(&mut self, v: u32, row: &[(TagId, Arr)]) {
         let vi = v as usize;
         let lo = self.vals.tag_slots.len();
+        let level = self.graph.vlevel[vi];
         for &(id, _) in row {
             self.vals.tag_slots.push(id);
+            self.tag_levels.add(id.0 as usize, level);
         }
         let n = self.vals.tag_slots.len();
         self.vals.arrival.resize(n * 4, f64::NAN);
@@ -853,7 +890,7 @@ impl Timer {
         let mut verts: BTreeSet<u32> = BTreeSet::new();
         let mut nets: BTreeSet<u32> = BTreeSet::new();
         if let Some(topo) = &local.topo {
-            match self.apply_topology(snap, topo, job)? {
+            match self.apply_topology(snap, topo, local.floorplan, job)? {
                 edit::Patched::Rebuild(why) => return Ok(Some(why)),
                 edit::Patched::Done { verts: v, nets: n } => {
                     verts.extend(v);
@@ -866,7 +903,7 @@ impl Timer {
                 .ok_or_else(|| {
                     invariant("a local update of a timer whose source is not a netlist")
                 })?
-                .refresh(snap);
+                .refresh(snap, local.floorplan);
         }
         let nl = self
             .src
@@ -1008,7 +1045,7 @@ impl Timer {
                 format!("{what} of the resolved constraints differs from a global resolution"),
             )
         };
-        let Ok((mut r, _)) = crate::cons::resolve(
+        let (mut r, _) = match crate::cons::resolve(
             &snap.design.constraints,
             self.src.objects(),
             &self.graph,
@@ -1018,8 +1055,14 @@ impl Timer {
                 names: self.src.names(),
                 kinds: &kinds,
             },
-        ) else {
-            return Err(differs("the whole set"));
+        ) {
+            Ok(x) => x,
+            Err(ds) => {
+                let why = ds
+                    .first()
+                    .map_or(String::new(), |d| format!(" ({})", d.message));
+                return Err(differs(&format!("the whole set{why}")));
+            }
         };
         let _ =
             crate::cons::clocks::trace(&self.graph, &self.lib, &mut r, self.src.names(), &kinds);
@@ -1117,6 +1160,23 @@ impl Timer {
                     &g.vlevel[v],
                     &fg.vlevel[w],
                 );
+            }
+            // The flags a topology edit keeps by rule, not by a walk.
+            for (what, mine, fresh) in [
+                (
+                    "the flag that it reaches a clock pin",
+                    self.clk_reach.contains(vid(v)),
+                    full.clk_reach.contains(vid(w)),
+                ),
+                (
+                    "the flag that only constant nets reach it",
+                    self.tied.contains(vid(v)),
+                    full.tied.contains(vid(w)),
+                ),
+            ] {
+                if mine != fresh {
+                    return both(format!("{what} of {}", name()), &mine, &fresh);
+                }
             }
             for out in [false, true] {
                 let (a, b) = (row(g, v, out), row(fg, w, out));

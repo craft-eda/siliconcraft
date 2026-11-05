@@ -28,14 +28,13 @@ use sc_kernel::Job;
 
 use super::dirty::{Rebuild, Topo};
 use crate::codes::NO_LIBRARY;
-use crate::cons::clocks::trace;
 use crate::delay::ArcModel;
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE};
 use crate::prop::{NAN_DELAY, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{ObjRef, PinKind, QueryKind, SrcPin, SrcPinRec};
-use crate::timer::{SPARE_INFO, Timer, constrained_of, endpoints_of, invariant};
-use crate::types::{ArcId, NetIdx};
+use crate::timer::{SPARE_INFO, Timer, invariant};
+use crate::types::{ArcId, NetIdx, VertexId};
 
 /// What a topology edit adds, removes and touches that the queries of the constraints can see.
 #[derive(Default)]
@@ -45,6 +44,23 @@ struct Delta {
     names: Vec<(QueryKind, String)>,
     /// The objects the edit removes.
     gone: Vec<ObjRef>,
+}
+
+/// The vertices a topology edit touched, for the local rules of `Timer::kept`.
+struct Touched<'a> {
+    /// The flat nets a pin was added to, removed from or moved off or onto.
+    nets: &'a BTreeSet<u32>,
+    /// The vertices of the pins that moved onto another net or off any net (their old net is
+    /// in `nets`, their new one too when they have one).
+    shifted: &'a [u32],
+    /// The vertices of the removed cells.
+    gone: &'a [u32],
+    /// The new vertices, in their slots.
+    fresh: &'a [u32],
+    /// The vertices whose fan-in changed.
+    fanin: &'a BTreeSet<u32>,
+    /// The vertices whose level changed.
+    moved: &'a BTreeSet<u32>,
 }
 
 /// What a topology patch did.
@@ -217,7 +233,7 @@ impl Graph {
     }
 
     /// Counts the levels again from `seeds` as far as a level changes, and returns the
-    /// vertices whose level changed. A vertex is taken in the order of its level, its level
+    /// vertices whose level changed with the level each had before. A vertex is taken in the order of its level, its level
     /// is one more than the highest level of its counting fan-in (0 with none), and a change
     /// queues its counting fan-out. Without a loop a vertex is taken about once; `None` when
     /// the steps pass twice the number of live vertices and seeds, which a loop the edit made
@@ -231,14 +247,14 @@ impl Graph {
         &mut self,
         seeds: &BTreeSet<u32>,
         job: &Job,
-    ) -> Result<Option<BTreeSet<u32>>, Diagnostic> {
+    ) -> Result<Option<BTreeMap<u32, u32>>, Diagnostic> {
         let mut steps = 2 * (self.live() + seeds.len());
         let mut work: BTreeSet<(u32, u32)> = seeds
             .iter()
             .filter(|&&v| self.is_live(v))
             .map(|&v| (self.vlevel[v as usize], v))
             .collect();
-        let mut moved = BTreeSet::new();
+        let mut moved = BTreeMap::new();
         while let Some((l, v)) = work.pop_first() {
             if self.vlevel[v as usize] != l {
                 continue;
@@ -261,7 +277,7 @@ impl Graph {
                 continue;
             }
             self.set_level(v, new);
-            moved.insert(v);
+            moved.entry(v).or_insert(l);
             for &a in self.fanout.row(v as usize) {
                 let ai = a.0 as usize;
                 if counts(self, ai) {
@@ -371,6 +387,7 @@ impl Timer {
         &mut self,
         snap: &Snapshot,
         topo: &Topo,
+        floorplan: bool,
         job: &Job,
     ) -> Result<Patched, Diagnostic> {
         job.check()?;
@@ -382,6 +399,8 @@ impl Timer {
         // Before the patch: the nets the changed pins were on, the constant nets among them
         // and the vertices that go.
         let mut nets: BTreeSet<u32> = BTreeSet::new();
+        let mut changed: BTreeSet<u32> = BTreeSet::new();
+        let mut was: Vec<(SrcPin, Option<u32>)> = Vec::new();
         let mut gone: Vec<u32> = Vec::new();
         let mut delta = Delta::default();
         let old_base = {
@@ -392,6 +411,19 @@ impl Timer {
                     nets.extend(nl.net_of(SrcPin(p.raw())));
                 }
             }
+            // The nets whose pins really change, for the rules of `kept`: a reconnected cell
+            // changes the nets of the pins that moved, not of all its pins.
+            for &i in &topo.removed {
+                for p in old.pins_of(i) {
+                    changed.extend(nl.net_of(SrcPin(p.raw())));
+                }
+            }
+            for &i in &topo.reconnected {
+                for p in old.pins_of(i) {
+                    was.push((SrcPin(p.raw()), nl.net_of(SrcPin(p.raw()))));
+                }
+            }
+            changed.extend(topo.nets_removed.iter().filter_map(|&n| nl.flat_net_of(n)));
             for &i in &topo.removed {
                 for p in old.pins_of(i) {
                     gone.extend(self.graph.vertex(SrcPin(p.raw())));
@@ -417,10 +449,13 @@ impl Timer {
         };
         if !self.src.as_netlist_mut().ok_or_else(not_netlist)?.patch(
             snap,
-            &topo.added,
-            &topo.removed,
-            &topo.nets_added,
-            &topo.nets_removed,
+            (
+                &topo.added,
+                &topo.removed,
+                &topo.nets_added,
+                &topo.nets_removed,
+            ),
+            floorplan,
         ) {
             return Ok(Patched::Rebuild(Rebuild::Topology));
         }
@@ -471,6 +506,21 @@ impl Timer {
             .filter_map(|&n| nl.flat_net_of(n).map(|f| (f, n.raw())))
             .collect();
         nets.extend(added_nets.iter().map(|x| x.0));
+        let mut shifted_pins: Vec<SrcPin> = Vec::new();
+        for (pin, before) in was {
+            let now = nl.net_of(pin);
+            if now != before {
+                changed.extend(before);
+                changed.extend(now);
+                shifted_pins.push(pin);
+            }
+        }
+        for &i in &topo.added {
+            for p in snap.design.pins_of(i) {
+                changed.extend(nl.net_of(SrcPin(p.raw())));
+            }
+        }
+        changed.extend(added_nets.iter().map(|x| x.0));
 
         // Constants propagate through the cells of a net: an edit on a constant net, a graph
         // whose levels count arcs that propagation disabled, or constraints with case analysis
@@ -525,6 +575,12 @@ impl Timer {
                 fanin_changed.insert(self.graph.arcs.to[a.0 as usize]);
                 starts.insert(self.graph.arcs.from[a.0 as usize]);
                 self.graph.drop_arc(a);
+            }
+            if !self.stale {
+                let l = self.graph.vlevel[v as usize];
+                for slot in self.vals.slots(v as usize) {
+                    self.tag_levels.sub(self.vals.tag_slots[slot].0 as usize, l);
+                }
             }
             self.graph.kill(v);
             self.drives[v as usize] = NONE;
@@ -711,14 +767,31 @@ impl Timer {
                 w.fallbacks.retain(|f| (f.0 as usize) < count);
             }
             nets.retain(|&n| (n as usize) < count);
+            changed.retain(|&n| (n as usize) < count);
         }
 
         // Levels, then the new vertices into spare slots.
         let mut seeds: BTreeSet<u32> = fanin_changed.clone();
         seeds.extend(&fresh);
-        let Some(mut moved) = self.graph.relevel(&seeds, job)? else {
+        let Some(moved_from) = self.graph.relevel(&seeds, job)? else {
             return Ok(Patched::Rebuild(Rebuild::Topology));
         };
+        // A vertex that holds tags and changed its level moves its counts. New vertices have
+        // no slots yet and lie past the arrays.
+        if !self.stale {
+            for (&v, &old) in &moved_from {
+                if (v as usize) >= self.vals.tag_lo.len() {
+                    continue;
+                }
+                let new = self.graph.vlevel[v as usize];
+                for slot in self.vals.slots(v as usize) {
+                    let t = self.vals.tag_slots[slot].0 as usize;
+                    self.tag_levels.sub(t, old);
+                    self.tag_levels.add(t, new);
+                }
+            }
+        }
+        let mut moved: BTreeSet<u32> = moved_from.keys().copied().collect();
         let mut place: BTreeMap<u32, u32> = BTreeMap::new();
         let mut tail = id32(base);
         for &v in &fresh {
@@ -785,6 +858,8 @@ impl Timer {
         self.vals.tag_hi.resize(nv, 0);
         self.vals.slew.resize(nv * 4, f64::NAN);
         self.arc_delay.resize(self.graph.arcs.len());
+        self.clk_reach.ensure(nv);
+        self.tied.ensure(nv);
         for &v in fresh.iter().chain(&gone) {
             let vi = v as usize;
             if vi >= nv || (self.graph.is_live(v) && !fresh.contains(&v)) {
@@ -803,9 +878,20 @@ impl Timer {
             self.arc_delay.set(a.0 as usize, NAN_DELAY);
         }
 
-        // What must stay as it was: walks over the whole graph, charged as such.
-        job.charge(self.graph.live() as u64)?;
-        if let Some(why) = self.kept(&delta, &nets) {
+        // What must stay as it was: the local rules of `kept`, charged as they go.
+        let shifted: Vec<u32> = shifted_pins
+            .iter()
+            .filter_map(|&p| self.graph.vertex(p))
+            .collect();
+        let touched = Touched {
+            nets: &changed,
+            shifted: &shifted,
+            gone: &gone,
+            fresh: &fresh,
+            fanin: &fanin_changed,
+            moved: &moved,
+        };
+        if let Some(why) = self.kept(&delta, &nets, &touched, job)? {
             return Ok(Patched::Rebuild(why));
         }
         #[allow(
@@ -876,41 +962,221 @@ impl Timer {
         hit
     }
 
-    /// Why the patched graph cannot keep the timer: the clock network, the resolved
-    /// constraints or the endpoints are not those the graph gives now. `None` when they are.
-    fn kept(&mut self, delta: &Delta, nets: &BTreeSet<u32>) -> Option<Rebuild> {
-        if self.resolution_changed(delta, nets) {
-            return Some(Rebuild::Resolution);
-        }
-        let kinds: Vec<PinKind> = self.info.iter().map(|i| i.kind).collect();
-        // The resolution stays; the clock network is traced again from it.
-        let mut r = self.res.clone();
-        let (clk, cd) = trace(&self.graph, &self.lib, &mut r, self.src.names(), &kinds);
-        if cd
+    /// Whether pin `p` is a member of the clock network, reaches a clock pin (`clk_reach`) or,
+    /// with ideal networks, is or feeds a cell next to an ideal pin (`near_ideal`).
+    fn clock_hit(&self, p: u32, ideal: bool) -> bool {
+        let id = VertexId(p);
+        self.clk.is_member(id) || self.clk_reach.contains(id) || (ideal && self.near_ideal(p))
+    }
+
+    /// The pins of the edit, once: the clock rule and the comparison of output ports.
+    ///
+    /// The clock network of the patched graph may differ from the traced one when a pin that
+    /// moved onto another net or off any net, a pin of a removed cell, or a pin of a net whose
+    /// pins changed (driver and sinks, after the edit) satisfies `clock_hit`. A trace follows
+    /// nets and arcs from the members only, so an edit among pins that are neither adds or
+    /// removes no step of it, and it creates no path to a clock pin: that would put a flagged
+    /// pin on a changed net or move one. With ideal networks the cells next to a pin are looked
+    /// at too: a cell is ideal when every input that starts a path is ideal, constant or
+    /// unconnected, so a pin that left its net (now unconnected) can make its cell ideal.
+    ///
+    /// The check arcs of a pin do not change (a new plain cell has none), so only an output
+    /// port can start or stop being an endpoint, by gaining or losing its net arc: the ports
+    /// among those pins are compared with their endpoint entry.
+    ///
+    /// The work is the pins visited, charged to `job` before each net's pins and counted in
+    /// `IncrStats::clock_pins_checked`.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job.
+    fn walk_pins(&mut self, t: &Touched<'_>, job: &Job) -> Result<Option<Rebuild>, Diagnostic> {
+        let ideal = !self.res.ideal.is_empty();
+        let own = (t.shifted.len() + t.gone.len()) as u64;
+        job.charge(own)?;
+        let mut checked = own;
+        let mut hit = t
+            .shifted
             .iter()
-            .any(|d| d.severity() == sc_api::diag::Severity::Error)
-            || !clk.same(&self.clk)
-        {
-            return Some(Rebuild::ClockNetwork);
+            .chain(t.gone)
+            .any(|&p| self.clock_hit(p, ideal));
+        let mut port_changed = false;
+        let g = &self.graph;
+        let is_end = |v: u32| {
+            g.fanin
+                .row(v as usize)
+                .iter()
+                .any(|a| matches!(g.arcs.kind[a.0 as usize], ArcKind::Net(_)))
+        };
+        for &n in t.nets {
+            if hit {
+                break;
+            }
+            let (d, sinks) = (g.nets.driver[n as usize], g.nets.sinks.row(n as usize));
+            let len = sinks.len() as u64 + u64::from(d != NONE);
+            job.charge(len)?;
+            checked += len;
+            for p in (d != NONE)
+                .then_some(d)
+                .into_iter()
+                .chain(sinks.iter().copied())
+            {
+                if self.clock_hit(p, ideal) {
+                    hit = true;
+                    break;
+                }
+                if matches!(
+                    self.info[p as usize].kind,
+                    PinKind::OutPort | PinKind::InOutPort
+                ) && is_end(p) != (self.ep_of[p as usize] != NONE)
+                {
+                    port_changed = true;
+                }
+            }
         }
+        self.stats.clock_pins_checked += checked;
+        Ok(if hit {
+            Some(Rebuild::ClockNetwork)
+        } else if port_changed {
+            Some(Rebuild::Topology)
+        } else {
+            None
+        })
+    }
+
+    /// Whether pin `p` or a pin of a cell it feeds is in an ideal data network.
+    fn near_ideal(&self, p: u32) -> bool {
+        let g = &self.graph;
+        let ideal = |v: u32| self.clk.ideal_net.contains(VertexId(v));
+        if ideal(p) {
+            return true;
+        }
+        let cell = |a: &&ArcId| matches!(g.arcs.kind[a.0 as usize], ArcKind::Cell(_));
+        g.fanout.row(p as usize).iter().filter(cell).any(|a| {
+            let t = g.arcs.to[a.0 as usize];
+            ideal(t)
+                || g.fanin
+                    .row(t as usize)
+                    .iter()
+                    .filter(cell)
+                    .any(|b| ideal(g.arcs.from[b.0 as usize]))
+        })
+    }
+
+    /// Why the patched graph cannot keep the timer: the clock network, the resolved
+    /// constraints, the endpoints or the constant reach of an endpoint are not those the
+    /// graph gives now. `None` when they are.
+    ///
+    /// The work is the edit's: its names (`resolution_changed`), the pins of the changed nets
+    /// and the pins that moved (`walk_pins`: the clock rule and the output ports), and the forward cone of the vertices whose
+    /// fan-in or level changed as far as the flag of constant reach changes (`tied`, computed
+    /// by `constants::tied_at`, the rule of the full function for one vertex). The cone is
+    /// bounded by the vertices behind the edit; an edit that changes no flag visits the
+    /// vertices it touched and their fan-out. Each visit is one charge of `job`.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job.
+    fn kept(
+        &mut self,
+        delta: &Delta,
+        nets: &BTreeSet<u32>,
+        t: &Touched<'_>,
+        job: &Job,
+    ) -> Result<Option<Rebuild>, Diagnostic> {
+        if self.resolution_changed(delta, nets) {
+            return Ok(Some(Rebuild::Resolution));
+        }
+        job.charge(delta.names.len() as u64)?;
+        if let Some(why) = self.walk_pins(t, job)? {
+            return Ok(Some(why));
+        }
+        self.stats.clock_kept += 1;
         self.res.exc_index.fit(self.graph.vertices());
-        if endpoints_of(&self.graph, &self.lib, &self.clk, &self.info) != self.endpoints {
-            return Some(Rebuild::Topology);
+        let g = &self.graph;
+        if t.gone.iter().any(|&v| self.ep_of[v as usize] != NONE)
+            || t.fresh.iter().any(|&v| {
+                g.fanin
+                    .row(v as usize)
+                    .iter()
+                    .any(|a| matches!(g.arcs.kind[a.0 as usize], ArcKind::Check(_)))
+            })
+        {
+            return Ok(Some(Rebuild::Topology));
         }
-        let tied = crate::constants::tied_vertices(&self.graph, &self.clk);
-        let constrained = constrained_of(
-            &self.graph,
-            &self.clk,
-            &self.out_delays,
-            &self.res,
-            &self.endpoints,
-            &tied,
-        );
-        if constrained != self.constrained {
-            return Some(Rebuild::Topology);
+        if self.retie(t, job)? {
+            return Ok(Some(Rebuild::Topology));
         }
         self.stats.resolution_kept += 1;
-        None
+        Ok(None)
+    }
+
+    /// Computes the flag of constant reach again on the forward cone of the vertices whose
+    /// fan-in or level changed, level by level, stopping where a flag keeps its value. `true`
+    /// when the flag of an endpoint changed (its constrained flag and the notes of the
+    /// build read it).
+    fn retie(&mut self, t: &Touched<'_>, job: &Job) -> Result<bool, Diagnostic> {
+        for &v in t.gone.iter().chain(t.fresh) {
+            self.tied.remove(VertexId(v));
+        }
+        let g = &self.graph;
+        let mut work: BTreeSet<(u32, u32)> = BTreeSet::new();
+        let queue = |v: u32, work: &mut BTreeSet<(u32, u32)>| {
+            if g.is_live(v) {
+                work.insert((g.vlevel[v as usize], v));
+            }
+        };
+        for &v in t.fanin.iter().chain(t.fresh).chain(t.moved) {
+            queue(v, &mut work);
+        }
+        // A vertex whose level moved changes the arcs its fan-out reads.
+        for &v in t.moved {
+            for a in g.fanout.row(v as usize) {
+                if !matches!(g.arcs.kind[a.0 as usize], ArcKind::Check(_)) {
+                    queue(g.arcs.to[a.0 as usize], &mut work);
+                }
+            }
+        }
+        let mut visits = 0;
+        let mut endpoint = false;
+        while let Some((l, v)) = work.pop_first() {
+            if self.graph.vlevel[v as usize] != l {
+                continue;
+            }
+            job.charge(1)?;
+            visits += 1;
+            let g = &self.graph;
+            let base = self.src.as_netlist().is_some_and(|nl| {
+                nl.net_of(g.vertex_src[v as usize]).is_some_and(|n| {
+                    g.nets.tie.get(n as usize).copied().unwrap_or(false)
+                        && g.nets.driver[n as usize] != v
+                })
+            });
+            let new = crate::constants::tied_at(g, &self.clk, &self.tied, v, base);
+            let id = VertexId(v);
+            if new == self.tied.contains(id) {
+                continue;
+            }
+            if new {
+                self.tied.insert(id);
+            } else {
+                self.tied.remove(id);
+            }
+            if self.ep_of[v as usize] != NONE {
+                endpoint = true;
+                break;
+            }
+            let g = &self.graph;
+            for a in g.fanout.row(v as usize) {
+                let ai = a.0 as usize;
+                let to = g.arcs.to[ai];
+                if !matches!(g.arcs.kind[ai], ArcKind::Check(_))
+                    && g.vlevel[to as usize] > g.vlevel[v as usize]
+                {
+                    work.insert((g.vlevel[to as usize], to));
+                }
+            }
+        }
+        self.stats.flags_recomputed += visits;
+        Ok(endpoint)
     }
 
     /// Builds the timer again from the design its source holds, which renumbers the graph,

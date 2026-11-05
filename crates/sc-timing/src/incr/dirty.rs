@@ -155,10 +155,62 @@ pub fn plain(libs: &LibSet, lib: &PackedLib, c: LibCellId) -> bool {
             .all(|a| a.kind == sc_db::library::ArcKind::Combinational)
 }
 
+/// The ports of a design by the net they are on, so a sync compares only the ports a change
+/// can have touched (`sc_db::Dirty` has no port field, but a connection or deletion of a
+/// port that has a net marks that net, the old one and the new one).
+///
+/// Memory: eight bytes per port on a net and four per port on none. Time to make: the ports
+/// of the design, once at a build. A kept sync leaves the ports as they are, so the index of
+/// the build stays right.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PortIndex {
+    /// `(net, port)` of every port row on a net, ascending.
+    by_net: Vec<(u32, u32)>,
+    /// The port rows on no net.
+    loose: Vec<u32>,
+}
+
+impl PortIndex {
+    /// The index of the ports of `d`, dead rows included.
+    #[must_use]
+    pub fn new(d: &Design) -> Self {
+        let mut idx = PortIndex::default();
+        for p in 0..d.ports.len() {
+            match d.ports.net_of(PortId::new(p)) {
+                Some(n) => idx.by_net.push((n.raw(), p)),
+                None => idx.loose.push(p),
+            }
+        }
+        idx.by_net.sort_unstable();
+        idx
+    }
+
+    /// The ports on net `n` in the design the index was made from.
+    fn on(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
+        let lo = self.by_net.partition_point(|x| x.0 < n);
+        self.by_net[lo..]
+            .iter()
+            .take_while(move |x| x.0 == n)
+            .map(|x| x.1)
+    }
+
+    /// The ports a sync with the dirty nets `nets` compares, and how many: the ports on those
+    /// nets and the ports on none.
+    fn candidates<'a>(&'a self, nets: &'a [sc_core::id::NetId]) -> impl Iterator<Item = u32> + 'a {
+        self.loose
+            .iter()
+            .copied()
+            .chain(nets.iter().flat_map(|n| self.on(n.raw())))
+    }
+}
+
 /// Whether the ports of the two designs are the same: owner, direction, connection and life.
-fn same_ports(old: &Design, new: &Design) -> bool {
+/// Only the ports on a net `d` marks, in the old design, and the ports on no net are
+/// compared: a port that gained, lost or changed a net was on a marked net before, or on none.
+/// A port row added is the count check of `classify`.
+fn same_ports(old: &Design, new: &Design, d: &Dirty, idx: &PortIndex) -> bool {
     let (o, n) = (&old.ports, &new.ports);
-    (0..o.len()).all(|p| {
+    idx.candidates(&d.nets).all(|p| {
         o.module.get(p) == n.module.get(p)
             && o.dir.get(p) == n.dir.get(p)
             && o.net.get(p) == n.net.get(p)
@@ -172,7 +224,7 @@ fn same_ports(old: &Design, new: &Design) -> bool {
     clippy::too_many_lines,
     reason = "one check per kind of record the change log names"
 )]
-pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan {
+pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib, ports: &PortIndex) -> Plan {
     let same_libs = match (&old.libs, &new.libs) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -189,7 +241,7 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
         || old.top != new.top
         || old.modules.len() != new.modules.len()
         || old.ports.len() != new.ports.len()
-        || !same_ports(old, new)
+        || !same_ports(old, new, d, ports)
     {
         return Plan::Rebuild(Rebuild::Topology);
     }

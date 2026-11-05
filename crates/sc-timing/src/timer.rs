@@ -100,6 +100,17 @@ pub struct Timer {
     pub(crate) rel: Relations,
     pub(crate) endpoints: Vec<Endpoint>,
     pub(crate) constrained: Vec<bool>,
+    /// The vertices that reach a clock pin (`cons::clocks::reaches_clock_pin`), made at a
+    /// build and kept as it is by a topology edit that keeps the clock network. One bit per
+    /// vertex.
+    pub(crate) clk_reach: crate::cons::clocks::BitSet,
+    /// Whether only constant nets reach each vertex (`constants::tied_vertices`), kept by the
+    /// local recomputation of a topology edit (`incr::edit`). One bit per vertex.
+    pub(crate) tied: crate::cons::clocks::BitSet,
+    /// How many vertices hold each tag at each level (`incr::tag_levels`).
+    pub(crate) tag_levels: crate::incr::tag_levels::TagLevels,
+    /// The ports on each net, for the classification of a sync (`incr::dirty::PortIndex`).
+    pub(crate) port_nets: crate::incr::dirty::PortIndex,
     pub(crate) wire: Option<WireModel>,
     pub(crate) mode: DelayMode,
     pub(crate) ceff: bool,
@@ -559,6 +570,17 @@ impl Timer {
             ));
         }
         let constrained = constrained_of(&graph, &clk, &out_delays, &res, &endpoints, &tied);
+        let clk_reach = crate::cons::clocks::reaches_clock_pin(&graph, &lib);
+        let mut tied_bits = crate::cons::clocks::BitSet::new(nv);
+        for (v, &t) in tied.iter().enumerate() {
+            if t {
+                tied_bits.insert(VertexId(u32::try_from(v).unwrap_or(NONE)));
+            }
+        }
+        let port_nets = src
+            .as_netlist()
+            .map(|nl| crate::incr::dirty::PortIndex::new(nl.design()))
+            .unwrap_or_default();
         let loose: Vec<String> = endpoints
             .iter()
             .zip(&constrained)
@@ -682,6 +704,10 @@ impl Timer {
             rel,
             endpoints,
             constrained,
+            clk_reach,
+            tied: tied_bits,
+            tag_levels: crate::incr::tag_levels::TagLevels::default(),
+            port_nets,
             wire: wire_model,
             mode,
             ceff: knobs.net_model == "ceff",
@@ -811,6 +837,11 @@ impl Timer {
         )?;
         self.vals = vals;
         self.tags = tags;
+        self.tag_levels = crate::incr::tag_levels::TagLevels::from_slots(
+            &self.graph,
+            &self.vals,
+            self.tags.len(),
+        );
         self.arc_delay = fwd.arc_delay;
         self.v_clamped = fwd.clamped;
         self.v_clamped_ideal = fwd.clamped_ideal;

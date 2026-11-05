@@ -36,7 +36,7 @@ use crate::codes::{
     INVARIANT,
 };
 use crate::delay::{ArcModel, PackedLib};
-use crate::graph::{ArcKind, Graph};
+use crate::graph::{ArcKind, Graph, NONE};
 use crate::source::{Names, PinKind};
 use crate::types::{ArcId, ClockId, Rf, VertexId};
 
@@ -61,6 +61,20 @@ impl BitSet {
     /// Adds vertex `v`.
     pub fn insert(&mut self, v: VertexId) {
         self.words[v.0 as usize / 64] |= 1 << (v.0 % 64);
+    }
+
+    /// Grows the set to hold `n` vertices; the new ones are not in it.
+    pub fn ensure(&mut self, n: usize) {
+        if self.words.len() < n.div_ceil(64) {
+            self.words.resize(n.div_ceil(64), 0);
+        }
+    }
+
+    /// Takes vertex `v` out of the set.
+    pub fn remove(&mut self, v: VertexId) {
+        if let Some(w) = self.words.get_mut(v.0 as usize / 64) {
+            *w &= !(1 << (v.0 % 64));
+        }
     }
 
     /// Whether the set holds `v`.
@@ -451,6 +465,57 @@ fn keep_gate_paths(t: &mut Found, sources: &[VertexId], n: usize) {
     t.links
         .retain(|l| kept.contains(&l.0) && (kept.contains(&l.1) || started.contains(&l.1)));
     t.gate_links.clear();
+}
+
+/// The vertices that reach a clock pin: every clock pin of a register, latch or clock gate
+/// (the rule of `trace_from`: an enabled check arc or clock edge arc leaves it) and every
+/// vertex with a path to one over net arcs and cell arcs, disabled and cut arcs included
+/// (a superset of what the trace passes). A topology edit that touches no member of the
+/// clock network and no such vertex cannot change the trace: this is the "reaches a clock pin"
+/// flag of the local clock rule (`incr::edit`).
+///
+/// Memory: one bit per vertex. Time: the vertices and arcs of the graph, once at a build.
+#[must_use]
+pub fn reaches_clock_pin(g: &Graph, lib: &PackedLib) -> BitSet {
+    let n = g.vertices();
+    let mut flag = BitSet::new(n);
+    let mut todo: Vec<u32> = Vec::new();
+    for v in 0..n {
+        let v = u32::try_from(v).unwrap_or(NONE);
+        if !g.is_live(v) {
+            continue;
+        }
+        let clock_pin = g.fanout.row(v as usize).iter().any(|a| {
+            let ai = a.0 as usize;
+            !g.arcs.disabled[ai]
+                && match g.arcs.kind[ai] {
+                    ArcKind::Check(_) => true,
+                    ArcKind::Cell(m) => matches!(
+                        lib_kind(g, lib, m),
+                        Some((LibArcKind::RisingEdge | LibArcKind::FallingEdge, ..))
+                    ),
+                    ArcKind::Net(_) => false,
+                }
+        });
+        if clock_pin {
+            flag.insert(VertexId(v));
+            todo.push(v);
+        }
+    }
+    while let Some(v) = todo.pop() {
+        for a in g.fanin.row(v as usize) {
+            let ai = a.0 as usize;
+            if matches!(g.arcs.kind[ai], ArcKind::Check(_)) {
+                continue;
+            }
+            let u = g.arcs.from[ai];
+            if !flag.contains(VertexId(u)) {
+                flag.insert(VertexId(u));
+                todo.push(u);
+            }
+        }
+    }
+    flag
 }
 
 /// Whether vertex `v` is the output of a register: a clock-to-output arc ends at it.

@@ -360,3 +360,41 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
     }
     tied
 }
+
+/// Whether only constant nets reach vertex `v`, from the flags of the vertices before it: the
+/// rule of [`tied_vertices`] for one vertex. `base` is whether `v` is a sink of a tied net or a
+/// tie cell output. A vertex of the clock network is never tied. `tied` is read only at the
+/// start of an arc of a lower level, so a pass in level order gives the same flags as the full
+/// function.
+pub(crate) fn tied_at(
+    graph: &Graph,
+    clk: &ClockNet,
+    tied: &crate::cons::clocks::BitSet,
+    v: u32,
+    base: bool,
+) -> bool {
+    if clk.is_member(VertexId(v)) {
+        return false;
+    }
+    if base {
+        return true;
+    }
+    let mut any = false;
+    let mut all = true;
+    for &a in graph.fanin.row(v as usize) {
+        let ai = a.0 as usize;
+        if matches!(graph.arcs.kind[ai], ArcKind::Check(_)) {
+            continue;
+        }
+        any = true;
+        let from = graph.arcs.from[ai];
+        if graph.arcs.disabled[ai]
+            || graph.arcs.cut[ai]
+            || graph.vlevel[from as usize] >= graph.vlevel[v as usize]
+            || !tied.contains(VertexId(from))
+        {
+            all = false;
+        }
+    }
+    any && all
+}
