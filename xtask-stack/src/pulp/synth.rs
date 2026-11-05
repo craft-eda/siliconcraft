@@ -232,6 +232,8 @@ pub(crate) struct Options {
     pub equiv: Option<EquivRun>,
     /// The technology kit.
     pub kit: Kit,
+    /// `run.threads` of every `sc run` of the flow.
+    pub threads: u32,
     /// What the flow does about the design rules and the high-fanout nets.
     pub stage_c: StageC,
     /// Knobs for the steps (`--set NAME=VALUE`); a run with them is not recorded.
@@ -457,6 +459,10 @@ pub(crate) struct Sweep {
     pub cpu_limit_s: u64,
     pub wall_limit_s: u64,
     pub mem_cap_mib: u64,
+    /// `run.threads` of every `sc run` of the sweep; 0 in a file written before the harness
+    /// recorded it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub threads: u32,
     pub machine: Machine,
     pub rows: Vec<Row>,
     pub skipped: Vec<Skipped>,
@@ -791,6 +797,14 @@ struct Env<'a> {
     mem_cap_mib: u64,
     /// The `OpenSTA` binary (`SC_OPENSTA`); `None`: its columns are not measured.
     opensta: Option<&'a Path>,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde's skip_serializing_if requires"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn round1(x: f64) -> f64 {
@@ -1450,10 +1464,16 @@ fn outcomes(rows: &[StepRow], codes: &BTreeMap<String, String>) -> BTreeMap<Stri
         .collect()
 }
 
+/// The `--set` argument that gives every `sc run` of the flow its thread count.
+fn thread_set(threads: u32) -> [String; 2] {
+    ["--set".to_owned(), format!("run.threads={threads}")]
+}
+
 /// The folder of the variant with its flow file, and the `--set` arguments.
 fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     let stage = (env.o.stage_c == StageC::Full).then_some(env.stage_c_kit);
     let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
+    sets.extend(thread_set(env.o.threads));
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
@@ -1721,6 +1741,9 @@ fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     // Checked before the sweep, which takes long.
+    if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
+        bail!("--set run.threads is refused: the thread count is the option --threads");
+    }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
     }
@@ -1809,6 +1832,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         cpu_limit_s: o.cpu_limit_s,
         wall_limit_s: o.cpu_limit_s * WALL_FACTOR,
         mem_cap_mib,
+        threads: o.threads,
         machine,
         rows,
         skipped,
@@ -1902,6 +1926,7 @@ mod tests {
             cpu_limit_s: 1800,
             wall_limit_s: 7200,
             mem_cap_mib: 24_576,
+            threads: 8,
             machine: Machine {
                 host_id: "0123456789abcdef".into(),
                 cpu_model: "cpu".into(),
@@ -1923,12 +1948,27 @@ mod tests {
     }
 
     #[test]
+    fn the_thread_count_reaches_the_runs_and_the_host_default_is_physical() {
+        assert_eq!(thread_set(6), ["--set", "run.threads=6"]);
+        let physical = super::super::elaborate::physical_cores();
+        let logical = super::super::elaborate::machine().cores;
+        assert!(
+            physical >= 1 && u64::from(physical) <= logical,
+            "{physical} of {logical}"
+        );
+    }
+
+    #[test]
     fn the_file_round_trips_and_refuses_another_version() {
         let s = sweep();
         let text = s.text().unwrap();
         assert_eq!(Sweep::parse(&text).unwrap(), s);
         assert!(text.contains("\"failed_step\": \"map\""), "{text}");
         assert!(text.contains("\"map/MAP0001\": 7"), "{text}");
+        assert!(text.contains("\"threads\": 8"), "{text}");
+        let older = text.replacen("  \"threads\": 8,\n", "", 1);
+        assert_ne!(older, text);
+        assert_eq!(Sweep::parse(&older).unwrap().threads, 0);
         let old = text.replacen("\"schema_version\": 1", "\"schema_version\": 2", 1);
         assert_eq!(
             Sweep::parse(&old).unwrap_err().to_string(),
@@ -2182,6 +2222,7 @@ mod tests {
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Off,
+            threads: 8,
             extra_sets: Vec::new(),
         };
         let areas = BTreeMap::new();
@@ -2298,6 +2339,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Off,
+            threads: 8,
             extra_sets: Vec::new(),
         };
         let areas = BTreeMap::new();
@@ -2414,11 +2456,36 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Full,
+            threads: 8,
             extra_sets: vec!["opt.buffer.punch=false".into()],
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("--record does not take --set"), "{text}");
+    }
+
+    #[test]
+    fn a_thread_knob_in_set_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 10,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            stage_c: StageC::Full,
+            threads: 8,
+            extra_sets: vec!["run.threads=2".into()],
+        };
+        let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
+        assert!(text.contains("--set run.threads is refused"), "{text}");
     }
 
     #[test]
@@ -2779,6 +2846,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Off,
+            threads: 8,
             extra_sets: Vec::new(),
         };
         let areas = BTreeMap::new();

@@ -83,8 +83,9 @@ pub enum Action {
         max_size: String,
         /// The CPU time limit of one variant (the sum over its steps and their processes), in
         /// seconds. The step that reaches it is killed and recorded as `timeout`. The wall
-        /// time limit is 4 times this.
-        #[arg(long, value_name = "SECONDS", default_value_t = 1800)]
+        /// time limit is 4 times this. The default is above the 1800 s of earlier sweeps because
+        /// the buffer step of the largest variants costs about 1300 CPU s.
+        #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
         cpu_limit: u64,
         /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
         /// Default: the memory of the host divided by `--jobs`. The command refuses a value
@@ -127,6 +128,12 @@ pub enum Action {
         /// C, the baseline of the cost of the copies).
         #[arg(long, value_enum, default_value = "full")]
         stage_c: synth::StageC,
+        /// `run.threads` of every `sc run` of the flow. Default: the physical cores of the host
+        /// (the distinct core ids of `/sys/devices/system/cpu`; the logical count when the
+        /// topology cannot be read). The sweep file records it. A `--set run.threads=N` is
+        /// refused: use this option.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
         /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
         /// the harness. For experiments: the result is not recorded (`--record` is refused).
         #[arg(long = "set", value_name = "NAME=VALUE")]
@@ -240,6 +247,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             equiv_engine,
             kit,
             stage_c,
+            threads,
             set,
         } => synth::run(
             root,
@@ -267,6 +275,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 },
                 kit: *kit,
                 stage_c: *stage_c,
+                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 extra_sets: set.clone(),
             },
         )

@@ -309,6 +309,37 @@ pub(super) fn git(root: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// The number of physical cores: the distinct (package, core) pairs of the CPU topology in
+/// `/sys/devices/system/cpu`; the logical processor count when that cannot be read.
+pub(super) fn physical_cores() -> u32 {
+    let mut seen = std::collections::BTreeSet::new();
+    if let Ok(dir) = std::fs::read_dir("/sys/devices/system/cpu") {
+        for e in dir.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !name
+                .strip_prefix("cpu")
+                .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
+            {
+                continue;
+            }
+            let t = e.path().join("topology");
+            let get = |f: &str| {
+                std::fs::read_to_string(t.join(f))
+                    .ok()
+                    .map(|x| x.trim().to_owned())
+            };
+            if let (Some(p), Some(c)) = (get("physical_package_id"), get("core_id")) {
+                seen.insert((p, c));
+            }
+        }
+    }
+    u32::try_from(seen.len())
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| u32::try_from(machine().cores).unwrap_or(1).max(1))
+}
+
 pub(super) fn machine() -> Machine {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let cpu_model = cpuinfo
