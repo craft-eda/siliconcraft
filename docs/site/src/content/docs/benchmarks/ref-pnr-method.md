@@ -37,7 +37,7 @@ Needs `nix develop .#ref`. `cargo xtask bench ref-synth --design NAME` first for
 
 No result file is recorded: this table is written by hand from the log of the run, as [Placement on sky130 designs](/benchmarks/placement-sky130/) does for its own suite.
 
-Corpus variant `ibex.minimal`, in `nix develop .#synth` then `.#ref`: `cargo xtask bench corpus pnr --variant ibex.minimal --kit KIT --jobs 1 --threads 4` (ASAP7 with `--set wire.layers=9`, because the flow stops at `opt.buffer` with `TIM0403` on the layer `Pad` otherwise), then `cargo xtask bench ref-pnr --variant ibex.minimal --kit KIT`. Same kept netlist and SDC for both tools, the floorplan of the run's `floorplan.json` (utilisation 0.5, aspect ratio 1, core margin 5 um), OpenROAD `6556255d82c707820dd400e9b8cf331b378b735e`. Both kits have 1000 database units per micron in their tech LEF.
+Corpus variant `ibex.minimal`, in `nix develop .#synth` then `.#ref`: `cargo xtask bench corpus pnr --variant ibex.minimal --kit KIT --jobs 1 --threads 4` (ASAP7 with `--set wire.layers=9`: wire RC from the layers M1 to M9), then `cargo xtask bench ref-pnr --variant ibex.minimal --kit KIT`. Same kept netlist and SDC for both tools, the floorplan of the run's `floorplan.json` (utilisation 0.5, aspect ratio 1, core margin 5 um), OpenROAD `6556255d82c707820dd400e9b8cf331b378b735e`. Both kits have 1000 database units per micron in their tech LEF.
 
 | Kit | Placement | Cells | HPWL after global placement (dbu) | HPWL after detailed placement (dbu) |
 | --- | --- | --- | --- | --- |
