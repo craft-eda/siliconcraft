@@ -266,8 +266,8 @@ params = {}
             overflow: t.overflow,
             hpwl_dbu: t.hpwl_dbu,
             core_width_dbu: t.overlay.core_width(),
-            core_height_dbu: t.overlay.core.hi.y - t.overlay.core.lo.y,
-            rows: t.overlay.rows.len() as u64,
+            core_height_dbu: t.overlay.core().hi.y - t.overlay.core().lo.y,
+            rows: t.overlay.rows().len() as u64,
         })
     }
 }

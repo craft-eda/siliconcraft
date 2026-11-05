@@ -691,7 +691,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: OVERLAY_STALE,
         summary: "placement overlay does not belong to the design",
-        explanation: "A timer that reads pin locations from a placement overlay needs an overlay made for the generation of the design it times (compaction renumbers instances) with no more instance slots than the design has. The message gives both. Make the overlay again from the current snapshot. Severity: error.",
+        explanation: "A timer that reads pin locations from a placement overlay needs an overlay made for the generation of the design it times (compaction renumbers instances). Places for instance slots beyond the design are allowed: an undo removes instances and IDs are not reused. The message gives both generations. Make the overlay again from the current snapshot. Severity: error.",
     },
     CodeInfo {
         code: WIRE_RC_AND_LAYERS,

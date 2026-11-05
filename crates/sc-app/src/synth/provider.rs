@@ -293,12 +293,9 @@ struct Extended {
 fn extend_overlay(t: &Tables, ov: &PlacementOverlay) -> Extended {
     let d = &t.d;
     let mut out = ov.clone();
-    if out.inst.len() < d.insts.len() as usize {
-        out.inst.resize(d.insts.len() as usize, None);
-    }
     let centre = Point {
-        x: i32::midpoint(ov.core.lo.x, ov.core.hi.x),
-        y: i32::midpoint(ov.core.lo.y, ov.core.hi.y),
+        x: i32::midpoint(ov.core().lo.x, ov.core().hi.x),
+        y: i32::midpoint(ov.core().lo.y, ov.core().hi.y),
     };
     // Per net: the sum over its placed drivers, and over all its placed pins.
     let nets = d.nets.len() as usize;

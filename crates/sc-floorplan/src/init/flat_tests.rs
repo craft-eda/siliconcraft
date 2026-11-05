@@ -106,15 +106,15 @@ fn the_plan_becomes_an_overlay_without_positions() {
     let db = design(unit(), "c4", 4, 3);
     let plan = flat_plan(&db, &params()).unwrap();
     let ov = plan.overlay(4, 7);
-    assert_eq!((ov.die, ov.core), (plan.die, plan.core));
-    assert_eq!(ov.rows.len(), plan.rows.len());
-    assert_eq!(ov.rows[1].name, plan.rows[1].name);
-    assert_eq!(ov.rows[1].orient, Orient::FS);
-    assert_eq!(ov.io.len(), 3);
-    for (pin, io) in ov.io.iter().zip(&plan.io) {
+    assert_eq!((ov.die(), ov.core()), (plan.die, plan.core));
+    assert_eq!(ov.rows().len(), plan.rows.len());
+    assert_eq!(ov.rows()[1].name, plan.rows[1].name);
+    assert_eq!(ov.rows()[1].orient, Orient::FS);
+    assert_eq!(ov.io().len(), 3);
+    for (pin, io) in ov.io().iter().zip(&plan.io) {
         assert_eq!((pin.port, pin.at, pin.orient), (io.port, io.at, io.orient));
         assert_eq!(pin.shape, plan.io_shape);
     }
-    assert_eq!((ov.inst.len(), ov.generation), (4, 7));
+    assert_eq!((ov.slots(), ov.generation()), (4, 7));
     assert_eq!(ov.placed(), 0);
 }

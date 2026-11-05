@@ -152,18 +152,33 @@ fn a_design_without_rows_builds_on_an_overlay_and_is_not_changed() {
         let libs = snap.design.libs.as_ref().unwrap();
         libs.sites()[0].name.clone()
     };
-    let ov = PlacementOverlay {
-        rows: ov
-            .rows
-            .iter()
-            .cloned()
-            .map(|r| OverlayRow {
-                site: site.clone(),
-                ..r
-            })
-            .collect(),
-        ..ov
-    };
+    let rows = ov
+        .rows()
+        .iter()
+        .cloned()
+        .map(|r| OverlayRow {
+            site: site.clone(),
+            ..r
+        })
+        .collect();
+    let mut ov2 = PlacementOverlay::new(
+        ov.die(),
+        ov.core(),
+        rows,
+        ov.io().to_vec(),
+        ov.slots(),
+        ov.generation(),
+    );
+    for (k, p) in ov.inst_places().iter().enumerate() {
+        if let Some(p) = p {
+            ov2.place(
+                sc_core::id::InstId::new(u32::try_from(k).unwrap()),
+                p.at,
+                p.orient,
+            );
+        }
+    }
+    let ov = ov2;
     let (m, notes) = build(&db, &ov).unwrap();
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(m.rows.rows.len(), 2);

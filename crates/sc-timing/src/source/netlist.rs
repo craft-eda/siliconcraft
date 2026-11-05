@@ -150,23 +150,22 @@ impl NetlistSource {
     /// source is built again after the design changes, never synced.
     ///
     /// # Errors
-    /// `TIM0411` when the overlay was made for another generation of the design or has more
-    /// instance slots than it; the errors of [`Self::new_with_job`].
+    /// `TIM0411` when the overlay was made for another generation of the design; the errors of
+    /// [`Self::new_with_job`]. Slots beyond the design are allowed: an undo removes instances
+    /// and IDs are not reused, so a place for a dead instance stays and no pin reads it.
     pub fn with_overlay(
         snap: &Snapshot,
         overlay: Arc<PlacementOverlay>,
         job: &Job,
     ) -> Result<NetlistSource, Diagnostic> {
         let d = &snap.design;
-        if overlay.generation != d.generation || overlay.inst.len() > d.insts.len() as usize {
+        if overlay.generation() != d.generation {
             return Err(Diagnostic::new(
                 OVERLAY_STALE,
                 format!(
-                    "the overlay was made for generation {} with {} instance slots; the design is at generation {} with {}",
-                    overlay.generation,
-                    overlay.inst.len(),
-                    d.generation,
-                    d.insts.len()
+                    "the overlay was made for generation {}; the design is at generation {}",
+                    overlay.generation(),
+                    d.generation
                 ),
             ));
         }

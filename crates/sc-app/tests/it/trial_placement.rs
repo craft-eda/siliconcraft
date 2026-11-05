@@ -118,7 +118,7 @@ fn the_positions_are_the_same_at_1_and_8_threads() {
         assert!(t.iters > 1, "{} iterations", t.iters);
         let got: Vec<_> = t
             .overlay
-            .inst
+            .inst_places()
             .iter()
             .map(|p| p.map(|p| (p.at.x, p.at.y, p.orient)))
             .collect();
@@ -192,7 +192,7 @@ fn the_work_budget_ends_the_trial_with_a_note_that_names_the_overflow() {
         assert!(!codes.iter().any(|c| c == "PLC0401"), "{codes:?}");
         let got: Vec<_> = t
             .overlay
-            .inst
+            .inst_places()
             .iter()
             .map(|p| p.map(|p| (p.at.x, p.at.y, p.orient)))
             .collect();
@@ -258,7 +258,7 @@ fn a_budget_below_one_iteration_runs_none_and_says_so() {
     assert_eq!((t.iters, t.work), (0, 0));
     assert!(t.overflow > k.overflow_stop, "{}", t.overflow);
     assert!(
-        t.overlay.inst.iter().flatten().count() >= 1200,
+        t.overlay.inst_places().iter().flatten().count() >= 1200,
         "every cell has its start position"
     );
     let (codes, notes) = budget_notes(&mut ctx);
@@ -582,7 +582,7 @@ fn measure_trial() {
         hwm.saturating_sub(rss0) / 1024,
         rss0 / 1024,
         trial.overlay.core_width(),
-        trial.overlay.core.hi.y - trial.overlay.core.lo.y,
+        trial.overlay.core().hi.y - trial.overlay.core().lo.y,
     );
     let run_json = json!({
         "cells": trial.cells, "iters": trial.iters, "work": trial.work, "overflow": trial.overflow,
@@ -808,7 +808,7 @@ fn an_instance_without_a_neighbour_is_noted_syn0707() {
         "1 new instances have no placed neighbour and sit at the centre of the core"
     );
     let ov = p.trial_overlay().unwrap();
-    let c = ov.core;
+    let c = ov.core();
     assert_eq!(
         ov.inst_place(lone).unwrap().at,
         sc_core::geom::Point {

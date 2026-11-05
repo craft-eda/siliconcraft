@@ -2358,7 +2358,7 @@ fn an_overlay_times_like_the_committed_placement() {
     };
     let bare = unplaced_copy(&mut db);
     // The generation is the same: placing does not compact.
-    assert_eq!(bare.design.generation, ov.generation);
+    assert_eq!(bare.design.generation, ov.generation());
     let e = timer_with(&bare, &sdc, &k).err().unwrap();
     assert_eq!(*e.code(), WIRE_NOT_PLACED);
     let epoch = bare.epoch;
@@ -2398,8 +2398,21 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
         ],
         &[],
     );
-    let mut ov = overlay_of(&db);
-    ov.inst[1] = None;
+    let ov = overlay_of(&db);
+    let ov = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let mut o = sc_db::PlacementOverlay::new(
+            ov.die(),
+            ov.core(),
+            Vec::new(),
+            Vec::new(),
+            d.insts.len() as usize,
+            d.generation,
+        );
+        o.place(sc_core::id::InstId::new(0), Point { x: 0, y: 0 }, Orient::N);
+        o
+    };
     let bare = unplaced_copy(&mut db);
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
@@ -2418,12 +2431,22 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
     };
     let e = make(ov.clone()).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0401", "{}", e.message);
-    ov.generation += 1;
-    let e = make(ov).err().unwrap();
+    let stale = {
+        let snap = db.snapshot();
+        sc_db::PlacementOverlay::new(
+            ov.die(),
+            ov.core(),
+            Vec::new(),
+            Vec::new(),
+            snap.design.insts.len() as usize,
+            snap.design.generation + 1,
+        )
+    };
+    let e = make(stale).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0411");
     assert!(
-        e.message.contains("generation 1 with 2 instance slots")
-            && e.message.contains("the design is at generation 0 with 2"),
+        e.message.contains("made for generation 1;")
+            && e.message.contains("the design is at generation 0"),
         "{}",
         e.message
     );

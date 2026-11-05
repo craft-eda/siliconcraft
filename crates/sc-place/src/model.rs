@@ -223,7 +223,7 @@ fn design_rows(d: &sc_db::Design) -> Vec<RowIn> {
 
 /// The rows of an overlay, the same way (a row without sites is left out).
 fn overlay_rows(ov: &PlacementOverlay) -> Vec<RowIn> {
-    ov.rows
+    ov.rows()
         .iter()
         .filter(|r| r.count != 0)
         .map(|r| RowIn {
@@ -421,14 +421,14 @@ impl PlaceModel {
         let d = &snap.design;
         let mut notes = Vec::new();
         if let Some(ov) = overlay
-            && (ov.generation != d.generation || ov.inst.len() > d.insts.len() as usize)
+            && (ov.generation() != d.generation || ov.slots() > d.insts.len() as usize)
         {
             return Err(Diagnostic::new(
                 OVERLAY_STALE,
                 format!(
                     "the overlay was made for generation {} with {} instance slots; the design is at generation {} with {}",
-                    ov.generation,
-                    ov.inst.len(),
+                    ov.generation(),
+                    ov.slots(),
                     d.generation,
                     d.insts.len()
                 ),
@@ -558,7 +558,7 @@ impl PlaceModel {
         // Objects: ports with a placed I/O pin.
         let mut io_of_port: Vec<Option<IoIn>> = vec![None; d.ports.len() as usize];
         if let Some(ov) = overlay {
-            for pin in &ov.io {
+            for pin in ov.io() {
                 if let Some(slot) = io_of_port.get_mut(pin.port.index())
                     && slot.is_none()
                 {

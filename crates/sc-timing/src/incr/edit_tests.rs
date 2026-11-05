@@ -594,3 +594,56 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
     let a = g.fanin.row(b.0 as usize)[0];
     assert_eq!(t.name(crate::VertexId(g.arcs.from[a.0 as usize])), "p1/IO");
 }
+
+/// The overlay of the placed `db`: every live instance at one place.
+fn overlay_of(db: &Db) -> sc_db::PlacementOverlay {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let die = sc_core::geom::Rect {
+        lo: Point { x: 0, y: 0 },
+        hi: Point { x: 1, y: 1 },
+    };
+    let mut ov = sc_db::PlacementOverlay::new(
+        die,
+        die,
+        Vec::new(),
+        Vec::new(),
+        d.insts.len() as usize,
+        d.generation,
+    );
+    for i in (0..d.insts.len()).map(InstId::new) {
+        if d.insts.is_alive(i) {
+            ov.place(i, Point { x: 10, y: 10 }, Orient::N);
+        }
+    }
+    ov
+}
+
+/// A buffer is inserted, the overlay places it, the insertion is undone: the overlay has a
+/// slot beyond the design, and a timer on it is still made (no `TIM0411`) and reads what a
+/// timer of the design reads.
+#[test]
+fn an_undo_of_a_buffer_insert_leaves_slots_beyond_the_design_and_the_overlay_timer_passes() {
+    let (mut db, _) = chain();
+    let slots = db.snapshot().design.insts.len();
+    let mut ov = overlay_of(&db);
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    let b = inst(&db, "b1");
+    ov.place(b, Point { x: 920, y: 0 }, Orient::N);
+    db.undo().unwrap();
+    let snap = db.snapshot();
+    assert_eq!(snap.design.insts.len(), slots, "the undo removed the rows");
+    assert!(ov.slots() > slots as usize, "the overlay keeps the slot");
+    let k = knobs(0.125, 1.0);
+    let (mut t, _) = Timer::new_overlay(
+        &snap,
+        std::sync::Arc::new(ov),
+        &k,
+        &WireKnobs::default(),
+        &crate::HfnKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    t.update(&Job::new(None)).unwrap();
+    assert_fresh(&mut t, &db);
+}

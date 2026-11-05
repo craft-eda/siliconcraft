@@ -48,7 +48,9 @@ pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatte
 pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
-pub use overlay::{OverlayPin, OverlayPlace, OverlayRow, PlacementOverlay};
+pub use overlay::{
+    OverlayPin, OverlayPlace, OverlayRow, PLACE_LOG_LEN, PlacementOverlay, PlacementView,
+};
 pub use route_tables::{
     GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
     ViaDefParams, ViaDefTable, ViaRef, ViaTable,
