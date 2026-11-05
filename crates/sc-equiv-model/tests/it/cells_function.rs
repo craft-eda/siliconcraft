@@ -526,6 +526,12 @@ library (t) {
     pin (Q) { direction : output; function : "IQ"; }
     ff (IQ, IQN) { clocked_on : "CLK"; next_state : "(D&DE) | (IQ&!DE)"; }
   }
+  cell (DFFQN) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQN, IQNN) { clocked_on : "CLK"; next_state : "!D"; }
+  }
 }
 "#;
 
@@ -698,6 +704,25 @@ fn flops_with_clear_and_preset_are_refused() {
     let flib = lib_of(FF);
     refused(&flib, "DFFH", "EQV0338", "one asynchronous control");
     refused(&flib, "DFFL", "EQV0338", "one asynchronous control");
+}
+
+#[test]
+fn an_inverted_next_state_flop_with_a_qn_only_output_captures_not_d() {
+    // DFFQN mirrors the real ASAP7 cell `DFFASRHQNx1_ASAP7_75t_R`'s shape without clear or
+    // preset: `ff (IQN, IQNN)`, `next_state : "!D"`, only a `QN` output, reading the first
+    // state variable. `Build::expr` already handles `Expr::Not` generically, so this is
+    // coverage of the shape, not a new code path; seen to fail by flipping the
+    // expected sequence below to the un-inverted one (`[Some(false), Some(true), Some(false)]`),
+    // which fails against the real fixture.
+    let flib = lib_of(FF);
+    let got = q_of(
+        &flib,
+        "DFFQN",
+        &pos(),
+        "QN",
+        &[vec![("D", true)], vec![("D", false)], vec![("D", true)]],
+    );
+    assert_eq!(got, [Some(false), Some(false), Some(true)]);
 }
 
 // ---- three-state ------------------------------------------------------------------------------
