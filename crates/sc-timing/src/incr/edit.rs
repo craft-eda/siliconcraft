@@ -29,14 +29,23 @@ use sc_kernel::Job;
 use super::dirty::{Rebuild, Topo};
 use crate::codes::NO_LIBRARY;
 use crate::cons::clocks::trace;
-use crate::cons::resolve;
 use crate::delay::ArcModel;
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE};
 use crate::prop::{NAN_DELAY, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
-use crate::source::{PinKind, SrcPin, SrcPinRec};
+use crate::source::{ObjRef, PinKind, QueryKind, SrcPin, SrcPinRec};
 use crate::timer::{SPARE_INFO, Timer, constrained_of, endpoints_of, invariant};
 use crate::types::{ArcId, NetIdx};
+
+/// What a topology edit adds, removes and touches that the queries of the constraints can see.
+#[derive(Default)]
+struct Delta {
+    /// The names of the cells, pins and nets the edit adds or removes, with the kind of
+    /// lookup that finds them.
+    names: Vec<(QueryKind, String)>,
+    /// The objects the edit removes.
+    gone: Vec<ObjRef>,
+}
 
 /// What a topology patch did.
 pub(crate) enum Patched {
@@ -374,6 +383,7 @@ impl Timer {
         // and the vertices that go.
         let mut nets: BTreeSet<u32> = BTreeSet::new();
         let mut gone: Vec<u32> = Vec::new();
+        let mut delta = Delta::default();
         let old_base = {
             let nl = self.src.as_netlist().ok_or_else(not_netlist)?;
             let old = nl.design();
@@ -388,6 +398,21 @@ impl Timer {
                 }
             }
             nets.extend(topo.nets_removed.iter().filter_map(|&n| nl.flat_net_of(n)));
+            // The names and objects that go, for the check of the queries.
+            for &i in &topo.removed {
+                for (k, o, name) in nl.edit_objects(i) {
+                    delta.names.push((k, name));
+                    delta.gone.push(o);
+                }
+            }
+            for &n in &topo.nets_removed {
+                if let Some((o, names)) = nl.edit_net(n) {
+                    delta.gone.push(o);
+                    delta
+                        .names
+                        .extend(names.into_iter().map(|x| (QueryKind::Net, x)));
+                }
+            }
             nl.pin_base()
         };
         if !self.src.as_netlist_mut().ok_or_else(not_netlist)?.patch(
@@ -401,6 +426,18 @@ impl Timer {
         }
         let nl: &NetlistSource = self.src.as_netlist().ok_or_else(not_netlist)?;
         let new_base = nl.pin_base();
+        for &i in &topo.added {
+            delta
+                .names
+                .extend(nl.edit_objects(i).into_iter().map(|(k, _, n)| (k, n)));
+        }
+        for &n in &topo.nets_added {
+            if let Some((_, names)) = nl.edit_net(n) {
+                delta
+                    .names
+                    .extend(names.into_iter().map(|x| (QueryKind::Net, x)));
+            }
+        }
         // The pins of the new cells, and the pins that may have changed nets.
         let mut recs: Vec<(SrcPinRec, VInfo)> = Vec::new();
         for &i in &topo.added {
@@ -768,7 +805,7 @@ impl Timer {
 
         // What must stay as it was: walks over the whole graph, charged as such.
         job.charge(self.graph.live() as u64)?;
-        if let Some(why) = self.kept(snap)? {
+        if let Some(why) = self.kept(&delta, &nets) {
             return Ok(Patched::Rebuild(why));
         }
         #[allow(
@@ -819,45 +856,46 @@ impl Timer {
         i.cell.is_some_and(|c| self.lib.pin_tie(c, i.pin))
     }
 
+    /// Whether the resolved constraints may differ after the edit `delta`, which touched the
+    /// flat nets `nets`: a name it adds or removes is looked up by a query, an object it
+    /// removes or a net it touches was returned by one (`cons::log`). The work is the names
+    /// of the edit and the nets it touches, counted in `IncrStats::resolution_names`.
+    fn resolution_changed(&mut self, delta: &Delta, nets: &BTreeSet<u32>) -> bool {
+        #[cfg(test)]
+        if self.force_keep {
+            return false;
+        }
+        let mut visited = 0;
+        let hit = delta
+            .names
+            .iter()
+            .any(|(k, n)| self.qlog.names_hit(*k, n, &mut visited))
+            || delta.gone.iter().any(|&o| self.qlog.lists(o))
+            || nets.iter().any(|&n| self.qlog.lists(ObjRef::Net(n)));
+        self.stats.resolution_names += visited;
+        hit
+    }
+
     /// Why the patched graph cannot keep the timer: the clock network, the resolved
     /// constraints or the endpoints are not those the graph gives now. `None` when they are.
-    ///
-    /// # Errors
-    /// `TIM0108` when the design has no library set.
-    fn kept(&mut self, snap: &Snapshot) -> Result<Option<Rebuild>, Diagnostic> {
-        let libs = snap
-            .design
-            .libs
-            .clone()
-            .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
+    fn kept(&mut self, delta: &Delta, nets: &BTreeSet<u32>) -> Option<Rebuild> {
+        if self.resolution_changed(delta, nets) {
+            return Some(Rebuild::Resolution);
+        }
         let kinds: Vec<PinKind> = self.info.iter().map(|i| i.kind).collect();
-        let Ok((mut r, _)) = resolve(
-            &snap.design.constraints,
-            self.src.objects(),
-            &self.graph,
-            &self.lib,
-            Some(&libs),
-            crate::cons::ClockCx {
-                names: self.src.names(),
-                kinds: &kinds,
-            },
-        ) else {
-            return Ok(Some(Rebuild::Resolution));
-        };
+        // The resolution stays; the clock network is traced again from it.
+        let mut r = self.res.clone();
         let (clk, cd) = trace(&self.graph, &self.lib, &mut r, self.src.names(), &kinds);
         if cd
             .iter()
             .any(|d| d.severity() == sc_api::diag::Severity::Error)
             || !clk.same(&self.clk)
         {
-            return Ok(Some(Rebuild::ClockNetwork));
+            return Some(Rebuild::ClockNetwork);
         }
         self.res.exc_index.fit(self.graph.vertices());
-        if r != self.res {
-            return Ok(Some(Rebuild::Resolution));
-        }
         if endpoints_of(&self.graph, &self.lib, &self.clk, &self.info) != self.endpoints {
-            return Ok(Some(Rebuild::Topology));
+            return Some(Rebuild::Topology);
         }
         let tied = crate::constants::tied_vertices(&self.graph, &self.clk);
         let constrained = constrained_of(
@@ -869,9 +907,10 @@ impl Timer {
             &tied,
         );
         if constrained != self.constrained {
-            return Ok(Some(Rebuild::Topology));
+            return Some(Rebuild::Topology);
         }
-        Ok(None)
+        self.stats.resolution_kept += 1;
+        None
     }
 
     /// Builds the timer again from the design its source holds, which renumbers the graph,

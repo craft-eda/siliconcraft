@@ -31,7 +31,7 @@ pub(crate) fn chain() -> (Db, InstId) {
 
 /// [`chain`], and with `floating` an inverter `g4` whose input is on net `n_float`, which
 /// has no driver. Returns `g4` as well.
-fn chain_with(floating: bool) -> ((Db, InstId), Option<InstId>) {
+pub(crate) fn chain_with(floating: bool) -> ((Db, InstId), Option<InstId>) {
     chain_in(common::sky130().clone(), floating)
 }
 

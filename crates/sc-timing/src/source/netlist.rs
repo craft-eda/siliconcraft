@@ -352,6 +352,30 @@ impl NetlistSource {
         true
     }
 
+    /// The objects instance `i` stands for in the design the source holds, with the name a
+    /// lookup finds each by: its cell and its pins. Empty for an instance the source has no
+    /// cell for.
+    pub(crate) fn edit_objects(&self, i: InstId) -> Vec<(QueryKind, ObjRef, String)> {
+        let cell = self.flat.inst_cell.get(i.index()).copied().unwrap_or(NONE);
+        if cell == NONE {
+            return Vec::new();
+        }
+        let mut out = vec![(QueryKind::Cell, ObjRef::Cell(cell), self.inst_name(i.raw()))];
+        for p in self.d.pins_of(i) {
+            let pin = SrcPin(p.raw());
+            if self.leaf_pin(p.raw()).is_some() {
+                out.push((QueryKind::Pin, ObjRef::Pin(pin), self.pin_name(pin)));
+            }
+        }
+        out
+    }
+
+    /// The flat net of design net `n`, with the names a lookup finds it by.
+    pub(crate) fn edit_net(&self, n: NetId) -> Option<(ObjRef, Vec<String>)> {
+        let f = self.flat_net_of(n)?;
+        Some((ObjRef::Net(f), self.all_names(ObjRef::Net(f))))
+    }
+
     /// The number of flat nets.
     pub(crate) fn net_count(&self) -> usize {
         self.flat.net_root.len()

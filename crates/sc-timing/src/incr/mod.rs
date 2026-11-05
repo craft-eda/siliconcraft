@@ -60,6 +60,8 @@ mod cone_tests;
 pub mod dirty;
 pub(crate) mod edit;
 #[cfg(test)]
+mod resolution_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
 use dirty::{Local, Plan, Rebuild, classify};
@@ -107,6 +109,11 @@ pub struct IncrStats {
     pub rebuilds_overflow: u64,
     /// Syncs that patched a topology edit into the graph.
     pub topology: u64,
+    /// Of those: the resolved constraints were kept without resolving them again, since no
+    /// name, removed object or touched net of the edit is in the log of the queries.
+    pub resolution_kept: u64,
+    /// The names of added and removed objects looked up in the log of the queries.
+    pub resolution_names: u64,
     /// Vertices that got their tag slots in the append area.
     pub appended: u64,
     /// Incremental updates that ran a full update of the values because the tags of a vertex
@@ -985,8 +992,46 @@ impl Timer {
         Ok(())
     }
 
+    /// Resolves the constraints again on the graph of this timer and compares with the
+    /// tables a topology edit kept.
+    ///
+    /// # Errors
+    /// `TIM0609` naming the first table that differs; `TIM0108` without a library set.
+    fn check_resolution(&self, snap: &Snapshot) -> Result<(), Diagnostic> {
+        let libs = snap.design.libs.clone().ok_or_else(|| {
+            Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
+        })?;
+        let kinds: Vec<crate::source::PinKind> = self.info.iter().map(|i| i.kind).collect();
+        let differs = |what: &str| {
+            Diagnostic::new(
+                crate::codes::RESOLUTION_KEPT,
+                format!("{what} of the resolved constraints differs from a global resolution"),
+            )
+        };
+        let Ok((mut r, _)) = crate::cons::resolve(
+            &snap.design.constraints,
+            self.src.objects(),
+            &self.graph,
+            &self.lib,
+            Some(&libs),
+            crate::cons::ClockCx {
+                names: self.src.names(),
+                kinds: &kinds,
+            },
+        ) else {
+            return Err(differs("the whole set"));
+        };
+        let _ =
+            crate::cons::clocks::trace(&self.graph, &self.lib, &mut r, self.src.names(), &kinds);
+        match r.first_difference(&self.res) {
+            Some(table) => Err(differs(&format!("the table `{table}`"))),
+            None => Ok(()),
+        }
+    }
+
     /// Compares every value, arc delay and net cache with a full recompute of `snap`.
     fn check_full(&self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
+        self.check_resolution(snap)?;
         let (mut fresh, _) =
             Timer::new_hfn(snap, &self.knobs, &self.wire_knobs, &self.hfn_knobs, job)?;
         fresh.update_full(job)?;

@@ -38,6 +38,7 @@ pub mod clocks;
 mod drc;
 mod ideal;
 mod io;
+pub mod log;
 pub mod paths;
 mod query;
 #[cfg(test)]
@@ -48,6 +49,7 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
+pub use log::QueryLog;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 
@@ -483,9 +485,26 @@ pub fn resolve(
     libs: Option<&LibSet>,
     clk: ClockCx<'_>,
 ) -> Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>> {
+    resolve_logged(cons, src, g, lib, libs, clk).map(|(r, d, _)| (r, d))
+}
+
+/// [`resolve`], and the log of the lookups it made ([`QueryLog`]), which tells a later
+/// topology edit whether the result still holds.
+///
+/// # Errors
+/// As [`resolve`].
+pub fn resolve_logged(
+    cons: &Constraints,
+    src: &dyn ObjectIndex,
+    g: &Graph,
+    lib: &PackedLib,
+    libs: Option<&LibSet>,
+    clk: ClockCx<'_>,
+) -> Result<(Resolved, Vec<Diagnostic>, QueryLog), Vec<Diagnostic>> {
+    let rec = log::Recording::new(src);
     let env = Env {
         cons,
-        src,
+        src: &rec,
         g,
         lib,
         libs,
@@ -507,10 +526,40 @@ pub fn resolve(
     r.exc_index = ExcIndex::build(&r.exceptions, g.vertices(), r.clocks.len());
     r.exc_index.set_unclocked(from);
     let failed = cx.diags.iter().any(|d| d.severity() == Severity::Error);
+    let diags = cx.diags;
     if failed {
-        Err(cx.diags)
+        Err(diags)
     } else {
-        Ok((r, cx.diags))
+        Ok((r, diags, rec.into_log()))
+    }
+}
+
+impl Resolved {
+    /// The name of the first table of `self` that differs from that of `other`, in the order
+    /// of the fields. `None` when they are equal.
+    #[must_use]
+    pub fn first_difference(&self, other: &Resolved) -> Option<&'static str> {
+        macro_rules! tables {
+            ($($f:ident),*) => {
+                $(if self.$f != other.$f { return Some(stringify!($f)); })*
+            };
+        }
+        tables!(
+            clocks,
+            clock_sources,
+            io_delays,
+            port_slew,
+            port_drive,
+            out_load,
+            uncertainty,
+            latency,
+            groups,
+            ideal,
+            drc,
+            exceptions,
+            exc_index
+        );
+        None
     }
 }
 

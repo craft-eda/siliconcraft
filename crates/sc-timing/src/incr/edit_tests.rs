@@ -89,7 +89,7 @@ fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], bulk: bool)
 
 /// Removes the buffer `name`: the pins on its output net move to the net of its input. One
 /// commit.
-fn remove_buf(db: &mut Db, name: &str) {
+pub(crate) fn remove_buf(db: &mut Db, name: &str) {
     let (a, y) = (pin(db, name, "A"), pin(db, name, "X"));
     let (nin, nout) = (net(db, a), net(db, y));
     let snap = db.snapshot();
@@ -130,7 +130,7 @@ fn slacks(t: &mut Timer, names: &[&str]) -> Vec<u64> {
 const PINS: [&str; 4] = ["out0", "out1", "f1/D", "g3/A"];
 
 /// A fresh timer of `db` reads what `t` reads.
-fn assert_fresh(t: &mut Timer, db: &Db) {
+pub(crate) fn assert_fresh(t: &mut Timer, db: &Db) {
     let mut f = timer(db, &TimingKnobs::default());
     assert_eq!(slacks(t, &PINS), slacks(&mut f, &PINS));
 }

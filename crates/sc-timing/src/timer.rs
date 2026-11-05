@@ -31,7 +31,7 @@ use crate::codes::{
     NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
-use crate::cons::{ClockCx, Resolved, resolve};
+use crate::cons::{ClockCx, Resolved};
 use crate::delay::gain::{gain_model, reference_buffer};
 use crate::delay::{
     ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
@@ -85,6 +85,12 @@ pub struct Timer {
     pub(crate) lib: PackedLib,
     pub(crate) graph: Graph,
     pub(crate) res: Resolved,
+    /// The lookups of the resolution of `res` and the objects they returned. Memory: see
+    /// `cons::log`.
+    pub(crate) qlog: crate::cons::QueryLog,
+    /// Tests: keep the resolution after a topology edit whatever the log says.
+    #[cfg(test)]
+    pub(crate) force_keep: bool,
     pub(crate) clk: ClockNet,
     pub(crate) info: Vec<VInfo>,
     pub(crate) loads: Vec<NetLoad>,
@@ -449,8 +455,9 @@ impl Timer {
             names: src.names(),
             kinds: &kinds,
         };
-        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
-            .map_err(|ds| first_error(&ds))?;
+        let (mut res, rd, qlog) =
+            crate::cons::resolve_logged(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
+                .map_err(|ds| first_error(&ds))?;
         diags.extend(rd);
 
         // The clock network, which also makes the waveforms of the generated clocks.
@@ -663,6 +670,9 @@ impl Timer {
             lib,
             graph,
             res,
+            qlog,
+            #[cfg(test)]
+            force_keep: false,
             clk,
             info,
             loads,

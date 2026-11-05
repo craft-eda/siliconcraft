@@ -230,6 +230,8 @@ pub const MOVE_SHAPE: Code = Code::error("TIM0605");
 pub const MOVE_UNUSABLE: Code = Code::error("TIM0606");
 /// A move changes the tags of a vertex, so a cone cannot show it.
 pub const MOVE_TAGS: Code = Code::error("TIM0607");
+/// A topology edit kept a table of the resolved constraints that a global resolution changes.
+pub const RESOLUTION_KEPT: Code = Code::error("TIM0609");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -1332,6 +1334,17 @@ pub const CODES: &[CodeInfo] = &[
                       move cannot be shown. The message names the vertex. Commit the move and \
                       sync the timer, which runs a full update. Severity: error.",
     },
+    CodeInfo {
+        code: RESOLUTION_KEPT,
+        summary: "topology edit kept resolved constraints that changed",
+        explanation: "A topology edit is patched into the graph, and the resolved constraints \
+                      are kept when the names the edit adds or removes match no query, no \
+                      removed object is one a query returned and no touched net is one a \
+                      query returned. With `timing.check_full` the constraints are resolved \
+                      again on the patched graph, and a table differs from the kept one. The \
+                      message names the table. The local check missed a dependence of the \
+                      resolution on the connectivity or on a name. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1374,9 +1387,9 @@ mod tests {
                 "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
                 "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
                 "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
-                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0717"
+                "TIM0609", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
+                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
+                "TIM0714", "TIM0715", "TIM0716", "TIM0717"
             ]
         );
     }
