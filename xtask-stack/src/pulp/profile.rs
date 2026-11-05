@@ -188,6 +188,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             equiv: None,
             kit: super::kit::Kit::Sky130,
             stage_c: synth::StageC::Full,
+            extra_sets: Vec::new(),
             profile: Some(Profile {
                 tools: tools.clone(),
                 sc,

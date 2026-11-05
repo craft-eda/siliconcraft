@@ -234,6 +234,8 @@ pub(crate) struct Options {
     pub kit: Kit,
     /// What the flow does about the design rules and the high-fanout nets.
     pub stage_c: StageC,
+    /// Knobs for the steps (`--set NAME=VALUE`); a run with them is not recorded.
+    pub extra_sets: Vec<String>,
 }
 
 impl Options {
@@ -1451,7 +1453,10 @@ fn outcomes(rows: &[StepRow], codes: &BTreeMap<String, String>) -> BTreeMap<Stri
 /// The folder of the variant with its flow file, and the `--set` arguments.
 fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     let stage = (env.o.stage_c == StageC::Full).then_some(env.stage_c_kit);
-    let sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
+    let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
+    for x in &env.o.extra_sets {
+        sets.extend(["--set".to_owned(), x.clone()]);
+    }
     let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
     let dir = env.pkg.join(family).join("variants").join(name);
     let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
@@ -1476,6 +1481,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     };
     let flow = flow_text(&job, env.sclibs, &back_steps(&sdc, equiv, env.o.stage_c)?)?;
     std::fs::write(work.join("flow.toml"), flow)?;
+    std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     Ok((work, sets))
 }
 
@@ -1714,16 +1720,19 @@ fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
     reason = "the sweep set-up and the result file in one place"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
-    let pkg = super::package()?;
-    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-    if generate(&pkg)? != m {
-        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
-    }
     // Checked before the sweep, which takes long.
+    if o.record && !o.extra_sets.is_empty() {
+        bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
     if o.record && o.stage_c != StageC::Full {
         bail!(
             "--record needs --stage-c full: the other modes are measurements of the cost of stage C"
         );
+    }
+    let pkg = super::package()?;
+    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+    if generate(&pkg)? != m {
+        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
     }
     let out_dir = output_dir(root, o.dry, o.record)?;
     let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
@@ -2173,6 +2182,7 @@ mod tests {
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Off,
+            extra_sets: Vec::new(),
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2288,6 +2298,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Off,
+            extra_sets: Vec::new(),
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2384,6 +2395,30 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let peak = peak.load(Ordering::SeqCst);
         assert!((2..=3).contains(&peak), "peak {peak}");
         assert_eq!(run_parallel(0, 4, |i| i, |_| {}), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_recorded_run_takes_no_extra_knobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 10,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: false,
+            record: true,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            stage_c: StageC::Full,
+            extra_sets: vec!["opt.buffer.punch=false".into()],
+        };
+        let err = run(tmp.path(), &o).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("--record does not take --set"), "{text}");
     }
 
     #[test]
@@ -2744,6 +2779,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             equiv: None,
             kit: Kit::Sky130,
             stage_c: StageC::Off,
+            extra_sets: Vec::new(),
         };
         let areas = BTreeMap::new();
         let env = Env {

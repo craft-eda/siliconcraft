@@ -127,6 +127,10 @@ pub enum Action {
         /// C, the baseline of the cost of the copies).
         #[arg(long, value_enum, default_value = "full")]
         stage_c: synth::StageC,
+        /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
+        /// the harness. For experiments: the result is not recorded (`--record` is refused).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
     },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
@@ -190,6 +194,10 @@ pub(crate) fn package() -> Result<PathBuf> {
 }
 
 /// Runs an action.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one arm per action; the arms only pass their options on"
+)]
 pub fn run(root: &Path, action: &Action) -> Result<()> {
     if !matches!(action, Action::Manifest { .. }) {
         proctree::ensure_supported()?;
@@ -232,6 +240,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             equiv_engine,
             kit,
             stage_c,
+            set,
         } => synth::run(
             root,
             &synth::Options {
@@ -258,6 +267,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 },
                 kit: *kit,
                 stage_c: *stage_c,
+                extra_sets: set.clone(),
             },
         )
         .map(|_| ()),
