@@ -63,6 +63,8 @@ mod cone_tests;
 pub mod dirty;
 pub(crate) mod edit;
 #[cfg(test)]
+mod forward_tests;
+#[cfg(test)]
 mod local_tests;
 #[cfg(test)]
 mod resolution_tests;
@@ -393,6 +395,38 @@ impl Timer {
             self.pending.notes = false;
         }
         self.settle_cone_check(job)
+    }
+
+    /// Brings the arrivals and slews to the end of the forward frontier and the time borrowing
+    /// of latches, and stops there: no required time and no endpoint check is computed, so the
+    /// backward frontier stays pending for [`Timer::update`]. The design-rule check and the
+    /// repair queries (`net_limits`, `net_stage`) read nothing else. A stale timer runs a full
+    /// update of the values.
+    ///
+    /// A latch makes the forward pass run to the end on every call after a change, since its
+    /// borrow reads arrivals at any level.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job; the errors of [`Timer::update_full`]; the error of
+    /// the last sync when it failed.
+    pub fn forward_ready(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        self.usable()?;
+        if self.stale {
+            return self.update_values(job);
+        }
+        self.forward_all(job)
+    }
+
+    /// Whether some arrival or slew is not up to date: the timer is stale or failed, or the
+    /// forward frontier, the borrow of latches or the check of the tag IDs is pending. The
+    /// `&self` readers of arrivals and slews assert that this is false.
+    #[must_use]
+    pub fn forward_pending(&self) -> bool {
+        self.stale
+            || self.failed.is_some()
+            || !self.pending.fwd.is_empty()
+            || self.pending.tag_check
+            || (self.pending.latches && !self.latches.is_empty())
     }
 
     /// Marks the load, the wire model and every vertex of every net, as a bulk placement

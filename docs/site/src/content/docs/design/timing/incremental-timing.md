@@ -86,6 +86,7 @@ The marked vertices are the dirty frontier, an ordered set of `(level, vertex)` 
 
 - `arrival` and `slew` of a vertex run the forward propagation up to the level of the vertex;
 - `required` and `slack` of a vertex run the forward propagation to the end, compute the checks of the marked endpoints again, and run the backward propagation from the highest level down to the level of the vertex;
+- `design_rules` and the repair queries (`net_limits`, `net_stage`) read arrivals and slews only: `forward_ready` runs the forward propagation to the end, and with latches the time borrowing, and computes no endpoint check and no required time; the backward frontier stays pending for the next full read. The `&self` queries assert in a debug build that no forward work is pending (`forward_pending`);
 - every other reader (`wns_tns`, `summary`, paths, `values`, `tags`, `notes`, `update`) runs everything to the end and then makes the notes again, so the arrays, the tags and the notes it gives are all of the current epoch.
 
 A level's work is charged to the job before it leaves the frontier, so a spent budget (`KRN0002`) or a cancelled job (`KRN0003`) loses no pending work: the next update starts at that level. A full update marks the state stale until it ends, so an error inside it leaves a state that the next read builds again.

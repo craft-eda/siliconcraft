@@ -276,6 +276,10 @@ fn a_layer_with_neither_source_stays_tim0403() {
 }
 
 #[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "t a timer, s its snapshot, p the parasitics"
+)]
 fn the_range_of_the_rc_rows_leaves_pad_out() {
     // M1 to M9, the layers the parameter names (the range the bench kit sets).
     let (t, snap) = timer(with_rc(), &["M1", "M9"], &[]).unwrap();

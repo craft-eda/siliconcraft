@@ -89,9 +89,14 @@ pub struct NetStage {
 
 impl Timer {
     /// The driver and the sinks of net `n` of the graph, as a stage, at the positions of
-    /// `placement`. `None` when nothing drives the net.
+    /// `placement`. `None` when nothing drives the net. A debug build asserts that no forward
+    /// work is pending: run [`Timer::forward_ready`] first.
     #[must_use]
     pub fn net_stage(&self, n: u32, placement: &dyn PlacementView) -> Option<NetStage> {
+        debug_assert!(
+            !self.forward_pending(),
+            "net_stage: forward work pending, call forward_ready first"
+        );
         let placed = Placed::of(placement);
         let d = self.graph.nets.driver[n as usize];
         if d == crate::graph::NONE {

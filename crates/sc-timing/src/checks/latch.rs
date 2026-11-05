@@ -448,4 +448,4 @@ pub fn behind(graph: &Graph, latches: &[Latch], unsettled: &[u32], ep_of: &[u32]
 
 #[cfg(test)]
 #[path = "latch_tests.rs"]
-mod tests;
+pub(crate) mod tests;

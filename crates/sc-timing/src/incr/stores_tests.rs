@@ -20,7 +20,7 @@ use crate::para::Estimator;
 use crate::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
 /// Steiner wires, `timing.check_full` on, the spare fraction and overflow bound given.
-fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
+pub(super) fn knobs(spare: f64, rebuild: f64) -> TimingKnobs {
     TimingKnobs {
         wire: "steiner".to_owned(),
         check_full: true,
@@ -40,7 +40,7 @@ fn wire() -> WireKnobs {
 }
 
 /// The trial placement of the chain: each instance at its own place, an I/O pin per port.
-fn overlay(db: &Db) -> PlacementOverlay {
+pub(super) fn overlay(db: &Db) -> PlacementOverlay {
     overlay_at(db, |k| Point {
         x: 10_000 + 15_000 * k,
         y: 2_720 * (k % 3),
@@ -82,19 +82,24 @@ fn overlay_at(db: &Db, at: impl Fn(i32) -> Point) -> PlacementOverlay {
 }
 
 /// The chain, its overlay, an estimator and a timer of all three, up to date.
-fn stores(spare: f64, rebuild: f64) -> (Db, PlacementOverlay, Estimator, Timer) {
+pub(super) fn stores(spare: f64, rebuild: f64) -> (Db, PlacementOverlay, Estimator, Timer) {
+    stores_with(&knobs(spare, rebuild))
+}
+
+/// As [`stores`] with the knobs `k`.
+pub(super) fn stores_with(k: &TimingKnobs) -> (Db, PlacementOverlay, Estimator, Timer) {
     let (db, _) = chain();
     let o = overlay(&db);
     let mut p = Estimator::new();
     let job = Job::new(None);
-    let (mut t, _) = Timer::from_db(&db, &o, &mut p, &knobs(spare, rebuild), &wire(), &job)
-        .unwrap_or_else(|d| panic!("{d:?}"));
+    let (mut t, _) =
+        Timer::from_db(&db, &o, &mut p, k, &wire(), &job).unwrap_or_else(|d| panic!("{d:?}"));
     t.update(&job).unwrap();
     (db, o, p, t)
 }
 
 /// A fresh timer of `db` at `o` with a fresh estimator and the fanout fallback `ff`.
-fn fresh(db: &Db, o: &dyn PlacementView, ff: Option<f64>) -> Timer {
+pub(super) fn fresh(db: &Db, o: &dyn PlacementView, ff: Option<f64>) -> Timer {
     let snap = db.snapshot();
     let k = TimingKnobs {
         check_full: false,
@@ -167,7 +172,7 @@ fn assert_fresh(t: &mut Timer, db: &Db, o: &dyn PlacementView, ff: Option<f64>) 
     assert_eq!(readout(t), readout(&mut f));
 }
 
-fn sync(t: &mut Timer, db: &Db, o: &dyn PlacementView, p: &mut Estimator) {
+pub(super) fn sync(t: &mut Timer, db: &Db, o: &dyn PlacementView, p: &mut Estimator) {
     t.sync(db, o, p, &Job::new(None))
         .unwrap_or_else(|d| panic!("{d:?}"));
 }

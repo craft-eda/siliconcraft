@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::PathClass;
+use sc_kernel::Job;
 
 use crate::codes::{
     DRC_ASSUMED_FANOUT_LOAD, DRC_CAP_ON, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED, DRC_CONSTANT_SKIPPED,
@@ -513,12 +514,17 @@ impl Timer {
     /// The limits that apply to net `n` of the graph: the SDC limits (pin, clock and design
     /// scope) and the Liberty limits of its driver pin and its sink pins, resolved once. The
     /// timer must be up to date (a clock-scoped limit with `-data_path` reads the tags at the
-    /// pin), so run it before a parallel phase, never inside one. `None` when the net has no
-    /// driver.
+    /// pin), so run [`Timer::forward_ready`] (or [`Timer::update`]) before a parallel phase,
+    /// never inside one; a debug build asserts that no forward work is pending. `None` when the
+    /// net has no driver.
     ///
     /// [`Timer::design_rules`] is made from this function, so a limit has one resolution.
     #[must_use]
     pub fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
+        debug_assert!(
+            !self.forward_pending(),
+            "net_limits: forward work pending, call forward_ready first"
+        );
         let d = self.graph.nets.driver[n as usize];
         if d == NONE {
             return None;
@@ -652,11 +658,13 @@ impl Timer {
         rep.records.extend(worst);
     }
 
-    /// Checks the design rules of the nets `nets`.
+    /// Checks the design rules of the nets `nets`. It reads arrivals and slews only, so it runs
+    /// the forward frontier to the end ([`Timer::forward_ready`]) and leaves the backward one
+    /// pending.
     ///
     /// # Errors
     /// `TIM0717` for a timer built with the cap of high-fanout nets on; the errors of the
-    /// update (`ensure`).
+    /// update ([`Timer::forward_ready`]).
     pub fn design_rules(&mut self, nets: DrcNets) -> Result<DrcReport, Diagnostic> {
         if self.hfn.is_some() {
             return Err(Diagnostic::new(
@@ -665,7 +673,7 @@ impl Timer {
                  net has capped slews and no wire model",
             ));
         }
-        self.ensure()?;
+        self.forward_ready(&Job::new(None))?;
         let ix = self.drc_index();
         let mut rep = DrcReport::default();
         for n in 0..self.graph.nets.driver.len() {

@@ -190,6 +190,10 @@ impl Source<'_> {
         ix: &sc_timing::drc::DrcIndex<'_>,
         flat: u32,
     ) -> Result<NetJob, Skip> {
+        debug_assert!(
+            !self.timer.forward_pending(),
+            "classify: forward work pending, call forward_ready first"
+        );
         match self.timer.net_kind(flat) {
             NetKind::NoDriver => return Err(Skip::Shape),
             NetKind::Ideal => return Err(Skip::Ideal),

@@ -68,6 +68,11 @@ const PIPELINE_PORTS: Ports<'static> = &[
     ("dout", PortDir::Output, "n_q3"),
 ];
 
+/// The two-phase pipeline with borrowing latches, up to date.
+pub(crate) fn pipeline() -> Timer {
+    timer(&design(PIPELINE, PIPELINE_PORTS), &pipeline_sdc()).0
+}
+
 fn pipeline_sdc() -> String {
     format!(
         "{CLOCKS}set_input_delay 800 -clock p2 [get_ports din]\n\
