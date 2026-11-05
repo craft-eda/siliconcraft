@@ -5,6 +5,7 @@
 //! - `codes`: the `TIM` diagnostic codes.
 //! - `delay`: the packed library and the estimate and correlate delay modes.
 //! - `wire`: net wiring: the unit-RC model, Elmore delay, the pi model and the effective-capacitance driver model.
+//! - `para`: the parasitics estimator: a net specification in, the wire model of the net out.
 //! - `source`: the [`TimingSource`] contract and the netlist source.
 //! - `graph`: the levelised pin graph and the arrays of values.
 //! - `cons`: the stored constraints resolved against a source: clocks, I/O delays, loads and
@@ -32,6 +33,7 @@ pub mod hfn;
 mod ideal_tests;
 pub mod incr;
 pub mod knobs;
+pub mod para;
 pub mod path;
 pub mod prop;
 pub mod report;

@@ -13,7 +13,6 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
 use sc_kernel::try_map;
 
 use super::VInfo;
@@ -21,31 +20,14 @@ use crate::cons::Resolved;
 use crate::cons::clocks::ClockNet;
 use crate::delay::PackedLib;
 use crate::graph::{Graph, NONE};
+use crate::para::{self, NetSpec, ParaEnv, net_parasitics};
 use crate::source::{Names, SrcPin, TimingSource};
 use crate::types::{El, Rf, VertexId};
-use crate::wire::elmore::{RcTree, elmore};
-use crate::wire::pi::{Pi, pi_model};
+use crate::wire::NetPin;
 use crate::wire::unit_rc::UnitRc;
-use crate::wire::{Fallback, NetPin, located_pins};
-use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
+use sc_steiner::{Lut, SteinerKnobs};
 
-/// The wire model of one net.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NetWire {
-    /// The pi model of the whole net by the edge at the sinks.
-    pub pi: [Pi; 2],
-    /// The Elmore delay in ps of each sink by the edge at the sinks, in sink order.
-    pub elmore: [Vec<f64>; 2],
-}
-
-/// The wire models of all nets. A net without a driver or without sinks has none.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WireModel {
-    /// By net.
-    pub nets: Vec<Option<NetWire>>,
-    /// The pi models that were not usable: the net and the reason, in net order.
-    pub fallbacks: Vec<(u32, Fallback)>,
-}
+pub use crate::para::{HypoPin, NetParasitics, NetWire, Parasitics, WireModel};
 
 impl WireIn<'_> {
     /// The unit RC of the net that driver vertex `driver` drives: the clock estimate for a
@@ -53,15 +35,19 @@ impl WireIn<'_> {
     /// (A net of the clock network that carries no data is ideal and has no wire model; the
     /// members that launch data, such as the register outputs behind a generated clock, have
     /// one.)
-    ///
-    /// # Errors
-    /// `TIM0403` or `TIM0408` for the clock estimate, when it is the one in use and its
-    /// layers cannot give a unit RC.
-    fn unit_of(&self, driver: u32) -> Result<&UnitRc, Diagnostic> {
-        if self.clk.is_member(VertexId(driver)) {
-            self.clock_unit.as_ref().map_err(Clone::clone)
-        } else {
-            Ok(self.unit)
+    fn uses_clock_unit(&self, driver: u32) -> bool {
+        self.clk.is_member(VertexId(driver))
+    }
+
+    /// What the parasitics estimator reads besides the spec of a net.
+    #[must_use]
+    pub fn env(&self) -> ParaEnv<'_> {
+        ParaEnv {
+            unit: self.unit,
+            clock_unit: self.clock_unit,
+            dbu_per_um: self.dbu_per_um,
+            knobs: self.knobs,
+            lut: self.lut,
         }
     }
 }
@@ -108,26 +94,8 @@ pub fn any_placed(graph: &Graph, src: &dyn TimingSource) -> bool {
 /// # Errors
 /// `TIM0401` for the lowest net that has a pin without a location.
 pub fn build(w: &WireIn<'_>) -> Result<WireModel, Diagnostic> {
-    let nets: Vec<u32> =
-        (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
-    let built = try_map(&nets, |_, &n| one_net(w, n))?;
-    let mut fallbacks = Vec::new();
-    let mut out = Vec::with_capacity(built.len());
-    for (n, b) in built.into_iter().enumerate() {
-        match b {
-            Some((nw, fb)) => {
-                for f in fb {
-                    fallbacks.push((u32::try_from(n).unwrap_or(NONE), f));
-                }
-                out.push(Some(nw));
-            }
-            None => out.push(None),
-        }
-    }
-    Ok(WireModel {
-        nets: out,
-        fallbacks,
-    })
+    let count = u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX);
+    WireModel::build(&w.env(), count, |n| spec_of(w, n))
 }
 
 /// What the wire model of a timer keeps to build the model of a net again.
@@ -149,35 +117,14 @@ pub struct WireCtx {
 /// # Errors
 /// `TIM0401` for the lowest of `nets` that has a pin without a location.
 pub fn rebuild_nets(w: &WireIn<'_>, model: &mut WireModel, nets: &[u32]) -> Result<(), Diagnostic> {
-    let built = try_map(nets, |_, &n| one_net(w, n))?;
-    let mut fallbacks: Vec<(u32, Fallback)> = model
-        .fallbacks
-        .iter()
-        .filter(|(n, _)| nets.binary_search(n).is_err())
-        .copied()
-        .collect();
-    for (&n, b) in nets.iter().zip(built) {
-        model.nets[n as usize] = match b {
-            Some((nw, fb)) => {
-                fallbacks.extend(fb.into_iter().map(|f| (n, f)));
-                Some(nw)
-            }
-            None => None,
-        };
-    }
-    // A stable sort keeps the order of the fallbacks of one net.
-    fallbacks.sort_by_key(|f| f.0);
-    model.fallbacks = fallbacks;
-    Ok(())
+    model.rebuild(&w.env(), nets, |n| spec_of(w, n))
 }
 
-/// The Steiner tree of net `n`, with the driver vertex as tree node 0 and the sinks, in sink
-/// order, as the nodes after it. `None` for a net that has no wire model: no driver, no sink,
-/// or a net of the clock network.
-///
-/// # Errors
-/// `TIM0401` when a pin of the net has no location.
-fn net_tree(w: &WireIn<'_>, n: u32) -> Result<Option<Tree>, Diagnostic> {
+/// What the estimator is told about net `n`: the driver and the sinks in sink order with their
+/// locations, the sink capacitances and the unit RC class. `None` for a net that has no wire
+/// model: no driver, no sink, a net of the clock network or an ideal data net, or a capped
+/// high-fanout net.
+fn spec_of(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
     let g = w.graph;
     let driver = g.nets.driver[n as usize];
     let sinks = g.nets.sinks.row(n as usize);
@@ -187,10 +134,9 @@ fn net_tree(w: &WireIn<'_>, n: u32) -> Result<Option<Tree>, Diagnostic> {
         || w.clk.in_ideal_net(VertexId(driver))
         || w.hfn.is_some_and(|h| h.caps(g, w.clk, n as usize))
     {
-        return Ok(None);
+        return None;
     }
     let pin_of = |v: u32| -> SrcPin { g.vertex_src[v as usize] };
-    let net_name = w.names.net(g.nets.name_id[n as usize]);
     let pins: Vec<NetPin> = std::iter::once(driver)
         .chain(sinks.iter().copied())
         .map(|v| NetPin {
@@ -199,36 +145,12 @@ fn net_tree(w: &WireIn<'_>, n: u32) -> Result<Option<Tree>, Diagnostic> {
             name: w.names.pin(pin_of(v)),
         })
         .collect();
-    let located: Vec<(Point, u32)> = located_pins(&net_name, &pins)?;
-    Ok(Some(steiner(&located, &w.knobs, w.lut)))
-}
-
-/// The wiring of one net as the wire model builds it, for a parasitics writer.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NetParasitics {
-    /// The net index.
-    pub net: u32,
-    /// The driver vertex, then the sink vertices in sink order: tree node `i` below
-    /// `pins.len()` is `pins[i]`; the nodes after them are Steiner points.
-    pub pins: Vec<VertexId>,
-    /// The Steiner tree, in DBU.
-    pub tree: Tree,
-    /// The RC tree of `tree` without pin capacitances: `c` is the wire capacitance at each
-    /// node, half of each incident edge.
-    pub rc: RcTree,
-}
-
-/// The wiring of all nets of a wire model, from [`crate::Timer::net_parasitics`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct Parasitics {
-    /// The unit RC of the signal wires.
-    pub unit: UnitRc,
-    /// The unit RC of the wires of the clock network, when it can be made.
-    pub clock_unit: Option<UnitRc>,
-    /// Database units per micron, for the tree coordinates.
-    pub dbu_per_um: f64,
-    /// The nets that have a wire model, in net order.
-    pub nets: Vec<NetParasitics>,
+    Some(NetSpec {
+        name: w.names.net(g.nets.name_id[n as usize]),
+        pins,
+        sink_caps: Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect()),
+        clock_unit: w.uses_clock_unit(driver),
+    })
 }
 
 /// The wiring of every net that has a wire model, in net order: the trees and the unit RC
@@ -239,8 +161,9 @@ pub struct Parasitics {
 pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
     let nets: Vec<u32> =
         (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
+    let env = w.env();
     let built = try_map(&nets, |_, &n| {
-        let Some(tree) = net_tree(w, n)? else {
+        let Some(spec) = spec_of(w, n) else {
             return Ok(None);
         };
         let g = w.graph;
@@ -248,36 +171,9 @@ pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
             .chain(g.nets.sinks.row(n as usize).iter().copied())
             .map(VertexId)
             .collect();
-        let rc = RcTree::build(
-            &tree,
-            w.unit_of(g.nets.driver[n as usize])?,
-            w.dbu_per_um,
-            &[],
-        );
-        Ok(Some(NetParasitics {
-            net: n,
-            pins,
-            tree,
-            rc,
-        }))
+        net_parasitics(&env, n, &spec, pins).map(Some)
     })?;
     Ok(built.into_iter().flatten().collect())
-}
-
-fn one_net(w: &WireIn<'_>, n: u32) -> Result<Option<(NetWire, Vec<Fallback>)>, Diagnostic> {
-    let g = w.graph;
-    let sinks = g.nets.sinks.row(n as usize);
-    let Some(tree) = net_tree(w, n)? else {
-        return Ok(None);
-    };
-    let caps: [Vec<f64>; 2] =
-        Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect());
-    Ok(Some(wire_of_tree(
-        w,
-        w.unit_of(g.nets.driver[n as usize])?,
-        &tree,
-        &caps,
-    )))
 }
 
 /// The capacitance sink vertex `s` puts on its net by edge at the sinks, in fF: the input
@@ -295,48 +191,6 @@ pub fn sink_caps(w: &WireIn<'_>, s: u32) -> [f64; 2] {
     })
 }
 
-/// The pi model and the Elmore delays of the sinks of `tree`, whose sink capacitances by edge
-/// at the sinks are `caps` (in sink order).
-fn wire_of_tree(
-    w: &WireIn<'_>,
-    unit: &UnitRc,
-    tree: &Tree,
-    caps: &[Vec<f64>; 2],
-) -> (NetWire, Vec<Fallback>) {
-    let mut fallbacks = Vec::new();
-    let mut pi = [Pi::lumped(0.0); 2];
-    let mut el = [Vec::new(), Vec::new()];
-    for rf in Rf::ALL {
-        let mut cs = vec![0.0];
-        cs.extend_from_slice(&caps[rf.idx()]);
-        let rc = RcTree::build(tree, unit, w.dbu_per_um, &cs);
-        let (p, fb) = pi_model(&rc);
-        if let Some(f) = fb {
-            fallbacks.push(f);
-        }
-        pi[rf.idx()] = p;
-        let delays = elmore(&rc);
-        el[rf.idx()] = (0..caps[rf.idx()].len())
-            .map(|s| delays[rc.node[s + 1] as usize])
-            .collect();
-    }
-    (NetWire { pi, elmore: el }, fallbacks)
-}
-
-/// A pin of a net that does not exist in the graph: where it is, a number that orders it among
-/// the pins of its net, its name for messages and its capacitance by edge at the sinks (0 for
-/// a driver).
-pub struct HypoPin {
-    /// Where the pin is.
-    pub at: Option<Point>,
-    /// The ID that breaks ties among the pins of the tree.
-    pub id: u32,
-    /// The name, for the message of an unplaced pin.
-    pub name: String,
-    /// The capacitance of the pin by edge, in fF.
-    pub cap: [f64; 2],
-}
-
 /// The wire model of a net that is not in the graph: the driver `drv` and the sinks `sinks`,
 /// in the order the model gives their Elmore delays.
 ///
@@ -347,17 +201,6 @@ pub fn hypothetical_net(
     name: &str,
     drv: &HypoPin,
     sinks: &[HypoPin],
-) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
-    let pins: Vec<NetPin> = std::iter::once(drv)
-        .chain(sinks)
-        .map(|p| NetPin {
-            at: p.at,
-            id: p.id,
-            name: p.name.clone(),
-        })
-        .collect();
-    let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
-    let tree = steiner(&located, &w.knobs, w.lut);
-    let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
-    Ok(wire_of_tree(w, w.unit, &tree, &caps))
+) -> Result<(NetWire, Vec<crate::wire::Fallback>), Diagnostic> {
+    para::hypothetical_net(&w.env(), name, drv, sinks)
 }

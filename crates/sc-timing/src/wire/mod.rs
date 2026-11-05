@@ -139,7 +139,7 @@ impl FallbackLog {
 }
 
 /// A pin of a net for the tree builder: its location if placed, its ID and its name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NetPin {
     /// The location, `None` for a pin that is not placed.
     pub at: Option<Point>,
@@ -166,7 +166,7 @@ pub fn require_placed(placed: bool) -> Result<(), Diagnostic> {
 
 /// The tree builder parameters of the timing knobs.
 #[must_use]
-pub fn steiner_knobs(k: &crate::TimingKnobs) -> sc_steiner::SteinerKnobs {
+pub fn steiner_knobs(k: &crate::knobs::TimingKnobs) -> sc_steiner::SteinerKnobs {
     sc_steiner::SteinerKnobs::new(
         usize::try_from(k.pd_degree).unwrap_or(usize::MAX),
         k.pd_alpha,

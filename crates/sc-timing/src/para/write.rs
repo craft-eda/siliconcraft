@@ -1,0 +1,58 @@
+//! The trees as the wire model builds them, for a parasitics writer.
+
+use sc_api::diag::Diagnostic;
+use sc_steiner::Tree;
+
+use super::{NetSpec, ParaEnv, net_tree};
+use crate::types::VertexId;
+use crate::wire::elmore::RcTree;
+use crate::wire::unit_rc::UnitRc;
+
+/// The wiring of one net as the wire model builds it, for a parasitics writer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetParasitics {
+    /// The net index.
+    pub net: u32,
+    /// The driver vertex, then the sink vertices in sink order: tree node `i` below
+    /// `pins.len()` is `pins[i]`; the nodes after them are Steiner points.
+    pub pins: Vec<VertexId>,
+    /// The Steiner tree, in DBU.
+    pub tree: Tree,
+    /// The RC tree of `tree` without pin capacitances: `c` is the wire capacitance at each
+    /// node, half of each incident edge.
+    pub rc: RcTree,
+}
+
+/// The wiring of all nets of a wire model, from [`crate::Timer::net_parasitics`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parasitics {
+    /// The unit RC of the signal wires.
+    pub unit: UnitRc,
+    /// The unit RC of the wires of the clock network, when it can be made.
+    pub clock_unit: Option<UnitRc>,
+    /// Database units per micron, for the tree coordinates.
+    pub dbu_per_um: f64,
+    /// The nets that have a wire model, in net order.
+    pub nets: Vec<NetParasitics>,
+}
+
+/// The wiring of net `net`, whose spec is `spec` and whose pins (driver first) are `pins`: the
+/// tree and its RC tree without pin capacitances.
+///
+/// # Errors
+/// `TIM0401` for a pin without a location, then the unit RC error.
+pub fn net_parasitics(
+    env: &ParaEnv<'_>,
+    net: u32,
+    spec: &NetSpec,
+    pins: Vec<VertexId>,
+) -> Result<NetParasitics, Diagnostic> {
+    let tree = net_tree(env, spec)?;
+    let rc = RcTree::build(&tree, env.unit_of(spec.clock_unit)?, env.dbu_per_um, &[]);
+    Ok(NetParasitics {
+        net,
+        pins,
+        tree,
+        rc,
+    })
+}
