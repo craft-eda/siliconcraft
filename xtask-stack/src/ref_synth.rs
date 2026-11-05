@@ -47,6 +47,15 @@ pub struct Library {
     pub tielo: Cell,
     pub driving_cell: String,
     pub load_ff: f64,
+    /// The buffers of stage C (`opt.buffers`) in the corpus flow.
+    #[serde(default)]
+    pub buffers: Vec<String>,
+    /// The row site of the trial placement of stage C (`synth.wire.site`).
+    #[serde(default)]
+    pub site: Option<String>,
+    /// The layer of the I/O pins of that trial placement (`synth.wire.io_layer`).
+    #[serde(default)]
+    pub io_layer: Option<String>,
 }
 
 /// The source of a design in a frontend corpus manifest (`bench/frontend/*.toml`).

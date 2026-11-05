@@ -63,6 +63,15 @@ pub(crate) struct KitEntry {
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
+    /// The buffers of stage C (`opt.buffers`).
+    #[serde(default)]
+    pub buffers: Vec<String>,
+    /// The row site of the trial placement of stage C (`synth.wire.site`).
+    #[serde(default)]
+    pub site: Option<String>,
+    /// The layer of the I/O pins of that trial placement (`synth.wire.io_layer`).
+    #[serde(default)]
+    pub io_layer: Option<String>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -120,6 +129,51 @@ struct KitTable {
     kit: BTreeMap<String, KitEntry>,
 }
 
+/// The knobs of stage C that depend on the kit: the buffers it may insert and the site and the
+/// I/O pin layer of its trial placement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StageCKit {
+    pub buffers: Vec<String>,
+    pub site: String,
+    pub io_layer: String,
+}
+
+impl StageCKit {
+    /// The kit data of the configuration; a missing field is an error (no silent default).
+    pub(crate) fn new(
+        kit: &str,
+        buffers: &[String],
+        site: Option<&str>,
+        io_layer: Option<&str>,
+    ) -> Result<StageCKit> {
+        let miss = |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for stage C");
+        if buffers.is_empty() {
+            return Err(miss("`buffers`"));
+        }
+        Ok(StageCKit {
+            buffers: buffers.to_vec(),
+            site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
+            io_layer: io_layer.ok_or_else(|| miss("`io_layer`"))?.to_owned(),
+        })
+    }
+
+    /// The `--set` arguments of the three knobs.
+    pub(crate) fn sets(&self) -> Result<Vec<String>> {
+        let one = |name: &str, v: String| ["--set".to_owned(), format!("{name}={v}")];
+        let mut out = Vec::new();
+        out.extend(one("opt.buffers", serde_json::to_string(&self.buffers)?));
+        out.extend(one(
+            "synth.wire.site",
+            serde_json::to_string(&[&self.site])?,
+        ));
+        out.extend(one(
+            "synth.wire.io_layer",
+            serde_json::to_string(&[&self.io_layer])?,
+        ));
+        Ok(out)
+    }
+}
+
 /// The files of a kit, ready for a sweep.
 pub(crate) struct KitFiles {
     pub libertys: Vec<PathBuf>,
@@ -128,6 +182,7 @@ pub(crate) struct KitFiles {
     /// `+`.
     pub library: String,
     pub dont_use: Vec<String>,
+    pub stage_c: StageCKit,
 }
 
 fn env_dir(var: &str) -> Result<PathBuf> {
@@ -170,6 +225,12 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 libertys: vec![liberty],
                 sclibs: vec![sclib],
                 dont_use: lib.dont_use.clone(),
+                stage_c: StageCKit::new(
+                    "sky130_hd",
+                    &lib.buffers,
+                    lib.site.as_deref(),
+                    lib.io_layer.as_deref(),
+                )?,
             })
         }
         Kit::Asap7 => {
@@ -198,6 +259,12 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                     .join("+"),
                 libertys,
                 sclibs,
+                stage_c: StageCKit::new(
+                    "asap7",
+                    &e.buffers,
+                    e.site.as_deref(),
+                    e.io_layer.as_deref(),
+                )?,
                 dont_use: e.dont_use,
             })
         }
@@ -264,6 +331,39 @@ mod tests {
     }
 
     #[test]
+    fn the_sky130_library_has_its_stage_c_knobs() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let cfg: Config = toml::from_str(&text).unwrap();
+        let lib = &cfg.library["sky130_hd"];
+        let c = StageCKit::new(
+            "sky130_hd",
+            &lib.buffers,
+            lib.site.as_deref(),
+            lib.io_layer.as_deref(),
+        )
+        .unwrap();
+        assert_eq!((c.site.as_str(), c.io_layer.as_str()), ("unithd", "met2"));
+        assert_eq!(c.buffers.len(), 7);
+        let sets = c.sets().unwrap();
+        assert_eq!(
+            sets[1],
+            r#"opt.buffers=["sky130_fd_sc_hd__buf_1","sky130_fd_sc_hd__buf_2","sky130_fd_sc_hd__buf_4","sky130_fd_sc_hd__buf_6","sky130_fd_sc_hd__buf_8","sky130_fd_sc_hd__buf_12","sky130_fd_sc_hd__buf_16"]"#
+        );
+        assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
+        assert_eq!(sets[5], r#"synth.wire.io_layer=["met2"]"#);
+    }
+
+    #[test]
+    fn a_kit_without_stage_c_data_is_refused() {
+        let err = StageCKit::new("k", &[], Some("s"), Some("l")).unwrap_err();
+        assert!(format!("{err}").contains("no `buffers`"), "{err}");
+        let err = StageCKit::new("k", &["b".into()], None, Some("l")).unwrap_err();
+        assert!(format!("{err}").contains("no `site`"), "{err}");
+        let err = StageCKit::new("k", &["b".into()], Some("s"), None).unwrap_err();
+        assert!(format!("{err}").contains("no `io_layer`"), "{err}");
+    }
+
+    #[test]
     fn the_asap7_entry_of_the_configuration_is_read() {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         let e = entry(&text, "asap7").unwrap();
@@ -272,6 +372,28 @@ mod tests {
         // The integrated clock gates stay usable: no pattern names them.
         assert!(e.dont_use.iter().all(|p| !p.starts_with("ICG")));
         assert!(entry(&text, "gt2n").is_err());
+        let c = StageCKit::new(
+            "asap7",
+            &e.buffers,
+            e.site.as_deref(),
+            e.io_layer.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(
+            (c.site.as_str(), c.io_layer.as_str()),
+            ("asap7sc7p5t", "M4")
+        );
+        assert!(
+            c.buffers
+                .iter()
+                .all(|b| b.starts_with("BUFx") && b.ends_with("_ASAP7_75t_R"))
+        );
+        // The dont_use patterns keep none of the buffers out.
+        assert!(
+            c.buffers
+                .iter()
+                .all(|b| !b.contains("x1p") && !b.contains("xp"))
+        );
         // The wire RC is that of setRC.tcl at 64939f3: nine metal layers, nine via layers.
         assert_eq!(e.layer_rc.len(), 9);
         assert_eq!(e.layer_rc[1].layer, "M2");

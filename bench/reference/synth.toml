@@ -51,6 +51,21 @@ tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
 # outputs in fF. Proposed placeholders until a design SDC exists.
 driving_cell = "sky130_fd_sc_hd__buf_2"
 load_ff = 10.0
+# Stage C (`opt.buffer`) in the corpus flow of `bench corpus synth`: the buffers it may insert
+# (`opt.buffers`: the plain buffer cells `buf_<n>`; no clock buffers, no delay cells), the row
+# site and the layer of the I/O pins of its trial placement (`synth.wire.site`,
+# `synth.wire.io_layer`). The pin layer is a routing layer of the tech LEF of the kit.
+buffers = [
+  "sky130_fd_sc_hd__buf_1",
+  "sky130_fd_sc_hd__buf_2",
+  "sky130_fd_sc_hd__buf_4",
+  "sky130_fd_sc_hd__buf_6",
+  "sky130_fd_sc_hd__buf_8",
+  "sky130_fd_sc_hd__buf_12",
+  "sky130_fd_sc_hd__buf_16",
+]
+site = "unithd"
+io_layer = "met2"
 
 # The sign-off equivalence check (`cargo xtask bench sec`, rIC3). Proposed values, not measured
 # defaults: a run longer than `timeout_s` is a failure, so the limit is a bound on the cost of a
@@ -79,6 +94,26 @@ cell_lefs = ["asap7sc7p5t_28_R_1x_220121a.lef"]
 # `ICG*`, so that synthesis maps clock gates to the integrated clock-gate cells of the kit (an
 # owner decision). The scan flops (`SDF*`) stay out, as in that list.
 dont_use = ["*x1p*_ASAP7*", "*xp*_ASAP7*", "SDF*"]
+# Stage C (`opt.buffer`) in the corpus flow: the buffers it may insert (the `BUF` cells of the
+# INVBUF library file; the `x1p` and `xp` cells are out by `dont_use`), the only CORE site of the
+# cell LEF and the layer of the I/O pins of the trial placement (a routing layer of the tech
+# LEF).
+buffers = [
+  "BUFx2_ASAP7_75t_R",
+  "BUFx3_ASAP7_75t_R",
+  "BUFx4_ASAP7_75t_R",
+  "BUFx4f_ASAP7_75t_R",
+  "BUFx5_ASAP7_75t_R",
+  "BUFx6f_ASAP7_75t_R",
+  "BUFx8_ASAP7_75t_R",
+  "BUFx10_ASAP7_75t_R",
+  "BUFx12_ASAP7_75t_R",
+  "BUFx12f_ASAP7_75t_R",
+  "BUFx16f_ASAP7_75t_R",
+  "BUFx24_ASAP7_75t_R",
+]
+site = "asap7sc7p5t"
+io_layer = "M4"
 # The tech LEF of the kit has no layer RC, so `lib.build` gets it as parameters (`layer_rc`,
 # `via_rc`; kOhm per um, fF per um and kOhm, the Liberty units of the kit). Each row is a
 # `set_layer_rc` line of flow/platforms/asap7/setRC.tcl in

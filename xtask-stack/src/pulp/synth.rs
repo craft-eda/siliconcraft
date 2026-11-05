@@ -20,11 +20,12 @@ use serde::{Deserialize, Serialize};
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::endpoints;
 use super::filelist;
-use super::kit::Kit;
+use super::kit::{Kit, StageCKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
+use super::stage_c::{self, StageCRow};
 use super::timing::{self, TimingOutcome, TimingRow};
 use crate::synth_area::{LibCells, Totals, design_totals, flow_text, liberty_files_cells};
 
@@ -116,19 +117,56 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
     })
 }
 
-/// The steps after the front steps (`load`, `read`, `elaborate`): path, command.
-const BACK_STEPS: [(&str, &str); 7] = [
-    ("lower", "synth.lower"),
-    ("opt", "synth.logic_opt"),
-    ("constraints", "io.read_sdc"),
-    ("map", "synth.map"),
-    ("ties", "synth.insert_ties"),
-    ("check", "synth.check"),
-    ("verilog", "io.write_verilog"),
+/// What the flow does between the technology map and the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum StageC {
+    /// `design.uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again.
+    Full,
+    /// `design.uniquify` only: the cost of the copies without the buffers.
+    Uniquify,
+    /// Neither: the flow as it was before stage C, the baseline of the cost.
+    Off,
+}
+
+/// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the least
+/// stage C mode that runs it. `drc_before` and `drc_after` count the violations of the design
+/// rules without wires (`timing.wire = none`); the count on the trial placement is in the output
+/// of `opt.buffer`.
+const BACK_STEPS: [(&str, &str, StageC); 11] = [
+    ("lower", "synth.lower", StageC::Off),
+    ("opt", "synth.logic_opt", StageC::Off),
+    ("constraints", "io.read_sdc", StageC::Off),
+    ("map", "synth.map", StageC::Off),
+    ("ties", "synth.insert_ties", StageC::Off),
+    ("uniquify", "design.uniquify", StageC::Uniquify),
+    ("drc_before", "timing.drc", StageC::Full),
+    ("buffer", "opt.buffer", StageC::Full),
+    ("drc_after", "timing.drc", StageC::Full),
+    ("check", "synth.check", StageC::Off),
+    ("verilog", "io.write_verilog", StageC::Off),
 ];
 
-/// The steps in order.
-pub(crate) const STEPS: [&str; 10] = [
+/// The steps in order, with stage C in full.
+pub(crate) const STEPS: [&str; 14] = [
+    "load",
+    "read",
+    "elaborate",
+    "lower",
+    "opt",
+    "constraints",
+    "map",
+    "ties",
+    "uniquify",
+    "drc_before",
+    "buffer",
+    "drc_after",
+    "check",
+    "verilog",
+];
+
+/// The steps of the files recorded before stage C was in the flow.
+#[cfg(test)]
+const LEGACY_STEPS: [&str; 10] = [
     "load",
     "read",
     "elaborate",
@@ -140,6 +178,18 @@ pub(crate) const STEPS: [&str; 10] = [
     "check",
     "verilog",
 ];
+
+/// The steps that print their output (`sc run --print-output`), which the row reads.
+const OUTPUT_STEPS: [&str; 3] = ["drc_before", "buffer", "drc_after"];
+
+/// True when the flow in `mode` runs a step whose least mode is `from`.
+fn runs_in(mode: StageC, from: StageC) -> bool {
+    match from {
+        StageC::Off => true,
+        StageC::Uniquify => mode != StageC::Off,
+        StageC::Full => mode == StageC::Full,
+    }
+}
 
 /// The wall time limit of a variant as a multiple of its CPU time limit: a backstop for a
 /// variant that waits and does not compute.
@@ -182,12 +232,14 @@ pub(crate) struct Options {
     pub equiv: Option<EquivRun>,
     /// The technology kit.
     pub kit: Kit,
+    /// What the flow does about the design rules and the high-fanout nets.
+    pub stage_c: StageC,
 }
 
 impl Options {
     /// The steps of a variant in order.
     pub(crate) fn steps(&self) -> Vec<&'static str> {
-        let mut v = STEPS.to_vec();
+        let mut v = steps_of(self.stage_c);
         if self.equiv.is_some() {
             v.push(EQUIV_STEP);
         }
@@ -202,6 +254,20 @@ impl Options {
             self.kit.target()
         }
     }
+}
+
+/// The steps of the flow in `mode`.
+pub(crate) fn steps_of(mode: StageC) -> Vec<&'static str> {
+    let back: Vec<&str> = BACK_STEPS
+        .iter()
+        .filter(|(_, _, from)| runs_in(mode, *from))
+        .map(|(p, _, _)| *p)
+        .collect();
+    STEPS
+        .iter()
+        .copied()
+        .filter(|s| ["load", "read", "elaborate"].contains(s) || back.contains(s))
+        .collect()
 }
 
 /// A Tracy capture of each step.
@@ -348,6 +414,10 @@ pub(crate) struct Row {
     /// measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<TimingRow>,
+    /// The design-rule counts, the buffers and the cost of the copies (`pulp/stage_c.rs`).
+    /// Absent: stage C was not in the flow (`--stage-c off`, or a file from before it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_c: Option<StageCRow>,
 }
 
 impl Row {
@@ -549,9 +619,12 @@ fn step_status(m: &Measured, log: &str) -> Status {
 
 /// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
 /// (`synth.map` requires the fact `constraints`).
-fn back_steps(sdc: &Path, equiv: Option<(&str, &[PathBuf])>) -> Result<String> {
+fn back_steps(sdc: &Path, equiv: Option<(&str, &[PathBuf])>, mode: StageC) -> Result<String> {
     let mut text = String::new();
-    for (path, command) in BACK_STEPS {
+    for (path, command, from) in BACK_STEPS {
+        if !runs_in(mode, from) {
+            continue;
+        }
         let params = if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
@@ -580,7 +653,12 @@ fn back_steps(sdc: &Path, equiv: Option<(&str, &[PathBuf])>) -> Result<String> {
 }
 
 /// The `--set` arguments of a variant: the Slang options as knobs and the `dont_use` list.
-fn set_args(v: &Variant, dont_use: &[String], equiv: Option<&EquivRun>) -> Result<Vec<String>> {
+fn set_args(
+    v: &Variant,
+    dont_use: &[String],
+    equiv: Option<&EquivRun>,
+    stage_c: Option<&StageCKit>,
+) -> Result<Vec<String>> {
     let applied = slang_args::translate(&v.slang_args)?;
     let mut out = Vec::new();
     for (name, value) in &applied.knobs {
@@ -592,6 +670,11 @@ fn set_args(v: &Variant, dont_use: &[String], equiv: Option<&EquivRun>) -> Resul
         "synth.dont_use={}",
         serde_json::to_string(dont_use)?
     ));
+    if let Some(k) = stage_c {
+        out.extend(k.sets()?);
+        // The count without wires is the view of the `no_wire` columns.
+        out.extend(["--set".to_owned(), "timing.wire=\"none\"".to_owned()]);
+    }
     if let Some(e) = equiv {
         let entry = e
             .table
@@ -699,6 +782,8 @@ struct Env<'a> {
     pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
+    /// The knobs of stage C that depend on the kit.
+    stage_c_kit: &'a StageCKit,
     areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
@@ -741,6 +826,39 @@ fn seconds_left(limit_s: u64, spent: f64) -> Option<u64> {
     u64::try_from(left).ok().filter(|l| *l > 0)
 }
 
+/// The first error of a step that did not end well and its diagnostic code.
+fn step_error(
+    env: &Env,
+    status: Status,
+    got: &Measured,
+    log: &str,
+) -> (Option<String>, Option<String>) {
+    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    match (status, got.killed) {
+        (Status::Ok, _) => (None, None),
+        (Status::Timeout, Some(Killed::CpuLimit)) => {
+            (Some(format!("CPU limit of {} s", env.o.cpu_limit_s)), None)
+        }
+        (Status::Timeout, _) => (Some(format!("wall limit of {wall_limit} s")), None),
+        (Status::MemoryCap, _) => (Some(format!("memory cap of {} MiB", env.mem_cap_mib)), None),
+        (Status::Crash, _) if got.signal.is_some() => (
+            Some(format!("ended by signal {}", got.signal.unwrap_or(0))),
+            None,
+        ),
+        _ => first_error_of(log),
+    }
+}
+
+/// Keeps the printed output of a step that the row reads as `<step>.output.json`.
+fn keep_output(work: &Path, step: &str, status: Status, log: &str) {
+    if OUTPUT_STEPS.contains(&step)
+        && status == Status::Ok
+        && let Ok(json) = timing::first_json(log)
+    {
+        let _ = std::fs::write(work.join(format!("{step}.output.json")), json);
+    }
+}
+
 /// Runs the steps of `v` in `work` until one fails; the rows and the failure. A step whose
 /// limit is spent before it starts is recorded as `timeout` and not started.
 fn run_steps(
@@ -767,7 +885,10 @@ fn run_steps(
             steps.push(row);
             return (steps, Some(fail));
         };
-        let argv = step_argv(env.sc, &all, i, sets);
+        let mut argv = step_argv(env.sc, &all, i, sets);
+        if OUTPUT_STEPS.contains(step) {
+            argv.push("--print-output".into());
+        }
         let capture = env.o.profile.as_ref().and_then(|p| {
             start_capture(
                 p,
@@ -805,21 +926,8 @@ fn run_steps(
         cpu_spent += got.cpu_s;
         wall_spent += got.wall_s;
         let status = step_status(&got, &log);
-        let (first_error, code) = match (status, got.killed) {
-            (Status::Ok, _) => (None, None),
-            (Status::Timeout, Some(Killed::CpuLimit)) => {
-                (Some(format!("CPU limit of {} s", env.o.cpu_limit_s)), None)
-            }
-            (Status::Timeout, _) => (Some(format!("wall limit of {wall_limit} s")), None),
-            (Status::MemoryCap, _) => {
-                (Some(format!("memory cap of {} MiB", env.mem_cap_mib)), None)
-            }
-            (Status::Crash, _) if got.signal.is_some() => (
-                Some(format!("ended by signal {}", got.signal.unwrap_or(0))),
-                None,
-            ),
-            _ => first_error_of(&log),
-        };
+        keep_output(work, step, status, &log);
+        let (first_error, code) = step_error(env, status, &got, &log);
         steps.push(StepRow {
             step: (*step).to_owned(),
             status,
@@ -1342,7 +1450,8 @@ fn outcomes(rows: &[StepRow], codes: &BTreeMap<String, String>) -> BTreeMap<Stri
 
 /// The folder of the variant with its flow file, and the `--set` arguments.
 fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
-    let sets = set_args(v, env.dont_use, env.o.equiv.as_ref())?;
+    let stage = (env.o.stage_c == StageC::Full).then_some(env.stage_c_kit);
+    let sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
     let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
     let dir = env.pkg.join(family).join("variants").join(name);
     let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
@@ -1354,16 +1463,95 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
         bail!("no {}", sdc.display());
     }
     let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.libertys));
-    let flow = flow_text(&job, env.sclibs, &back_steps(&sdc, equiv)?)?;
+    // The design-rule steps build the timer, which refuses the driving cell of a kit that does
+    // not have it (`TIM0205`); the mapper ignores it. So with stage C the flow reads the
+    // constraint file without the `set_driving_cell` commands that the kit cannot take, as the
+    // timing steps do.
+    let sdc = if env.o.stage_c == StageC::Full && !env.o.kit.keeps_driving_cells() {
+        let copy = work.join("stage-c.sdc");
+        std::fs::write(&copy, timing::without_driving_cells(&read(&sdc)?))?;
+        copy
+    } else {
+        sdc
+    };
+    let flow = flow_text(&job, env.sclibs, &back_steps(&sdc, equiv, env.o.stage_c)?)?;
     std::fs::write(work.join("flow.toml"), flow)?;
     Ok((work, sets))
 }
 
 /// The netlist totals of a finished flow.
-fn netlist_totals(env: &Env, work: &Path) -> Result<Totals> {
+fn netlist_totals(env: &Env, work: &Path) -> Result<(Totals, (u64, u64))> {
     let text =
         std::fs::read_to_string(work.join("out/netlist.v")).context("the flow wrote no netlist")?;
-    design_totals(&text, env.areas)
+    Ok((
+        design_totals(&text, env.areas)?,
+        stage_c::netlist_shape(&text),
+    ))
+}
+
+/// The stage C columns of a finished flow from the outputs and logs of its steps.
+fn stage_c_row(
+    mode: StageC,
+    work: &Path,
+    area_um2: f64,
+    shape: (u64, u64),
+) -> Result<Option<StageCRow>> {
+    let name = match mode {
+        StageC::Off => "off",
+        StageC::Uniquify => "uniquify",
+        StageC::Full => "full",
+    };
+    // Only the steps that the mode runs are read, so a file left in the folder is no column.
+    let get = |f: &str| std::fs::read_to_string(work.join(f)).ok();
+    let parts = if mode == StageC::Full {
+        let p = stage_c::Parts {
+            drc_before: get("drc_before.output.json"),
+            buffer: get("buffer.output.json"),
+            buffer_log: get("buffer.log"),
+            drc_after: get("drc_after.output.json"),
+        };
+        if p.buffer.is_none() || p.drc_before.is_none() || p.drc_after.is_none() {
+            bail!("the flow kept no output of `drc_before`, `buffer` or `drc_after`");
+        }
+        p
+    } else {
+        stage_c::Parts::default()
+    };
+    stage_c::assemble(name, &parts, Some(area_um2), Some(shape)).map(Some)
+}
+
+/// The verdict, the statistics and the report of the netlist check stay with the logs.
+fn read_equiv(env: &Env, work: &Path) -> Option<EquivRow> {
+    env.o.equiv.as_ref()?;
+    let from = work.join("out/equiv/equiv");
+    let to = work.join("equiv");
+    let _ = std::fs::create_dir_all(&to);
+    for f in EQUIV_KEPT {
+        let _ = std::fs::copy(from.join(f), to.join(f));
+    }
+    std::fs::read_to_string(to.join("verdict.json"))
+        .ok()
+        .and_then(|t| equiv_row(&t).ok())
+}
+
+/// The checkpoints and the netlist are large; the logs stay.
+fn clean(work: &Path) {
+    for entry in std::fs::read_dir(work).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir_all(work.join("out"));
+}
+
+/// The constraint file of the variant in the package.
+fn variant_sdc(env: &Env, v: &Variant) -> PathBuf {
+    let (family, name) = v.id.split_once('.').unwrap_or((&v.id, ""));
+    env.pkg
+        .join(family)
+        .join("variants")
+        .join(name)
+        .join("asap7/default.sdc")
 }
 
 /// Runs one variant through the steps and makes its row. A harness error (the file list, the
@@ -1373,10 +1561,10 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    let (steps, failed, totals, timing) = match prepare(env, v) {
+    let (steps, failed, totals, timing, stage) = match prepare(env, v) {
         Err(e) => {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
-            (vec![row], Some(fail), None, None)
+            (vec![row], Some(fail), None, None, None)
         }
         Ok((_, sets)) => {
             let (mut steps, mut failed) = run_steps(env, v, &work, &sets);
@@ -1396,17 +1584,27 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                         None
                     }
                 };
+                let (totals, shape) = totals.unzip();
+                let stage = match (&totals, shape, &failed) {
+                    (Some(t), Some(shape), None) => {
+                        match stage_c_row(env.o.stage_c, &work, t.area, shape) {
+                            Ok(r) => r,
+                            Err(e) => {
+                                let (row, fail) =
+                                    failed_step("stage_c", Status::Error, format!("{e:#}"));
+                                steps.push(row);
+                                failed = Some(fail);
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
                 let mut timing = None;
                 // Timed only when the flow itself ended well. A timing failure is recorded in
                 // `timing.steps` and does not change the status of the row.
                 if totals.is_some() && failed.is_none() {
-                    let (family, name) = v.id.split_once('.').unwrap_or((&v.id, ""));
-                    let sdc = env
-                        .pkg
-                        .join(family)
-                        .join("variants")
-                        .join(name)
-                        .join("asap7/default.sdc");
+                    let sdc = variant_sdc(env, v);
                     let spent = (
                         steps.iter().map(|s| s.cpu_s).sum(),
                         steps.iter().map(|s| s.wall_s).sum(),
@@ -1415,31 +1613,14 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     steps.extend(rows);
                     timing = Some(t);
                 }
-                (steps, failed, totals, timing)
+                (steps, failed, totals, timing, stage)
             } else {
-                (steps, failed, None, None)
+                (steps, failed, None, None, None)
             }
         }
     };
-    // The verdict, the statistics and the report of the netlist check stay with the logs.
-    let equiv = env.o.equiv.as_ref().and_then(|_| {
-        let from = work.join("out/equiv/equiv");
-        let to = work.join("equiv");
-        let _ = std::fs::create_dir_all(&to);
-        for f in EQUIV_KEPT {
-            let _ = std::fs::copy(from.join(f), to.join(f));
-        }
-        std::fs::read_to_string(to.join("verdict.json"))
-            .ok()
-            .and_then(|t| equiv_row(&t).ok())
-    });
-    // The checkpoints and the netlist are large; the logs stay.
-    for entry in std::fs::read_dir(&work).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-    let _ = std::fs::remove_dir_all(work.join("out"));
+    let equiv = read_equiv(env, &work);
+    clean(&work);
     let sum: Option<&Totals> = totals.as_ref();
     // The totals are those of the synthesis flow: the timing steps are not part of them, so the
     // changed list does not move when a run has `SC_OPENSTA` and the next one has not.
@@ -1474,6 +1655,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             .into_owned(),
         equiv,
         timing,
+        stage_c: stage,
     }
 }
 
@@ -1538,6 +1720,11 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
     }
     // Checked before the sweep, which takes long.
+    if o.record && o.stage_c != StageC::Full {
+        bail!(
+            "--record needs --stage-c full: the other modes are measurements of the cost of stage C"
+        );
+    }
     let out_dir = output_dir(root, o.dry, o.record)?;
     let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
     for s in &skipped {
@@ -1573,6 +1760,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
+        stage_c_kit: &kit.stage_c,
         areas: &areas,
         o,
         opensta: opensta.as_deref(),
@@ -1671,6 +1859,7 @@ mod tests {
             log_dir: "out/corpus/pulp/x/a.x".into(),
             equiv: None,
             timing: None,
+            stage_c: None,
         }
     }
 
@@ -1881,7 +2070,12 @@ mod tests {
                         used.insert(class);
                     }
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
-                    let mut expected = STEPS.to_vec();
+                    // A file from before stage C has the steps without it.
+                    let mut expected = match r.stage_c.as_ref().map(|c| c.mode.as_str()) {
+                        Some("full") => steps_of(StageC::Full),
+                        Some("uniquify") => steps_of(StageC::Uniquify),
+                        _ => steps_of(StageC::Off),
+                    };
                     if s.target_id.starts_with("sc-synth-equiv-") {
                         expected.push(EQUIV_STEP);
                     }
@@ -1978,6 +2172,7 @@ mod tests {
             profile: None,
             equiv: None,
             kit: Kit::Sky130,
+            stage_c: StageC::Off,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -1989,6 +2184,11 @@ mod tests {
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
+            stage_c_kit: &StageCKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layer: String::new(),
+            },
             areas: &areas,
             o: &o,
             mem_cap_mib: 1024,
@@ -2087,6 +2287,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             profile: None,
             equiv: None,
             kit: Kit::Sky130,
+            stage_c: StageC::Off,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2098,6 +2299,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
+            stage_c_kit: &StageCKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layer: String::new(),
+            },
             areas: &areas,
             o: &o,
             mem_cap_mib: 1024,
@@ -2181,6 +2387,130 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
+    fn the_stage_c_modes_run_their_steps() {
+        assert_eq!(steps_of(StageC::Full), STEPS);
+        // Off is the flow as it was before stage C.
+        assert_eq!(steps_of(StageC::Off), LEGACY_STEPS);
+        let u = steps_of(StageC::Uniquify);
+        assert_eq!(u.len(), LEGACY_STEPS.len() + 1);
+        let at = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
+        // The copies are made after the map and the ties and before the buffers and the check.
+        assert_eq!(at(&u, "uniquify"), at(&u, "ties") + 1);
+        assert_eq!(at(&u, "check"), at(&u, "uniquify") + 1);
+        let f = steps_of(StageC::Full);
+        assert_eq!(
+            &f[at(&f, "uniquify")..=at(&f, "check")],
+            ["uniquify", "drc_before", "buffer", "drc_after", "check"]
+        );
+    }
+
+    #[test]
+    fn stage_c_commands_and_knobs_are_in_the_flow_text() {
+        let job = crate::corpus::Job {
+            sources: vec![PathBuf::from("/a.sv")],
+            headers: vec![],
+            include_dirs: vec![],
+            defines: vec![],
+            roots: vec![],
+            unit: "single".into(),
+            top: vec!["t".into()],
+            parameters: vec![],
+            knobs: vec![],
+            library: None,
+        };
+        let text = |m| {
+            flow_text(
+                &job,
+                &[PathBuf::from("/l.sclib")],
+                &back_steps(Path::new("/c.sdc"), None, m).unwrap(),
+            )
+            .unwrap()
+        };
+        let full = text(StageC::Full);
+        for c in ["design.uniquify", "opt.buffer", "timing.drc"] {
+            assert!(full.contains(&format!("command = \"{c}\"")), "{c}");
+        }
+        assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
+        assert!(!text(StageC::Uniquify).contains("opt.buffer"));
+        assert!(text(StageC::Uniquify).contains("design.uniquify"));
+        assert!(!text(StageC::Off).contains("design.uniquify"));
+        // The steps that the row reads print their output.
+        assert_eq!(OUTPUT_STEPS, ["drc_before", "buffer", "drc_after"]);
+        let kit = StageCKit {
+            buffers: vec!["b1".into(), "b2".into()],
+            site: "s".into(),
+            io_layer: "l".into(),
+        };
+        let sets = set_args(&broken_variant("a.b"), &[], None, Some(&kit)).unwrap();
+        for k in [
+            r#"opt.buffers=["b1","b2"]"#,
+            r#"synth.wire.site=["s"]"#,
+            r#"synth.wire.io_layer=["l"]"#,
+        ] {
+            assert!(sets.contains(&k.to_owned()), "{k}: {sets:?}");
+        }
+        assert!(
+            sets.contains(&r#"timing.wire="none""#.to_owned()),
+            "{sets:?}"
+        );
+        let none = set_args(&broken_variant("a.b"), &[], None, None).unwrap();
+        assert!(none.iter().all(|a| !a.starts_with("opt.")), "{none:?}");
+    }
+
+    #[test]
+    fn the_stage_c_row_is_read_from_the_kept_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let drc = |t: u64| {
+            format!(
+                r#"{{"transition":{{"checked":1,"violations":{t}}},"capacitance":{{"checked":1,"violations":0}},"fanout":{{"checked":0,"violations":0}}}}"#
+            )
+        };
+        std::fs::write(dir.join("drc_before.output.json"), drc(4)).unwrap();
+        std::fs::write(dir.join("drc_after.output.json"), drc(0)).unwrap();
+        std::fs::write(dir.join("buffer.log"), "warning OPT0024: x\n").unwrap();
+        // The output of `buffer` is missing: a full flow without it is an error.
+        let err = stage_c_row(StageC::Full, dir, 100.0, (10, 2)).unwrap_err();
+        assert!(format!("{err:#}").contains("kept no output"), "{err:#}");
+        std::fs::write(
+            dir.join("buffer.output.json"),
+            r#"{"nets_selected":2,"nets_buffered":2,"nets_given_up":0,"buffers":5,"buffer_area_um2":2.0,"max_levels":1,"drc_before":null,"drc_after":null}"#,
+        )
+        .unwrap();
+        let full = stage_c_row(StageC::Full, dir, 100.0, (10, 2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(full.mode, "full");
+        assert_eq!(full.drc_before.no_wire.unwrap().transition, 4);
+        assert_eq!(full.drc_after.no_wire.unwrap().transition, 0);
+        assert_eq!(full.buffer_area_percent, Some(2.0));
+        assert_eq!(full.codes["OPT0024"], 1);
+        assert_eq!(
+            (full.netlist_bytes, full.netlist_modules),
+            (Some(10), Some(2))
+        );
+        // The copies only: files left in the folder give no buffer column.
+        let uniq = stage_c_row(StageC::Uniquify, dir, 100.0, (10, 2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(uniq.mode, "uniquify");
+        assert!(
+            uniq.buffers.is_none() && uniq.codes.is_empty() && uniq.drc_before.no_wire.is_none()
+        );
+        assert_eq!(uniq.netlist_bytes, Some(10));
+        // No stage C: only the size of the netlist, the baseline of the cost of the copies.
+        let base = stage_c_row(StageC::Off, dir, 100.0, (10, 2))
+            .unwrap()
+            .unwrap();
+        assert_eq!((base.mode.as_str(), base.netlist_modules), ("off", Some(2)));
+        assert!(base.buffers.is_none() && base.drc_after.trial.is_none());
+        // A missing `drc_after` is an error, not a missing column.
+        std::fs::remove_file(dir.join("drc_after.output.json")).unwrap();
+        let err = stage_c_row(StageC::Full, dir, 100.0, (10, 2)).unwrap_err();
+        assert!(format!("{err:#}").contains("drc_after"), "{err:#}");
+    }
+
+    #[test]
     fn steps_resume_from_the_step_before() {
         let sc = Path::new("/bin/sc");
         let first = step_argv(sc, &STEPS, 0, &[]);
@@ -2211,7 +2541,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let text = flow_text(
             &job,
             &[PathBuf::from("/l.sclib")],
-            &back_steps(Path::new("/c.sdc"), None).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None, StageC::Full).unwrap(),
         )
         .unwrap();
         let paths: Vec<&str> = text
@@ -2225,6 +2555,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let with = back_steps(
             Path::new("/c.sdc"),
             Some(("t", &[PathBuf::from("/hd.lib")][..])),
+            StageC::Full,
         )
         .unwrap();
         let text = flow_text(&job, &[PathBuf::from("/l.sclib")], &with).unwrap();
@@ -2261,7 +2592,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             engine: "both".into(),
             table: equiv_table(TABLE).unwrap(),
         };
-        let sets = set_args(&broken_variant("a.b"), &[], Some(&run)).unwrap();
+        let sets = set_args(&broken_variant("a.b"), &[], Some(&run), None).unwrap();
         for want in [
             "equiv.clock=[\"clk_i\",\"posedge\"]",
             "equiv.resets={ \"rst_ni\" = \"low\" }",
@@ -2282,13 +2613,13 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             time_s: None,
             ..run
         };
-        let sets = set_args(&broken_variant("a.b"), &[], Some(&no_time)).unwrap();
+        let sets = set_args(&broken_variant("a.b"), &[], Some(&no_time), None).unwrap();
         assert!(!sets.iter().any(|s| s.contains("equiv.time_s")), "{sets:?}");
         assert!(
             sets.iter().any(|s| s == "equiv.engine=\"both\""),
             "{sets:?}"
         );
-        let e = set_args(&broken_variant("x.y"), &[], Some(&no_time)).unwrap_err();
+        let e = set_args(&broken_variant("x.y"), &[], Some(&no_time), None).unwrap_err();
         assert!(e.to_string().contains("x.y"), "{e}");
     }
 
@@ -2412,6 +2743,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             profile: None,
             equiv: None,
             kit: Kit::Sky130,
+            stage_c: StageC::Off,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2423,6 +2755,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             pkg: tmp.path(),
             logs: tmp.path(),
             dont_use: &[],
+            stage_c_kit: &StageCKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layer: String::new(),
+            },
             areas: &areas,
             o: &o,
             mem_cap_mib: 1024,

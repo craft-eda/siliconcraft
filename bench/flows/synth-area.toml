@@ -4,7 +4,7 @@
 # design, and writes into `out/`. `synth.dont_use` is set on the command line from the
 # `dont_use` list of the library entry of `bench/reference/synth.toml`.
 #
-# Our own netlist, then the same timing report as the reference row (no wires, both delay modes),
+# Our own netlist with stage C, then the same timing report as the reference row (no wires, both delay modes),
 # then a placement that must be legal. Area is only reported: no step has a delay target.
 
 [[step]]
@@ -36,6 +36,33 @@ params = {}
 path = "ties"
 command = "synth.insert_ties"
 params = {}
+
+# Stage C: every non-MIB module gets its own copy (`opt.buffer` refuses a shared module), the
+# design rules are counted without wires, the high-fanout nets get buffer trees on a trial
+# placement, and the rules are counted again. `opt.buffers`, `synth.wire.site` and
+# `synth.wire.io_layer` come from the library entry of `bench/reference/synth.toml` on the
+# command line.
+[[step]]
+path = "uniquify"
+command = "design.uniquify"
+params = {}
+
+[[step]]
+path = "drc_before"
+command = "timing.drc"
+params = {}
+knobs = { "timing.wire" = "none" }
+
+[[step]]
+path = "buffer"
+command = "opt.buffer"
+params = {}
+
+[[step]]
+path = "drc_after"
+command = "timing.drc"
+params = {}
+knobs = { "timing.wire" = "none" }
 
 [[step]]
 path = "check"

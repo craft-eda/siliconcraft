@@ -17,6 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, Manifest, manifest_jobs, root_name, step_text};
+use crate::pulp::kit::StageCKit;
 use crate::ref_designs::{Pinned, Timing, parse_summary, pinned_designs, sc_binary, timing_notes};
 use crate::ref_synth::{CONFIG, Config};
 use crate::sec::SecRow;
@@ -29,6 +30,8 @@ struct Plan {
     job: Job,
     sdc: PathBuf,
     dont_use: Vec<String>,
+    /// The `--set` arguments of the knobs of stage C.
+    stage_c: Vec<String>,
 }
 
 /// The job of the frontend entry of `listed`, its SDC and the `dont_use` list of its library.
@@ -64,6 +67,13 @@ fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
         job,
         sdc: root.join(&listed.sdc),
         dont_use: lib.dont_use.clone(),
+        stage_c: StageCKit::new(
+            &design.library,
+            &lib.buffers,
+            lib.site.as_deref(),
+            lib.io_layer.as_deref(),
+        )?
+        .sets()?,
     })
 }
 
@@ -339,11 +349,18 @@ struct Run {
 }
 
 /// One `sc run` in `work` with `extra` arguments; the output and the exit status.
-fn sc_leg(sc: &Path, dont_use: &[String], work: &Path, extra: &[&str]) -> Result<(String, bool)> {
+fn sc_leg(
+    sc: &Path,
+    dont_use: &[String],
+    sets: &[String],
+    work: &Path,
+    extra: &[&str],
+) -> Result<(String, bool)> {
     let out = std::process::Command::new(sc)
         .args(["run", "flow.toml", "--color", "never"])
         .args(extra)
         .args(["--set", &dont_use_set(dont_use)?])
+        .args(sets)
         .current_dir(work)
         .output()
         .with_context(|| format!("cannot run {}", sc.display()))?;
@@ -419,7 +436,7 @@ impl Ours {
             text.push('\n');
         }
         std::fs::write(dir.join("flow.toml"), text)?;
-        let (log, ok) = sc_leg(&self.sc, &self.dont_use, dir, &["--run-dir", "run"])?;
+        let (log, ok) = sc_leg(&self.sc, &self.dont_use, &[], dir, &["--run-dir", "run"])?;
         std::fs::write(dir.join("sc.log"), &log)?;
         if ok {
             Ok(())
@@ -444,6 +461,7 @@ fn run_flow(
     flow: &str,
     sdc: &Path,
     dont_use: &[String],
+    sets: &[String],
     work: &Path,
     place: bool,
 ) -> Result<Run> {
@@ -462,6 +480,7 @@ fn run_flow(
     let (log, ok) = sc_leg(
         sc,
         dont_use,
+        sets,
         work,
         &["--run-dir", "run", "--to", "estimate"],
     )?;
@@ -483,6 +502,7 @@ fn run_flow(
         let (plog, pok) = sc_leg(
             sc,
             dont_use,
+            sets,
             work,
             &[
                 "--from",
@@ -584,6 +604,7 @@ fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) ->
         &flow,
         &setup.sdc,
         &setup.dont_use,
+        &setup.stage_c,
         &dir.join("run0"),
         true,
     )?;
@@ -592,6 +613,7 @@ fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) ->
         &flow,
         &setup.sdc,
         &setup.dont_use,
+        &setup.stage_c,
         &dir.join("run1"),
         false,
     )?;
@@ -759,7 +781,12 @@ mod tests {
         assert!(pos("synth.remove_unread") < pos("synth.logic_opt"));
         assert!(pos("io.read_sdc") < pos("synth.map"));
         assert!(pos("synth.map") < pos("synth.insert_ties"));
-        assert!(pos("synth.insert_ties") < pos("synth.check"));
+        assert!(pos("synth.insert_ties") < pos("design.uniquify"));
+        assert!(pos("design.uniquify") < pos("timing.drc"));
+        assert!(pos("timing.drc") < pos("opt.buffer"));
+        assert!(pos("opt.buffer") < order.iter().rposition(|x| *x == "timing.drc").unwrap());
+        assert_eq!(order.iter().filter(|x| **x == "timing.drc").count(), 2);
+        assert!(order.iter().rposition(|x| *x == "timing.drc").unwrap() < pos("synth.check"));
         assert!(pos("synth.check") < pos("io.write_verilog"));
         assert!(pos("io.write_verilog") < pos("design.flatten"));
         assert!(pos("design.flatten") < pos("timing.report"));

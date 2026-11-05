@@ -257,6 +257,95 @@ fn timing_columns(t: Option<&timing::TimingRow>) -> TimingColumns {
     }
 }
 
+/// The stage C columns of a synthesis row (`pulp/stage_c.rs`): the design-rule violations
+/// before and after `opt.buffer` without wires (`nowire`) and on its trial placement (`trial`),
+/// the buffers, and the time, CPU time and peak memory of `opt.buffer` and `design.uniquify`.
+#[derive(Debug, Serialize, Clone, PartialEq, Default)]
+pub(crate) struct StageCColumns {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_before_nowire_transition: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_before_nowire_capacitance: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_before_nowire_fanout: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_after_nowire_transition: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_after_nowire_capacitance: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_after_nowire_fanout: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_before_trial_transition: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_before_trial_capacitance: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_before_trial_fanout: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_after_trial_transition: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_after_trial_capacitance: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drc_after_trial_fanout: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffers: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_area_um2: Option<f64>,
+    /// The buffer area as a percentage of the cell area of the netlist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_area_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_wall_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_cpu_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_max_rss_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uniquify_wall_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uniquify_cpu_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uniquify_max_rss_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    netlist_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    netlist_modules: Option<u64>,
+}
+
+fn stage_c_columns(r: &synth::Row) -> StageCColumns {
+    let Some(c) = r.stage_c.as_ref() else {
+        return StageCColumns::default();
+    };
+    let step = |name: &str| r.steps.iter().find(|s| s.step == name);
+    let (b, u) = (step("buffer"), step("uniquify"));
+    let (bn, an) = (c.drc_before.no_wire, c.drc_after.no_wire);
+    let (bt, at) = (c.drc_before.trial, c.drc_after.trial);
+    StageCColumns {
+        drc_before_nowire_transition: bn.map(|v| v.transition),
+        drc_before_nowire_capacitance: bn.map(|v| v.capacitance),
+        drc_before_nowire_fanout: bn.map(|v| v.fanout),
+        drc_after_nowire_transition: an.map(|v| v.transition),
+        drc_after_nowire_capacitance: an.map(|v| v.capacitance),
+        drc_after_nowire_fanout: an.map(|v| v.fanout),
+        drc_before_trial_transition: bt.map(|v| v.transition),
+        drc_before_trial_capacitance: bt.map(|v| v.capacitance),
+        drc_before_trial_fanout: bt.map(|v| v.fanout),
+        drc_after_trial_transition: at.map(|v| v.transition),
+        drc_after_trial_capacitance: at.map(|v| v.capacitance),
+        drc_after_trial_fanout: at.map(|v| v.fanout),
+        buffers: c.buffers,
+        buffer_area_um2: c.buffer_area_um2.map(norm),
+        buffer_area_percent: c.buffer_area_percent.map(norm),
+        buffer_wall_s: b.map(|s| norm(s.wall_s)),
+        buffer_cpu_s: b.map(|s| norm(s.cpu_s)),
+        buffer_max_rss_mib: b.map(|s| s.max_rss_mib),
+        uniquify_wall_s: u.map(|s| norm(s.wall_s)),
+        uniquify_cpu_s: u.map(|s| norm(s.cpu_s)),
+        uniquify_max_rss_mib: u.map(|s| s.max_rss_mib),
+        netlist_bytes: c.netlist_bytes,
+        netlist_modules: c.netlist_modules,
+    }
+}
+
 #[derive(Debug, Serialize, Clone, PartialEq, Default)]
 pub(crate) struct Row {
     design_id: String,
@@ -275,6 +364,9 @@ pub(crate) struct Row {
     /// was not run or failed.
     #[serde(flatten)]
     timing: TimingColumns,
+    /// The stage C columns of a synthesis row; absent when stage C was not in the flow.
+    #[serde(flatten)]
+    stage_c: StageCColumns,
     #[serde(skip_serializing_if = "Option::is_none")]
     ops: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -373,6 +465,7 @@ fn synth_row(r: &synth::Row) -> Row {
         flops: r.flops,
         area_um2: r.area_um2.map(norm),
         timing: timing_columns(r.timing.as_ref()),
+        stage_c: stage_c_columns(r),
         wall_s: norm(r.wall_s),
         cpu_s: Some(norm(r.cpu_s)),
         max_rss_mib: r.max_rss_mib,
@@ -1031,6 +1124,54 @@ mod tests {
             changed.iter().all(|c| c["kind"] != "newly_failing"),
             "{changed:?}"
         );
+    }
+
+    #[test]
+    fn stage_c_columns_are_read_when_present_and_absent_otherwise() {
+        let step = |n: &str, wall: f64, cpu: f64, rss: u64| {
+            json!({"step": n, "status": "ok", "wall_s": wall, "cpu_s": cpu, "max_rss_mib": rss,
+                "sampled_peak_mib": rss, "exit_code": 0, "signal": null, "first_error": null})
+        };
+        let mut with = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
+        with["steps"] = json!([
+            step("uniquify", 1.5, 1.4, 40),
+            step("buffer", 9.0, 30.0, 700)
+        ]);
+        with["stage_c"] = json!({"mode": "full",
+            "drc_before": {"no_wire": {"transition": 5, "capacitance": 4, "fanout": 0},
+                           "trial": {"transition": 9, "capacitance": 8, "fanout": 0}},
+            "drc_after": {"no_wire": {"transition": 1, "capacitance": 0, "fanout": 0}},
+            "buffers": 40, "buffer_area_um2": 12.5, "buffer_area_percent": 0.5,
+            "netlist_bytes": 1000, "netlist_modules": 3});
+        let plain = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
+        let f = (
+            path("sc-synth-sky130", "20261102T000000Z"),
+            synth_file("20261102T000000Z", "main", false, "hostA", &[with, plain]),
+        );
+        let v = render(&[f]);
+        let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"];
+        let r = &rows[0];
+        assert_eq!(r["drc_before_nowire_transition"], 5);
+        assert_eq!(r["drc_before_trial_transition"], 9);
+        assert_eq!(r["drc_before_trial_capacitance"], 8);
+        assert_eq!(r["drc_after_nowire_transition"], 1);
+        assert_eq!(r["buffers"], 40);
+        assert_eq!(r["buffer_area_percent"], 0.5);
+        assert_eq!(r["buffer_wall_s"], 9.0);
+        assert_eq!(r["buffer_cpu_s"], 30.0);
+        assert_eq!(r["buffer_max_rss_mib"], 700);
+        assert_eq!(r["uniquify_cpu_s"], 1.4);
+        assert_eq!(r["netlist_modules"], 3);
+        // Not measured: the key is absent, not zero.
+        assert!(r.get("drc_after_trial_transition").is_none());
+        for k in [
+            "buffers",
+            "drc_before_nowire_fanout",
+            "uniquify_wall_s",
+            "netlist_bytes",
+        ] {
+            assert!(rows[1].get(k).is_none(), "{k}");
+        }
     }
 
     #[test]

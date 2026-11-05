@@ -14,6 +14,7 @@ pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
 pub(crate) mod slang_args;
+pub(crate) mod stage_c;
 pub(crate) mod synth;
 pub(crate) mod timing;
 
@@ -120,6 +121,12 @@ pub enum Action {
         /// (asap7sc7p5t RVT TT, `SC_ASAP7`, target `sc-synth-asap7`).
         #[arg(long, value_enum, default_value = "sky130")]
         kit: kit::Kit,
+        /// What the flow does between the technology map and the check: `full` (default)
+        /// uniquifies the design and runs `opt.buffer` with a design-rule count before and
+        /// after, `uniquify` only the copies, `off` neither (the flow as it was before stage
+        /// C, the baseline of the cost of the copies).
+        #[arg(long, value_enum, default_value = "full")]
+        stage_c: synth::StageC,
     },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
@@ -132,7 +139,7 @@ pub enum Action {
         #[arg(long = "variant", value_name = "ID")]
         variant: String,
         /// The last step to run: `load`, `read`, `elaborate`, `lower`, `opt`, `constraints`,
-        /// `map`, `ties`, `check` or `verilog`.
+        /// `map`, `ties`, `uniquify`, `drc_before`, `buffer`, `drc_after`, `check` or `verilog`.
         #[arg(long, value_name = "STEP", default_value = "opt")]
         to: String,
         /// The CPU time limit of the run, in seconds.
@@ -224,6 +231,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             equiv_time,
             equiv_engine,
             kit,
+            stage_c,
         } => synth::run(
             root,
             &synth::Options {
@@ -249,6 +257,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     None
                 },
                 kit: *kit,
+                stage_c: *stage_c,
             },
         )
         .map(|_| ()),
