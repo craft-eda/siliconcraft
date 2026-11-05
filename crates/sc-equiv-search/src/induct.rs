@@ -666,7 +666,8 @@ fn covered_loop(
             ind.proves.clear();
         }
         let stopped = ind.stopped.is_some();
-        let all_proved = ind.proves.len() == aig.bads().len();
+        // A model without bads has nothing proved: a probe of it is not finished.
+        let all_proved = !aig.bads().is_empty() && ind.proves.len() == aig.bads().len();
         if !stopped && !early && best.is_none_or(|k| ind.proves.len() > loops[k].proves.len()) {
             best = Some(loops.len());
         }
@@ -3155,6 +3156,10 @@ mod tests {
     }
 
     fn covered(triple: bool) -> Covered {
+        covered_bads(triple, true)
+    }
+
+    fn covered_bads(triple: bool, with_bad: bool) -> Covered {
         let mut b = Aig::builder();
         let (i1, i2, i3) = (b.input("i1"), b.input("i2"), b.input("i3"));
         let f = b.latch("first", Init::One);
@@ -3178,7 +3183,9 @@ mod tests {
         let all = if triple { b.and(uw, l[1]) } else { uw };
         b.set_next(ids[3], all);
         b.set_next(ids[4], i3);
-        b.bad("xg", l[3]);
+        if with_bad {
+            b.bad("xg", l[3]);
+        }
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let mut rails = RailMap::new();
         rails.insert(l[4], l[3]);
@@ -3244,6 +3251,17 @@ mod tests {
         let w = wit(&d.aig, &r.last, &d.rails, d.first);
         never_bad(&w, &[]);
         assert!(is_inductive(&w));
+    }
+
+    #[test]
+    fn a_probe_of_a_model_without_bads_does_not_count_as_all_proved() {
+        let d = covered_bads(false, false);
+        assert_eq!(d.aig.bads().len(), 0);
+        let r = run_covered(&d, &params());
+        // The probe recorded a CTI: the second loop runs with the clause and keeps the claim.
+        assert_eq!(r.cover.batches, 2);
+        assert!(r.last.lemmas.contains(&d.claim), "{:?}", r.last.lemmas);
+        assert!(r.last.lemmas.contains(&Candidate::or2(!d.u, !d.w)));
     }
 
     #[test]
