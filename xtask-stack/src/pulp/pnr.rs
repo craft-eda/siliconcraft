@@ -5,28 +5,30 @@
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check`
-//! (`require = "legal"`), each the same way. The flow runs twice per variant, once at 1 thread
-//! and once at `--threads N` (skipped when `N` is 1), each in its own run directory so both
-//! sets of checkpoints exist together; the row holds cells, HPWL, overflow, wall time, CPU
-//! time and peak resident set of each run. `AGENTS.md` requires equal HPWL and checkpoint
-//! hashes at any thread count: before either run directory is cleaned, every step that both
-//! runs finished is compared by the SHA-256 of its checkpoint file, and the netlist cell count
-//! and the final HPWL are compared too; a difference fails the variant with a `determinism`
-//! step rather than silently picking one number.
+//! (`require = "legal"`), each the same way. The flow runs once per variant, at `--threads N`;
+//! the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
+//!
+//! `bench corpus pnr-determinism` (`Options::compare`) is the thread-count check. It runs the
+//! same flow at 1 thread and at `--threads N`, each in its own run directory, and compares:
+//! every step that both runs finished by the SHA-256 of its checkpoint file, the netlist bytes,
+//! the netlist cell count, the final HPWL and the failed step. A difference fails the variant
+//! with a `determinism` step. It writes no result file and is meant for small variants.
 //!
 //! `bench/results/corpus/pulp/<target>/` keeps tracking-only JSON like `synth` and `elaborate`.
 //! Unlike `synth`, which deletes every checkpoint of a variant because they are large, `pnr`
 //! keeps one: the run directory of the last step that finished (`place_check`, or an earlier
-//! step if the flow failed sooner), from the 1-thread run if `--threads` is 1, else from the
-//! `--threads N` run; the other run's checkpoints are deleted once the comparison above has
-//! read them. Each step of this harness runs as its own `sc run` process with its own
+//! step if the flow failed sooner), from the last run. Each step of this harness runs as its
+//! own `sc run` process with its own
 //! `--run-dir`, so even a query step (`synth.check`, `place.check`) writes a full, self-
 //! contained checkpoint rather than the small alias it would write as part of one multi-step
 //! `sc run` (`StepStore::alias` needs the input "held by this run"); keeping the last step's
 //! run directory alone is therefore enough to open it later, at the cost of one placed
 //! design's full checkpoint per variant (the size of its database, the same order as its
-//! netlist). The written netlist (`out/netlist.v`) is deleted from both runs, as `synth.rs`
-//! does.
+//! netlist). The written netlist (`out/netlist.v`) is deleted from every run after the
+//! kept run's copy is made: `<variant folder>/netlist.v` (`KEPT_NETLIST`, the Verilog the
+//! placement steps read) beside
+//! `<variant folder>/flow.sdc` (`KEPT_SDC`, the SDC the flow read), where the variant folder
+//! is `out/corpus/pulp/<sweep>/<variant>/`. `bench ref-pnr --variant` reads both.
 //!
 //! `xtask-stack/src/pulp/synth.rs` runs the same synthesis steps but is not edited by this
 //! module (a different change owns it): the synthesis step list, the knob derivation
@@ -106,15 +108,23 @@ pub(crate) fn steps() -> Vec<&'static str> {
 /// The steps that print their output (`sc run --print-output`), which the row reads.
 const OUTPUT_STEPS: [&str; 5] = ["drc_before", "buffer", "drc_after", "global", "detailed"];
 
+/// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
+/// for other commands (`bench ref-pnr --variant`): the netlist the placement steps read.
+pub(crate) const KEPT_NETLIST: &str = "netlist.v";
+/// The file of the SDC in the variant's run folder: the constraint file the flow's
+/// `io.read_sdc` step read (the corpus SDC; with the `set_driving_cell` commands dropped on a
+/// kit that lacks their cell).
+pub(crate) const KEPT_SDC: &str = "flow.sdc";
+
 /// The utilisation of `floorplan.init`. There is no published default for utilisation, aspect
 /// ratio or core margin (`crates/sc-app/src/floorplan.rs`); this is the value already used for
 /// a full placement leg of the corpus (`bench/flows/synth-area.toml`,
 /// `bench/flows/timing-correlate.toml`).
-const FLOORPLAN_UTILISATION: f64 = 0.5;
+pub(crate) const FLOORPLAN_UTILISATION: f64 = 0.5;
 /// See [`FLOORPLAN_UTILISATION`].
-const FLOORPLAN_ASPECT_RATIO: f64 = 1.0;
+pub(crate) const FLOORPLAN_ASPECT_RATIO: f64 = 1.0;
 /// See [`FLOORPLAN_UTILISATION`].
-const FLOORPLAN_CORE_MARGIN_UM: f64 = 5.0;
+pub(crate) const FLOORPLAN_CORE_MARGIN_UM: f64 = 5.0;
 
 /// The target of a pnr sweep.
 fn target(kit: Kit) -> &'static str {
@@ -129,16 +139,19 @@ pub(crate) struct Options {
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
-    /// The CPU time limit of one run of the flow (the sum over its steps); the flow runs once
-    /// at 1 thread and once at `threads` (skipped when `threads` is 1), each with this budget.
+    /// The CPU time limit of one run of the flow (the sum over its steps); each run has this
+    /// budget.
     pub cpu_limit_s: u64,
     pub mem_cap_mib: Option<u64>,
     pub jobs: usize,
     pub dry: bool,
     pub record: bool,
     pub kit: Kit,
-    /// `run.threads` of the second run of every variant; the first always runs at 1.
+    /// `run.threads` of the run of every variant.
     pub threads: u32,
+    /// Also run at 1 thread and compare the two runs (`bench corpus pnr-determinism`); the
+    /// benchmark itself runs once, at `threads`.
+    pub compare: bool,
     pub extra_sets: Vec<String>,
 }
 
@@ -206,7 +219,7 @@ pub(crate) struct Sweep {
     pub cpu_limit_s: u64,
     pub wall_limit_s: u64,
     pub mem_cap_mib: u64,
-    /// `run.threads` of the second run of every variant.
+    /// `run.threads` of the run of every variant.
     pub threads: u32,
     pub machine: Machine,
     pub rows: Vec<Row>,
@@ -512,13 +525,13 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
     // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads a copy of the
     // constraint file without `set_driving_cell` when the kit cannot take it.
-    let sdc = if env.o.kit.keeps_driving_cells() {
-        sdc
+    let text = if env.o.kit.keeps_driving_cells() {
+        read(&sdc)?
     } else {
-        let copy = work.join("stage-c.sdc");
-        std::fs::write(&copy, timing::without_driving_cells(&read(&sdc)?))?;
-        copy
+        timing::without_driving_cells(&read(&sdc)?)
     };
+    let sdc = work.join(KEPT_SDC);
+    std::fs::write(&sdc, text)?;
     let back = back_steps(&sdc, &env.stage_c_kit.site, &env.stage_c_kit.io_layer)?;
     let flow_text = flow_text(&job, env.sclibs, &back)?;
     let flow = work.join("flow.toml");
@@ -738,8 +751,27 @@ fn compare_runs(
             a.hpwl_dbu, b.hpwl_dbu
         ));
     }
+    if let (Ok(x), Ok(y)) = (
+        std::fs::read(a_dir.join("out/netlist.v")),
+        std::fs::read(b_dir.join("out/netlist.v")),
+    ) && x != y
+    {
+        return Some("the netlist differs at 1 and N threads".to_owned());
+    }
     checkpoint_mismatch(all, a_dir, b_dir)
         .map(|step| format!("checkpoint hash of `{step}` differs at 1 and N threads"))
+}
+
+/// Copies the netlist the kept run wrote (`<kept>/out/netlist.v`) to `work/netlist.v`, where
+/// `clean_kept` does not delete it. `Ok(false)` when the run wrote none (it failed before the
+/// `verilog` step).
+fn keep_netlist(kept: &Path, work: &Path) -> std::io::Result<bool> {
+    let from = kept.join("out/netlist.v");
+    if !from.is_file() {
+        return Ok(false);
+    }
+    std::fs::copy(from, work.join(KEPT_NETLIST))?;
+    Ok(true)
 }
 
 /// Deletes every `run-<step>` directory of `dir` but `keep`'s, and `out/`. Each step of this
@@ -758,6 +790,19 @@ fn clean_kept(dir: &Path, keep: &str) {
         }
     }
     let _ = std::fs::remove_dir_all(dir.join("out"));
+}
+
+/// The runs of a variant: `(threads, folder)`; 1 thread, then `threads` when it is more than 1,
+/// or only `threads` unless `compare`.
+fn run_dirs(work: &Path, threads: u32, compare: bool) -> Vec<(u32, PathBuf)> {
+    let n = (threads, work.join(format!("t{threads}")));
+    if !compare {
+        vec![n]
+    } else if threads > 1 {
+        vec![(1, work.join("t1")), n]
+    } else {
+        vec![(1, work.join("t1"))]
+    }
 }
 
 /// Runs one variant through the flow at 1 thread and, when `env.o.threads` is more than 1, at
@@ -806,18 +851,8 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Ok(p) => p,
     };
     let all = steps();
-    let two_runs = env.o.threads > 1;
-    let dirs: Vec<(u32, PathBuf)> = if two_runs {
-        vec![
-            (1, prepared.work.join("t1")),
-            (
-                env.o.threads,
-                prepared.work.join(format!("t{}", env.o.threads)),
-            ),
-        ]
-    } else {
-        vec![(1, prepared.work.join("t1"))]
-    };
+    let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
+    let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
         .iter()
         .map(|(threads, dir)| run_thread(env, v, &prepared, *threads, dir))
@@ -827,6 +862,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .flatten();
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
+    if let Err(e) = keep_netlist(&dirs[kept].1, &work) {
+        println!("{}: cannot keep the netlist: {e}", v.id);
+    }
     // No step name is the empty string, so this clears every `run-*` folder (and `out/`) of
     // the kept run when none of its steps finished.
     clean_kept(&dirs[kept].1, kept_step.as_deref().unwrap_or(""));
@@ -1069,6 +1107,21 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             path.strip_prefix(root).unwrap_or(&path).display()
         );
     }
+    if o.compare {
+        if let Some(r) = sweep.rows.iter().find(|r| r.status.as_str() != "ok") {
+            bail!(
+                "{}: {} at step `{}`: {}",
+                r.design_id,
+                r.status.as_str(),
+                r.failed_step.as_deref().unwrap_or("-"),
+                r.first_error.as_deref().unwrap_or("-")
+            );
+        }
+        println!(
+            "determinism: equal cells, HPWL, checkpoint hashes and netlist at 1 and {} threads",
+            o.threads
+        );
+    }
     Ok(logs)
 }
 
@@ -1224,6 +1277,7 @@ mod tests {
             record: false,
             kit: Kit::Sky130,
             threads: 1,
+            compare: false,
             extra_sets: Vec::new(),
         };
         let mut o = base();
@@ -1509,5 +1563,58 @@ mod tests {
         );
         let b = outcome(None, Some(100), Some(1.0));
         assert_eq!(compare_runs(&steps(), &a, &a_dir, &b, &b_dir), None);
+    }
+
+    #[test]
+    fn compare_runs_flags_a_netlist_that_differs_between_the_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+        for d in [&a_dir, &b_dir] {
+            std::fs::create_dir_all(d.join("out")).unwrap();
+        }
+        std::fs::write(a_dir.join("out/netlist.v"), "module a;\nendmodule\n").unwrap();
+        std::fs::write(b_dir.join("out/netlist.v"), "module a;\nendmodule\n").unwrap();
+        let a = outcome(None, Some(1), Some(1.0));
+        let b = outcome(None, Some(1), Some(1.0));
+        assert_eq!(compare_runs(&steps(), &a, &a_dir, &b, &b_dir), None);
+        std::fs::write(b_dir.join("out/netlist.v"), "module b;\nendmodule\n").unwrap();
+        assert_eq!(
+            compare_runs(&steps(), &a, &a_dir, &b, &b_dir),
+            Some("the netlist differs at 1 and N threads".to_owned())
+        );
+    }
+
+    /// The kept netlist is a byte copy of the kept run's, and survives `clean_kept`.
+    #[test]
+    fn keep_netlist_copies_the_bytes_and_survives_the_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (run, work) = (tmp.path().join("t1"), tmp.path().to_path_buf());
+        std::fs::create_dir_all(run.join("out")).unwrap();
+        assert!(
+            !keep_netlist(&run, &work).unwrap(),
+            "no netlist written yet"
+        );
+        std::fs::write(run.join("out/netlist.v"), b"module m;\nendmodule\n").unwrap();
+        assert!(keep_netlist(&run, &work).unwrap());
+        clean_kept(&run, "");
+        assert!(!run.join("out").exists());
+        assert_eq!(
+            std::fs::read(work.join(KEPT_NETLIST)).unwrap(),
+            b"module m;\nendmodule\n"
+        );
+    }
+
+    /// The benchmark runs once, at `threads`; the determinism check runs 1 thread first and
+    /// then `threads`. A mutation that ignores `compare` fails the asserts.
+    #[test]
+    fn the_benchmark_runs_once_and_the_determinism_check_twice() {
+        let w = Path::new("/w");
+        assert_eq!(run_dirs(w, 8, false), [(8, PathBuf::from("/w/t8"))]);
+        assert_eq!(
+            run_dirs(w, 8, true),
+            [(1, PathBuf::from("/w/t1")), (8, PathBuf::from("/w/t8"))]
+        );
+        assert_eq!(run_dirs(w, 1, true), [(1, PathBuf::from("/w/t1"))]);
+        assert_eq!(run_dirs(w, 1, false), [(1, PathBuf::from("/w/t1"))]);
     }
 }

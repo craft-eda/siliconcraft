@@ -143,11 +143,11 @@ pub enum Action {
     /// Takes each `pnr` variant (an SDC and no memory macro) through the synthesis flow of
     /// `synth` (full stage C), then `floorplan.init` (utilisation 0.5, the corpus value),
     /// `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require =
-    /// "legal"`), and writes a result file (tracking only). The flow runs once at 1 thread and
-    /// once at `--threads N` (skipped when `N` is 1); the row holds cells, HPWL, overflow,
-    /// wall time, CPU time and peak memory of each run, and the checkpoint of the last step of
-    /// the kept run (the `--threads N` one, or the only one) stays so the user interface can
-    /// open it. Needs `nix develop .#synth`.
+    /// "legal"`), and writes a result file (tracking only). The flow runs once, at
+    /// `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak memory,
+    /// and the checkpoint of the last step, the post-synthesis Verilog and its SDC stay
+    /// (`netlist.v` and `flow.sdc` in the variant folder of `out/corpus/pulp/<sweep>/`) for the
+    /// user interface and `bench ref-pnr --variant`. Needs `nix develop .#synth`.
     Pnr {
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
         #[arg(long = "variant", value_name = "ID")]
@@ -156,8 +156,7 @@ pub enum Action {
         #[arg(long, value_name = "CELLS", default_value = "5M")]
         max_size: String,
         /// The CPU time limit of one run of the flow (the sum over its steps and their
-        /// processes), in seconds; the flow runs once at 1 thread and once at `--threads N`,
-        /// each with this budget. The wall time limit is 4 times this.
+        /// processes), in seconds. The wall time limit is 4 times this.
         #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
         cpu_limit: u64,
         /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
@@ -178,13 +177,36 @@ pub enum Action {
         /// `sc-pnr-asap7`).
         #[arg(long, value_enum, default_value = "sky130")]
         kit: kit::Kit,
-        /// `run.threads` of the second run of every variant; the first always runs at 1
-        /// thread. Default: the physical cores of the host. A `--set run.threads=N` is
+        /// `run.threads` of the run of every variant. Default: the physical cores of the host. A `--set run.threads=N` is
         /// refused: use this option.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
         /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
         /// the harness. For experiments: the result is not recorded (`--record` is refused).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+    },
+    /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
+    /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
+    /// checkpoint, the netlist bytes and the failed step (if any) are equal. Writes no result
+    /// file. Run it on small variants, not on large ones. Needs `nix develop .#synth`.
+    PnrDeterminism {
+        /// A variant (`design.variant`); repeatable, at least one.
+        #[arg(long = "variant", value_name = "ID", required = true)]
+        variants: Vec<String>,
+        /// The technology kit: `sky130` or `asap7`.
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: kit::Kit,
+        /// The thread count to compare with 1. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// The CPU time limit of one run of the flow, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
+        cpu_limit: u64,
+        /// The memory cap of one step, in GiB. Default: the memory of the host.
+        #[arg(long, value_name = "GIB")]
+        mem_cap: Option<u64>,
+        /// A knob for the steps of the flow, `NAME=VALUE`, as for `pnr`.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
     },
@@ -353,6 +375,32 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 record: *record,
                 kit: *kit,
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
+                compare: false,
+                extra_sets: set.clone(),
+            },
+        )
+        .map(|_| ()),
+        Action::PnrDeterminism {
+            variants,
+            kit,
+            threads,
+            cpu_limit,
+            mem_cap,
+            set,
+        } => pnr::run(
+            root,
+            &pnr::Options {
+                variants: variants.clone(),
+                max_cells: u64::MAX,
+                max_size: "no limit".to_owned(),
+                cpu_limit_s: *cpu_limit,
+                mem_cap_mib: mem_cap.map(|g| g * 1024),
+                jobs: 1,
+                dry: true,
+                record: false,
+                kit: *kit,
+                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
+                compare: true,
                 extra_sets: set.clone(),
             },
         )

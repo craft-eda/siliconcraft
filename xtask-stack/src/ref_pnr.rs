@@ -48,6 +48,10 @@ pub struct Options {
     pub netlist: Option<PathBuf>,
     pub sdc: Option<PathBuf>,
     pub top: Option<String>,
+    /// A corpus variant (`ibex.minimal`) that `bench corpus pnr` ran for `kit`.
+    pub variant: Option<String>,
+    /// The variant folder of that run; the newest run of the kit when omitted.
+    pub run_dir: Option<PathBuf>,
     pub kit: Kit,
     /// Fraction of the core area that `initialize_floorplan -utilization` fills, 0 to 1.
     pub utilisation: Option<f64>,
@@ -57,8 +61,8 @@ pub struct Options {
     pub mem_cap_gib: Option<u64>,
 }
 
-/// `initialize_floorplan -utilization` when `--utilisation` is omitted.
-const DEFAULT_UTILISATION: f64 = 0.5;
+/// `initialize_floorplan -utilization` when `--utilisation` is omitted: the value `bench corpus pnr` gives `floorplan.init`.
+const DEFAULT_UTILISATION: f64 = crate::pulp::pnr::FLOORPLAN_UTILISATION;
 /// The wall time limit when `--timeout` is omitted.
 const DEFAULT_TIMEOUT_S: u64 = 1800;
 /// The memory cap when `--mem-cap-gib` is omitted.
@@ -68,6 +72,15 @@ const DEFAULT_MEM_CAP_GIB: u64 = 8;
 struct Setting<T> {
     value: T,
     given: bool,
+}
+
+impl Kit {
+    fn name(self) -> &'static str {
+        match self {
+            Kit::Sky130 => "sky130",
+            Kit::Asap7 => "asap7",
+        }
+    }
 }
 
 impl<T: std::fmt::Display> std::fmt::Display for Setting<T> {
@@ -98,16 +111,106 @@ struct Job {
     top: String,
     /// `--design NAME`, or `None` for an explicit netlist.
     design: Option<String>,
+    /// The name of the output folder.
+    slug: String,
+    floorplan: Floorplan,
+}
+
+/// The `initialize_floorplan` shape: aspect ratio and the space between die and core, in um.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Floorplan {
+    aspect_ratio: f64,
+    core_space_um: f64,
+}
+
+/// The shape of the pinned designs.
+const PINNED_FLOORPLAN: Floorplan = Floorplan {
+    aspect_ratio: 1.0,
+    core_space_um: 2.0,
+};
+
+/// The shape `bench corpus pnr` gives `floorplan.init` (same constants, not copies).
+const CORPUS_FLOORPLAN: Floorplan = Floorplan {
+    aspect_ratio: crate::pulp::pnr::FLOORPLAN_ASPECT_RATIO,
+    core_space_um: crate::pulp::pnr::FLOORPLAN_CORE_MARGIN_UM,
+};
+
+/// The newest variant folder of a `bench corpus pnr` sweep for `target` (`sc-pnr-<kit>`) under
+/// `pulp_out` (`out/corpus/pulp`) that kept a netlist. Sweep folders start with a UTC stamp, so
+/// the name order is the time order.
+fn latest_variant_dir(pulp_out: &Path, target: &str, variant: &str) -> Result<PathBuf> {
+    let suffix = format!("-{target}");
+    let mut sweeps: Vec<PathBuf> = std::fs::read_dir(pulp_out)
+        .with_context(|| format!("cannot read {}", pulp_out.display()))?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .map(|e| e.path().join(variant))
+        .filter(|d| d.join(crate::pulp::pnr::KEPT_NETLIST).is_file())
+        .collect();
+    sweeps.sort();
+    sweeps.pop().with_context(|| {
+        format!(
+            "no `{}` folder with a {} under {}: run `cargo xtask bench corpus pnr --variant \
+             {variant}` first",
+            variant,
+            crate::pulp::pnr::KEPT_NETLIST,
+            pulp_out.display()
+        )
+    })
+}
+
+/// The job of a corpus variant: the netlist and SDC `bench corpus pnr` kept, and the top of
+/// the manifest.
+fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Result<Job> {
+    let m = crate::pulp::manifest::Manifest::parse(
+        &std::fs::read_to_string(root.join(crate::pulp::manifest::MANIFEST))
+            .with_context(|| crate::pulp::manifest::MANIFEST.to_owned())?,
+    )?;
+    let v = m
+        .variant
+        .iter()
+        .find(|v| v.id == id)
+        .with_context(|| format!("unknown corpus variant `{id}`"))?;
+    let kit_name = kit.name();
+    let dir = match run_dir {
+        Some(d) => d.to_path_buf(),
+        None => latest_variant_dir(
+            &root.join("out/corpus/pulp"),
+            &format!("sc-pnr-{kit_name}"),
+            id,
+        )?,
+    };
+    let (netlist, sdc) = (
+        dir.join(crate::pulp::pnr::KEPT_NETLIST),
+        dir.join(crate::pulp::pnr::KEPT_SDC),
+    );
+    for f in [&netlist, &sdc] {
+        if !f.is_file() {
+            bail!(
+                "{} does not exist: run `cargo xtask bench corpus pnr --variant {id} --kit {kit_name}` first",
+                f.display()
+            );
+        }
+    }
+    Ok(Job {
+        netlist,
+        sdc,
+        top: v.top.clone(),
+        design: None,
+        slug: format!("{id}-{kit_name}"),
+        floorplan: CORPUS_FLOORPLAN,
+    })
 }
 
 /// The files and floorplan knobs of one technology kit: the tech LEF, the cell LEFs, the
 /// Liberty files (load order), the row site and the I/O pin layer.
 struct KitFiles {
+    /// `(horizontal, vertical)` of `place_pins`, from the tech LEF.
+    pin_layers: (String, String),
     tech_lef: PathBuf,
     cell_lefs: Vec<PathBuf>,
     libertys: Vec<PathBuf>,
     site: String,
-    io_layer: String,
 }
 
 /// The job of a pinned design: the netlist of `bench ref-synth --design NAME`, its SDC and top.
@@ -129,6 +232,8 @@ fn pinned_job(root: &Path, name: &str) -> Result<Job> {
         sdc: root.join(&d.sdc),
         top: d.top.clone(),
         design: Some(name.to_owned()),
+        slug: name.to_owned(),
+        floorplan: PINNED_FLOORPLAN,
     })
 }
 
@@ -153,12 +258,14 @@ fn sky130_files(root: &Path, netlist_text: &str) -> Result<KitFiles> {
         .with_context(|| format!("{CONFIG}: library `sky130_hd` has no `io_layer`"))?;
     let lefs = crate::timing::lefs(&hd, netlist_text);
     let (tech, cells) = lefs.split_first().context("no LEF to read")?;
+    let tech_lef = PathBuf::from(tech);
+    let pin_layers = tech_pin_layers(&tech_lef, &io_layer)?;
     Ok(KitFiles {
-        tech_lef: PathBuf::from(tech),
+        pin_layers,
+        tech_lef,
         cell_lefs: cells.iter().map(PathBuf::from).collect(),
         libertys: vec![hd.join(&lib.liberty)],
         site,
-        io_layer,
     })
 }
 
@@ -177,12 +284,14 @@ fn asap7_files(root: &Path) -> Result<KitFiles> {
         .io_layer
         .clone()
         .with_context(|| format!("{CONFIG}: kit `asap7` has no `io_layer`"))?;
+    let tech_lef = dir.join(&e.tech_lef);
+    let pin_layers = tech_pin_layers(&tech_lef, &io_layer)?;
     Ok(KitFiles {
-        tech_lef: dir.join(&e.tech_lef),
+        pin_layers,
+        tech_lef,
         cell_lefs: e.cell_lefs.iter().map(|c| dir.join(c)).collect(),
         libertys: e.liberty.iter().map(|l| dir.join(l)).collect(),
         site,
-        io_layer,
     })
 }
 
@@ -193,6 +302,32 @@ fn pct(utilisation: f64) -> String {
     let s = s.trim_end_matches('0');
     s.trim_end_matches('.').to_owned()
 }
+
+/// The Tcl procedure that prints the cell count and the half-perimeter wirelength of the
+/// signal nets in database units (`METRIC <step> cells <n> hpwl_dbu <v>`): the bounding box of
+/// the pin positions of every net with two pins or more, like `sc-place`'s `hpwl`.
+const HPWL_PROC: &str = r#"proc sc_report {step} {
+  set block [ord::get_db_block]
+  set total 0
+  foreach net [$block getNets] {
+    if {[$net getSigType] ni {SIGNAL CLOCK}} { continue }
+    set xs {}
+    set ys {}
+    foreach it [$net getITerms] {
+      lassign [$it getAvgXY] ok x y
+      if {$ok} { lappend xs $x; lappend ys $y }
+    }
+    foreach bt [$net getBTerms] {
+      set bb [$bt getBBox]
+      lappend xs [expr {([$bb xMin] + [$bb xMax]) / 2.0}]
+      lappend ys [expr {([$bb yMin] + [$bb yMax]) / 2.0}]
+    }
+    if {[llength $xs] < 2} { continue }
+    set total [expr {$total + ([tcl::mathfunc::max {*}$xs] - [tcl::mathfunc::min {*}$xs]) + ([tcl::mathfunc::max {*}$ys] - [tcl::mathfunc::min {*}$ys])}]
+  }
+  puts "METRIC $step cells [llength [$block getInsts]] hpwl_dbu $total"
+}
+"#;
 
 /// The Tcl script: floorplan, global placement, legalisation and detailed placement
 /// \[@openroad-ifp; @openroad-ppl; @openroad-gpl; @openroad-dpl\], then the endpoint report tail
@@ -215,37 +350,80 @@ fn script(job: &Job, files: &KitFiles, out_def: &Path, utilisation: f64) -> Stri
     let _ = writeln!(t, "read_sdc {}", job.sdc.display());
     let _ = writeln!(
         t,
-        "initialize_floorplan -utilization {} -aspect_ratio 1 -core_space 2 -site {}",
+        "initialize_floorplan -utilization {} -aspect_ratio {} -core_space {} -site {}",
         pct(utilisation),
+        job.floorplan.aspect_ratio,
+        job.floorplan.core_space_um,
         files.site
     );
-    t.push_str("make_tracks\n");
+    // Tracks on the two pin layers only: `place_pins` needs those \[@openroad-ppl\], placement no
+    // others, and the ASAP7 tech LEF gives M2 a negative offset that `make_tracks` refuses
+    // (`IFP-0039`).
+    let _ = writeln!(
+        t,
+        "make_tracks {}\nmake_tracks {}",
+        files.pin_layers.0, files.pin_layers.1
+    );
     let _ = writeln!(
         t,
         "place_pins -hor_layers {} -ver_layers {}",
-        hor_layer(&files.io_layer),
-        files.io_layer
+        files.pin_layers.0, files.pin_layers.1
     );
-    t.push_str("global_placement -skip_io\nglobal_placement\ndetailed_placement\n");
+    t.push_str(HPWL_PROC);
+    t.push_str("global_placement -skip_io\nglobal_placement\nsc_report global\ndetailed_placement\nsc_report detailed\n");
     let _ = writeln!(t, "write_def {}", out_def.display());
     t.push_str(endpoint_report_tail());
     t
 }
 
-/// `place_pins` needs a horizontal-preferred layer and a vertical-preferred one
-/// \[@openroad-ppl\]; the kit data has one `io_layer` only. Metal layers alternate direction, so
-/// the layer one above `io_layer` is used for `-hor_layers` and `io_layer` itself (vertical in
-/// both kits: sky130's PPL-0045 refuses met2 as horizontal) for `-ver_layers`, the exact pair
-/// (`met2`, `met3`) that `bench def-roundtrip` already uses for sky130. Confirmed against the
-/// pinned `OpenROAD` build on sky130 only; not run against a real ASAP7 netlist.
-fn hor_layer(io_layer: &str) -> String {
-    let at = io_layer
-        .find(|c: char| c.is_ascii_digit())
-        .unwrap_or(io_layer.len());
-    let (prefix, digits) = io_layer.split_at(at);
-    match digits.parse::<u32>() {
-        Ok(n) => format!("{prefix}{}", n + 1),
-        Err(_) => io_layer.to_owned(),
+/// [`pin_layers`] of the tech LEF file.
+fn tech_pin_layers(tech_lef: &Path, io_layer: &str) -> Result<(String, String)> {
+    let text = std::fs::read_to_string(tech_lef)
+        .with_context(|| format!("cannot read {}", tech_lef.display()))?;
+    pin_layers(&text, io_layer).with_context(|| tech_lef.display().to_string())
+}
+
+/// The `(horizontal, vertical)` layers of `place_pins` \[@openroad-ppl\], from the routing
+/// layers of the tech LEF text: the kit data has one `io_layer`, whose preferred direction the
+/// LEF gives, and the other direction is the next routing layer above it, which must have the
+/// opposite direction. sky130: `met2` is vertical, so `(met3, met2)`; ASAP7: `M4` is horizontal,
+/// so `(M4, M5)`. A layer the LEF does not have, or a next layer with the same direction, is an
+/// error.
+fn pin_layers(tech_lef: &str, io_layer: &str) -> Result<(String, String)> {
+    let mut layers: Vec<(String, String)> = Vec::new();
+    let (mut name, mut routing) = (None::<String>, false);
+    for line in tech_lef.lines() {
+        let w: Vec<&str> = line
+            .trim()
+            .trim_end_matches(';')
+            .split_whitespace()
+            .collect();
+        match w.as_slice() {
+            ["LAYER", n] => (name, routing) = (Some((*n).to_owned()), false),
+            ["TYPE", "ROUTING"] => routing = true,
+            ["DIRECTION", d] if routing => {
+                if let Some(n) = &name {
+                    layers.push((n.clone(), (*d).to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let at = layers
+        .iter()
+        .position(|(n, _)| n == io_layer)
+        .with_context(|| format!("tech LEF has no routing layer `{io_layer}`"))?;
+    let (_, dir) = &layers[at];
+    let (next, next_dir) = layers
+        .get(at + 1)
+        .with_context(|| format!("no routing layer above `{io_layer}` in the tech LEF"))?;
+    if next_dir == dir {
+        bail!("layers `{io_layer}` and `{next}` are both {dir} in the tech LEF");
+    }
+    match dir.as_str() {
+        "HORIZONTAL" => Ok((io_layer.to_owned(), next.clone())),
+        "VERTICAL" => Ok((next.clone(), io_layer.to_owned())),
+        d => bail!("layer `{io_layer}` has direction {d}"),
     }
 }
 
@@ -313,18 +491,38 @@ fn worst(slack: &std::collections::BTreeMap<String, f64>) -> Option<(&str, f64)>
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+/// The `METRIC <step> cells <n> hpwl_dbu <v>` lines of the log of [`HPWL_PROC`], as the lines
+/// the command prints (`global` and `detailed`, in script order).
+fn parse_metrics(log: &str) -> Vec<String> {
+    log.lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            match w.as_slice() {
+                ["METRIC", step, "cells", n, "hpwl_dbu", v] if n.parse::<u64>().is_ok() => {
+                    let v: f64 = v.parse().ok()?;
+                    Some(format!("OpenROAD after {step}: cells {n}, HPWL {v:.0} dbu"))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Runs the flow and prints the tool version, the settings and the endpoint slack.
 ///
 /// # Errors
 /// A missing tool or environment variable, a bad configuration entry, or an `OpenROAD` failure.
 pub fn run(root: &Path, o: &Options) -> Result<()> {
-    let job = match (&o.design, &o.netlist, &o.sdc, &o.top) {
-        (Some(name), ..) => pinned_job(root, name)?,
-        (None, Some(netlist), Some(sdc), Some(top)) => Job {
+    let job = match (&o.variant, &o.design, &o.netlist, &o.sdc, &o.top) {
+        (Some(id), ..) => variant_job(root, id, o.kit, o.run_dir.as_deref())?,
+        (None, Some(name), ..) => pinned_job(root, name)?,
+        (None, None, Some(netlist), Some(sdc), Some(top)) => Job {
             netlist: netlist.clone(),
             sdc: sdc.clone(),
             top: top.clone(),
             design: None,
+            slug: top.clone(),
+            floorplan: PINNED_FLOORPLAN,
         },
         _ => bail!("`bench ref-pnr` needs --design or --netlist, --sdc and --top"),
     };
@@ -341,17 +539,14 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let utilisation = setting(o.utilisation, DEFAULT_UTILISATION);
     let timeout_s = setting(o.timeout_s, DEFAULT_TIMEOUT_S);
     let mem_cap_gib = setting(o.mem_cap_gib, DEFAULT_MEM_CAP_GIB);
-    let kit_name = match o.kit {
-        Kit::Sky130 => "sky130",
-        Kit::Asap7 => "asap7",
-    };
+    let kit_name = o.kit.name();
     println!(
         "tools: sc {sc_rev} (this repository), OpenROAD {version} (pinned commit {openroad_rev} \
          of nix/openroad-rev.nix)"
     );
     println!(
         "settings: {}; kit {kit_name}; utilisation {utilisation} (initialize_floorplan \
-         -utilization {}); repair: none (no repair_design, repair_timing or \
+         -utilization {}, aspect ratio {}, core space {} um); repair: none (no repair_design, repair_timing or \
          repair_clock_nets); timeout {timeout_s} s; memory cap {mem_cap_gib} GiB",
         job.design.as_deref().map_or_else(
             || format!(
@@ -362,10 +557,11 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             ),
             |name| format!("design {name}")
         ),
-        pct(utilisation.value)
+        pct(utilisation.value),
+        job.floorplan.aspect_ratio,
+        job.floorplan.core_space_um
     );
-    let slug = job.design.clone().unwrap_or_else(|| job.top.clone());
-    let out = root.join("out/ref-pnr").join(&slug);
+    let out = root.join("out/ref-pnr").join(&job.slug);
     std::fs::create_dir_all(&out)?;
     let def_path = out.join("placed.def");
     let text = script(&job, &files, &def_path, utilisation.value);
@@ -402,6 +598,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         "measured: wall {:.1} s, CPU {:.1} s, peak RSS {} KiB, sampled peak {} KiB",
         measured.wall_s, measured.cpu_s, measured.max_rss_kib, measured.sampled_peak_kib
     );
+    for m in parse_metrics(&log) {
+        println!("{m}");
+    }
     if let Some((name, slack)) = worst(&report.slack) {
         println!(
             "{} endpoints; worst slack {name} {slack:.3} ps; placed DEF {}",
@@ -424,7 +623,7 @@ mod tests {
             cell_lefs: vec![PathBuf::from("a.lef"), PathBuf::from("b.lef")],
             libertys: vec![PathBuf::from("hd.lib")],
             site: "unithd".to_owned(),
-            io_layer: "met2".to_owned(),
+            pin_layers: ("met3".to_owned(), "met2".to_owned()),
         }
     }
 
@@ -434,6 +633,8 @@ mod tests {
             sdc: PathBuf::from("top.sdc"),
             top: "top".to_owned(),
             design: None,
+            slug: "top".to_owned(),
+            floorplan: PINNED_FLOORPLAN,
         }
     }
 
@@ -455,26 +656,46 @@ mod tests {
             ),
             "{t}"
         );
-        assert!(t.contains("make_tracks\n"));
+        assert!(t.contains("make_tracks met3\nmake_tracks met2\n"), "{t}");
         assert!(
             t.contains("place_pins -hor_layers met3 -ver_layers met2\n"),
             "{t}"
         );
-        assert!(t.contains("global_placement -skip_io\nglobal_placement\ndetailed_placement\n"));
+        assert!(t.contains("global_placement -skip_io\nglobal_placement\nsc_report global\ndetailed_placement\nsc_report detailed\n"));
         assert!(t.contains("write_def placed.def\n"));
         assert!(!t.contains("repair_"));
         assert!(!t.contains("global_route") && !t.contains("detailed_route"));
     }
 
-    /// `-hor_layers` must be the layer one above `io_layer`, not `io_layer` itself: the real
-    /// pinned `OpenROAD` (commit 6556255d82c707820dd400e9b8cf331b378b735e) refuses
-    /// `place_pins -hor_layers met2 -ver_layers met2` with `[ERROR PPL-0045] Layer met2
-    /// preferred direction is not horizontal.` (seen on the end-to-end `cdc-fifo-gray` run
-    /// before this function existed); this test is proved by that run, not by a mutation.
+    const LEF: &str = "LAYER M3\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M3\n\
+        LAYER V3\n  TYPE CUT ;\nEND V3\n\
+        LAYER M4\n  TYPE ROUTING ;\n  DIRECTION HORIZONTAL ;\nEND M4\n\
+        LAYER M5\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M5\n\
+        LAYER M6\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M6\n";
+
+    /// ASAP7's `M4` is horizontal (the old rule, `io_layer` as vertical and the next layer as
+    /// horizontal, gave `-ver_layers M4`); sky130's `met2` is vertical. A mutation that always
+    /// returns `(next, io_layer)` fails the first assert.
     #[test]
-    fn hor_layer_is_one_metal_above_the_kit_io_layer() {
-        assert_eq!(hor_layer("met2"), "met3");
-        assert_eq!(hor_layer("M4"), "M5");
+    fn pin_layers_follow_the_direction_in_the_tech_lef() {
+        assert_eq!(
+            pin_layers(LEF, "M4").unwrap(),
+            ("M4".to_owned(), "M5".to_owned())
+        );
+        assert_eq!(
+            pin_layers(LEF, "M3").unwrap(),
+            ("M4".to_owned(), "M3".to_owned())
+        );
+    }
+
+    #[test]
+    fn pin_layers_refuse_a_missing_layer_and_two_layers_of_one_direction() {
+        let e = pin_layers(LEF, "M9").unwrap_err().to_string();
+        assert!(e.contains("no routing layer `M9`"), "{e}");
+        let e = pin_layers(LEF, "M5").unwrap_err().to_string();
+        assert!(e.contains("`M5` and `M6` are both VERTICAL"), "{e}");
+        let e = pin_layers(LEF, "M6").unwrap_err().to_string();
+        assert!(e.contains("no routing layer above `M6`"), "{e}");
     }
 
     /// The default utilisation (0.5) is `50`, not a rounding artefact; proved by a mutation
@@ -552,9 +773,84 @@ mod tests {
             cell_lefs: vec![],
             libertys: vec![PathBuf::from(&lib.liberty)],
             site: lib.site.clone().unwrap(),
-            io_layer: lib.io_layer.clone().unwrap(),
+            pin_layers: ("met3".to_owned(), "met2".to_owned()),
         };
         let t = script(&job(), &files, Path::new("p.def"), 0.5);
         assert!(!t.contains("repair_"));
+    }
+
+    fn corpus_job() -> Job {
+        Job {
+            floorplan: CORPUS_FLOORPLAN,
+            ..job()
+        }
+    }
+
+    /// The corpus variant's floorplan is the constants of `bench corpus pnr`; a mutation that
+    /// hard-codes the pinned shape (2 um) fails.
+    #[test]
+    fn a_corpus_variant_floorplan_is_the_one_bench_corpus_pnr_uses() {
+        let t = script(&corpus_job(), &files(), Path::new("p.def"), 0.5);
+        assert!(
+            t.contains(
+                "initialize_floorplan -utilization 50 -aspect_ratio 1 -core_space 5 -site unithd\n"
+            ),
+            "{t}"
+        );
+        assert_eq!(DEFAULT_UTILISATION, crate::pulp::pnr::FLOORPLAN_UTILISATION);
+    }
+
+    #[test]
+    fn the_script_reports_cells_and_hpwl_after_global_and_after_detailed_placement() {
+        let t = script(&job(), &files(), Path::new("p.def"), 0.5);
+        let g = t.find("sc_report global").unwrap();
+        let d = t.find("sc_report detailed").unwrap();
+        assert!(
+            t.find("\nglobal_placement\n").unwrap() < g
+                && g < t.find("\ndetailed_placement\n").unwrap()
+        );
+        assert!(t.find("\ndetailed_placement\n").unwrap() < d);
+    }
+
+    #[test]
+    fn metrics_are_read_from_the_log() {
+        let log = "x\nMETRIC global cells 10 hpwl_dbu 1234.0\nMETRIC detailed cells 10 hpwl_dbu 1200\nMETRIC bad cells x hpwl_dbu 1\n";
+        assert_eq!(
+            parse_metrics(log),
+            [
+                "OpenROAD after global: cells 10, HPWL 1234 dbu",
+                "OpenROAD after detailed: cells 10, HPWL 1200 dbu"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_newest_sweep_with_a_kept_netlist_is_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mk = |sweep: &str, keep: bool| {
+            let d = tmp.path().join(sweep).join("ibex.minimal");
+            std::fs::create_dir_all(&d).unwrap();
+            if keep {
+                std::fs::write(d.join(crate::pulp::pnr::KEPT_NETLIST), "x").unwrap();
+            }
+            d
+        };
+        let old = mk("20261101T000000Z-sc-pnr-sky130", true);
+        mk("20261102T000000Z-sc-pnr-sky130", false);
+        mk("20261103T000000Z-sc-pnr-asap7", true);
+        assert_eq!(
+            latest_variant_dir(tmp.path(), "sc-pnr-sky130", "ibex.minimal").unwrap(),
+            old
+        );
+        let new = mk("20261104T000000Z-sc-pnr-sky130", true);
+        assert_eq!(
+            latest_variant_dir(tmp.path(), "sc-pnr-sky130", "ibex.minimal").unwrap(),
+            new
+        );
+        let e = latest_variant_dir(tmp.path(), "sc-pnr-sky130", "other").unwrap_err();
+        assert!(
+            e.to_string().contains("bench corpus pnr --variant other"),
+            "{e}"
+        );
     }
 }

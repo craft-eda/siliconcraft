@@ -143,10 +143,19 @@ pub enum Suite {
     RefPnr {
         /// A pinned design of `bench/designs.toml` (sky130 only); its netlist comes from
         /// `bench ref-synth --design NAME`.
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["netlist", "sdc", "top", "kit"])]
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["netlist", "sdc", "top", "kit", "variant", "run_dir"])]
         design: Option<String>,
+        /// A corpus variant (`ibex.minimal`) of `bench corpus pnr --variant ID --kit KIT`: the
+        /// netlist and SDC that run kept and the top of the manifest, with the floorplan
+        /// constants of that command. Use `--kit` for the kit that run used.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["netlist", "sdc", "top"])]
+        variant: Option<String>,
+        /// The variant folder of that run (`out/corpus/pulp/<sweep>/<variant>`); the newest run
+        /// of the kit when omitted.
+        #[arg(long, value_name = "DIR", requires = "variant")]
+        run_dir: Option<PathBuf>,
         /// The netlist; required with `--sdc` and `--top` unless `--design` is given.
-        #[arg(long, value_name = "FILE", required_unless_present = "design", requires_all = ["sdc", "top"])]
+        #[arg(long, value_name = "FILE", required_unless_present_any = ["design", "variant"], requires_all = ["sdc", "top"])]
         netlist: Option<PathBuf>,
         /// The SDC of the netlist.
         #[arg(long, value_name = "FILE", requires = "netlist")]
@@ -671,6 +680,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         }
         Suite::RefPnr {
             design,
+            variant,
+            run_dir,
             netlist,
             sdc,
             top,
@@ -683,6 +694,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 root,
                 &crate::ref_pnr::Options {
                     design: design.clone(),
+                    variant: variant.clone(),
+                    run_dir: run_dir.clone(),
                     netlist: netlist.clone(),
                     sdc: sdc.clone(),
                     top: top.clone(),
@@ -850,6 +863,60 @@ mod tests {
         let e =
             parse_ref_pnr(&["ref-pnr", "--design", "ibex-small", "--kit", "asap7"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    /// `--variant` takes the kit, conflicts with `--design` and an explicit netlist, and
+    /// `--run-dir` needs it; each line is a clap error a mutation of the attribute removes.
+    #[test]
+    fn ref_pnr_variant_takes_a_kit_and_refuses_the_other_inputs() {
+        assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--kit", "asap7"]).is_ok());
+        assert!(parse_ref_pnr(&["ref-pnr", "--variant", "ibex.minimal", "--run-dir", "d"]).is_ok());
+        let e =
+            parse_ref_pnr(&["ref-pnr", "--variant", "v", "--design", "ibex-small"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let e = parse_ref_pnr(&[
+            "ref-pnr",
+            "--variant",
+            "v",
+            "--netlist",
+            "n.v",
+            "--sdc",
+            "c.sdc",
+            "--top",
+            "t",
+        ])
+        .unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let e = parse_ref_pnr(&["ref-pnr", "--run-dir", "d", "--design", "x"]).unwrap_err();
+        assert!(
+            matches!(
+                e.kind(),
+                clap::error::ErrorKind::ArgumentConflict
+                    | clap::error::ErrorKind::MissingRequiredArgument
+            ),
+            "{e}"
+        );
+    }
+    /// The thread-count check is its own command and needs a variant; `pnr` has no option that
+    /// skips a pass (the owner's rule: reproducibility is a check, not a benchmark flag).
+    #[test]
+    fn corpus_pnr_determinism_needs_a_variant_and_pnr_has_no_skip_option() {
+        let e = parse_ref_pnr(&["corpus", "pnr-determinism"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(
+            parse_ref_pnr(&[
+                "corpus",
+                "pnr-determinism",
+                "--variant",
+                "ibex.minimal",
+                "--threads",
+                "4"
+            ])
+            .is_ok()
+        );
+        assert!(parse_ref_pnr(&["corpus", "pnr", "--variant", "ibex.minimal"]).is_ok());
+        let e = parse_ref_pnr(&["corpus", "pnr", "--parallel-only"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     /// `--sdc` and `--top` alone (no `--netlist`) are refused, with the missing argument named.
