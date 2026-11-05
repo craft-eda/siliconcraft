@@ -1125,7 +1125,8 @@ pub const CODES: &[CodeInfo] = &[
         code: REPORT_DIR,
         summary: "report directory or file cannot be written",
         explanation: "`timing.report` could not create its output directory or write one of \
-                      its files (`summary.txt`, `paths.txt`, `paths.json`). The message names \
+                      its files (`summary.txt`, `paths.txt`, `paths.json`, `endpoint_slacks.tsv`). \
+                      The message names \
                       the file and the system error. Nothing of the design changes. \
                       Severity: error.",
     },
@@ -1245,7 +1246,9 @@ pub const CODES: &[CodeInfo] = &[
         code: FEWER_PATHS,
         summary: "fewer paths than asked for",
         explanation: "A path query asked for more paths than the design has under the filters \
-                      and `timing.paths_per_endpoint`. A path is the worst path of one launch \
+                      and the limit of paths per endpoint (`timing.paths_per_endpoint`, or \
+                      the param `paths_per_endpoint` of `timing.report`). A path is the worst \
+                      path of one launch \
                       tag and edge at an endpoint, or, with a through pin, at that pin. The \
                       message gives the number asked and the number found. Severity: note.",
     },

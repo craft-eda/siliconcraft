@@ -1159,7 +1159,7 @@ fn fewer_paths_than_asked_for_are_noted_with_both_numbers() {
     let n = only(t.path_notes(), "TIM0706");
     assert_eq!(
         n.message,
-        "10 paths were asked for and 3 found; the filters and `timing.paths_per_endpoint` (1) \
+        "10 paths were asked for and 3 found; the filters and the limit of 1 per endpoint \
          leave no more"
     );
     assert_eq!(n.severity(), Severity::Note);

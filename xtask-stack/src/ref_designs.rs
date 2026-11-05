@@ -340,7 +340,7 @@ fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String 
          [[step]]\npath = \"constraints\"\ncommand = \"io.read_sdc\"\nparams = {{ files = \
          [\"{sdc}\"] }}\n\n\
          [[step]]\npath = \"report\"\ncommand = \"timing.report\"\nparams = {{ out_dir = \
-         \"{rep}\", paths = 1, digits = 4, fanout = false, cap = false, nets = false, \
+         \"{rep}\", paths = 1, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = \"none\", \
          slack_bins = [] }}\n",
         sclib = sclib.display(),
         nl = netlist.display(),

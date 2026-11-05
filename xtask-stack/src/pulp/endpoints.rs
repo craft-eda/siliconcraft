@@ -1,7 +1,7 @@
 //! The per-endpoint slack comparison of our timer and `OpenSTA` at the period of the variant.
 //!
-//! Our side is `paths.json` of `timing.report` with one path per endpoint (`paths` = the timed
-//! setup endpoints, `timing.paths_per_endpoint = 1`); `OpenSTA`'s side is the table of
+//! Our side is `endpoint_slacks.tsv` of `timing.report` (`endpoint_slacks = "setup"`: the worst setup
+//! slack of every timed endpoint); `OpenSTA`'s side is the table of
 //! `report_checks -path_delay max -group_path_count N -unique_paths_to_endpoint -format end`
 //! (published commands of `OpenSTA`, one row per endpoint and path group). The endpoints are
 //! matched by name. The check of an `OpenSTA` row is taken from its path group: the group
@@ -134,33 +134,35 @@ fn z(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
 }
 
-/// The setup slacks (ns) of our timer by endpoint, from the `setup` list of `paths.json`: the
-/// least slack of the paths of an endpoint.
+/// The header line of `endpoint_slacks.tsv` of `timing.report`.
+const SLACKS_HEADER: &str = "endpoint\tsetup_slack_ps";
+
+/// The setup slacks (ns) of our timer by endpoint, from `endpoint_slacks.tsv` of `timing.report`
+/// (name, a tab, the slack in ps; one line each, read one at a time): the least slack of the
+/// lines of a name. A slack that is not finite is left out, as an endpoint with none.
 ///
 /// # Errors
-/// Text that is not the JSON of `timing.report`, or a list of `limit` paths or more (the report
-/// may have stopped before the last endpoint).
-pub(crate) fn parse_ours(paths_json: &str, limit: u64) -> Result<BTreeMap<String, f64>> {
-    #[derive(Deserialize)]
-    struct P {
-        endpoint: String,
-        slack: Option<f64>,
-    }
-    #[derive(Deserialize)]
-    struct F {
-        setup: Vec<P>,
-    }
-    let f: F = serde_json::from_str(paths_json).context("paths.json")?;
-    if f.setup.len() as u64 >= limit {
-        anyhow::bail!(
-            "paths.json holds {} setup paths, the limit of the report: endpoints may be missing",
-            f.setup.len()
-        );
-    }
+/// A first line other than the header, or a line without a tab or with a slack that is not a
+/// number.
+pub(crate) fn parse_ours(lines: impl std::io::BufRead) -> Result<BTreeMap<String, f64>> {
     let mut out: BTreeMap<String, f64> = BTreeMap::new();
-    for p in f.setup {
-        if let Some(s) = p.slack.filter(|s| s.is_finite()) {
-            let e = out.entry(p.endpoint).or_insert(s / 1000.0);
+    for (i, line) in lines.lines().enumerate() {
+        let line = line.context("endpoint_slacks.tsv")?;
+        if i == 0 {
+            anyhow::ensure!(
+                line == SLACKS_HEADER,
+                "endpoint_slacks.tsv starts with `{line}`, not the header"
+            );
+            continue;
+        }
+        let (name, slack) = line
+            .split_once('\t')
+            .with_context(|| format!("endpoint_slacks.tsv line {}: no tab", i + 1))?;
+        let s: f64 = slack
+            .parse()
+            .with_context(|| format!("endpoint_slacks.tsv line {}: slack `{slack}`", i + 1))?;
+        if s.is_finite() {
+            let e = out.entry(name.to_owned()).or_insert(s / 1000.0);
             *e = e.min(s / 1000.0);
         }
     }
@@ -359,13 +361,8 @@ ENDPOINTS_END\n";
         // f2 agrees (two paths, the least slack counts), f3 differs by 1 ns, q agrees within the
         // tolerance, f4 is only here.
         parse_ours(
-            r#"{"setup":[
-              {"endpoint":"f2/D","slack":-225.3},
-              {"endpoint":"f2/D","slack":-100.0},
-              {"endpoint":"f3/D","slack":-800.0},
-              {"endpoint":"q","slack":-12.1004},
-              {"endpoint":"f4/D","slack":-50.0}],"hold":[]}"#,
-            100,
+            "endpoint\tsetup_slack_ps\nf2/D\t-225.3\nf2/D\t-100\nf3/D\t-800\nq\t-12.1004\nf4/D\t-50\n"
+                .as_bytes(),
         )
         .unwrap()
     }
@@ -394,8 +391,11 @@ ENDPOINTS_END\n";
         );
         assert_eq!(g["q_reg[3]/D"][&Check::Setup], -0.5);
         assert!(g["z/D"][&Check::Setup].is_sign_positive());
-        // The limit of the report: a list that fills it may be cut.
-        assert!(parse_ours(r#"{"setup":[{"endpoint":"a","slack":1.0}]}"#, 1).is_err());
+        // A non-finite slack is no slack; -0 is 0.
+        let odd =
+            parse_ours("endpoint\tsetup_slack_ps\na\tinf\nb\t-0\nc\tNaN\n".as_bytes()).unwrap();
+        assert_eq!(odd.len(), 1);
+        assert!(odd["b"].is_sign_positive());
     }
 
     #[test]
@@ -428,11 +428,7 @@ ENDPOINTS_END\n";
 
     #[test]
     fn equal_sides_have_no_difference() {
-        let o = parse_ours(
-            r#"{"setup":[{"endpoint":"a/D","slack":-5.0},{"endpoint":"b","slack":7.0}]}"#,
-            100,
-        )
-        .unwrap();
+        let o = parse_ours("endpoint\tsetup_slack_ps\na/D\t-5\nb\t7\n".as_bytes()).unwrap();
         let s = parse_opensta(
             "max_delay/setup group clk\na/D (x)  1  2  -0.005 (VIOLATED)\nb (output)  1  2  0.007 (MET)\n",
             1.0,
@@ -445,7 +441,14 @@ ENDPOINTS_END\n";
         assert!(c.worst.is_empty() && c.opensta_other_checks.is_empty());
         assert!((c.tns_ours_ns - c.tns_opensta_ns).abs() < 1e-15);
         assert_eq!(all.len(), 2);
-        assert!(parse_ours("nothing", 100).is_err());
+        // Not the file: no header, no tab, no number.
+        for bad in [
+            "nothing\n",
+            "endpoint\tsetup_slack_ps\nx 1\n",
+            "endpoint\tsetup_slack_ps\nx\tone\n",
+        ] {
+            assert!(parse_ours(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

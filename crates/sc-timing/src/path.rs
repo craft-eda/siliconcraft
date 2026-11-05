@@ -53,6 +53,7 @@ use crate::prop::bwd::{SlotIndex, find_slot};
 use crate::prop::fwd::port_start;
 use crate::prop::out_edges;
 use crate::prop::tags::{Origin, Tag};
+use crate::timer::PathPoints;
 use crate::timer::{LISTED, Timer, check_scenario, invariant};
 use crate::types::{ArcId, ClockId, El, Rf, Scenario, TagId, VertexId};
 
@@ -886,6 +887,8 @@ impl Timer {
     }
 
     fn pin_point(&self, v: VertexId, el: El, rf: Rf, incr: f64, at: f64) -> PathPoint {
+        self.points_built
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         PathPoint {
             vertex: v,
             kind: PointKind::Pin,
@@ -1022,6 +1025,7 @@ impl Timer {
             first_edge(&self.res.clocks[tag.clock.0 as usize], tag.edge)
         };
 
+        let keep = self.path_points == PathPoints::Keep;
         let mut points: Vec<PathPoint> = Vec::new();
         let mut launch = None;
         for (k, hop) in walk.hops.iter().rev().enumerate() {
@@ -1032,7 +1036,9 @@ impl Timer {
                         let d = &self.res.io_delays[index];
                         let latency = source_latency(&self.res, d.clock, tag.edge, d.el)
                             + network_latency(&self.res, None, d.clock, tag.edge, d.el);
-                        points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
+                        if keep {
+                            points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
+                        }
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
                             clock_name: launch_clock.clone(),
@@ -1048,7 +1054,9 @@ impl Timer {
                         });
                     }
                     Start::Unclocked { drive } => {
-                        points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
+                        if keep {
+                            points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
+                        }
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
                             clock_name: launch_clock.clone(),
@@ -1069,10 +1077,14 @@ impl Timer {
                         pin_edge,
                         at,
                     } => {
-                        points.push(self.pin_point(ck, el, pin_edge, 0.0, at));
+                        if keep {
+                            points.push(self.pin_point(ck, el, pin_edge, 0.0, at));
+                        }
                         let d = self.arc_delay.get(arc.0 as usize)[el.idx()][pin_edge.idx()]
                             [hop.rf.idx()];
-                        points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                        if keep {
+                            points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                        }
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
                             clock_name: launch_clock.clone(),
@@ -1094,10 +1106,14 @@ impl Timer {
                         at,
                         opens,
                     } => {
-                        points.push(self.pin_point(d, el, d_rf, 0.0, at));
+                        if keep {
+                            points.push(self.pin_point(d, el, d_rf, 0.0, at));
+                        }
                         let delay =
                             self.arc_delay.get(arc.0 as usize)[el.idx()][d_rf.idx()][hop.rf.idx()];
-                        points.push(self.pin_point(hop.v, el, hop.rf, delay, x));
+                        if keep {
+                            points.push(self.pin_point(hop.v, el, hop.rf, delay, x));
+                        }
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
                             clock_name: launch_clock.clone(),
@@ -1113,7 +1129,9 @@ impl Timer {
                         });
                     }
                     Start::ClockData { at } => {
-                        points.push(self.pin_point(hop.v, el, hop.rf, 0.0, x));
+                        if keep {
+                            points.push(self.pin_point(hop.v, el, hop.rf, 0.0, x));
+                        }
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
                             clock_name: launch_clock.clone(),
@@ -1139,28 +1157,37 @@ impl Timer {
             if let ArcKind::Net(n) = g.arcs.kind[ai] {
                 let d = self.arc_delay.get(ai)[el.idx()][hop.rf.idx()][hop.rf.idx()];
                 let ni = n.0 as usize;
-                let Some(driver) = points.last_mut() else {
-                    return Err(invariant("a net arc has no driver point"));
-                };
-                driver.fanout = Some(u32::try_from(g.nets.sinks.row(ni).len()).unwrap_or(u32::MAX));
-                driver.cap = Some(self.net_cap(ni, el, prev.rf));
-                let (slew, at) = (driver.slew, driver.at);
-                points.push(PathPoint {
-                    vertex: prev.v,
-                    kind: PointKind::Net,
-                    name: self.src.names().net(g.nets.name_id[ni]),
-                    cell: None,
-                    fanout: None,
-                    cap: None,
-                    slew,
-                    incr: 0.0,
-                    at,
-                    rf: prev.rf,
-                });
-                points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                if keep {
+                    let Some(driver) = points.last_mut() else {
+                        return Err(invariant("a net arc has no driver point"));
+                    };
+                    driver.fanout =
+                        Some(u32::try_from(g.nets.sinks.row(ni).len()).unwrap_or(u32::MAX));
+                    driver.cap = Some(self.net_cap(ni, el, prev.rf));
+                    let (slew, at) = (driver.slew, driver.at);
+                    self.points_built
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    points.push(PathPoint {
+                        vertex: prev.v,
+                        kind: PointKind::Net,
+                        name: self.src.names().net(g.nets.name_id[ni]),
+                        cell: None,
+                        fanout: None,
+                        cap: None,
+                        slew,
+                        incr: 0.0,
+                        at,
+                        rf: prev.rf,
+                    });
+                }
+                if keep {
+                    points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                }
             } else {
                 let d = self.arc_delay.get(ai)[el.idx()][prev.rf.idx()][hop.rf.idx()];
-                points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                if keep {
+                    points.push(self.pin_point(hop.v, el, hop.rf, d, x));
+                }
             }
         }
         let launch = launch.ok_or_else(|| invariant("a path has no points"))?;
@@ -1180,10 +1207,24 @@ impl Timer {
             El::Late => required - arrival,
             El::Early => arrival - required,
         };
-        let mut estimated: Vec<String> = points
+        // The pins of the path: its points, or without them the hops and the start pin.
+        let pins: Vec<VertexId> = if keep {
+            points
+                .iter()
+                .filter(|pt| pt.kind == PointKind::Pin)
+                .map(|pt| pt.vertex)
+                .collect()
+        } else {
+            let start = match walk.start {
+                Start::Launch { ck, .. } => Some(ck),
+                Start::Borrow { d, .. } => Some(d),
+                _ => None,
+            };
+            walk.hops.iter().map(|h| h.v).chain(start).collect()
+        };
+        let mut estimated: Vec<String> = pins
             .iter()
-            .filter(|pt| pt.kind == PointKind::Pin)
-            .filter_map(|pt| self.info[pt.vertex.0 as usize].cell)
+            .filter_map(|v| self.info[v.0 as usize].cell)
             .map(|c| self.lib.cell(c))
             .filter(|c| c.estimated)
             .map(|c| c.name.clone())
@@ -1532,6 +1573,30 @@ impl Timer {
         self.walked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The number of points (pins and nets, each with its name strings) made for paths. A work
+    /// counter for tests.
+    #[must_use]
+    pub fn points_built(&self) -> u64 {
+        self.points_built.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the paths carry their points (default: yes). Without them no point, name or
+    /// cell string is made; a path keeps its launch, capture, times, slack and the estimated
+    /// cell views, and `points` is empty.
+    pub fn set_path_points(&mut self, on: bool) {
+        self.path_points = if on {
+            PathPoints::Keep
+        } else {
+            PathPoints::Skip
+        };
+    }
+
+    /// The number of paths one endpoint gives (at least 1), in place of the knob
+    /// `timing.paths_per_endpoint` that the timer was built with.
+    pub fn set_paths_per_endpoint(&mut self, n: usize) {
+        self.paths_per_endpoint = n.max(1);
+    }
+
     /// The notes of the last [`Timer::critical_paths`].
     #[must_use]
     pub fn path_notes(&self) -> &[Diagnostic] {
@@ -1661,8 +1726,8 @@ impl<'a> Found<'a> {
             notes.push(Diagnostic::new(
                 FEWER_PATHS,
                 format!(
-                    "{n} {} asked for and {} found; the filters and \
-                     `timing.paths_per_endpoint` ({paths_per_endpoint}) leave no more",
+                    "{n} {} asked for and {} found; the filters and the limit of \
+                     {paths_per_endpoint} per endpoint leave no more",
                     if n == 1 { "path was" } else { "paths were" },
                     self.taken,
                 ),

@@ -1097,24 +1097,12 @@ fn read_timing(
     Ok(())
 }
 
-/// Our setup slack of each endpoint at the period of the variant, from the report of the
-/// correlate run.
+/// Our setup slack of each endpoint at the period of the variant, from `endpoint_slacks.tsv`
+/// of the report of the correlate run. The file is read line by line.
 fn read_ours_endpoints(work: &Path) -> Result<BTreeMap<String, f64>> {
-    let f = work.join("timing-correlate-design/paths.json");
-    let text = std::fs::read_to_string(&f).with_context(|| f.display().to_string())?;
-    endpoints::parse_ours(&text, ours_limit(work)?)
-}
-
-/// The number of paths the report of the endpoint comparison asks for: the endpoints of the
-/// design (`summary.txt` of the correlate run) plus one, so a list that fills it was cut.
-fn ours_limit(work: &Path) -> Result<u64> {
-    let f = work.join("timing-correlate/summary.txt");
-    let text = std::fs::read_to_string(&f).with_context(|| f.display().to_string())?;
-    text.lines()
-        .find_map(|l| l.trim().strip_prefix("Endpoints:"))
-        .and_then(|t| t.trim().parse::<u64>().ok())
-        .map(|n| n + 1)
-        .context("no `Endpoints:` line in summary.txt")
+    let f = work.join("timing-correlate-design/endpoint_slacks.tsv");
+    let file = std::fs::File::open(&f).with_context(|| f.display().to_string())?;
+    endpoints::parse_ours(std::io::BufReader::new(file)).with_context(|| f.display().to_string())
 }
 
 /// Compares our slacks with the endpoint table of the `OpenSTA` output and writes the table of
@@ -1272,33 +1260,24 @@ fn run_timing(
                 ))
             }
             TimingJob::Design(mode) => {
-                // Our side of the per-endpoint comparison: the correlate report at the design
-                // period holds one path for each endpoint (the total of the report plus one, so
-                // that a full list is detected, `read_ours_endpoints`).
-                let paths = if mode == CROSS_MODE {
-                    ours_limit(work).unwrap_or(1)
-                } else {
-                    1
-                };
-                let flow = timing::flow_text_paths(
+                // Our side of the per-endpoint comparison: the report at the design period
+                // is the summary and, for the correlate mode, `endpoint_slacks.tsv`
+                // (`read_ours_endpoints`); no path is walked.
+                let flow = timing::flow_text_design(
                     env.sclibs,
                     &netlist,
                     &design_sdc,
                     &format!("timing-{mode}-design"),
-                    paths,
+                    mode == CROSS_MODE,
                 )?;
                 std::fs::write(work.join(format!("timing-{mode}-design.toml")), flow)?;
-                let mut a = sc_timing_argv(
+                let a = sc_timing_argv(
                     env.sc,
                     mode,
                     &format!("timing-{mode}-design.toml"),
                     &format!("run-timing-{mode}-design"),
                     Some(("constraints", &format!("run-timing-{mode}"))),
                 );
-                if mode == CROSS_MODE {
-                    // One path per endpoint, whatever the default of the knob.
-                    a.extend(["--set".into(), "timing.paths_per_endpoint=1".into()]);
-                }
                 Ok(a)
             }
             TimingJob::Opensta => {

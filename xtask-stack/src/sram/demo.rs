@@ -147,7 +147,7 @@ fn flow(hd: &Path, sram: &Path, netlist: &Path, sdc: &Path, out: &Path) -> Strin
             "timing.report",
             format!(
                 "out_dir = \"{}\", paths = 3, digits = 3, fanout = false, cap = false, nets = false, \
-                 slack_bins = []",
+                 summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = \"none\", slack_bins = []",
                 out.join("report").display()
             ),
         ),

@@ -79,6 +79,13 @@ pub(crate) enum Step {
     Stop(Vec<u32>),
 }
 
+/// Whether the paths of a [`Timer`] carry their points.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathPoints {
+    Keep,
+    Skip,
+}
+
 /// A timer for one design and one set of constraints.
 pub struct Timer {
     pub(crate) src: Box<dyn TimingSource>,
@@ -158,6 +165,10 @@ pub struct Timer {
     pub(crate) notes: Vec<Diagnostic>,
     pub(crate) path_notes: Vec<Diagnostic>,
     pub(crate) walked: std::sync::atomic::AtomicU64,
+    /// Whether a path carries its points (`Timer::set_path_points`).
+    pub(crate) path_points: PathPoints,
+    /// The points made for paths, a work counter for tests.
+    pub(crate) points_built: std::sync::atomic::AtomicU64,
     /// The latches, in the order of the source ID of the data pin.
     pub(crate) latches: Vec<Latch>,
     /// The borrows the last forward pass started from.
@@ -738,6 +749,8 @@ impl Timer {
             notes: Vec::new(),
             path_notes: Vec::new(),
             walked: std::sync::atomic::AtomicU64::new(0),
+            path_points: PathPoints::Keep,
+            points_built: std::sync::atomic::AtomicU64::new(0),
             latches,
             seeds: Seeds::new(),
             latch_rounds: 0,

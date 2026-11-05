@@ -85,14 +85,14 @@ params = {}
 [[step]]
 path = "correlate"
 command = "timing.report"
-params = { out_dir = "out/correlate", paths = 1, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+params = { out_dir = "out/correlate", paths = 1, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
 knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
 
 [[step]]
 path = "estimate"
 command = "timing.report"
-params = { out_dir = "out/estimate", paths = 1, digits = 4, fanout = false, cap = false, nets = false, slack_bins = [
+params = { out_dir = "out/estimate", paths = 1, digits = 4, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
 knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
 

@@ -452,13 +452,47 @@ fn base_steps(
     ]
 }
 
-fn report_params(out_dir: &str, paths: u64) -> serde_json::Value {
-    serde_json::json!({"out_dir": out_dir, "paths": paths, "digits": 4, "fanout": false, "cap": false,
-                   "nets": false, "slack_bins": []})
+/// What a report of the harness writes.
+#[derive(Clone, Copy)]
+enum Report {
+    /// The summary and the worst path of each check (`paths.txt`, `paths.json`).
+    Paths,
+    /// The summary, and with `slacks` the worst setup slack of every endpoint; no path is
+    /// walked.
+    Summary { slacks: bool },
+}
+
+fn report_params(out_dir: &str, report: Report) -> serde_json::Value {
+    let (paths_files, slacks) = match report {
+        Report::Paths => (true, "none"),
+        Report::Summary { slacks } => (false, if slacks { "setup" } else { "none" }),
+    };
+    serde_json::json!({"out_dir": out_dir, "summary": true, "paths_txt": paths_files,
+                   "paths_json": paths_files, "points": paths_files, "paths_per_endpoint": 1,
+                   "paths": 1, "digits": 4, "fanout": false,
+                   "cap": false, "nets": false, "endpoint_slacks": slacks, "slack_bins": []})
+}
+
+fn flow_with_report(
+    sclibs: &[PathBuf],
+    netlist: &Path,
+    sdc: &Path,
+    out_dir: &str,
+    report: Report,
+) -> Result<String> {
+    use crate::corpus::step_text;
+    let mut steps = base_steps(sclibs, netlist, sdc);
+    steps.push(("report", "timing.report", report_params(out_dir, report)));
+    let mut t = String::new();
+    for (path, cmd, params) in steps {
+        t += &step_text(path, cmd, &params)?;
+        t.push('\n');
+    }
+    Ok(t)
 }
 
 /// The flow of one timer run: the library, the written netlist, the constraints, the flat view,
-/// the report to `out_dir`.
+/// the report to `out_dir` (the summary and the worst setup and hold path).
 ///
 /// # Errors
 /// A step that cannot be written.
@@ -468,30 +502,31 @@ pub(crate) fn flow_text(
     sdc: &Path,
     out_dir: &str,
 ) -> Result<String> {
-    flow_text_paths(sclibs, netlist, sdc, out_dir, 1)
+    flow_with_report(sclibs, netlist, sdc, out_dir, Report::Paths)
 }
 
-/// [`flow_text`] with `paths` setup and hold paths in the report (the per-endpoint comparison
-/// asks for one path per timed endpoint).
+/// [`flow_text`] for the run at the design period: the report is the summary and, with
+/// `endpoint_slacks`, `endpoint_slacks.tsv` (the per-endpoint comparison reads it). No path is
+/// walked and no path file is written.
 ///
 /// # Errors
 /// A step that cannot be written.
-pub(crate) fn flow_text_paths(
+pub(crate) fn flow_text_design(
     sclibs: &[PathBuf],
     netlist: &Path,
     sdc: &Path,
     out_dir: &str,
-    paths: u64,
+    endpoint_slacks: bool,
 ) -> Result<String> {
-    use crate::corpus::step_text;
-    let mut steps = base_steps(sclibs, netlist, sdc);
-    steps.push(("report", "timing.report", report_params(out_dir, paths)));
-    let mut t = String::new();
-    for (path, cmd, params) in steps {
-        t += &step_text(path, cmd, &params)?;
-        t.push('\n');
-    }
-    Ok(t)
+    flow_with_report(
+        sclibs,
+        netlist,
+        sdc,
+        out_dir,
+        Report::Summary {
+            slacks: endpoint_slacks,
+        },
+    )
 }
 
 /// The step that times one endpoint of the cross column, resumed from the flat view of the run
@@ -1297,10 +1332,25 @@ f2/D (dfrtp)  0.1841  0.1  0.0841 (MET)\nDESIGN_VIOLATORS\nDESIGN_END\n";
         };
         assert_eq!(upto(&a, "constraints"), upto(&d, "constraints"));
         assert_ne!(a, d);
-        // The report of the design run asks for a path per endpoint.
+        // The report of the design run walks no path; with the option it writes the endpoint
+        // slacks file.
         let many =
-            flow_text_paths(&libs, Path::new("/n.v"), Path::new("/d.sdc"), "r", 1234).unwrap();
-        assert!(many.contains("1234") && !d.contains("1234"), "{many}");
+            flow_text_design(&libs, Path::new("/n.v"), Path::new("/d.sdc"), "r", true).unwrap();
+        let none =
+            flow_text_design(&libs, Path::new("/n.v"), Path::new("/d.sdc"), "r", false).unwrap();
+        for t in [&many, &none] {
+            assert!(
+                t.contains("paths_txt = false") && t.contains("paths_json = false"),
+                "{t}"
+            );
+            assert!(t.contains("summary = true"), "{t}");
+        }
+        assert!(many.contains("endpoint_slacks = \"setup\""), "{many}");
+        assert!(none.contains("endpoint_slacks = \"none\""), "{none}");
+        assert!(
+            d.contains("paths_json = true") && d.contains("endpoint_slacks = \"none\""),
+            "{d}"
+        );
         assert!(d.contains("/d.sdc") && !d.contains("/p.sdc"));
         assert_eq!(upto(&c, "cross"), upto(&a, "report"));
         assert!(c.contains("timing.paths") && c.contains("u/r[3]/D"), "{c}");

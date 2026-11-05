@@ -150,6 +150,7 @@ fn report_params(dir: &std::path::Path) -> Value {
     json!({
         "out_dir": dir.join("rpt").display().to_string(),
         "paths": 3, "digits": 3, "fanout": true, "cap": true, "nets": true,
+        "summary": true, "paths_txt": true, "paths_json": true, "points": true, "paths_per_endpoint": 1, "endpoint_slacks": "none",
         "slack_bins": [0.0, 100.0, 300.0],
     })
 }
@@ -1308,4 +1309,242 @@ fn a_failed_report_leaves_the_earlier_files_whole() {
     run(&reg, "timing.report", &mut ctx, p).unwrap();
     assert_ne!(read("paths.json"), before[2]);
     assert_ne!(read("summary.txt"), b"");
+}
+
+/// The constraints of `small.v` with an endpoint no check reaches (`u_f1/D`, a false path), an
+/// endpoint with a setup check only (`y`, a maximum output delay) and one with a hold check only
+/// (`z`, a minimum output delay).
+const SLACKS_SDC: &str = "set_units -time ps -capacitance fF
+create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]
+set_input_delay 150 -clock clk [get_ports {a b}]
+set_input_delay 300 -clock clk -clock_fall [get_ports c]
+set_output_delay -max 200 -clock clk [get_ports y]
+set_output_delay -min 50 -clock clk [get_ports z]
+set_false_path -to [get_pins u_f1/D]
+";
+
+/// `endpoint_slacks.tsv` holds, for each endpoint with a slack, the slack of the first path of
+/// that endpoint from `critical_paths` (the independent reference: a walk, not the candidate
+/// list), bit for bit, in the order of `Timer::endpoints`: a column per selected check, an empty
+/// field where the endpoint has no slack for a check, and no line for an endpoint with none. With
+/// the option off the file does not exist.
+#[test]
+fn timing_report_endpoint_slacks_equal_the_first_path_of_each_endpoint() {
+    use sc_timing::{El, PathFilter};
+
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = dir.path().join("slacks.sdc");
+    std::fs::write(&sdc, SLACKS_SDC).unwrap();
+    let mut ctx = session_with(&reg, dir.path(), &sdc.display().to_string());
+    let off = run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
+    assert_eq!(
+        off["files"],
+        json!(["summary.txt", "paths.txt", "paths.json"])
+    );
+    assert!(!dir.path().join("rpt/endpoint_slacks.tsv").exists());
+
+    let mut t = super::timer(&mut ctx).unwrap();
+    let reference = |t: &mut sc_timing::Timer, el| -> std::collections::HashMap<String, f64> {
+        t.critical_paths(
+            usize::MAX,
+            &PathFilter {
+                clock: None,
+                endpoint: None,
+                through: None,
+                tag: None,
+                el,
+            },
+        )
+        .unwrap()
+        .iter()
+        .map(|x| (x.endpoint_name.clone(), x.slack + 0.0))
+        .collect()
+    };
+    let setup = reference(&mut t, El::Late);
+    let hold = reference(&mut t, El::Early);
+    // Four endpoints have a slack; `u_f1/D` has none; `y` has setup only and `z` hold only.
+    assert_eq!((setup.len(), hold.len()), (3, 3), "{setup:?} {hold:?}");
+    assert!(setup.contains_key("y") && !hold.contains_key("y"));
+    assert!(hold.contains_key("z") && !setup.contains_key("z"));
+    assert!(!setup.contains_key("u_f1/D") && !hold.contains_key("u_f1/D"));
+    let order: Vec<String> = t.endpoints().iter().map(|e| t.name(e.vertex)).collect();
+
+    for mode in ["setup", "setup_hold"] {
+        let both = mode == "setup_hold";
+        let mut p = report_params(dir.path());
+        p["out_dir"] = json!(dir.path().join(mode).display().to_string());
+        p["endpoint_slacks"] = json!(mode);
+        // The file does not depend on `paths`, and no path file is wanted.
+        p["paths"] = json!(1);
+        p["paths_txt"] = json!(false);
+        p["paths_json"] = json!(false);
+        let out = run(&reg, "timing.report", &mut ctx, p).unwrap();
+        assert_eq!(out["files"], json!(["summary.txt", "endpoint_slacks.tsv"]));
+        let text =
+            std::fs::read_to_string(dir.path().join(mode).join("endpoint_slacks.tsv")).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some(if both {
+                "endpoint\tsetup_slack_ps\thold_slack_ps"
+            } else {
+                "endpoint\tsetup_slack_ps"
+            })
+        );
+        let got: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+        // The expected lines in the order of the timer's endpoints, as text.
+        let field = |m: &std::collections::HashMap<String, f64>, n: &str| {
+            m.get(n).map(ToString::to_string).unwrap_or_default()
+        };
+        let want: Vec<Vec<String>> = order
+            .iter()
+            .filter(|n| setup.contains_key(*n) || (both && hold.contains_key(*n)))
+            .map(|n| {
+                let mut row = vec![n.clone(), field(&setup, n)];
+                if both {
+                    row.push(field(&hold, n));
+                }
+                row
+            })
+            .collect();
+        assert_eq!(want.len(), if both { 4 } else { 3 });
+        // Same text, same order (not sorted), so the bits are the reference's bits.
+        assert_eq!(got, want, "{mode}");
+        if both {
+            // The empty fields: setup-only `y`, hold-only `z`.
+            let y = got.iter().find(|r| r[0] == "y").unwrap();
+            let z = got.iter().find(|r| r[0] == "z").unwrap();
+            assert!(!y[1].is_empty() && y[2].is_empty());
+            assert!(z[1].is_empty() && !z[2].is_empty());
+        }
+        // Deterministic: the same file again.
+        let mut q = report_params(dir.path());
+        q["out_dir"] = json!(dir.path().join(format!("{mode}2")).display().to_string());
+        q["endpoint_slacks"] = json!(mode);
+        run(&reg, "timing.report", &mut ctx, q).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("{mode}2/endpoint_slacks.tsv")))
+                .unwrap(),
+            text
+        );
+    }
+}
+
+/// An output that is not selected is neither written nor built: with no path file the report
+/// walks no path (`walks` counts the walks, each of which builds the points, names and cell
+/// strings of a path) and creates no path file; each selection writes exactly its files, and
+/// the text and the JSON of a path are made only for their own file.
+#[test]
+fn timing_report_unselected_outputs_are_not_written_or_built() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let cases: [(bool, bool, bool, &str, &[&str]); 6] = [
+        (
+            true,
+            true,
+            true,
+            "none",
+            &["summary.txt", "paths.txt", "paths.json"],
+        ),
+        (false, false, false, "setup", &["endpoint_slacks.tsv"]),
+        (true, false, false, "none", &["summary.txt"]),
+        (false, true, false, "none", &["paths.txt"]),
+        (false, false, true, "none", &["paths.json"]),
+        (false, false, false, "none", &[]),
+    ];
+    for (i, (summary, txt, json_file, slacks, want)) in cases.into_iter().enumerate() {
+        let out = dir.path().join(format!("c{i}"));
+        let mut p = report_params(dir.path());
+        p["out_dir"] = json!(out.display().to_string());
+        p["summary"] = json!(summary);
+        p["paths_txt"] = json!(txt);
+        p["paths_json"] = json!(json_file);
+        p["endpoint_slacks"] = json!(slacks);
+        let r = run(&reg, "timing.report", &mut ctx, p).unwrap();
+        assert_eq!(r["files"], json!(want), "case {i}");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+        let mut want_sorted: Vec<String> = want.iter().map(|s| (*s).to_owned()).collect();
+        want_sorted.sort();
+        assert_eq!(on_disk, want_sorted, "case {i}: no stray or tmp file");
+        if txt || json_file {
+            // Setup and hold, both walked.
+            assert_eq!(r["walks"], 6, "case {i}");
+            assert_eq!(r["setup_paths"], 3);
+        } else {
+            assert_eq!(r["walks"], 0, "case {i}: no path file, no walk");
+            assert_eq!(
+                (r["setup_paths"].clone(), r["hold_paths"].clone()),
+                (json!(0), json!(0))
+            );
+        }
+    }
+}
+
+/// `points` false makes paths without points: no point is built, `paths.json` has an empty
+/// `points` list and the same times; `paths_per_endpoint` gives more paths per endpoint than 1
+/// and 0 is refused (`TIM0704`).
+#[test]
+fn timing_report_points_and_paths_per_endpoint() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let read = |name: &str| -> Value {
+        let text = std::fs::read_to_string(dir.path().join(name).join("paths.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let mut results = Vec::new();
+    for (name, points, ppe) in [("with", true, 1), ("without", false, 1), ("two", true, 2)] {
+        let mut p = report_params(dir.path());
+        p["out_dir"] = json!(dir.path().join(name).display().to_string());
+        p["paths"] = json!(100);
+        p["points"] = json!(points);
+        p["paths_per_endpoint"] = json!(ppe);
+        results.push(run(&reg, "timing.report", &mut ctx, p).unwrap());
+    }
+    assert!(results[0]["points"].as_u64().unwrap() > 0);
+    assert_eq!(
+        results[1]["points"], 0,
+        "no point is built without `points`"
+    );
+    assert!(results[1]["walks"].as_u64().unwrap() > 0);
+    let (with, without) = (read("with"), read("without"));
+    for (a, b) in with["setup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(without["setup"].as_array().unwrap())
+    {
+        assert!(!a["points"].as_array().unwrap().is_empty());
+        assert!(b["points"].as_array().unwrap().is_empty());
+        for key in [
+            "endpoint",
+            "slack",
+            "arrival",
+            "required",
+            "estimated_macros",
+        ] {
+            assert_eq!(a[key], b[key], "{key}");
+        }
+    }
+    assert_eq!(with["setup"].as_array().unwrap().len(), 5);
+    assert!(
+        results[2]["setup_paths"].as_u64().unwrap() > results[0]["setup_paths"].as_u64().unwrap()
+    );
+    // The text has no pin rows without points, the launch and capture rows stay.
+    let txt = std::fs::read_to_string(dir.path().join("without/paths.txt")).unwrap();
+    assert!(
+        txt.contains("data arrival time") && !txt.contains("u_f1/D ("),
+        "{txt}"
+    );
+
+    let mut p = report_params(dir.path());
+    p["paths_per_endpoint"] = json!(0);
+    let e = run(&reg, "timing.report", &mut ctx, p).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0704");
 }
