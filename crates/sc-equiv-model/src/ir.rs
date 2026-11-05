@@ -434,7 +434,7 @@ pub struct Reg {
     /// computes it from the two controls and the cell's Liberty `clear_preset_var1`/`var2`
     /// attributes (`cells::functional_module`), because the value depends on which control is
     /// active, not on `d` or `q`: a self-reference through `q` would make the merge of
-    /// [`crate::seq::lower_async`] a cycle, so the value signal must not read `q`.
+    /// `seq::lower_async` a cycle, so the value signal must not read `q`.
     pub async_rst: Option<(SigId, Level, SigId)>,
     /// The documented initial value.
     pub init: Option<Bits4>,

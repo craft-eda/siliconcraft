@@ -41,7 +41,7 @@
 //! Clear and preset together build one asynchronous control whose value is computed from
 //! `clear`, `preset` and the Liberty `clear_preset_var1`/`var2` attributes (Table 10 and Table
 //! 11): the same merge that already gives a single control its asynchronous, sticky-without-a-
-//! clock-edge behaviour ([`crate::seq::lower_async`]) applies to the computed value as it does
+//! clock-edge behaviour (`seq::lower_async`) applies to the computed value as it does
 //! to a constant one. `EQV0338` (`Kind::ClearPreset`) refuses what the computation cannot build:
 //! `clear_preset_var1` missing (it is always needed, since variable1 is the register's own
 //! stored output); `clear_preset_var1` or (when read) `clear_preset_var2` is `N` or `T`, which
