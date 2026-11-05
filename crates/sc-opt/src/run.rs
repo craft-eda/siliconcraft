@@ -503,10 +503,13 @@ impl Builder<'_> {
         }
         let elig: Vec<usize> = (0..fixed.len())
             .filter(|&i| {
-                fixed[i]
-                    .child
-                    .is_some_and(|c| self.roots[c as usize].is_some())
-                    && inp.port_out.get(fixed[i].port).copied().unwrap_or(false)
+                // A port with nothing behind it that can move has no load to bring up: the new
+                // buffer would drive a port that nothing reads.
+                fixed[i].child.is_some_and(|c| {
+                    self.roots[c as usize]
+                        .as_ref()
+                        .is_some_and(|r| !r.is_empty())
+                }) && inp.port_out.get(fixed[i].port).copied().unwrap_or(false)
             })
             .collect();
         if elig.len() < 2 {

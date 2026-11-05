@@ -1061,6 +1061,155 @@ fn a_punched_port_that_copies_another_port_fails_the_check() {
     assert_eq!(errs[0].payload["module"], "top");
 }
 
+/// What the second output `y2` of the leaf of `hier_twin_ir` is.
+#[derive(Clone, Copy)]
+enum Twin {
+    /// `y`: the two ports carry one signal.
+    Same,
+    /// `!y`: the same node, the other polarity.
+    Not,
+    /// `a & b`: another signal.
+    Other,
+}
+
+/// `hier_ir` with a second output `y2` of the leaf, read by the output `y2` of the top.
+fn hier_twin_ir_of(twin: Twin) -> WordIr {
+    hier_twin_ir_reading(twin, false)
+}
+
+/// `hier_twin_ir_of`; with `top_reads_y` the output `y2` of the top reads the pin `y`.
+fn hier_twin_ir_reading(twin: Twin, top_reads_y: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let (ins, q, y) = logic(&mut ir, leaf, false);
+    output(&mut ir, leaf, "q", q);
+    output(&mut ir, leaf, "y", y);
+    let y2 = match twin {
+        Twin::Same => y,
+        Twin::Not => nary(&mut ir, leaf, OpKind::Not, &[y]),
+        Twin::Other => nary(&mut ir, leaf, OpKind::And, &[ins[4], ins[5]]),
+    };
+    output(&mut ir, leaf, "y2", y2);
+    let top = ir.add_module("top").unwrap();
+    let ins: Vec<ValueId> = [
+        ("clk", 1),
+        ("rst", 1),
+        ("en", 1),
+        ("sel", 1),
+        ("a", 4),
+        ("b", 4),
+    ]
+    .iter()
+    .map(|(n, w)| input(&mut ir, top, n, *w))
+    .collect();
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &ins,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+    output(&mut ir, top, "q", rs[0]);
+    output(&mut ir, top, "y", rs[1]);
+    output(&mut ir, top, "y2", if top_reads_y { rs[1] } else { rs[2] });
+    ir
+}
+
+fn hier_twin_ir() -> WordIr {
+    hier_twin_ir_of(Twin::Same)
+}
+
+/// Two ports of the leaf carry one signal; one new port copies `y[0]` and the top reads it where
+/// it read `y[0]` and `y2[0]`.
+fn punched_twins() -> (WordIr, Db) {
+    use sc_core::names::NameLookup;
+    let ir = hier_twin_ir();
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let (leaf, top) = (module_named(d, "leaf"), module_named(d, "top"));
+    let src = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
+    let u = (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .unwrap();
+    let top_y = port_named(d, top, "y", Some(0));
+    let top_y2 = port_named(d, top, "y2", Some(0));
+    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let g = t
+        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let b = t.add_net("sc_hfn0", top).unwrap();
+    let pin = t.add_pin(u, "sc_hfn0").unwrap();
+    t.connect(pin, Some(b)).unwrap();
+    t.connect_port(top_y, Some(b)).unwrap();
+    t.connect_port(top_y2, Some(b)).unwrap();
+    let _ = t.commit("punch");
+    (ir, db)
+}
+
+/// The loads behind two ports of one module that carry one signal join on the net of one new
+/// port: the instance outputs are one signal in both circuits.
+#[test]
+fn a_punched_port_that_joins_the_loads_of_two_ports_passes_the_check() {
+    let (ir, db) = punched_twins();
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.modules, 2);
+}
+
+/// The join is not a way to pass: the same edit with the loads of `q[0]` is a difference.
+#[test]
+fn joining_the_loads_of_ports_that_differ_fails_the_check() {
+    use sc_core::names::NameLookup;
+    let ir = hier_twin_ir();
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let (leaf, top) = (module_named(d, "leaf"), module_named(d, "top"));
+    let src = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
+    let u = (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .unwrap();
+    let top_y = port_named(d, top, "y", Some(0));
+    let top_q = port_named(d, top, "q", Some(0));
+    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let g = t
+        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let b = t.add_net("sc_hfn0", top).unwrap();
+    let pin = t.add_pin(u, "sc_hfn0").unwrap();
+    t.connect(pin, Some(b)).unwrap();
+    t.connect_port(top_y, Some(b)).unwrap();
+    t.connect_port(top_q, Some(b)).unwrap();
+    let _ = t.commit("punch");
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+    assert_eq!(errs[0].payload["module"], "top");
+}
+
 #[test]
 fn an_extra_port_that_copies_no_port_is_syn0528() {
     let (ir, db) = punched(How::OfInput);
@@ -1094,4 +1243,38 @@ fn an_extra_top_port_that_copies_a_port_is_syn0528() {
     let _ = snap.design.name(*snap.design.ports.name.get(q.raw()));
     let errs = check(&ir, &snap.design, 200_000).unwrap_err();
     assert_eq!(*errs[0].code(), SYN0528, "{errs:?}");
+}
+
+/// Ports that carry a signal and its complement are not one signal: nothing is joined, and the
+/// netlist, which reads two pins, passes. A join keyed by the node and not the literal would
+/// read `y2` as `y`.
+#[test]
+fn ports_of_opposite_polarity_are_not_joined() {
+    let ir = hier_twin_ir_of(Twin::Not);
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.modules, 2);
+}
+
+/// The join does not hide a wrong module: the module behind the instance has another `y2` than
+/// the Word IR, and the failure is that module's.
+#[test]
+fn a_wrong_port_of_the_module_behind_the_join_fails_in_that_module() {
+    let db = mapped(&hier_twin_ir_of(Twin::Other));
+    let snap = db.snapshot();
+    let errs = check(&hier_twin_ir_of(Twin::Same), &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+    assert_eq!(errs[0].payload["module"], "leaf", "{errs:?}");
+}
+
+/// The join is by literal: the top of the netlist reads `y` where the Word IR reads `y2 = !y`,
+/// and that is a difference of the top. Joining by node would make both sides read `y`.
+#[test]
+fn a_top_that_reads_the_pin_of_the_opposite_polarity_fails() {
+    let db = mapped(&hier_twin_ir_reading(Twin::Not, true));
+    let snap = db.snapshot();
+    let errs = check(&hier_twin_ir_of(Twin::Not), &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+    assert_eq!(errs[0].payload["module"], "top", "{errs:?}");
 }

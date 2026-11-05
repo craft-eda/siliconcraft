@@ -16,7 +16,7 @@ use sc_opt::{
     BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, Punch, Verified, apply, build_net, verify,
 };
 
-use crate::common::{cell, inst, pin_of};
+use crate::common::{World, cell, inst, pin_of, port, sub};
 use crate::tree::{Mock, TwoPorts, count, driver, input_of, knobs, two_ports};
 
 fn inst_named(d: &Design, name: &str) -> InstId {
@@ -304,4 +304,44 @@ fn a_guarded_module_refuses_the_port() {
     let e = apply(&mut t, &libs, &mut names, &[plan], &[]).unwrap_err();
     assert!(e.message.contains("m1"), "{}", e.message);
     let _: ModuleId = u.m1;
+}
+
+/// Two ports whose nets in the parent have no load, and a third port that leads nowhere in the
+/// design (a top-level load of 12 fF in the model): the fixed ports are above one stage, but
+/// nothing behind the first two can move, so a new port would carry no load. The net is given
+/// up and no port is made.
+#[test]
+fn ports_with_nothing_behind_them_get_no_new_port() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let a1 = t.add_net("a1", top).unwrap();
+    let a2 = t.add_net("a2", top).unwrap();
+    let n1 = t.add_net("n1", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    for q in ["q1", "q2", "q4"] {
+        port(&mut t, m1, q, PortDir::Output, n1);
+    }
+    inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
+    sub(&mut t, top, "c1", m1, &[("q1", a1), ("q2", a2)]);
+    let _ = t.commit("empty ports");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(n1).unwrap();
+    let at = |_| Point { x: 0, y: 0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let mut input = input_of(&w, &segs, &at, 1.0, Some(driver(4.0)), knobs(), &m);
+    input.segments[0].parent_inst = hier.parent_inst(m1);
+    // The ports are in ID order: q1, q2, q4; `q4` has no pin net on the instance.
+    input.segments[0].port_loads[2] = (12.0, 12.0);
+    let b = build_net(&input).unwrap();
+    assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0032", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    assert!(b.given_up, "{:?}", b.notes);
 }

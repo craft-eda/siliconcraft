@@ -1961,6 +1961,76 @@ struct Prepared {
     pairs: Pairs,
 }
 
+/// The output nodes of the instances of module `m`, by instance name: for each output `k` of
+/// the instance, its node.
+fn instance_outputs(ir: &BitIr, m: BModuleId) -> BTreeMap<String, Vec<(u32, Lit)>> {
+    let mut by_inst: BTreeMap<String, Vec<(u32, Lit)>> = BTreeMap::new();
+    for (p, l) in comb_cut(ir, m).inputs {
+        if let CutPoint::Inst { inst, pin } = p {
+            let n_in = u32::try_from(ir.inst_inputs(inst).len()).unwrap_or(u32::MAX);
+            by_inst
+                .entry(ir.str(ir.inst_name(inst)).to_owned())
+                .or_default()
+                .push((pin.saturating_sub(n_in), l));
+        }
+    }
+    for v in by_inst.values_mut() {
+        v.sort_by_key(|e| e.0);
+    }
+    by_inst
+}
+
+/// Joins the output pins of one instance whose output ports the module behind it drives from
+/// one literal (in the Bit IR of the Word IR): on both sides, the nodes of the later pins of a
+/// group are replaced by the node of the first.
+///
+/// A module-level check takes an instance output as a free input. A port that `opt.buffer`
+/// punched stands for several ports of the module that carry one signal, and the netlist
+/// reads one new pin where the Word IR reads one pin for each. Without the join the check
+/// would let those pins differ. The join is sound: the module behind the instance is checked
+/// on its own, so its ports are the outputs of the Word IR, and ports driven from one literal
+/// there carry one signal in the netlist too.
+fn join_equal_outputs(gold: &mut BitIr, gm: BModuleId, imp: &mut BitIr, im: BModuleId) -> Res<()> {
+    let outs_g = instance_outputs(gold, gm);
+    let outs_i = instance_outputs(imp, im);
+    let mut joins_g: Vec<(Lit, Lit)> = Vec::new();
+    let mut joins_i: Vec<(Lit, Lit)> = Vec::new();
+    for inst in gold.insts_of(gm) {
+        let name = gold.str(gold.inst_name(inst)).to_owned();
+        let callee = gold.inst_callee(inst);
+        // The driver of each output port of the callee, in port order: output `k` of the
+        // instance is the `k`-th of them.
+        let drivers: Vec<u32> = gold
+            .ports_of(callee)
+            .into_iter()
+            .map(|p| gold.port_info(p))
+            .filter(|i| i.dir == BitPortDir::Out)
+            .map(|i| i.driver)
+            .collect();
+        let (Some(g), Some(i)) = (outs_g.get(&name), outs_i.get(&name)) else {
+            continue;
+        };
+        if g.len() != drivers.len() || i.len() != drivers.len() {
+            continue;
+        }
+        let mut first: BTreeMap<u32, usize> = BTreeMap::new();
+        for (k, d) in drivers.iter().enumerate() {
+            match first.get(d) {
+                Some(&f) => {
+                    joins_g.push((g[k].1, g[f].1));
+                    joins_i.push((i[k].1, i[f].1));
+                }
+                None => {
+                    first.insert(*d, k);
+                }
+            }
+        }
+    }
+    gold.replace_uses_many(&joins_g)?;
+    imp.replace_uses_many(&joins_i)?;
+    Ok(())
+}
+
 /// Makes the check of module `gm` of `gold` against its partner `im` in the netlist (none:
 /// `CHK0101`): the structure (for [`Pass::Check`]), the cuts with the flop controls folded
 /// (which adds nodes to both sides, so the modules are prepared one after the other), the
@@ -1985,6 +2055,7 @@ fn prepare_module(
     };
     if pass == Pass::Check {
         compare_structure(pass, gold, gm, imp, im, (ctx.libs, ctx.canon)).map_err(|e| vec![e])?;
+        join_equal_outputs(gold, gm, imp, im).map_err(|e| vec![e])?;
     }
     let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
     let ci = folded_cut(imp, im).map_err(|e| vec![e])?;

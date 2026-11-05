@@ -624,3 +624,181 @@ fn a_punched_net_is_the_same_at_1_8_and_16_threads() {
         assert!(k == k1, "the checkpoint differs at {t} threads");
     }
 }
+
+/// `child` buffers `a` onto `ports` output ports that carry one signal; each leads to a net of
+/// `top` that one gate reads (an output of `top`) and `n` gates that nothing reads.
+fn same_signal(ports: usize, n: usize) -> String {
+    let mut child = String::from("module child (input a");
+    for i in 0..ports {
+        write!(child, ", output y{i}").unwrap();
+    }
+    writeln!(child, ");\n  wire x;\n  {BUF} g0 (.A(a), .X(x));").unwrap();
+    for i in 0..ports {
+        writeln!(child, "  assign y{i} = x;").unwrap();
+    }
+    child.push_str("endmodule\n");
+    let mut top = String::from("module top (input clk, input a");
+    for i in 0..ports {
+        write!(top, ", output z{i}").unwrap();
+    }
+    top.push_str(");\n");
+    for i in 0..ports {
+        writeln!(top, "  wire w{i};").unwrap();
+    }
+    write!(top, "  child c1 (.a(a)").unwrap();
+    for i in 0..ports {
+        write!(top, ", .y{i}(w{i})").unwrap();
+    }
+    top.push_str(");\n");
+    for i in 0..ports {
+        writeln!(top, "  {INV} g{} (.A(w{i}), .Y(z{i}));", 1 + i).unwrap();
+        for j in 0..n {
+            let id = 1000 + i * n + j;
+            writeln!(top, "  wire u{id};\n  {INV} g{id} (.A(w{i}), .Y(u{id}));").unwrap();
+        }
+    }
+    top.push_str("endmodule\n");
+    format!("{child}{top}")
+}
+
+/// The Word IR of `same_signal`: every `y` is `a`, every `z` is `!y`.
+fn same_signal_golden(ports: usize) -> sc_word::WordIr {
+    use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+    let value = |ir: &WordIr, op| ValueId::new(ir.op_results(op).start);
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("child").unwrap();
+    let op = ir
+        .add_op(
+            leaf,
+            OpSpec::Input {
+                name: "a",
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let a = value(&ir, op);
+    let names: Vec<String> = (0..ports).map(|i| format!("y{i}")).collect();
+    for n in &names {
+        ir.add_op(leaf, OpSpec::Output { name: n, value: a }, None, None)
+            .unwrap();
+    }
+    let top = ir.add_module("top").unwrap();
+    ir.add_op(
+        top,
+        OpSpec::Input {
+            name: "clk",
+            width: 1,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let op = ir
+        .add_op(
+            top,
+            OpSpec::Input {
+                name: "a",
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let a = value(&ir, op);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "c1",
+                args: &[a],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+    for (i, r) in rs.iter().enumerate() {
+        let op = ir
+            .add_op(
+                top,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[*r],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let v = value(&ir, op);
+        let name = format!("z{i}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &name,
+                value: v,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    ir.golden()
+}
+
+/// Two or more output ports of a module carry one signal and their loads join on one new port:
+/// `opt.buffer` punches, and `synth.check` still passes, because the instance pins of ports
+/// that carry one signal are one signal in both circuits.
+#[test]
+fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &same_signal(30, 40), 1000);
+    let golden = same_signal_golden(30);
+    let mut t = c.db.begin();
+    t.set_extension(std::sync::Arc::new(golden)).unwrap();
+    let _ = t.commit("golden");
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_given_up"], 0, "{out}");
+    assert!(codes(&mut c).contains(&"OPT0032".to_owned()));
+    let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(checked["modules"], 2, "{checked}");
+}
+
+/// Two ports lead to nets with nothing behind them and thirty more reach ports of `top` with a
+/// load of 0.02 pF each, which cannot move: together the fixed ports are above one stage, and no
+/// new port would take any load, so none is made and the net is left as it is with `OPT0024`.
+#[test]
+fn ports_with_nothing_behind_them_are_not_punched() {
+    let mut child = String::from("module child (input a, output y0, output y1");
+    let mut top = String::from("module top (input clk, input a");
+    let mut inst = String::from("  child c1 (.a(a), .y0(w0), .y1(w1)");
+    let mut loads = String::new();
+    for i in 0..30 {
+        write!(child, ", output p{i}").unwrap();
+        write!(top, ", output o{i}").unwrap();
+        write!(inst, ", .p{i}(o{i})").unwrap();
+        writeln!(loads, "set_load 0.02 [get_ports o{i}]").unwrap();
+    }
+    child.push_str(");\n  wire x;\n  ");
+    write!(
+        child,
+        "{BUF} d (.A(a), .X(x));\n  assign y0 = x;\n  assign y1 = x;\n"
+    )
+    .unwrap();
+    for i in 0..30 {
+        writeln!(child, "  assign p{i} = x;").unwrap();
+    }
+    child.push_str("endmodule\n");
+    top.push_str(");\n  wire w0, w1;\n");
+    inst.push_str(");\n");
+    let verilog = format!("{child}{top}{inst}endmodule\n");
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &verilog, 1, &loads);
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_given_up"], 1, "{out}");
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0024".to_owned()), "{cs:?}");
+    assert!(!cs.contains(&"OPT0032".to_owned()), "{cs:?}");
+}
