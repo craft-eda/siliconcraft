@@ -20,6 +20,7 @@ pub mod input_build;
 pub mod netlist;
 #[cfg(test)]
 mod netlist_tests;
+pub(crate) mod rejoin;
 
 /// A pin of a source. The core treats the number as an opaque key; sources number their pins
 /// in ascending order of it, and the graph orders vertices of one level by it.

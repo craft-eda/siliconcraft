@@ -87,6 +87,25 @@ impl<T: Copy> Rows<T> {
         self.base.rows().max(self.over.len())
     }
 
+    /// The rows in a new order: row `j` is row `from[j]` of `self`, or empty for [`NONE`].
+    /// One pass over the items.
+    #[must_use]
+    pub fn permuted(&self, from: &[u32]) -> Self {
+        let mut base = Csr {
+            offsets: Vec::with_capacity(from.len() + 1),
+            items: Vec::new(),
+        };
+        base.offsets.push(0);
+        for &i in from {
+            if i != NONE {
+                base.items.extend_from_slice(self.row(i as usize));
+            }
+            base.offsets
+                .push(u32::try_from(base.items.len()).unwrap_or(NONE));
+        }
+        Rows::new(base)
+    }
+
     /// Replaces row `i`.
     pub fn set(&mut self, i: usize, items: Vec<T>) {
         if self.over.len() <= i {

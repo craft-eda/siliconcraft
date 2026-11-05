@@ -32,6 +32,7 @@ use crate::delay::ArcModel;
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE};
 use crate::prop::{NAN_DELAY, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
+use crate::source::rejoin::NetEdit;
 use crate::source::{ObjRef, PinKind, QueryKind, SrcPin, SrcPinRec};
 use crate::timer::{SPARE_INFO, Timer, invariant};
 use crate::types::{ArcId, NetIdx, VertexId};
@@ -373,7 +374,271 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
     }
 }
 
+/// What a topology edit moves besides the nets, for `Timer::remap_nets`: the vertices that
+/// go and the first port number before and after the edit.
+struct Moved<'a> {
+    gone: &'a [u32],
+    old_base: u32,
+    new_base: u32,
+}
+
+/// The state of a dissolved net, read before its slot is taken.
+struct Dissolved {
+    /// Its old index.
+    old: u32,
+    driver: u32,
+    sinks: Vec<u32>,
+    tie: bool,
+    val: bool,
+}
+
 impl Timer {
+    /// Gives the nets of the graph and every table indexed by flat net the numbering `map`
+    /// (the new index of each old flat net, `NONE` for a dissolved one) of `count` flat nets.
+    /// A dissolved net leaves an empty slot. One pass over the nets, their sinks, the arcs, the
+    /// vertices and the objects of the query log.
+    fn renumber_nets(&mut self, map: &[u32], count: usize) {
+        let g = &mut self.graph;
+        let mut from = vec![NONE; count];
+        for (i, &j) in map.iter().enumerate() {
+            if j != NONE {
+                from[j as usize] = id32(i);
+            }
+        }
+        let pick = |v: &[u32], i: u32, none: u32| {
+            if i == NONE { none } else { v[i as usize] }
+        };
+        let pickb = |v: &[bool], i: u32| i != NONE && v[i as usize];
+        g.nets.name_id = from
+            .iter()
+            .map(|&i| pick(&g.nets.name_id, i, NONE))
+            .collect();
+        g.nets.driver = from
+            .iter()
+            .map(|&i| pick(&g.nets.driver, i, NONE))
+            .collect();
+        g.nets.tie = from.iter().map(|&i| pickb(&g.nets.tie, i)).collect();
+        g.nets.val = from.iter().map(|&i| pickb(&g.nets.val, i)).collect();
+        g.nets.sinks = g.nets.sinks.permuted(&from);
+        self.loads = from
+            .iter()
+            .map(|&i| {
+                if i == NONE {
+                    NetLoad::default()
+                } else {
+                    self.loads[i as usize]
+                }
+            })
+            .collect();
+        if let Some(w) = &mut self.wire {
+            w.nets = from
+                .iter()
+                .map(|&i| {
+                    if i == NONE {
+                        None
+                    } else {
+                        w.nets.get(i as usize).cloned().flatten()
+                    }
+                })
+                .collect();
+            let mut f: Vec<(u32, crate::wire::Fallback)> = std::mem::take(&mut w.fallbacks)
+                .into_iter()
+                .filter_map(|(n, x)| {
+                    map.get(n as usize)
+                        .copied()
+                        .filter(|&j| j != NONE)
+                        .map(|j| (j, x))
+                })
+                .collect();
+            f.sort_by_key(|x| x.0);
+            w.fallbacks = f;
+        }
+        for k in &mut g.arcs.kind {
+            if let ArcKind::Net(NetIdx(i)) = *k
+                && let Some(&j) = map.get(i as usize)
+                && j != NONE
+            {
+                *k = ArcKind::Net(NetIdx(j));
+            }
+        }
+        for d in &mut self.drives {
+            if *d != NONE {
+                *d = map.get(*d as usize).copied().unwrap_or(NONE);
+            }
+        }
+        // A fallback names its net; one of a dissolved net is found again when its
+        // vertex, on a created net, is computed again.
+        for list in self.v_fallbacks.values_mut() {
+            for x in list {
+                if let Some(&j) = map.get(x.1 as usize)
+                    && j != NONE
+                {
+                    x.1 = j;
+                }
+            }
+        }
+        self.qlog.renumber_nets(map);
+        self.stats.nets_renumbered += map.len() as u64;
+    }
+
+    /// Moves the nets of the graph and every table indexed by flat net to the numbering of
+    /// the source after `edit` (`count` flat nets), and returns the vertices of the dissolved
+    /// nets: the created nets take their pins from those, besides the pins that moved.
+    ///
+    /// A dissolved net is carried into the created net of its driver, the first that driver
+    /// reaches: its driver, sinks and constant, and its net arcs, so the sinks that stay keep
+    /// their arcs (`set_net` drops the others). Another dissolved net loses its net arcs here.
+    /// A created net that carries none starts empty.
+    ///
+    /// The work is the dissolved and created nets when no flat net that stays moves
+    /// (`edit.map` is `None`); otherwise one pass over the nets, their sinks, the arcs, the
+    /// vertices and the objects of the query log, to number them again.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the dissolved nets read, carried or dropped, then the created ones set, in order"
+    )]
+    fn remap_nets(
+        &mut self,
+        edit: &NetEdit,
+        count: usize,
+        moved: &Moved<'_>,
+        ch: &mut Changes<'_>,
+    ) -> Result<Vec<u32>, Diagnostic> {
+        let nl = self
+            .src
+            .as_netlist()
+            .ok_or_else(|| invariant("a topology edit of a timer whose source is not a netlist"))?;
+        let g = &mut self.graph;
+        let old_len = g.nets.driver.len();
+        let mut pool: Vec<u32> = Vec::new();
+        let mut olds: Vec<Dissolved> = Vec::new();
+        for &i in &edit.dissolved {
+            let ii = i as usize;
+            if ii >= old_len {
+                continue;
+            }
+            let o = Dissolved {
+                old: i,
+                driver: g.nets.driver[ii],
+                sinks: g.nets.sinks.row(ii).to_vec(),
+                tie: g.nets.tie[ii],
+                val: g.nets.val[ii],
+            };
+            pool.extend(
+                (o.driver != NONE)
+                    .then_some(o.driver)
+                    .into_iter()
+                    .chain(o.sinks.iter().copied())
+                    .filter(|&v| g.is_live(v)),
+            );
+            olds.push(o);
+        }
+        // A fallback of a vertex that names a dissolved net goes; the vertex, on a created net,
+        // finds it again when it is computed.
+        for v in &pool {
+            if let Some(list) = self.v_fallbacks.get_mut(v) {
+                list.retain(|x| edit.dissolved.binary_search(&x.1).is_err());
+                if list.is_empty() {
+                    self.v_fallbacks.remove(v);
+                }
+            }
+        }
+        let g = &mut self.graph;
+        // Which dissolved net each created one carries.
+        let created: BTreeMap<u32, u32> = edit.created.iter().copied().collect();
+        let mut carried: BTreeMap<u32, usize> = BTreeMap::new();
+        for (k, o) in olds.iter().enumerate() {
+            let d = o.driver;
+            // A driver that goes leaves with its arcs (the caller takes it out).
+            let live = d != NONE && g.is_live(d) && !moved.gone.contains(&d);
+            // The source numbers a port after the pin rows, which the edit may have moved.
+            let pin = if live {
+                let p = g.vertex_src[d as usize];
+                if p.0 >= moved.old_base {
+                    SrcPin(p.0 - moved.old_base + moved.new_base)
+                } else {
+                    p
+                }
+            } else {
+                NO_PIN
+            };
+            let to = live
+                .then(|| nl.net_of(pin))
+                .flatten()
+                .filter(|j| created.contains_key(j) && !carried.contains_key(j));
+            if let Some(j) = to {
+                carried.insert(j, k);
+                continue;
+            }
+            if live {
+                let arcs: Vec<ArcId> = g
+                    .fanout
+                    .row(d as usize)
+                    .iter()
+                    .copied()
+                    .filter(|a| g.arcs.kind[a.0 as usize] == ArcKind::Net(NetIdx(o.old)))
+                    .collect();
+                for a in arcs {
+                    ch.fanin.insert(g.arcs.to[a.0 as usize]);
+                    ch.starts.insert(d);
+                    g.drop_arc(a);
+                }
+                if self.drives.get(d as usize) == Some(&o.old) {
+                    self.drives[d as usize] = NONE;
+                }
+            }
+        }
+        // The flat nets that stay, numbered again when they moved.
+        if let Some(map) = &edit.map {
+            self.renumber_nets(map, count);
+        } else {
+            let g = &mut self.graph;
+            g.nets.name_id.resize(count, NONE);
+            g.nets.driver.resize(count, NONE);
+            g.nets.tie.resize(count, false);
+            g.nets.val.resize(count, false);
+            self.loads.resize(count, NetLoad::default());
+            if let Some(w) = &mut self.wire
+                && !edit.dissolved.is_empty()
+            {
+                w.nets.resize(count, None);
+                w.fallbacks.retain(|f| {
+                    (f.0 as usize) < count && edit.dissolved.binary_search(&f.0).is_err()
+                });
+            } else if let Some(w) = &mut self.wire {
+                w.nets.resize(count, None);
+            }
+        }
+        let g = &mut self.graph;
+        // The created nets: empty, or with the dissolved net they carry.
+        for &(j, root) in &edit.created {
+            let ji = j as usize;
+            g.nets.name_id[ji] = root;
+            g.nets.driver[ji] = NONE;
+            g.nets.tie[ji] = false;
+            g.nets.val[ji] = false;
+            g.nets.sinks.set(ji, Vec::new());
+            self.loads[ji] = NetLoad::default();
+            if let Some(w) = &mut self.wire {
+                w.nets[ji] = None;
+            }
+        }
+        for (&j, &k) in &carried {
+            let (o, ji) = (&olds[k], j as usize);
+            g.nets.driver[ji] = o.driver;
+            g.nets.sinks.set(ji, o.sinks.clone());
+            g.nets.tie[ji] = o.tie;
+            g.nets.val[ji] = o.val;
+            for &a in g.fanout.row(o.driver as usize) {
+                if g.arcs.kind[a.0 as usize] == ArcKind::Net(NetIdx(o.old)) {
+                    g.arcs.kind[a.0 as usize] = ArcKind::Net(NetIdx(j));
+                }
+            }
+            self.drives[o.driver as usize] = j;
+        }
+        Ok(pool)
+    }
+
     /// Patches the topology edit `topo` of `snap` into the graph. See the module comment.
     ///
     /// # Errors
@@ -398,9 +663,11 @@ impl Timer {
         let not_netlist = || invariant("a topology edit of a timer whose source is not a netlist");
         // Before the patch: the nets the changed pins were on, the constant nets among them
         // and the vertices that go.
-        let mut nets: BTreeSet<u32> = BTreeSet::new();
-        let mut changed: BTreeSet<u32> = BTreeSet::new();
-        let mut was: Vec<(SrcPin, Option<u32>)> = Vec::new();
+        // In the old numbering of the flat nets until the source is patched.
+        let mut nets_old: BTreeSet<u32> = BTreeSet::new();
+        let mut changed_old: BTreeSet<u32> = BTreeSet::new();
+        // A reconnected pin, its design net before and its flat net before.
+        let mut was: Vec<(SrcPin, Option<sc_core::id::NetId>, Option<u32>)> = Vec::new();
         let mut gone: Vec<u32> = Vec::new();
         let mut delta = Delta::default();
         let old_base = {
@@ -408,71 +675,107 @@ impl Timer {
             let old = nl.design();
             for &i in topo.reconnected.iter().chain(&topo.removed) {
                 for p in old.pins_of(i) {
-                    nets.extend(nl.net_of(SrcPin(p.raw())));
+                    nets_old.extend(nl.net_of(SrcPin(p.raw())));
                 }
             }
             // The nets whose pins really change, for the rules of `kept`: a reconnected cell
             // changes the nets of the pins that moved, not of all its pins.
             for &i in &topo.removed {
                 for p in old.pins_of(i) {
-                    changed.extend(nl.net_of(SrcPin(p.raw())));
+                    changed_old.extend(nl.net_of(SrcPin(p.raw())));
                 }
             }
             for &i in &topo.reconnected {
                 for p in old.pins_of(i) {
-                    was.push((SrcPin(p.raw()), nl.net_of(SrcPin(p.raw()))));
+                    let pin = SrcPin(p.raw());
+                    was.push((pin, *old.pins.net.get(p.raw()), nl.net_of(pin)));
                 }
             }
-            changed.extend(topo.nets_removed.iter().filter_map(|&n| nl.flat_net_of(n)));
             for &i in &topo.removed {
                 for p in old.pins_of(i) {
                     gone.extend(self.graph.vertex(SrcPin(p.raw())));
                 }
             }
-            nets.extend(topo.nets_removed.iter().filter_map(|&n| nl.flat_net_of(n)));
-            // The names and objects that go, for the check of the queries.
+            // The names and objects of the cells that go, for the check of the queries; the
+            // nets that go are dissolved, and their names come with the patch.
             for &i in &topo.removed {
                 for (k, o, name) in nl.edit_objects(i) {
                     delta.names.push((k, name));
                     delta.gone.push(o);
                 }
             }
-            for &n in &topo.nets_removed {
-                if let Some((o, names)) = nl.edit_net(n) {
-                    delta.gone.push(o);
-                    delta
-                        .names
-                        .extend(names.into_iter().map(|x| (QueryKind::Net, x)));
-                }
-            }
             nl.pin_base()
         };
-        if !self.src.as_netlist_mut().ok_or_else(not_netlist)?.patch(
-            snap,
-            (
-                &topo.added,
-                &topo.removed,
-                &topo.nets_added,
-                &topo.nets_removed,
-            ),
-            floorplan,
-        ) {
+        let Some(net_edit) = self
+            .src
+            .as_netlist_mut()
+            .ok_or_else(not_netlist)?
+            .patch(snap, topo, floorplan)
+        else {
             return Ok(Patched::Rebuild(Rebuild::Topology));
-        }
+        };
         let nl: &NetlistSource = self.src.as_netlist().ok_or_else(not_netlist)?;
         let new_base = nl.pin_base();
+        let count = nl.net_count();
         for &i in &topo.added {
             delta
                 .names
                 .extend(nl.edit_objects(i).into_iter().map(|(k, _, n)| (k, n)));
         }
-        for &n in &topo.nets_added {
-            if let Some((_, names)) = nl.edit_net(n) {
-                delta
-                    .names
-                    .extend(names.into_iter().map(|x| (QueryKind::Net, x)));
-            }
+        delta
+            .names
+            .extend(net_edit.names.iter().map(|x| (QueryKind::Net, x.clone())));
+        // A dissolved net that a lookup returned, or that is a constant, in the old numbering.
+        if self.listed_net(&net_edit.dissolved) {
+            return Ok(Patched::Rebuild(Rebuild::Resolution));
         }
+        if net_edit.dissolved.iter().chain(&nets_old).any(|&n| {
+            self.graph
+                .nets
+                .tie
+                .get(n as usize)
+                .copied()
+                .unwrap_or(false)
+        }) {
+            return Ok(Patched::Rebuild(Rebuild::Topology));
+        }
+        // Making the joins is one pass over the ports and pins, once per source.
+        job.charge(net_edit.built)?;
+        // Numbering the flat nets again is one pass over the nets, arcs and vertices.
+        if net_edit.map.is_some() {
+            job.charge((count + self.graph.arcs.len() + self.graph.vertices()) as u64)?;
+        }
+        let mut fanin_changed: BTreeSet<u32> = BTreeSet::new();
+        let mut starts: BTreeSet<u32> = BTreeSet::new();
+        let mut reset: Vec<ArcId> = Vec::new();
+        self.graph.edited = true;
+        let pool = self.remap_nets(
+            &net_edit,
+            count,
+            &Moved {
+                gone: &gone,
+                old_base,
+                new_base,
+            },
+            &mut Changes {
+                fanin: &mut fanin_changed,
+                starts: &mut starts,
+                reset: &mut reset,
+            },
+        )?;
+        let nl: &NetlistSource = self.src.as_netlist().ok_or_else(not_netlist)?;
+        // From here on, the new numbering.
+        let created = net_edit.created.iter().map(|x| x.0);
+        let mut nets: BTreeSet<u32> = nets_old
+            .iter()
+            .filter_map(|&n| net_edit.kept(n))
+            .chain(created.clone())
+            .collect();
+        let mut changed: BTreeSet<u32> = changed_old
+            .iter()
+            .filter_map(|&n| net_edit.kept(n))
+            .chain(created)
+            .collect();
         // The pins of the new cells, and the pins that may have changed nets.
         let mut recs: Vec<(SrcPinRec, VInfo)> = Vec::new();
         for &i in &topo.added {
@@ -500,18 +803,11 @@ impl Timer {
             }
         }
         moved_pins.sort_unstable();
-        let added_nets: Vec<(u32, u32)> = topo
-            .nets_added
-            .iter()
-            .filter_map(|&n| nl.flat_net_of(n).map(|f| (f, n.raw())))
-            .collect();
-        nets.extend(added_nets.iter().map(|x| x.0));
         let mut shifted_pins: Vec<SrcPin> = Vec::new();
-        for (pin, before) in was {
-            let now = nl.net_of(pin);
-            if now != before {
-                changed.extend(before);
-                changed.extend(now);
+        for (pin, design_net, before) in was {
+            if *snap.design.pins.net.get(pin.0) != design_net {
+                changed.extend(before.and_then(|f| net_edit.kept(f)));
+                changed.extend(nl.net_of(pin));
                 shifted_pins.push(pin);
             }
         }
@@ -520,7 +816,6 @@ impl Timer {
                 changed.extend(nl.net_of(SrcPin(p.raw())));
             }
         }
-        changed.extend(added_nets.iter().map(|x| x.0));
 
         // Constants propagate through the cells of a net: an edit on a constant net, a graph
         // whose levels count arcs that propagation disabled, or constraints with case analysis
@@ -546,7 +841,6 @@ impl Timer {
             return Ok(Patched::Rebuild(Rebuild::Topology));
         }
 
-        self.graph.edited = true;
         // A net that was a constant before its driver changed: tied, or tied and driven by a
         // tie cell. The classification keeps the constant of every net.
         let constant: BTreeMap<u32, bool> = nets
@@ -560,8 +854,6 @@ impl Timer {
             .collect();
 
         // The vertices of the removed cells go, with all their arcs.
-        let mut fanin_changed: BTreeSet<u32> = BTreeSet::new();
-        let mut starts: BTreeSet<u32> = BTreeSet::new();
         for &v in &gone {
             let arcs: Vec<ArcId> = self
                 .graph
@@ -615,20 +907,6 @@ impl Timer {
             }
         }
 
-        // New nets take the next indices, as the source gives them.
-        for &(f, root) in &added_nets {
-            if f as usize != self.graph.nets.driver.len() {
-                return Ok(Patched::Rebuild(Rebuild::Topology));
-            }
-            self.graph.nets.name_id.push(root);
-            self.graph.nets.driver.push(NONE);
-            self.graph.nets.tie.push(false);
-            self.graph.nets.val.push(false);
-            self.loads.push(NetLoad::default());
-            if let Some(w) = &mut self.wire {
-                w.nets.push(None);
-            }
-        }
         // The new pins become vertices at the end, at level 0 for now.
         let base = self.graph.vertices();
         let mut fresh: Vec<u32> = Vec::with_capacity(recs.len());
@@ -677,7 +955,6 @@ impl Timer {
 
         // The nets whose pins changed: driver, sinks and net arcs again.
         let mut net_of_fresh: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut reset: Vec<ArcId> = Vec::new();
         // The pins on each of those nets now: those there before that stay, and the pins of
         // the changed cells that are on it.
         let mut on: BTreeMap<u32, BTreeSet<SrcPin>> = BTreeMap::new();
@@ -691,6 +968,7 @@ impl Timer {
                 .map(|v| g.vertex_src[v as usize]);
             let pins: BTreeSet<SrcPin> = before
                 .chain(moved_pins.iter().copied())
+                .chain(pool.iter().map(|&v| g.vertex_src[v as usize]))
                 .filter(|&p| p != NO_PIN && nl.net_of(p) == Some(n))
                 .collect();
             on.insert(n, pins);
@@ -746,28 +1024,6 @@ impl Timer {
                     reset: &mut reset,
                 },
             );
-        }
-
-        // Nets whose rows an undo took away are the last ones; they have no pins now.
-        let count = self.src.as_netlist().ok_or_else(not_netlist)?.net_count();
-        if count < self.graph.nets.driver.len() {
-            let g = &mut self.graph;
-            if (count..g.nets.driver.len())
-                .any(|n| g.nets.driver[n] != NONE || !g.nets.sinks.row(n).is_empty())
-            {
-                return Ok(Patched::Rebuild(Rebuild::Topology));
-            }
-            g.nets.name_id.truncate(count);
-            g.nets.driver.truncate(count);
-            g.nets.tie.truncate(count);
-            g.nets.val.truncate(count);
-            self.loads.truncate(count);
-            if let Some(w) = &mut self.wire {
-                w.nets.truncate(count);
-                w.fallbacks.retain(|f| (f.0 as usize) < count);
-            }
-            nets.retain(|&n| (n as usize) < count);
-            changed.retain(|&n| (n as usize) < count);
         }
 
         // Levels, then the new vertices into spare slots.
@@ -924,6 +1180,9 @@ impl Timer {
             self.pending.latches = true;
         }
         self.stats.topology += 1;
+        if !topo.boundary.is_empty() {
+            self.stats.nets_rejoined += 1;
+        }
         let verts: Vec<u32> = fresh
             .iter()
             .copied()
@@ -960,6 +1219,16 @@ impl Timer {
             || nets.iter().any(|&n| self.qlog.lists(ObjRef::Net(n)));
         self.stats.resolution_names += visited;
         hit
+    }
+
+    /// Whether a lookup of the resolution returned one of the flat nets `dissolved` (in the
+    /// numbering before the edit): its pins change, so the resolution may.
+    fn listed_net(&self, dissolved: &[u32]) -> bool {
+        #[cfg(test)]
+        if self.force_keep {
+            return false;
+        }
+        dissolved.iter().any(|&f| self.qlog.lists(ObjRef::Net(f)))
     }
 
     /// Whether pin `p` is a member of the clock network, reaches a clock pin (`clk_reach`) or,

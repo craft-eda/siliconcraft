@@ -86,6 +86,30 @@ impl QueryLog {
         self.found.contains(&obj)
     }
 
+    /// The flat nets the lookups returned, ascending.
+    pub fn nets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.found.iter().filter_map(|o| match o {
+            ObjRef::Net(f) => Some(*f),
+            _ => None,
+        })
+    }
+
+    /// Gives the flat nets the lookups returned their new indices: `map` has the new index of
+    /// each old one, or `NONE` (`u32::MAX`) for a net that is gone. One pass over the objects.
+    pub fn renumber_nets(&mut self, map: &[u32]) {
+        self.found = std::mem::take(&mut self.found)
+            .into_iter()
+            .filter_map(|o| match o {
+                ObjRef::Net(f) => map
+                    .get(f as usize)
+                    .copied()
+                    .filter(|&x| x != u32::MAX)
+                    .map(ObjRef::Net),
+                other => Some(other),
+            })
+            .collect();
+    }
+
     /// The number of lookups and of objects the log holds, for its memory bound.
     #[must_use]
     pub fn sizes(&self) -> (usize, usize) {

@@ -16,7 +16,7 @@
 //! such a driver is on the net, every `inout` pin is a sink. Two drivers of the first kind are
 //! `TIM0104`; a model of tri-state buses is #198.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
@@ -29,6 +29,7 @@ use sc_io::glob::Pattern;
 use sc_kernel::Job;
 
 use super::build::{Allocation, BuildFailure, FlatNetlist};
+use super::rejoin::{self, Boundary, NetEdit};
 use super::{
     GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, SrcPinRec,
     TimingSource,
@@ -57,6 +58,8 @@ pub struct NetlistSource {
     literal: [OnceLock<HashMap<String, Vec<ObjRef>>>; 5],
     /// The live design nets of each flat net, ascending, built on the first use.
     members: OnceLock<Vec<Vec<u32>>>,
+    /// The joins across module boundaries, made on the first topology edit that touches them.
+    boundary: Option<Boundary>,
 }
 
 /// The first placed I/O pin of each port, or `NONE`; indexed by port.
@@ -137,6 +140,7 @@ impl NetlistSource {
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
+            boundary: None,
         })
     }
 
@@ -154,12 +158,19 @@ impl NetlistSource {
             flat,
             literal: Default::default(),
             members: OnceLock::new(),
+            boundary: None,
         })
     }
 
     /// The design the source reads.
     pub(crate) fn design(&self) -> &Design {
         &self.d
+    }
+
+    /// Whether the source reaches module `m` from the top: its cells and nets are in the flat
+    /// netlist, on the one instance path of `m`.
+    pub(crate) fn reaches(&self, m: sc_core::id::ModuleId) -> bool {
+        self.flat.prefix.get(m.index()).is_some_and(Option::is_some)
     }
 
     /// Where pin `pin` (its position in the master) of a cell of master `master` is when the
@@ -258,32 +269,134 @@ impl NetlistSource {
     }
 
     /// Reads the design of `snap` after a topology edit that the caller has classified
-    /// (`incr::dirty::Topo`): the instances `added` (leaf cells of the top module, new or
-    /// alive again) and `removed` (dead, or with their rows taken away by an undo), the nets
-    /// `nets_added` and the nets `nets_removed` whose rows an undo took away. A removed cell
-    /// keeps its index, which no query finds, until its row goes; a cell alive again takes its
-    /// index back; a new cell or net takes the next index; so the order of indices is the
-    /// order of a fresh source. The ports keep their order; their IDs follow the number of
-    /// pin rows. `false` when the indices cannot keep that order (a cell alive again that had
-    /// no index, a row taken away that is not the last), and the caller builds again.
+    /// (`incr::dirty::Topo`): the instances `added` (leaf cells of modules the source reaches,
+    /// new or alive again) and `removed` (dead, or with their rows taken away by an undo), the
+    /// pins of the module instances `boundary` moved onto other nets, the nets `nets_added`
+    /// and the nets `nets_removed` whose rows an undo took away. A removed cell keeps its index,
+    /// which no query finds, until its row goes; a cell alive again takes its index back; a new
+    /// cell takes the next index; so the order of cell indices is the order of a fresh source.
+    /// The ports keep their order; their IDs follow the number of pin rows. `None` when the
+    /// indices cannot keep that order (a cell alive again that had no index, a joined net with
+    /// a dead member), and the caller builds again.
+    ///
+    /// The flat nets the edit touches across the hierarchy (those of the nets of the moved pins
+    /// of module instances, and the nets added and taken away) are joined again
+    /// ([`Boundary`]): their old classes are dissolved and the classes they form now take the
+    /// places of their lowest nets in the order of the flat nets, as in a fresh source
+    /// ([`rejoin::reorder`]). The returned [`NetEdit`] says how the indices moved.
     ///
     /// The caches follow the rows the edit touches, not the design: the exact names by kind
     /// and the design nets of each flat net, where they were made, lose the names of the
-    /// objects that go and gain those of the objects that come. The first placed I/O pin of
-    /// each port is read again only when `io_changed`.
+    /// objects that go and gain those of the objects that come. When the edit moves the
+    /// indices of flat nets that stay, the design nets are numbered again (one pass over them)
+    /// and the exact net names are made again on their next lookup. The first placed I/O pin
+    /// of each port is read again only when `io_changed`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "cells, then the flat nets, then the caches, in the order they depend on each other"
+    )]
     pub(crate) fn patch(
         &mut self,
         snap: &Snapshot,
-        edit: (&[InstId], &[InstId], &[NetId], &[NetId]),
+        topo: &crate::incr::dirty::Topo,
         io_changed: bool,
-    ) -> bool {
-        let (added, removed, nets_added, nets_removed) = edit;
+    ) -> Option<NetEdit> {
+        let (added, removed) = (&topo.added, &topo.removed);
+        let new = &snap.design;
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
             removed.iter().flat_map(|&i| self.edit_objects(i)).collect();
-        for &n in nets_removed {
-            if let Some((o, names)) = self.edit_net(n) {
-                gone.extend(names.into_iter().map(|x| (QueryKind::Net, o, x)));
+        // The pins of module instances that moved, and the nets whose flat nets change.
+        let mut moved: Vec<(u32, Option<NetId>, Option<NetId>)> = Vec::new();
+        for &i in &topo.boundary {
+            for p in self.d.pins_of(i) {
+                let r = p.raw();
+                let (a, b) = (*self.d.pins.net.get(r), *new.pins.net.get(r));
+                if a != b {
+                    moved.push((r, a, b));
+                }
+            }
+        }
+        let mut seeds: BTreeSet<u32> = moved
+            .iter()
+            .flat_map(|&(_, a, b)| a.into_iter().chain(b))
+            .map(NetId::raw)
+            .collect();
+        seeds.extend(
+            topo.nets_added
+                .iter()
+                .chain(&topo.nets_removed)
+                .map(|n| n.raw()),
+        );
+        let mut edit = NetEdit::default();
+        let mut classes: Vec<Vec<u32>> = Vec::new();
+        // The members of the dissolved classes.
+        let mut old_members: Vec<u32> = Vec::new();
+        if !seeds.is_empty() {
+            let mut b = if let Some(b) = self.boundary.take() {
+                b
+            } else {
+                // One pass over the ports and the pins, once per source.
+                edit.built = u64::from(self.d.ports.len()) + u64::from(self.d.pins.len());
+                Boundary::new(&self.d, &self.flat.prefix)
+            };
+            // Both ends of every join that changed: a pin that moved from or onto no net
+            // joins its inner net with nothing on that side.
+            seeds.extend(moved.iter().filter_map(|&(p, _, _)| b.inner_of(&self.d, p)));
+            let old = b.classes(&self.d, &seeds);
+            for &(p, a, z) in &moved {
+                b.moved(p, a, z);
+            }
+            self.boundary = Some(b);
+            let mut dissolved = BTreeSet::new();
+            for class in &old {
+                let f = self
+                    .flat
+                    .flat_net
+                    .get(class[0] as usize)
+                    .copied()
+                    .unwrap_or(NONE);
+                if class
+                    .iter()
+                    .any(|&m| self.flat.flat_net.get(m as usize).copied().unwrap_or(NONE) != f)
+                {
+                    return self.forget_joins();
+                }
+                if f == NONE {
+                    continue;
+                }
+                dissolved.insert(f);
+                for &m in class {
+                    let name = Names::net(self, m);
+                    edit.names.push(name.clone());
+                    gone.push((QueryKind::Net, ObjRef::Net(f), name));
+                }
+            }
+            edit.dissolved = dissolved.into_iter().collect();
+            old_members = old.into_iter().flatten().collect();
+            seeds.extend(old_members.iter().copied());
+            classes = self.boundary.as_ref()?.classes(new, &seeds);
+            // Every member of a class found again was in a dissolved class or had no flat net
+            // (a new net): otherwise the seeds missed a join.
+            if classes.iter().flatten().any(|&m| {
+                self.flat
+                    .flat_net
+                    .get(m as usize)
+                    .is_some_and(|&f| f != NONE && edit.dissolved.binary_search(&f).is_err())
+            }) {
+                return self.forget_joins();
+            }
+            // Every member of a class found again is a live net of a module the source
+            // reaches, so the class has a flat net and its root is its lowest net.
+            if classes.iter().flatten().any(|&m| {
+                !new.nets.is_alive(NetId::new(m))
+                    || self
+                        .flat
+                        .prefix
+                        .get(new.nets.parent.get(m).index())
+                        .is_none_or(Option::is_none)
+            }) {
+                return self.forget_joins();
             }
         }
         self.d = snap.design.clone();
@@ -293,7 +406,7 @@ impl NetlistSource {
                 *c = NONE;
             }
         }
-        // Rows taken away: the last cells and nets.
+        // Rows taken away: the last cells.
         while self.flat.cell_inst.last().is_some_and(|&i| i >= ni) {
             self.flat.cell_inst.pop();
         }
@@ -305,24 +418,36 @@ impl NetlistSource {
             } else if let Ok(c) = self.flat.cell_inst.binary_search(&i.raw()) {
                 self.flat.inst_cell[i.index()] = count(c);
             } else {
-                return false;
+                return self.forget_joins();
             }
         }
-        // The last nets go first.
-        for &n in nets_removed.iter().rev() {
-            if self.flat.net_root.last() != Some(&n.raw()) {
-                return false;
-            }
-            self.flat.net_root.pop();
-        }
+        // The flat nets: the classes found again take the places of their roots.
+        let roots: Vec<u32> = classes.iter().map(|c| c[0]).collect();
+        let old_count = self.flat.net_root.len();
+        let (map, idx) = rejoin::reorder(&mut self.flat.net_root, &edit.dissolved, &roots);
         self.flat.flat_net.resize(nn as usize, NONE);
-        for &n in nets_added {
-            if self.flat.net_root.last().is_some_and(|&l| n.raw() <= l) {
-                return false;
+        if let Some(map) = &map {
+            for f in &mut self.flat.flat_net {
+                if *f != NONE {
+                    *f = map.get(*f as usize).copied().unwrap_or(NONE);
+                }
             }
-            self.flat.flat_net[n.index()] = count(self.flat.net_root.len());
-            self.flat.net_root.push(n.raw());
+        } else {
+            for &m in &old_members {
+                if let Some(f) = self.flat.flat_net.get_mut(m as usize) {
+                    *f = NONE;
+                }
+            }
         }
+        for (class, &j) in classes.iter().zip(&idx) {
+            for &m in class {
+                self.flat.flat_net[m as usize] = j;
+            }
+            edit.created.push((j, class[0]));
+            edit.names
+                .extend(class.iter().map(|&m| Names::net(self, m)));
+        }
+        edit.created.sort_unstable();
         let moved_ports = self.flat.pin_base != self.d.pins.len();
         self.flat.pin_base = self.d.pins.len();
         if moved_ports {
@@ -332,39 +457,68 @@ impl NetlistSource {
         if io_changed {
             self.flat.port_io = port_io(&self.d);
         }
-        // The caches: members first (the names of an added net read them).
+        // The caches: the design nets of each flat net, then the exact names.
         let flat_nets = self.flat.net_root.len();
         if let Some(m) = self.members.get_mut() {
-            m.truncate(flat_nets);
-            for &n in nets_added {
-                if self.flat.flat_net.get(n.index()).copied().unwrap_or(NONE) as usize == m.len() {
-                    m.push(vec![n.raw()]);
+            if let Some(map) = &map {
+                let mut out = vec![Vec::new(); flat_nets];
+                for (i, row) in m.drain(..).enumerate().take(old_count) {
+                    if let Some(&j) = map.get(i).filter(|&&j| j != NONE) {
+                        out[j as usize] = row;
+                    }
                 }
+                *m = out;
+            } else {
+                for &f in &edit.dissolved {
+                    if let Some(row) = m.get_mut(f as usize) {
+                        row.clear();
+                    }
+                }
+                m.resize(flat_nets, Vec::new());
+            }
+            for (class, &j) in classes.iter().zip(&idx) {
+                m[j as usize].clone_from(class);
             }
         }
         let mut come: Vec<(QueryKind, ObjRef, String)> =
             added.iter().flat_map(|&i| self.edit_objects(i)).collect();
-        for &n in nets_added {
-            if let Some((o, names)) = self.edit_net(n) {
-                come.extend(names.into_iter().map(|x| (QueryKind::Net, o, x)));
-            }
+        for (class, &j) in classes.iter().zip(&idx) {
+            come.extend(
+                class
+                    .iter()
+                    .map(|&m| (QueryKind::Net, ObjRef::Net(j), Names::net(self, m))),
+            );
+        }
+        if map.is_some() {
+            // Every flat net after the first change has another index.
+            self.literal[QueryKind::Net as usize] = OnceLock::new();
         }
         for (kind, o, name) in gone {
-            if let Some(map) = self.literal[kind as usize].get_mut()
-                && let Some(v) = map.get_mut(&name)
+            if let Some(names) = self.literal[kind as usize].get_mut()
+                && let Some(v) = names.get_mut(&name)
             {
                 v.retain(|x| *x != o);
                 if v.is_empty() {
-                    map.remove(&name);
+                    names.remove(&name);
                 }
             }
         }
         for (kind, o, name) in come {
-            if let Some(map) = self.literal[kind as usize].get_mut() {
-                map.entry(name).or_default().push(o);
+            if let Some(names) = self.literal[kind as usize].get_mut() {
+                names.entry(name).or_default().push(o);
             }
         }
-        true
+        edit.names.sort_unstable();
+        edit.names.dedup();
+        edit.map = map;
+        Some(edit)
+    }
+
+    /// Drops the joins, which a patch that gives up has moved ahead of the design: the caller
+    /// builds the source again. Returns `None` for the patch.
+    fn forget_joins(&mut self) -> Option<NetEdit> {
+        self.boundary = None;
+        None
     }
 
     /// The objects instance `i` stands for in the design the source holds, with the name a
@@ -393,17 +547,58 @@ impl NetlistSource {
         out
     }
 
-    /// The flat net of design net `n`, with the names a lookup finds it by.
-    pub(crate) fn edit_net(&self, n: NetId) -> Option<(ObjRef, Vec<String>)> {
-        let f = self.flat_net_of(n)?;
-        // Without the table of members (not made yet) a net an edit adds or takes away has
-        // its own name only: it is the last flat net, so nothing joins into it.
-        let names = if self.members.get().is_some() {
-            self.all_names(ObjRef::Net(f))
-        } else {
-            vec![Names::net(self, n.raw())]
-        };
-        Some((ObjRef::Net(f), names))
+    /// The first difference of the numbering of the flat nets from that of `fresh`, a source
+    /// made from the same design: the root of each flat net and the flat net of each design
+    /// net. (A removed cell keeps its index until its row goes, so cells are not compared.)
+    pub(crate) fn numbering_difference(&self, fresh: &NetlistSource) -> Option<String> {
+        let (a, b) = (&self.flat, &fresh.flat);
+        if a.net_root != b.net_root {
+            return Some("the roots of the flat nets differ".to_owned());
+        }
+        if let Some(n) = (0..a.flat_net.len().max(b.flat_net.len())).find(|&n| {
+            a.flat_net.get(n).copied().unwrap_or(NONE) != b.flat_net.get(n).copied().unwrap_or(NONE)
+        }) {
+            return Some(format!("the flat net of design net {n} differs"));
+        }
+        None
+    }
+
+    /// The first difference of the caches this source made (the design nets of each flat
+    /// net, the exact names by kind) from those of `fresh`, a source made from the same design.
+    pub(crate) fn cache_difference(&self, fresh: &NetlistSource) -> Option<String> {
+        if let Some(b) = &self.boundary
+            && *b != Boundary::new(&fresh.d, &fresh.flat.prefix)
+        {
+            return Some("the joins across module boundaries differ".to_owned());
+        }
+        if let Some(m) = self.members.get()
+            && m != fresh.members_table()
+        {
+            return Some("the design nets of the flat nets differ".to_owned());
+        }
+        // Cells are numbered otherwise after a removal (see `numbering_difference`).
+        for kind in [QueryKind::Port, QueryKind::Pin, QueryKind::Net] {
+            let Some(mine) = self.literal[kind as usize].get() else {
+                continue;
+            };
+            let sorted = |m: &HashMap<String, Vec<ObjRef>>| -> std::collections::BTreeMap<String, Vec<ObjRef>> {
+                m.iter()
+                    .map(|(k, v)| {
+                        let mut v = v.clone();
+                        v.sort_unstable();
+                        (k.clone(), v)
+                    })
+                    .collect()
+            };
+            let mut theirs: HashMap<String, Vec<ObjRef>> = HashMap::new();
+            for (name, o) in fresh.named_objects(kind) {
+                theirs.entry(name).or_default().push(o);
+            }
+            if sorted(mine) != sorted(&theirs) {
+                return Some(format!("the exact names of kind {kind:?} differ"));
+            }
+        }
+        None
     }
 
     /// The number of flat nets.

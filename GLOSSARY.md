@@ -159,7 +159,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
-| Topology edit | A change of the flat netlist that the timer patches into its graph in place: instances of plain combinational cells added or removed (a buffer insertion or removal), nets added and pins connected otherwise. | `sc_timing::incr::dirty::Topo` |
+| Topology edit | A change of the flat netlist that the timer patches into its graph in place, in any module of a uniquified design: instances of plain combinational cells added or removed (a buffer insertion or removal), nets added, pins connected otherwise, and pins of module instances connected otherwise, which split and join flat nets across the hierarchy. | `sc_timing::incr::dirty::Topo` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |

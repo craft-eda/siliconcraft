@@ -65,6 +65,8 @@ pub(crate) mod edit;
 #[cfg(test)]
 mod forward_tests;
 #[cfg(test)]
+mod hier_tests;
+#[cfg(test)]
 mod local_tests;
 #[cfg(test)]
 mod resolution_tests;
@@ -131,6 +133,11 @@ pub struct IncrStats {
     pub flags_recomputed: u64,
     /// The names of added and removed objects looked up in the log of the queries.
     pub resolution_names: u64,
+    /// Topology edits that split or joined flat nets across the hierarchy.
+    pub nets_rejoined: u64,
+    /// The flat nets numbered again because a split or join moved their place in the order:
+    /// the old count of flat nets, once per such edit.
+    pub nets_renumbered: u64,
     /// Vertices that got their tag slots in the append area.
     pub appended: u64,
     /// Incremental updates that ran a full update of the values because the tags of a vertex
@@ -270,7 +277,15 @@ impl Timer {
         let cone_stats = self.cone_stats;
         let plan = match (changes, self.src.as_netlist_mut()) {
             (Some(d), Some(nl)) => {
-                classify(nl.design(), &snap.design, &d, &self.lib, &self.port_nets)
+                let reached = |m| nl.reaches(m);
+                classify(
+                    nl.design(),
+                    &snap.design,
+                    &d,
+                    &self.lib,
+                    &self.port_nets,
+                    &reached,
+                )
             }
             _ => Plan::Rebuild(Rebuild::NoLog),
         };
@@ -1329,8 +1344,9 @@ impl Timer {
         reason = "the vertices, then the nets, in the order of the message"
     )]
     pub fn graph_difference(&self, full: &Timer) -> Option<String> {
-        // An arc as the other end's pin, its kind with its model, and its flags.
-        type ArcKey = (crate::source::SrcPin, u8, Option<ArcModel>, bool, bool);
+        // An arc as the other end's pin, its kind with its model, its flags, and for a net arc
+        // the root of its net.
+        type ArcKey = (crate::source::SrcPin, u8, Option<ArcModel>, bool, bool, u32);
         let (g, fg) = (&self.graph, &full.graph);
         let both = |what: String, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             Some(format!(
@@ -1344,11 +1360,14 @@ impl Timer {
                 &(fg.live(), fg.nets.driver.len()),
             );
         }
+        let root = |g: &crate::graph::Graph, n: u32| {
+            g.nets.name_id.get(n as usize).copied().unwrap_or(NONE)
+        };
         let key = |g: &crate::graph::Graph, a: usize, end: u32| -> ArcKey {
-            let (k, m) = match g.arcs.kind[a] {
-                ArcKind::Net(_) => (0, None),
-                ArcKind::Cell(m) => (1, Some(g.models[m as usize])),
-                ArcKind::Check(m) => (2, Some(g.models[m as usize])),
+            let (k, m, net) = match g.arcs.kind[a] {
+                ArcKind::Net(n) => (0, None, root(g, n.0)),
+                ArcKind::Cell(m) => (1, Some(g.models[m as usize]), NONE),
+                ArcKind::Check(m) => (2, Some(g.models[m as usize]), NONE),
             };
             (
                 g.vertex_src[end as usize],
@@ -1356,6 +1375,7 @@ impl Timer {
                 m,
                 g.arcs.disabled[a],
                 g.arcs.cut[a],
+                net,
             )
         };
         let row = |g: &crate::graph::Graph, v: usize, out: bool| -> Vec<ArcKey> {
@@ -1403,6 +1423,14 @@ impl Timer {
                     return both(format!("{what} of {}", name()), &mine, &fresh);
                 }
             }
+            let (mine, fresh) = (root(g, self.drives[v]), root(fg, full.drives[w]));
+            if mine != fresh {
+                return both(
+                    format!("the root of the net {} drives", name()),
+                    &mine,
+                    &fresh,
+                );
+            }
             for out in [false, true] {
                 let (a, b) = (row(g, v, out), row(fg, w, out));
                 if a != b {
@@ -1424,6 +1452,10 @@ impl Timer {
             let Some(&n) = by_name.get(&fg.nets.name_id[m]) else {
                 return both(name(), &None::<u32>, &m);
             };
+            // The order of the nets is that of a fresh build: readers go through them by index.
+            if n != m {
+                return both(format!("the index of {}", name()), &n, &m);
+            }
             let mine = (
                 pin(g, g.nets.driver[n]),
                 g.nets
@@ -1451,6 +1483,11 @@ impl Timer {
                     &theirs,
                 );
             }
+        }
+        if let (Some(a), Some(b)) = (self.src.as_netlist(), full.src.as_netlist())
+            && let Some(m) = a.numbering_difference(b)
+        {
+            return Some(format!("{m} in the patched source and a fresh one"));
         }
         None
     }
@@ -1666,6 +1703,35 @@ impl Timer {
                 }
             }
         }
+        // Tables that name flat nets: by the root of the net.
+        let root = |t: &Timer, n: u32| t.graph.nets.name_id.get(n as usize).copied();
+        if let (Some(wa), Some(wb)) = (&self.wire, &full.wire) {
+            let fa: Vec<_> = wa
+                .fallbacks
+                .iter()
+                .map(|(n, f)| (root(self, *n), *f))
+                .collect();
+            let fb: Vec<_> = wb
+                .fallbacks
+                .iter()
+                .map(|(n, f)| (root(full, *n), *f))
+                .collect();
+            if fa != fb {
+                return both("the fallbacks of the wire models".to_owned(), &fa, &fb);
+            }
+        }
+        let (qa, qb): (BTreeSet<_>, BTreeSet<_>) = (
+            self.qlog.nets().map(|n| root(self, n)).collect(),
+            full.qlog.nets().map(|n| root(full, n)).collect(),
+        );
+        if qa != qb {
+            return both("the nets the lookups returned".to_owned(), &qa, &qb);
+        }
+        if let (Some(a), Some(b)) = (self.src.as_netlist(), full.src.as_netlist())
+            && let Some(m) = a.cache_difference(b)
+        {
+            return Some(format!("{m} in the patched source and a fresh one"));
+        }
         None
     }
 }
@@ -1767,6 +1833,46 @@ impl Timer {
         let s = self.slots(v).start;
         let id = self.vals.tag_slots[s].0;
         self.vals.tag_slots[s] = TagId(u32::from(id == 0));
+    }
+
+    /// Swaps nets `a` and `b` with everything that names them (the net arcs, the drivers'
+    /// nets, the loads and wire models), as a renumbering that kept the graph whole but left
+    /// it in another order than a fresh build would.
+    pub(crate) fn corrupt_net_order(&mut self, first: u32, second: u32) {
+        let (one, two) = (first as usize, second as usize);
+        let graph = &mut self.graph;
+        graph.nets.name_id.swap(one, two);
+        graph.nets.driver.swap(one, two);
+        graph.nets.tie.swap(one, two);
+        graph.nets.val.swap(one, two);
+        let rows = (
+            graph.nets.sinks.row(one).to_vec(),
+            graph.nets.sinks.row(two).to_vec(),
+        );
+        graph.nets.sinks.set(one, rows.1);
+        graph.nets.sinks.set(two, rows.0);
+        for kind in &mut graph.arcs.kind {
+            match *kind {
+                ArcKind::Net(n) if n.0 == first => {
+                    *kind = ArcKind::Net(crate::types::NetIdx(second));
+                }
+                ArcKind::Net(n) if n.0 == second => {
+                    *kind = ArcKind::Net(crate::types::NetIdx(first));
+                }
+                _ => {}
+            }
+        }
+        for net in &mut self.drives {
+            if *net == first {
+                *net = second;
+            } else if *net == second {
+                *net = first;
+            }
+        }
+        self.loads.swap(one, two);
+        if let Some(wire) = &mut self.wire {
+            wire.nets.swap(one, two);
+        }
     }
 
     /// Reverses the fan-out of vertex `v`, as a patch that put a new arc in the wrong place

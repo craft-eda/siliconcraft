@@ -3,14 +3,17 @@
 //! [`classify`] compares the design the timer was made from with the current one at the
 //! records the change log names (`Db::changes_since`). A local update keeps the ports, the
 //! modules and the hierarchy, and changes a master only for one of the same shape
-//! ([`same_shape`]). Within that it may change the flat netlist of the top module: add or
-//! remove instances of plain combinational cells ([`plain`]: a buffer insertion or removal),
-//! add nets and connect the pins of library cells otherwise ([`Topo`], patched into the graph
-//! by `incr::edit`). Anything else changes the graph in a way the timer builds again.
+//! ([`same_shape`]). Within that it may change the flat netlist of any module the source
+//! reaches from the top (one instance path each, as the design is uniquified): add or remove
+//! instances of plain combinational cells ([`plain`]: a buffer insertion or removal), add nets,
+//! connect the pins of library cells otherwise, and connect the pins of module instances
+//! otherwise, which splits and joins flat nets across the hierarchy ([`Topo`], patched into the
+//! graph by `incr::edit`). Anything else changes the graph in a way the timer builds again: a
+//! port added, removed or connected otherwise (a port punched through the hierarchy) among it.
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PortId};
 use sc_db::{Design, Dirty, LibSet, MasterRef};
 
 use crate::delay::PackedLib;
@@ -42,18 +45,21 @@ pub enum Rebuild {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Topo {
     /// Instances added or alive again (an undo of a removal), ascending: [`plain`] cells of
-    /// the top module.
+    /// modules the source reaches.
     pub added: Vec<InstId>,
-    /// Instances removed, ascending: [`plain`] cells of the top module. An undo of an
-    /// insertion takes their rows away; a deletion leaves them dead.
+    /// Instances removed, ascending: [`plain`] cells of modules the source reaches. An undo of
+    /// an insertion takes their rows away; a deletion leaves them dead.
     pub removed: Vec<InstId>,
     /// Instances of library cells, there before and after, whose pins are connected otherwise,
     /// ascending.
     pub reconnected: Vec<InstId>,
-    /// Nets added, ascending: nets of the top module that are no constant.
+    /// Instances of modules, there before and after with the same pins, whose pins are
+    /// connected otherwise, ascending: their flat nets split and join.
+    pub boundary: Vec<InstId>,
+    /// Nets added, ascending: nets of modules the source reaches that are no constant.
     pub nets_added: Vec<NetId>,
-    /// Nets whose rows an undo took away, ascending: nets of the top module that were no
-    /// constant.
+    /// Nets whose rows an undo took away, ascending: nets of modules the source reaches that
+    /// were no constant.
     pub nets_removed: Vec<NetId>,
 }
 
@@ -78,6 +84,10 @@ pub struct Local {
 
 /// What a sync does.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one plan per sync, consumed at once"
+)]
 pub enum Plan {
     /// Build the timer again.
     Rebuild(Rebuild),
@@ -218,13 +228,22 @@ fn same_ports(old: &Design, new: &Design, d: &Dirty, idx: &PortIndex) -> bool {
     })
 }
 
-/// What the changes `d` from design `old` to design `new` mean for a timer on `lib`.
+/// What the changes `d` from design `old` to design `new` mean for a timer on `lib`, whose
+/// source reaches the modules for which `reached` is true (`ports` indexes the ports of
+/// `old`).
 #[must_use]
 #[allow(
     clippy::too_many_lines,
     reason = "one check per kind of record the change log names"
 )]
-pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib, ports: &PortIndex) -> Plan {
+pub fn classify(
+    old: &Design,
+    new: &Design,
+    d: &Dirty,
+    lib: &PackedLib,
+    ports: &PortIndex,
+    reached: &dyn Fn(ModuleId) -> bool,
+) -> Plan {
     let same_libs = match (&old.libs, &new.libs) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -253,10 +272,9 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib, ports: &
         ..Local::default()
     };
     let mut topo = Topo::default();
-    let top = new.top;
-    // A plain library cell of the top module in `design`.
+    // A plain library cell of a module the source reaches, in `design`.
     let plain_in = |design: &Design, i: InstId| {
-        Some(*design.insts.parent.get(i.raw())) == top
+        reached(*design.insts.parent.get(i.raw()))
             && match *design.insts.master.get(i.raw()) {
                 MasterRef::LibCell(c) => new.libs.as_ref().is_some_and(|l| plain(l, lib, c)),
                 MasterRef::Module(_) => false,
@@ -305,12 +323,15 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib, ports: &
             .iter()
             .any(|p| old.pins.net.get(p.raw()) != new.pins.net.get(p.raw()))
         {
-            // Only the pins of a library cell connect otherwise: those of a module instance
-            // join nets across the hierarchy.
-            if !matches!(*new.insts.master.get(r), MasterRef::LibCell(_)) {
-                return Plan::Rebuild(Rebuild::Topology);
+            // The pins of a module instance join nets across the hierarchy: their flat nets
+            // split and join.
+            match *new.insts.master.get(r) {
+                MasterRef::LibCell(_) => topo.reconnected.push(i),
+                MasterRef::Module(_) if reached(*new.insts.parent.get(r)) => {
+                    topo.boundary.push(i);
+                }
+                MasterRef::Module(_) => return Plan::Rebuild(Rebuild::Topology),
             }
-            topo.reconnected.push(i);
         }
     }
     for &n in &d.nets {
@@ -321,7 +342,7 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib, ports: &
         }
         if r >= new.nets.len() {
             if !old.nets.is_alive(n)
-                || Some(*old.nets.parent.get(r)) != top
+                || !reached(*old.nets.parent.get(r))
                 || old.nets.constant_of(n).is_some()
             {
                 return Plan::Rebuild(Rebuild::Topology);
@@ -331,7 +352,7 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib, ports: &
         }
         if r >= old.nets.len() {
             if !new.nets.is_alive(n)
-                || Some(*new.nets.parent.get(r)) != top
+                || !reached(*new.nets.parent.get(r))
                 || new.nets.constant_of(n).is_some()
             {
                 return Plan::Rebuild(Rebuild::Topology);

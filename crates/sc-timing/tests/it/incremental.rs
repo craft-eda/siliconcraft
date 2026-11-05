@@ -2053,3 +2053,433 @@ fn evaluate_bit_identical_1_8_16_on_20k() {
         );
     }
 }
+
+/// A uniquified hierarchy for the topology edits across module boundaries: `top` with the
+/// ports `clk`, `in0..` and `out0..`, four instances `u<k>` of the modules `sub<k>` and eight
+/// gates. Each child has the inputs `ck`, `i0..i2` and the outputs `o0`, `o1`, and 24 cells
+/// (one in six a flop on `ck`) that read its inputs and the outputs of the cells before them.
+/// In `top` the inputs of each child read the input ports and the outputs of the children
+/// before it. With `child_first` the nets of the children are made before those of `top`, so a
+/// flat net across a boundary has a net of a child as its root; otherwise one of `top`. All
+/// cells and I/O pins are placed.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the children, then the top, in order"
+)]
+fn hier_design(seed: u64, child_first: bool) -> Db {
+    const CHILDREN: usize = 4;
+    const CHILD_GATES: usize = 24;
+    const TOP_GATES: usize = 8;
+    const INS: usize = 6;
+    const OUTS: usize = 4;
+    let libs = libs();
+    let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
+    let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let mut rng = Rng(seed);
+    let at = |rng: &mut Rng| Point {
+        x: i32::try_from(rng.below(200_000)).unwrap(),
+        y: i32::try_from(rng.below(200_000)).unwrap(),
+    };
+    let top_nets = |t: &mut sc_db::Txn<'_>| -> Vec<NetId> {
+        (0..INS + CHILDREN * 2 + TOP_GATES)
+            .map(|i| t.add_net(&format!("t{i}"), top).unwrap())
+            .collect()
+    };
+    let mut tn = if child_first {
+        Vec::new()
+    } else {
+        top_nets(&mut t)
+    };
+    // The children.
+    let mut subs = Vec::new();
+    for k in 0..CHILDREN {
+        let m = t.add_module(&format!("sub{k}"));
+        let port_net = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir| {
+            let n = t.add_net(&format!("{name}_n"), m).unwrap();
+            let p = t.add_port(m, name, None, dir).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+            n
+        };
+        let ck = port_net(&mut t, "ck", PortDir::Input);
+        let mut pool: Vec<NetId> = (0..3)
+            .map(|i| port_net(&mut t, &format!("i{i}"), PortDir::Input))
+            .collect();
+        for g in 0..CHILD_GATES {
+            let out = t.add_net(&format!("n{g}"), m).unwrap();
+            if rng.below(6) == 0 {
+                let i = t
+                    .add_inst(&format!("f{g}"), m, MasterRef::LibCell(flop))
+                    .unwrap();
+                let d = pool[rng.below(pool.len())];
+                for (p, n) in [("CLK", ck), ("D", d), ("Q", out)] {
+                    let pin = t.add_pin(i, p).unwrap();
+                    t.connect(pin, Some(n)).unwrap();
+                }
+                t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
+                    .unwrap();
+            } else {
+                let c = rng.below(GATES.len());
+                let i = t
+                    .add_inst(&format!("g{g}"), m, MasterRef::LibCell(gate_ids[c]))
+                    .unwrap();
+                for p in GATES[c].1 {
+                    let pin = t.add_pin(i, p).unwrap();
+                    t.connect(pin, Some(pool[rng.below(pool.len())])).unwrap();
+                }
+                let pin = t.add_pin(i, GATES[c].2).unwrap();
+                t.connect(pin, Some(out)).unwrap();
+                t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
+                    .unwrap();
+            }
+            pool.push(out);
+        }
+        for o in 0..2 {
+            let p = t
+                .add_port(m, &format!("o{o}"), None, PortDir::Output)
+                .unwrap();
+            let n = pool[3 + rng.below(pool.len() - 3)];
+            t.connect_port(p, Some(n)).unwrap();
+        }
+        subs.push(m);
+    }
+    if child_first {
+        tn = top_nets(&mut t);
+    }
+    // The top: ports, the children, then the gates.
+    let mut io_at = 0;
+    let mut io_port = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir, n: NetId| {
+        let p = t.add_port(top, name, None, dir).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let pin = t.add_io_pin(p).unwrap();
+        t.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        )
+        .unwrap();
+        io_at += 1000;
+        t.place_io_pin(
+            pin,
+            Point { x: 0, y: io_at },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+    };
+    let clk = t.add_net("clk_n", top).unwrap();
+    io_port(&mut t, "clk", PortDir::Input, clk);
+    for (i, &n) in tn.iter().take(INS).enumerate() {
+        io_port(&mut t, &format!("in{i}"), PortDir::Input, n);
+    }
+    let mut pool: Vec<NetId> = tn[..INS].to_vec();
+    let mut next = INS;
+    for (k, &m) in subs.iter().enumerate() {
+        let u = t
+            .add_inst(&format!("u{k}"), top, MasterRef::Module(m))
+            .unwrap();
+        let pin = t.add_pin(u, "ck").unwrap();
+        t.connect(pin, Some(clk)).unwrap();
+        for i in 0..3 {
+            let pin = t.add_pin(u, &format!("i{i}")).unwrap();
+            t.connect(pin, Some(pool[rng.below(pool.len())])).unwrap();
+        }
+        for o in 0..2 {
+            let pin = t.add_pin(u, &format!("o{o}")).unwrap();
+            t.connect(pin, Some(tn[next])).unwrap();
+            pool.push(tn[next]);
+            next += 1;
+        }
+    }
+    for g in 0..TOP_GATES {
+        let c = rng.below(GATES.len());
+        let i = t
+            .add_inst(&format!("h{g}"), top, MasterRef::LibCell(gate_ids[c]))
+            .unwrap();
+        for p in GATES[c].1 {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(pool[rng.below(pool.len())])).unwrap();
+        }
+        let pin = t.add_pin(i, GATES[c].2).unwrap();
+        t.connect(pin, Some(tn[next])).unwrap();
+        pool.push(tn[next]);
+        next += 1;
+        t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    for o in 0..OUTS {
+        let n = pool[INS + rng.below(pool.len() - INS)];
+        io_port(&mut t, &format!("out{o}"), PortDir::Output, n);
+    }
+    t.add_constraints("h.sdc", common::sdc(SDC, "h.sdc"))
+        .unwrap();
+    let _ = t.commit("hierarchy");
+    db
+}
+
+/// The sink pins of the design that a buffer may move, with their module: the data inputs of
+/// gates and flops and the data inputs of module instances, on a net.
+fn hier_sinks(db: &Db) -> Vec<(sc_core::id::ModuleId, PinId)> {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let mut out = Vec::new();
+    for p in 0..d.pins.len() {
+        let pin = PinId::new(p);
+        let inst = *d.pins.inst.get(p);
+        let name = db.name(*d.pins.port.get(p));
+        if !d.pins.is_alive(pin) || !d.insts.is_alive(inst) || d.pins.net.get(p).is_none() {
+            continue;
+        }
+        let sink = match *d.insts.master.get(inst.raw()) {
+            MasterRef::Module(_) => name.starts_with('i'),
+            MasterRef::LibCell(c) => {
+                let m = d.libs.as_ref().unwrap().master(c);
+                *name != *"CLK"
+                    && m.pins.iter().any(|mp| {
+                        mp.name == *name && mp.direction == sc_db::library::PinDirection::Input
+                    })
+            }
+        };
+        if sink {
+            out.push((*d.insts.parent.get(inst.raw()), pin));
+        }
+    }
+    out
+}
+
+/// One edit of the hierarchy from two random numbers: 0 to 3 a buffer in front of one or two
+/// sinks of a net (in the module of the net, so a buffer on a net of `top` in front of a module
+/// input splits a flat net), 4 and 5 the removal of a buffer, 6 an undo, 7 a redo, 8 a module
+/// input moved onto the net of an input port, 9 a buffer in `top` in front of a module input.
+/// `depth` counts the commits an undo may take back
+/// and those a redo may make again. Returns whether the design changed.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of edit")]
+fn hier_edit(
+    db: &mut Db,
+    buffers: &mut Vec<InstId>,
+    added: &mut usize,
+    depth: &mut (usize, usize),
+    e: Edit,
+) -> bool {
+    let mut rng = Rng(e.a);
+    let kind = if e.kind == 9 { 9 } else { e.kind % 9 };
+    if !(6..8).contains(&kind) {
+        *depth = (depth.0 + 1, 0);
+    }
+    match kind {
+        0..=3 | 9 => {
+            let mut sinks = hier_sinks(db);
+            if kind == 9 {
+                let snap = db.snapshot();
+                let d = &snap.design;
+                sinks.retain(|&(m, p)| {
+                    Some(m) == d.top
+                        && matches!(
+                            *d.insts.master.get(d.pins.inst.get(p.raw()).raw()),
+                            MasterRef::Module(_)
+                        )
+                });
+            }
+            let (m, p) = sinks[rng.below(sinks.len())];
+            let snap = db.snapshot();
+            let d = &snap.design;
+            let n = d.pins.net.get(p.raw()).unwrap();
+            let mut moved = vec![p];
+            if e.b & 1 == 1
+                && let Some(&(_, q)) = sinks
+                    .iter()
+                    .find(|&&(mq, q)| mq == m && q != p && *d.pins.net.get(q.raw()) == Some(n))
+            {
+                moved.push(q);
+            }
+            let buf = libs().cell("sky130_fd_sc_hd__buf_1").unwrap();
+            *added += 1;
+            let mut x = db.begin();
+            let b = x
+                .add_inst(&format!("hb{added}"), m, MasterRef::LibCell(buf))
+                .unwrap();
+            let out = x.add_net(&format!("hb{added}_x"), m).unwrap();
+            let a = x.add_pin(b, "A").unwrap();
+            x.connect(a, Some(n)).unwrap();
+            let y = x.add_pin(b, "X").unwrap();
+            x.connect(y, Some(out)).unwrap();
+            for q in moved {
+                x.connect(q, Some(out)).unwrap();
+            }
+            let xy = Point {
+                x: i32::try_from(e.b % 200_000).unwrap(),
+                y: i32::try_from((e.b >> 32) % 200_000).unwrap(),
+            };
+            x.place(b, xy, Orient::N, PlaceStatus::Placed).unwrap();
+            let _ = x.commit("buffer");
+            buffers.push(b);
+            true
+        }
+        4 | 5 => {
+            let snap = db.snapshot();
+            let d = &snap.design;
+            let live: Vec<InstId> = buffers
+                .iter()
+                .copied()
+                .filter(|&b| b.raw() < d.insts.len() && d.insts.is_alive(b))
+                .collect();
+            if live.is_empty() {
+                depth.0 -= 1;
+                return false;
+            }
+            let b = live[rng.below(live.len())];
+            let pins = d.pins_of(b);
+            let (pa, px) = (pins[0], pins[1]);
+            let nin = *d.pins.net.get(pa.raw());
+            let mut x = db.begin();
+            if let Some(nout) = *d.pins.net.get(px.raw()) {
+                for &p in d.net_pins().row(nout.index()) {
+                    if p != px {
+                        x.connect(p, nin).unwrap();
+                    }
+                }
+            }
+            x.delete_inst(b).unwrap();
+            let _ = x.commit("remove");
+            true
+        }
+        6 if depth.0 > 0 => {
+            db.undo().unwrap();
+            *depth = (depth.0 - 1, depth.1 + 1);
+            true
+        }
+        7 if depth.1 > 0 => {
+            db.redo().unwrap();
+            *depth = (depth.0 + 1, depth.1 - 1);
+            true
+        }
+        6 | 7 => false,
+        _ => {
+            let snap = db.snapshot();
+            let d = &snap.design;
+            let top = d.top.unwrap();
+            let sinks: Vec<PinId> = hier_sinks(db)
+                .into_iter()
+                .filter(|&(m, p)| {
+                    m == top
+                        && matches!(
+                            *d.insts.master.get(d.pins.inst.get(p.raw()).raw()),
+                            MasterRef::Module(_)
+                        )
+                })
+                .map(|x| x.1)
+                .collect();
+            let p = sinks[rng.below(sinks.len())];
+            let ins: Vec<NetId> = (0..d.ports.len())
+                .map(sc_core::id::PortId::new)
+                .filter(|&q| {
+                    *d.ports.module.get(q.raw()) == top
+                        && db.name(*d.ports.name.get(q.raw())).starts_with("in")
+                })
+                .filter_map(|q| d.ports.net_of(q))
+                .collect();
+            let n = ins[rng.below(ins.len())];
+            if *d.pins.net.get(p.raw()) == Some(n) {
+                depth.0 -= 1;
+                return false;
+            }
+            let mut x = db.begin();
+            x.connect(p, Some(n)).unwrap();
+            let _ = x.commit("move a module input");
+            true
+        }
+    }
+}
+
+/// What a run of [`run_hier`] gives: every value through the readers, the statistics and the
+/// edits that changed the design.
+struct HierRun {
+    bits: Vec<u64>,
+    text: String,
+    stats: sc_timing::incr::IncrStats,
+    edits: u64,
+}
+
+/// Runs `edits` on [`hier_design`]: a sync after each (checked by `timing.check_full` when
+/// `check`), the graph and every value against a fresh timer after every fifth edit, and every
+/// value through the readers at the end.
+fn run_hier(edits: &[Edit], seed: u64, child_first: bool, wires: bool, check: bool) -> HierRun {
+    let k = TimingKnobs {
+        wire: if wires { "steiner" } else { "none" }.to_owned(),
+        check_full: check,
+        // No renumbering by the overflow, so every rebuild would be one of the edit.
+        overflow_rebuild: 1.0,
+        ..knobs("estimate")
+    };
+    let mut db = hier_design(seed, child_first);
+    let (mut t, _) = crate::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let (mut buffers, mut added, mut changed, mut depth) = (Vec::new(), 0, 0, (0, 0));
+    for (i, &e) in edits.iter().enumerate() {
+        // The first two edits cross a boundary: a module input moved, a buffer in front of one.
+        let e = match i {
+            0 => Edit { kind: 8, ..e },
+            1 => Edit { kind: 9, ..e },
+            _ => e,
+        };
+        if hier_edit(&mut db, &mut buffers, &mut added, &mut depth, e) {
+            changed += 1;
+        }
+        t.sync_db(&db, &Job::new(None)).unwrap();
+        if (i + 1) % 5 == 0 || i + 1 == edits.len() {
+            let mut f = fresh(&db, &k);
+            assert_eq!(t.graph_difference(&f), None, "after edit {i} ({e:?})");
+            assert_query(&mut t, &mut f, e.a ^ e.b);
+            assert_same_state(&mut t, &mut f, &format!("after edit {i} ({e:?})"));
+        } else {
+            lazy_query(&mut t, e.a ^ e.b);
+        }
+    }
+    assert_equal_full(&mut t, &db, &k, "after the last edit");
+    let (bits, text) = everything(&mut t);
+    HierRun {
+        bits,
+        text,
+        stats: t.incr_stats(),
+        edits: changed,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 2, ..ProptestConfig::default() })]
+
+    /// Buffers in the children and in `top` (in front of module inputs, which splits flat
+    /// nets across the hierarchy), their removals, undos and redos, and module inputs moved
+    /// onto other nets, on a uniquified hierarchy, each sync checked by `timing.check_full`:
+    /// the timer patches them into the graph and reads what a fresh timer reads, bit for bit,
+    /// at 1, 8 and 16 threads, whichever side of a boundary holds the root of a flat net.
+    #[test]
+    fn hierarchy_edits_equal_full(
+        edits in prop::collection::vec(
+            (0_u8..9, any::<u64>(), any::<u64>()).prop_map(|(kind, a, b)| Edit { kind, a, b }),
+            24,
+        ),
+        seed in any::<u64>(),
+        wires in any::<bool>(),
+    ) {
+        for child_first in [true, false] {
+            let one = run_at(1, || run_hier(&edits, seed, child_first, wires, true)).unwrap();
+            let s = one.stats;
+            // No edit moves a clock pin, a port or a constant: every sync that changed the
+            // design is patched.
+            prop_assert_eq!(s.rebuilds, 0, "{:?}", s);
+            prop_assert!(s.topology >= one.edits, "{} of {}: {:?}", s.topology, one.edits, s);
+            prop_assert!(s.nets_rejoined > 0, "{:?}", s);
+            for threads in [8, 16] {
+                let other = run_at(threads, || run_hier(&edits, seed, child_first, wires, false))
+                    .unwrap();
+                prop_assert!(other.bits == one.bits, "{threads} threads differ from 1 thread");
+                prop_assert_eq!(&other.text, &one.text);
+            }
+        }
+    }
+}
