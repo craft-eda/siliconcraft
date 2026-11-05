@@ -5,7 +5,8 @@
 //!   and net breaking above (Chu and Wong, IEEE TCAD 27(1), 2008).
 //! - `lut`: the FLUTE tables `POWV9.dat` and `POST9.dat`, embedded at build time.
 //! - `pd`: PD18, the Prim-Dijkstra spanning tree made a Steiner tree (Alpert et al., ISPD
-//!   2018).
+//!   2018), grown on the rectilinear spanning graph of ZSN02 (Zhou, Shenoy and Nicholls, IPL
+//!   81(5), 2002) in `O(n log n)`.
 //! - `bi1s`: the Batched Iterated 1-Steiner oracle of KR92, for tests only.
 //!
 //! The tree depends on the pins and not on their input order: pins are sorted by
@@ -98,6 +99,21 @@ pub fn steiner(pins: &[(Point, u32)], knobs: &SteinerKnobs, lut: &Lut) -> Tree {
 /// only.
 #[must_use]
 pub fn steiner_counted(pins: &[(Point, u32)], knobs: &SteinerKnobs, lut: &Lut) -> (Tree, u64) {
+    steiner_with(pins, knobs, lut, pd::tree)
+}
+
+/// The Prim-Dijkstra builder of [`steiner_with`]: points in canonical order, pin IDs, the root,
+/// `alpha` and the context.
+type PdBuilder = fn(&[P], &[u32], usize, f64, &mut Ctx<'_>) -> Raw;
+
+/// [`steiner_counted`] with the Prim-Dijkstra builder `pd`: `pd::tree`, or in the tests the
+/// all-pairs reference `pd::tree_dense`.
+fn steiner_with(
+    pins: &[(Point, u32)],
+    knobs: &SteinerKnobs,
+    lut: &Lut,
+    pd: PdBuilder,
+) -> (Tree, u64) {
     let n = pins.len();
     if n == 0 {
         return (
@@ -128,7 +144,7 @@ pub fn steiner_counted(pins: &[(Point, u32)], knobs: &SteinerKnobs, lut: &Lut) -
     };
     let mut raw = if n > knobs.pd_degree {
         let uid: Vec<u32> = canon.iter().map(|&i| pins[i].1).collect();
-        pd::tree(&pts, &uid, driver, knobs.pd_alpha, &mut ctx)
+        pd(&pts, &uid, driver, knobs.pd_alpha, &mut ctx)
     } else {
         flute::solve(&pts, knobs.accuracy, &mut ctx)
     };

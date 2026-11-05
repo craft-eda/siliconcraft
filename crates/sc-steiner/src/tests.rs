@@ -372,71 +372,73 @@ fn path_lengths(t: &Tree) -> Vec<i64> {
     len
 }
 
-/// True if every sink is reached by a shortest path: its tree path equals its Manhattan
-/// distance to the driver.
-fn all_shortest(t: &Tree, n: usize) -> bool {
-    let d = t.nodes[0];
-    let len = path_lengths(t);
-    (1..n).all(|i| {
-        let p = t.nodes[i];
-        len[i] == (i64::from(p.x) - i64::from(d.x)).abs() + (i64::from(p.y) - i64::from(d.y)).abs()
-    })
-}
-
 #[test]
 fn high_degree_net_uses_pd() {
     let pins = random_net(5, 2000, 100_000);
-    // alpha = 1 is Dijkstra's shortest-path tree, which Steinerisation keeps shortest.
-    let k = SteinerKnobs {
-        pd_alpha: 1.0,
-        ..knobs()
-    };
-    let (t, work) = steiner_counted(&pins, &k, lut());
-    assert_valid(&t, &pins);
-    assert!(
-        all_shortest(&t, pins.len()),
-        "every sink on a shortest path"
-    );
-    assert!(
-        work >= 2000 * 2000,
-        "PD scans every node at every step: {work}"
-    );
+    for alpha in [0.0, 0.45, 1.0] {
+        let k = SteinerKnobs {
+            pd_alpha: alpha,
+            ..knobs()
+        };
+        let t = steiner(&pins, &k, lut());
+        assert_valid(&t, &pins);
+        assert_ne!(
+            t,
+            steiner(&pins, &flute_knobs(), lut()),
+            "alpha {alpha}: 2000 pins get a PD tree, not FLUTE"
+        );
+    }
+}
 
-    // The default knobs also span the net.
-    let t = steiner(&pins, &knobs(), lut());
-    assert_valid(&t, &pins);
+/// `log2(n)`, rounded up.
+fn log2(n: u64) -> u64 {
+    u64::from(64 - (n - 1).leading_zeros())
+}
+
+#[test]
+fn pd_work_grows_as_n_log_n() {
+    // Prim-Dijkstra over all pairs scans every node at every step, n^2 = 4e8 here; on the
+    // spanning graph the sweeps, the heap and the Steinerisation stay within 64 n log2 n.
+    let n = 20_000_u64;
+    let pins = random_net(41, 20_000, 1_000_000);
+    for alpha in [0.0, 0.45, 1.0] {
+        let k = SteinerKnobs {
+            pd_alpha: alpha,
+            ..knobs()
+        };
+        let (t, work) = steiner_counted(&pins, &k, lut());
+        assert_valid(&t, &pins);
+        assert!(
+            work <= 64 * n * log2(n),
+            "alpha {alpha}: work {work} above 64 n log2 n = {}",
+            64 * n * log2(n)
+        );
+        assert!(
+            work >= n * log2(n),
+            "alpha {alpha}: the sort alone is {work}"
+        );
+    }
 }
 
 #[test]
 fn pd_degree_is_the_largest_net_that_gets_flute() {
     let pins = random_net(11, 200, 10_000);
-    let base = SteinerKnobs {
-        pd_alpha: 1.0,
-        ..knobs()
+    let at = |pd_degree| {
+        steiner(
+            &pins,
+            &SteinerKnobs {
+                pd_degree,
+                ..knobs()
+            },
+            lut(),
+        )
     };
-    let pd = steiner(
-        &pins,
-        &SteinerKnobs {
-            pd_degree: 199,
-            ..base
-        },
-        lut(),
-    );
-    let fl = steiner(
-        &pins,
-        &SteinerKnobs {
-            pd_degree: 200,
-            ..base
-        },
-        lut(),
-    );
+    let (pd, fl) = (at(199), at(200));
     assert_valid(&pd, &pins);
     assert_valid(&fl, &pins);
-    assert!(all_shortest(&pd, 200), "199 < 200 pins: PD");
-    assert!(
-        !all_shortest(&fl, 200),
-        "200 pins with pd_degree 200: FLUTE detours some sink"
-    );
+    assert_eq!(pd, at(2), "199 < 200 pins: PD");
+    assert_eq!(fl, at(usize::MAX), "200 pins with pd_degree 200: FLUTE");
+    assert_ne!(pd, fl);
     assert!(fl.length() < pd.length(), "FLUTE is the shorter tree");
 }
 
@@ -506,6 +508,36 @@ proptest! {
         assert_valid(&u, &perm);
         prop_assert_eq!(canonical(&t, &pins), canonical(&u, &perm));
         prop_assert_eq!(t.length(), u.length());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(40))]
+
+    #[test]
+    fn pd_tree_is_valid_and_independent_of_input_order(
+        seed in any::<u64>(),
+        n in 12_usize..=600,
+        range in prop_oneof![Just(5_i32), Just(40), Just(1_000_000)],
+        alpha in prop_oneof![Just(0.0_f64), Just(0.45), Just(1.0)],
+        shuffle in any::<u64>(),
+    ) {
+        // The default `pd_degree` sends every net here to Prim-Dijkstra; small ranges put many
+        // pins on one place, row or diagonal.
+        let pins = random_net(seed, n, range);
+        let k = SteinerKnobs { pd_alpha: alpha, ..knobs() };
+        let (t, work) = steiner_counted(&pins, &k, lut());
+        assert_valid(&t, &pins);
+        let mut perm = pins.clone();
+        let mut s = shuffle;
+        for i in (2..n).rev() {
+            let j = 1 + usize::try_from(next(&mut s) % u64::try_from(i).unwrap()).unwrap();
+            perm.swap(i, j);
+        }
+        let (u, work_u) = steiner_counted(&perm, &k, lut());
+        assert_valid(&u, &perm);
+        prop_assert_eq!(canonical(&t, &pins), canonical(&u, &perm));
+        prop_assert_eq!(work, work_u);
     }
 }
 

@@ -364,6 +364,15 @@ pages = "10-17"
 year = 2018
 doi = "10.1145/3177540.3178239"
 
+[zsn02]
+authors = ["Hai Zhou", "Narendra Shenoy", "William Nicholls"]
+title = "Efficient minimum spanning tree construction without Delaunay triangulation"
+venue = "Information Processing Letters"
+volume = "81(5)"
+pages = "271-276"
+year = 2002
+doi = "10.1016/S0020-0190(01)00232-0"
+
 [kr92]
 authors = ["Andrew B. Kahng", "Gabriel Robins"]
 title = "A New Class of Iterative Steiner Tree Heuristics with Good Performance"

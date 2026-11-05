@@ -1,4 +1,5 @@
-//! The measurement behind `timing.pd_degree` and `timing.pd_alpha` (see `docs/site/src/content/docs/design/timing/steiner-trees.mdx`).
+//! The measurements behind `timing.pd_degree`, `timing.pd_alpha` and the spanning graph of
+//! Prim-Dijkstra (see `docs/site/src/content/docs/design/timing/steiner-trees.mdx`).
 //!
 //! `measure_pd_tradeoff` reads the ISPD 2005 benchmarks (`SC_ISPD2005`, set by `nix develop
 //! .#bench`), places them with a stand-in placer (below), builds a FLUTE tree and Prim-Dijkstra
@@ -13,6 +14,11 @@
 //! then x and y are each spread to a uniform distribution by rank. Nets keep their locality
 //! and the design fills the core. The measurement on a placed pinned design is
 //! `cargo xtask bench steiner-pd`.
+//!
+//! `measure_sparse_against_all_pairs` compares the Prim-Dijkstra tree on the spanning graph with
+//! the tree over all pairs (`pd::grow_dense`) on random nets and, with `SC_ISPD2005`, on the ISPD
+//! 2005 nets of 12 pins and more at the stand-in placement; `SC_MEASURE_MAX_PINS` caps the net
+//! size. It also times the graph alone on one net of 759006 pins and on a driver below a row.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -396,4 +402,211 @@ fn measure_pd_tradeoff() {
             );
         }
     }
+}
+
+/// The largest path length from the driver to a sink, and the sum over the sinks.
+fn radius(t: &Tree, n: usize) -> (f64, f64) {
+    let mut len = vec![0_i64; t.nodes.len()];
+    for &(p, c) in &t.edges {
+        let (a, b) = (t.nodes[p as usize], t.nodes[c as usize]);
+        len[c as usize] = len[p as usize]
+            + (i64::from(a.x) - i64::from(b.x)).abs()
+            + (i64::from(a.y) - i64::from(b.y)).abs();
+    }
+    let max = len[1..n].iter().copied().max().unwrap_or(0);
+    (max as f64, len[1..n].iter().sum::<i64>() as f64)
+}
+
+/// The largest number of tree edges at one node.
+fn max_degree(t: &Tree) -> usize {
+    let mut d = vec![0_usize; t.nodes.len()];
+    for &(a, b) in &t.edges {
+        d[a as usize] += 1;
+        d[b as usize] += 1;
+    }
+    d.into_iter().max().unwrap_or(0)
+}
+
+/// One net built by the graph and by all pairs: wirelength, radius and path sum ratios, the
+/// times in s, the work of the graph and its largest degree.
+#[derive(Default, Clone, Copy)]
+struct Cmp {
+    nets: f64,
+    wl: f64,
+    rad: f64,
+    pl: f64,
+    worst_wl: f64,
+    worst_rad: f64,
+    t_sparse: f64,
+    t_dense: f64,
+    work: f64,
+    deg: usize,
+    /// Nets whose radius is more than 5 and 20 percent above the all-pairs tree.
+    rad5: f64,
+    rad20: f64,
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a measurement that prints build times; no result depends on them"
+)]
+fn compare(pins: &[(Point, u32)], alpha: f64, acc: &mut Cmp) {
+    let lut = super::Lut::load().unwrap();
+    let k = SteinerKnobs::new(1, alpha);
+    let n = pins.len();
+    let t0 = std::time::Instant::now();
+    let (s, work) = super::steiner_with(pins, &k, lut, super::pd::tree);
+    let t1 = std::time::Instant::now();
+    let (d, _) = super::steiner_with(pins, &k, lut, super::pd::tree_dense);
+    let t2 = std::time::Instant::now();
+    let (rs, ps) = radius(&s, n);
+    let (rd, pd) = radius(&d, n);
+    let wl = s.length() as f64 / (d.length() as f64).max(1.0);
+    let rad = rs / rd.max(1.0);
+    acc.nets += 1.0;
+    acc.wl += wl;
+    acc.rad += rad;
+    acc.pl += ps / pd.max(1.0);
+    acc.worst_wl = acc.worst_wl.max(wl);
+    acc.worst_rad = acc.worst_rad.max(rad);
+    acc.rad5 += f64::from(u8::from(rad > 1.05));
+    acc.rad20 += f64::from(u8::from(rad > 1.2));
+    acc.t_sparse += (t1 - t0).as_secs_f64();
+    acc.t_dense += (t2 - t1).as_secs_f64();
+    acc.work += work as f64;
+    acc.deg = acc.deg.max(max_degree(&s));
+}
+
+fn print_cmp(label: &str, alpha: f64, a: &Cmp) {
+    println!(
+        "{label:>24} alpha {alpha:.2} nets {:>6} WL {:.4} (max {:.4}) radius {:.4} (max {:.4}, >5% {:.2}%, >20% {:.2}%) PL {:.4} time graph {:.4} s all pairs {:.4} s work/net {:.0} max degree {}",
+        a.nets,
+        a.wl / a.nets,
+        a.worst_wl,
+        a.rad / a.nets,
+        a.worst_rad,
+        100.0 * a.rad5 / a.nets,
+        100.0 * a.rad20 / a.nets,
+        a.pl / a.nets,
+        a.t_sparse,
+        a.t_dense,
+        a.work / a.nets,
+        a.deg
+    );
+}
+
+/// The Prim-Dijkstra tree on the spanning graph against the tree over all pairs (both with the
+/// same Steinerisation): random nets, nets on placement rows and, with `SC_ISPD2005`, the nets
+/// of 12 pins and more of the ISPD 2005 benchmarks at the stand-in placement. Run with
+/// `nix develop .#bench -c cargo nextest run -p sc-steiner --cargo-profile release
+/// --run-ignored only measure_sparse_against_all_pairs --no-capture`.
+#[test]
+#[ignore = "measurement"]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a measurement that prints build times; no result depends on them"
+)]
+fn measure_sparse_against_all_pairs() {
+    let max_n: usize = std::env::var("SC_MEASURE_MAX_PINS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40_000);
+    let alphas = [0.0, 0.45, 1.0];
+    for (kind, rows) in [("uniform", false), ("rows", true)] {
+        for (n, nets) in [
+            (100, 200),
+            (1000, 20),
+            (5000, 4),
+            (10_000, 2),
+            (20_000, 1),
+            (40_000, 1),
+        ] {
+            if n > max_n {
+                continue;
+            }
+            for &alpha in &alphas {
+                let mut acc = Cmp::default();
+                for c in 0..nets {
+                    let mut s = (n as u64) * 1_000_003 + c;
+                    let pins: Vec<(Point, u32)> = (0..n)
+                        .map(|i| {
+                            let mut x = (next(&mut s) % 1_000_000) as i32;
+                            let mut y = (next(&mut s) % 1_000_000) as i32;
+                            if rows {
+                                // sky130 hd: sites of 0.46 um, rows of 2.72 um, in nm.
+                                x -= x % 460;
+                                y -= y % 2720;
+                            }
+                            (Point { x, y }, u32::try_from(i).unwrap())
+                        })
+                        .collect();
+                    compare(&pins, alpha, &mut acc);
+                }
+                print_cmp(&format!("{kind} {n}"), alpha, &acc);
+            }
+        }
+    }
+    // The graph alone: one net of the size of the largest net of redmule (759006 pins), and a
+    // driver below a row of sinks, where every sink has the driver as a graph neighbour.
+    let lut = super::Lut::load().unwrap();
+    for &alpha in &alphas {
+        let k = SteinerKnobs::new(1, alpha);
+        let mut s = 759_006_u64;
+        let pins: Vec<(Point, u32)> = (0..759_006)
+            .map(|i| {
+                let x = (next(&mut s) % 4_000_000) as i32;
+                let y = (next(&mut s) % 4_000_000) as i32;
+                (Point { x, y }, i)
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let (t, work) = steiner_counted(&pins, &k, lut);
+        println!(
+            "uniform 759006 alpha {alpha:.2} graph only: {:.2} s work {work} max degree {}",
+            t0.elapsed().as_secs_f64(),
+            max_degree(&t)
+        );
+        for n in [2000_i32, 20_000] {
+            let mut pins = vec![(Point { x: 0, y: 0 }, 0_u32)];
+            pins.extend((1..n).map(|i| (Point { x: i - n / 2, y: n }, i.unsigned_abs())));
+            let t0 = std::time::Instant::now();
+            let (t, work) = steiner_counted(&pins, &k, lut);
+            println!(
+                "row of {n} above the driver alpha {alpha:.2} graph only: {:.3} s work {work} max degree {}",
+                t0.elapsed().as_secs_f64(),
+                max_degree(&t)
+            );
+        }
+    }
+    let Ok(root) = std::env::var("SC_ISPD2005") else {
+        return;
+    };
+    let buckets: [(usize, usize); 4] = [(12, 63), (64, 255), (256, 4095), (4096, usize::MAX)];
+    let mut acc = vec![vec![Cmp::default(); buckets.len()]; alphas.len()];
+    let mut largest = 0;
+    for name in DESIGNS {
+        let dir = Path::new(&root).join(name);
+        let (mut cells, raw, core) = read_design(&dir, name);
+        place(&mut cells, &raw, core);
+        for net in to_nets(&cells, &raw) {
+            let n = net.pins.len();
+            if n > max_n {
+                continue;
+            }
+            if let Some(b) = buckets.iter().position(|&(lo, hi)| n >= lo && n <= hi) {
+                largest = largest.max(n);
+                for (a, &alpha) in alphas.iter().enumerate() {
+                    compare(&net.pins, alpha, &mut acc[a][b]);
+                }
+            }
+        }
+        eprintln!("{name} done");
+    }
+    for (a, &alpha) in alphas.iter().enumerate() {
+        for (b, c) in acc[a].iter().enumerate() {
+            let (lo, hi) = buckets[b];
+            print_cmp(&format!("ISPD05 {lo}-{hi}"), alpha, c);
+        }
+    }
+    println!("largest ISPD 2005 net compared: {largest} pins");
 }

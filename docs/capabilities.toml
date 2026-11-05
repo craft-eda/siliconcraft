@@ -817,7 +817,7 @@ need = "Net topology for wire delay"
 reference = "stt (FLUTE)"
 status = "done"
 issues = []
-note = "FLUTE and Prim-Dijkstra with BI1S oracle"
+note = "FLUTE, and Prim-Dijkstra on a rectilinear spanning graph in O(n log n), with BI1S oracle"
 
 [[capability]]
 area = "Timing"

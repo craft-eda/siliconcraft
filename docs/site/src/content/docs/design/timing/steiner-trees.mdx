@@ -13,7 +13,8 @@ flowchart TD
   net["Net: pins, pins[0] the driver"] --> sort["Sort by x, y, pin ID"]
   sort --> deg{"pins <= timing.pd_degree?"}
   deg -- yes --> flute["FLUTE: tables up to 9 pins, net breaking above"]
-  deg -- no --> pd["Prim-Dijkstra with timing.pd_alpha, then Steinerisation"]
+  deg -- no --> graph["Rectilinear spanning graph: four octant sweeps"]
+  graph --> pd["Prim-Dijkstra with timing.pd_alpha on the graph, then Steinerisation"]
   flute --> tree["Tree: pins, Steiner points, edges in preorder"]
   pd --> tree
 ```
@@ -22,16 +23,34 @@ flowchart TD
   - The pins at which a net may be broken are $\delta n \le r \le n - \delta n + 1$, the range of section VI-B, with `delta = 1/4` (measured below), and never below pin 3 or above pin `n - 2` (the range of the experiments of section VII).
   - Of several optimal breaks (theorems 3 and 4) the most even split is taken, the lower one if two are equal.
   - The local refinement at the breaking pin runs at every accuracy. The paper's implementation skips it for `A <= 4` to save time.
-- **Prim-Dijkstra** for larger nets, with `timing.pd_alpha` (0.45, `proposed`): the Prim-Dijkstra rule $\alpha \cdot \mathrm{path\ length} + \mathrm{distance}$ [@pd18], ties by pin ID, then a Steinerisation that removes the overlap of the edges at each node, leaves first. The Steinerisation is our own formulation, not HVW (Ho, Vijayan and Wong, whose text was not read). [@pd18, section 5] and [@flute08, section VI-B] describe the idea only in prose. It is sound by its stated properties: the median point of three points lies in the box of each pair, so the paths from the node to the two neighbours keep their length, the tree stays a tree, and its length falls by the gain, so the loop ends. The pool of the nearest 64 neighbours per node (`OVERLAP_POOL`) and the two passes are `proposed`, not measured. The flip step PD-II and the detour-aware step DAS of Prim-Dijkstra [@pd18] are not implemented, nor its sparsified neighbour graph, so a net of `n` pins takes $O(n^2)$ work.
+- **Prim-Dijkstra** for larger nets, with `timing.pd_alpha` (0.45, `proposed`): the Prim-Dijkstra rule $\alpha \cdot \mathrm{path\ length} + \mathrm{distance}$ [@pd18], ties by pin ID, then a Steinerisation that removes the overlap of the edges at each node, leaves first. The Steinerisation is our own formulation, not HVW (Ho, Vijayan and Wong, whose text was not read). [@pd18, section 5] and [@flute08, section VI-B] describe the idea only in prose. It is sound by its stated properties: the median point of three points lies in the box of each pair, so the paths from the node to the two neighbours keep their length, the tree stays a tree, and its length falls by the gain, so the loop ends. The pool of the nearest 64 neighbours per node (`OVERLAP_POOL`) and the two passes are `proposed`, not measured. The flip step PD-II and the detour-aware step DAS of Prim-Dijkstra [@pd18] are not implemented. The pairs that the rule compares are the edges of a rectilinear spanning graph (below), so a net of `n` pins takes $O(n \log n)$ work to grow.
 - **BI1S** (`bi1s.rs`) [@kr92] is the length oracle of the tests and is built only for tests. The exact reference of the optimality tests is a Dreyfus-Wagner search [@dw71] on the Hanan grid [@hanan66].
 
-`steiner_counted` also returns the work: sorting steps, table solutions evaluated, nodes scanned and edge pairs compared. It depends on the pins only; the caller charges it to the job. Nothing here reads a clock or a thread count.
+`steiner_counted` also returns the work: sorting steps, table solutions evaluated, search tree and heap operations (each counted as the base 2 logarithm of the size), graph edges relaxed and edge pairs compared. It depends on the pins only; the caller charges it to the job. Nothing here reads a clock or a thread count.
 
 ### The Prim-Dijkstra rule
 
 Prim-Dijkstra grows the tree from the driver. Each step adds the pin `v` and its parent `u` in the tree with the smallest $\alpha \cdot \mathrm{path\ length}(u) + \mathrm{distance}(u, v)$, where the path length runs from the driver to `u` in the tree and the distance is Manhattan. `alpha` trades the two measures of the evidence below: 0 gives the shortest spanning tree, 1 the shortest path to every pin. The figure builds the tree of twelve pins at `timing.pd_alpha` and lets the slider change `alpha`.
 
 <PrimDijkstra client:visible />
+
+### The spanning graph
+
+Prim-Dijkstra over all pairs scans every pin at every step: $O(n^2)$ for `n` pins. Here the rule compares only the edges of a rectilinear spanning graph built by the sweep of Zhou, Shenoy and Nicholls [@zsn02]: each pin is joined to its nearest pin in each of the eight octants around it (the octants are cut by the horizontal, the vertical and the two diagonal lines through the pin). The four octants of the upper half plane (north-northeast, east-northeast, north-northwest, west-northwest) are already a spanning graph: a pin in the lower half plane of another has that one in its upper half plane [@zsn02, observation 1], so the paper sweeps only those. The code also sweeps the four of the lower half plane, which gives the rule the nearest pin below each pin when $\alpha > 0$ (measured below).
+
+- **Sweep.** Each octant is one sweep (`pd::spanning_graph`): a symmetry of the Manhattan metric (identity, the swap of `x` and `y`, the mirror $x \to -x$, the rotation $(x, y) \to (y, -x)$, and each of them followed by the point reflection $(x, y) \to (-x, -y)$) maps it to the octant $R_1 = \{x \ge x_s,\ x - y < x_s - y_s\}$, and the pins are visited by increasing $x + y$. The pins still waiting for their nearest neighbour in $R_1$ are kept in a search tree by `x`; the ones that a new pin serves are one run that ends at the first waiting pin left of it [@zsn02, lemma 3]. Each pin enters and leaves the tree once per sweep, so the eight sweeps cost $O(n \log n)$ and give at most $8n$ edges. Two sweeps share one order of $x + y$ [@zsn02, Fig. 5], and a reflected sweep visits the pins in the reverse order, so there are two sorts.
+- **Growth.** Prim's algorithm with a binary heap on these edges (`pd::grow`), $O(n \log n)$, the heap form that Prim-Dijkstra [@pd18, section 4, p. 12] names for its own sparse graph. The heap holds (key, pin ID, node); ties go to the lower pin ID of the sink, then of the tree node, as over all pairs.
+- **Every served pin keeps its edge.** The sweep of [@zsn02, Fig. 5] joins a new pin only to the nearest of the waiting pins it serves (its Fig. 4). The code joins it to each of them, so every pin keeps the edge to its nearest pin in each octant (`every_point_is_joined_to_its_nearest_point_in_each_octant` checks it against a brute-force search; dropping the four lower sweeps fails it). That graph contains the one of the paper, so it is a spanning graph too, and gives the rule more pairs when $\alpha > 0$.
+- **Shared places and lines.** Pins on one place, row, column or diagonal would lie on the boundary of an octant. Pin `i` of the canonical order (`x`, `y`, pin ID) is moved by a symbolic perturbation to $(x + i\varepsilon,\ y + i\varepsilon^2)$; then no two pins share an `x`, a `y`, an $x + y$ or an $x - y$, every pin lies strictly inside one octant of every other, and the half-open boundaries of the paper need no special case. The perturbed coordinates are packed in `i128`. Lengths are integers, so a minimum spanning tree of the perturbed pins is one of the pins. The canonical order does not depend on the input order, so neither does the graph.
+
+What is kept and what is not:
+
+- **Kept:** at $\alpha = 0$ the graph contains a rectilinear minimum spanning tree [@zsn02, theorem 3], so the tree before the Steinerisation is a minimum spanning tree. The test `spanning_graph_holds_a_minimum_spanning_tree` compares its length with Prim over all pairs on 300 random nets of up to 300 pins (coordinate ranges 3 to $10^6$), and `degenerate_nets_keep_a_minimum_spanning_tree` on a row, a column, a grid, one place, the two antidiagonals of [@zsn02, Fig. 1] and a diamond. Dropping one of the four upper sweeps fails both.
+- **Kept:** the heap picks the same sinks and parents as the scan over all pairs when every pair is an edge (`heap_growth_over_all_pairs_is_the_dense_growth`), so the growth differs from Prim-Dijkstra over all pairs only by the pairs it does not see.
+- **Not kept:** for $\alpha > 0$ the graph need not contain the tree that Prim-Dijkstra over all pairs builds: a sink hangs only from one of its graph neighbours. At $\alpha = 1$ the path of a sink is its shortest path in the graph, which can be longer than its Manhattan distance, so a sink need not lie on a shortest path. The sparse graph of Prim-Dijkstra [@pd18, section 4, p. 12] joins two pins whose bounding box holds no other pin; it keeps every Manhattan shortest path, but it has $\Theta(n^2)$ edges in the worst case (its Fig. 3), so it is not used. The measured difference is under Evidence.
+- **Steinerisation** is unchanged. Its cost at a node grows with the square of the tree degree of the node, which is at most the graph degree of the node. The degree is measured below.
+
+The all-pairs growth stays in the code only as `pd::grow_dense` under `cfg(test)`, the reference of the tests and of the measurement.
 
 ### The FLUTE tables
 
@@ -45,7 +64,54 @@ Prim-Dijkstra grows the tree from the driver. Each step adds the pin `v` and its
 
 ## Evidence
 
-**Crates.** `steiner-tree` 0.0.5 is GPL-3.0-or-later and fails cargo-deny (checked 2026-10-27, see the timing engine page).
+**Crates.** `steiner-tree` 0.0.5 is GPL-3.0-or-later and fails cargo-deny (checked 2026-10-27, see the timing engine page). For the spanning graph (checked 2026-11-05): crates.io has no crate for a rectilinear spanning graph, a rectilinear minimum spanning tree or a Yao graph (searches "manhattan mst", "rectilinear spanning", "rectilinear minimum spanning tree", "spanning graph", "yao graph"). The maintained Delaunay crates, `spade` 2.15.1 (MIT OR Apache-2.0, released 2026-03-24) and `delaunator` 1.1.0 (ISC, released 2026-05-12), build the Euclidean triangulation on `f64` coordinates. Its edges contain a Euclidean minimum spanning tree, not a rectilinear one, and a Delaunay triangulation is not well defined in the rectilinear metric [@zsn02, section 1]. The sweep is about 60 lines over a `BTreeMap` with integer keys, so it is our own code: exact, with no float and no hash order.
+
+**Spanning graph against all pairs** (`measure_sparse_against_all_pairs`, ignored test of `sc-steiner`, release build, `nix develop .#bench`, load average 13 to 14). Each net is built twice with the same Steinerisation: Prim-Dijkstra on the graph and over all pairs (`pd::grow_dense`). Ratios are graph over all pairs, the mean over the nets of a row: wirelength (WL), radius (the longest path from the driver to a sink) and PL (the sum over the sinks of the path from the driver). Times are the sum over the nets of a row on one thread. Random nets have uniform pins in a square of 1 mm (`uniform`), or the same pins snapped to sky130 `hd` sites and rows, 0.46 by 2.72 um (`rows`). At `alpha = 0.45`:
+
+| Net | Nets | WL | Radius | PL | Time graph | Time all pairs |
+|---|---|---|---|---|---|---|
+| uniform, 100 pins | 200 | 0.9999 | 1.0006 | 1.0013 | 0.030 s | 0.016 s |
+| uniform, 1000 pins | 20 | 0.9996 | 0.9985 | 1.0020 | 0.040 s | 0.058 s |
+| uniform, 5000 pins | 4 | 0.9994 | 1.0013 | 1.0001 | 0.042 s | 0.18 s |
+| uniform, 10000 pins | 2 | 0.9997 | 1.0000 | 1.0024 | 0.048 s | 0.46 s |
+| uniform, 20000 pins | 1 | 0.9998 | 1.0013 | 0.9999 | 0.044 s | 1.02 s |
+| uniform, 40000 pins | 1 | 0.9993 | 1.0000 | 1.0024 | 0.11 s | 4.72 s |
+| rows, 1000 pins | 20 | 1.0000 | 1.0001 | 1.0025 | 0.033 s | 0.045 s |
+| rows, 5000 pins | 4 | 1.0001 | 0.9977 | 1.0006 | 0.044 s | 0.21 s |
+| rows, 10000 pins | 2 | 0.9985 | 1.0000 | 1.0007 | 0.040 s | 0.43 s |
+| rows, 20000 pins | 1 | 0.9999 | 0.9993 | 1.0006 | 0.040 s | 0.87 s |
+| rows, 40000 pins | 1 | 0.9995 | 1.0000 | 1.0011 | 0.14 s | 4.58 s |
+
+At `alpha = 0` the ratios are 1.0000 to 1.0004 (WL) and 1.0000 to 1.0013 (radius): the spanning trees have the same length, and where pins tie the graph picks another minimum spanning tree, which the Steinerisation shortens differently. At `alpha = 1` the radius ratio is 1.0000 for every random net of 1000 pins and more except one (rows, 20000 pins: 1.1118) and PL is 1.005 to 1.008 (1.024 for that net); the all-pairs trees are 11 to 93 times longer than the graph trees (WL ratio 0.011 to 0.088) and take 6 to 38 s at 20000 and 40000 pins.
+
+The ISPD 2005 nets of 12 pins and more at the stand-in placement of the second input below (all eight benchmarks, largest net 20766 pins). Columns as above, plus the share of nets whose radius is more than 5 and 20 percent above the all-pairs tree and the largest radius ratio:
+
+| `alpha` | Pins | Nets | WL | Radius | Radius > 1.05 | > 1.20 | Largest | PL | Time graph | Time all pairs |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 12-63 | 224455 | 1.0000 | 1.0000 | under 0.01% | under 0.01% | 1.24 | 1.0000 | 7.95 s | 3.27 s |
+| 0 | 64-255 | 8408 | 1.0000 | 1.0001 | 0.06% | 0 | 1.09 | 1.0001 | 1.03 s | 0.47 s |
+| 0.45 | 12-63 | 224455 | 1.0000 | 1.0004 | 0.33% | 0.05% | 1.52 | 1.0004 | 6.92 s | 3.05 s |
+| 0.45 | 64-255 | 8408 | 0.9999 | 1.0008 | 0.61% | 0 | 1.18 | 1.0007 | 0.95 s | 0.46 s |
+| 0.45 | 256-4095 | 14 | 1.0003 | 1.0001 | 0 | 0 | 1.002 | 1.0006 | 0.046 s | 0.13 s |
+| 0.45 | 4096+ | 6 | 0.9989 | 0.9992 | 0 | 0 | 1.000 | 1.0006 | 0.13 s | 2.04 s |
+| 1 | 12-63 | 224455 | 1.1765 | 1.0015 | 1.03% | 0.02% | 1.41 | 1.0028 | 6.75 s | 10.07 s |
+| 1 | 64-255 | 8408 | 1.1794 | 1.0012 | 0.81% | 0.02% | 1.29 | 1.0029 | 0.96 s | 2.86 s |
+
+- **Quality.** At the default `alpha` the graph changes the mean wirelength, radius and path length of the ISPD nets by at most 0.11 percent and of the random nets by at most 0.25 percent. The tail is a few nets of 12 to 255 pins: 0.33 percent of the nets of 12 to 63 pins have a radius more than 5 percent above the all-pairs tree, 0.05 percent more than 20 percent, at most 1.52 times.
+- **Eight octants, not four.** The four octants of the upper half plane alone are the graph of [@zsn02] and hold a minimum spanning tree, but at `alpha = 0.45` they gave the ISPD nets of 12 to 63 pins a mean radius ratio of 1.0076, with 4.94 percent of the nets above 1.05 and 1.14 percent above 1.20 (largest 1.98), PL 1.0053 and WL 0.9977; at 64 to 255 pins 5.33 and 0.54 percent. Eight octants bring that to the table above for about 1.3 times the time and 1.6 times the work units (6.92 against 5.30 s on the 224455 nets, the four octants measured at a load average of 8 to 17; 4.9 against 3.8 s on the net of 759006 pins).
+- **Time.** On the nets of 12 to 255 pins the graph takes 2.1 to 2.4 times the time of the scan over all pairs (31 against 14 us per net of 12 to 63 pins): two sorts, eight sweeps and a heap cost more than a scan of a few dozen pins. From a few hundred pins on the graph is faster: 0.13 against 2.04 s on the six ISPD nets of 4096 pins and more, 0.11 against 4.72 s at 40000 uniform pins. One uniform net of 759006 pins, the size of the largest net of the PULP design `redmule`, takes 4.9 s at `alpha = 0.45` (6.0 s at 0, 4.2 s at 1) and $3.3 \cdot 10^8$ work units; over all pairs its extrapolation is about 1750 s.
+- **Steinerisation degree.** The largest tree degree of a node is 3 to 6 on the random nets at every `alpha` and 4 or 5 on the ISPD nets at `alpha` 0 and 0.45; at `alpha = 1` it reaches 10 to 20. A driver below a row of sinks is a graph neighbour of every sink: at `alpha` 0 and 0.45 the tree still has degree 3 (0.026 s for 20000 pins), but at `alpha = 1` ties hang every sink from the driver, degree 9907 for 20000 pins, and the Steinerisation at that node takes 2.7 s, growing with the square of the degree.
+- **Timing.** `cargo xtask bench corpus synth --dry --threads 8`, main (`70fc6c373`) and this tree back to back, load average 10 to 17. The slacks are those of the written netlist at the period of the variant (`timing.wire = none`), so the trees act only through the buffers of `opt.buffer`, which times its trial placement on them:
+
+| Variant | Kit | Mode | WNS main | WNS graph | TNS main | TNS graph | Buffers main / graph | `opt.buffer` CPU main / graph |
+|---|---|---|---|---|---|---|---|---|
+| `cva6.default` | sky130 | estimate | -22.985 ns | -22.985 ns | -190508 ns | -190877 ns | 5504 / 5512 | 327 / 345 s |
+| `cva6.default` | sky130 | correlate | -295.460 ns | -295.460 ns | -3359950 ns | -3360239 ns | | |
+| `spi_host.default` | ASAP7 | estimate | -0.941 ns | -0.941 ns | -528.1 ns | -564.5 ns | 595 / 598 | 16.3 / 15.9 s |
+| `spi_host.default` | ASAP7 | correlate | -1.862 ns | -1.862 ns | -2023.3 ns | -1949.1 ns | | |
+
+  The worst slacks are equal; the total negative slack moves by 0.2 percent or less on `cva6` and by 7 percent worse (estimate) and 4 percent better (correlate) on `spi_host`, as the buffer trees of a few nets change.
+- **Determinism.** `cargo xtask bench corpus pnr --variant ibex.minimal --kit asap7 --dry` at `--threads 8` and `--threads 16` gives the same checkpoint hash at every step of the flow (synthesis with `opt.buffer`, then placement) as the run at 1 thread. The trees of 42000 random nets that FLUTE builds (2 to 11 pins at the default knobs and 12 to 51 pins with `pd_degree` above them) hash the same on main and with the graph.
 
 **Optimality up to degree 9.** For 200 random nets of degree 4 to 9 with coordinates in `0..64`, and 200 nets with coordinates in `0..5` (many ties and shared points), the length of the tree equals the Dreyfus-Wagner optimum. Every position sequence of degree 4 to 7 (every permutation, with random gaps between the grid lines) also equals it, so the whole group index, flip and swap mapping is covered. Dropping the swap of the two lowest pins' neighbours in the table lookup breaks these tests, so they can fail. Twenty nets of the form "five pins at the lower left, five at the upper right" equal the sum of the two exact sub-trees, as theorem 3 gives.
 
@@ -65,6 +131,8 @@ The data cannot separate `delta = 1/5` from 1/4 (degree 40 is equal, and each is
 | max FLUTE / BI1S | 1.0286 | 1.0618 | 1.0534 | 1.0805 | 1.0643 | 1.0767 | 1.0723 |
 
 BI1S is 0.35 to 0.56 percent above the optimum at these degrees [@flute08, Table IX], so the means agree with the 0.1 to 2.4 percent above optimum that FLUTE [@flute08] gives for degree 10 to 40 at accuracy 3. Without the range the worst of the sample was 18 percent above BI1S at degree 40; the same net with `delta = 1/4` is 7.2 percent above, as OpenROAD's FLUTE gives on it. The tests are one net at most 1.10 times BI1S and the mean of 56 fixed nets between 0.98 and 1.02.
+
+The knob tables below (placed Ibex, the extraction and the stand-in) were measured with Prim-Dijkstra over all pairs; the graph moves the mean wirelength and path length of the stand-in nets by at most 0.11 percent (above), and the knobs were not measured again on it.
 
 **Prim-Dijkstra against FLUTE on placed Ibex** (`cargo xtask bench steiner-pd --design ibex-small --repeat 7`). Inputs: `ibex-small` from the netlist of `bench ref-synth --design ibex-small` (14019 cells), floorplanned at 0.5 utilisation, placed by `place.global` and legalised in process, as `bench timing` does. The nets are those of the Steiner wire model of the timer (14175 nets, 37197 sinks, clock nets excluded) at their placed pins, the driver first. The reference tree of every net is the FLUTE tree. A setting builds a Prim-Dijkstra tree for the nets above `pd_degree` and the reference tree for the others. Delay is the Elmore delay of the RC tree of the timer with the sky130 unit RC of the timer and 2 fF at each sink. Errors are relative to the reference tree: the mean and the 99th percentile of the absolute error over all 37197 sinks, and the mean over the changed nets of the largest sink delay over that of the reference tree. Work is in the units of `steiner_counted` (millions, all nets). Build time is the best of 7 runs on one thread and moves with the load of the shared machine: in one run the same setting took 20.3 and 26.4 ms, and at a load average above 60 FLUTE for every net took 84 to 239 ms. The times below come from one run at a load average of 27 to 24 (a run at 35 gave the same times within 5 percent for these rows). The rows added later (5, 7, 10, 100) were only run at a load above 60 and have no time. No time of a `pd_alpha` sweep is given.
 
@@ -157,7 +225,9 @@ Both knobs are `proposed`. On placed Ibex the data separate the groups of values
 
 ## Revisit when
 
+- A net whose tree gets a node of high degree (a driver with many sinks at equal cost, `alpha` near 1) takes long in the Steinerisation: keep the neighbours of a node sorted across its steps instead of sorting them at every step.
+- The time of nets of 12 to 255 pins matters (the graph takes about twice the time of the scan there), or the radius tail of those nets shows in timing: build them over all pairs below a measured size, which is still $O(n \log n)$ overall.
+- The knobs are measured again: measure them on the graph.
 - A placed pinned design with nets of 12 to 30 pins (`cargo xtask bench steiner-pd` builds the designs of `bench timing`) or an approved rule that weighs wirelength, delay error and build time: rewrite the tables above and mark the knobs `measured`.
 - The correlation with the reference timers (see [Timing correlation references](/design/timing/timing-correlation/)) shows that wire delay error depends on the tree: weigh the path length and the wirelength by their effect on Elmore delay and not equally.
-- A net of 5000 pins or more must be built often: add the sparsified neighbour graph and PD-II of Prim-Dijkstra [@pd18] to bring PD from $O(n^2)$ to near $O(n \log n)$.
 - The tail of FLUTE against BI1S matters: raise the accuracy `A` or break at the best of more pins, and re-measure.

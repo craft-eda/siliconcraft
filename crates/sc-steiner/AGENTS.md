@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. Owns the Steiner trees of nets, shared by the timer and routing: FLUTE08 (`flute.rs`: exact lookup-table trees up to degree 9, net breaking above), the FLUTE tables (`lut.rs`, data in `data/flute/`), the Prim-Dijkstra tree made a Steiner tree (`pd.rs`) and the BI1S oracle (`bi1s.rs`, tests only). `steiner()` builds a FLUTE tree up to `SteinerKnobs::pd_degree` pins and a Prim-Dijkstra tree above; the tree does not depend on the input order of the pins.
+Layer 2, see `xtask/layers.toml`. Owns the Steiner trees of nets, shared by the timer and routing: FLUTE08 (`flute.rs`: exact lookup-table trees up to degree 9, net breaking above), the FLUTE tables (`lut.rs`, data in `data/flute/`), the Prim-Dijkstra tree on the rectilinear spanning graph of ZSN02, made a Steiner tree (`pd.rs`) and the BI1S oracle (`bi1s.rs`, tests only). `steiner()` builds a FLUTE tree up to `SteinerKnobs::pd_degree` pins and a Prim-Dijkstra tree above; the tree does not depend on the input order of the pins.
 
 - Depends on `sc-api` and `sc-core`. `sc-io` (Bookshelf reader for the ignored measurement), `blake3` and `proptest` are dev-dependencies. No dependency on the timer, the database or any engine.
 - Codes use the prefix `STN`, in `CODES`: `STN0001` malformed FLUTE table.
@@ -12,6 +12,7 @@ Layer 2, see `xtask/layers.toml`. Owns the Steiner trees of nets, shared by the 
 ## Invariants
 
 - Every algorithm cites a publication in its doc comment. No clock and no thread count is read; the work count of `steiner_counted` depends on the pins only.
+- The spanning graph and the growth of Prim-Dijkstra cost `O(n log n)` for a net of `n` pins (the test `pd_work_grows_as_n_log_n`); the Steinerisation grows with the square of the tree degree of a node. The all-pairs growth `pd::grow_dense` is `cfg(test)`: the reference of the tests and of `measure_sparse_against_all_pairs`, never a production path.
 
 ## Recurring mistakes
 
