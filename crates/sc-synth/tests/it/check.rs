@@ -1070,6 +1070,8 @@ enum Twin {
     Not,
     /// `a & b`: another signal.
     Other,
+    /// `y & (y | a)`: the signal of `y` on other gates.
+    Absorbed,
 }
 
 /// `hier_ir` with a second output `y2` of the leaf, read by the output `y2` of the top.
@@ -1088,6 +1090,10 @@ fn hier_twin_ir_reading(twin: Twin, top_reads_y: bool) -> WordIr {
         Twin::Same => y,
         Twin::Not => nary(&mut ir, leaf, OpKind::Not, &[y]),
         Twin::Other => nary(&mut ir, leaf, OpKind::And, &[ins[4], ins[5]]),
+        Twin::Absorbed => {
+            let or = nary(&mut ir, leaf, OpKind::Or, &[y, ins[4]]);
+            nary(&mut ir, leaf, OpKind::And, &[y, or])
+        }
     };
     output(&mut ir, leaf, "y2", y2);
     let top = ir.add_module("top").unwrap();
@@ -1171,6 +1177,50 @@ fn a_punched_port_that_joins_the_loads_of_two_ports_passes_the_check() {
     assert_eq!(c.modules, 2);
 }
 
+/// Two ports of the leaf carry one signal in the netlist (the optimiser merged their logic) and
+/// two nodes in the Word IR (`y2 = y & (y | a)` is `y` on other gates). One new port copies
+/// `y[0]` and the top reads it where it read `y[0]` and `y2[0]`: the loads join on the signal
+/// that the netlist module carries on both ports, which its own check proves equal to both.
+#[test]
+fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
+    use sc_core::names::NameLookup;
+    let ir = hier_twin_ir_of(Twin::Absorbed);
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let (leaf, top) = (module_named(d, "leaf"), module_named(d, "top"));
+    let src = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
+    let leaf_y2 = port_named(d, leaf, "y2", Some(0));
+    let u = (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .unwrap();
+    let top_y = port_named(d, top, "y", Some(0));
+    let top_y2 = port_named(d, top, "y2", Some(0));
+    // The leaf drives `y2[0]` from the net of `y[0]`.
+    t.connect_port(leaf_y2, Some(src)).unwrap();
+    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let g = t
+        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let b = t.add_net("sc_hfn0", top).unwrap();
+    let pin = t.add_pin(u, "sc_hfn0").unwrap();
+    t.connect(pin, Some(b)).unwrap();
+    t.connect_port(top_y, Some(b)).unwrap();
+    t.connect_port(top_y2, Some(b)).unwrap();
+    let _ = t.commit("punch");
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.modules, 2);
+}
+
 /// The join is not a way to pass: the same edit with the loads of `q[0]` is a difference.
 #[test]
 fn joining_the_loads_of_ports_that_differ_fails_the_check() {
@@ -1208,6 +1258,52 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
     let errs = check(&ir, &snap.design, 200_000).unwrap_err();
     assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
     assert_eq!(errs[0].payload["module"], "top");
+}
+
+/// The netlist merges `y2[0]` into `y[0]` although the Word IR drives them from different
+/// signals (`y2 = a & b`): the top passes only through the join, so the failure is the leaf's.
+#[test]
+fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
+    use sc_core::names::NameLookup;
+    let ir = hier_twin_ir_of(Twin::Other);
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let (leaf, top) = (module_named(d, "leaf"), module_named(d, "top"));
+    let src = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
+    let leaf_y2 = port_named(d, leaf, "y2", Some(0));
+    let u = (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .unwrap();
+    let top_y = port_named(d, top, "y", Some(0));
+    let top_y2 = port_named(d, top, "y2", Some(0));
+    t.connect_port(leaf_y2, Some(src)).unwrap();
+    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let g = t
+        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let b = t.add_net("sc_hfn0", top).unwrap();
+    let pin = t.add_pin(u, "sc_hfn0").unwrap();
+    t.connect(pin, Some(b)).unwrap();
+    t.connect_port(top_y, Some(b)).unwrap();
+    t.connect_port(top_y2, Some(b)).unwrap();
+    let _ = t.commit("punch");
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(
+        errs.iter().all(|e| e.code().as_str() == "CHK0001"),
+        "{errs:?}"
+    );
+    let modules: Vec<_> = errs.iter().map(|e| e.payload["module"].clone()).collect();
+    assert_eq!(modules, ["leaf"], "{errs:?}");
 }
 
 #[test]

@@ -1981,18 +1981,28 @@ fn instance_outputs(ir: &BitIr, m: BModuleId) -> BTreeMap<String, Vec<(u32, Lit)
 }
 
 /// Joins the output pins of one instance whose output ports the module behind it drives from
-/// one literal (in the Bit IR of the Word IR): on both sides, the nodes of the later pins of a
-/// group are replaced by the node of the first.
+/// one literal, in the Bit IR of the Word IR or in the netlist module (the groups are closed
+/// under both): on both sides, the nodes of the later pins of a group are replaced by the node
+/// of the first.
 ///
 /// A module-level check takes an instance output as a free input. A port that `opt.buffer`
 /// punched stands for several ports of the module that carry one signal, and the netlist
-/// reads one new pin where the Word IR reads one pin for each. Without the join the check
-/// would let those pins differ. The join is sound: the module behind the instance is checked
-/// on its own, so its ports are the outputs of the Word IR, and ports driven from one literal
-/// there carry one signal in the netlist too.
+/// reads one new pin where the Word IR reads one pin for each. The ports share a literal in
+/// the Word IR, or only in the netlist when the optimiser merged the logic of ports that the
+/// Word IR drives from different nodes. Without the join the check would let those pins
+/// differ. The join is sound: the module behind the instance is checked on its own in the
+/// same run, so each of its ports equals its output of the Word IR. Ports driven from one
+/// literal in the Word IR carry one signal in the netlist too, and ports driven from one
+/// literal in the netlist carry one signal in the Word IR; a netlist that merges ports that
+/// differ fails the check of that module.
 fn join_equal_outputs(gold: &mut BitIr, gm: BModuleId, imp: &mut BitIr, im: BModuleId) -> Res<()> {
     let outs_g = instance_outputs(gold, gm);
     let outs_i = instance_outputs(imp, im);
+    let imp_insts: BTreeMap<String, BModuleId> = imp
+        .insts_of(im)
+        .into_iter()
+        .map(|i| (imp.str(imp.inst_name(i)).to_owned(), imp.inst_callee(i)))
+        .collect();
     let mut joins_g: Vec<(Lit, Lit)> = Vec::new();
     let mut joins_i: Vec<(Lit, Lit)> = Vec::new();
     for inst in gold.insts_of(gm) {
@@ -2000,35 +2010,66 @@ fn join_equal_outputs(gold: &mut BitIr, gm: BModuleId, imp: &mut BitIr, im: BMod
         let callee = gold.inst_callee(inst);
         // The driver of each output port of the callee, in port order: output `k` of the
         // instance is the `k`-th of them.
-        let drivers: Vec<u32> = gold
-            .ports_of(callee)
-            .into_iter()
-            .map(|p| gold.port_info(p))
-            .filter(|i| i.dir == BitPortDir::Out)
-            .map(|i| i.driver)
-            .collect();
+        let drivers: Vec<u32> = out_drivers(gold, callee);
         let (Some(g), Some(i)) = (outs_g.get(&name), outs_i.get(&name)) else {
             continue;
         };
         if g.len() != drivers.len() || i.len() != drivers.len() {
             continue;
         }
-        let mut first: BTreeMap<u32, usize> = BTreeMap::new();
-        for (k, d) in drivers.iter().enumerate() {
-            match first.get(d) {
-                Some(&f) => {
-                    joins_g.push((g[k].1, g[f].1));
-                    joins_i.push((i[k].1, i[f].1));
+        // Ports that one literal drives in the netlist module behind the instance carry one
+        // signal there; the check of that module proves each of them equal to its port of the
+        // Word IR, so they are one signal in the Word IR as well, even on other gates.
+        let net_drivers = imp_insts
+            .get(&name)
+            .map(|&c| out_drivers(imp, c))
+            .filter(|d| d.len() == drivers.len());
+        // Ports in one class: equal driver in the Word IR or in the netlist module (closed
+        // under both).
+        let mut class: Vec<usize> = (0..drivers.len()).collect();
+        let find = |class: &mut Vec<usize>, mut k: usize| {
+            while class[k] != k {
+                class[k] = class[class[k]];
+                k = class[k];
+            }
+            k
+        };
+        for ds in std::iter::once(&drivers).chain(net_drivers.as_ref()) {
+            let mut first: BTreeMap<u32, usize> = BTreeMap::new();
+            for (k, d) in ds.iter().enumerate() {
+                match first.get(d) {
+                    Some(&f) => {
+                        let (a, b) = (find(&mut class, f), find(&mut class, k));
+                        // The lowest port stays the root.
+                        class[a.max(b)] = a.min(b);
+                    }
+                    None => {
+                        first.insert(*d, k);
+                    }
                 }
-                None => {
-                    first.insert(*d, k);
-                }
+            }
+        }
+        for k in 0..drivers.len() {
+            let f = find(&mut class, k);
+            if f != k {
+                joins_g.push((g[k].1, g[f].1));
+                joins_i.push((i[k].1, i[f].1));
             }
         }
     }
     gold.replace_uses_many(&joins_g)?;
     imp.replace_uses_many(&joins_i)?;
     Ok(())
+}
+
+/// The driver of each output port of module `m`, in port order.
+fn out_drivers(ir: &BitIr, m: BModuleId) -> Vec<u32> {
+    ir.ports_of(m)
+        .into_iter()
+        .map(|p| ir.port_info(p))
+        .filter(|i| i.dir == BitPortDir::Out)
+        .map(|i| i.driver)
+        .collect()
 }
 
 /// Makes the check of module `gm` of `gold` against its partner `im` in the netlist (none:
