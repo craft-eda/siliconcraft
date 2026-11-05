@@ -69,6 +69,30 @@ const DEFAULT_TIMEOUT_S: u64 = 1800;
 /// The memory cap when `--mem-cap-gib` is omitted.
 const DEFAULT_MEM_CAP_GIB: u64 = 8;
 
+/// Refuses a memory cap above `available_kib`, the `MemAvailable` of the host when the run
+/// starts. The cap is enforced by sampling the resident sets of the run, so a cap above the
+/// memory that is free leaves the kernel to kill the run (or another process) before the cap
+/// does.
+fn check_mem_cap(cap_gib: u64, available_kib: u64) -> Result<()> {
+    let free_gib = available_kib / (1024 * 1024);
+    if cap_gib > free_gib {
+        bail!(
+            "--mem-cap-gib {cap_gib} is above the {free_gib} GiB of memory available on \
+             the host (MemAvailable of /proc/meminfo); lower it or free memory"
+        );
+    }
+    Ok(())
+}
+
+/// `MemAvailable` of `/proc/meminfo`, in KiB.
+fn mem_available_kib() -> Result<u64> {
+    let t = std::fs::read_to_string("/proc/meminfo").context("cannot read /proc/meminfo")?;
+    t.lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .and_then(|v| v.split_whitespace().next()?.parse().ok())
+        .context("/proc/meminfo has no MemAvailable")
+}
+
 /// A value together with whether it came from its default or was given.
 struct Setting<T> {
     value: T,
@@ -608,6 +632,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     };
     let timeout_s = setting(o.timeout_s, DEFAULT_TIMEOUT_S);
     let mem_cap_gib = setting(o.mem_cap_gib, DEFAULT_MEM_CAP_GIB);
+    check_mem_cap(mem_cap_gib.value, mem_available_kib()?)?;
     let kit_name = o.kit.name();
     println!(
         "tools: sc {sc_rev} (this repository), OpenROAD {version} (pinned commit {openroad_rev} \
@@ -713,6 +738,17 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_memory_cap_above_the_available_memory_is_refused() {
+        let gib = 1024 * 1024;
+        check_mem_cap(52, 52 * gib + 1).unwrap();
+        let e = check_mem_cap(53, 52 * gib + 1).unwrap_err().to_string();
+        assert!(
+            e.contains("--mem-cap-gib 53 is above the 52 GiB of memory available"),
+            "{e}"
+        );
+    }
 
     fn files() -> KitFiles {
         KitFiles {

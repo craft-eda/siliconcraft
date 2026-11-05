@@ -21,7 +21,7 @@ The OpenROAD script: `read_lef`, `read_liberty`, `read_verilog` and `link_design
 
 No power grid and no routing: the command places only, and reports the endpoint slack of that placement. No repair step runs (`repair_design`, `repair_timing`, `repair_clock_nets`). Every setting is printed with the value used, and "(default)" on a value that was not given on the command line.
 
-The run is under the hidden `bench corpus measure` (its own process, so the reported CPU time and peak memory are exact, not those of the whole command), with a wall time limit (default 1800 s) and a memory cap (default 8 GiB), both printed the same way. Output, under `out/ref-pnr/<design or top>/`: `flow.tcl` (the filled script), `flow.log` (OpenROAD's full output, the exact form `bench timing-correlate`'s `parse_tool` already reads) and `placed.def`.
+The run is under the hidden `bench corpus measure` (its own process, so the reported CPU time and peak memory are exact, not those of the whole command), with a wall time limit (default 1800 s) and a memory cap (default 8 GiB), both printed the same way. A memory cap above the memory available on the host when the run starts (`MemAvailable` of `/proc/meminfo`) is refused: the cap is enforced by sampling, so above that the kernel kills the run first. Output, under `out/ref-pnr/<design or top>/`: `flow.tcl` (the filled script), `flow.log` (OpenROAD's full output, the exact form `bench timing-correlate`'s `parse_tool` already reads) and `placed.def`.
 
 ## Gate
 
