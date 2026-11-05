@@ -255,6 +255,28 @@ impl ExcIndex {
         x
     }
 
+    /// The index after a renumbering of the graph in place (`incr::renumber`): `new_of` is
+    /// the new ID of each old vertex, `old_of` the old ID of each new slot (`NONE` for a
+    /// spare slot).
+    pub(crate) fn renumber(&mut self, new_of: &[u32], old_of: &[u32]) {
+        let to = |v: VertexId| VertexId(crate::graph::renumber::renamed(new_of, v.0));
+        if !self.thru.is_empty() {
+            self.thru = old_of
+                .iter()
+                .map(|&o| self.thru.get(o as usize).copied().unwrap_or(false))
+                .collect();
+        }
+        for map in [&mut self.from_pin, &mut self.to_pin] {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(v, x)| (to(v), x))
+                .collect();
+        }
+        for set in [&mut self.unclocked_from, &mut self.max_to_pins] {
+            *set = std::mem::take(set).into_iter().map(to).collect();
+        }
+    }
+
     /// Sizes the index for a graph of `vertices` vertices, as [`ExcIndex::build`] would.
     pub(crate) fn fit(&mut self, vertices: usize) {
         if !self.thru.is_empty() {

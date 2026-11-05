@@ -83,24 +83,26 @@ The default stays 4, `measured` on the weight updates of timing-driven placement
 
 ### `timing.level_spare` and `timing.overflow_rebuild`
 
-`ibex-small`, 1000 steps (200 buffer insertions, about 50 removals), best of 3 replays, each setting run in two opposite orders. A median cannot show a rebuild that a few steps pay for, so the table gives the total time of the replay (commits, syncs and queries of all steps; the mean per step is the total divided by 1000) and the number of syncs that built the timer again. Load average 17 to 99.
+`level_spare`: `ibex-small`, 1000 steps (200 buffer insertions, about 50 removals), best of 3 replays, each setting run in two opposite orders, with a timer that built itself again when the overflow passed `overflow_rebuild` 0.01 (3 syncs at every setting). A median cannot show the cost that a few steps pay, so the table gives the total time of the replay (commits, syncs and queries of all steps; the mean per step is the total divided by 1000). Load average 17 to 99.
 
-| `level_spare` | total, ascending run (ms) | total, descending run (ms) | syncs that rebuilt |
+| `level_spare` | total, ascending run (ms) | total, descending run (ms) |
+| --- | --- | --- |
+| 0 | 8279 | 7879 |
+| 0.0625 | 13252 | 8460 |
+| 0.125 | 6811 | 7784 |
+| 0.25 | 8863 | 7515 |
+
+The totals do not tell the spare fraction apart: the two runs of one setting differ by up to 60 percent, more than the settings differ. `level_spare` stays `proposed`.
+
+`overflow_rebuild`: `synth-200k` (574 318 pins), 1000 steps of the generated trace (233 topology edits), one replay per setting in ascending order, release build, 16 threads, the timer that renumbers in place past the bound. No sync built the timer again at any setting. Load average 9.0 to 12.9.
+
+| `overflow_rebuild` | total (ms) | insertion, median (us) | removal, median (us) |
 | --- | --- | --- | --- |
-| 0 | 8279 | 7879 | 3 |
-| 0.0625 | 13252 | 8460 | 3 |
-| 0.125 | 6811 | 7784 | 3 |
-| 0.25 | 8863 | 7515 | 3 |
+| 0.001 | 6614 | 4319 | 14322 |
+| 0.01 | 2986 | 1957 | 9712 |
+| 0.2 | 2382 | 2271 | 10316 |
 
-| `overflow_rebuild` | total, ascending run (ms) | total, descending run (ms) | syncs that rebuilt |
-| --- | --- | --- | --- |
-| 0.001 | 12512 | 9485 | 17 |
-| 0.005 | 8606 | 9884 | 4 |
-| 0.01 | 8304 | 16441 | 3 |
-| 0.05 | 6822 | 13429 | 0 |
-| 0.2 | 6769 | 6195 | 0 |
-
-The totals do not tell the spare fraction apart: the two runs of one `level_spare` setting differ by up to 60 percent, more than the settings differ, and the rebuilds are the same. `level_spare` stays `proposed`. The two runs of one `overflow_rebuild` setting differ by up to 98 percent (8304 against 16441 ms at 0.01, 6822 against 13429 ms at 0.05). The best of the two runs falls with the rebuilds (9.5 s at 0.001 with 17 rebuilds, 8.6 s, 8.3 s, 6.8 s and 6.2 s at 0.2 with none), which suggests that a rebuild costs about the 0.2 s that a new timer and full update take on this design, but the noise is larger than the trend and it is not shown. The overflow of the trace passes 0.01 of the vertices three times (each rebuild empties it) and never reaches 0.05, so the trace cannot show what carrying a larger overflow costs the passes. `overflow_rebuild` stays `proposed` for that reason.
+At 0.001 the syncs renumber often, and a renumbering passes the whole layout, more than an edit costs, so the total is twice that of 0.01 (the bench does not print the count of renumberings). Between 0.01 and 0.2 the totals differ by 25 percent in one run each, less than the two runs of one setting differed in the `level_spare` measurement, so the trace does not show what carrying a larger overflow costs the passes. `overflow_rebuild` stays `proposed` at 0.01 for that reason.
 
 ### `timing.cone_limit`
 

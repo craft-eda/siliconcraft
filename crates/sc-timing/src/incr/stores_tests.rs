@@ -222,9 +222,9 @@ fn every_rebuild_path_keeps_the_configuration() {
     );
     sync(&mut t, &db, &o, &mut p);
     assert!(t.graph().overflow_len() > 0, "the buffer is in overflow");
-    let n = t.incr_stats().rebuilds_overflow;
+    let n = t.incr_stats().renumbers;
     t.update_full(&Job::new(None)).unwrap();
-    assert_eq!(t.incr_stats().rebuilds_overflow, n + 1, "renumbered");
+    assert_eq!(t.incr_stats().renumbers, n + 1, "renumbered");
     assert_fresh(&mut t, &db, &o, ff);
     // A forced rebuild: new constraints.
     let mut x = db.begin();

@@ -14,9 +14,6 @@
     reason = "n is a net, w the inputs, g the graph, i a vertex record"
 )]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use sc_api::diag::Diagnostic;
 use sc_core::id::NetId;
 use sc_kernel::try_map;
@@ -198,58 +195,4 @@ pub fn hypothetical_net(
     sinks: &[HypoPin],
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     para::hypothetical_net(&w.env(), name, drv, sinks)
-}
-
-/// The wire models of the nets of a timer, kept for a renumbering: the model and the fallbacks
-/// of each net with one, by key ([`key_of`]).
-pub(crate) type Kept = BTreeMap<NetId, (Arc<NetWire>, Vec<Fallback>)>;
-
-/// The models a timer holds, by key, with their fallbacks.
-pub(crate) fn keep(graph: &Graph, model: &WireModel) -> Kept {
-    let mut out = Kept::new();
-    for (n, w) in model.nets.iter().enumerate() {
-        if let Some(w) = w {
-            let n = u32::try_from(n).unwrap_or(u32::MAX);
-            out.insert(key_of(graph, n), (Arc::clone(w), Vec::new()));
-        }
-    }
-    for &(n, f) in &model.fallbacks {
-        if let Some(e) = out.get_mut(&key_of(graph, n)) {
-            e.1.push(f);
-        }
-    }
-    out
-}
-
-/// The models of the nets of `graph` from `kept`, in net order: a renumbered graph has the
-/// nets, pins, sink order, capacitances and positions of the one it replaces, so each net has
-/// the model it had.
-///
-/// # Errors
-/// An invariant error for a net with a wire model that `kept` lacks.
-pub(crate) fn from_kept(
-    graph: &Graph,
-    clk: &ClockNet,
-    hfn: Option<&crate::hfn::Hfn>,
-    kept: &Kept,
-) -> Result<WireModel, Diagnostic> {
-    let count = u32::try_from(graph.nets.driver.len()).unwrap_or(u32::MAX);
-    let nets: Vec<u32> = (0..count).collect();
-    let mut built = Vec::with_capacity(nets.len());
-    for &n in &nets {
-        if wired(graph, clk, hfn, n) {
-            let k = kept.get(&key_of(graph, n)).ok_or_else(|| {
-                crate::timer::invariant(format!(
-                    "net `{}` of a renumbered graph has no wire model to keep",
-                    graph.nets.name_id[n as usize]
-                ))
-            })?;
-            built.push(Some(k.clone()));
-        } else {
-            built.push(None);
-        }
-    }
-    let mut m = WireModel::default();
-    m.set(&nets, built);
-    Ok(m)
 }

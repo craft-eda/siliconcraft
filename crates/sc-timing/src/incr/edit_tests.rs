@@ -206,32 +206,185 @@ fn buffer_insert_without_spare_goes_to_overflow() {
     assert_fresh(&mut t, &db);
 }
 
-/// An overflow past `timing.overflow_rebuild` of the vertices builds the timer again at the
-/// sync, which renumbers the graph; `update_full` renumbers a graph with any overflow.
+/// The spare slots that no vertex holds, over all level ranges.
+fn free_slots(t: &Timer) -> usize {
+    t.graph().free.iter().map(Vec::len).sum()
+}
+
+/// The live vertices in vertex order.
+fn live_in_order(t: &Timer) -> Vec<u32> {
+    let g = t.graph();
+    (0..u32::try_from(g.vertices()).unwrap())
+        .filter(|&v| g.is_live(v))
+        .collect()
+}
+
+/// An overflow past `timing.overflow_rebuild` of the vertices renumbers the graph in place at
+/// the sync: no rebuild and no full update of the values, the vertices in the order of a
+/// fresh build, and each level grows by its new vertices that found no spare slot. The work
+/// is the slots of the layout it renumbers. A buffer inserted next on the same levels takes
+/// the grown slots. `update_full`
+/// renumbers a graph with any overflow in the same way.
 #[test]
-fn overflow_threshold_triggers_rebuild() {
+fn overflow_past_the_bound_renumbers_in_place() {
     let (mut db, _) = chain();
     let mut t = timer(&db, &knobs(0.0, 0.01));
     let mut u = timer(&db, &knobs(0.0, 1.0));
+    let (slots, full) = (t.graph().vertices(), t.full_runs);
+    assert_eq!(free_slots(&t), 0);
     insert_buffer(&mut db, "b1", &[("g3", "A")]);
     t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology, s.renumbers), (0, 1, 1), "{s:?}");
+    assert_eq!(t.full_runs, full, "no full update of the values");
+    assert_eq!(t.graph().overflow_len(), 0);
+    // The two new pins came past the last range; the renumbering passed every slot once.
     assert_eq!(
-        (s.rebuilds, s.rebuilds_overflow, s.topology),
-        (1, 1, 0),
+        s.slots_renumbered,
+        u64::try_from(slots + 2).unwrap(),
         "{s:?}"
     );
-    assert_eq!(t.graph().overflow_len(), 0);
+    // Without `timing.level_spare` every spare slot is growth: one per new pin; the pins
+    // behind the buffer only changed level and grow nothing.
+    assert_eq!(s.slots_grown, 2, "{s:?}");
+    assert_eq!(free_slots(&t), usize::try_from(s.slots_grown).unwrap());
+    assert_eq!(t.graph().canonical(), live_in_order(&t));
     assert_fresh(&mut t, &db);
-    // Under the bound the sync patches, and a full update renumbers.
+    // The endpoints in the order of a fresh build, and the paths through a pin to them.
+    let mut f = timer(&db, &TimingKnobs::default());
+    let ends =
+        |t: &Timer| -> Vec<String> { t.endpoints().iter().map(|e| t.name(e.vertex)).collect() };
+    assert_eq!(ends(&t), ends(&f));
+    for (through, end) in [("in0", "out0"), ("b1/X", "out0"), ("in0", "f1/D")] {
+        assert_eq!(
+            through_text(&mut t, through, end),
+            through_text(&mut f, through, end),
+            "{through} to {end}"
+        );
+    }
+    // The next buffer, in front of `g2/A` on the net of `b1/A`, lands on the levels of `b1`,
+    // which grew: its pins take the grown slots.
+    insert_buffer(&mut db, "b2", &[("g2", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    let g = t.graph();
+    for name in ["b2/A", "b2/X"] {
+        let v = t.vertex(name).unwrap().0;
+        let l = g.vlevel[v as usize] as usize;
+        assert!(
+            g.level_range(l).contains(&v),
+            "{name} is vertex {v}, outside level {l}"
+        );
+    }
+    assert_fresh(&mut t, &db);
+    // Under the bound the sync patches, and a full update renumbers in place.
     u.sync_db(&db, &Job::new(None)).unwrap();
     assert!(u.graph().overflow_len() > 0);
-    assert_eq!(u.incr_stats().rebuilds, 0);
+    assert_eq!(u.incr_stats().renumbers, 0);
+    let full = u.full_runs;
     u.update_full(&Job::new(None)).unwrap();
     assert_eq!(u.graph().overflow_len(), 0);
     let s = u.incr_stats();
-    assert_eq!((s.rebuilds, s.rebuilds_overflow), (1, 1), "{s:?}");
+    assert_eq!((s.rebuilds, s.renumbers), (0, 1), "{s:?}");
+    assert_eq!(u.full_runs, full + 1);
     assert_fresh(&mut u, &db);
+}
+
+/// The endpoints are sorted by their new vertex at a renumbering, as a build sorts them:
+/// removing `g2` moves `f1/D` two levels down past `out0`, and two buffers in front of it
+/// move it four levels up past it again; each sync renumbers, and the endpoints and the
+/// paths to them are those of a fresh timer.
+#[test]
+fn renumbered_endpoints_follow_the_levels() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.0, 0.01));
+    let ends =
+        |t: &Timer| -> Vec<String> { t.endpoints().iter().map(|e| t.name(e.vertex)).collect() };
+    let mut seen = Vec::new();
+    for step in 0..2 {
+        if step == 0 {
+            remove_buf(&mut db, "g2");
+        } else {
+            insert_buffer(&mut db, "b1", &[("f1", "D")]);
+            insert_buffer(&mut db, "b2", &[("f1", "D")]);
+        }
+        t.sync_db(&db, &Job::new(None)).unwrap();
+        let s = t.incr_stats();
+        assert_eq!((s.rebuilds, s.renumbers), (0, step + 1), "{s:?}");
+        let mut f = timer(&db, &TimingKnobs::default());
+        assert_eq!(ends(&t), ends(&f));
+        seen.push(ends(&t));
+        for (through, end) in [("in0", "f1/D"), ("in0", "out0")] {
+            assert_eq!(
+                through_text(&mut t, through, end),
+                through_text(&mut f, through, end),
+                "{through} to {end}"
+            );
+        }
+        assert_fresh(&mut t, &db);
+    }
+    assert_ne!(seen[0], seen[1], "the order of the endpoints changed");
+}
+
+/// A renumbering puts the I/O delays in the order of a resolution, inputs first: the
+/// bidirectional port `io` (with an input and an output delay) and the input `in1` after it
+/// are on level 0, so an order by port alone would put the output delay of `io` before the
+/// input delay of `in1`, which `timing.check_full` finds (`TIM0609`).
+#[test]
+fn renumbered_io_delays_keep_inputs_first() {
+    let (mut db, _) = chain();
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    for (name, dir) in [
+        ("io", sc_db::PortDir::Inout),
+        ("in1", sc_db::PortDir::Input),
+    ] {
+        let n = x.add_net(&format!("n_{name}"), top).unwrap();
+        let p = x.add_port(top, name, None, dir).unwrap();
+        x.connect_port(p, Some(n)).unwrap();
+    }
+    let sdc = "set_units -time ps -capacitance fF\n\
+               set_input_delay 50 -clock clk [get_ports {io in1}]\n\
+               set_output_delay 60 -clock clk [get_ports io]\n";
+    x.add_constraints("io.sdc", common::sdc(sdc, "io.sdc"))
+        .unwrap();
+    let _ = x.commit("ports");
+    let mut t = timer(&db, &knobs(0.0, 0.01));
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.renumbers), (0, 1), "{s:?}");
+    assert_fresh(&mut t, &db);
+}
+
+/// A repair round: buffers in front of four pins, committed one by one and synced once.
+fn round(db: &mut Db, t: &mut Timer) {
+    for (name, at) in [
+        ("b1", ("g3", "A")),
+        ("b2", ("f1", "D")),
+        ("b3", ("g1", "A")),
+        ("b4", ("g2", "A")),
+    ] {
+        insert_buffer(db, name, &[at]);
+    }
+    t.sync_db(db, &Job::new(None)).unwrap();
+}
+
+/// The new pins of a repair round outnumber the spare slots of the layout and its overflow
+/// passes the bound, so the sync renumbers in place instead of building again, and the graph
+/// and every value are those of a fresh timer (`timing.check_full`).
+#[test]
+fn a_round_past_the_spare_slots_patches_without_a_rebuild() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 0.01));
+    let spare = free_slots(&t);
+    assert!(spare < 8, "{spare} spare slots hold the eight new pins");
+    round(&mut db, &mut t);
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology, s.renumbers), (0, 1, 1), "{s:?}");
+    assert_eq!(t.graph().overflow_len(), 0);
+    assert_fresh(&mut t, &db);
 }
 
 /// Removing the buffer `g2` in front of the flop: its vertices become spare slots, `f1/D`

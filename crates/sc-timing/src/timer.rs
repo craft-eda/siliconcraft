@@ -46,7 +46,7 @@ use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::delays::ArcDelays;
 use crate::prop::fwd::{VFallbacks, forward};
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
-use crate::prop::wire::{Kept, Parasitics, WireIn, WireModel, any_placed, from_kept, parasitics};
+use crate::prop::wire::{Parasitics, WireIn, WireModel, any_placed, parasitics};
 use crate::prop::{Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
@@ -309,15 +309,11 @@ fn constant_notes(
     out
 }
 
-/// Where a timer takes its wire models from when it is built.
-pub(crate) enum Wires<'a> {
-    /// From the estimator, at the positions of a placement.
-    Estimate {
-        placement: &'a dyn PlacementView,
-        para: &'a mut Estimator,
-    },
-    /// Those of the timer a renumbering replaces (same nets, pins, order and positions).
-    Kept(&'a Kept),
+/// Where a timer takes its wire models from when it is built: the estimator, at the
+/// positions of a placement.
+pub(crate) struct Wires<'a> {
+    pub(crate) placement: &'a dyn PlacementView,
+    pub(crate) para: &'a mut Estimator,
 }
 
 /// The configuration a timer was made with. Every rebuild (a sync that builds again, a
@@ -414,7 +410,7 @@ impl Timer {
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
         let (t, mut notes) = Timer::build(
             Box::new(src),
-            Wires::Estimate { placement, para },
+            Wires { placement, para },
             &libs,
             &snap.design.constraints,
             &Config {
@@ -475,7 +471,7 @@ impl Timer {
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         Timer::build(
             src,
-            Wires::Estimate { placement, para },
+            Wires { placement, para },
             libs,
             cons,
             &Config {
@@ -733,15 +729,11 @@ impl Timer {
         // The wire model.
         let mut wire_ctx = None;
         let mut para_at = None;
-        // The placement the timer is at, whatever the wire knob; a renumbering keeps the old.
-        let place_at = match &wires {
-            Wires::Estimate { placement, .. } => Some((placement.id(), placement.version())),
-            Wires::Kept(_) => None,
-        };
+        // The placement the timer is at, whatever the wire knob.
+        let Wires { placement, para } = wires;
+        let place_at = Some((placement.id(), placement.version()));
         let wire_model = if knobs.wire == "steiner" {
-            if let Wires::Estimate { placement, .. } = &wires {
-                require_placed(any_placed(&graph, &*src, &Placed::of(*placement)))?;
-            }
+            require_placed(any_placed(&graph, &*src, &Placed::of(placement)))?;
             let first = libs
                 .libs
                 .first()
@@ -787,30 +779,24 @@ impl Timer {
                 dbu_per_um: f64::from(first.dbu_per_micron),
                 knobs: crate::wire::steiner_knobs(knobs),
             };
-            let model = match wires {
-                Wires::Estimate { placement, para } => {
-                    let w = WireIn {
-                        graph: &graph,
-                        lib: &lib,
-                        clk: &clk,
-                        info: &info,
-                        res: &res,
-                        src: &*src,
-                        at: Placed::of(placement),
-                        names: src.names(),
-                        ctx: &ctx,
-                        lut,
-                        hfn: hfn.as_ref(),
-                    };
-                    let nets: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
-                    let built = crate::prop::wire::request(&w, para, &nets)?;
-                    para_at = Some((para.id(), para.version()));
-                    let mut m = WireModel::default();
-                    m.set(&nets, built);
-                    m
-                }
-                Wires::Kept(kept) => from_kept(&graph, &clk, hfn.as_ref(), kept)?,
+            let w = WireIn {
+                graph: &graph,
+                lib: &lib,
+                clk: &clk,
+                info: &info,
+                res: &res,
+                src: &*src,
+                at: Placed::of(placement),
+                names: src.names(),
+                ctx: &ctx,
+                lut,
+                hfn: hfn.as_ref(),
             };
+            let nets: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
+            let built = crate::prop::wire::request(&w, para, &nets)?;
+            para_at = Some((para.id(), para.version()));
+            let mut model = WireModel::default();
+            model.set(&nets, built);
             wire_ctx = Some(ctx);
             Some(model)
         } else {
@@ -892,19 +878,19 @@ impl Timer {
 
     /// Runs the forward and the backward pass over the whole graph.
     ///
-    /// A graph that topology edits left with vertices in overflow lists is renumbered first:
-    /// the timer is built again from its design (`incr::edit`), so the vertex IDs a caller
-    /// held before may name other pins after it. One charge of `job` per level and pass. The
-    /// notes of the run (`TIM0303`, the wire fallbacks, `TIM0505`, `TIM0507`) are in
-    /// [`Timer::notes`] afterwards.
+    /// A graph that topology edits left with vertices in overflow lists is renumbered in
+    /// place first (`incr::renumber`), so the vertex IDs a caller held before may name other
+    /// pins after it. One charge of `job` per level and pass, and one per slot of a
+    /// renumbering. The notes of the run (`TIM0303`, the wire fallbacks, `TIM0505`,
+    /// `TIM0507`) are in [`Timer::notes`] afterwards.
     ///
     /// # Errors
-    /// `KRN0002` or `KRN0003` from the job; `TIM0001` when the arrays outgrow 32 bits; the
-    /// errors of [`Timer::new`] when the graph is renumbered.
+    /// `KRN0002` or `KRN0003` from the job; `TIM0001` when the arrays outgrow 32 bits; an
+    /// invariant error when a renumbered graph does not fit 32 bits.
     pub fn update_full(&mut self, job: &Job) -> Result<(), Diagnostic> {
         self.usable()?;
         if self.graph.overflow_len() > 0 {
-            self.renumber(job)?;
+            self.renumber_in_place(job)?;
         }
         self.update_values(job)?;
         self.settle_cone_check(job)

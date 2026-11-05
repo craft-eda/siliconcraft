@@ -37,8 +37,6 @@ pub enum Rebuild {
     ClockNetwork,
     /// A topology edit changed what the constraints resolve to.
     Resolution,
-    /// The overflow of the graph passed `timing.overflow_rebuild`.
-    Overflow,
 }
 
 /// A topology edit: what a local update patches into the graph.

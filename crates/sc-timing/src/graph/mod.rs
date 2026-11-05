@@ -28,6 +28,7 @@ pub mod index_build;
 pub mod layout;
 pub mod level;
 pub mod loops;
+pub(crate) mod renumber;
 #[cfg(test)]
 mod tests;
 

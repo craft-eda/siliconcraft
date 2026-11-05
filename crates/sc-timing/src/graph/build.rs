@@ -26,7 +26,7 @@ const NAMED: usize = 5;
 
 /// The spare slots of a level of `len` vertices: `ceil(len * spare)`, none for an empty
 /// level.
-fn spare_slots(len: usize, spare: f64) -> usize {
+pub(crate) fn spare_slots(len: usize, spare: f64) -> usize {
     if len == 0 || spare <= 0.0 {
         return 0;
     }

@@ -68,6 +68,7 @@ mod forward_tests;
 mod hier_tests;
 #[cfg(test)]
 mod local_tests;
+pub(crate) mod renumber;
 #[cfg(test)]
 mod resolution_tests;
 #[cfg(test)]
@@ -116,9 +117,15 @@ pub struct IncrStats {
     /// Of those: a topology edit changed what the constraints resolve to, such as the pins of
     /// a `-through` list.
     pub rebuilds_resolution: u64,
-    /// Of those: the overflow of the graph passed `timing.overflow_rebuild`, so the graph is
-    /// renumbered.
-    pub rebuilds_overflow: u64,
+    /// Renumberings of the graph in place (`incr::renumber`): a topology edit took the
+    /// overflow past `timing.overflow_rebuild`, or a full update found overflow.
+    pub renumbers: u64,
+    /// The slots those renumberings passed over: the slots of the layouts they renumbered,
+    /// their work.
+    pub slots_renumbered: u64,
+    /// The spare slots those renumberings added for the overflow, beyond
+    /// `timing.level_spare`.
+    pub slots_grown: u64,
     /// Syncs that patched a topology edit into the graph.
     pub topology: u64,
     /// Of those: the resolved constraints were kept without resolving them again, since no
@@ -313,7 +320,6 @@ impl Timer {
                 Rebuild::Topology => self.stats.rebuilds_topology += 1,
                 Rebuild::ClockNetwork => self.stats.rebuilds_clock_network += 1,
                 Rebuild::Resolution => self.stats.rebuilds_resolution += 1,
-                Rebuild::Overflow => self.stats.rebuilds_overflow += 1,
             }
         }
         // A rebuild made the timer again: the statistic and the pending comparison go on.
@@ -1053,7 +1059,7 @@ impl Timer {
         })?;
         let (t, _) = Timer::build(
             Box::new(src),
-            Wires::Estimate { placement, para },
+            Wires { placement, para },
             &libs,
             &snap.design.constraints,
             &self.config(),
@@ -1164,6 +1170,11 @@ impl Timer {
         job.charge((verts.len() + nets.len()) as u64)?;
         let list: Vec<u32> = nets.into_iter().collect();
         self.mark_nets(&list, verts, ends, Some((placement, para)))?;
+        // A topology edit past the bound of the overflow: renumber in place, the frontier
+        // with it.
+        if local.topo.is_some() && self.overflow_passed() {
+            self.renumber_in_place(job)?;
+        }
         Ok(None)
     }
 

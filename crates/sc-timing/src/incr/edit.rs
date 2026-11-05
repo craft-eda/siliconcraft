@@ -17,8 +17,8 @@
 //! they differ (`Rebuild::ClockNetwork`, `Rebuild::Resolution`, `Rebuild::Topology`), as it
 //! does for a graph with a broken loop, an edit that makes a loop or a net with two drivers.
 //! When the vertices in overflow lists pass `timing.overflow_rebuild` of the live vertices,
-//! the timer is built again (`Rebuild::Overflow`), which renumbers the graph;
-//! `Timer::update_full` renumbers a graph with any overflow.
+//! the sync renumbers the graph in place after the patch (`incr::renumber`), keeping every
+//! value; `Timer::update_full` renumbers a graph with any overflow.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +27,6 @@ use sc_db::Snapshot;
 use sc_kernel::Job;
 
 use super::dirty::{Rebuild, Topo};
-use crate::codes::NO_LIBRARY;
 use crate::delay::ArcModel;
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE};
 use crate::prop::{NAN_DELAY, NetLoad, VInfo};
@@ -1150,15 +1149,6 @@ impl Timer {
         if let Some(why) = self.kept(&delta, &nets, &touched, job)? {
             return Ok(Patched::Rebuild(why));
         }
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "vertex counts, compared as a fraction"
-        )]
-        let over = self.graph.overflow_len() as f64
-            > self.knobs.overflow_rebuild * self.graph.live() as f64;
-        if over {
-            return Ok(Patched::Rebuild(Rebuild::Overflow));
-        }
 
         // The frontier: its levels may have changed.
         let fwd: Vec<u32> = self.pending.fwd.iter().map(|x| x.1).collect();
@@ -1446,52 +1436,6 @@ impl Timer {
         }
         self.stats.flags_recomputed += visits;
         Ok(endpoint)
-    }
-
-    /// Builds the timer again from the design its source holds with its configuration, which
-    /// renumbers the graph, keeping its cursors, its statistics and its wire models (the nets,
-    /// their pins, sink order and positions are those of the graph it replaces, so each net
-    /// keeps the model it had; no placement or estimator is read).
-    ///
-    /// # Errors
-    /// The errors of [`Timer::new`].
-    pub(crate) fn renumber(&mut self, job: &Job) -> Result<(), Diagnostic> {
-        let design = self
-            .src
-            .as_netlist()
-            .ok_or_else(|| invariant("a graph with overflow whose source is not a netlist"))?
-            .design()
-            .clone();
-        let libs = design
-            .libs
-            .clone()
-            .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-        let src = NetlistSource::from_design(design.clone())?;
-        let kept = self
-            .wire
-            .as_ref()
-            .map(|w| crate::prop::wire::keep(&self.graph, w))
-            .unwrap_or_default();
-        let (t, _) = Timer::build(
-            Box::new(src),
-            crate::timer::Wires::Kept(&kept),
-            &libs,
-            &design.constraints,
-            &self.config(),
-            job,
-        )?;
-        let (stats, bound, para_at, place_at) =
-            (self.stats, self.bound, self.para_at, self.place_at);
-        let failed = self.failed.take();
-        *self = t;
-        self.stats = stats;
-        self.stats.rebuilds += 1;
-        self.stats.rebuilds_overflow += 1;
-        self.bound = bound;
-        self.para_at = para_at;
-        self.place_at = place_at;
-        self.failed = failed;
-        Ok(())
     }
 }
 

@@ -1594,14 +1594,16 @@ fn arb_topology_edit() -> impl Strategy<Value = Edit> {
 }
 
 /// What a run of [`run_topology`] gives: every value through the readers, the statistics,
-/// the topology edits made, and whether one was patched after an overflow built the timer
-/// again.
+/// the topology edits made, and whether one was patched after the graph was renumbered
+/// in place.
 struct TopoRun {
     bits: Vec<u64>,
     text: String,
     stats: sc_timing::incr::IncrStats,
     topology_edits: u64,
     patched_after_overflow: bool,
+    /// The renumberings in place that syncs made (not full updates).
+    sync_renumbers: u64,
     /// The undo edits that changed the design.
     undos: u64,
 }
@@ -1633,6 +1635,7 @@ fn run_topology(
     t.update(&Job::new(None)).unwrap();
     assert!(t.tags().unwrap().states().len() > 1);
     let (mut topology_edits, mut patched_after_overflow, mut undos) = (0, false, 0);
+    let mut sync_renumbers = 0;
     for (i, &e) in edits.iter().enumerate() {
         let kind = match (i, e.kind) {
             (2, _) => Some(Topology::Through),
@@ -1660,12 +1663,13 @@ fn run_topology(
             None => apply(&mut d, e),
         }
         t.sync_db(&d.db, &Job::new(None)).unwrap();
+        sync_renumbers += t.incr_stats().renumbers - before.renumbers;
         if i == 8 {
             // A full update renumbers a graph with overflow.
             t.update_full(&Job::new(None)).unwrap();
         }
         let after = t.incr_stats();
-        if before.rebuilds_overflow > 0 && after.topology > before.topology {
+        if before.renumbers > 0 && after.topology > before.topology {
             patched_after_overflow = true;
         }
         if (i + 1) % 5 == 0 || i + 1 == edits.len() {
@@ -1686,14 +1690,15 @@ fn run_topology(
         stats: t.incr_stats(),
         topology_edits,
         patched_after_overflow,
+        sync_renumbers,
         undos,
     }
 }
 
 /// The checks of `topology_edits_equal_full` for one set of edits on `cells` cells: with no
-/// bound of the overflow, the default one, and one so low that every edit builds again
-/// (checked by `timing.check_full` only with `check_low`), each run at one thread; the run
-/// with the default bound again at 8 and 16 threads.
+/// bound of the overflow, the default one, and one so low that every topology edit renumbers
+/// in place (checked by `timing.check_full` only with `check_low`), each run at one thread; the
+/// runs with the default and the lowest bound again at 8 and 16 threads.
 fn check_topology(
     edits: &[Edit],
     seed: u64,
@@ -1706,7 +1711,7 @@ fn check_topology(
     for (rebuild, check, threads_too) in [
         (1.0, true, false),
         (default, true, true),
-        (0.0005, check_low, false),
+        (0.0005, check_low, true),
     ] {
         let one = run_at(1, || {
             run_topology(edits, seed, correlate, wires, cells, rebuild, check)
@@ -1719,18 +1724,20 @@ fn check_topology(
         );
         // Both forced undos happened.
         prop_assert!(one.undos >= 2, "{} undos: {s:?}", one.undos);
-        // A meaningful share of the topology edits is patched in place, unless the bound
-        // of the overflow builds again at each.
+        // A meaningful share of the topology edits is patched in place, whatever the bound
+        // of the overflow.
         prop_assert!(
-            rebuild < default || 4 * s.topology >= one.topology_edits,
+            4 * s.topology >= one.topology_edits,
             "{} of {}: {s:?}",
             s.topology,
             one.topology_edits
         );
-        // An overflow builds again or renumbers, and edits after it are patched again.
-        prop_assert!(s.rebuilds_overflow >= 1, "{s:?}");
-        if rebuild >= 1.0 {
-            prop_assert!(one.patched_after_overflow, "{s:?}");
+        // An overflow renumbers in place, and edits after it are patched again.
+        prop_assert!(s.renumbers >= 1, "{s:?}");
+        prop_assert!(one.patched_after_overflow, "{s:?}");
+        // With the lowest bound the syncs renumber in place themselves.
+        if rebuild < default {
+            prop_assert!(one.sync_renumbers >= 1, "{s:?}");
         }
         if !threads_too {
             continue;
@@ -1760,7 +1767,7 @@ proptest! {
     /// again for the exception and the clock net, and reads what a fresh timer reads, bit for
     /// bit, at 1, 8 and 16 threads with the default bound of the overflow. A full update in
     /// the middle renumbers the graph and the edits after it are patched again; with a bound
-    /// so low that the overflow passes it, a sync builds again. The forced edits make every
+    /// so low that the overflow passes it, a sync renumbers in place. The forced edits make every
     /// assertion hold for any draw, so one case runs here.
     #[test]
     fn topology_edits_equal_full(
@@ -1769,7 +1776,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        check_topology(&edits, seed, correlate, wires, 400, false)?;
+        check_topology(&edits, seed, correlate, wires, 400, true)?;
     }
 }
 
