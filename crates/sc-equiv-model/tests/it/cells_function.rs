@@ -544,6 +544,73 @@ library (t) {
     ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
                    clear_preset_var1 : L; clear_preset_var2 : L; }
   }
+  cell (DFFHH) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : H; clear_preset_var2 : H; }
+  }
+  cell (DFFXL) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : X; clear_preset_var2 : L; }
+  }
+  cell (DFFLX) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : L; clear_preset_var2 : X; }
+  }
+  cell (DFFHX) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : H; clear_preset_var2 : X; }
+  }
+  cell (DFFLLQ) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : L; clear_preset_var2 : L; }
+  }
+  cell (DFFXQ) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : X; }
+  }
+  cell (DFFHHQ) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : H; clear_preset_var2 : H; }
+  }
   cell (DFFT) {
     pin (CLK) { direction : input; }
     pin (D) { direction : input; }
@@ -785,13 +852,44 @@ fn flops_with_clear_and_preset_build_table_11_values() {
 }
 
 #[test]
-fn the_combined_override_reads_independent_values_not_the_complement() {
-    // The soundness crux of #858: `clear_preset_var1 : L` and `var2 : L` (DFFLL) make both
-    // state variables 0 while both inputs assert, so `QN` (variable2) is not `!Q`
-    // (variable1) there, unlike every other row of Table 11. A model that built `QN` as a
-    // plain `Not` of the stored value (the pre-#858 shape) would read `QN = true` in the
-    // third row below instead of `false`.
+fn variable2_that_must_hold_its_own_value_is_refused() {
+    // #858 F1: with both controls active the two state variables take `clear_preset_var1` and
+    // `clear_preset_var2` (Table 11, p. 161). When both release with no clock edge nothing
+    // assigns variable2 again, so it keeps its own value. The model stores only variable1 and
+    // reads variable2 as its complement, which is the held value only for (H,L) and (L,H)
+    // (Table 10, p. 158). Every other pair is refused when an output reads variable2.
+    // `DFFLL` is the shape of Example 19 (p. 162) with `Q` and `QN` both read.
     let flib = lib_of(FF);
+    for (cell, pair) in [
+        ("DFFLL", "(L, L)"),
+        ("DFFHH", "(H, H)"),
+        ("DFFXL", "(X, L)"),
+        ("DFFLX", "(L, X)"),
+        ("DFFHX", "(H, X)"),
+    ] {
+        let d = functional_module(&flib, cell).expect_err(cell);
+        assert_eq!(d.len(), 1, "{cell}");
+        assert_eq!(d[0].code().as_str(), "EQV0343", "{cell}");
+        let want = format!(
+            "the cell `{cell}`: has both `clear` and `preset` and an output reads the second \
+             state variable `IQN`, which must hold its own value {pair} after both release; \
+             only (H, L) and (L, H) leave it the complement of the first state variable"
+        );
+        assert_eq!(d[0].message, want, "{cell}");
+    }
+}
+
+#[test]
+fn variable1_only_cells_build_for_any_buildable_pair() {
+    // Outputs that read only variable1 do not depend on variable2, so any pair of `L`, `H`,
+    // `X` builds, and a missing `clear_preset_var2` too (as the real ASAP7 cell shows).
+    let flib = lib_of(FF);
+    for cell in ["DFFLLQ", "DFFHHQ", "DFFXQ"] {
+        assert!(
+            matches!(functional_module(&flib, cell), Ok(Some(_))),
+            "{cell} must build"
+        );
+    }
     let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
     let rows = [
         r(false, false, true),
@@ -799,13 +897,30 @@ fn the_combined_override_reads_independent_values_not_the_complement() {
         r(false, false, false),
     ];
     assert_eq!(
-        q_of(&flib, "DFFLL", &pos(), "Q", &rows),
+        q_of(&flib, "DFFLLQ", &pos(), "Q", &rows),
         [Some(false), Some(true), Some(false)]
     );
     assert_eq!(
-        q_of(&flib, "DFFLL", &pos(), "QN", &rows),
-        [Some(true), Some(false), Some(false)]
+        q_of(&flib, "DFFHHQ", &pos(), "Q", &rows),
+        [Some(false), Some(true), Some(true)]
     );
+}
+
+#[test]
+fn complementary_pairs_keep_variable2_the_complement_after_release() {
+    // (H,L) and (L,H): the held variable2 equals `!variable1`, so QN is right after the
+    // controls release with no clock edge (step 3 below, one step after the override).
+    let flib = lib_of(FF);
+    let r = |d, rb, sb| vec![("D", d), ("RB", rb), ("SB", sb)];
+    let rows = [
+        r(false, true, true),
+        r(false, true, true),
+        r(false, false, false),
+        r(false, true, true),
+        r(false, true, true),
+    ];
+    assert_eq!(q_of(&flib, "DFFH", &pos(), "QN", &rows)[3], Some(false));
+    assert_eq!(q_of(&flib, "DFFL", &pos(), "QN", &rows)[3], Some(true));
 }
 
 #[test]
@@ -1169,4 +1284,33 @@ fn every_liberty_operator_matches_the_independent_evaluator() {
             assert_eq!(g["Z"], Some(liberty_eval(f, &env)), "{f} at {r:?}");
         }
     }
+}
+
+#[test]
+fn asap7_sequential_cells_all_build_and_none_needs_a_held_variable2() {
+    // Every cell of the ASAP7 sequential library builds or has no function; none is refused
+    // with `EQV0338` or `EQV0343` (#858). Counts read from a run of this test.
+    let dir = std::env::var_os("SC_ASAP7").expect("SC_ASAP7 is set by nix develop");
+    let path = std::path::PathBuf::from(dir).join("asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib");
+    let bytes = std::fs::read(&path).unwrap();
+    let (raw, _) = sc_io::liberty::read(&bytes, "asap7_seq.lib").unwrap();
+    let lib = from_liberty(&raw).unwrap();
+    let (mut built, mut flops, mut latches, mut empty) = (0, 0, 0, 0);
+    let mut refused = Vec::new();
+    for c in lib.cells() {
+        match functional_module(&lib, &c.name) {
+            Ok(Some(m)) => {
+                built += 1;
+                flops += m.regs.len();
+                latches += m.latches.len();
+            }
+            Ok(None) => empty += 1,
+            Err(d) => refused.push((c.name.clone(), d[0].code().as_str().to_owned())),
+        }
+    }
+    eprintln!(
+        "asap7 seq: built {built}, flops {flops}, latches {latches}, none {empty}, refused {refused:?}"
+    );
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!((built, flops, latches, empty), (23, 17, 6, 10));
 }

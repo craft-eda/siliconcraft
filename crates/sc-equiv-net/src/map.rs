@@ -29,7 +29,7 @@
 //!   the cell (`sc_equiv_model::cells::functional_module`), built once for each distinct
 //!   cell and appended to the model after the netlist modules; a pin the netlist leaves open
 //!   reads an undriven net or drives a signal that nothing reads. A cell that cannot be built
-//!   (`EQV0336` to `EQV0338`) stops the run, reported once for the cell. A cell without a
+//!   (`EQV0336` to `EQV0338` and `EQV0343`) stops the run, reported once for the cell. A cell without a
 //!   function is an `InstTarget::Cell` black box with the pin directions of the Liberty
 //!   library; pins the netlist leaves unconnected are not bound. An integrated clock gate
 //!   cell becomes a `ClockGate`, and a cell instance of the other pins only when one of them is

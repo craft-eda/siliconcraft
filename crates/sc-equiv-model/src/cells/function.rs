@@ -49,6 +49,12 @@
 //! [`crate::ir::Reg::async_rst`] cannot express; or `clear_preset_var2` missing while an output
 //! reads variable2.
 //!
+//! After both controls release with no clock edge, variable2 keeps `clear_preset_var2` until the
+//! next event. The model stores only variable1 and reads variable2 as its complement, which is
+//! that held value only for (H, L) and (L, H), so a cell whose output reads variable2 with any
+//! other pair is refused (`EQV0343`). A cell whose outputs read only variable1 builds for any
+//! of `L`, `H` and `X`.
+//!
 //! x propagates by the operator rules of the model: the gold side (`Dual`) and the
 //! implementation side (`Two`) read the same module.
 //!
@@ -63,7 +69,7 @@ use sc_api::diag::Diagnostic;
 use sc_io::liberty::expr::Expr;
 
 use super::{CellInfo, CellLib, CellLogic, SeqFn};
-use crate::codes::{EQV0336, EQV0337, EQV0338, EQV0342};
+use crate::codes::{EQV0336, EQV0337, EQV0338, EQV0342, EQV0343};
 use crate::ir::{
     Bit4, Bits4, DeclName, Dir, Edge, Latch, Level, Module, Node, Op, Port, Reg, RegName,
     SelectForm, Sig, SigId,
@@ -87,6 +93,8 @@ use crate::ir::{
 /// the inverse of a pin, a flip-flop without `clocked_on` or `next_state`, a `next_state` that
 /// names the second state variable. `EQV0338` for a flip-flop with both `clear` and `preset`
 /// whose asynchronous override value the model cannot build (see the module documentation).
+/// `EQV0343` for a flip-flop with both `clear` and `preset` whose second state variable is read
+/// and would have to hold its own value (see the module documentation).
 /// `EQV0342` for a latch group the model has no form for (see the module documentation).
 /// `EQV0336` also for a pin whose direction is not `input` or `output`.
 pub fn functional_module(lib: &CellLib, cell: &str) -> Result<Option<Module>, Vec<Diagnostic>> {
@@ -116,6 +124,7 @@ pub fn functional_module(lib: &CellLib, cell: &str) -> Result<Option<Module>, Ve
             Kind::Function => EQV0336,
             Kind::Seq => EQV0337,
             Kind::ClearPreset => EQV0338,
+            Kind::ClearPresetHold => EQV0343,
             Kind::Latch => EQV0342,
         };
         vec![Diagnostic::new(
@@ -175,6 +184,7 @@ enum Kind {
     Function,
     Seq,
     ClearPreset,
+    ClearPresetHold,
     Latch,
 }
 
@@ -486,25 +496,24 @@ impl Build {
         Ok((q, qn))
     }
 
-    /// The async control, its value and, when `var2_read`, the second state variable's
-    /// both-active value: the row of Table 11 (p. 161) where `c` (`clear`) and `p` (`preset`)
-    /// are both active, built from `clear_preset_var1`/`var2` (Table 10, p. 158). `both` (the
-    /// `Op::And` of `c` and `p`) selects that row over the row where only one of `c`/`p` is
-    /// active (variable1 0 and variable2 1 for clear alone, 1 and 0 for preset alone, which
-    /// `p` alone already picks out: `both ? v1 : p`).
-    #[allow(
-        clippy::type_complexity,
-        reason = "the async control triple and the (both, value) pair of Reg::async_rst and \
-                  the second state variable, not worth a named type for one call site"
-    )]
+    /// The async control and its value: the row of Table 11 (p. 161) where `c` (`clear`) and
+    /// `p` (`preset`) are both active takes `clear_preset_var1` (Table 10, p. 158) for the
+    /// first state variable; where only one is active the value is 0 for clear alone and 1 for
+    /// preset alone, which `p` alone already picks out: `both ? v1 : p`.
+    ///
+    /// The model stores only the first state variable. When an output reads the second one
+    /// (`var2_read`), it is built as the complement of the first. After both controls release
+    /// with no clock edge, the second keeps `clear_preset_var2` until the next event, and that
+    /// equals the complement of `clear_preset_var1` only for (H, L) and (L, H); every other
+    /// pair is refused with `EQV0343`.
     fn clear_preset_async(
         &mut self,
         seq: &SeqFn,
         c: SigId,
         p: SigId,
         var2_read: bool,
-    ) -> Result<(Option<(SigId, Level, SigId)>, Option<(SigId, SigId)>), Fail> {
-        let Some(v1) = &seq.clear_preset_var1 else {
+    ) -> Result<(SigId, Level, SigId), Fail> {
+        let Some(v1_raw) = &seq.clear_preset_var1 else {
             return Err(Fail {
                 kind: Kind::ClearPreset,
                 why: "has both `clear` and `preset`, but `clear_preset_var1` is not given"
@@ -512,15 +521,9 @@ impl Build {
             });
         };
         let both = self.node(Op::And, &[c, p]);
-        let v1 = self.clear_preset_value("clear_preset_var1", v1)?;
-        let value = self.node(
-            Op::Mux {
-                form: SelectForm::Cond,
-            },
-            &[both, v1, p],
-        );
-        let both_var2 = if var2_read {
-            let Some(v2) = &seq.clear_preset_var2 else {
+        let v1 = self.clear_preset_value("clear_preset_var1", v1_raw)?;
+        if var2_read {
+            let Some(v2_raw) = &seq.clear_preset_var2 else {
                 return Err(Fail {
                     kind: Kind::ClearPreset,
                     why: format!(
@@ -530,13 +533,29 @@ impl Build {
                     ),
                 });
             };
-            let v2 = self.clear_preset_value("clear_preset_var2", v2)?;
-            Some((both, v2))
-        } else {
-            None
-        };
+            // Reports `N`, `T` and unknown values with the usual `EQV0338` text.
+            self.clear_preset_value("clear_preset_var2", v2_raw)?;
+            if !matches!((v1_raw.as_str(), v2_raw.as_str()), ("H", "L") | ("L", "H")) {
+                return Err(Fail {
+                    kind: Kind::ClearPresetHold,
+                    why: format!(
+                        "has both `clear` and `preset` and an output reads the second state \
+                         variable `{}`, which must hold its own value ({v1_raw}, {v2_raw}) \
+                         after both release; only (H, L) and (L, H) leave it the complement \
+                         of the first state variable",
+                        seq.state.1
+                    ),
+                });
+            }
+        }
+        let value = self.node(
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            &[both, v1, p],
+        );
         let sel = self.node(Op::Or, &[c, p]);
-        Ok((Some((sel, Level::High, value)), both_var2))
+        Ok((sel, Level::High, value))
     }
 
     /// The flip-flop of the `ff` group: returns the state variable signals. `var2_read` is
@@ -587,11 +606,11 @@ impl Build {
             Some(e) => Some(self.expr(e, &scope, "`preset`")?),
             None => None,
         };
-        let (async_rst, both_var2) = match (c, p) {
-            (None, None) => (None, None),
-            (Some(c), None) => (Some((c, Level::High, self.konst(false))), None),
-            (None, Some(p)) => (Some((p, Level::High, self.konst(true))), None),
-            (Some(c), Some(p)) => self.clear_preset_async(seq, c, p, var2_read)?,
+        let async_rst = match (c, p) {
+            (None, None) => None,
+            (Some(c), None) => Some((c, Level::High, self.konst(false))),
+            (None, Some(p)) => Some((p, Level::High, self.konst(true))),
+            (Some(c), Some(p)) => Some(self.clear_preset_async(seq, c, p, var2_read)?),
         };
         let iq = q;
         scope.insert(state_var.clone(), iq);
@@ -612,23 +631,14 @@ impl Build {
             init: None,
             q,
         });
-        // Outside the both-active row, variable2 is the complement of variable1 (Table 11): a
-        // normal clocked update gives `!next_state`, clear alone gives 1, preset alone gives 0,
-        // and each of those already holds for `iq` itself (the register's merged output, once
-        // `crate::seq::lower_async` lowers `async_rst`), so `Not(iq)` reads it correctly. Only
-        // the both-active row can give variable2 a value that is not the complement of
-        // variable1 (`clear_preset_var2` independent of `clear_preset_var1`), which is why that
-        // row alone needs its own mux rather than feeding `clear_preset_var2` through `Not`.
-        let not_iq = self.node(Op::Not, &[iq]);
-        let iqn = match both_var2 {
-            Some((both, v2)) => self.node(
-                Op::Mux {
-                    form: SelectForm::Cond,
-                },
-                &[both, v2, not_iq],
-            ),
-            None => not_iq,
-        };
+        // Variable2 is the complement of variable1 (Table 11): a normal clocked update gives
+        // `!next_state`, clear alone gives 1, preset alone gives 0, and each of those already
+        // holds for `iq` itself (the register's merged output, once `crate::seq::lower_async`
+        // lowers `async_rst`). With both controls active the two variables take
+        // `clear_preset_var1` and `clear_preset_var2` and keep them after release until the next
+        // event, so `Not(iq)` is right there only for (H, L) and (L, H); `clear_preset_async`
+        // refuses every other pair when variable2 is read.
+        let iqn = self.node(Op::Not, &[iq]);
         Ok((iq, Some(iqn)))
     }
 }

@@ -109,6 +109,8 @@ pub const EQV0340: Code = Code::error("EQV0340");
 pub const EQV0341: Code = Code::error("EQV0341");
 /// A latch of a library cell has no model form.
 pub const EQV0342: Code = Code::error("EQV0342");
+/// A flip-flop of a library cell needs its second state variable to hold its own value.
+pub const EQV0343: Code = Code::error("EQV0343");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -537,5 +539,19 @@ pub const CODES: &[CodeInfo] = &[
                       Manual, latch group). The message names the cell and the reason. A latch \
                       that builds is still accepted by the one-clock encoder only in the \
                       standard clock gate form (`EQV0314`). Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0343,
+        summary: "flip-flop second state variable must hold its own value",
+        explanation: "A flip-flop of a library cell has both `clear` and `preset`, an output \
+                      reads the second state variable, and the pair (`clear_preset_var1`, \
+                      `clear_preset_var2`) is not (H, L) or (L, H). While both controls are \
+                      active the two state variables take those values. When both release \
+                      with no clock edge, the second variable keeps its own value until the \
+                      next event (Liberty Reference Manual, Tables 10 and 11). The model \
+                      stores only the first variable and reads the second as its complement, \
+                      which is the held value only for (H, L) and (L, H). The message names \
+                      the cell and the pair. Fix the Liberty cell, or leave it out of the \
+                      netlist. Severity: error.",
     },
 ];
