@@ -21,11 +21,11 @@ use super::name::{Layouts, Leaf, module_names};
 use super::proc::{ProcUnit, lower_proc, register_inits, remove_dead_ops, unit as proc_unit};
 use super::split::split_cycles;
 use super::stmt::{effects, value};
-use super::{Cx, LowerOptions, file_path, location};
+use super::{BlackBox, Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
     INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
-    WIDTH_RULE,
+    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -106,10 +106,15 @@ fn function_pins(f: &Function) -> Vec<usize> {
 ///
 /// # Errors
 /// The errors of every module that fails and the notes and warnings of the run, sorted by place.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the modules, black boxes and lowered modules side by side"
+)]
 pub(crate) fn lower_modules(
     ex: &Exchange,
     opts: &LowerOptions,
     libs: Option<&LibSet>,
+    black_boxes: &[BlackBox],
     fold: &mut Fold,
     diags: &mut Vec<Diagnostic>,
     check: &dyn Fn() -> Result<(), Diagnostic>,
@@ -130,8 +135,45 @@ pub(crate) fn lower_modules(
         .iter()
         .flat_map(|m| m.insts.iter().filter_map(|i| i.module))
         .collect();
+    let mut bb_used = vec![false; black_boxes.len()];
     for (mi, md) in ex.modules.iter().enumerate() {
         check().map_err(|d| vec![d])?;
+        let is_top = ex.top.contains(&u32::try_from(mi).unwrap_or(u32::MAX));
+        // A black box is not lowered: its instances call the library cell of its entry.
+        match black_box_of(ex, md, black_boxes, &mut bb_used, is_top) {
+            Ok(None) => {}
+            Ok(Some(cell)) => {
+                let mut run = Run {
+                    ex,
+                    opts,
+                    libs,
+                    layouts: &layouts,
+                    callees: &callees,
+                    tri_below: &tri_below,
+                    exports_below: &exports_below,
+                    instantiated: true,
+                    is_top: false,
+                    ir: &mut ir,
+                    cells: &mut cells,
+                    fold: &mut *fold,
+                    diags: &mut *diags,
+                    check,
+                };
+                match run.black_box_module(md, cell) {
+                    Ok(c) => callees.push(Some(c)),
+                    Err(e) => {
+                        errors.push(e);
+                        callees.push(None);
+                    }
+                }
+                continue;
+            }
+            Err(e) => {
+                errors.push(e);
+                callees.push(None);
+                continue;
+            }
+        }
         let failed = md
             .insts
             .iter()
@@ -162,7 +204,7 @@ pub(crate) fn lower_modules(
             tri_below: &tri_below,
             exports_below: &exports_below,
             instantiated: used.contains(&u32::try_from(mi).unwrap_or(u32::MAX)),
-            is_top: ex.top.contains(&u32::try_from(mi).unwrap_or(u32::MAX)),
+            is_top,
             ir: &mut ir,
             cells: &mut cells,
             fold: &mut *fold,
@@ -181,6 +223,17 @@ pub(crate) fn lower_modules(
             }
         }
     }
+    for (b, _) in black_boxes.iter().zip(&bb_used).filter(|(_, u)| !**u) {
+        diags.push(Diagnostic::new(
+            RTL0268,
+            format!(
+                "black-box entry `{}` ({}) for cell `{}` matches no module of the design",
+                b.module,
+                param_text(&b.parameters),
+                b.cell
+            ),
+        ));
+    }
     if errors.iter().any(|d| d.severity() == Severity::Error) {
         let mut all = std::mem::take(diags);
         all.append(&mut errors);
@@ -197,6 +250,88 @@ pub(crate) fn lower_modules(
         })
         .collect();
     Ok((ir, tops))
+}
+
+/// `NAME=VALUE` pairs joined by `, `, or `no parameters`.
+fn param_text(params: &[(String, String)]) -> String {
+    if params.is_empty() {
+        return "no parameters".to_owned();
+    }
+    params
+        .iter()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The cell of the black-box entry that matches module `md`: `None` when no entry names its
+/// definition, an error when entries name it but none or several cells match, or when it is a
+/// top. Marks the entries that match in `used`.
+fn black_box_of<'b>(
+    ex: &Exchange,
+    md: &Module,
+    black_boxes: &'b [BlackBox],
+    used: &mut [bool],
+    is_top: bool,
+) -> Result<Option<&'b str>, Diagnostic> {
+    if !black_boxes.iter().any(|b| b.module == md.def) {
+        return Ok(None);
+    }
+    let at = location(ex, &md.span);
+    let value = |n: &str| md.params.iter().find(|p| p.name == n).map(|p| &p.value);
+    let mut cells: Vec<&str> = Vec::new();
+    for (k, b) in black_boxes.iter().enumerate() {
+        if b.module == md.def
+            && b.parameters
+                .iter()
+                .all(|(n, v)| value(n).is_some_and(|x| x == v))
+        {
+            if let Some(u) = used.get_mut(k) {
+                *u = true;
+            }
+            if !cells.contains(&b.cell.as_str()) {
+                cells.push(&b.cell);
+            }
+        }
+    }
+    let params: Vec<(String, String)> = md
+        .params
+        .iter()
+        .map(|p| (p.name.clone(), p.value.clone()))
+        .collect();
+    match cells.as_slice() {
+        [] => Err(Diagnostic::new(
+            RTL0266,
+            format!(
+                "module `{}` is a black box, but no black-box entry matches its parameters: {}",
+                md.def,
+                param_text(&params)
+            ),
+        )
+        .at(at)),
+        [_] if is_top => Err(Diagnostic::new(
+            RTL0269,
+            format!(
+                "module `{}` is a black box and a top module, so no instance of it can be a cell",
+                md.def
+            ),
+        )
+        .at(at)),
+        [cell] => Ok(Some(cell)),
+        more => Err(Diagnostic::new(
+            RTL0270,
+            format!(
+                "module `{}` ({}) matches black-box entries of the cells {}",
+                md.def,
+                param_text(&params),
+                more.iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .at(at)),
+    }
 }
 
 /// What the lowering of one module uses from the run.
@@ -659,6 +794,187 @@ impl Run<'_> {
             word,
             name: cell.to_owned(),
             ports,
+            tri_out: Vec::new(),
+            exports: Vec::new(),
+        };
+        self.cells.insert(cell.to_owned(), callee.clone());
+        Ok(callee)
+    }
+}
+
+impl Run<'_> {
+    /// The library module of the black box `md`: a library module of `cell` with the ports of
+    /// `md` in their order, each of the width of the port. A port `p` of one bit is the pin
+    /// `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to
+    /// `p[w-1]`, bit `k` on `p[k]` (`sc_synth` reads the pins of a library port by the same
+    /// rule). Two black boxes that name one cell share the module when their ports agree.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the ports, their pins, the checks and the library module in one place"
+    )]
+    fn black_box_module(&mut self, md: &Module, cell: &str) -> Result<Callee, Diagnostic> {
+        let at = location(self.ex, &md.span);
+        let bad = |what: String| {
+            Diagnostic::new(
+                RTL0267,
+                format!("black box `{}` as cell `{cell}`: {what}", md.def),
+            )
+            .at(at.clone())
+        };
+        // The ports with their width, from the declared type.
+        let mut ports: Vec<(String, bool, u32)> = Vec::with_capacity(md.ports.len());
+        for p in &md.ports {
+            let v = &md.vars[p.var as usize];
+            let leaves = self.layouts.leaves(self.ex, v.ty, &p.name, &v.span)?;
+            let input = match p.dir {
+                PortDir::In => true,
+                PortDir::Out => false,
+                PortDir::InOut => return Err(bad(format!("port `{}` is inout", p.name))),
+            };
+            let [leaf] = leaves.as_slice() else {
+                return Err(bad(format!(
+                    "port `{}` has an unpacked type, which has no pins",
+                    p.name
+                )));
+            };
+            ports.push((p.name.clone(), input, leaf.width));
+        }
+        if let Some(c) = self.cells.get(cell) {
+            let same = c.ports.len() == ports.len()
+                && c.ports
+                    .iter()
+                    .zip(&ports)
+                    .all(|(a, (n, i, w))| a.name == *n && a.input == *i && a.widths == [*w]);
+            if !same {
+                return Err(bad(
+                    "another black box or an instance names this cell with other ports".to_owned(),
+                ));
+            }
+            return Ok(c.clone());
+        }
+        let Some(libs) = self.libs else {
+            return Err(bad("no library set is loaded".to_owned()));
+        };
+        let Some(id) = libs.cell(cell) else {
+            return Err(bad("the loaded library set has no such cell".to_owned()));
+        };
+        let master = libs.master(id);
+        let signal =
+            |pin: &sc_db::library::MasterPin| matches!(pin.use_, PinUse::Signal | PinUse::Clock);
+        let pin_of = |name: &str| master.pins.iter().position(|p| p.name == name);
+        // The pins of each port, bit 0 first.
+        let mut pins: Vec<Vec<usize>> = Vec::with_capacity(ports.len());
+        for (name, input, width) in &ports {
+            let names: Vec<String> = if *width == 1 && pin_of(name).is_some() {
+                vec![name.clone()]
+            } else {
+                (0..*width).map(|k| format!("{name}[{k}]")).collect()
+            };
+            let mut list = Vec::with_capacity(names.len());
+            for n in &names {
+                let Some(k) = pin_of(n) else {
+                    return Err(bad(format!(
+                        "port `{name}` needs the pin `{n}`, which the cell lacks"
+                    )));
+                };
+                let pin = &master.pins[k];
+                let dir = if *input {
+                    PinDirection::Input
+                } else {
+                    PinDirection::Output
+                };
+                if !signal(pin) || pin.direction != dir {
+                    return Err(bad(format!(
+                        "the pin `{n}` of port `{name}` is not a signal {} of the cell",
+                        if *input { "input" } else { "output" }
+                    )));
+                }
+                list.push(k);
+            }
+            pins.push(list);
+        }
+        let reached: BTreeSet<usize> = pins.iter().flatten().copied().collect();
+        if let Some((_, p)) =
+            master.pins.iter().enumerate().find(|(k, p)| {
+                signal(p) && p.direction == PinDirection::Input && !reached.contains(k)
+            })
+        {
+            return Err(bad(format!(
+                "the signal input pin `{}` of the cell is reached by no port",
+                p.name
+            )));
+        }
+        let word = self.ir.add_library_module(cell)?;
+        let mut input_of_pin: BTreeMap<usize, ValueId> = BTreeMap::new();
+        for ((name, input, width), list) in ports.iter().zip(&pins) {
+            if !*input {
+                continue;
+            }
+            let op = self.ir.add_op(
+                word,
+                OpSpec::Input {
+                    name,
+                    width: *width,
+                },
+                None,
+                None,
+            )?;
+            let v = ValueId::new(self.ir.op_results(op).start);
+            for k in list {
+                input_of_pin.insert(*k, v);
+            }
+        }
+        // As for a library cell: an output depends on the inputs of its combinational arcs
+        // that do not end in the storage.
+        let storage: BTreeSet<usize> = master
+            .seq
+            .iter()
+            .filter_map(|q| q.next_state.as_ref())
+            .flat_map(function_pins)
+            .collect();
+        for ((name, input, width), list) in ports.iter().zip(&pins) {
+            if *input {
+                continue;
+            }
+            let mut deps: Vec<ValueId> = master
+                .arcs
+                .iter()
+                .filter(|a| {
+                    a.kind == ArcKind::Combinational
+                        && list.contains(&usize::from(a.to))
+                        && !storage.contains(&usize::from(a.from))
+                })
+                .filter_map(|a| input_of_pin.get(&usize::from(a.from)).copied())
+                .collect();
+            deps.sort_unstable();
+            deps.dedup();
+            self.ir.add_op(
+                word,
+                OpSpec::LibraryOutput {
+                    name,
+                    width: *width,
+                    deps: &deps,
+                },
+                None,
+                None,
+            )?;
+        }
+        let callee = Callee {
+            word,
+            name: cell.to_owned(),
+            ports: ports
+                .into_iter()
+                .map(|(name, input, width)| CPort {
+                    name,
+                    input,
+                    widths: vec![width],
+                    tri: false,
+                    en: None,
+                    why: None,
+                    data: Vec::new(),
+                    z: false,
+                })
+                .collect(),
             tri_out: Vec::new(),
             exports: Vec::new(),
         };

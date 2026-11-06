@@ -27,6 +27,7 @@ The command writes `config.mk` in the output folder with our inputs only, each w
 | `CORE_UTILIZATION` | the utilisation in percent (`50`) |
 | `CORE_ASPECT_RATIO`, `CORE_MARGIN` | aspect ratio and core margin in um of our floorplan |
 | `IO_PLACER_H`, `IO_PLACER_V` | the pin layers of our floorplan (below) |
+| `ADDITIONAL_LEFS`, `ADDITIONAL_LIBS` | a corpus variant with memory macros only: the generated LEF and Liberty views that our run used (from its `floorplan.json`), so both flows place and time the same macros; the Liberty files then count with the kit's in the check of `LIB_FILES` |
 | `CORNER` | `TC` on `asap7`, the TT Liberty files of the kit; the platform default is `BC` [@orfs-asap7-config] |
 | `GPL_KEEP_OVERFLOW` | `0`: timing-driven global placement keeps no change of its own `repair_design` calls (below) |
 | `NUM_CORES` | `--threads` (default: the physical cores of the host) |

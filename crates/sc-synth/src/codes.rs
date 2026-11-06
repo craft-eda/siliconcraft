@@ -38,8 +38,6 @@ pub const SYN0109: Code = Code::error("SYN0109");
 pub const SYN0110: Code = Code::error("SYN0110");
 /// A library module has a port that the cell has no pin for.
 pub const SYN0111: Code = Code::error("SYN0111");
-/// A port of a library module is wider than one bit.
-pub const SYN0112: Code = Code::error("SYN0112");
 /// The controls taken from the data of a register are not exact.
 pub const SYN0114: Code = Code::error("SYN0114");
 /// A register keeps its multiplexers: the check of its controls did not finish.
@@ -321,12 +319,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0111,
         summary: "a library module has a port that the cell has no pin for",
-        explanation: "A module of the Word IR stands for a library cell, and a port of the module has the name of no pin of the cell in the loaded library set. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0112,
-        summary: "a port of a library module is wider than one bit",
-        explanation: "A module of the Word IR stands for a library cell, and one of its ports is wider than one bit. A pin of a cell is one bit, and a fixed cell of the Bit IR binds one literal to each pin. The Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+        explanation: "A module of the Word IR stands for a library cell, and a port of the module has no pin of the cell in the loaded library set: a port `p` of one bit is the pin `p` or `p[0]`, and a port of `w` bits is the pins `p[0]` to `p[w-1]`. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
     },
     CodeInfo {
         code: SYN0114,

@@ -73,6 +73,20 @@ pub struct LowerOptions {
     pub unroll_limit: u64,
 }
 
+/// A module definition of the RTL that stands for a library cell: each module of definition
+/// `module` whose parameters have the values of `parameters` is not lowered, and its instances
+/// are instances of the library cell `cell` (`module::black_box_module` has the port rule).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackBox {
+    /// The name of the module definition.
+    pub module: String,
+    /// Parameter names and values, as the text that slang gives for the value. Only these
+    /// parameters are compared; the others may have any value.
+    pub parameters: Vec<(String, String)>,
+    /// The library cell.
+    pub cell: String,
+}
+
 /// The result of lowering.
 #[derive(Debug)]
 pub struct Lowered {
@@ -274,6 +288,22 @@ pub fn lower_checked(
     libs: Option<&LibSet>,
     check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_black_boxes(ex, opts, libs, &[], check)
+}
+
+/// [`lower_checked`] with black boxes: the modules that an entry of `black_boxes` matches are
+/// instances of its library cell.
+///
+/// # Errors
+/// As [`lower_checked`], and `RTL0266`, `RTL0267`, `RTL0269` and `RTL0270` for the black
+/// boxes.
+pub fn lower_black_boxes(
+    ex: &Exchange,
+    opts: &LowerOptions,
+    libs: Option<&LibSet>,
+    black_boxes: &[BlackBox],
+    check: &dyn Fn() -> Result<(), Diagnostic>,
+) -> Result<Lowered, Vec<Diagnostic>> {
     check().map_err(|d| vec![d])?;
     let mut diags = classify(ex);
     if diags.iter().any(|d| d.severity() == Severity::Error) {
@@ -290,7 +320,15 @@ pub fn lower_checked(
             stopped.replace(Some(d.clone()));
         })
     };
-    let lowered = module::lower_modules(ex, opts, libs, &mut fold, &mut diags, &module_check);
+    let lowered = module::lower_modules(
+        ex,
+        opts,
+        libs,
+        black_boxes,
+        &mut fold,
+        &mut diags,
+        &module_check,
+    );
     if let Some(d) = stopped.take() {
         return Err(vec![d]);
     }

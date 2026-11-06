@@ -463,6 +463,10 @@ struct DesignConfig {
     threads: u32,
     work_home: PathBuf,
     tools: Tools,
+    /// The LEF and Liberty files of the memory macros of a corpus variant (the views
+    /// `bench corpus pnr` generated), so both flows place and time the same macros.
+    macro_lefs: Vec<PathBuf>,
+    macro_libs: Vec<PathBuf>,
 }
 
 impl DesignConfig {
@@ -508,6 +512,26 @@ impl DesignConfig {
                 "the vertical pin layers of our floorplan",
             ),
         ];
+        let join = |v: &[PathBuf]| {
+            v.iter()
+                .map(|f| f.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        if !self.macro_lefs.is_empty() {
+            e.push((
+                "ADDITIONAL_LEFS",
+                join(&self.macro_lefs),
+                "the generated LEF views of the memory macros of our run",
+            ));
+        }
+        if !self.macro_libs.is_empty() {
+            e.push((
+                "ADDITIONAL_LIBS",
+                join(&self.macro_libs),
+                "the generated Liberty views of the memory macros of our run",
+            ));
+        }
         if let Some(c) = self.corner {
             e.push((
                 "CORNER",
@@ -851,16 +875,26 @@ fn liberty_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<Strin
 }
 
 /// Refuses a flow whose Liberty files (`LIB_FILES`) are not, by file name, the Liberty files
-/// of the kit, or whose row site (`PLACE_SITE`) is not the kit's: both flows time and place
-/// with the same library.
-fn check_library(vars: &BTreeMap<String, String>, files: &KitFiles) -> Result<()> {
+/// of the kit and the generated views of the macros (`extra`), or whose row site
+/// (`PLACE_SITE`) is not the kit's: both flows time and place with the same library.
+fn check_library(
+    vars: &BTreeMap<String, String>,
+    files: &KitFiles,
+    extra: &[PathBuf],
+) -> Result<()> {
     let orfs = liberty_names(
         vars.get("LIB_FILES")
             .map(String::as_str)
             .unwrap_or_default()
             .split_whitespace(),
     );
-    let ours = liberty_names(files.libertys.iter().filter_map(|p| p.to_str()));
+    let ours = liberty_names(
+        files
+            .libertys
+            .iter()
+            .chain(extra)
+            .filter_map(|p| p.to_str()),
+    );
     if orfs != ours {
         bail!(
             "the ORFS platform reads the Liberty files {orfs:?}, the kit {ours:?}: the flows would not time the same library"
@@ -1144,6 +1178,18 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             yosys: yosys.clone(),
             python,
         },
+        macro_lefs: job
+            .record
+            .as_ref()
+            .and_then(|r| r.macros.as_ref())
+            .map(|m| m.lefs.clone())
+            .unwrap_or_default(),
+        macro_libs: job
+            .record
+            .as_ref()
+            .and_then(|r| r.macros.as_ref())
+            .map(|m| m.libertys.clone())
+            .unwrap_or_default(),
     };
     let config = out.join("config.mk");
     std::fs::write(&config, cfg.text())?;
@@ -1205,7 +1251,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     );
     let entries = cfg.entries();
     check_ours(&vars, &entries)?;
-    check_library(&vars, &files)?;
+    check_library(&vars, &files, &cfg.macro_libs)?;
     let mut ours: BTreeSet<String> = entries.iter().map(|(n, ..)| (*n).to_owned()).collect();
     ours.extend(["FLOW_VARIANT".to_owned(), "DESIGN_CONFIG".to_owned()]);
     let env_names: Vec<String> = std::env::vars_os()
@@ -1413,7 +1459,36 @@ mod tests {
                 yosys: PathBuf::from("/t/yosys"),
                 python: PathBuf::from("/t/python3"),
             },
+            macro_lefs: Vec::new(),
+            macro_libs: Vec::new(),
         }
+    }
+
+    /// The views of the macros go to ORFS, and its Liberty list must then hold them.
+    #[test]
+    fn macro_views_are_additional_files() {
+        let mut c = config(Kit::Sky130);
+        c.macro_lefs = vec![PathBuf::from("/v/m.lef"), PathBuf::from("/v/n.lef")];
+        c.macro_libs = vec![PathBuf::from("/v/m.lib"), PathBuf::from("/v/n.lib")];
+        let t = c.text();
+        assert!(
+            t.contains("export ADDITIONAL_LEFS = /v/m.lef /v/n.lef\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("export ADDITIONAL_LIBS = /v/m.lib /v/n.lib\n"),
+            "{t}"
+        );
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "LIB_FILES".to_owned(),
+            "/p/hd.lib /v/m.lib /v/n.lib".to_owned(),
+        );
+        vars.insert("PLACE_SITE".to_owned(), "unithd".to_owned());
+        check_library(&vars, &files(), &c.macro_libs).unwrap();
+        let e = check_library(&vars, &files(), &[]).unwrap_err().to_string();
+        assert!(e.contains("would not time the same library"), "{e}");
+        assert!(!config(Kit::Sky130).text().contains("ADDITIONAL_"));
     }
 
     /// Every input lands on its ORFS variable; a mutation that writes the utilisation as a
@@ -1705,17 +1780,17 @@ mod tests {
     #[test]
     fn the_platform_library_must_be_the_kits() {
         let vars = parse_vars(VARS);
-        check_library(&vars, &files()).unwrap();
+        check_library(&vars, &files(), &[]).unwrap();
         let mut other = files();
         other.libertys = vec![PathBuf::from("/k/ff.lib")];
-        let e = check_library(&vars, &other).unwrap_err().to_string();
+        let e = check_library(&vars, &other, &[]).unwrap_err().to_string();
         assert!(
             e.contains("Liberty files {\"hd.lib\"}, the kit {\"ff.lib\"}"),
             "{e}"
         );
         let mut other = files();
         other.site = "core".to_owned();
-        let e = check_library(&vars, &other).unwrap_err().to_string();
+        let e = check_library(&vars, &other, &[]).unwrap_err().to_string();
         assert!(e.contains("site `unithd`, the kit on `core`"), "{e}");
     }
 

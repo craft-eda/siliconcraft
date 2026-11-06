@@ -84,6 +84,16 @@ fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
 /// The whole flow text: the front steps of `job` (the library at `sclib`) and the steps of
 /// `bench/flows/synth-area.toml`.
 pub(crate) fn flow_text(job: &Job, sclibs: &[PathBuf], steps: &str) -> Result<String> {
+    flow_text_with(job, sclibs, steps, None)
+}
+
+/// [`flow_text`] with the `black_boxes` param of `synth.elaborate`, when given.
+pub(crate) fn flow_text_with(
+    job: &Job,
+    sclibs: &[PathBuf],
+    steps: &str,
+    black_boxes: Option<&serde_json::Value>,
+) -> Result<String> {
     let paths = |v: &[PathBuf]| -> Vec<String> {
         v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
     };
@@ -96,7 +106,10 @@ pub(crate) fn flow_text(job: &Job, sclibs: &[PathBuf], steps: &str) -> Result<St
         "roots": job.roots,
         "compilation_unit": job.unit,
     });
-    let elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
+    let mut elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
+    if let Some(b) = black_boxes {
+        elaborate["black_boxes"] = b.clone();
+    }
     let mut text = String::new();
     text += &step_text("load", "lib.load", &load)?;
     text.push('\n');

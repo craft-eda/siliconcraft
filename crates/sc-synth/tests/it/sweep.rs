@@ -56,6 +56,7 @@ fn run(ir: BitIr) -> (Result<(), Diagnostic>, BitSubject, RemoveUnread) {
     let mut s = BitSubject {
         ir,
         regions: DpRegionTable::default(),
+        libs: None,
     };
     let mut pass = RemoveUnread::default();
     let r = run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).map(|_| ());
@@ -275,6 +276,7 @@ fn subject(ir: BitIr) -> BitSubject {
     BitSubject {
         ir,
         regions: DpRegionTable::default(),
+        libs: None,
     }
 }
 

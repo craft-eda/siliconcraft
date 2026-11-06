@@ -166,7 +166,7 @@ pub(crate) struct Lowerer<'a> {
 /// All the diagnostics, notes included, when any is an error: `SYN0101` for an op that has no
 /// lowering, `SYN0103` and `SYN0105` for tri-state drivers, `SYN0106` for an instance of a
 /// module with a tri-state port, `SYN0107` for ops that cannot be ordered, `SYN0108`,
-/// `SYN0111` and `SYN0112` for a library module that does not match the library, and the
+/// `SYN0111` for a library module that does not match the library, and the
 /// builder errors of the Bit IR.
 pub fn lower(
     word: &WordIr,

@@ -107,6 +107,40 @@ pub(crate) struct Options {
     pub threads: Option<u32>,
     pub timeout_s: Option<u64>,
     pub mem_cap_gib: Option<u64>,
+    /// The folder of the generated macro views (`--macros`).
+    pub macros: Option<PathBuf>,
+}
+
+/// The views of the memory macros in `dir`: per `<name>.sclib`, sorted by name, the library and
+/// its `<name>.lef` and `<name>.lib`; a missing file is an error.
+fn macro_views(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_suffix(".sclib").map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        bail!("{} holds no `.sclib` view", dir.display());
+    }
+    let (mut sclibs, mut lefs, mut libs) = (Vec::new(), Vec::new(), Vec::new());
+    for n in names {
+        for (ext, list) in [
+            ("sclib", &mut sclibs),
+            ("lef", &mut lefs),
+            ("lib", &mut libs),
+        ] {
+            let f = dir.join(format!("{n}.{ext}"));
+            if !f.is_file() {
+                bail!("{} does not exist", f.display());
+            }
+            list.push(f);
+        }
+    }
+    Ok((sclibs, lefs, libs))
 }
 
 /// A placement to score.
@@ -2007,10 +2041,20 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
 
     let sc = crate::ref_designs::sc_binary(root)?;
-    let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    // The views of the macros join the kit: their libraries for `sc`, their LEF and Liberty
+    // files for `OpenROAD`, their areas for the counts.
+    let mut macro_lefs = Vec::new();
+    if let Some(dir) = &o.macros {
+        let (sclibs, lefs, libs) = macro_views(dir)?;
+        kit.sclibs.extend(sclibs);
+        kit.libertys.extend(libs);
+        macro_lefs = lefs;
+    }
     let mut openroad = openroad;
     if let Some(env) = &mut openroad {
         env.files.libertys.clone_from(&kit.libertys);
+        env.files.lefs.extend(macro_lefs.iter().cloned());
     }
     let lib = liberty_files_cells(&kit.libertys)?;
     let buffers = buffer_cells(&kit.libertys)?;
@@ -2171,6 +2215,31 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macro_views_come_in_triples_sorted_by_name() {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["b", "a"] {
+            for ext in ["sclib", "lef", "lib"] {
+                std::fs::write(d.path().join(format!("{n}.{ext}")), "").unwrap();
+            }
+        }
+        let (sclibs, lefs, libs) = macro_views(d.path()).unwrap();
+        let names = |v: &[PathBuf]| {
+            v.iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&sclibs), ["a.sclib", "b.sclib"]);
+        assert_eq!(names(&lefs), ["a.lef", "b.lef"]);
+        assert_eq!(names(&libs), ["a.lib", "b.lib"]);
+        std::fs::remove_file(d.path().join("b.lib")).unwrap();
+        let e = macro_views(d.path()).unwrap_err().to_string();
+        assert!(e.ends_with("b.lib does not exist"), "{e}");
+        let empty = tempfile::tempdir().unwrap();
+        let e = macro_views(empty.path()).unwrap_err().to_string();
+        assert!(e.contains("holds no `.sclib` view"), "{e}");
+    }
 
     #[test]
     fn a_placement_is_named_by_its_option_or_its_file() {

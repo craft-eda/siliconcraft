@@ -9,7 +9,10 @@ use std::fmt::Display;
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::DpRegionId;
+use sc_core::id::LibCellId;
 use sc_db::DpRegionTable;
+use sc_db::LibSet;
+use sc_db::library::{ArcKind, FnVar, Function, Master};
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
@@ -63,7 +66,21 @@ enum Obj {
 /// they can hide a loop in a module that is part of the recursion, and never invent one.
 #[must_use]
 pub fn verify(ir: &BitIr, dp_regions: &DpRegionTable) -> Report {
+    verify_with(ir, dp_regions, None)
+}
+
+/// [`verify`] with the library set of the fixed cells. With it, an output of a fixed cell reads
+/// only the inputs of its combinational arcs that do not end in the storage of the cell (the
+/// pins of a `next_state` function), the rule by which the frontend gives a library output its
+/// dependencies; a cell with only clocked arcs, such as a memory, reads none, so a path from
+/// its output back to its input is no loop. Without it, and for a cell the set does not have,
+/// an output reads every input.
+#[must_use]
+pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>) -> Report {
     let mut v = Verifier::new(ir);
+    if let Some(libs) = libs {
+        v.comb = comb_inputs(ir, libs);
+    }
     v.nodes();
     v.seq_rows();
     v.seq_names();
@@ -147,6 +164,58 @@ struct Verifier<'a> {
     has_tri: Vec<bool>,
     /// Per port row: the input index of an input port.
     in_index: Vec<u32>,
+    /// Per library cell of a fixed cell, per master pin: the master input pins that reach it
+    /// through a combinational arc (`verify_with`); empty without a library set.
+    comb: BTreeMap<u32, Vec<Vec<u16>>>,
+}
+
+/// The pins that a combinational arc of `master` reads, per pin, without the arcs from a pin
+/// of the storage.
+fn master_comb(master: &Master) -> Vec<Vec<u16>> {
+    let storage: BTreeSet<u16> = master
+        .seq
+        .iter()
+        .filter_map(|q| q.next_state.as_ref())
+        .flat_map(|f| {
+            let vars: &[FnVar] = match f {
+                Function::TruthTable { vars, .. } => vars,
+                Function::Aig(aig) => &aig.vars,
+            };
+            vars.iter()
+                .filter_map(|v| match v {
+                    FnVar::Pin(p) => Some(*p),
+                    FnVar::State(_) => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut out = vec![Vec::new(); master.pins.len()];
+    for a in &master.arcs {
+        if a.kind == ArcKind::Combinational
+            && !storage.contains(&a.from)
+            && let Some(list) = out.get_mut(usize::from(a.to))
+            && !list.contains(&a.from)
+        {
+            list.push(a.from);
+        }
+    }
+    out
+}
+
+/// [`master_comb`] of the library cell of every fixed cell row that `libs` has.
+fn comb_inputs(ir: &BitIr, libs: &LibSet) -> BTreeMap<u32, Vec<Vec<u16>>> {
+    let mut out = BTreeMap::new();
+    for i in 0..ir.cells.libcell.len() {
+        if *ir.cells.kind.get(i) != CellKind::Fixed {
+            continue;
+        }
+        let id = *ir.cells.libcell.get(i);
+        if out.contains_key(&id) || id >= libs.cell_count() {
+            continue;
+        }
+        out.insert(id, master_comb(libs.master(LibCellId::new(id))));
+    }
+    out
 }
 
 impl<'a> Verifier<'a> {
@@ -159,6 +228,7 @@ impl<'a> Verifier<'a> {
             outs: vec![Vec::new(); mods],
             has_tri: vec![false; mods],
             in_index: vec![0; ir.ports.dir.len() as usize],
+            comb: BTreeMap::new(),
         };
         for p in 0..ir.ports.dir.len() {
             let m = *ir.ports.module.get(p) as usize;
@@ -997,7 +1067,8 @@ impl Loops {
     }
 
     /// Appends the nodes that `n` reads through logic to `out`. A flop and a latch read
-    /// nothing, a clock gate reads its clock, a cell reads every input, an instance reads by
+    /// nothing, a clock gate reads its clock, a cell reads every input (a fixed cell with a
+    /// library set: the inputs of its combinational arcs to the output), an instance reads by
     /// the callee summary.
     fn deps(&self, v: &Verifier<'_>, n: u32, out: &mut Vec<u32>) {
         let ir = v.ir;
@@ -1018,8 +1089,19 @@ impl Loops {
                     && *ir.cells.alive.get(f0)
                     && let Some(range) = pin_range(*ir.cells.pins.get(f0), ir.cells.pin_lit.len())
                 {
-                    for i in range {
-                        Self::dep(v, module, *ir.cells.pin_lit.get(i), out);
+                    // With the library set, the inputs of the combinational arcs to this
+                    // output only; the master pins of the inputs follow them in order.
+                    let reads = v.comb.get(ir.cells.libcell.get(f0)).and_then(|comb| {
+                        let (ins, outs) = ir.cell_master_pins(CellId::new(f0));
+                        let to = *outs.get(f1 as usize)?;
+                        let from = comb.get(usize::from(to))?;
+                        (ins.len() == range.len())
+                            .then(|| ins.iter().map(|p| from.contains(p)).collect::<Vec<bool>>())
+                    });
+                    for (k, i) in range.enumerate() {
+                        if reads.as_ref().is_none_or(|r| r[k]) {
+                            Self::dep(v, module, *ir.cells.pin_lit.get(i), out);
+                        }
                     }
                 }
             }

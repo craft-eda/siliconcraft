@@ -47,7 +47,7 @@ pub enum Ports {
 }
 
 /// One macro of a spec.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MacroSpec {
     /// The cell name: the LEF `MACRO` and the Liberty `cell`.
@@ -63,8 +63,89 @@ pub struct MacroSpec {
     pub mux: Option<u32>,
     /// The ports.
     pub ports: Ports,
-    /// Bits per write mask lane; 0 for a memory without a write mask.
+    /// Bits per write mask lane; 0 for a memory without a write mask. When it does not divide
+    /// `bits`, the last lane holds the bits that remain.
     pub write_mask: u32,
+    /// The names of the pins of port 0, for a `1rw` memory whose instances name them so.
+    /// Without it the pins have the `OpenRAM` names (`clk0`, `csb0`, `web0`, `addr0`, `din0`,
+    /// `dout0`, `wmask0`).
+    #[serde(default)]
+    pub pin_names: Option<PinNames>,
+}
+
+/// The pin names of port 0 of a `1rw` memory. The views carry no logic function, so the
+/// active level of a pin (`csb0` is active low, a select named here may be active high) is
+/// not in them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinNames {
+    /// The clock (`clk0`).
+    pub clk: String,
+    /// The chip select (`csb0`).
+    pub select: String,
+    /// The write enable (`web0`).
+    pub write_enable: String,
+    /// The address bus (`addr0`).
+    pub addr: String,
+    /// The write data bus (`din0`).
+    pub din: String,
+    /// The read data bus (`dout0`).
+    pub dout: String,
+    /// The write mask bus (`wmask0`), needed when `write_mask` is not 0.
+    #[serde(default)]
+    pub wmask: Option<String>,
+    /// More input pins on the edge of the clock, with the input capacitance of the profile and
+    /// no timing arc: inputs of the instances that the memory does not use, such as a reset.
+    #[serde(default)]
+    pub extra_inputs: Vec<String>,
+}
+
+/// The write mask lanes: `bits / write_mask` rounded up, 0 without a write mask.
+fn mask_lanes(spec: &MacroSpec) -> u32 {
+    if spec.write_mask == 0 {
+        0
+    } else {
+        spec.bits.div_ceil(spec.write_mask)
+    }
+}
+
+/// The names that the views use, from the spec.
+struct Names {
+    clk: String,
+    select: String,
+    write_enable: String,
+    addr: String,
+    din: String,
+    dout: String,
+    wmask: String,
+    extra_inputs: Vec<String>,
+}
+
+impl Names {
+    fn of(spec: &MacroSpec) -> Names {
+        match &spec.pin_names {
+            Some(p) => Names {
+                clk: p.clk.clone(),
+                select: p.select.clone(),
+                write_enable: p.write_enable.clone(),
+                addr: p.addr.clone(),
+                din: p.din.clone(),
+                dout: p.dout.clone(),
+                wmask: p.wmask.clone().unwrap_or_default(),
+                extra_inputs: p.extra_inputs.clone(),
+            },
+            None => Names {
+                clk: "clk0".to_owned(),
+                select: "csb0".to_owned(),
+                write_enable: "web0".to_owned(),
+                addr: "addr0".to_owned(),
+                din: "din0".to_owned(),
+                dout: "dout0".to_owned(),
+                wmask: "wmask0".to_owned(),
+                extra_inputs: Vec::new(),
+            },
+        }
+    }
 }
 
 /// What the generator needs from the technology LEF.
@@ -180,6 +261,52 @@ fn default_mux(words: u32, bits: u32, max_aspect: f64) -> u32 {
     mux
 }
 
+/// The first name that `names` holds twice, in name order.
+pub fn first_repeat<'a>(names: &[&'a str]) -> Option<&'a str> {
+    let mut sorted = names.to_vec();
+    sorted.sort_unstable();
+    sorted.windows(2).find_map(|w| match w {
+        [a, b] if a == b => Some(*a),
+        _ => None,
+    })
+}
+
+/// Checks the pin names of a spec: a `1rw` memory, `wmask` exactly when there is a write mask,
+/// identifiers, no name twice.
+fn check_pin_names(spec: &MacroSpec) -> Result<()> {
+    let n = &spec.name;
+    if let Some(pn) = &spec.pin_names {
+        if spec.ports != Ports::OneRw {
+            bail!("{n}: pin_names is only for a 1rw memory");
+        }
+        if spec.write_mask != 0 && pn.wmask.is_none() {
+            bail!("{n}: pin_names needs wmask for a memory with a write mask");
+        }
+        if spec.write_mask == 0 && pn.wmask.is_some() {
+            bail!("{n}: pin_names has wmask for a memory without a write mask");
+        }
+        let mut all: Vec<&str> = vec![
+            &pn.clk,
+            &pn.select,
+            &pn.write_enable,
+            &pn.addr,
+            &pn.din,
+            &pn.dout,
+        ];
+        all.extend(pn.wmask.as_deref());
+        all.extend(pn.extra_inputs.iter().map(String::as_str));
+        for name in &all {
+            if !is_identifier(name) {
+                bail!("{n}: pin name `{name}` is not an identifier");
+            }
+        }
+        if let Some(name) = first_repeat(&all) {
+            bail!("{n}: pin name `{name}` is given twice");
+        }
+    }
+    Ok(())
+}
+
 /// Checks a macro spec and fills in the mux.
 fn resolve(spec: &MacroSpec, p: &Profile, force: bool) -> Result<(u32, Vec<String>)> {
     let mut warnings = Vec::new();
@@ -198,15 +325,14 @@ fn resolve(spec: &MacroSpec, p: &Profile, force: bool) -> Result<(u32, Vec<Strin
     if spec.bits == 0 || spec.bits > 4096 {
         bail!("{n}: bits is {}, it must be between 1 and 4096", spec.bits);
     }
-    if spec.write_mask != 0
-        && (spec.write_mask > spec.bits || !spec.bits.is_multiple_of(spec.write_mask))
-    {
+    if spec.write_mask != 0 && spec.write_mask > spec.bits {
         bail!(
-            "{n}: write_mask is {}, it must be 0 or divide bits ({})",
+            "{n}: write_mask is {}, it must be 0 or at most bits ({})",
             spec.write_mask,
             spec.bits
         );
     }
+    check_pin_names(spec)?;
     let mux = if let Some(m) = spec.mux {
         if m == 0 || !m.is_power_of_two() || !spec.words.is_multiple_of(m) {
             bail!(
@@ -337,16 +463,18 @@ fn pin_groups(spec: &MacroSpec) -> Vec<(Side, Vec<(String, bool)>)> {
     let bus = |base: &str, n: u32, out: bool| -> Vec<(String, bool)> {
         (0..n).map(|i| (format!("{base}[{i}]"), out)).collect()
     };
-    let nmask = spec.bits.checked_div(spec.write_mask).unwrap_or(0);
-    let mut bottom = bus("din0", spec.bits, false);
-    bottom.extend(bus("wmask0", nmask, false));
-    bottom.extend(bus("dout0", spec.bits, true));
+    let nmask = mask_lanes(spec);
+    let names = Names::of(spec);
+    let mut bottom = bus(&names.din, spec.bits, false);
+    bottom.extend(bus(&names.wmask, nmask, false));
+    bottom.extend(bus(&names.dout, spec.bits, true));
     let mut left = vec![
-        ("csb0".to_owned(), false),
-        ("web0".to_owned(), false),
-        ("clk0".to_owned(), false),
+        (names.select.clone(), false),
+        (names.write_enable.clone(), false),
+        (names.clk.clone(), false),
     ];
-    left.extend(bus("addr0", abits, false));
+    left.extend(names.extra_inputs.iter().map(|e| (e.clone(), false)));
+    left.extend(bus(&names.addr, abits, false));
     let mut groups = vec![(Side::Bottom, bottom), (Side::Left, left)];
     if spec.ports == Ports::OneRwOneR {
         groups.push((Side::Top, bus("dout1", spec.bits, true)));
@@ -440,6 +568,24 @@ fn content_hash(spec: &MacroSpec, mux: u32, ports: &str) -> String {
         )
         .as_bytes(),
     );
+    // The default names add nothing, so the views of a spec without `pin_names` keep their
+    // hash.
+    if let Some(p) = &spec.pin_names {
+        h.update(
+            format!(
+                "|{}|{}|{}|{}|{}|{}|{}|{}",
+                p.clk,
+                p.select,
+                p.write_enable,
+                p.addr,
+                p.din,
+                p.dout,
+                p.wmask.as_deref().unwrap_or(""),
+                p.extra_inputs.join(",")
+            )
+            .as_bytes(),
+        );
+    }
     h.finalize().iter().take(8).fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
@@ -668,7 +814,7 @@ fn timing(
 )]
 fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: &str) -> String {
     let t = &p.timing;
-    let nmask = spec.bits.checked_div(spec.write_mask).unwrap_or(0);
+    let nmask = mask_lanes(spec);
     let abits = spec.words.ilog2();
     let area = format!("{}.{:06}", (w * h) / 1_000_000, (w * h) % 1_000_000);
     let area = area.trim_end_matches('0').trim_end_matches('.').to_owned();
@@ -818,15 +964,23 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         }
         o.close();
     };
-    input_bus(&mut o, "din0", "data", spec.bits, "clk0");
-    output_bus(&mut o, "dout0", "clk0");
-    input_bus(&mut o, "addr0", "addr", abits, "clk0");
+    let names = Names::of(spec);
+    let clk = names.clk.as_str();
+    input_bus(&mut o, &names.din, "data", spec.bits, clk);
+    output_bus(&mut o, &names.dout, clk);
+    input_bus(&mut o, &names.addr, "addr", abits, clk);
     if nmask > 0 {
-        input_bus(&mut o, "wmask0", "wmask", nmask, "clk0");
+        input_bus(&mut o, &names.wmask, "wmask", nmask, clk);
     }
-    input_pin(&mut o, "csb0", "clk0");
-    input_pin(&mut o, "web0", "clk0");
-    clock_pin(&mut o, "clk0");
+    input_pin(&mut o, &names.select, clk);
+    input_pin(&mut o, &names.write_enable, clk);
+    for e in &names.extra_inputs {
+        o.open(&format!("pin ({e})"));
+        o.attr("direction", "input");
+        o.attr("capacitance", &cap);
+        o.close();
+    }
+    clock_pin(&mut o, clk);
     if spec.ports == Ports::OneRwOneR {
         output_bus(&mut o, "dout1", "clk1");
         input_bus(&mut o, "addr1", "addr", abits, "clk1");
@@ -859,7 +1013,96 @@ mod tests {
             mux: None,
             ports: Ports::OneRwOneR,
             write_mask: 8,
+            pin_names: None,
         }
+    }
+
+    fn tc_names() -> PinNames {
+        PinNames {
+            clk: "clk_i".to_owned(),
+            select: "req_i".to_owned(),
+            write_enable: "we_i".to_owned(),
+            addr: "addr_i".to_owned(),
+            din: "wdata_i".to_owned(),
+            dout: "rdata_o".to_owned(),
+            wmask: Some("be_i".to_owned()),
+            extra_inputs: vec!["rst_ni".to_owned()],
+        }
+    }
+
+    #[test]
+    fn pin_names_rename_every_pin_and_keep_the_geometry() {
+        let p = Profile::builtin();
+        let mut a = spec(256, 32);
+        a.ports = Ports::OneRw;
+        let mut b = a.clone();
+        b.pin_names = Some(tc_names());
+        let va = generate(&a, &p, &tech(), false).unwrap();
+        let vb = generate(&b, &p, &tech(), false).unwrap();
+        for (old, new) in [
+            ("din0", "wdata_i"),
+            ("dout0", "rdata_o"),
+            ("addr0", "addr_i"),
+            ("wmask0", "be_i"),
+            ("csb0", "req_i"),
+            ("web0", "we_i"),
+            ("clk0", "clk_i"),
+        ] {
+            assert!(!vb.lef.contains(old) && !vb.lib.contains(old), "{old}");
+            assert!(vb.lef.contains(&format!("PIN {new}")), "{new}");
+            assert!(va.lef.contains(&format!("PIN {old}")), "{old}");
+        }
+        assert!(vb.lib.contains("related_pin : \"clk_i\""));
+        assert!(vb.lib.contains("bus (be_i)"));
+        // The extra input is a pin with a capacitance and no timing group.
+        let at = vb.lib.find("pin (rst_ni)").unwrap();
+        let group = &vb.lib[at..at + vb.lib[at..].find('}').unwrap()];
+        assert!(
+            group.contains("capacitance") && !group.contains("timing"),
+            "{group}"
+        );
+        assert!(vb.lef.contains("PIN rst_ni"));
+        // The size is the same; the summary counts the one more pin.
+        let size = |lef: &str| lef.lines().find(|l| l.contains("SIZE")).map(str::to_owned);
+        assert_eq!(size(&va.lef), size(&vb.lef));
+    }
+
+    #[test]
+    fn a_last_partial_lane_counts() {
+        let mut s = spec(256, 45);
+        s.ports = Ports::OneRw;
+        assert_eq!(mask_lanes(&s), 6);
+        let v = generate(&s, &Profile::builtin(), &tech(), false).unwrap();
+        assert!(v.lef.contains("PIN wmask0[5]") && !v.lef.contains("PIN wmask0[6]"));
+        s.write_mask = 0;
+        assert_eq!(mask_lanes(&s), 0);
+    }
+
+    #[test]
+    fn pin_names_are_checked() {
+        let p = Profile::builtin();
+        let mut s = spec(256, 32);
+        s.pin_names = Some(tc_names());
+        let e = resolve(&s, &p, false).unwrap_err().to_string();
+        assert!(e.contains("only for a 1rw memory"), "{e}");
+        s.ports = Ports::OneRw;
+        let mut n = tc_names();
+        n.wmask = None;
+        s.pin_names = Some(n);
+        let e = resolve(&s, &p, false).unwrap_err().to_string();
+        assert!(e.contains("needs wmask"), "{e}");
+        s.write_mask = 0;
+        let mut n = tc_names();
+        n.extra_inputs = vec!["clk_i".to_owned()];
+        n.wmask = None;
+        s.pin_names = Some(n);
+        let e = resolve(&s, &p, false).unwrap_err().to_string();
+        assert!(e.contains("`clk_i` is given twice"), "{e}");
+        let mut n = tc_names();
+        n.wmask = Some("be_i".to_owned());
+        s.pin_names = Some(n);
+        let e = resolve(&s, &p, false).unwrap_err().to_string();
+        assert!(e.contains("has wmask for a memory without"), "{e}");
     }
 
     #[test]
@@ -903,9 +1146,9 @@ mod tests {
         let e = resolve(&s, &p, false).unwrap_err().to_string();
         assert!(e.contains("words is 100"), "{e}");
         s = spec(256, 8);
-        s.write_mask = 3;
+        s.write_mask = 9;
         let e = resolve(&s, &p, false).unwrap_err().to_string();
-        assert!(e.contains("write_mask is 3"), "{e}");
+        assert!(e.contains("write_mask is 9"), "{e}");
         s = spec(256, 8);
         s.mux = Some(3);
         let e = resolve(&s, &p, false).unwrap_err().to_string();

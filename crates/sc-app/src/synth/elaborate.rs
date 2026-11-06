@@ -5,9 +5,9 @@ use std::sync::Arc;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
-use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use sc_frontend::codes::{BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
 use sc_frontend::elab_bundle::ElabBundle;
-use sc_frontend::lower::{LowerOptions, lower_checked};
+use sc_frontend::lower::{BlackBox, LowerOptions, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
@@ -34,6 +34,26 @@ pub struct ElaborateParams {
     /// Parameter overrides of the top modules, each `NAME=VALUE`.
     #[serde(default)]
     pub parameters: Vec<String>,
+    /// Module definitions of the RTL that stand for library cells. A module that an entry
+    /// matches is not lowered, and each of its instances is an instance of the cell.
+    #[serde(default)]
+    pub black_boxes: Vec<BlackBoxParam>,
+}
+
+/// One entry of `black_boxes` of `synth.elaborate`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(Clone))]
+pub struct BlackBoxParam {
+    /// The name of the module definition.
+    pub module: String,
+    /// The parameter values that a module must have to match, each `NAME=VALUE` with the
+    /// value as slang prints it (`256`, `"none"`). The parameters not listed may have any
+    /// value.
+    #[serde(default)]
+    pub parameters: Vec<String>,
+    /// The library cell of the instances.
+    pub cell: String,
 }
 
 /// The output of `synth.elaborate`.
@@ -65,6 +85,7 @@ impl Command<Ctx> for ElaborateCmd {
         .with_description(
             "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
+            `black_boxes` makes modules that the RTL defines stand for library cells, such as the empty module of a memory macro. An entry names a module definition, the parameter values a module must have (`NAME=VALUE`, the value as slang prints it, only the listed parameters compared) and the cell. A module that an entry matches is not lowered and each of its instances is an instance of the cell: a port `p` of one bit is the pin `p` (or `p[0]` when the cell has no pin `p`), and a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`RTL0267` when a port does not fit). A module of a named definition that no entry matches is `RTL0266`, with all its parameter values in the message; an entry that matches nothing is the warning `RTL0268`; a black box that is a top is `RTL0269`; a module that entries of two cells match is `RTL0270`; a malformed entry is `RTL0011`.\n\n\
             Five knobs give slang the options that synthesis flows rely on. Three are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
             After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). Then a hold that the data of a register already makes is removed: a hold multiplexer on top of the data, or the enable, when the data is the register itself on every bit wherever the hold does not load, as a memory written by rows under the same condition as its load enable is. That is proved per register over the atoms of the selects, run by run of bits, with the same bounds, and the register is checked again after the change (`SYN0117` for a difference, `SYN0119` for a model of the proof that is not one); a register whose proof does not finish keeps the hold (note `SYN0118`). The metrics `synth.elaborate.controls.*` count what it did.\n\n\
             On success the design holds the Word IR (`word`), a frozen copy of it (`word.golden`) and the request that was sent to the worker (`slang.bundle`), all set in one step. `equiv.frontend` checks the frozen copy against the RTL by running the worker on that recorded request. Only this command writes the copy. Running the command again replaces both.\n\n\
@@ -91,7 +112,7 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["rtl.read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0011", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -99,7 +120,13 @@ params = { top = ["mac4"] }
             contract("synth.elaborate").provides,
             contract("synth.elaborate").invalidates,
         )
-        .with_plain_strings(&["top", "parameters"])
+        .with_plain_strings(&[
+            "top",
+            "parameters",
+            "black_boxes[].module",
+            "black_boxes[].parameters",
+            "black_boxes[].cell",
+        ])
     }
 
     fn run(&self, ctx: &mut Ctx, p: ElaborateParams) -> Result<Elaborated, Diagnostic> {
@@ -113,20 +140,8 @@ params = { top = ["mac4"] }
                 },
             ));
         }
-        let mut params = Vec::new();
-        for o in &p.parameters {
-            match o.split_once('=') {
-                Some((n, v)) if is_identifier(n) => params.push((n.to_owned(), v.to_owned())),
-                _ => {
-                    return Err(Diagnostic::new(
-                        PARAM_OVERRIDE,
-                        format!(
-                            "parameter override `{o}` is not `NAME=VALUE` with an identifier as NAME"
-                        ),
-                    ));
-                }
-            }
-        }
+        let params = name_values(&p.parameters, "parameter override", PARAM_OVERRIDE)?;
+        let black_boxes = black_boxes(&p.black_boxes)?;
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let Some(rtl) = design.ext::<Rtl>(&RTL) else {
@@ -144,7 +159,7 @@ params = { top = ["mac4"] }
             Err(d) => return Err(fail(ctx, d, "elaborating")),
         };
         let job = ctx.env.job.clone();
-        finish(ctx, done, &bundle, &|| job.check())
+        finish(ctx, done, &bundle, &black_boxes, &|| job.check())
     }
 }
 
@@ -155,6 +170,7 @@ fn finish(
     ctx: &mut Ctx,
     done: slang::Elaborated,
     bundle: &[u8],
+    black_boxes: &[BlackBox],
     check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<Elaborated, Diagnostic> {
     let snap = ctx.db.snapshot();
@@ -163,7 +179,13 @@ fn finish(
     let word = WordKnobs::from_values(&ctx.env.knobs)?;
     let onehot = u64::try_from(word.onehot_conflicts).unwrap_or(0);
     let mut diags = done.diags;
-    let lowered = match lower_checked(&done.exchange, &opts, design.libs.as_deref(), check) {
+    let lowered = match lower_black_boxes(
+        &done.exchange,
+        &opts,
+        design.libs.as_deref(),
+        black_boxes,
+        check,
+    ) {
         Ok(l) => l,
         Err(mut d) => {
             // A cancel is the only diagnostic of the lowering, and the worker's are no error.
@@ -257,6 +279,49 @@ fn finish(
     Ok(out)
 }
 
+/// The black boxes of the param, checked (`RTL0011`).
+fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
+    let mut out = Vec::with_capacity(list.len());
+    for b in list {
+        if !is_identifier(&b.module) || b.cell.is_empty() {
+            return Err(Diagnostic::new(
+                BLACK_BOX_ENTRY,
+                format!(
+                    "black-box entry `{}` for cell `{}` needs a module that is an identifier and a cell name",
+                    b.module, b.cell
+                ),
+            ));
+        }
+        out.push(BlackBox {
+            module: b.module.clone(),
+            parameters: name_values(&b.parameters, "black-box parameter", BLACK_BOX_ENTRY)?,
+            cell: b.cell.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// The pairs of `NAME=VALUE` texts; `what` names them in the error.
+fn name_values(
+    texts: &[String],
+    what: &str,
+    code: sc_api::diag::Code,
+) -> Result<Vec<(String, String)>, Diagnostic> {
+    let mut out = Vec::with_capacity(texts.len());
+    for o in texts {
+        match o.split_once('=') {
+            Some((n, v)) if is_identifier(n) => out.push((n.to_owned(), v.to_owned())),
+            _ => {
+                return Err(Diagnostic::new(
+                    code,
+                    format!("{what} `{o}` is not `NAME=VALUE` with an identifier as NAME"),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_$]*`.
 fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
@@ -313,6 +378,56 @@ mod tests {
     }
 
     #[test]
+    fn black_box_entries_are_checked_and_reach_the_lowering() {
+        let entry = |module: &str, parameters: &[&str], cell: &str| BlackBoxParam {
+            module: module.to_owned(),
+            parameters: parameters.iter().map(|p| (*p).to_owned()).collect(),
+            cell: cell.to_owned(),
+        };
+        let ok = black_boxes(&[entry("a", &["N=4", "S=\"x=y\""], "MEM")]).unwrap();
+        assert_eq!(
+            ok,
+            [BlackBox {
+                module: "a".to_owned(),
+                parameters: vec![
+                    ("N".to_owned(), "4".to_owned()),
+                    ("S".to_owned(), "\"x=y\"".to_owned())
+                ],
+                cell: "MEM".to_owned(),
+            }]
+        );
+        for (bad, msg) in [
+            (
+                entry("1a", &[], "MEM"),
+                "black-box entry `1a` for cell `MEM` needs a module that is an identifier and a cell name",
+            ),
+            (
+                entry("a", &[], ""),
+                "black-box entry `a` for cell `` needs a module that is an identifier and a cell name",
+            ),
+            (
+                entry("a", &["N"], "MEM"),
+                "black-box parameter `N` is not `NAME=VALUE` with an identifier as NAME",
+            ),
+        ] {
+            let d = black_boxes(&[bad]).unwrap_err();
+            assert_eq!((d.code().as_str(), d.message.as_str()), ("RTL0011", msg));
+        }
+        // The entries reach the lowering: `a` is a black box whose module has no parameter
+        // `N` (`RTL0266`); nothing is committed.
+        let mut c = ctx();
+        let d = finish(&mut c, done(), b"bundle", &ok, &|| Ok(())).unwrap_err();
+        assert_eq!(
+            (d.code().as_str(), d.message.as_str()),
+            (
+                "RTL0266",
+                "module `a` is a black box, but no black-box entry matches its parameters: no parameters"
+            )
+        );
+        assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_none());
+    }
+
+    #[test]
     fn the_help_gives_the_bounds_of_the_controls_check() {
         let b = sc_synth::ProofBudget::DEFAULT;
         let text = ElaborateCmd.meta().description;
@@ -331,7 +446,7 @@ mod tests {
         // instance and resolve, after the modules, before the verifier and before the commit: a
         // cancel at any of them fails the command with `KRN0003`.
         let total = Cell::new(0u32);
-        finish(&mut ctx(), done(), b"bundle", &|| {
+        finish(&mut ctx(), done(), b"bundle", &[], &|| {
             total.set(total.get() + 1);
             Ok(())
         })
@@ -349,7 +464,7 @@ mod tests {
                 }
                 job.check()
             };
-            let d = finish(&mut c, done(), b"bundle", &check).unwrap_err();
+            let d = finish(&mut c, done(), b"bundle", &[], &check).unwrap_err();
             assert_eq!(d.code().as_str(), "KRN0003", "cancel at check {at}");
             assert_eq!(calls.get(), at, "the command went on after the cancel");
             assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_none());
@@ -357,7 +472,7 @@ mod tests {
         }
         // Without a cancel the same exchange commits the Word IR.
         let mut c = ctx();
-        let out = finish(&mut c, done(), b"bundle", &|| Ok(())).unwrap();
+        let out = finish(&mut c, done(), b"bundle", &[], &|| Ok(())).unwrap();
         assert_eq!(out.tops, ["top"]);
         assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_some());
     }
@@ -365,7 +480,7 @@ mod tests {
     #[test]
     fn elaborate_writes_word_golden() {
         let mut c = ctx();
-        finish(&mut c, done(), b"bundle", &|| Ok(())).unwrap();
+        finish(&mut c, done(), b"bundle", &[], &|| Ok(())).unwrap();
         let d = c.db.snapshot().design;
         let work = d.ext::<WordIr>(&WORD).unwrap();
         let golden = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
@@ -607,7 +722,7 @@ mod tests {
     fn the_request_bundle_is_recorded_with_the_golden() {
         let mut c = ctx();
         let bundle = b"{ \"z\": 1,\n \"a\": [2] }\n";
-        finish(&mut c, done(), bundle, &|| Ok(())).unwrap();
+        finish(&mut c, done(), bundle, &[], &|| Ok(())).unwrap();
         let snap = c.db.snapshot();
         let rec = snap
             .design

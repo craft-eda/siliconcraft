@@ -229,7 +229,7 @@ command = "synth.logic_opt"
         };
         drop(optimise);
         let _verify = ctx.env.live.phase("verify");
-        let verified = sc_bit::verify(&work, &design.dp_regions);
+        let verified = sc_bit::verify_with(&work, &design.dp_regions, design.libs.as_deref());
         refuse(ctx, verified.diags)?;
         let out = LogicOptimisation {
             jobs: n32(report.jobs.len()),

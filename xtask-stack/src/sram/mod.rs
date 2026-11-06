@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 
 pub use profile::Profile;
-pub use views::{Tech, generate, parse_spec};
+pub use views::{MacroSpec, Tech, first_repeat, generate, parse_spec};
 
 /// The `sram` actions.
 #[derive(Subcommand)]

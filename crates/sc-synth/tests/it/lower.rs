@@ -947,6 +947,134 @@ fn library_cell_instance_is_fixed_cell() {
     assert_eq!(dff_info(&l.bit, l.map.get(q).unwrap()[0]).clk, Some(out));
 }
 
+/// The half adder of sky130 with its pins renamed as two buses, in the same name order:
+/// `A[0]` (was `A`), `A[1]` (`B`), `S[0]` (`COUT`) and `S[1]` (`SUM`).
+fn libs_with_a_bus_cell() -> LibSet {
+    let mut library = (*sky130().libs[0].library).clone();
+    for m in &mut library.masters {
+        if m.name != "sky130_fd_sc_hd__ha_1" {
+            continue;
+        }
+        for p in &mut m.pins {
+            let to = match p.name.as_str() {
+                "A" => "A[0]",
+                "B" => "A[1]",
+                "COUT" => "S[0]",
+                "SUM" => "S[1]",
+                _ => continue,
+            };
+            to.clone_into(&mut p.name);
+        }
+    }
+    let lib = LoadedLib {
+        path: "sky130-bus".to_owned(),
+        digest: [0; 32],
+        library: Arc::new(library),
+    };
+    LibSet::from_libraries("tt", vec![lib]).unwrap()
+}
+
+#[test]
+fn a_bus_port_of_a_library_cell_binds_its_bit_pins() {
+    let libs = libs_with_a_bus_cell();
+    let mut ir = WordIr::new();
+    let cell = ir.add_library_module("sky130_fd_sc_hd__ha_1").unwrap();
+    let a = input(&mut ir, cell, "A", 2);
+    ir.add_op(
+        cell,
+        OpSpec::LibraryOutput {
+            name: "S",
+            width: 2,
+            deps: &[a],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let x = input(&mut ir, top, "x", 2);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: cell,
+                name: "u",
+                args: &[x],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    output_of(&mut ir, top, "y", u);
+    let ml = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let l = lower(&ir, &libs, &ml, &every_control()).unwrap_or_else(|d| panic!("{d:#?}"));
+    let tb = module(&l.bit, "top");
+    let cells = l.bit.cells_of(tb);
+    assert_eq!(cells.len(), 1);
+    let c = cells[0];
+    let master = libs.master(libs.cell("sky130_fd_sc_hd__ha_1").unwrap());
+    let pin =
+        |n: &str| u16::try_from(master.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+    // Bit k of a port is the pin `p[k]`.
+    let (ins, outs) = l.bit.cell_master_pins(c);
+    assert_eq!(ins, [pin("A[0]"), pin("A[1]")]);
+    assert_eq!(outs, [pin("S[0]"), pin("S[1]")]);
+    let xs = l.map.get(x).unwrap();
+    assert_eq!(l.bit.cell_inputs(c), [xs[0], xs[1]]);
+    let ys = l.map.get(value(&ir, u)).unwrap();
+    assert_eq!(ys.len(), 2);
+    assert_ne!(ys[0], ys[1]);
+}
+
+/// A module where the output of the fixed cell `cell` (input pin `input`, output pin
+/// `output`) feeds its own input through an AND with a module input.
+fn cell_loop(cell: &str, input: &str, clock: Option<&str>, output: &str) -> BitIr {
+    let libs = sky130();
+    let id = libs.cell(cell).unwrap();
+    let master = libs.master(id);
+    let pin =
+        |n: &str| u16::try_from(master.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+    let mut bit = BitIr::new();
+    let m = bit.add_module("top");
+    let a = bit.add_input(m, "a", 0).unwrap();
+    let clk = bit.add_input(m, "clk", 0).unwrap();
+    let hold = bit.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let d = bit.and(m, a, hold, None).unwrap();
+    let mut inputs = vec![(pin(input), d)];
+    if let Some(c) = clock {
+        inputs.push((pin(c), clk));
+    }
+    inputs.sort_by_key(|p| p.0);
+    let (_, outs) = bit
+        .fixed_cell(m, id, "u", &inputs, &[pin(output)], None)
+        .unwrap();
+    bit.resolve_placeholders(&[(hold.node(), outs[0])]).unwrap();
+    bit.add_output(m, "y", 0, outs[0]).unwrap();
+    bit
+}
+
+#[test]
+fn a_fixed_cell_reads_the_inputs_of_its_combinational_arcs_with_the_library() {
+    let regions = DpRegionTable::default();
+    let codes = |r: &sc_bit::Report| {
+        r.diags
+            .iter()
+            .map(|d| d.code().as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // A flop as a fixed cell: `D` goes to the storage and `CLK` to `Q` is a clocked arc, so its
+    // output reads no input. Without the library every input counts.
+    let flop = cell_loop("sky130_fd_sc_hd__dfxtp_1", "D", Some("CLK"), "Q");
+    assert_eq!(codes(&sc_bit::verify(&flop, &regions)), ["BIT0103"]);
+    assert!(sc_bit::verify_with(&flop, &regions, Some(sky130())).is_ok());
+    // A buffer: `A` to `X` is a combinational arc, so the loop stays.
+    let buf = cell_loop("sky130_fd_sc_hd__buf_1", "A", None, "X");
+    assert_eq!(
+        codes(&sc_bit::verify_with(&buf, &regions, Some(sky130()))),
+        ["BIT0103"]
+    );
+}
+
 #[test]
 fn library_module_that_does_not_match_is_syn0108() {
     let build_with = |cell_name: &str, port: &str, width: u32| {
@@ -981,7 +1109,8 @@ fn library_module_that_does_not_match_is_syn0108() {
         output_of(&mut ir, top, "y", u);
         ir
     };
-    // One code for each condition: no pin, no cell, a port wider than one bit.
+    // One code for each condition: no pin, no cell. A port of two bits is the pins `CLK[0]`
+    // and `CLK[1]`, which the cell lacks.
     let e = lower_err(&build_with(DLCLKP, "BOGUS", 1));
     assert_eq!(codes(&e), ["SYN0111"]);
     assert!(
@@ -999,12 +1128,8 @@ fn library_module_that_does_not_match_is_syn0108() {
         e[0].message
     );
     let e = lower_err(&build_with(DLCLKP, "CLK", 2));
-    assert_eq!(codes(&e), ["SYN0112"]);
-    assert!(
-        e[0].message.contains("\"CLK\"") && e[0].message.contains("one bit"),
-        "{}",
-        e[0].message
-    );
+    assert_eq!(codes(&e), ["SYN0111"]);
+    assert!(e[0].message.contains("\"CLK[0]\""), "{}", e[0].message);
 }
 
 // ---- tri-state --------------------------------------------------------------------------------

@@ -14,10 +14,10 @@ use sc_db::Design;
 use sc_word::{OpKind, Report, VerifyOptions};
 
 use super::super::eval::{Built, Dc, OPTS, eval};
-use super::super::{Lowered, lower};
+use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
-    RTL0232, RTL0233, RTL0253, RTL0254, WIDTH_RULE,
+    RTL0232, RTL0233, RTL0253, RTL0254, RTL0267, RTL0269, RTL0270, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -928,6 +928,29 @@ fn icg_set() -> LibSet {
                 pin("CLK", Input, Clock),
                 pin("D", Input, Signal),
                 pin("Q", Output, Signal),
+            ],
+        ),
+        (
+            "MEM",
+            vec![
+                pin("A[0]", Input, Signal),
+                pin("A[1]", Input, Signal),
+                pin("CLK", Input, Clock),
+                pin("Q[0]", Output, Signal),
+                pin("Q[1]", Output, Signal),
+                pin("REQ", Input, Signal),
+            ],
+        ),
+        (
+            "MEMX",
+            vec![
+                pin("A[0]", Input, Signal),
+                pin("A[1]", Input, Signal),
+                pin("CLK", Input, Clock),
+                pin("Q[0]", Output, Signal),
+                pin("Q[1]", Output, Signal),
+                pin("REQ", Input, Signal),
+                pin("WE", Input, Signal),
             ],
         ),
         (
@@ -2578,3 +2601,224 @@ fn a_path_through_one_instance_several_times_settles_in_the_harness() {
 }
 
 mod konst;
+
+// ---- black boxes ------------------------------------------------------------------------------
+
+/// A memory module `mem` (empty, as a black box is written) with the ports `A` (2 bits), `CLK`,
+/// `REQ` and `Q` (2 bits) and the parameter `N`, once per value of `ns`; then `top`, which
+/// instantiates each and drives its own outputs `q<k>` from them.
+fn mem_top(ns: &[&str]) -> Exchange {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let t2 = b.bits(2, false, false);
+    for _ in ns {
+        let mut m = b.module("mem");
+        m.input("A", t2);
+        m.input("CLK", t1);
+        m.input("REQ", t1);
+        m.output("Q", t2);
+        m.done();
+    }
+    let mut m = b.module("top");
+    let (a, clk, req) = (m.input("a", t2), m.input("clk", t1), m.input("req", t1));
+    for k in 0..ns.len() {
+        let q = m.output(&format!("q{k}"), t2);
+        let (ra, rc, rr, rq) = (m.refv(a), m.refv(clk), m.refv(req), m.refv(q));
+        m.inst(
+            &format!("u{k}"),
+            u32::try_from(k).unwrap(),
+            &[Some(ra), Some(rc), Some(rr), Some(rq)],
+        );
+    }
+    m.done();
+    let mut ex = b.finish(&[u32::try_from(ns.len()).unwrap()]);
+    for (k, n) in ns.iter().enumerate() {
+        ex.modules[k].params = vec![
+            crate::exchange::model::ParamValue {
+                name: "N".to_owned(),
+                value: (*n).to_owned(),
+            },
+            crate::exchange::model::ParamValue {
+                name: "Key".to_owned(),
+                value: "\"none\"".to_owned(),
+            },
+        ];
+    }
+    ex
+}
+
+fn bb(module: &str, params: &[(&str, &str)], cell: &str) -> BlackBox {
+    BlackBox {
+        module: module.to_owned(),
+        parameters: params
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        cell: cell.to_owned(),
+    }
+}
+
+fn lower_bb(ex: &Exchange, bbs: &[BlackBox]) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_black_boxes(ex, &OPTS, Some(&icg_set()), bbs, &|| Ok(()))
+}
+
+const MEM_TEXT: &str = "sc.word 1\nlibrary \"MEM\" {\n  %0 = input \"A\" : i2\n  \
+    %1 = input \"CLK\" : i1\n  %2 = input \"REQ\" : i1\n  %3 = output \"Q\" : i2\n}\n\
+    module \"top\" {\n  %0 = input \"a\" : i2\n  %1 = input \"clk\" : i1\n  \
+    %2 = input \"req\" : i1\n  %3 = inst \"MEM\" \"u0\" (%0, %1, %2) : i2\n  \
+    %4 = inst \"MEM\" \"u1\" (%0, %1, %2) : i2\n  output \"q0\" %3\n  output \"q1\" %4\n}\n";
+
+#[test]
+fn a_black_box_is_an_instance_of_its_cell() {
+    // Two modules of `mem` match the entry (it lists `N` only, so `Key` may be anything): both
+    // are the library module `MEM` with the ports of the RTL, each of its width, and no Word
+    // module of `mem` is made.
+    let ex = mem_top(&["4", "4"]);
+    let l = lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(text(&l), MEM_TEXT);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    // Without the entry the module is lowered as written: its outputs read the default.
+    let plain = lowered(&ex);
+    assert!(text(&plain).contains("module \"mem\""), "{}", text(&plain));
+}
+
+#[test]
+fn a_black_box_without_a_matching_entry_is_rtl0266() {
+    let ex = mem_top(&["4", "8"]);
+    let d = lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).unwrap_err();
+    let got: Vec<(&str, &str)> = d
+        .iter()
+        .map(|x| (x.code().as_str(), x.message.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "RTL0231",
+                "module `top` is not lowered because module `mem`, which it instantiates, failed"
+            ),
+            (
+                "RTL0266",
+                "module `mem` is a black box, but no black-box entry matches its parameters: \
+                 N=8, Key=\"none\""
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_entry_that_matches_nothing_is_rtl0268() {
+    let ex = mem_top(&["4"]);
+    let l = lower_bb(
+        &ex,
+        &[
+            bb("mem", &[("N", "4")], "MEM"),
+            bb("mem", &[("N", "16")], "MEM"),
+            bb("other", &[], "MEM"),
+        ],
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let got: Vec<(&str, Severity, &str)> = l
+        .diags
+        .iter()
+        .map(|x| (x.code().as_str(), x.severity(), x.message.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "RTL0268",
+                Severity::Warning,
+                "black-box entry `mem` (N=16) for cell `MEM` matches no module of the design"
+            ),
+            (
+                "RTL0268",
+                Severity::Warning,
+                "black-box entry `other` (no parameters) for cell `MEM` matches no module of the design"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_port_that_does_not_fit_the_cell_is_rtl0267() {
+    let cases: [(&str, &str); 4] = [
+        // `REG2` has `D[0]` and `D[1]`, no `A`.
+        (
+            "REG2",
+            "black box `mem` as cell `REG2`: port `A` needs the pin `A[0]`, which the cell lacks",
+        ),
+        (
+            "NOPE",
+            "black box `mem` as cell `NOPE`: the loaded library set has no such cell",
+        ),
+        // `MIX` has the inputs `A` and `B` and the output `Y`: `A` of two bits needs `A[0]`.
+        (
+            "MIX",
+            "black box `mem` as cell `MIX`: port `A` needs the pin `A[0]`, which the cell lacks",
+        ),
+        // `ICG` has the pin `CLK`, but `A` comes first.
+        (
+            "ICG",
+            "black box `mem` as cell `ICG`: port `A` needs the pin `A[0]`, which the cell lacks",
+        ),
+    ];
+    for (cell, want) in cases {
+        let d = lower_bb(&mem_top(&["4"]), &[bb("mem", &[], cell)]).unwrap_err();
+        let d = of(&d, &RTL0267);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].message, want);
+    }
+    // A cell input that no port reaches: `MEMX` is `MEM` with one more input `WE`.
+    let d = lower_bb(&mem_top(&["4"]), &[bb("mem", &[], "MEMX")]).unwrap_err();
+    let d = of(&d, &RTL0267);
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        d[0].message,
+        "black box `mem` as cell `MEMX`: the signal input pin `WE` of the cell is reached by no port"
+    );
+    // An output port on an input pin.
+    let mut ex = mem_top(&["4"]);
+    ex.modules[0].ports[2].dir = crate::exchange::model::PortDir::Out;
+    let d = lower_bb(&ex, &[bb("mem", &[], "MEM")]).unwrap_err();
+    let d = of(&d, &RTL0267);
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        d[0].message,
+        "black box `mem` as cell `MEM`: the pin `REQ` of port `REQ` is not a signal output of the cell"
+    );
+}
+
+#[test]
+fn a_black_box_top_is_rtl0269_and_two_cells_are_rtl0270() {
+    let mut ex = mem_top(&["4"]);
+    ex.top = vec![0, 1];
+    let d = lower_bb(&ex, &[bb("mem", &[], "MEM")]).unwrap_err();
+    let d = of(&d, &RTL0269);
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        d[0].message,
+        "module `mem` is a black box and a top module, so no instance of it can be a cell"
+    );
+    let d = lower_bb(
+        &mem_top(&["4"]),
+        &[bb("mem", &[("N", "4")], "MEM"), bb("mem", &[], "MEMX")],
+    )
+    .unwrap_err();
+    let d = of(&d, &RTL0270);
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        d[0].message,
+        "module `mem` (N=4, Key=\"none\") matches black-box entries of the cells `MEM`, `MEMX`"
+    );
+    // Two entries of the same cell are no conflict.
+    let l = lower_bb(
+        &mem_top(&["4"]),
+        &[
+            bb("mem", &[("N", "4")], "MEM"),
+            bb("mem", &[("Key", "\"none\"")], "MEM"),
+        ],
+    );
+    assert!(l.is_ok(), "{l:#?}");
+}

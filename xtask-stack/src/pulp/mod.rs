@@ -10,6 +10,7 @@ pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod endpoints;
 pub(crate) mod filelist;
 pub(crate) mod kit;
+pub(crate) mod macros;
 pub(crate) mod manifest;
 pub(crate) mod pnr;
 pub(crate) mod proctree;

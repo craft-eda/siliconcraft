@@ -3,14 +3,17 @@
 //! A module is lowered after the modules it instantiates, so an instance finds the ports of
 //! its callee. An instance takes one literal per input bit of the callee, port by port, and
 //! gives one literal per output bit. A library module is a cell of the loaded library: the
-//! instance is a fixed cell whose pins are named by their index in the master.
+//! instance is a fixed cell whose pins are named by their index in the master. A library port
+//! `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is
+//! the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the rule of the black boxes of
+//! `sc_frontend`).
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_bit::Lit;
 use sc_db::library::Master;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId};
 
-use crate::codes::{SYN0106, SYN0108, SYN0111, SYN0112};
+use crate::codes::{SYN0106, SYN0108, SYN0111};
 
 use super::{Lowerer, ModState, R};
 
@@ -57,20 +60,33 @@ impl Lowerer<'_> {
         Ok(results)
     }
 
-    /// The pin index in `master` of the library port `port`, or why there is none.
-    fn cell_pin(&self, master: &Master, port: OpId) -> Result<u16, (Code, String)> {
+    /// The pin indices in `master` of the bits of the library port `port`, bit 0 first, or
+    /// why there are none.
+    fn cell_pins(&self, master: &Master, port: OpId) -> Result<Vec<u16>, (Code, String)> {
         let pname = self.word.str(StrId::new(self.word.op_attr(port)[0]));
-        let results = self.word.op_results(port);
-        let one_bit = results.len() == 1 && self.word.value_width(ValueId::new(results.start)) == 1;
-        if !one_bit {
-            return Err((SYN0112, format!("the port {pname:?} is not one bit wide")));
+        let width = self
+            .word
+            .value_width(ValueId::new(self.word.op_results(port).start));
+        let pin = |name: &str| {
+            master
+                .pins
+                .iter()
+                .position(|p| p.name == name)
+                .and_then(|i| u16::try_from(i).ok())
+        };
+        if width == 1 {
+            let bit = format!("{pname}[0]");
+            return pin(pname)
+                .or_else(|| pin(&bit))
+                .map(|k| vec![k])
+                .ok_or_else(|| (SYN0111, format!("the cell has no pin {pname:?} or {bit:?}")));
         }
-        master
-            .pins
-            .iter()
-            .position(|p| p.name == pname)
-            .and_then(|i| u16::try_from(i).ok())
-            .ok_or_else(|| (SYN0111, format!("the cell has no pin {pname:?}")))
+        (0..width)
+            .map(|k| {
+                let name = format!("{pname}[{k}]");
+                pin(&name).ok_or_else(|| (SYN0111, format!("the cell has no pin {name:?}")))
+            })
+            .collect()
     }
 
     /// An instance of a library module: a fixed cell.
@@ -105,18 +121,24 @@ impl Lowerer<'_> {
                 _ => continue,
             };
             list.push(
-                self.cell_pin(master, *port)
+                self.cell_pins(master, *port)
                     .map_err(|(code, what)| bad(code, what))?,
             );
         }
         let args = self.word.op_args(op);
         let mut inputs = Vec::with_capacity(in_pins.len());
-        for (pin, arg) in in_pins.iter().zip(args) {
-            inputs.push((*pin, self.operand(md, arg)?[0]));
+        for (pins, arg) in in_pins.iter().zip(args) {
+            let lits = self.operand(md, arg)?;
+            inputs.extend(pins.iter().copied().zip(lits));
         }
-        let (_, outs) = self
-            .bit
-            .fixed_cell(md.b, cell, name, &inputs, &out_pins, dp)?;
-        Ok(outs.into_iter().map(|l| vec![l]).collect())
+        let flat: Vec<u16> = out_pins.iter().flatten().copied().collect();
+        let (_, outs) = self.bit.fixed_cell(md.b, cell, name, &inputs, &flat, dp)?;
+        let mut at = 0;
+        let mut results = Vec::with_capacity(out_pins.len());
+        for pins in &out_pins {
+            results.push(outs[at..at + pins.len()].to_vec());
+            at += pins.len();
+        }
+        Ok(results)
     }
 }

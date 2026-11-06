@@ -9,9 +9,9 @@ sidebar:
 
 ## Command
 
-`cargo xtask bench place-eval --def [NAME=]FILE ... --sdc FILE --kit sky130|asap7 [--check-openroad] [--out FILE] [--threads N] [--timeout S] [--mem-cap-gib G]`
+`cargo xtask bench place-eval --def [NAME=]FILE ... --sdc FILE --kit sky130|asap7 [--check-openroad] [--out FILE] [--threads N] [--timeout S] [--mem-cap-gib G] [--macros DIR]`
 
-Each `--def` is one placement; its name is `NAME`, or the file stem. All placements share the SDC and the kit. `--threads` is `run.threads` of `sc` (default: the physical cores of the host). Each scoring run has a wall time limit (default 1800 s) and a memory cap (default 8 GiB), and a cap above the memory available on the host is refused, as in `bench ref-pnr`. `sc` scoring needs `nix develop`; `--check-openroad` needs `nix develop .#ref`. Not part of CI.
+Each `--def` is one placement; its name is `NAME`, or the file stem. `--macros DIR` adds the generated views of memory macros (every `<name>.sclib` of the folder with its `<name>.lef` and `<name>.lib`, the `views/` folder of a `bench corpus pnr` variant) to the kit, for `sc` and for OpenROAD, so a placement with macros is scored with the views it was placed with. All placements share the SDC and the kit. `--threads` is `run.threads` of `sc` (default: the physical cores of the host). Each scoring run has a wall time limit (default 1800 s) and a memory cap (default 8 GiB), and a cap above the memory available on the host is refused, as in `bench ref-pnr`. `sc` scoring needs `nix develop`; `--check-openroad` needs `nix develop .#ref`. Not part of CI.
 
 ## What `sc` measures
 

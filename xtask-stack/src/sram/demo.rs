@@ -40,6 +40,7 @@ fn spec() -> MacroSpec {
         mux: None,
         ports: Ports::OneRw,
         write_mask: 0,
+        pin_names: None,
     }
 }
 

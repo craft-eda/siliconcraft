@@ -44,4 +44,4 @@ pub use ir::{BitIr, BitMark, DffSpec, SeqInfo, SetReset};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;
 pub use names::{name_key, name_key_in};
-pub use verify::{Report, verify};
+pub use verify::{Report, verify, verify_with};

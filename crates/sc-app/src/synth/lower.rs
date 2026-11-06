@@ -128,7 +128,7 @@ fn propagate_constants(
     let before = bit.clone();
     let tied = propagate_port_constants(bit, &tops)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
-    let report = sc_bit::verify(bit, &design.dp_regions);
+    let report = sc_bit::verify_with(bit, &design.dp_regions, design.libs.as_deref());
     refuse(ctx, report.diags, SYN0001, "result")?;
     tied.verify_premises(bit, &tops)
         .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
@@ -221,7 +221,7 @@ command = "synth.lower"
         .with_see_also(&["synth.elaborate", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
-            "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0112", "SYN0113",
+            "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123",
             "SYN0303", "SYN0304",
             "CHK0001",
@@ -287,7 +287,7 @@ command = "synth.lower"
         drop(lowering);
         ctx.env.job.check()?;
         let result = ctx.env.live.phase("verify_result");
-        let report = sc_bit::verify(&lowered.bit, &design.dp_regions);
+        let report = sc_bit::verify_with(&lowered.bit, &design.dp_regions, design.libs.as_deref());
         refuse(ctx, report.diags, SYN0001, "result")?;
         drop(result);
         let out = counts(&lowered.bit);

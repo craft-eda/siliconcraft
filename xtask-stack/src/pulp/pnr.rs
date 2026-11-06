@@ -1,7 +1,11 @@
 //! `bench corpus pnr`: floorplan and placement of the corpus variants, after synthesis.
 //!
-//! Only the variants whose manifest `targets` hold `pnr` run (`manifest::applicable`: an SDC
-//! and no memory macro). Each variant runs the synthesis steps of `bench corpus synth` (full
+//! Only the variants whose manifest `targets` hold `pnr` run (`manifest::applicable`: an SDC,
+//! and no memory macro or views for the memory macros). A variant with memory macros gets the
+//! views of `bench/corpus/pulp-macros.toml` (`macros::MacroData::views`): one library per view
+//! is loaded with the kit library, `synth.elaborate` takes the entries as `black_boxes`, so
+//! each black box is an instance of its view, and `floorplan.init` places the macros as
+//! movable blocks for the mixed-size global placement. Each variant runs the synthesis steps of `bench corpus synth` (full
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
@@ -61,6 +65,7 @@ use super::synth::{StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
 use super::timing;
 use crate::place_eval::RouteGrid;
 use crate::synth_area::{LibCells, design_totals, flow_text, liberty_files_cells};
+use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_cells};
 
 /// The version of the row layout of a pnr sweep.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -625,6 +630,22 @@ pub(crate) struct FloorplanRecord {
     /// The track rules of `floorplan.init` (`tracks`); none: the LEF pitch and offset.
     #[serde(default)]
     pub tracks: Vec<crate::pulp::kit::TrackRow>,
+    /// The memory macros: the generated views and the halo of the kit; none for a variant
+    /// without macros.
+    #[serde(default)]
+    pub macros: Option<MacroRecord>,
+}
+
+/// The memory macros of a run, kept in the floorplan record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MacroRecord {
+    /// The halo of the kit around each macro, in microns (`bench/corpus/pulp-macros.toml`).
+    pub halo_um: f64,
+    /// The generated LEF files.
+    pub lefs: Vec<PathBuf>,
+    /// The generated Liberty files.
+    pub libertys: Vec<PathBuf>,
 }
 
 impl FloorplanRecord {
@@ -643,6 +664,7 @@ impl FloorplanRecord {
             io_layers_vertical: io_layers.vertical.clone(),
             extra_sets: extra_sets.to_vec(),
             tracks: tracks.to_vec(),
+            macros: None,
         }
     }
 }
@@ -682,6 +704,9 @@ fn back_steps(
                 });
                 if !fp.tracks.is_empty() {
                     p["tracks"] = serde_json::to_value(&fp.tracks)?;
+                }
+                if fp.macros.is_some() {
+                    p["macros"] = serde_json::json!("movable");
                 }
                 p
             }
@@ -902,18 +927,38 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     let text = timing::with_kit_units(&read(&sdc)?, &env.stage_c_kit.sdc_units(env.o.kit))?;
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;
-    let fp = FloorplanRecord::new(
+    let mut fp = FloorplanRecord::new(
         &env.stage_c_kit.site,
         &env.stage_c_kit.io_layers,
         &env.o.extra_sets,
         env.tracks,
     );
+    let mut sclibs = env.sclibs.to_vec();
+    let mut black_boxes = None;
+    if !v.macros.is_empty() {
+        let views = super::macros::MacroData::builtin()?.views(
+            &v.id,
+            env.o.kit,
+            env.sc,
+            &work.join("views"),
+        )?;
+        for s in &views.summaries {
+            println!("{}: {s}", v.id);
+        }
+        sclibs.extend(views.sclibs);
+        black_boxes = Some(views.black_boxes);
+        fp.macros = Some(MacroRecord {
+            halo_um: views.halo_um,
+            lefs: views.files.values().map(|f| f.0.clone()).collect(),
+            libertys: views.files.values().map(|f| f.1.clone()).collect(),
+        });
+    }
     std::fs::write(
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
     let back = back_steps(&sdc, &fp, env.tap, env.cts, env.route)?;
-    let flow_text = flow_text(&job, env.sclibs, &back)?;
+    let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
     let sets = set_args(v, env.dont_use, env.stage_c_kit)?;

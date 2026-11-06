@@ -25,6 +25,8 @@ pub const NO_TOP: Code = Code::error("RTL0008");
 pub const PARAM_OVERRIDE: Code = Code::error("RTL0009");
 /// The design holds no RTL sources to elaborate.
 pub const NO_RTL: Code = Code::error("RTL0010");
+/// A black-box entry of an elaboration is malformed.
+pub const BLACK_BOX_ENTRY: Code = Code::error("RTL0011");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
@@ -216,6 +218,16 @@ pub const RTL0263: Code = Code::error("RTL0263");
 pub const RTL0264: Code = Code::error("RTL0264");
 /// Continuous assignments drive the same bits of a variable with the same constant.
 pub const RTL0265: Code = Code::warning("RTL0265");
+/// A module of a black-box definition matches no black-box entry.
+pub const RTL0266: Code = Code::error("RTL0266");
+/// A port of a black-box module does not fit the pins of its library cell.
+pub const RTL0267: Code = Code::error("RTL0267");
+/// A black-box entry matches no module of the design.
+pub const RTL0268: Code = Code::warning("RTL0268");
+/// A black-box module is a top module.
+pub const RTL0269: Code = Code::error("RTL0269");
+/// A module matches black-box entries of different cells.
+pub const RTL0270: Code = Code::error("RTL0270");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -335,6 +347,14 @@ pub const CODES: &[CodeInfo] = &[
         summary: "no top module given, or an empty name",
         explanation: "`synth.elaborate` has an empty list of top modules, or a top module \
                       whose name is empty. Name at least one top module. Severity: error.",
+    },
+    CodeInfo {
+        code: BLACK_BOX_ENTRY,
+        summary: "black-box entry is malformed",
+        explanation: "An entry of `black_boxes` of `synth.elaborate` has a module name that is \
+                      not an identifier, an empty cell name, or a parameter that is not \
+                      written `NAME=VALUE` with an identifier as the name. The message names \
+                      the entry. Severity: error.",
     },
     CodeInfo {
         code: PARAM_OVERRIDE,
@@ -870,6 +890,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Two or more continuous assignments drive the same bits of one variable with the same defined constant, such as `assign a = '0;` in every iteration of a generate loop. IEEE 1800-2023 6.5 forbids multiple continuous assignments to a variable. The drivers are merged into one driver of the constant, which gives the value that every one of them gives. Every driver must write the same range of the variable with the same constant: a constant with an x or z bit, another constant, a value that is not a constant, a range that only overlaps another, a procedural driver and any driver of a net are `RTL0202`. The message names the variable, the bits and every driver with its location. Drive the bits from one assignment. Severity: warning.",
     },
     CodeInfo {
+        code: RTL0266,
+        summary: "black-box module matches no entry",
+        explanation: "The `black_boxes` of `synth.elaborate` name this module definition, so each of its modules must be an instance of a library cell, but no entry has the parameter values of this module. An entry matches a module when the definition is its `module` and every parameter it lists has the value that slang gives, as text. The message names the module and lists all of its parameter values. Add an entry for these values, or remove the definition from `black_boxes`. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0267,
+        summary: "black-box port does not fit the cell",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]`. Each pin must exist, be a signal or clock pin and have the direction of the port; every signal input of the cell must be reached by a port; an inout port has no pin; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0268,
+        summary: "black-box entry matches no module",
+        explanation: "An entry of `black_boxes` of `synth.elaborate` matches no module of the elaborated design: no module has its definition name and parameter values. The entry does nothing. The message names the entry. Severity: warning.",
+    },
+    CodeInfo {
+        code: RTL0269,
+        summary: "black-box module is a top",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell is a top module of the design, so there is no instance to replace. The message names the module. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0270,
+        summary: "module matches black-box entries of different cells",
+        explanation: "Two or more entries of `black_boxes` of `synth.elaborate` match the same module and name different cells, so the cell of its instances is not decided. The message names the module and the cells. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -1077,6 +1122,7 @@ mod tests {
             (ROOT_SPEC, "error"),
             (NO_TOP, "error"),
             (PARAM_OVERRIDE, "error"),
+            (BLACK_BOX_ENTRY, "error"),
             (NO_RTL, "error"),
             (PATH_TWICE, "error"),
             (DEFINE_NAME, "error"),
@@ -1171,6 +1217,11 @@ mod tests {
             (RTL0263, "error"),
             (RTL0264, "error"),
             (RTL0265, "warning"),
+            (RTL0266, "error"),
+            (RTL0267, "error"),
+            (RTL0268, "warning"),
+            (RTL0269, "error"),
+            (RTL0270, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

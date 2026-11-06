@@ -418,6 +418,15 @@ note = "SAT infrastructure exists (sc-sat). Expected impact: high. Published sou
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "RTL black boxes as library cells"
+need = "Keep a memory macro that the RTL writes as an empty module as an instance of its view"
+reference = "Yosys blackbox"
+status = "in-progress"
+issues = [1021]
+note = "`black_boxes` of `synth.elaborate`: a module of a named definition with matching parameter values is an instance of a library cell, its ports bound to bus pins by bit; the Bit IR loop check reads the combinational arcs of the cell. The PULP corpus maps its memory black boxes to generated SRAM views in its own data file; the sign-off equivalence check does not take black boxes"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Cut-based technology mapping with timing and area cost"
 need = "Map to library cells under delay and area cost"
 reference = "Yosys abc -liberty"

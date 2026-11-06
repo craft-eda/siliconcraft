@@ -189,7 +189,7 @@ fn elaborate_contract() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(names, ["parameters", "top"]);
+    assert_eq!(names, ["black_boxes", "parameters", "top"]);
 }
 
 #[test]

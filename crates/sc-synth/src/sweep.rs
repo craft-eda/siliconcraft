@@ -34,6 +34,8 @@ pub struct BitSubject {
     pub ir: BitIr,
     /// The datapath regions of the design.
     pub regions: DpRegionTable,
+    /// The library set of the fixed cells, for the loops of the verifier (`sc_bit::verify_with`).
+    pub libs: Option<std::sync::Arc<sc_db::LibSet>>,
 }
 
 /// The live sequential nodes of `ir`.
@@ -50,7 +52,7 @@ fn registers(ir: &BitIr) -> u32 {
 
 impl Subject for BitSubject {
     fn verify(&self) -> Vec<Diagnostic> {
-        sc_bit::verify(&self.ir, &self.regions).diags
+        sc_bit::verify_with(&self.ir, &self.regions, self.libs.as_deref()).diags
     }
 
     fn metrics(&self) -> Vec<(&'static str, f64)> {

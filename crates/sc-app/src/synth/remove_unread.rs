@@ -129,6 +129,7 @@ command = "synth.remove_unread"
         let mut subject = BitSubject {
             ir: bit.clone(),
             regions: design.dp_regions.clone(),
+            libs: design.libs.clone(),
         };
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;

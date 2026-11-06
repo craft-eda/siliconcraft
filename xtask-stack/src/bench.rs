@@ -211,6 +211,11 @@ pub enum Suite {
         /// Memory cap of each scoring run, in GiB. Default 8.
         #[arg(long, value_name = "GIB")]
         mem_cap_gib: Option<u64>,
+        /// The folder of the generated memory macro views of the placements (`views/` of a
+        /// `bench corpus pnr` variant folder): every `<name>.sclib` with its `<name>.lef` and
+        /// `<name>.lib`, read by both tools next to the kit.
+        #[arg(long, value_name = "DIR")]
+        macros: Option<PathBuf>,
     },
     /// Our global router (`route.global`) against `OpenROAD`'s `global_route` on the same placed
     /// DEFs: overflow, wirelength between `GCell` centres and in `OpenROAD`'s reported form, vias,
@@ -799,6 +804,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             threads,
             timeout,
             mem_cap_gib,
+            macros,
         } => {
             return crate::place_eval::run(
                 root,
@@ -811,6 +817,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     threads: *threads,
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
+                    macros: macros.clone(),
                 },
             )
             .map(|_| ());

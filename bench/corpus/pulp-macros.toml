@@ -1,0 +1,51 @@
+# The memory macros of the PULP corpus, written by hand as corpus data (the tools hold no rule
+# that maps a black box to a view; `xtask-stack/src/pulp/macros.rs` reads this file).
+#
+# `[[kit]]`: the view generator profile of a kit (`cargo xtask sram`), the technology LEF it
+# reads its site and pin tracks from (relative to the kit directory) and the halo of a macro.
+# `[[variant]]`: one `[[variant.black_box]]` per parameter set of a black-box module of the
+# variant. `parameters` select the set (`NAME=VALUE`, the value as slang prints it, as the
+# message of `RTL0266` lists them); `view` is the `[[macro]]` spec of `cargo xtask sram gen`
+# that stands for it. The values of a view are our choices; size, pins, timing and leakage are
+# outputs of the generator.
+
+[[kit]]
+name = "sky130"
+profile = "sky130-openram-v1"
+tech_lef = "sky130_fd_sc_hd__nom.tlef"
+# The macro halo of the sky130hd platform of OpenROAD-flow-scripts: its power grid keeps
+# 2.0 um clear around every macro (`flow/platforms/sky130hd/pdn.tcl`, `-halo {2.0 2.0 2.0
+# 2.0}` of both macro grids), so standard cells closer than that would sit under no rail.
+halo_um = 2.0
+
+# CVA6, write-through caches of the default configuration (cv64a6_imafdc_sv39): every memory
+# is a `tc_sram` of 256 words, one port and a latency of one cycle (`sram_cache`). Every view
+# is `1rw` with the pin names of the `tc_sram_blackbox` ports, so a port binds to its pins by
+# name (`rst_ni` is a pin without a timing arc: the memory has no reset); the byte enables
+# `be_i` are the write mask of 8-bit lanes (`ByteWidth`). `mux = 1` is what the generator's
+# own rule takes for 256 words of these widths; it is written out so that the view does not
+# change if the rule does.
+
+# The instruction cache data arrays: 128 bits a line.
+[[variant]]
+id = "cva6.default"
+
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = ["NumWords=32'd256", "DataWidth=32'd128", "ByteWidth=32'd8", "NumPorts=32'd1", "Latency=32'd1"]
+view = { name = "cva6_sram_256x128", words = 256, bits = 128, mux = 1, ports = "1rw", write_mask = 8, pin_names = { clk = "clk_i", select = "req_i", write_enable = "we_i", addr = "addr_i", din = "wdata_i", dout = "rdata_o", wmask = "be_i", extra_inputs = ["rst_ni"] } }
+
+# The tag arrays of both caches: 45 bits, so the sixth lane of `be_i` holds 5 bits.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = ["NumWords=32'd256", "DataWidth=32'd45", "ByteWidth=32'd8", "NumPorts=32'd1", "Latency=32'd1"]
+view = { name = "cva6_sram_256x45", words = 256, bits = 45, mux = 1, ports = "1rw", write_mask = 8, pin_names = { clk = "clk_i", select = "req_i", write_enable = "we_i", addr = "addr_i", din = "wdata_i", dout = "rdata_o", wmask = "be_i", extra_inputs = ["rst_ni"] } }
+
+# The data cache data banks: 512 bits a line. 512 bits is four times the widest macro of the
+# profile's data (128), so the view is an extrapolation of the fit (`force`): one black box is
+# one instance, and the corpus RTL gives the bank as one memory of 512 bits.
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = ["NumWords=32'd256", "DataWidth=32'd512", "ByteWidth=32'd8", "NumPorts=32'd1", "Latency=32'd1"]
+view = { name = "cva6_sram_256x512", words = 256, bits = 512, mux = 1, ports = "1rw", write_mask = 8, pin_names = { clk = "clk_i", select = "req_i", write_enable = "we_i", addr = "addr_i", din = "wdata_i", dout = "rdata_o", wmask = "be_i", extra_inputs = ["rst_ni"] } }
+force = true
