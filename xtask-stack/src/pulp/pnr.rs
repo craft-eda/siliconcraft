@@ -4,7 +4,8 @@
 //! and no memory macro). Each variant runs the synthesis steps of `bench corpus synth` (full
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
-//! `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check`
+//! `floorplan.init`, `floorplan.tapcells` (the tap cell, distance and end cap of the kit, as the
+//! reference platform sets them), `place.global`, `place.legalize`, `place.detailed` and `place.check`
 //! (`require = "legal"`), each the same way. The flow runs once per variant, at `--threads N`;
 //! the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
 //!
@@ -48,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
-use super::kit::{Kit, StageCKit};
+use super::kit::{Kit, StageCKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
@@ -82,9 +83,10 @@ const SYNTH_STEPS: [(&str, &str); 11] = [
 /// `bench/flows/synth-area.toml` does. The last step is named `place_check`, not `check`,
 /// because the synthesis steps already use `check` for `synth.check` and a run directory name
 /// must be unique within a variant.
-const PLACE_STEPS: [(&str, &str); 7] = [
+const PLACE_STEPS: [(&str, &str); 8] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
+    ("taps", "floorplan.tapcells"),
     ("global", "place.global"),
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
@@ -367,7 +369,7 @@ impl FloorplanRecord {
 
 /// The `[[step]]` texts of the synthesis steps and the floorplan and placement steps after
 /// them; `sdc` is the constraint file of the variant, `fp` the floorplan settings.
-fn back_steps(sdc: &Path, fp: &FloorplanRecord) -> Result<String> {
+fn back_steps(sdc: &Path, fp: &FloorplanRecord, tap: &TapKit) -> Result<String> {
     let mut text = String::new();
     for (path, command) in SYNTH_STEPS {
         let params = if command == "io.write_verilog" {
@@ -396,6 +398,7 @@ fn back_steps(sdc: &Path, fp: &FloorplanRecord) -> Result<String> {
                 }
                 p
             }
+            "floorplan.tapcells" => tap.params(),
             "place.global" => serde_json::json!({"init": "center"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "place.check" => serde_json::json!({"require": "legal"}),
@@ -549,6 +552,7 @@ struct Env<'a> {
     dont_use: &'a [String],
     stage_c_kit: &'a StageCKit,
     tracks: &'a [crate::pulp::kit::TrackRow],
+    tap: &'a TapKit,
     areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
@@ -590,7 +594,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let back = back_steps(&sdc, &fp)?;
+    let back = back_steps(&sdc, &fp, env.tap)?;
     let flow_text = flow_text(&job, env.sclibs, &back)?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
@@ -1104,6 +1108,11 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let tracks = super::kit::track_rules(root, o.kit)?;
     let sc = plain_sc;
+    let tap = super::kit::tap_kit(
+        &std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
+            .with_context(|| crate::ref_synth::CONFIG.to_owned())?,
+        o.kit,
+    )?;
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
@@ -1128,6 +1137,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         dont_use: &dont_use,
         stage_c_kit: &kit.stage_c,
         tracks: &tracks,
+        tap: &tap,
         areas: &areas,
         o,
     };
@@ -1201,6 +1211,44 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    fn tap() -> TapKit {
+        TapKit {
+            master: "t".into(),
+            distance_um: 14.0,
+            endcap_master: None,
+        }
+    }
+
+    #[test]
+    fn taps_follow_the_floorplan_with_the_kit_cell_and_distance() {
+        let fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+        );
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap()).unwrap();
+        let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
+        assert!(at("floorplan.init") < at("floorplan.tapcells"), "{text}");
+        assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
+        let step = text
+            .split("[[step]]")
+            .find(|s| s.contains("floorplan.tapcells"))
+            .unwrap();
+        assert!(step.contains("path = \"taps\""), "{step}");
+        assert!(step.contains(r#"tap_master = "t""#), "{step}");
+        assert!(step.contains("distance_um = 14.0"), "{step}");
+        assert!(!step.contains("endcap_master"), "{step}");
+        let with = TapKit {
+            endcap_master: Some("e".into()),
+            ..tap()
+        };
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &with).unwrap();
+        assert!(text.contains(r#"endcap_master = "e""#), "{text}");
+    }
+
     #[test]
     fn the_step_list_is_the_synthesis_flow_then_floorplan_and_placement() {
         assert_eq!(
@@ -1222,6 +1270,7 @@ mod tests {
                 "verilog",
                 "flatten",
                 "floorplan",
+                "taps",
                 "global",
                 "legalize",
                 "detailed",
@@ -1262,6 +1311,7 @@ mod tests {
                 &[],
                 &[],
             ),
+            &tap(),
         )
         .unwrap();
         let floor = text
@@ -1773,7 +1823,7 @@ mod tests {
             }],
         );
         fp.utilisation = 0.7;
-        let text = back_steps(Path::new("/x/s.sdc"), &fp).unwrap();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap()).unwrap();
         assert!(text.contains("utilisation = 0.7"), "{text}");
         assert!(text.contains("tracks = [{"), "{text}");
         assert!(text.contains("y_offset_um = 0.045"), "{text}");

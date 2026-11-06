@@ -86,6 +86,13 @@ buffers = [
 site = "unithd"
 io_layers_horizontal = ["met3"]
 io_layers_vertical = ["met2", "met4"]
+# The tap cell of `floorplan.tapcells` in `bench corpus pnr`, from the reference platform at
+# commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (`nix/orfs.nix`): flow/platforms/sky130hd/
+# config.mk line 103, `TAP_CELL_NAME = sky130_fd_sc_hd__tapvpwrvgnd_1`, and flow/platforms/
+# sky130hd/tapcell.tcl, `tapcell -distance 14 -tapcell_master "$::env(TAP_CELL_NAME)"`. The
+# platform gives no end cap master, so there are no end caps (`tap_endcap_master` is left out).
+tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1"
+tap_distance_um = 14.0
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
@@ -167,6 +174,13 @@ site = "asap7sc7p5t"
 #   above the routing layers.
 io_layers_horizontal = ["M4"]
 io_layers_vertical = ["M5", "M7"]
+# The tap cell of `floorplan.tapcells`, from flow/platforms/asap7/config.mk of the same commit,
+# line 139, `TAP_CELL_NAME ?= TAPCELL_ASAP7_75t_$(PRIMARY_VT_TAG)` (the first of `VT_LIST`, the tag
+# `R`), and flow/platforms/asap7/openRoad/tapcell.tcl, `tapcell -distance 25 -tapcell_master
+# "$::env(TAP_CELL_NAME)" -endcap_master "$::env(TAP_CELL_NAME)"`: the end cap is the tap cell.
+tap_master = "TAPCELL_ASAP7_75t_R"
+tap_distance_um = 25.0
+tap_endcap_master = "TAPCELL_ASAP7_75t_R"
 # The routing track rules of `floorplan.init` (`tracks`) in `bench corpus pnr`: the
 # `make_tracks` lines of flow/platforms/asap7/openRoad/make_tracks.tcl of
 # OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (the `MAKE_TRACKS`

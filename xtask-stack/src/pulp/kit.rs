@@ -80,6 +80,15 @@ pub(crate) struct KitEntry {
     /// The I/O pin layers of the bottom and top edges (`synth.wire.io_layers_vertical`).
     #[serde(default)]
     pub io_layers_vertical: Vec<String>,
+    /// The well tap cell of `floorplan.tapcells` in `bench corpus pnr`.
+    #[serde(default)]
+    pub tap_master: Option<String>,
+    /// The tap distance of `floorplan.tapcells` in microns.
+    #[serde(default)]
+    pub tap_distance_um: Option<f64>,
+    /// The end cap cell of `floorplan.tapcells`; none: no end caps.
+    #[serde(default)]
+    pub tap_endcap_master: Option<String>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -180,6 +189,77 @@ impl IoLayers {
             horizontal: horizontal.to_vec(),
             vertical: vertical.to_vec(),
         })
+    }
+}
+
+/// The parameters of `floorplan.tapcells` for a kit (`bench corpus pnr`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TapKit {
+    pub master: String,
+    pub distance_um: f64,
+    /// None: no end caps.
+    pub endcap_master: Option<String>,
+}
+
+impl TapKit {
+    /// The three fields of a kit entry; a missing master or distance is an error (no silent
+    /// default).
+    pub(crate) fn of(
+        kit: &str,
+        master: Option<&str>,
+        distance_um: Option<f64>,
+        endcap_master: Option<&str>,
+    ) -> Result<TapKit> {
+        let miss = |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what}");
+        let distance_um = distance_um.ok_or_else(|| miss("`tap_distance_um`"))?;
+        if !(distance_um.is_finite() && distance_um > 0.0) {
+            bail!("{CONFIG}: kit `{kit}` has a `tap_distance_um` that is not above 0");
+        }
+        Ok(TapKit {
+            master: master.ok_or_else(|| miss("`tap_master`"))?.to_owned(),
+            distance_um,
+            endcap_master: endcap_master.map(str::to_owned),
+        })
+    }
+
+    /// The `params` of the `floorplan.tapcells` step.
+    pub(crate) fn params(&self) -> serde_json::Value {
+        let mut p = serde_json::json!({
+            "tap_master": self.master,
+            "distance_um": self.distance_um,
+        });
+        if let Some(e) = &self.endcap_master {
+            p["endcap_master"] = serde_json::json!(e);
+        }
+        p
+    }
+}
+
+/// The tap kit of `kit` in the text of the configuration.
+pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
+    match kit {
+        Kit::Sky130 => {
+            let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+            let l = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            TapKit::of(
+                "sky130_hd",
+                l.tap_master.as_deref(),
+                l.tap_distance_um,
+                l.tap_endcap_master.as_deref(),
+            )
+        }
+        Kit::Asap7 => {
+            let e = entry(text, "asap7")?;
+            TapKit::of(
+                "asap7",
+                e.tap_master.as_deref(),
+                e.tap_distance_um,
+                e.tap_endcap_master.as_deref(),
+            )
+        }
     }
 }
 
@@ -739,5 +819,31 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_kit_taps_are_those_of_the_reference_platform() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let s = tap_kit(&text, Kit::Sky130).unwrap();
+        assert_eq!(s.master, "sky130_fd_sc_hd__tapvpwrvgnd_1");
+        assert_eq!(s.distance_um, 14.0);
+        assert_eq!(s.endcap_master, None);
+        let a = tap_kit(&text, Kit::Asap7).unwrap();
+        assert_eq!(a.master, "TAPCELL_ASAP7_75t_R");
+        assert_eq!(a.distance_um, 25.0);
+        assert_eq!(a.endcap_master.as_deref(), Some("TAPCELL_ASAP7_75t_R"));
+        let p = a.params();
+        assert_eq!(p["endcap_master"], "TAPCELL_ASAP7_75t_R");
+        assert_eq!(s.params().get("endcap_master"), None);
+    }
+
+    #[test]
+    fn a_kit_without_tap_data_is_refused() {
+        let e = TapKit::of("k", None, Some(1.0), None).unwrap_err();
+        assert!(format!("{e}").contains("no `tap_master`"), "{e}");
+        let e = TapKit::of("k", Some("t"), None, None).unwrap_err();
+        assert!(format!("{e}").contains("no `tap_distance_um`"), "{e}");
+        let e = TapKit::of("k", Some("t"), Some(0.0), None).unwrap_err();
+        assert!(format!("{e}").contains("not above 0"), "{e}");
     }
 }

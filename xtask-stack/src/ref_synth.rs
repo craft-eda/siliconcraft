@@ -60,6 +60,15 @@ pub struct Library {
     /// The I/O pin layers of the bottom and top edges (`synth.wire.io_layers_vertical`).
     #[serde(default)]
     pub io_layers_vertical: Vec<String>,
+    /// The well tap cell of `floorplan.tapcells` in `bench corpus pnr`.
+    #[serde(default)]
+    pub tap_master: Option<String>,
+    /// The tap distance of `floorplan.tapcells` in microns.
+    #[serde(default)]
+    pub tap_distance_um: Option<f64>,
+    /// The end cap cell of `floorplan.tapcells`; none: no end caps.
+    #[serde(default)]
+    pub tap_endcap_master: Option<String>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

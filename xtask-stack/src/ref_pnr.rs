@@ -319,7 +319,7 @@ fn pinned_job(root: &Path, name: &str) -> Result<Job> {
 }
 
 /// The sky130 library entry of `bench/reference/synth.toml`, with its row site and I/O layer.
-fn sky130_files(root: &Path, netlist_text: &str) -> Result<KitFiles> {
+fn sky130_files(root: &Path) -> Result<KitFiles> {
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
@@ -338,14 +338,21 @@ fn sky130_files(root: &Path, netlist_text: &str) -> Result<KitFiles> {
         &lib.io_layers_horizontal,
         &lib.io_layers_vertical,
     )?;
-    let lefs = crate::timing::lefs(&hd, netlist_text);
-    let (tech, cells) = lefs.split_first().context("no LEF to read")?;
-    let tech_lef = PathBuf::from(tech);
+    // The placed DEF of `bench corpus pnr` has the tap cells of the kit, which the netlist does
+    // not name, and the single-cell LEF of a tap cell is version 5.5 with a `WELLTAP` class (5.6
+    // syntax), which the LEF reader refuses. So the platform's LEF files, the ones ORFS reads,
+    // serve: the technology LEF and the merged cell LEF.
+    let orfs = std::env::var_os("SC_ORFS")
+        .map(PathBuf::from)
+        .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
+    let platform = orfs.join("flow/platforms/sky130hd/lef");
+    let tech_lef = platform.join("sky130_fd_sc_hd.tlef");
+    let cell_lefs = vec![platform.join("sky130_fd_sc_hd_merged.lef")];
     let pin_layers = (io.horizontal, io.vertical);
     Ok(KitFiles {
         pin_layers,
         tech_lef,
-        cell_lefs: cells.iter().map(PathBuf::from).collect(),
+        cell_lefs,
         libertys: vec![hd.join(&lib.liberty)],
         site,
     })
@@ -1078,10 +1085,10 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let flow = orfs.join("flow");
     let make = on_path("make")?;
     let python = on_path("python3")?;
-    let netlist_text = std::fs::read_to_string(&job.netlist)
+    std::fs::metadata(&job.netlist)
         .with_context(|| format!("cannot read {}", job.netlist.display()))?;
     let mut files = match o.kit {
-        Kit::Sky130 => sky130_files(root, &netlist_text)?,
+        Kit::Sky130 => sky130_files(root)?,
         Kit::Asap7 => asap7_files(root)?,
     };
     let utilisation = if let Some(r) = &job.record {

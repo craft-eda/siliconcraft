@@ -30,7 +30,7 @@ ORFS edits the netlist before and during placement, and both reference placement
 | --- | --- |
 | `1_synth` | `eliminate_dead_logic` removes cells that reach no output |
 | `2_1_floorplan` | `repair_tie_fanout` gives each tie load its own tie cell; `repair_timing` unbuffers, sizes up and swaps pins on setup paths |
-| `2_3_floorplan_tapcell` | tap cells |
+| `2_3_floorplan_tapcell` | tap cells (ours: `floorplan.tapcells` with the same cell and distance, see below) |
 | `3_3_place_gp` | `remove_buffers`, then `buffer_ports` (a buffer on every input and output port) |
 
 Measured on the corpus netlists (2026-11-06, the runs of the method page):
@@ -44,6 +44,17 @@ Measured on the corpus netlists (2026-11-06, the runs of the method page):
 
 The floorplan `repair_timing` sized up 181 cells (ibex.minimal) and 251 cells (serial_link.default) on ASAP7 and changed nothing on sky130, where the corpus SDC (in picoseconds) is read in the nanosecond unit of the Liberty file.
 
+## Tap cells
+
+Our flow places tap cells with `floorplan.tapcells` after `floorplan.init`, with the cell and distance of the reference platform (`bench/reference/synth.toml`, sources there): sky130 `sky130_fd_sc_hd__tapvpwrvgnd_1` every 14 um and no end caps; ASAP7 `TAPCELL_ASAP7_75t_R` every 25 um, also as end cap. The placement then has the fixed taps as ORFS has them. On ibex.minimal sky130 (2026-11-06, `--threads 4`) ours has 3939 taps in 200 rows and ORFS 3900 in 198 rows: the same pitch (13.8 um, 30 sites), the same first tap of the first row (x = 18.86 um) and no end caps on either side. The die differs by 0.6 % (553.4 um against 549.8 um) because the netlists differ, which accounts for the two rows. Half-perimeter wirelength of our placement without and with taps (`bench corpus pnr`, `--threads 4`, one run each on the same tree):
+
+| Variant, sky130 | Without taps | With taps | Change | Peak resident set (MiB) |
+| --- | --- | --- | --- | --- |
+| ibex.minimal | 431595855 | 449302155 | +4.1 % | 128 to 148 |
+| serial_link.default | 302579542 | 320634565 | +6.0 % | 148 to 147 |
+
+With taps our ibex.minimal placement is 0.05 % away from ORFS without repair (449302155 against 449520875 on the same measure). Without taps it is 4 % shorter.
+
 ## Evidence
 
 Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench ref-pnr` (20 threads). This table puts each instance pin at the mean of the centres of its shapes (OpenROAD `getAvgXY`), which on serial_link.default sky130 without repair gives 0.12 % more than the centre of their bounding box that `bench place-eval` uses:
@@ -55,7 +66,7 @@ Half-perimeter wirelength in database units (1000 per um on both kits), one meas
 | serial_link.default, sky130 | 304112852 | 201168366 | 238257268 |
 | serial_link.default, ASAP7 | 43106321 | 31162152 | 36059256 |
 
-The numbers compare placements of different netlists (the table above): ORFS places tap cells and port buffers and drops dead cells and the buffers of our synthesis. On serial_link.default the dead cells are 7 to 8 % of our cells. The ORFS stages through detailed placement took 49 s (serial_link.default, sky130) to 117 s (ibex.minimal, ASAP7) of wall time, global placement 16 s to 29 s of it.
+The numbers compare placements of different netlists (the table above): ORFS places port buffers and drops dead cells and the buffers of our synthesis. On serial_link.default the dead cells are 7 to 8 % of our cells. The ORFS stages through detailed placement took 49 s (serial_link.default, sky130) to 117 s (ibex.minimal, ASAP7) of wall time, global placement 16 s to 29 s of it.
 
 Scored with `bench place-eval` (sky130, serial_link.default, from one `bench corpus pnr` run with the SDC copy in the units of the library; OpenROAD agrees on the wirelength, the cells and the violating endpoints, and within 2.2 % on WNS):
 
@@ -86,5 +97,5 @@ The cause is where the free space is, not a rule. At target density 1.0 [@eplace
 
 - Netlist edits that dominate the difference, once the placements are scored by timing as well: then the reference turns them off with their documented ORFS variables (`SKIP_REPAIR_TIE_FANOUT`, `SKIP_FLOORPLAN_REPAIR_TIMING`, `DONT_BUFFER_PORTS`), and the page states which. `remove_buffers` has no such variable; it runs whenever global placement is timing-driven.
 - A new OpenROAD pin: the ORFS pin moves to the first master commit whose OpenROAD submodule is not older than it.
-- Our flow placing tap cells or buffering ports: the comparison then includes them on both sides.
+- Our flow buffering ports: the comparison then includes them on both sides.
 - A target density below 1.0 that converges with the wirelength of 1.0: then the placement leaves room for clock buffers, and the cells that OpenROAD moves after clock tree synthesis are measured again.
