@@ -1337,7 +1337,7 @@ impl Timer {
         job: &Job,
     ) -> Result<(), Diagnostic> {
         self.check_resolution(snap)?;
-        let mut fresh_para = Estimator::new();
+        let mut fresh_para = para.fresh();
         let mut fresh = self.fresh(snap, placement, &mut fresh_para, job)?;
         fresh.update_full(job)?;
         if let Some(m) = self.graph_difference(&fresh) {

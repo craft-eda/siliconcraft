@@ -22,7 +22,7 @@ use sc_core::geom::Point;
 
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, PI_FALLBACK, PIN_UNPLACED, SINK_FALLBACK,
-    WIRE_NOT_PLACED,
+    WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -43,15 +43,19 @@ pub enum Fallback {
     /// The delay table has no value at a load of the solve: the driver sees the total
     /// capacitance (`TIM0410`).
     CeffNoTable = 4,
+    /// A high-fanout net has the strip bound of its wire instead of a Steiner tree
+    /// (`TIM0419`, `para::bounded_wire`).
+    Bound = 5,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 5] = [
+    const ALL: [Fallback; 6] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
         Fallback::CeffNoConverge,
         Fallback::CeffNoTable,
+        Fallback::Bound,
     ];
 
     fn idx(self) -> usize {
@@ -64,8 +68,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 5],
-    first: [Vec<String>; 5],
+    counts: [u64; 6],
+    first: [Vec<String>; 6],
 }
 
 /// How many net names a note carries.
@@ -96,7 +100,8 @@ impl FallbackLog {
         self.counts[why.idx()]
     }
 
-    /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff no table.
+    /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
+    /// no table, strip bound.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -119,6 +124,10 @@ impl FallbackLog {
                     Fallback::CeffNoTable => (
                         CEFF_NO_TABLE,
                         "nets have a driver arc with no table value at a load of the effective capacitance solve and were timed as lumped capacitance",
+                    ),
+                    Fallback::Bound => (
+                        WIRE_BOUND,
+                        "high-fanout nets have the strip bound of their wire instead of a Steiner tree",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

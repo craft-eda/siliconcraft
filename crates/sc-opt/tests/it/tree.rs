@@ -99,6 +99,7 @@ pub(crate) fn knobs() -> BuildKnobs {
         vg: false,
         dp_sinks: 64,
         punch: true,
+        curve_terms: 8192,
         step_dbu: 1000,
     }
 }
@@ -667,8 +668,13 @@ impl Lcg {
 /// library: the pin capacitances plus a small wire load).
 #[test]
 fn generated_nets_are_served_by_stages_within_their_limits() {
-    for n in [1000_usize, 10_000, 40_000] {
-        for random in [false, true] {
+    // `curve` 64: every level above 64 terminals is ordered along the Hilbert curve.
+    for (n, random, curve) in [1000_usize, 10_000, 40_000]
+        .into_iter()
+        .flat_map(|n| [(n, false), (n, true)])
+        .flat_map(|(n, r)| [(n, r, 8192_usize), (n, r, 64)])
+    {
+        {
             let s = star(n);
             let snap = s.w.db.snapshot();
             let libs = s.w.libs.clone();
@@ -696,9 +702,13 @@ fn generated_nets_are_served_by_stages_within_their_limits() {
                 wire: 0.000_001,
                 slew_per_ff: 0.0,
             };
-            let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), knobs(), &m);
+            let k = BuildKnobs {
+                curve_terms: curve,
+                ..knobs()
+            };
+            let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), k, &m);
             let b = build_net(&input).unwrap();
-            assert!(!b.given_up, "{n} {random}: {:?}", b.notes);
+            assert!(!b.given_up, "{n} {random} {curve}: {:?}", b.notes);
             assert_eq!(count("OPT0018", &b), 0, "{n} {random}: {:?}", b.notes);
             // The load of each new net: the pins that moved to it and the inputs of buffers.
             let mut load = vec![0.0_f64; b.plan.nets.len()];
@@ -988,4 +998,106 @@ fn mode_full_with_every_sink_critical_still_clusters() {
     assert!(!b.plan.buffers.is_empty());
     // The least critical sink is clustered.
     assert!(moved(&b, segs.segs[0].sinks[9]));
+}
+
+/// The first-order Hilbert curve over the four quadrant corners: lower left, upper left, upper
+/// right, lower right; and the curve of order 2 over the 16 cells of a 4 by 4 grid in its
+/// known order.
+#[test]
+fn the_hilbert_index_visits_the_quadrants_in_curve_order() {
+    use sc_opt::cluster::hilbert_index;
+    let h = 1_u32 << 31;
+    let q = 1_u64 << 62;
+    assert_eq!(hilbert_index(0, 0), 0);
+    assert_eq!(
+        hilbert_index(0, h),
+        q,
+        "the upper left quadrant starts at its corner"
+    );
+    assert_eq!(hilbert_index(h, h), 2 * q);
+    assert_eq!(hilbert_index(h, 0) / q, 3);
+    assert_eq!(
+        hilbert_index(u32::MAX, 0),
+        u64::MAX,
+        "the curve ends at the lower right"
+    );
+    // Order 2 (the centres of cells of side 2^30) in the known order: each step to a
+    // neighbour, from the lower left to the lower right cell.
+    let c = 1_u32 << 30;
+    let want = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (0, 2),
+        (0, 3),
+        (1, 3),
+        (1, 2),
+        (2, 2),
+        (2, 3),
+        (3, 3),
+        (3, 2),
+        (3, 1),
+        (2, 1),
+        (2, 0),
+        (3, 0),
+    ];
+    for (k, &(x, y)) in want.iter().enumerate() {
+        assert_eq!(
+            hilbert_index(x * c + c / 2, y * c + c / 2) >> 60,
+            k as u64,
+            "({x}, {y})"
+        );
+    }
+}
+
+/// A level above `curve_terms` is ordered along the curve, equal places in input order; at or
+/// below it the Steiner tree order stays.
+#[test]
+fn a_level_above_curve_terms_is_ordered_along_the_curve() {
+    use sc_opt::cluster::{Cx, curve_order};
+    let w = star(1).w;
+    let bufs = buffers(&w);
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let term = |x: i32, y: i32| Term {
+        src: Src::Outer,
+        at: Point { x, y },
+        cap_ff: 1.0,
+        fanout: 1.0,
+        max_trans: f64::INFINITY,
+        q_ps: 0.0,
+    };
+    // A 2 by 2 grid given in the order lower right, upper right, lower left, upper left, and a
+    // second terminal on the lower left place.
+    let terms = [
+        term(10, 0),
+        term(10, 10),
+        term(0, 0),
+        term(0, 10),
+        term(0, 0),
+    ];
+    assert_eq!(curve_order(&terms), [2, 4, 3, 1, 0]);
+    let lut = sc_steiner::Lut::load().unwrap();
+    let order = |curve: usize| {
+        let k = BuildKnobs {
+            curve_terms: curve,
+            ..knobs()
+        };
+        let cx = Cx {
+            model: &m,
+            bmax: &bufs[1],
+            knobs: &k,
+            lut,
+        };
+        cx.order(Point { x: 0, y: 0 }, &terms)
+    };
+    assert_eq!(order(4), [2, 4, 3, 1, 0]);
+    let tree = order(5);
+    let mut sorted = tree.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, [0, 1, 2, 3, 4]);
+    assert_ne!(tree, [2, 4, 3, 1, 0], "the tree order at the bound");
 }

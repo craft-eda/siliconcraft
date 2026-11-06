@@ -183,6 +183,29 @@ impl NetLimits {
     }
 }
 
+/// A driver whose load lies above the gain range of the fit of one of its arcs: estimate mode
+/// clamps the gain of that arc (`TIM0303`), so its delay and slew are below what the tables
+/// give (see [`Timer::gain_overloads`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GainOverload {
+    /// The net.
+    pub net: u32,
+    /// The driver pin.
+    pub driver: VertexId,
+    /// The library cell of the driver.
+    pub cell: LibCellId,
+    /// The `from` pin of the arc with the largest share of its range, by its index in the cell.
+    pub from_pin: u16,
+    /// The real load of the driver in fF, the larger edge (as the design-rule check reads it).
+    pub load_ff: f64,
+    /// The gain unit of that arc (`ArcRec::from_cap_ff`) in fF.
+    pub c_in_ff: f64,
+    /// The gain `load_ff / c_in_ff`.
+    pub gain: f64,
+    /// The largest sampled gain of the fit of that arc and edge.
+    pub gain_hi: f64,
+}
+
 /// One violation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrcRecord {
@@ -490,6 +513,92 @@ impl Timer {
         let mut ix = DrcIndex::new(&self.res.drc);
         ix.redirect(&self.graph);
         ix
+    }
+
+    /// The drivers of the data nets (the nets the design-rule check checks in
+    /// [`DrcNets::All`], without the clock nets) whose real load lies above the gain range of
+    /// the fit of a cell arc into the driver, in net order: one entry per driver, the arc and
+    /// edge with the largest gain over `gain_hi` (the first on a tie, in fan-in and edge
+    /// order). A fit without samples (synthetic) has no range and an arc without a fit reads
+    /// its tables; neither is counted. The fit range does not depend on the delay mode, so this
+    /// holds in every mode; estimate mode clamps these arcs. One pass over the nets and the
+    /// fan-in of their drivers.
+    #[must_use]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "g the graph, n a net, d its driver, a an arc, f a fit"
+    )]
+    pub fn gain_overloads(&self) -> Vec<GainOverload> {
+        let g = &self.graph;
+        let mut out = Vec::new();
+        for n in 0..g.nets.driver.len() {
+            let net = u32::try_from(n).unwrap_or(NONE);
+            if self.net_kind(net) != NetKind::Data || g.nets.sinks.row(n).is_empty() {
+                continue;
+            }
+            let d = g.nets.driver[n];
+            let Some(cell) = self.info[d as usize].cell else {
+                continue;
+            };
+            let load = self.real_load(n);
+            let mut worst: Option<GainOverload> = None;
+            for a in g.fanin.row(d as usize) {
+                let ai = a.0 as usize;
+                let crate::graph::ArcKind::Cell(m) = g.arcs.kind[ai] else {
+                    continue;
+                };
+                if g.arcs.disabled[ai] {
+                    continue;
+                }
+                let crate::delay::ArcModel::Lib(k) = g.models[m as usize] else {
+                    continue;
+                };
+                let rec = &self.lib.arcs[k as usize];
+                let Some(f) = self.lib.fit_of(rec) else {
+                    continue;
+                };
+                if rec.unit_ps.is_some() || rec.from_cap_ff <= 0.0 {
+                    continue;
+                }
+                let gain = load / rec.from_cap_ff;
+                for fit in [f.rise.as_ref(), f.fall.as_ref()].into_iter().flatten() {
+                    if fit.samples == 0 || gain <= fit.gain_hi {
+                        continue;
+                    }
+                    let share = gain / fit.gain_hi;
+                    if worst.as_ref().is_none_or(|w| share > w.gain / w.gain_hi) {
+                        worst = Some(GainOverload {
+                            net,
+                            driver: VertexId(d),
+                            cell,
+                            from_pin: rec.from_pin,
+                            load_ff: load,
+                            c_in_ff: rec.from_cap_ff,
+                            gain,
+                            gain_hi: fit.gain_hi,
+                        });
+                    }
+                }
+            }
+            out.extend(worst);
+        }
+        out
+    }
+
+    /// The name of pin `pin` of library cell `cell`.
+    #[must_use]
+    pub fn lib_pin_name(&self, cell: LibCellId, pin: u16) -> &str {
+        let c = self.lib.cell(cell);
+        self.lib
+            .pins
+            .get(c.pins.start as usize + usize::from(pin))
+            .map_or("", |p| p.name.as_str())
+    }
+
+    /// The name of library cell `cell`.
+    #[must_use]
+    pub fn lib_cell_name(&self, cell: LibCellId) -> &str {
+        &self.lib.cell(cell).name
     }
 
     /// How the design-rule check treats the net `n` of the graph.

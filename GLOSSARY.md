@@ -143,6 +143,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Source units | The time and capacitance units of the Liberty source, stored in ps and fF in the library. | `db::library::SourceUnits` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
+| Strip bound | The wire estimate of a high-fanout net without a tree: the strip tree over the bounding box of its pins (lines across the box, one trunk, a stub from each sink to its nearest line), whose length and lumped load lie at or above those of the minimum rectilinear Steiner tree and whose Elmore delays bound those of the strip tree itself, at a cost linear in the pins. A parasitics estimator made with a terminal bound gives it to every net with at least that many load terminals. | `sc_timing::para::bounded_wire` |
 | Step contract | The design facts a command requires, provides and invalidates. `prepare` checks them across the flow before any step runs. | `api::command::CommandMeta` |
 | Step path | The dotted name of a step, such as `place.global.initial`. | |
 | Step store | Where the runner keeps each step's output design, so later steps and resumed runs can start from it. | `app::StepStore` |

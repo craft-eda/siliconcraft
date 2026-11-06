@@ -88,6 +88,7 @@ fn knobs(full: bool, step: i64) -> BuildKnobs {
         vg: true,
         dp_sinks: 64,
         punch: true,
+        curve_terms: 8192,
         step_dbu: step,
     }
 }

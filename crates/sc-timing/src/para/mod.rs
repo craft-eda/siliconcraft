@@ -133,6 +133,148 @@ pub fn wire_of_spec(
     ))
 }
 
+/// The strip bound of the wire of a net (`TIM0419`): no tree is built, and the cost is linear in
+/// the pins.
+///
+/// Over the bounding box of the pins, `W` long along the lines and `H` across them, put `k`
+/// lines across the box, one in the middle of each of `k` strips of width `H / k`, one trunk at
+/// the driver across all strips, and from each of the `n` sinks a stub across to the nearest
+/// line. That is a rectilinear tree through every pin of length
+/// `L(k) = k W + H + n H / (2 k)`, so `L(k)` bounds the minimum rectilinear Steiner tree from
+/// above; the strip argument is that of Few (1955, see the design page "Delay calculation").
+/// `k` is the better of the two whole numbers around the minimum of `L` at
+/// `sqrt(n H / (2 W))` (at least 1 and at most `n`), and the strips run along the direction that
+/// gives the shorter tree (horizontal on a tie). Every part is priced at the larger resistance
+/// and capacitance per um of the two directions, since only the whole length is bounded, not
+/// its split between them. The path from the driver to any sink is at most
+/// `H + W + H / (2 k)` long, so its resistance times the whole capacitance bounds the Elmore
+/// delay of every sink of the strip tree from above (not of the minimum tree, whose paths can
+/// be longer). The driver sees the whole capacitance lumped (no
+/// shielding), the upper bound of its load.
+///
+/// # Errors
+/// `TIM0401` for a pin without a location, then `TIM0403`/`TIM0408` for the unit RC.
+pub fn bounded_wire(
+    env: &ParaEnv<'_>,
+    spec: &NetSpec,
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    let located = located_pins(&spec.name, &spec.pins)?;
+    let unit = env.unit_of(spec.clock_unit)?;
+    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for (p, _) in &located {
+        x0 = x0.min(i64::from(p.x));
+        y0 = y0.min(i64::from(p.y));
+        x1 = x1.max(i64::from(p.x));
+        y1 = y1.max(i64::from(p.y));
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a box side in DBU, far below 2^52"
+    )]
+    let (w, h) = if located.is_empty() {
+        (0.0, 0.0)
+    } else {
+        (
+            (x1 - x0) as f64 / env.dbu_per_um,
+            (y1 - y0) as f64 / env.dbu_per_um,
+        )
+    };
+    let strips = Strips::best(w, h, spec.pins.len().saturating_sub(1));
+    // Every part of the strip tree takes the larger unit RC of the two directions: only the
+    // whole length is a bound of the minimum tree's, not its split between the directions.
+    let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
+    let c_wire = c * strips.length();
+    let r_path = r * (strips.path_along + strips.path_across);
+    let mut pi = [Pi::lumped(0.0); 2];
+    let mut el = [Vec::new(), Vec::new()];
+    for rf in Rf::ALL {
+        let caps = &spec.sink_caps[rf.idx()];
+        let total = c_wire + caps.iter().sum::<f64>();
+        pi[rf.idx()] = Pi::lumped(total);
+        el[rf.idx()] = vec![r_path * total; caps.len()];
+    }
+    Ok((NetWire::new(pi, el), vec![Fallback::Bound]))
+}
+
+/// The strip tree of [`bounded_wire`], in um: the length along the strips (the lines) and
+/// across them (the trunk and the stubs), and the same for the longest driver-to-sink path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strips {
+    /// The lines are vertical (and the trunk horizontal); only the choice of the shorter tree.
+    pub vertical: bool,
+    /// The number of strips.
+    pub k: usize,
+    /// The length of the lines.
+    pub along: f64,
+    /// The length of the trunk and the stubs.
+    pub across: f64,
+    /// The part of the longest path along the lines.
+    pub path_along: f64,
+    /// The part of the longest path across them.
+    pub path_across: f64,
+}
+
+impl Strips {
+    /// The tree of `k` strips across a box `w` long along the lines and `h` across them (um)
+    /// for `n` sinks.
+    #[allow(clippy::cast_precision_loss, reason = "counts of strips and sinks")]
+    fn of(w: f64, h: f64, n: usize, k: usize, vertical: bool) -> Strips {
+        let (kf, nf) = (k as f64, n as f64);
+        let stub = h / (2.0 * kf);
+        Strips {
+            vertical,
+            k,
+            along: kf * w,
+            across: h + nf * stub,
+            path_along: w,
+            path_across: h + stub,
+        }
+    }
+
+    /// The whole length of the tree.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.along + self.across
+    }
+
+    /// The shorter of the strip trees of both directions, each at its better whole `k`, for a
+    /// box `w` wide and `h` high (um) and `n` sinks.
+    #[must_use]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "w, h the box, n the sinks, k the strips, a and b two trees"
+    )]
+    pub fn best(w: f64, h: f64, n: usize) -> Strips {
+        let n_max = n.max(1);
+        let one = |w: f64, h: f64, vertical: bool| {
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a strip count between 1 and n"
+            )]
+            let k0 = if w > 0.0 {
+                ((n as f64) * h / (2.0 * w))
+                    .sqrt()
+                    .floor()
+                    .clamp(1.0, n_max as f64) as usize
+            } else {
+                1
+            };
+            let a = Strips::of(w, h, n, k0, vertical);
+            let b = Strips::of(w, h, n, (k0 + 1).min(n_max), vertical);
+            if b.length() < a.length() { b } else { a }
+        };
+        let hor = one(w, h, false);
+        let ver = one(h, w, true);
+        if ver.length() < hor.length() {
+            ver
+        } else {
+            hor
+        }
+    }
+}
+
 /// The pi model and the Elmore delays of the sinks of `tree`, whose sink capacitances by edge
 /// at the sinks are `caps` (in sink order).
 pub(crate) fn wire_of_tree(

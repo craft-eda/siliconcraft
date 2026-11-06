@@ -85,8 +85,10 @@ fn total_load(env: &Env<'_>, v: usize, el: El, rf: Rf) -> f64 {
         return 0.0;
     }
     let l = &env.loads[n as usize];
+    // A constant net has no wire model: its driver sees the pin and port load.
     if let Some(w) = env.wire
         && !l.capped
+        && !env.graph.nets.tie[n as usize]
     {
         w.nets[n as usize]
             .as_ref()

@@ -1478,7 +1478,9 @@ fn timing_report_unselected_outputs_are_not_written_or_built() {
             assert_eq!(r["walks"], 6, "case {i}");
             assert_eq!(r["setup_paths"], 3);
         } else {
-            assert_eq!(r["walks"], 0, "case {i}: no path file, no walk");
+            // No path file: only the worst path of each check, walked because estimate mode
+            // clamped queries on this design (`TIM0718`).
+            assert_eq!(r["walks"], 2, "case {i}: no path file, the two worst paths");
             assert_eq!(
                 (r["setup_paths"].clone(), r["hold_paths"].clone()),
                 (json!(0), json!(0))
@@ -1548,4 +1550,81 @@ fn timing_report_points_and_paths_per_endpoint() {
     p["paths_per_endpoint"] = json!(0);
     let e = run(&reg, "timing.report", &mut ctx, p).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0704");
+}
+
+/// A port load far above the gain range of the driver of `y` clamps its estimate queries: the
+/// report names the paths through the clamped pin (`TIM0718`: count, worst path, stage) with and
+/// without path files, the summary says the worst setup path is one of them, and `paths.txt`
+/// lists the pin; correlate mode does not clamp and gives neither.
+#[test]
+fn timing_report_names_paths_through_a_clamped_query() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = dir.path().join("over.sdc");
+    let base = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    std::fs::write(
+        &sdc,
+        format!(
+            "{base}set_load 3000 [get_ports y]\nset_output_delay 900 -clock clk [get_ports y]\n"
+        ),
+    )
+    .unwrap();
+    let mut ctx = session_with(&reg, dir.path(), &sdc.display().to_string());
+    let tim0718 = |ctx: &mut Ctx| -> Vec<String> {
+        events(ctx)
+            .0
+            .into_iter()
+            .filter(|d| d.code().as_str() == "TIM0718")
+            .map(|d| d.message)
+            .collect()
+    };
+    for files in [true, false] {
+        let out = dir.path().join(format!("est{files}"));
+        let mut p = report_params(dir.path());
+        p["out_dir"] = json!(out.display().to_string());
+        p["paths_txt"] = json!(files);
+        p["paths_json"] = json!(files);
+        let r = run(&reg, "timing.report", &mut ctx, p).unwrap();
+        let notes = tim0718(&mut ctx);
+        assert!(!notes.is_empty(), "{files}");
+        let setup = notes
+            .iter()
+            .find(|m| m.contains(" setup paths walked"))
+            .unwrap_or_else(|| panic!("{notes:?}"));
+        let walked = if files {
+            "of the 3 setup"
+        } else {
+            "1 of the 1 setup"
+        };
+        assert!(setup.contains(walked), "{setup}");
+        assert!(
+            setup.contains("their slack is not a bound; worst: endpoint `y`"),
+            "{setup}"
+        );
+        assert!(setup.contains("first clamped stage: pin `"), "{setup}");
+        assert!(setup.contains("(cell sky130_fd_sc_hd__"), "{setup}");
+        assert!(setup.contains(" fF)"), "{setup}");
+        let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
+        assert!(
+            summary.contains("Clamped worst path: setup: endpoint `y`"),
+            "{summary}"
+        );
+        if files {
+            let txt = std::fs::read_to_string(out.join("paths.txt")).unwrap();
+            assert!(txt.contains("Clamped estimate: "), "{txt}");
+        } else {
+            assert_eq!(r["walks"], 2);
+        }
+    }
+    ctx.env.knobs.insert(
+        "timing.delay_calc".to_owned(),
+        KnobValue::Str("correlate".into()),
+    );
+    let out = dir.path().join("cor");
+    let mut p = report_params(dir.path());
+    p["out_dir"] = json!(out.display().to_string());
+    run(&reg, "timing.report", &mut ctx, p).unwrap();
+    assert_eq!(tim0718(&mut ctx), Vec::<String>::new());
+    let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
+    assert!(!summary.contains("Clamped"), "{summary}");
 }

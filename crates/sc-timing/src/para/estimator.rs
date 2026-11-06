@@ -24,7 +24,7 @@ use sc_db::{Db, Design, Epoch, MasterRef, PlacementView};
 use sc_kernel::{Job, try_map};
 use sc_steiner::Lut;
 
-use super::{NetSpec, NetWire, WireCtx, wire_of_spec};
+use super::{NetSpec, NetWire, WireCtx, bounded_wire, wire_of_spec};
 use crate::wire::Fallback;
 
 /// The most marks the log of [`Estimator::dirty_since`] keeps. One mark is a 4-byte net ID, so
@@ -121,6 +121,9 @@ pub struct Estimator {
     fallbacks: BTreeMap<u32, Vec<Fallback>>,
     /// The scratch masters of an evaluation.
     masters: BTreeMap<InstId, MasterRef>,
+    /// The load terminals from which a net gets the strip bound of its wire instead of a
+    /// Steiner tree ([`bounded_wire`]); `None` builds a tree for every net.
+    bound: Option<u32>,
     stats: ParaStats,
 }
 
@@ -145,8 +148,36 @@ impl Estimator {
             entries: Vec::new(),
             fallbacks: BTreeMap::new(),
             masters: BTreeMap::new(),
+            bound: None,
             stats: ParaStats::default(),
         }
+    }
+
+    /// An empty estimator whose nets with at least `terminals` load terminals (sinks and
+    /// output ports) get the strip bound of their wire ([`bounded_wire`], `TIM0419`) instead
+    /// of a Steiner tree: the cost of such a net is linear in its pins.
+    #[must_use]
+    pub fn bounded(terminals: u32) -> Estimator {
+        Estimator {
+            bound: Some(terminals),
+            ..Estimator::new()
+        }
+    }
+
+    /// An empty estimator that builds models as this one does (the same terminal bound).
+    #[must_use]
+    pub fn fresh(&self) -> Estimator {
+        Estimator {
+            bound: self.bound,
+            ..Estimator::new()
+        }
+    }
+
+    /// The terminal bound of [`Estimator::bounded`], `None` for an estimator that builds a
+    /// tree for every net.
+    #[must_use]
+    pub fn bound(&self) -> Option<u32> {
+        self.bound
     }
 
     /// A number that no other estimator of this process has. A cursor on the estimator
@@ -437,7 +468,14 @@ impl Estimator {
                 let fb = self.fallbacks.get(&key.raw()).cloned().unwrap_or_default();
                 return Ok(Some((key, fp, Arc::clone(&e.wire), fb, false)));
             }
-            let (w, fb) = wire_of_spec(&env, &spec)?;
+            let bounded = self
+                .bound
+                .is_some_and(|b| spec.pins.len().saturating_sub(1) >= b as usize);
+            let (w, fb) = if bounded {
+                bounded_wire(&env, &spec)?
+            } else {
+                wire_of_spec(&env, &spec)?
+            };
             Ok(Some((key, fp, Arc::new(w), fb, true)))
         })
     }

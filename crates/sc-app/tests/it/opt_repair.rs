@@ -512,3 +512,32 @@ fn a_repair_round_shows_its_phases_and_its_number_live() {
         "{progress:?}"
     );
 }
+
+/// `inv_1` `d` drives 4 sinks of `inv_4`, within its design rules but far above the gain range
+/// of its fit; `inv_4` `e` drives one `inv_1`, within the range. The repair has nothing to do,
+/// and `d` alone is counted and named as a driver left out of range (`OPT0033`), with its
+/// cell, net, pin, load and range.
+#[test]
+fn a_driver_left_above_its_gain_range_is_opt0033() {
+    let v = format!(
+        "module top (input clk, input a, input b);\n  wire w, x, xo;\n  {INV} d (.A(a), .Y(w));\n{}  {INV4} e (.A(b), .Y(x));\n  {INV} f (.A(x), .Y(xo));\nendmodule\n",
+        heavy("w", "", 4)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &v, 1000, "");
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["repair"]["stop"], "clean", "{out}");
+    assert_eq!(out["repair"]["gain_overloads"], 1, "{out}");
+    assert_eq!(cell_of(&c, "d"), INV, "{out}");
+    let ds = emitted(&mut c);
+    let gain = diag(&ds, "OPT0033");
+    assert_eq!(gain.len(), 1, "{gain:?}");
+    for want in [
+        "1 drivers are left above the gain range of the fit of one of their arcs; the worst 1: ",
+        "`d/Y` (sky130_fd_sc_hd__inv_1, net `w`, pin `A`: load ",
+        " fF is gain ",
+        ", top ",
+    ] {
+        assert!(gain[0].contains(want), "{want}: {}", gain[0]);
+    }
+}

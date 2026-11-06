@@ -8,6 +8,11 @@
 //! read the timer only through [`Ready`], which runs the forward pass to the end and holds the
 //! timer borrowed while they read.
 //!
+//! The estimator gives a net with at least `timing.hfn.threshold` load terminals the strip bound
+//! of its wire instead of a Steiner tree (`Estimator::bounded`): its cost is linear in the pins,
+//! its length and load are at or above those of the minimum tree, and its Elmore delays bound
+//! those of the strip tree itself, a real routing of the net. Constant nets have no wire model.
+//!
 //! Memory: one timer and one estimator for the command (their bounds are in `sc-timing`).
 
 use std::ops::Deref;
@@ -30,18 +35,20 @@ pub(super) fn knobs(tk: &TimingKnobs, hk: &HfnKnobs, placed: bool) -> (TimingKno
 }
 
 /// A timer on `snap` at the positions of `at` (the trial overlay, or the committed placement),
-/// updated, with an estimator of its own: the timer of the per-call path of [`Timers`].
+/// updated, with an estimator of its own made like `like`: the timer of the per-call path of
+/// [`Timers`].
 ///
 /// # Errors
 /// The errors of the build and of the update.
 fn per_call_timer(
     snap: &Snapshot,
     at: &dyn PlacementView,
+    like: &Estimator,
     cfg: &TimerCfg<'_>,
     job: &Job,
 ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
     let (mut t, mut notes) =
-        Timer::new_placed(snap, at, &mut Estimator::new(), cfg.tk, cfg.wk, cfg.hk, job)?;
+        Timer::new_placed(snap, at, &mut like.fresh(), cfg.tk, cfg.wk, cfg.hk, job)?;
     t.set_fanout_fallback(cfg.fanout_fallback);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());
@@ -85,7 +92,7 @@ fn obtain<'t>(
     job: &Job,
 ) -> Result<(&'t mut Timer, Vec<Diagnostic>), Diagnostic> {
     if per_call {
-        let (t, notes) = per_call_timer(&db.snapshot(), at, cfg, job)?;
+        let (t, notes) = per_call_timer(&db.snapshot(), at, para, cfg, job)?;
         *seen = (IncrStats::default(), ParaStats::default());
         return Ok((timer.insert(t), notes));
     }
@@ -101,10 +108,12 @@ fn obtain<'t>(
 }
 
 impl Timers {
-    /// No timer yet; `per_call` builds a new one at every call.
-    pub(super) fn new(per_call: bool) -> Timers {
+    /// No timer yet; `per_call` builds a new one at every call. The estimator gives the nets
+    /// with at least `bound` load terminals the strip bound of their wire instead of a Steiner
+    /// tree (`Estimator::bounded`, `TIM0419`): `opt.buffer` passes `timing.hfn.threshold`.
+    pub(super) fn new(per_call: bool, bound: u32) -> Timers {
         Timers {
-            para: Estimator::new(),
+            para: Estimator::bounded(bound),
             timer: None,
             per_call,
             seen: (IncrStats::default(), ParaStats::default()),

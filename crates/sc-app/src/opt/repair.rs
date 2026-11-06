@@ -27,7 +27,7 @@ use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
 use sc_db::{LibSet, PlacementOverlay};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
 use sc_opt::codes::{
-    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_TRANSITION, NO_MOVE, ROUND_LIMIT,
+    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_TRANSITION, NO_MOVE, ROUND_LIMIT,
 };
 use sc_opt::{
     BufferPlan, BuildKnobs, Entry, Hier, Names, ResizePlan, Sizes, apply, build_net, verify,
@@ -104,6 +104,9 @@ pub struct RepairOut {
     pub buffered_nets: u64,
     /// The buffers inserted.
     pub buffers: u64,
+    /// The drivers of data nets left above the gain range of the fit of one of their arcs
+    /// (`OPT0033`).
+    pub gain_overloads: u64,
 }
 
 /// What the repair reads, fixed over the rounds.
@@ -414,6 +417,49 @@ fn left_notes(tm: &Timer, rep: &DrcReport) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// How many drivers `OPT0033` names.
+const GAIN_NAMED: usize = 10;
+
+/// The drivers of data nets whose load is left above the gain range of the fit of one of their
+/// arcs: their count, and one warning (`OPT0033`) with the count and the [`GAIN_NAMED`] worst
+/// (the largest gain over the top of the range, net order on a tie); none when there is none.
+fn gain_notes(tm: &Timer) -> (u64, Option<Diagnostic>) {
+    let mut all = tm.gain_overloads();
+    let n = all.len() as u64;
+    if all.is_empty() {
+        return (0, None);
+    }
+    // Stable: equal shares keep net order.
+    all.sort_by(|a, b| (b.gain / b.gain_hi).total_cmp(&(a.gain / a.gain_hi)));
+    let named: Vec<String> = all
+        .iter()
+        .take(GAIN_NAMED)
+        .map(|o| {
+            format!(
+                "`{}` ({}, net `{}`, pin `{}`: load {} fF over {} fF is gain {}, top {})",
+                tm.name(o.driver),
+                tm.lib_cell_name(o.cell),
+                tm.net_name(o.net),
+                tm.lib_pin_name(o.cell, o.from_pin),
+                o.load_ff,
+                o.c_in_ff,
+                o.gain,
+                o.gain_hi
+            )
+        })
+        .collect();
+    let d = Diagnostic::new(
+        LEFT_GAIN,
+        format!(
+            "{n} drivers are left above the gain range of the fit of one of their arcs; the \
+             worst {}: {}",
+            named.len(),
+            named.join(", ")
+        ),
+    );
+    (n, Some(d))
+}
+
 /// The note of `timing.drc` that says which drivers have no fanout limit (`TIM0711`).
 fn no_fanout_limit_note(tm: &Timer, rep: &DrcReport) -> Option<Diagnostic> {
     tm.drc_diagnostics(rep)
@@ -475,6 +521,7 @@ pub(super) fn repair(
         upsized: 0,
         buffered_nets: 0,
         buffers: 0,
+        gain_overloads: 0,
     };
     // The cells that can replace each other, once.
     let sizes = {
@@ -532,6 +579,11 @@ pub(super) fn repair(
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
                 ctx.env.emit(n);
             }
+            let (n, d) = gain_notes(&tm);
+            out.gain_overloads = n;
+            if let Some(d) = d {
+                ctx.env.emit(d);
+            }
             break;
         }
         if round > inp.rounds {
@@ -549,6 +601,11 @@ pub(super) fn repair(
             }
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
                 ctx.env.emit(n);
+            }
+            let (n, d) = gain_notes(&tm);
+            out.gain_overloads = n;
+            if let Some(d) = d {
+                ctx.env.emit(d);
             }
             break;
         }
@@ -663,6 +720,11 @@ pub(super) fn repair(
             }
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
                 ctx.env.emit(n);
+            }
+            let (n, d) = gain_notes(&tm);
+            out.gain_overloads = n;
+            if let Some(d) = d {
+                ctx.env.emit(d);
             }
             break;
         }

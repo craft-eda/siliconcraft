@@ -64,6 +64,8 @@ pub const SKIP_SHAPE: Code = Code::note("OPT0028");
 
 /// A port was punched: one new port takes the fixed port boundaries of a net.
 pub const PUNCHED: Code = Code::note("OPT0032");
+/// Drivers are left with a load above the gain range of their fit.
+pub const LEFT_GAIN: Code = Code::warning("OPT0033");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -241,6 +243,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The fixed port boundaries of a net were above one stage, so the stage added one output port to the module. The loads behind the ports that lead to segments of the parent module that could move (entered by a pin, no port on the net, no cycle) were joined on one new net of the parent module, which has its own tree, and a buffer in the module drives the new port from the net. The former ports keep their pins on nets that are left without a load. The message names the net, the module, the number of ports taken over, the load they put on the net and the loads behind them. Severity: note.",
     },
     CodeInfo {
+        code: LEFT_GAIN,
+        summary: "drivers left above the gain range of their fit",
+        explanation: "After the repair the real load of these drivers of data nets, divided by the input capacitance of one of their cell arcs, lies above the largest gain the delay fit of that arc was sampled at. Estimate mode clamps the gain of that arc (`TIM0303`), so its delay and slew, and the transition the design-rule check reads, are below what the tables give, and the two delay modes of the timer do not agree there. The message gives the count of such drivers (also the metric `opt.buffer.repair.total.gain_overloads`) and names the ten with the largest gain over the top of the range (net order on a tie): driver, cell, net, arc input pin, load, input capacitance, gain and top of the range. Severity: warning.",
+    },
+    CodeInfo {
         code: SKIP_SHAPE,
         summary: "net skipped: no usable shape",
         explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
@@ -282,6 +289,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 32);
+        assert_eq!(CODES.len(), 33);
     }
 }

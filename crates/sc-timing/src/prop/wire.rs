@@ -107,9 +107,16 @@ pub fn key_of(graph: &Graph, n: u32) -> NetId {
 }
 
 /// Whether net `n` has a wire model: a driver and a sink, not a net of the clock network or an
-/// ideal data net, and not a capped high-fanout net.
+/// ideal data net, not a capped high-fanout net and not a constant net (a tied net or a tie
+/// cell output: its net arcs are disabled and the design-rule check skips the net, so nothing
+/// behind it reads the model; a driver with enabled cell arcs is timed with the pin load).
 #[must_use]
 pub fn wired(graph: &Graph, clk: &ClockNet, hfn: Option<&crate::hfn::Hfn>, n: u32) -> bool {
+    !graph.nets.tie[n as usize] && routed(graph, clk, hfn, n)
+}
+
+/// [`wired`] without the rule of constant nets: the nets the parasitics writer gives trees.
+fn routed(graph: &Graph, clk: &ClockNet, hfn: Option<&crate::hfn::Hfn>, n: u32) -> bool {
     let driver = graph.nets.driver[n as usize];
     !(driver == NONE
         || graph.nets.sinks.row(n as usize).is_empty()
@@ -122,10 +129,18 @@ pub fn wired(graph: &Graph, clk: &ClockNet, hfn: Option<&crate::hfn::Hfn>, n: u3
 /// locations, the sink capacitances and the unit RC class. `None` for a net that has no wire
 /// model ([`wired`]).
 fn spec_of(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
+    wired(w.graph, w.clk, w.hfn, n).then(|| spec_any(w, n))
+}
+
+/// The spec of net `n` for the parasitics writer: also a constant net. `None` for a net
+/// [`routed`] leaves out.
+fn spec_written(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
+    routed(w.graph, w.clk, w.hfn, n).then(|| spec_any(w, n))
+}
+
+/// The spec of net `n`, whatever its kind.
+fn spec_any(w: &WireIn<'_>, n: u32) -> NetSpec {
     let g = w.graph;
-    if !wired(g, w.clk, w.hfn, n) {
-        return None;
-    }
     let driver = g.nets.driver[n as usize];
     let sinks = g.nets.sinks.row(n as usize);
     let pin_of = |v: u32| -> SrcPin { g.vertex_src[v as usize] };
@@ -137,16 +152,17 @@ fn spec_of(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
             name: w.names.pin(pin_of(v)),
         })
         .collect();
-    Some(NetSpec {
+    NetSpec {
         name: w.names.net(g.nets.name_id[n as usize]),
         pins,
         sink_caps: Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect()),
         clock_unit: w.uses_clock_unit(driver),
-    })
+    }
 }
 
-/// The wiring of every net that has a wire model, in net order: the trees and the unit RC
-/// that the timer times, without pin capacitances.
+/// The wiring of every net that has a wire model, and of every constant net (which the timer
+/// does not time), in net order: the trees and the unit RC that the timer times, without pin
+/// capacitances.
 ///
 /// # Errors
 /// `TIM0401` for the lowest net that has a pin without a location.
@@ -155,7 +171,7 @@ pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
         (0..u32::try_from(w.graph.nets.driver.len()).unwrap_or(u32::MAX)).collect();
     let env = w.env();
     let built = try_map(&nets, |_, &n| {
-        let Some(spec) = spec_of(w, n) else {
+        let Some(spec) = spec_written(w, n) else {
             return Ok(None);
         };
         let g = w.graph;

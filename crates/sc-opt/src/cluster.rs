@@ -14,6 +14,12 @@
 //! slew of a prefix are taken to grow with its length, which holds for a growing set of sinks
 //! around a moving centroid up to the noise of the wire model.
 //!
+//! A level of more than `opt.buffer.curve_terms` terminals is ordered along a Hilbert curve
+//! \[@hilbert1891\] over the places of its terminals instead of a Steiner tree: the visit order
+//! of a space-filling curve keeps points that lie close together close in the order, as the
+//! curve heuristic of \[@platzman89\] uses it for a tour, at the cost of one index per terminal
+//! and a sort. Equal places keep the terminal order, so the order is a function of the input.
+//!
 //! The arrays of one level are sized by its terminals: the order, one cluster list and one
 //! scratch vector of sinks.
 
@@ -41,6 +47,50 @@ pub fn centroid(points: impl IntoIterator<Item = Point>) -> Point {
         x: i32::try_from(sx.div_euclid(n)).unwrap_or(0),
         y: i32::try_from(sy.div_euclid(n)).unwrap_or(0),
     }
+}
+
+/// The index of the point `(x, y)` along the Hilbert curve that fills the square of side
+/// `2^32` from `(0, 0)` to `(2^32 - 1, 0)` \[@hilbert1891\]: the curve visits the four quadrants
+/// in the order lower left, upper left, upper right, lower right, each one the curve of half
+/// the side, turned so that it joins its neighbours. Exact in 64 bits.
+#[must_use]
+pub fn hilbert_index(x: u32, y: u32) -> u64 {
+    const N: u64 = 1 << 32;
+    let (mut x, mut y) = (u64::from(x), u64::from(y));
+    let mut d = 0_u64;
+    let mut s = N / 2;
+    while s > 0 {
+        let rx = u64::from(x & s > 0);
+        let ry = u64::from(y & s > 0);
+        d += s * s * ((3 * rx) ^ ry);
+        if ry == 0 {
+            if rx == 1 {
+                x = N - 1 - x;
+                y = N - 1 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        s /= 2;
+    }
+    d
+}
+
+/// The indices of `terms` in the order of their Hilbert index over the box of their places
+/// (the lower left corner at the origin), ties in index order.
+#[must_use]
+pub fn curve_order(terms: &[Term]) -> Vec<usize> {
+    let x0 = terms.iter().map(|t| i64::from(t.at.x)).min().unwrap_or(0);
+    let y0 = terms.iter().map(|t| i64::from(t.at.y)).min().unwrap_or(0);
+    // An i32 minus the smallest i32 of the set lies in 0..2^32.
+    let key = |t: &Term| {
+        hilbert_index(
+            u32::try_from(i64::from(t.at.x) - x0).unwrap_or(u32::MAX),
+            u32::try_from(i64::from(t.at.y) - y0).unwrap_or(u32::MAX),
+        )
+    };
+    let mut o: Vec<(u64, usize)> = terms.iter().enumerate().map(|(i, t)| (key(t), i)).collect();
+    o.sort_unstable();
+    o.into_iter().map(|(_, i)| i).collect()
 }
 
 /// What a level reads.
@@ -90,7 +140,8 @@ impl Cx<'_> {
     }
 
     /// The indices of `terms` in the order of the cut: depth first along the Steiner tree from
-    /// `entry`; for the logical topology, by pin ID (every position is the driver's).
+    /// `entry`; above `curve_terms` terminals along the Hilbert curve ([`curve_order`]); for the
+    /// logical topology, by pin ID (every position is the driver's).
     #[must_use]
     pub fn order(&self, entry: Point, terms: &[Term]) -> Vec<usize> {
         if self.knobs.logical {
@@ -101,6 +152,9 @@ impl Cx<'_> {
                 Src::Outer => (2, 0),
             });
             return o;
+        }
+        if terms.len() > self.knobs.curve_terms {
+            return curve_order(terms);
         }
         let mut pins = Vec::with_capacity(terms.len() + 1);
         pins.push((entry, 0_u32));

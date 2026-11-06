@@ -43,6 +43,11 @@ sc_api::knobs! {
         /// Whether a net whose fixed module-port boundaries exceed one buffer stage gets a new
         /// output port on the module (port punching) instead of being given up (`OPT0024`).
         punch: bool = true, any, proposed, experimental, semantic;
+        /// The most terminals of one level of a segment that the clustering orders along their
+        /// Steiner tree; a level with more is ordered along a Hilbert curve over their places
+        /// (`n log n`, no tree). Proposed: above it the tree builder takes seconds per level,
+        /// see the design page "Sizing and buffering".
+        curve_terms: i64 = 8192, range(1, i64::MAX), proposed, experimental, semantic;
     }
 }
 
@@ -68,6 +73,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 8);
+        assert_eq!(defs.len(), 9);
     }
 }

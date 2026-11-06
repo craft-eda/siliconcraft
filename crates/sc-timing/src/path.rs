@@ -186,6 +186,11 @@ pub struct Path {
     /// The abstract estimated cell views (`Master::estimated`) the path passes through, sorted
     /// and without repeats. The path timing through them is a model estimate.
     pub estimated: Vec<String>,
+    /// The pins of the path, from the start to the endpoint, that estimate mode computed with
+    /// at least one clamped query (`TIM0303`: a gain or an input slew outside the fit range).
+    /// Their delay and slew may be far below what the tables give, so the slack of the path
+    /// is not a bound (`TIM0718`). Empty in the other delay modes.
+    pub clamped: Vec<VertexId>,
 }
 
 /// Which paths to return.
@@ -561,11 +566,39 @@ impl Timer {
         self.cone(v, false, true)
     }
 
+    /// Whether a query that computed pin `v` was clamped to the fit range (estimate mode only,
+    /// the clock-to-output queries at the slew 0 of an ideal clock pin left out: `TIM0309`).
+    #[must_use]
+    pub fn clamped_at(&self, v: VertexId) -> bool {
+        self.v_clamped.get(v.0 as usize).is_some_and(|&c| c > 0)
+    }
+
+    /// The number of clamped estimate queries of the last update (`TIM0303`).
+    #[must_use]
+    pub fn clamped_queries(&self) -> u64 {
+        self.v_clamped.iter().map(|&c| u64::from(c)).sum()
+    }
+
+    /// The load in fF on the net that pin `v` drives, the larger edge, late; `None` for a pin
+    /// that drives no net.
+    #[must_use]
+    pub fn driven_load(&self, v: VertexId) -> Option<f64> {
+        let n = *self.drives.get(v.0 as usize)?;
+        (n != NONE).then(|| {
+            Rf::ALL
+                .iter()
+                .map(|&rf| self.net_cap(n as usize, El::Late, rf))
+                .fold(0.0, f64::max)
+        })
+    }
+
     /// The load on the net `n` for analysis kind `el` and edge `rf` at the driver, in fF.
     fn net_cap(&self, n: usize, el: El, rf: Rf) -> f64 {
         let l = &self.loads[n];
+        // A constant net has no wire model: the pin and port load.
         if let Some(w) = &self.wire
             && !l.capped
+            && !self.graph.nets.tie[n]
         {
             w.nets[n].as_ref().map_or(0.0, |nw| nw.pi[rf.idx()].total())
         } else {
@@ -1231,6 +1264,16 @@ impl Timer {
             .collect();
         estimated.sort();
         estimated.dedup();
+        // The pins computed with a clamped estimate query, from the start to the endpoint (the
+        // hops run from the endpoint back).
+        let mut clamped: Vec<VertexId> = pins
+            .iter()
+            .copied()
+            .filter(|v| self.clamped_at(*v))
+            .collect();
+        if !keep {
+            clamped.reverse();
+        }
         Ok(Path {
             endpoint: ep.vertex,
             endpoint_name: end_name,
@@ -1244,6 +1287,7 @@ impl Timer {
             required,
             slack: slack + 0.0,
             estimated,
+            clamped,
         })
     }
 

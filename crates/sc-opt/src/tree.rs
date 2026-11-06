@@ -187,6 +187,9 @@ pub struct BuildKnobs {
     pub step_dbu: i64,
     /// `opt.buffer.punch`: fixed port boundaries beyond one stage get a new port.
     pub punch: bool,
+    /// The most terminals of a level ordered along their Steiner tree; more are ordered along
+    /// a Hilbert curve (`opt.buffer.curve_terms`).
+    pub curve_terms: usize,
 }
 
 /// Everything the builder reads for one flat net.

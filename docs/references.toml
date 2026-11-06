@@ -348,6 +348,33 @@ pages = "70-83"
 year = 2008
 doi = "10.1109/TCAD.2007.907068"
 
+[few55]
+authors = ["L. Few"]
+title = "The shortest path and the shortest road through n points"
+venue = "Mathematika"
+volume = "2(2)"
+pages = "141-144"
+year = 1955
+doi = "10.1112/S0025579300000784"
+
+[platzman89]
+authors = ["Loren K. Platzman", "John J. Bartholdi III"]
+title = "Spacefilling curves and the planar travelling salesman problem"
+venue = "Journal of the ACM"
+volume = "36(4)"
+pages = "719-737"
+year = 1989
+doi = "10.1145/76359.76361"
+
+[hilbert1891]
+authors = ["David Hilbert"]
+title = "Ueber die stetige Abbildung einer Line auf ein Flächenstück"
+venue = "Mathematische Annalen"
+volume = "38(3)"
+pages = "459-460"
+year = 1891
+doi = "10.1007/bf01199431"
+
 [pd18]
 authors = [
   "Charles J. Alpert",

@@ -12,6 +12,7 @@ use sc_kernel::Job;
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::*;
+use crate::para::{Strips, net_tree};
 use crate::wire::NetPin;
 use crate::wire::unit_rc::UnitRc;
 
@@ -290,4 +291,189 @@ fn a_committed_placement_of_an_older_snapshot_is_refused() {
         &Job::new(None),
     )
     .unwrap();
+}
+
+/// A net of a driver at `(0, 0)` and `n` sinks of 1 fF at `at(k)` (DBU).
+fn wide_spec(n: u32, at: impl Fn(u32) -> (i32, i32)) -> NetSpec {
+    let pins = std::iter::once(NetPin {
+        at: Some(pt(0, 0)),
+        id: 0,
+        name: "d".to_owned(),
+    })
+    .chain((0..n).map(|k| {
+        let (x, y) = at(k);
+        NetPin {
+            at: Some(pt(x, y)),
+            id: k + 1,
+            name: format!("s{k}"),
+        }
+    }))
+    .collect();
+    NetSpec {
+        name: "wide".to_owned(),
+        pins,
+        sink_caps: [vec![1.0; n as usize], vec![1.0; n as usize]],
+        clock_unit: false,
+    }
+}
+
+/// The strip bound by hand: a 100 by 50 um box and 8 sinks. Lines along x: k = 1 gives
+/// 100 + 50 + 8 * 25 = 350 um, k = 2 the same (the smaller k stays); along y the best is
+/// k = 3 at 150 + 100 + 8 * 100 / 6 = 383.3 um. So 350 um, 70 fF of wire at 0.2 fF/um, 78 fF
+/// with the pins, a path of 100 + 50 + 25 um at 0.001 kOhm/um and an Elmore bound of
+/// 0.175 * 78 = 13.65 ps at every sink.
+#[test]
+fn the_strip_bound_by_hand() {
+    let s = Strips::best(100.0, 50.0, 8);
+    assert_eq!((s.vertical, s.k), (false, 1));
+    assert_eq!(s.length(), 350.0);
+    let v = Strips::best(50.0, 100.0, 8);
+    assert_eq!((v.vertical, v.k, v.length()), (true, 1, 350.0));
+    let spec = wide_spec(8, |k| {
+        let k = i32::try_from(k).unwrap();
+        (
+            100_000 - 10_000 * k,
+            if k == 0 { 50_000 } else { 5_000 * k },
+        )
+    });
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let (w, fb) = bounded_wire(&c.env(lut), &spec).unwrap();
+    assert_eq!(fb, vec![crate::wire::Fallback::Bound]);
+    for rf in crate::Rf::ALL {
+        assert!((w.pi[rf.idx()].total() - 78.0).abs() < 1e-9, "{:?}", w.pi);
+        assert_eq!(w.pi[rf.idx()].r, 0.0);
+        for &d in w.elmore(rf) {
+            assert!((d - 13.65).abs() < 1e-9, "{d}");
+        }
+    }
+    // A box of one point (all sinks on the driver) has no wire.
+    let flat = wide_spec(5, |_| (0, 0));
+    let (w, _) = bounded_wire(&c.env(lut), &flat).unwrap();
+    assert_eq!(w.pi[0].total(), 5.0);
+    assert_eq!(w.elmore(crate::Rf::Rise), &[0.0; 5]);
+}
+
+/// The bound is above the tree of the estimator, in length, load and the largest Elmore delay,
+/// for sinks at random places (fixed seed) of nets of 12 to 4000 sinks.
+#[test]
+fn the_strip_bound_is_above_the_tree() {
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let env = c.env(lut);
+    let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        i32::try_from(x % 400_000).unwrap()
+    };
+    for n in [12_u32, 50, 300, 4000] {
+        let at: Vec<(i32, i32)> = (0..n).map(|_| (next(), next() / 2)).collect();
+        let spec = wide_spec(n, |k| at[k as usize]);
+        let tree = net_tree(&env, &spec).unwrap();
+        #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+        let tree_um = tree.length() as f64 / c.dbu_per_um;
+        let (x0, x1) = (
+            at.iter().map(|p| p.0).min().unwrap().min(0),
+            at.iter().map(|p| p.0).max().unwrap().max(0),
+        );
+        let (y0, y1) = (
+            at.iter().map(|p| p.1).min().unwrap().min(0),
+            at.iter().map(|p| p.1).max().unwrap().max(0),
+        );
+        let strips = Strips::best(
+            f64::from(x1 - x0) / c.dbu_per_um,
+            f64::from(y1 - y0) / c.dbu_per_um,
+            n as usize,
+        );
+        assert!(
+            strips.length() >= tree_um,
+            "{n}: {} < {tree_um}",
+            strips.length()
+        );
+        let (b, _) = bounded_wire(&env, &spec).unwrap();
+        let (t, _) = wire_of_spec(&env, &spec).unwrap();
+        let max = |w: &NetWire| {
+            w.elmore(crate::Rf::Rise)
+                .iter()
+                .copied()
+                .fold(0.0, f64::max)
+        };
+        assert!(b.pi[0].total() >= t.pi[0].total(), "{n}");
+        assert!(max(&b) >= max(&t), "{n}: {} < {}", max(&b), max(&t));
+    }
+}
+
+/// An estimator with a terminal bound gives the strip bound from that many sinks on and the
+/// tree below it, and an estimator made fresh from it does the same.
+#[test]
+fn a_bounded_estimator_bounds_from_the_threshold_on() {
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let at = |k: u32| {
+        let k = i32::try_from(k).unwrap();
+        (7_000 * k, 3_000 * (k % 4))
+    };
+    let (small, big) = (wide_spec(7, at), wide_spec(8, at));
+    let ask = |e: &mut Estimator, s: &NetSpec| {
+        e.request(&c, lut, &[0], |_| Some((NetId::new(0), s.clone())))
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
+    let mut e = Estimator::bounded(8);
+    assert_eq!(e.bound(), Some(8));
+    let (w, fb) = ask(&mut e, &small);
+    let (tree, _) = wire_of_spec(&c.env(lut), &small).unwrap();
+    assert_eq!(*w, tree);
+    assert_eq!(fb, Vec::new());
+    for mut e in [Estimator::bounded(8), e.fresh()] {
+        let (w, fb) = ask(&mut e, &big);
+        assert_eq!(fb, vec![crate::wire::Fallback::Bound]);
+        assert_eq!(*w, bounded_wire(&c.env(lut), &big).unwrap().0);
+    }
+    let (w, fb) = ask(&mut Estimator::new(), &big);
+    assert_eq!(fb, Vec::new());
+    assert_eq!(*w, wire_of_spec(&c.env(lut), &big).unwrap().0);
+    assert_eq!(Estimator::new().fresh().bound(), None);
+}
+
+/// A unit RC that differs by direction prices every part of the strip tree at the larger
+/// resistance and capacitance per um, in both orientations of the box: 350 um at 0.2 fF/um and
+/// 8 pins of 1 fF give 78 fF; the path of 175 um at 0.004 kOhm/um gives 0.7 * 78 = 54.6 ps.
+#[test]
+fn the_strip_bound_takes_the_larger_unit_rc() {
+    let u = UnitRc {
+        h: (0.001, 0.2),
+        v: (0.004, 0.1),
+    };
+    let c = WireCtx {
+        unit: u,
+        clock_unit: Ok(u),
+        ..ctx()
+    };
+    let lut = Lut::load().unwrap();
+    for swap in [false, true] {
+        let spec = wide_spec(8, |k| {
+            let k = i32::try_from(k).unwrap();
+            let (x, y) = (
+                100_000 - 10_000 * k,
+                if k == 0 { 50_000 } else { 5_000 * k },
+            );
+            if swap { (y, x) } else { (x, y) }
+        });
+        let (w, _) = bounded_wire(&c.env(lut), &spec).unwrap();
+        for rf in crate::Rf::ALL {
+            assert!(
+                (w.pi[rf.idx()].total() - 78.0).abs() < 1e-9,
+                "{swap}: {:?}",
+                w.pi
+            );
+            for &d in w.elmore(rf) {
+                assert!((d - 54.6).abs() < 1e-9, "{swap}: {d}");
+            }
+        }
+    }
 }

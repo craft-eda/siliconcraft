@@ -394,6 +394,7 @@ fn the_summary_text_has_the_counts_the_rows_and_the_histogram() {
     let text = summary_text(
         &SummaryView {
             estimated: &[],
+            clamped: &[],
             rows: &rows,
             clock_names: &names,
             endpoints: 12,

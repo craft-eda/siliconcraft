@@ -560,3 +560,48 @@ fn estimator_entries_are_compared_by_bits() {
         "a NaN equals its bits"
     );
 }
+
+/// A constant net gets no Steiner tree: no estimator entry and no wire model, while the nets
+/// around it keep theirs; the parasitics writer still gives it a tree, and the timer equals a
+/// fresh one (`check_full` is on).
+#[test]
+fn a_constant_net_has_no_wire_model() {
+    let (mut db, _) = chain();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let by_name = |name: &str| {
+        (0..d.nets.len())
+            .map(sc_core::id::NetId::new)
+            .find(|&n| db.name(*d.nets.name.get(n.raw())) == name)
+            .unwrap()
+    };
+    let (n2, n3) = (by_name("n2"), by_name("n3"));
+    let mut x = db.begin();
+    x.set_net_constant(n2, Some(false)).unwrap();
+    let _ = x.commit("tie");
+    let o = overlay(&db);
+    let mut p = Estimator::new();
+    let job = Job::new(None);
+    let (mut t, _) = Timer::from_db(&db, &o, &mut p, &knobs(0.125, 1.0), &wire(), &job)
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    t.update(&job).unwrap();
+    assert!(p.entry(n2).is_none(), "the constant net has an entry");
+    assert!(p.entry(n3).is_some(), "the net after it keeps its entry");
+    let n = t
+        .graph()
+        .nets
+        .name_id
+        .iter()
+        .position(|&k| k == n2.raw())
+        .unwrap();
+    assert!(t.wire.as_ref().unwrap().nets[n].is_none());
+    let written = t.net_parasitics(&o).unwrap().unwrap();
+    assert!(
+        written
+            .nets
+            .iter()
+            .any(|w| w.net == u32::try_from(n).unwrap()),
+        "the writer leaves the constant net out"
+    );
+    assert_fresh(&mut t, &db, &o, None);
+}
