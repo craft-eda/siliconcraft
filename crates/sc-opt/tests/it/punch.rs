@@ -17,7 +17,7 @@ use sc_opt::{
 };
 
 use crate::common::{World, cell, inst, pin_of, port, sub};
-use crate::expose::{applies, input_at, seg_of};
+use crate::expose::{applies, applies_with, input_at, seg_of};
 use crate::tree::{Mock, TwoPorts, count, driver, input_of, knobs, two_ports};
 
 fn inst_named(d: &Design, name: &str) -> InstId {
@@ -377,16 +377,19 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
     assert!(b.given_up, "{:?}", b.notes);
 }
 
-/// A punch that fails after its levels changed the plan leaves no trace when the net goes on.
 /// `top` drives `a` (driver `g0` at the origin) into the input port `i` of `c1` (module `m1`,
 /// one sink `s0` at the origin); `n` leaves `m1` through `q1` and `q2` to `a1` and `a2` of
-/// `top`, each with two sinks next to each other, at x = 100,000 and x = -100,000. The first
-/// level of the punch pairs each two, the two buffers are too far apart for one stage, so no
-/// port is made (`OPT0018`). The loads are then pulled to the entry of `m1` one by one, from
-/// the roots the punch gave back: the plan applies, passes the self-check, and every stage
-/// meets its limit.
-#[test]
-fn a_failed_punch_leaves_the_plan_as_it_was() {
+/// `top`, each with two sinks next to each other, at x = 100,000 and x = -100,000. Built with
+/// repeaters for at most `dp_sinks` terminals.
+struct Spread {
+    w: World,
+    top: ModuleId,
+    m1: ModuleId,
+    a: NetId,
+    b: sc_opt::NetBuild,
+}
+
+fn spread(dp_sinks: usize) -> Spread {
     let mut w = World::new();
     let mut t = w.db.begin();
     let top = t.add_module("top");
@@ -406,7 +409,7 @@ fn a_failed_punch_leaves_the_plan_as_it_was() {
         inst(&w.libs, &mut t, top, &format!("l{i}"), "INV1", &[("A", a2)]);
     }
     let c1 = sub(&mut t, top, "c1", m1, &[("i", a), ("q1", a1), ("q2", a2)]);
-    let _ = t.commit("punch then pull");
+    let _ = t.commit("spread");
     let snap = w.db.snapshot();
     let hier = Hier::new(&snap.design, &w.libs).unwrap();
     let segs = hier.segments(a).unwrap();
@@ -433,17 +436,93 @@ fn a_failed_punch_leaves_the_plan_as_it_was() {
     };
     let mut kn_ = knobs();
     kn_.step_dbu = 20_000;
+    kn_.dp_sinks = dp_sinks;
     let mut input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn_, &m);
     input.segments[kn].parent_inst = Some(c1);
     let b = build_net(&input).unwrap();
+    Spread { w, top, m1, a, b }
+}
+
+fn spread_places() -> [(&'static str, Point); 5] {
+    [
+        ("s0", Point { x: 0, y: 0 }),
+        ("r0", Point { x: 100_000, y: 0 }),
+        ("r1", Point { x: 100_010, y: 0 }),
+        ("l0", Point { x: -100_000, y: 0 }),
+        ("l1", Point { x: -100_010, y: 0 }),
+    ]
+}
+
+/// The loads behind the two ports are too far apart for one stage at their centroid, so a
+/// level of the punch cannot reduce them; the repeaters bring them to the centroid, and one
+/// port is punched. The plan applies, passes the self-check, and every stage, through the new
+/// port, meets its limit.
+#[test]
+fn a_punch_bridges_far_loads_with_repeaters() {
+    let mut s = spread(64);
+    let b = s.b.clone();
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(b.plan.punches.len(), 1, "{:?}", b.notes);
+    assert_eq!(count("OPT0032", &b), 1, "{:?}", b.notes);
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
+    let msg = &b
+        .notes
+        .iter()
+        .find(|n| n.code().as_str() == "OPT0032")
+        .unwrap()
+        .message;
+    assert!(
+        msg.contains(
+            "one new port takes the 2 fixed port boundaries (4 fF of pin load); their 4 loads"
+        ),
+        "{msg}"
+    );
+    // One level makes the two pair buffers, the repeaters add two more levels on each side, and
+    // the buffer of the new port is one more.
+    assert!(msg.contains("2 terminals after 3 levels"), "{msg}");
+    assert_eq!(b.levels, 4);
+    // The pair buffers and their repeaters are in `top`, the buffer of the new port in `m1`.
+    assert!(
+        b.plan.buffers.iter().filter(|x| x.module == s.top).count() >= 4,
+        "{:?}",
+        b.plan.buffers
+    );
+    assert!(
+        b.plan.buffers.iter().any(|x| x.module == s.m1),
+        "{:?}",
+        b.plan.buffers
+    );
+    let (top, m1) = (s.top, s.m1);
+    applies_with(
+        &mut s.w,
+        &b,
+        &[top, m1],
+        Point { x: 0, y: 0 },
+        &spread_places(),
+        true,
+    );
+}
+
+/// A punch that fails after its levels changed the plan leaves no trace when the net goes on.
+/// With repeaters for one terminal only, the two pair buffers of the punch are too many for
+/// them, so no port is made (`OPT0018`, with the reason of the repeaters). The loads are then
+/// pulled to the entry of `m1` one by one, from the roots the punch gave back: the plan
+/// applies, passes the self-check, and every stage meets its limit.
+#[test]
+fn a_failed_punch_leaves_the_plan_as_it_was() {
+    let mut s = spread(1);
+    let b = s.b.clone();
     assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert!(
-        b.notes[0]
-            .message
-            .contains("the 4 loads behind the fixed ports are too far apart for one stage of `BUF2`, so the new port was not made"),
+        b.notes[0].message.contains(
+            "the 4 loads behind the fixed ports, 2 terminals after 1 levels, are too far apart \
+             for one stage of `BUF2` and the repeaters could not bridge them: 2 terminals are \
+             more than `opt.buffer.dp_sinks` = 1, so the new port was not made"
+        ),
         "{:?}",
         b.notes
     );
@@ -455,23 +534,23 @@ fn a_failed_punch_leaves_the_plan_as_it_was() {
         b.plan
             .buffers
             .iter()
-            .filter(|x| x.input == sc_opt::NetRef::Existing(a))
+            .filter(|x| x.input == NetRef::Existing(s.a))
             .count(),
         1,
         "{:?}",
         b.plan.buffers
     );
     assert!(
-        b.plan.buffers.iter().all(|x| x.module == top),
+        b.plan.buffers.iter().all(|x| x.module == s.top),
         "{:?}",
         b.plan.buffers
     );
-    let places = [
-        ("s0", Point { x: 0, y: 0 }),
-        ("r0", Point { x: 100_000, y: 0 }),
-        ("r1", Point { x: 100_010, y: 0 }),
-        ("l0", Point { x: -100_000, y: 0 }),
-        ("l1", Point { x: -100_010, y: 0 }),
-    ];
-    applies(&mut w, &b, &[top, m1], Point { x: 0, y: 0 }, &places);
+    let (top, m1) = (s.top, s.m1);
+    applies(
+        &mut s.w,
+        &b,
+        &[top, m1],
+        Point { x: 0, y: 0 },
+        &spread_places(),
+    );
 }

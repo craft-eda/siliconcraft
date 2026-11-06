@@ -19,16 +19,20 @@
 //!    rule). The input side is the driver pin or the entry pin; an entry through a port or a
 //!    driver that is a port cannot move, so nothing is inserted there. If the fixed loads alone
 //!    exceed one stage, the output ports that lead to movable segments of the parent module are
-//!    punched (`try_punch`). Else, when their pin load and fanout fit one stage and only the
-//!    wire from the input side does not, a buffer at their centroid drives them (`drive_far`)
-//!    and its input joins the terminals, which the levels and the repeaters bring to the input
-//!    side; when that fails, or the fixed loads exceed one stage by pin load or fanout, the
-//!    loads behind them that can move are brought to the input side (`pull`), through the
-//!    ports of the segments behind them as well (`roots`, `behind`). A segment
-//!    entered through a port (`through_port`) instead brings the loads behind
-//!    its fixed ports to its entry (`pull`), or moves its entry to them when one stage there
+//!    punched (`try_punch`; the loads behind them get levels and, when a level cannot reduce
+//!    them, repeaters in the parent). Else, when their pin load and fanout fit one stage and
+//!    only the wire from the input side does not, a buffer at their centroid drives them
+//!    (`drive_far`) and its input joins the terminals, which the levels and the repeaters
+//!    bring to the input side; when that fails, or the fixed loads exceed one stage by pin
+//!    load or fanout, the loads behind them that can move are brought to the input side
+//!    (`pull`), through the ports of the segments behind them as well (`roots`, `behind`). A
+//!    segment entered through a port (`through_port`) instead brings the loads behind its
+//!    fixed ports to its entry (`pull`), or moves its entry to them when one stage there
 //!    fits them (below the top), whichever lies nearer the driver of the flat net first. Else
-//!    the net is given up (`OPT0024`, with the test that failed).
+//!    the net is given up (`OPT0024`, with the test that failed). When the fixed loads of a
+//!    segment entered through a port fit one stage alone but the repeaters fail with them at
+//!    the entry, they are pulled to the entry and the repeaters run again
+//!    (`pull_for_repeaters`, taken back when that does not help).
 //! 4. The load left on the input side of the segment is exposed to the segment on the other
 //!    side of that boundary.
 //!
@@ -41,7 +45,8 @@
 //! (`BufferCell::input_term`), so the stage estimated is the stage built.
 //!
 //! Memory: the terminals of one segment (about 64 B each) plus the order, one cluster list and
-//! the plan of the net, twice while a punch or a pull runs (its roll-back copy); the exposed
+//! the plan of the net, twice while a punch or a pull runs (its roll-back copy) and three times
+//! with the roots of the segments it takes while `pull_for_repeaters` runs its pull; the exposed
 //! pins of every segment (24 B each), a pin listed once per segment between it and the root,
 //! shared by the terminals that stand for it. The caller runs nets in parallel, so the peak is
 //! the number of threads times the arrays of the largest net times its depth of segments.
@@ -140,6 +145,10 @@ impl std::fmt::Display for Over {
         }
     }
 }
+
+/// What `Builder::pull_for_repeaters` gives: the terminals left on the input net and the depth
+/// of the repeaters, or why not (`None` when it was not tried).
+type PulledRepeaters = Result<(Vec<Term>, u32), Option<String>>;
 
 /// Which limits the input side of a segment has.
 #[derive(Clone, Copy)]
@@ -600,8 +609,9 @@ impl Builder<'_> {
     /// parent, whose tree is built here, and one new output port brings that net up: a buffer
     /// in the module drives it from the net of the segment. The ports that led to the merged
     /// segments keep their pins on nets that are left without a load. Ours; the tree in the
-    /// parent and the buffer are the usual levels. Returns `Ok(())` when it punched, else why
-    /// not.
+    /// parent is the usual levels, with the repeaters once when a level cannot reduce the
+    /// loads, and the buffer is chosen as for a cluster. Returns `Ok(())` when it punched, else
+    /// why not.
     #[allow(
         clippy::too_many_lines,
         reason = "one punch in its steps, with the roll-back of a failed one"
@@ -658,28 +668,47 @@ impl Builder<'_> {
         let n_group = group.len();
         let at = centroid(group.iter().map(|t| t.at));
         let mut depth = 0_u32;
+        // Levels while they reduce the group, then the repeaters once, as in `pull`.
+        let mut repeated = false;
         while !self.fits(&group, &[], Top::Stage, at)? {
-            let Some(next) = self.level(outer_module, at, &group)? else {
-                self.notes.push(Diagnostic::new(
-                    NO_PROGRESS,
-                    format!(
-                        "net `{}`, segment {s} (module `{}`): the {n_group} loads behind \
-                         the fixed ports are too far apart for one stage of `{}`, so the \
-                         new port was not made",
-                        input.net_name, inp.module_name, input.buffers[self.big].name
-                    ),
-                ));
-                self.plan = saved_plan;
-                for (c, r) in saved_roots {
-                    self.roots[c as usize] = r;
+            if let Some(next) = self.level(outer_module, at, &group)? {
+                group = next;
+                depth += 1;
+                continue;
+            }
+            let why = if repeated {
+                "the repeaters were built and the loads still do not fit".to_owned()
+            } else {
+                repeated = true;
+                match self.repeaters(outer_module, at, &group, &[], Top::Stage)? {
+                    Ok((next, deepest)) => {
+                        group = next;
+                        depth += deepest;
+                        continue;
+                    }
+                    Err(why) => why,
                 }
-                return Ok(Err(
-                    "the loads behind the ports are too far apart for one stage (`OPT0018`)"
-                        .to_owned(),
-                ));
             };
-            group = next;
-            depth += 1;
+            self.notes.push(Diagnostic::new(
+                NO_PROGRESS,
+                format!(
+                    "net `{}`, segment {s} (module `{}`): the {n_group} loads behind the fixed \
+                     ports, {} terminals after {depth} levels, are too far apart for one stage \
+                     of `{}` and the repeaters could not bridge them: {why}, so the new port \
+                     was not made",
+                    input.net_name,
+                    inp.module_name,
+                    group.len(),
+                    input.buffers[self.big].name
+                ),
+            ));
+            self.plan = saved_plan;
+            for (c, r) in saved_roots {
+                self.roots[c as usize] = r;
+            }
+            return Ok(Err(
+                "the loads behind the ports are too far apart for one stage (`OPT0018`)".to_owned(),
+            ));
         }
         let outer = self.new_net(outer_module);
         for t in &group {
@@ -922,6 +951,82 @@ impl Builder<'_> {
             f.pts = Some(stage_sinks(&ins, &[]).into());
         }
         Ok(Ok(()))
+    }
+
+    /// The repeaters of a segment entered through a port failed with its fixed loads in the
+    /// stage at the entry, though those loads alone fit one stage there: their wire can take
+    /// the stage and leave no room for the input of a repeater. The loads behind the fixed
+    /// ports are pulled to the entry (`pull`) and the repeaters run again with the buffer
+    /// inputs there. Kept only when the fixed loads still fit one stage alone and the repeaters
+    /// succeed; otherwise the plan, the roots, the levels and `fixed` are put back. Ours.
+    /// `Err(None)` when it was not tried (an entry that can move has the upward rule, the pull
+    /// was tried, no load behind the fixed ports can move, or the repeaters fail for a reason a
+    /// pull does not change),
+    /// `Err(Some(why))` when it failed.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the state of `segment` that a kept pull changes"
+    )]
+    fn pull_for_repeaters(
+        &mut self,
+        module: ModuleId,
+        entry: Point,
+        terms: &[Term],
+        fixed: &mut Vec<Fixed>,
+        top: Top,
+        can_move_input: bool,
+        tried: &mut (bool, bool),
+    ) -> Result<PulledRepeaters, Diagnostic> {
+        let k = &self.input.knobs;
+        if can_move_input || fixed.is_empty() || tried.0 || k.logical || terms.len() > k.dp_sinks {
+            return Ok(Err(None));
+        }
+        // The segments a pull can take (as in `pull`); with none of them loaded it has nothing
+        // to move, and nothing is copied.
+        let subs: Vec<usize> = fixed
+            .iter()
+            .filter_map(|f| f.child)
+            .map(|c| c as usize)
+            .filter(|&c| self.roots[c].is_some())
+            .flat_map(|c| self.subtree(c))
+            .collect();
+        if !subs
+            .iter()
+            .any(|&v| self.roots[v].as_ref().is_some_and(|r| !r.is_empty()))
+        {
+            return Ok(Err(None));
+        }
+        tried.0 = true;
+        // One more copy of the plan of this net while the pull and the repeaters run (the
+        // pull keeps its own): `segment` goes on without them when they do not help.
+        let saved_plan = self.plan.clone();
+        let saved_roots: Vec<(usize, Option<Vec<Term>>)> =
+            subs.iter().map(|&v| (v, self.roots[v].clone())).collect();
+        let saved_fixed = fixed.clone();
+        let saved_levels = self.levels;
+        let why = match self.pull(entry, fixed)? {
+            Err(w) => w,
+            Ok(()) => match self.check(&[], fixed, Top::Stage, entry)? {
+                Some(over) => format!(
+                    "the loads behind the fixed ports were pulled to the entry and their \
+                     buffer inputs do not fit one stage there: {over}"
+                ),
+                None => match self.repeaters(module, entry, terms, fixed, top)? {
+                    Ok(out) => return Ok(Ok(out)),
+                    Err(w) => format!(
+                        "the loads behind the fixed ports were pulled to the entry and the \
+                         repeaters still cannot bridge the terminals: {w}"
+                    ),
+                },
+            },
+        };
+        self.plan = saved_plan;
+        for (v, r) in saved_roots {
+            self.roots[v] = r;
+        }
+        *fixed = saved_fixed;
+        self.levels = saved_levels;
+        Ok(Err(Some(why)))
     }
 
     /// Processes segment `s`. `false` gives the net up.
@@ -1237,7 +1342,23 @@ impl Builder<'_> {
                                 depth += deepest;
                                 continue;
                             }
-                            Err(why) => why,
+                            Err(why) => match self.pull_for_repeaters(
+                                seg.module,
+                                entry_at,
+                                &terms,
+                                &mut fixed,
+                                top,
+                                can_move_input,
+                                &mut tried,
+                            )? {
+                                Ok((next, deepest)) => {
+                                    terms = next;
+                                    depth += deepest;
+                                    continue;
+                                }
+                                Err(None) => why,
+                                Err(Some(w)) => format!("{why}; {w}"),
+                            },
                         }
                     };
                     self.notes.push(Diagnostic::new(

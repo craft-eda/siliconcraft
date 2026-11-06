@@ -104,6 +104,19 @@ pub(crate) fn applies(
     drv: Point,
     places: &[(&str, Point)],
 ) {
+    applies_with(w, b, modules, drv, places, false);
+}
+
+/// [`applies`]; with `punched` the plan must bind a punched port (without it, no port), and
+/// the stage of a buffer that drives one is checked over the leaf pins behind it, as any stage.
+pub(crate) fn applies_with(
+    w: &mut World,
+    b: &NetBuild,
+    modules: &[ModuleId],
+    drv: Point,
+    places: &[(&str, Point)],
+    punched: bool,
+) {
     let snap = w.db.snapshot();
     let libs = w.libs.clone();
     let hier = Hier::new(&snap.design, &libs).unwrap();
@@ -119,12 +132,13 @@ pub(crate) fn applies(
     )
     .unwrap();
     verify(&hier, &t).unwrap();
-    assert!(
-        !t.ops()
+    assert_eq!(
+        t.ops()
             .unwrap()
             .iter()
             .any(|o: &Op| matches!(o, Op::ConnectPort { .. })),
-        "a port was bound"
+        punched,
+        "a port was bound, or none"
     );
     let d = t.design();
     let after = Hier::new(d, &libs).unwrap();
@@ -784,4 +798,142 @@ fn a_pull_through_a_module_boundary_that_cannot_bridge_keeps_opt0024() {
     ] {
         assert!(msg.contains(want), "{want}: {msg}");
     }
+}
+
+/// `top`: `g0` at the origin drives `a` into the input port `i` of `c1` (module `m1`); in `m1`
+/// the sink `s1` lies 100,000 units to the left of the entry (the origin), and the port `q1`
+/// leads to `a1` of `top`, whose sink `r0` lies 60,000 units to the right. The fixed load
+/// alone fits one stage from the entry (7.07 of 8 fF), but leaves no room for a repeater input
+/// there, so the repeaters with it cannot reach `s1`.
+struct Fills {
+    w: World,
+    top: ModuleId,
+    m1: ModuleId,
+    a1: NetId,
+    b: NetBuild,
+}
+
+fn fills_entry(step_dbu: i64, dp_sinks: usize) -> Fills {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let i0 = t.add_net("in", top).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    let a1 = t.add_net("a1", top).unwrap();
+    let n = t.add_net("n", m1).unwrap();
+    port(&mut t, m1, "i", PortDir::Input, n);
+    port(&mut t, m1, "q1", PortDir::Output, n);
+    inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
+    inst(&w.libs, &mut t, m1, "s1", "INV1", &[("A", n)]);
+    inst(&w.libs, &mut t, top, "r0", "INV1", &[("A", a1)]);
+    sub(&mut t, top, "c1", m1, &[("i", a), ("q1", a1)]);
+    let _ = t.commit("fixed load fills the entry stage");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(a).unwrap();
+    let (k1, kn) = (seg_of(&segs, a1), seg_of(&segs, n));
+    assert!(matches!(segs.segs[kn].entry, Entry::Port(_)));
+    let at = move |k: usize, _| {
+        if k == k1 {
+            Point { x: 60_000, y: 0 }
+        } else {
+            Point { x: -100_000, y: 0 }
+        }
+    };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn_ = knobs();
+    kn_.punch = false;
+    kn_.step_dbu = step_dbu;
+    kn_.dp_sinks = dp_sinks;
+    let mut input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn_, &m);
+    input.segments[kn].entry_at = Point { x: 0, y: 0 };
+    let b = build_net(&input).unwrap();
+    Fills { w, top, m1, a1, b }
+}
+
+/// The buffers that read `net`.
+fn on_net(b: &NetBuild, net: NetId) -> Vec<sc_opt::NewBuffer> {
+    b.plan
+        .buffers
+        .iter()
+        .filter(|x| x.input == NetRef::Existing(net))
+        .copied()
+        .collect()
+}
+
+/// The load behind `q1` is pulled to the entry (a buffer on `a1` there), and the repeaters
+/// then reach `s1`: no `OPT0018`, and every stage meets its limit.
+#[test]
+fn a_fixed_load_that_fills_the_entry_stage_is_pulled_for_the_repeaters() {
+    let mut f = fills_entry(20_000, 64);
+    let b = f.b.clone();
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
+    let origin = Point { x: 0, y: 0 };
+    let on = on_net(&b, f.a1);
+    assert_eq!(on.len(), 1, "{:?}", b.plan.buffers);
+    assert_eq!((on[0].at, on[0].module), (origin, f.top));
+    let places = [
+        ("s1", Point { x: -100_000, y: 0 }),
+        ("r0", Point { x: 60_000, y: 0 }),
+    ];
+    let (top, m1) = (f.top, f.m1);
+    applies(&mut f.w, &b, &[top, m1], origin, &places);
+}
+
+/// With no candidate between the entry and `s1` (a step longer than the edge) the repeaters
+/// fail with the pulled load as well: the pull is taken back, so no buffer reads `a1`, and the
+/// `OPT0018` of the segment gives both reasons. The net is not given up.
+#[test]
+fn a_pull_that_does_not_help_the_repeaters_is_taken_back() {
+    let f = fills_entry(1_000_000, 64);
+    let b = &f.b;
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert!(on_net(b, f.a1).is_empty(), "{:?}", b.plan.buffers);
+    // Nothing of the pull is left: no buffer at all, and no level counted for it.
+    assert!(b.plan.buffers.is_empty(), "{:?}", b.plan.buffers);
+    assert_eq!(b.levels, 0);
+    let msg = &b
+        .notes
+        .iter()
+        .find(|n| n.code().as_str() == "OPT0018" && n.message.contains("segment 1"))
+        .unwrap()
+        .message;
+    assert!(
+        msg.contains(
+            "no placement of buffers at the candidates (step 1000000 database units) gives \
+             every stage within the limits; the loads behind the fixed ports were pulled to \
+             the entry and the repeaters still cannot bridge the terminals: no placement"
+        ),
+        "{msg}"
+    );
+}
+
+/// Above `dp_sinks` the repeaters fail whatever the fixed loads are, so no pull is tried: no
+/// buffer reads `a1`, and the `OPT0018` names only the count.
+#[test]
+fn no_pull_for_the_repeaters_above_dp_sinks() {
+    let f = fills_entry(20_000, 0);
+    let b = &f.b;
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert!(on_net(b, f.a1).is_empty(), "{:?}", b.plan.buffers);
+    let msg = &b
+        .notes
+        .iter()
+        .find(|n| n.code().as_str() == "OPT0018" && n.message.contains("segment 1"))
+        .unwrap()
+        .message;
+    assert!(
+        msg.contains(
+            "no repeaters were built: 1 terminals are more than `opt.buffer.dp_sinks` = 0; the \
+             tree stops here"
+        ),
+        "{msg}"
+    );
 }
