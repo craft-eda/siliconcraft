@@ -14,7 +14,7 @@ CTS builds the clock network of a placed, legal design: buffers and wires from e
 | C0 Timer readiness and schedule | Propagated clocks in a clock pre-pass with clock slew, latency rules, the latency annotation table with zero-offset and offset kinds, a per-net wire source with Steiner trees on clock nets, clock design-rule checks, incremental clock edits, latency, skew and register-pair queries (the [timer requirements](/design/cts/timer-requirements/)); `cts.schedule` on ideal clocks |
 | C1 Estimate | The clock graph, clock cell characterisation, clustering and DME in memory; `cts.estimate`, `cts.annotate` |
 | C2 Build | `cts.check`, `cts.build`, the `ctree` extension with its transaction hooks, `cts.adopt`, `cts.report`, `cts.remove` |
-| C3 Refine | `cts.refine`: buffer sizing, relocation, wire detour and delay buffers, accepted by the cost model, on built and adopted trees |
+| C3 Refine | `cts.refine`: buffer sizing, relocation and repeaters against the timer, each pass kept or undone by it, on built and adopted trees; wire detour and delay buffers |
 | C4 Useful skew and hold | Building and refining to the schedule's targets; hold repair and concurrent clock and data optimisation as `opt.*` steps |
 | C5 Gates and power | Clock gate cloning, merging and moving; activity-aware cost |
 | Later | Meshes and multisource trees, routing rules and shielding, multi-corner tree resynthesis |

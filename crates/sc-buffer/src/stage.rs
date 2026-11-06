@@ -60,6 +60,41 @@ pub trait StageModel: Sync {
     /// The wire as `(kOhm, fF)` per database unit, for the Elmore delays of the dynamic
     /// program; `(0, 0)` for a lumped model.
     fn wire_rc(&self) -> (f64, f64);
+
+    /// [`StageModel::estimate`] that also gives, in `out`, the wire delay from the buffer
+    /// output and the slew at each sink, in the order of `sinks`. The default gives every sink
+    /// a wire delay of 0 and the worst slew of the stage: a model without a wire.
+    ///
+    /// # Errors
+    /// As [`StageModel::estimate`].
+    fn estimate_sinks(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+        out: &mut Vec<SinkEst>,
+    ) -> Result<StageEst, Diagnostic> {
+        let e = self.estimate(cell, at, sinks, in_slew_ps)?;
+        out.clear();
+        out.resize(
+            sinks.len(),
+            SinkEst {
+                wire_ps: 0.0,
+                slew_ps: e.worst_slew_ps,
+            },
+        );
+        Ok(e)
+    }
+}
+
+/// One sink of a stage as [`StageModel::estimate_sinks`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SinkEst {
+    /// The wire delay from the buffer output to the sink in ps.
+    pub wire_ps: f64,
+    /// The slew at the sink in ps.
+    pub slew_ps: f64,
 }
 
 /// A buffer the builder may insert, with the limits of its pins resolved for the net (the

@@ -3969,8 +3969,10 @@ dependencies = [
  "proptest",
  "rstar",
  "sc-api",
+ "sc-buffer",
  "sc-core",
  "sc-kernel",
+ "sc-steiner",
 ]
 
 [[package]]

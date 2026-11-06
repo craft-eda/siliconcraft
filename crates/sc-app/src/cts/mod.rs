@@ -19,6 +19,7 @@ use crate::registry::Registry;
 mod build;
 mod cmd;
 mod commit;
+mod refine;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,7 @@ mod tests;
 pub(crate) fn add_all(reg: &mut Registry) {
     reg.add(Box::new(cmd::CheckCmd));
     reg.add(Box::new(cmd::BuildCmd));
+    reg.add(Box::new(refine::RefineCmd));
     reg.add(Box::new(AdoptCmd));
     reg.add(Box::new(ReportCmd));
     reg.add(Box::new(RemoveCmd));

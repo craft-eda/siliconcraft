@@ -305,7 +305,31 @@ impl Timer {
             .ok_or_else(|| bad("a stage estimate needs a buffer cell"))?;
         let rec = &self.lib.arcs_of(cell)[0];
         let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
-        self.stage_core(&[(rec, in_slew_ps)], thr, at, sinks, lumped)
+        self.stage_core(&[(rec, in_slew_ps)], thr, at, sinks, lumped, None)
+    }
+
+    /// [`Timer::stage_estimate`] that also gives, per sink in the order of `sinks`, the wire
+    /// delay from the buffer output and the slew at the sink, each the larger of the two edges
+    /// (`(0, output slew)` without a wire model or with `lumped`).
+    ///
+    /// # Errors
+    /// As [`Timer::stage_estimate`].
+    pub fn stage_sinks(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+        lumped: bool,
+        per_sink: &mut Vec<(f64, f64)>,
+    ) -> Result<StageEst, Diagnostic> {
+        let bad = |m: &str| Diagnostic::new(crate::codes::MOVE_UNUSABLE, m.to_owned());
+        let b = self
+            .buffer_timing(cell)
+            .ok_or_else(|| bad("a stage estimate needs a buffer cell"))?;
+        let rec = &self.lib.arcs_of(cell)[0];
+        let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
+        self.stage_core(&[(rec, in_slew_ps)], thr, at, sinks, lumped, Some(per_sink))
     }
 
     /// The estimate of the stage of a driver that is any cell: `cell` driving `sinks` from its
@@ -351,10 +375,11 @@ impl Timer {
                     "the driver has no such pin".to_owned(),
                 )
             })?;
-        self.stage_core(&arcs, thr, at, sinks, lumped)
+        self.stage_core(&arcs, thr, at, sinks, lumped, None)
     }
 
-    /// The load and the worst delay and slew of a stage over `arcs` (each with its input slew).
+    /// The load and the worst delay and slew of a stage over `arcs` (each with its input slew);
+    /// with `per_sink`, also the wire delay and slew of each sink, the larger of the edges.
     fn stage_core(
         &self,
         arcs: &[(&crate::delay::ArcRec, f64)],
@@ -362,7 +387,12 @@ impl Timer {
         at: Point,
         sinks: &[StageSink],
         lumped: bool,
+        mut per_sink: Option<&mut Vec<(f64, f64)>>,
     ) -> Result<StageEst, Diagnostic> {
+        if let Some(v) = per_sink.as_deref_mut() {
+            v.clear();
+            v.resize(sinks.len(), (0.0, 0.0));
+        }
         let wire = match (&self.wire_ctx, lumped) {
             (Some(ctx), false) => {
                 let lut = Lut::load()?;
@@ -407,9 +437,17 @@ impl Timer {
                 est.worst_slew_ps = est.worst_slew_ps.max(out.slew);
                 if let Some(nw) = wire.as_ref() {
                     for k in 0..sinks.len() {
-                        let (_, slew, _) =
+                        let (delay, slew, _) =
                             sink_hop(false, Some(nw), k, Some(&thr), Some(&thr), rf, out.slew);
                         est.worst_slew_ps = est.worst_slew_ps.max(slew);
+                        if let Some(v) = per_sink.as_deref_mut() {
+                            v[k].0 = v[k].0.max(delay);
+                            v[k].1 = v[k].1.max(slew);
+                        }
+                    }
+                } else if let Some(v) = per_sink.as_deref_mut() {
+                    for x in v.iter_mut() {
+                        x.1 = x.1.max(out.slew);
                     }
                 }
             }

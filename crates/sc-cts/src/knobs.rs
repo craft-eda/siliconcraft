@@ -36,6 +36,29 @@ sc_api::knobs! {
     }
 }
 
+sc_api::knobs! {
+    /// Knobs of clock tree refinement.
+    pub struct CtsRefineKnobs in "cts.refine" {
+        /// The largest global skew in ps that a kept pass may leave, over both edges at the
+        /// sinks as the timer gives it; -1 is the skew of the trees when the command starts, so
+        /// refinement never makes the skew worse.
+        max_skew_ps: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// The most rounds of the passes (sizing for latency, relocation, repeaters, sizing
+        /// for area); refinement also stops after a round that keeps no pass.
+        iterations: i64 = 3, range(0, 1000), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
+        /// The places tried for each buffer on the way to the centroid of its loads; 0 turns
+        /// relocation off.
+        relocate_points: i64 = 4, range(0, 64), proposed, experimental, semantic;
+        /// The step in um between the candidate places of a repeater on a clock net, as
+        /// `opt.buffer.dp_step_um` for data nets; 0 turns repeaters off.
+        repeater_step_um: f64 = 20.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// Clear the planned detours of the trees when the timer's skew is within
+        /// `cts.refine.max_skew_ps` at the end: the timer does not count them, so the skew it
+        /// gives holds without them.
+        remove_detours: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::Knobs;
@@ -61,5 +84,16 @@ mod tests {
             .map(|d| d.name)
             .collect();
         assert_eq!(names, ["cts.cluster.size", "cts.cluster.diameter_um"]);
+        let names: Vec<String> = CtsRefineKnobs::defs().into_iter().map(|d| d.name).collect();
+        assert_eq!(
+            names,
+            [
+                "cts.refine.max_skew_ps",
+                "cts.refine.iterations",
+                "cts.refine.relocate_points",
+                "cts.refine.repeater_step_um",
+                "cts.refine.remove_detours"
+            ]
+        );
     }
 }

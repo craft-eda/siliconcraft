@@ -12,10 +12,11 @@ Layer 3, see `xtask/layers.toml`. Owns the clock tree builders on plain data: si
 - `build.rs`: `TreeBuilder` (extension point E1), `GreedyDme`, `Built`, `embed`, `root_buffer`.
 - `level.rs`: `LevelCluster`, the default builder: clusters level by level with the cells of a level chosen to equalise delays.
 - `eval.rs`: `evaluate`, the Elmore figures of a built tree read from the built nodes only (the self-check of the builders and the source of the model figures of `cts.build`).
-- `knobs.rs`: `cts.*` and `cts.cluster.*`, registered by `sc-app`.
-- Codes use the prefix `CTS`, in `CODES`: `CTS00xx` the checks and the build of `cts.check` and `cts.build` (raised by `sc-app`), `CTS0101` a fault of a builder.
-- Depends on `sc-api`, `sc-core`, `sc-kernel` and `rstar` (exact version as in `sc-app`). The buffering of the optimiser (`sc-opt`) is not used: it is in the same layer, and the shared buffering crate it moves to is the future home of `StageModel` and the cell data both sides need.
-- Design pages: `design/cts/tree-building.md` (the builders), `design/cts/extension-points.md`.
+- `refine.rs`: the moves of `cts.refine` on plain data: `RTree` (the root, buffers, fixed cells such as gates, sinks), `Meas` (the latency and slew the timer measured at each input pin), `RCell`, `pass` (sizing for latency, sizing for area, relocation; per net from the root down, the prediction of a level carried to the levels below) and `split` (repeaters by the van Ginneken program of `sc-buffer`), `figures`. The model of a net is `sc_buffer::StageModel`; `sc-app` gives the timer's.
+- `knobs.rs`: `cts.*`, `cts.cluster.*` and `cts.refine.*`, registered by `sc-app`.
+- Codes use the prefix `CTS`, in `CODES`: `CTS00xx` the checks and the build of `cts.check` and `cts.build` and the figures (`CTS0016`) and the missing latency (`CTS0017`) of `cts.refine` (raised by `sc-app`), `CTS0101` a fault of a builder.
+- Depends on `sc-api`, `sc-core`, `sc-kernel`, `sc-buffer` (the stage model, the buffer cell record and the van Ginneken program of refinement), `sc-steiner` (its tables for the program) and `rstar` (exact version as in `sc-app`). The builders keep their own `DelayModel`; `sc-opt` is not used (same layer).
+- Design pages: `design/cts/tree-building.md` (the builders), `design/cts/refinement-and-useful-skew.md` (refinement), `design/cts/extension-points.md`.
 - Test: `nix develop -c cargo nextest run -p sc-cts`.
 
 ## Invariants
@@ -25,6 +26,7 @@ Layer 3, see `xtask/layers.toml`. Owns the clock tree builders on plain data: si
 - Geometry is integer; a length is a whole number of database units. Delays are `f64` in ps, computed in a fixed order.
 - A built tree lists parents before children; every sink is reached once (`evaluate` counts it).
 - `evaluate` reads `Built` only, never the arena, so it checks the builders.
+- Refinement predicts changes, never values: every latency and slew it gives is the measured one plus the change of the model, and a change at a level is counted once, at the net that decides it (a child's delay at the net of its parent; a load's slew effect only in the decision). `the_moves_are_the_same_at_any_thread_count` runs the passes at 1, 2 and 8 threads.
 
 ## Recurring mistakes
 

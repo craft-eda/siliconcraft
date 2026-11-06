@@ -1,11 +1,11 @@
 ---
 title: Refinement and useful skew
-description: The tuning passes, the cost model, the skew scheduler, hold repair and clock gates.
+description: The tuning passes against the timer, the skew scheduler, hold repair and clock gates.
 ---
 
 ## Decision
 
-`cts.refine` tunes a tree against the real timer in propagated mode by a fixed sequence of published tuning passes [@contango10; @lkm10]. A pass is kept only when the cost model `CtsCost` does not grow. Useful skew is scheduled before the tree is built [@held03]: `cts.schedule` writes target offsets, `cts.build` builds to them and `cts.refine` tunes to them. Nothing of it is built yet; this page is the design the code follows.
+`cts.refine` lowers the latency of a built or adopted tree under a skew bound, with the timer in propagated mode as the truth: buffer sizing, relocation, repeaters and sizing for area, in the published tuning order, sizing first and top down [@contango10; @lkm10]. A model of each net on the timer's tables and wire model proposes the moves; the timer decides on each pass and the best state within the bounds is kept. Useful skew is scheduled before the tree is built [@held03]: `cts.schedule` writes target offsets, `cts.build` builds to them and `cts.refine` tunes to them. Refinement to zero-skew targets is built; the schedule, detours and delay buffers are the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -14,11 +14,11 @@ flowchart TD
   bld --> ref["cts.refine"]
   adp["cts.adopt"] --> ref
   ann -->|"targets"| ref
-  ref --> p1["Buffer sizing, top down"]
-  p1 --> p2["Wire detour on fast branches"]
-  p2 --> p3["Buffer relocation"]
-  p3 --> p4["Delay buffers on early leaves"]
-  p4 --> cost{"CtsCost not worse?"}
+  ref --> p1["Sizing for latency, top down"]
+  p1 --> p2["Relocation toward the loads"]
+  p2 --> p3["Repeaters on slow nets"]
+  p3 --> p4["Sizing for area"]
+  p4 --> cost{"Timer: latency down, bounds kept?"}
   cost -->|"yes"| keep["Keep, record best state"]
   cost -->|"no"| undo["Undo the pass"]
   keep --> opt["opt.*: hold repair, concurrent clock and data"]
@@ -26,18 +26,45 @@ flowchart TD
 
 ## Refinement
 
-`cts.refine` runs on a tree built by `cts.build` or adopted by `cts.adopt`. Measured sink latencies from the timer drive the passes in the published tuning order [@contango10; @lkm10]:
+`cts.refine` runs on the trees of the clock tree record, built by `cts.build` or adopted by `cts.adopt`. A tree below a clock gate is hung under its gate, so the latencies and the skew of a clock are those of all its sinks. The timer runs in propagated mode on the Steiner wire model whatever `timing.clocks` and `timing.wire` say (note `CTS0016`); one timer and one parasitics estimator serve the whole command. At the input pin of every node the timer gives the latency and slew of the clock (`Timer::clock_pin_times`); a register counts at the edges it is clocked at.
 
-1. Buffer sizing, top down, to cut latency and fix slew.
-2. Wire detour (snaking) on the fastest branches.
-3. Buffer relocation along the parent wire; each new point goes through the nearest-legal-site query.
-4. Delay buffers (`cts.delay_cells`) on early leaves where detour is not enough.
+**The net model.** A pass decides the children of each net (the loads of one driver) from the root down, the nets of one level in parallel. For a choice of cell and place per buffer child, the stage of the driver and of each changed child are estimated with the shared stage model of `sc-buffer` (the timer's tables at the input slew, its Steiner wire model, the wire delay and slew at each sink: `StageModel::estimate_sinks`), and the latency below each child is the measured one plus the change the model gives: the driver's delay, the wire to the child, the child's own delay at its new input slew, the wires to its loads, and for a buffer load the change of its delay with its input slew (a slope per cell from the model). Slews are the measured ones plus the change the model gives. The prediction of a level is carried down to the levels below it, so one pass decides every level against the same timer values. Subtrees below the loads of a child are taken as measured.
 
-Each pass is a set of independent moves on one tree level. Moves are evaluated in parallel against the timer's values at the start of the pass and committed in node order; moves of one pass touch disjoint subtrees, so the result is the same at any thread count. Each pass costs one incremental timer update of the clock network and the affected endpoints. Refinement stops at the skew target, at `cts.refine.iterations`, or after `cts.refine.patience` passes without gain, and restores the best state seen.
+**The passes,** in each round:
 
-**The cost model.** Acceptance comes from `CtsCost`, not from a fixed rule. The default cost is the worst skew of each group against its targets: zero skew, or the schedule when one exists. A slack cost with a skew bound is a second implementation. Wire, buffer area and switched capacitance are terms the cost can weigh. All delays are per-scenario vectors; with several scenarios the cost is the worst over them.
+1. Sizing for latency: per net the single change of one child's cell that lowers the latest latency below the net most, again until none does. A move may not leave a subtree earlier than the latency the model predicts for the pass less the skew bound, unless it was earlier already.
+2. Relocation: each buffer at the best of `cts.refine.relocate_points` places on the way to the place that puts its output pin at the centroid of its loads, under the same floor. This rule is ours; the issue that asks for it names no published source.
+3. Repeaters: each net through the van Ginneken dynamic program of `sc-buffer` [@vanginneken90; @lillis96] with the clock cells, the slew limits of its stages [@tellez97] and the required time of each load the negative of the latency below it, so its objective is the smallest latency below the net; the buffers are kept where the program with the cells beats the program without buffers.
+4. Sizing for area: per net, the largest buffers first, the smallest cell that keeps every child within its share of the slack to the latest latency and within the slew and capacitance limits. Downsizing moves the early subtrees toward the latest latency, so it gives back skew and area.
 
-**Decision: published tuning order, cost-model acceptance.** Evidence: the order is that of the ISPD 2010 winner and its low-power follow-up [@contango10; @lkm10]; a pluggable cost keeps slack- and power-driven tuning open. Revisit when: another order or cost measures better on the pinned designs.
+A pass the model sees no gain in is not committed. Every pass is one transaction with the legalisation of the cells it moved or grew (`Scope::Illegal`), and is followed by up to three passes of sizing for area, each kept when the timer finds it lowers the excess over the bounds, or the area at no more latency; one that does not is undone and tried again with half the share. The timer then decides on the group. A pass for latency is kept when the latency goes down, the slews stay within the limit and the skew stays within the bound plus the latency it gained: a ps of skew for a ps of latency, which the sizing for area and the later rounds take back. Sizing for area is kept when the area goes down at no more skew and latency. Refinement stops after `cts.refine.iterations` rounds or a round that keeps nothing, and returns the best state it reached within the bounds; the passes after it are undone. With `cts.refine.remove_detours` the planned detours of the record are cleared when the skew is within the bound: the timer does not count them, so the skew it gives holds without them.
+
+**Determinism and cost.** The nets of a level are decided in parallel (`sc_kernel::try_map`) and the moves come out in node order; the result is the same at any thread count. The work of a net is its children times the cells or places times the stages of the net; the memory per task is the stages of one net. The serial parts are the commit of a pass and the timer update, both one per pass.
+
+**The timer's part.** A resize or a move of a clock buffer makes the timer's values stale: the next read runs a full update of the values. A repeater is a topology edit of the clock network and builds the timer again (`IncrStats::rebuilds_clock_network`). On the corpus Ibex a full update of the values took 0.14 to 0.30 s at a load average of 70 to 130 on 28 cores, about two thirds of the time of a pass; a round of four passes and their sizing for area costs up to a dozen of them. Local updates of clock edits in the timer would make each pass cost its cone.
+
+**Decision: published tuning order, the timer decides, the best state is kept.** Evidence: the order is that of the ISPD 2010 winner and its low-power follow-up [@contango10; @lkm10]; on the corpus Ibex the model predicts the latency of a sink within 18 ps (standard deviation over the 2,007 sinks after the first sizing pass, mean error 3 ps), too coarse to hold the global skew to a picosecond from the model alone, so the timer decides each pass. Revisit when: another order or acceptance measures better on the pinned designs.
+
+**Decision: `cts.refine.max_skew_ps` defaults to the skew at the start.** The default never makes the skew worse. The sky130 comparison sets 120 ps, below the global skew our timer gives the reference tree on the same placement (143 ps); with the default the corpus Ibex comes within 2 to 3 ps of its start skew of 108.5 ps in every round but not under it, and keeps its start state. Revisit when: a skew constraint of the design is available to the command.
+
+**Measured: the corpus Ibex against the reference tree.** Input as on [Tree building](/design/cts/tree-building/): `ibex.minimal` (sky130 hd, 2,007 register clock pins behind one clock gate) placed by OpenROAD-flow-scripts with repair, `clkbuf_4`, `clkbuf_8` and `clkbuf_16`, `cts.max_slew_ps` 400, `bench cts-compare` at 8 threads (load average 49 to 29). Ours: `cts.build` then `cts.refine` with `cts.refine.max_skew_ps` 120 and the other defaults; the reference: `clock_tree_synthesis -sink_clustering_enable -repair_clock_nets` and `detailed_placement`. The external timer is OpenSTA inside OpenROAD on its own placement parasitics; our timer runs with propagated clocks on its Steiner wire model.
+
+| Figure | Built | Built and refined | Reference |
+|---|---|---|---|
+| Latency, rising edge, external timer (ns) | 1.529 to 1.617, median 1.581 | 1.374 to 1.516, median 1.437 | 1.301 to 1.438, median 1.392 |
+| Global skew, rising / falling edge, external timer (ps) | 88 / 242 | 143 / 316 | 138 / 318 |
+| Latency, rising edge, our timer (ns) | 1.618 to 1.727, median 1.677 | 1.452 to 1.564, median 1.520 | 1.299 to 1.442, median 1.396 |
+| Global skew, rising / falling edge, our timer (ps) | 109 / 199 | 112 / 282 | 143 / 321 |
+| Largest slew at a register clock pin, external / ours (ps) | 96 / 108 | 103 / 115 | 75 / 84 |
+| Clock buffers and their area (um^2) | 353, 4,108 | 353, 2,998 | 441, 8,291 |
+| Clock wire, Steiner trees over each net (mm) | 28.2 | 27.8 | 28.1 |
+| Legal by both checkers | yes | yes | yes |
+| Run time of the tree, wall / CPU (s) | 0.20 / 0.22 | 4.57 / 22.3 | 2.48 / 3.57 |
+| Peak memory of the run (MiB) | 128 (reading alone 123) | 183 (118) | 353 (156) |
+
+Refinement takes 76 % of the latency gap to the reference (median 189 ps above it, then 45 ps) with a third less buffer area than the build and 36 % of the reference's. The gap left is a level: the tree below the clock gate has five buffer levels where the reference has four, and refinement keeps the number of levels. The external timer gives our trees 30 to 55 ps more skew and 80 ps less latency than our timer does, while the two agree within 4 ps on the reference tree; the bound is set under our timer, so the external skew of the refined tree is 5 ps above the reference's (with a bound of 140 ps: 162 ps, latency median 1.433 ns). In the runs on our timer, a pass of sizing for latency gained 90 to 105 ps, relocation 50 to 70 ps in its first round and under 15 ps after, and repeaters were never kept: no clock net of this tree is slow enough for a stage of its own to pay. Wire slews dominate the internal slews of 200 ps: the nets of the upper levels carry 150 fF of wire on 700 um.
+
+**Measured: threads.** The same input with `--ours-only` at 1 and 8 threads, back to back (load average 49 to 30): the same tree at both (353 buffers, 2,998 um^2, 27,765 um of wire, the same latencies to the picosecond). Build and refine took 18.2 s wall, 17.8 s CPU, 178 MiB peak at 1 thread, and 10.4 s wall, 24.4 s CPU, 187 MiB at 8; the build alone 0.31 and 0.20 s, 129 and 125 MiB. Each pass costs a full update of the timer's values (above); at 1 thread those take most of the time.
 
 ## Useful skew
 

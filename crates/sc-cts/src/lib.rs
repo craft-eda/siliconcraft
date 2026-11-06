@@ -25,11 +25,12 @@ pub mod knobs;
 pub mod level;
 pub mod merge;
 pub mod model;
+pub mod refine;
 
 pub use build::{Built, BuiltNode, GreedyDme, NodeKind, Sink, TreeBuilder, TreeInput};
 pub use codes::CODES;
 pub use eval::{Evaluation, evaluate};
 pub use geom::Trr;
-pub use knobs::{CtsClusterKnobs, CtsKnobs};
+pub use knobs::{CtsClusterKnobs, CtsKnobs, CtsRefineKnobs};
 pub use level::LevelCluster;
 pub use model::{BuildLimits, CellModel, DelayModel, Linear, WireRc};

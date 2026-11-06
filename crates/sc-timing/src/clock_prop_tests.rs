@@ -635,6 +635,43 @@ fn latency_and_skew_queries_give_the_hand_values() {
     close(h.skew, -2.0 - lat[0]);
 }
 
+/// The clock at any pin of the network: an inner pin of the tree gives the latency and slew of
+/// the clock there (the rise of the clock falls at `u_i1/Y`), a register clock pin the values of
+/// `clock_latency` and its active edge, a pin of the data path nothing.
+#[test]
+fn the_clock_at_a_pin_of_the_network_gives_the_hand_values() {
+    let (mut t, _) = timer(
+        &tree(),
+        &format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"),
+    );
+    let job = sc_kernel::Job::new(None);
+    let (lat, slew) = tree_lat();
+    let pins = [
+        at(&mut t, "u_i1/Y"),
+        at(&mut t, "u_ff1/CK"),
+        at(&mut t, "u_ff1/Q"),
+    ];
+    let got = t.clock_pin_times(&pins, &job).unwrap();
+    let inner = got[0].unwrap();
+    let (late, early) = (El::Late.idx(), El::Early.idx());
+    close(inner.latency[late][Rf::Fall.idx()], inv_d(false, S0, 2.0));
+    close(inner.latency[early][Rf::Rise.idx()], inv_d(true, S0, 2.0));
+    close(inner.slew[late][Rf::Fall.idx()], inv_s(false, S0, 2.0));
+    assert_eq!(inner.active, [false, false]);
+    let ck = got[1].unwrap();
+    close2(ck.latency[late], lat);
+    close2(ck.latency[early], lat);
+    close2(ck.slew[late], slew);
+    assert_eq!(ck.active, [true, false]);
+    let sinks = t.clock_latency(&job).unwrap();
+    let s1 = sinks.iter().find(|s| s.pin == pins[1]).unwrap();
+    close(
+        s1.latency(El::Late, Rf::Rise),
+        ck.latency[late][Rf::Rise.idx()],
+    );
+    assert_eq!(got[2], None);
+}
+
 /// The skew query of an ideal clock reads the latencies of the constraints.
 #[test]
 fn the_skew_of_an_ideal_clock_reads_the_constraints() {

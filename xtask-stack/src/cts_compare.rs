@@ -5,19 +5,22 @@
 //!
 //! 1. `sc` (release) reads the DEF and the SDC (`sc-read`, the cost of reading), then reads
 //!    them again and runs `place.legalize scope = illegal` (it provides `legal`; on a legal
-//!    placement it moves nothing), `cts.check`, `cts.build` and `io.write_def` (`sc-cts`).
+//!    placement it moves nothing), `cts.check`, `cts.build`, `cts.refine` (left out with
+//!    `--no-refine`) and `io.write_def` (`sc-cts`).
 //! 2. `OpenROAD` (`SC_OPENROAD`) reads the same files (`or-read`), then reads them again and runs
 //!    `clock_tree_synthesis` with the same buffers, `-sink_clustering_enable` and
 //!    `-repair_clock_nets` (the arguments of the pinned flow scripts' CTS stage), then
 //!    `detailed_placement` and `write_def` (`or-cts`).
 //! 3. Both trees are timed by the timer inside `OpenROAD` (`OpenSTA`) in propagated mode on its own
 //!    placement parasitics (`estimate_parasitics -placement`, the platform `setRC.tcl`): the
-//!    arrival of every edge-triggered register clock pin, rise and fall (latency and global
-//!    skew), `report_clock_skew` (the worst skew of a timed pair, setup and hold), the setup
-//!    and hold worst slack and `check_placement`.
+//!    arrival and slew of every edge-triggered register clock pin, rise and fall (latency,
+//!    global skew, sink slew), `report_clock_skew` (the worst skew of a timed pair, setup and
+//!    hold), the setup and hold worst slack and `check_placement`.
 //! 4. `sc` adopts both trees (`cts.adopt`, `cts.report`): buffers, inverters, their area and
 //!    the clock wire as Steiner trees over each net (one measure for both trees), and checks the
-//!    placement (`place.check require = report`).
+//!    placement (`place.check require = report`). Our timer times both trees too
+//!    (`timing.clock_latency` with propagated clocks on the Steiner wire model): latency,
+//!    skew and slew at the register clock pins.
 //!
 //! Every run is measured under the hidden `bench corpus measure` (wall time, CPU time, peak
 //! resident set); the cost of the tree is the run minus the reading run. The result file has
@@ -48,6 +51,13 @@ pub(crate) const SKY130_CELLS: [&str; 3] = [
 /// cells (1.5 ns) is far above what a clock net should see.
 pub(crate) const SKY130_MAX_SLEW_PS: f64 = 400.0;
 
+/// The skew bound of our refinement in ps for sky130 (`cts.refine.max_skew_ps`): measured on
+/// the corpus Ibex (the design page `design/cts/refinement-and-useful-skew`): the reference tree
+/// has 143 ps of global skew under our timer and 138 ps under the external timer, which gives
+/// our refined trees 30 to 55 ps more than our timer does; with 120 ps the external timer gave
+/// 143 ps, with 140 ps 162 ps.
+pub(crate) const SKY130_MAX_SKEW_PS: f64 = 120.0;
+
 /// The command line.
 pub struct Options {
     pub defs: Vec<String>,
@@ -61,6 +71,8 @@ pub struct Options {
     pub set: Vec<String>,
     /// Run our side only (no reference tree, no external timing).
     pub ours_only: bool,
+    /// Run `cts.refine` after `cts.build`.
+    pub refine: bool,
 }
 
 /// The time and memory of one run.
@@ -104,6 +116,25 @@ pub(crate) struct TreeScore {
     pub wns_hold_ns: Option<f64>,
     /// `check_placement` of the reference tool found no violation.
     pub legal_reference: bool,
+    /// The largest slew at a register clock pin, either edge, in ns.
+    #[serde(default)]
+    pub sink_slew_max_ns: f64,
+    /// Our timer (propagated clocks, Steiner wires): the smallest, largest and median
+    /// latency of the register clock pins at their active edges, rising clock edge, in ns.
+    #[serde(default)]
+    pub timer_latency_min_ns: f64,
+    #[serde(default)]
+    pub timer_latency_max_ns: f64,
+    #[serde(default)]
+    pub timer_latency_median_ns: f64,
+    /// Our timer: global skew, rising and falling edge, in ns.
+    #[serde(default)]
+    pub timer_skew_ns: f64,
+    #[serde(default)]
+    pub timer_skew_fall_ns: f64,
+    /// Our timer: the largest slew at a register clock pin, in ns.
+    #[serde(default)]
+    pub timer_sink_slew_max_ns: f64,
     /// Buffers and inverters of the clock trees (`cts.adopt` of the written DEF).
     pub repeaters: u64,
     /// Their library area in um^2.
@@ -136,6 +167,9 @@ pub(crate) struct ResultFile {
     pub threads: u32,
     pub cells: Vec<String>,
     pub knobs: Vec<String>,
+    /// Whether our flow ran `cts.refine`.
+    #[serde(default)]
+    pub refine: bool,
     pub openroad_version: Option<String>,
     pub load_average_start: String,
     pub load_average_end: String,
@@ -148,6 +182,7 @@ fn knobs_text(w: &crate::place_eval::WireRc, set: &[String]) -> Result<String> {
     let cells: Vec<String> = SKY130_CELLS.iter().map(|c| format!("\"{c}\"")).collect();
     let _ = writeln!(t, "\"cts.cells\" = [{}]", cells.join(", "));
     let _ = writeln!(t, "\"cts.max_slew_ps\" = {SKY130_MAX_SLEW_PS:?}");
+    let _ = writeln!(t, "\"cts.refine.max_skew_ps\" = {SKY130_MAX_SKEW_PS:?}");
     let _ = writeln!(t, "\"timing.delay_calc\" = \"correlate\"");
     let _ = writeln!(
         t,
@@ -207,23 +242,85 @@ fn read_steps(sclibs: &[PathBuf], def: &Path, sdc: &Path) -> Result<String> {
     .join("\n"))
 }
 
-/// Our build flow: read, `legal`, check, build, write.
-fn build_flow(knobs: &str, read: &str, out_def: &Path) -> Result<String> {
+/// Our build flow: read, `legal`, check, build, refine (with `refine`), write.
+fn build_flow(knobs: &str, read: &str, out_def: &Path, refine: bool) -> Result<String> {
     use crate::corpus::step_text;
     use serde_json::json;
-    Ok([
+    let mut steps = vec![
         knobs.to_owned(),
         read.to_owned(),
         step_text("legal", "place.legalize", &json!({"scope": "illegal"}))?,
         step_text("check", "cts.check", &json!({}))?,
         step_text("cts", "cts.build", &json!({}))?,
-        step_text(
-            "write",
-            "io.write_def",
-            &json!({"out": out_def.display().to_string(), "def_version": "5.8", "special_via_form": "path"}),
-        )?,
+    ];
+    if refine {
+        steps.push(step_text("refine", "cts.refine", &json!({}))?);
+    }
+    steps.push(step_text(
+        "write",
+        "io.write_def",
+        &json!({"out": out_def.display().to_string(), "def_version": "5.8", "special_via_form": "path"}),
+    )?);
+    Ok(steps.join("\n"))
+}
+
+/// The flow that times the clock trees of a placement with our timer: propagated clocks on
+/// the Steiner wire model.
+fn time_flow(knobs: &str, read: &str) -> Result<String> {
+    use crate::corpus::step_text;
+    use serde_json::json;
+    let knobs = knobs.replacen(
+        "[knobs]\n",
+        "[knobs]\n\"timing.clocks\" = \"propagated\"\n\"timing.wire\" = \"steiner\"\n",
+        1,
+    );
+    Ok([
+        knobs,
+        read.to_owned(),
+        step_text("latency", "timing.clock_latency", &json!({}))?,
     ]
     .join("\n"))
+}
+
+/// The figures of `timing.clock_latency` (its printed output): min, max and median latency
+/// of the register sinks at their rising edge, the global skew of each edge and the largest
+/// sink slew, in ns.
+fn timer_figures(text: &str) -> Result<(f64, f64, f64, f64, f64, f64)> {
+    let v: serde_json::Value = serde_json::from_str(
+        crate::pulp::timing::first_json(text).context("timing.clock_latency output")?,
+    )
+    .context("timing.clock_latency output is not JSON")?;
+    let mut rise = Vec::new();
+    let mut fall = Vec::new();
+    let mut slew: f64 = 0.0;
+    for s in v["sinks"].as_array().context("no sinks")? {
+        if s["kind"].as_str() != Some("register") {
+            continue;
+        }
+        let late = |e: &str| s["latency"][e]["late"].as_f64();
+        if let (Some(r), Some(f)) = (late("rise"), late("fall")) {
+            rise.push(r);
+            fall.push(f);
+        }
+        for e in ["rise", "fall"] {
+            slew = slew.max(s["slew"][e]["late"].as_f64().unwrap_or(0.0));
+        }
+    }
+    if rise.is_empty() {
+        bail!("our timer timed no register clock pin");
+    }
+    rise.sort_by(f64::total_cmp);
+    fall.sort_by(f64::total_cmp);
+    let n = rise.len();
+    let ns = |x: f64| x / 1000.0;
+    Ok((
+        ns(rise[0]),
+        ns(rise[n - 1]),
+        ns(rise[n / 2]),
+        ns(rise[n - 1] - rise[0]),
+        ns(fall[n - 1] - fall[0]),
+        ns(slew),
+    ))
 }
 
 /// The flow that adopts a tree and reports it.
@@ -319,7 +416,7 @@ fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> String {
     let _ = writeln!(t, "set f [open {} w]", lat.display());
     t.push_str(
         "foreach pin [all_registers -edge_triggered -clock_pins] {\n  \
-         puts $f \"[get_full_name $pin] [get_property $pin arrival_max_rise] [get_property $pin arrival_max_fall]\"\n}\n\
+         puts $f \"[get_full_name $pin] [get_property $pin arrival_max_rise] [get_property $pin arrival_max_fall] [get_property $pin slew_max_rise] [get_property $pin slew_max_fall]\"\n}\n\
          close $f\n\
          report_clock_skew -setup -digits 4\n\
          report_clock_skew -hold -digits 4\n\
@@ -369,15 +466,23 @@ fn run_or(
     Ok((m, text))
 }
 
-/// The arrival figures of a latency file (`pin rise fall` per line, ns).
-fn arrivals(text: &str) -> Result<(u64, f64, f64, f64, f64)> {
+/// The arrival figures of a latency file (`pin rise fall slew_rise slew_fall` per line, ns):
+/// count, smallest, largest and median rising arrival, the falling skew and the largest slew.
+fn arrivals(text: &str) -> Result<(u64, f64, f64, f64, f64, f64)> {
     let mut rise = Vec::new();
     let mut fall = Vec::new();
+    let mut slew: f64 = 0.0;
     for l in text.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
-        let [_, r, f] = w.as_slice() else {
+        let [_, r, f, sr, sf] = w.as_slice() else {
             bail!("bad latency line `{l}`");
         };
+        for x in [sr, sf] {
+            slew = slew.max(
+                x.parse::<f64>()
+                    .with_context(|| format!("bad slew in `{l}`"))?,
+            );
+        }
         rise.push(
             r.parse::<f64>()
                 .with_context(|| format!("bad arrival in `{l}`"))?,
@@ -399,6 +504,7 @@ fn arrivals(text: &str) -> Result<(u64, f64, f64, f64, f64)> {
         rise[n - 1],
         rise[n / 2],
         fall[n - 1] - fall[0],
+        slew,
     ))
 }
 
@@ -471,8 +577,9 @@ fn score(
             threads,
             limits,
         )?;
-        let (n, lo, hi, med, fall) =
+        let (n, lo, hi, med, fall, slew) =
             arrivals(&std::fs::read_to_string(&lat).with_context(|| lat.display().to_string())?)?;
+        s.sink_slew_max_ns = slew;
         s.sinks = n;
         s.latency_min_ns = lo;
         s.latency_max_ns = hi;
@@ -497,6 +604,23 @@ fn score(
         true,
     )?;
     let (reps, area, wire, legal) = adopted(&text)?;
+    let (_, text) = run_sc(
+        exe,
+        sc,
+        work,
+        &format!("sc-time-{tag}"),
+        &time_flow(knobs, &read)?,
+        threads,
+        limits,
+        true,
+    )?;
+    let t = timer_figures(&text)?;
+    s.timer_latency_min_ns = t.0;
+    s.timer_latency_max_ns = t.1;
+    s.timer_latency_median_ns = t.2;
+    s.timer_skew_ns = t.3;
+    s.timer_skew_fall_ns = t.4;
+    s.timer_sink_slew_max_ns = t.5;
     s.repeaters = reps;
     s.repeater_area_um2 = area;
     s.clock_wire_um = wire / dbu_per_um;
@@ -568,12 +692,13 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let work_root = root.join("out/cts-compare").join(&stamp);
     let load_start = crate::pulp::load_average();
     println!(
-        "inputs: sdc {}; threads {threads}; cells {}; slew limit {SKY130_MAX_SLEW_PS} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; load average {load_start}",
+        "inputs: sdc {}; threads {threads}; cells {}; slew limit {SKY130_MAX_SLEW_PS} ps; skew bound {SKY130_MAX_SKEW_PS} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; refine {}; load average {load_start}",
         sdc.display(),
         SKY130_CELLS.join(" "),
         wire.clock.resistance_kohm_per_um,
         wire.clock.capacitance_ff_per_um,
         o.set,
+        o.refine,
     );
     let dbu_per_um = 1000.0;
     let mut rows = Vec::new();
@@ -597,7 +722,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             &sc,
             &work,
             "sc-cts",
-            &build_flow(&knobs, &read, &ours_def)?,
+            &build_flow(&knobs, &read, &ours_def, o.refine)?,
             threads,
             limits,
             false,
@@ -674,6 +799,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         threads,
         cells: SKY130_CELLS.iter().map(|c| (*c).to_owned()).collect(),
         knobs: o.set.clone(),
+        refine: o.refine,
         openroad_version: version,
         load_average_start: load_start,
         load_average_end: crate::pulp::load_average(),
@@ -697,12 +823,13 @@ fn print_row(r: &Row) {
         if let Some(s) = s {
             let _ = write!(
                 t,
-                " latency {:.3}..{:.3} ns (median {:.3}), skew {:.3} ns (fall {:.3}), pair skew setup {:?} hold {:?}, repeaters {} ({:.1} um^2), clock wire {:.0} um, legal {}/{}, wns {:?}/{:?}",
+                " latency {:.3}..{:.3} ns (median {:.3}), skew {:.3} ns (fall {:.3}), sink slew {:.3} ns, pair skew setup {:?} hold {:?}, repeaters {} ({:.1} um^2), clock wire {:.0} um, legal {}/{}, wns {:?}/{:?}; our timer latency {:.3}..{:.3} ns (median {:.3}), skew {:.3} ns (fall {:.3}), sink slew {:.3} ns",
                 s.latency_min_ns,
                 s.latency_max_ns,
                 s.latency_median_ns,
                 s.skew_ns,
                 s.skew_fall_ns,
+                s.sink_slew_max_ns,
                 s.pair_skew_setup_ns,
                 s.pair_skew_hold_ns,
                 s.repeaters,
@@ -712,6 +839,12 @@ fn print_row(r: &Row) {
                 s.legal_reference,
                 s.wns_setup_ns,
                 s.wns_hold_ns,
+                s.timer_latency_min_ns,
+                s.timer_latency_max_ns,
+                s.timer_latency_median_ns,
+                s.timer_skew_ns,
+                s.timer_skew_fall_ns,
+                s.timer_sink_slew_max_ns,
             );
         }
         if let (Some(a), Some(b)) = (read, cts) {
@@ -746,14 +879,18 @@ mod tests {
 
     #[test]
     fn arrivals_give_latency_and_skew() {
-        let (n, lo, hi, med, fall) =
-            arrivals("a/CLK 1.5 501.4\nb/CLK 1.2 501.7\nc/CLK 1.3 501.5\n").unwrap();
+        let (n, lo, hi, med, fall, slew) = arrivals(
+            "a/CLK 1.5 501.4 0.05 0.06\nb/CLK 1.2 501.7 0.07 0.04\nc/CLK 1.3 501.5 0.01 0.02\n",
+        )
+        .unwrap();
         assert_eq!(n, 3);
+        assert!((slew - 0.07).abs() < 1e-12);
         assert!((lo - 1.2).abs() < 1e-12 && (hi - 1.5).abs() < 1e-12);
         assert!((med - 1.3).abs() < 1e-12);
         assert!((fall - 0.3).abs() < 1e-9);
         assert!(arrivals("").is_err());
         assert!(arrivals("a 1\n").is_err());
+        assert!(arrivals("a/CLK 1.5 501.4\n").is_err());
     }
 
     #[test]
@@ -787,6 +924,7 @@ mod tests {
         assert!(t.contains("\"cts.builder\" = \"greedy_dme\"\n"), "{t}");
         assert!(t.contains("\"cts.max_detour_um\" = 0\n"), "{t}");
         assert!(t.contains("\"cts.max_slew_ps\" = 400.0\n"), "{t}");
+        assert!(t.contains("\"cts.refine.max_skew_ps\" = 120.0\n"), "{t}");
         assert!(knobs_text(&w, &["nonsense".to_owned()]).is_err());
     }
 }

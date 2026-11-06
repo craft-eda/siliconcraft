@@ -79,6 +79,8 @@ path = ""#,
     };
 }
 
+pub(super) use cts_flow;
+
 /// The knobs a tree records with it, by name.
 fn tree_knobs(k: &CtsKnobs, ck: &CtsClusterKnobs) -> Vec<(String, String)> {
     let mut v = vec![

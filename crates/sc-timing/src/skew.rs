@@ -93,6 +93,20 @@ impl SinkLatency {
     }
 }
 
+/// The propagated clock at one pin of the clock network, merged over its clocks and
+/// polarities.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinClockTimes {
+    /// The network latency `[el][edge at the pin]` in ps: the earliest early and the latest
+    /// late value.
+    pub latency: [[f64; 2]; 2],
+    /// The slew `[el][edge at the pin]` in ps, merged the same way.
+    pub slew: [[f64; 2]; 2],
+    /// The edges at the pin `[rise, fall]` at which a register or latch is clocked there
+    /// (its clock-to-output arcs); none for any other pin.
+    pub active: [bool; 2],
+}
+
 /// The smallest or largest latency of a clock and the pin that has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Extreme {
@@ -291,6 +305,63 @@ impl Timer {
             }
             Ok(s)
         })
+    }
+
+    /// The propagated network latency and slew at each pin of `pins` (any pin of the clock
+    /// network: a buffer input or output, a clock pin), in the order of `pins`: per analysis
+    /// kind and edge at the pin, the latest late value and the earliest early value over the
+    /// propagated entries of the pin (clocks and polarities). `None` for a pin that no
+    /// propagated clock reaches. The edges a register or latch is clocked at come from the
+    /// clock-to-output arcs of the pin. The timer is brought up to date as far as arrivals go
+    /// (`Timer::forward_ready`); the reads are one binary search per pin.
+    ///
+    /// # Errors
+    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
+    pub fn clock_pin_times(
+        &mut self,
+        pins: &[VertexId],
+        job: &Job,
+    ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
+        self.forward_ready(job)?;
+        job.charge(pins.len() as u64)?;
+        let cv = self.clocks();
+        Ok(pins
+            .iter()
+            .map(|&v| {
+                if cv.ct.lat.is_empty() {
+                    return None;
+                }
+                let r = &cv.clk.reach;
+                let lo = r.partition_point(|p| p.0 < v);
+                let hi = r.partition_point(|p| p.0 <= v);
+                let mut out: Option<PinClockTimes> = None;
+                for i in lo..hi {
+                    if !cv.ct.prop[i] {
+                        continue;
+                    }
+                    let (lat, slew) = (&cv.ct.lat[i], &cv.ct.slew[i]);
+                    let o = out.get_or_insert_with(|| {
+                        let mut active = [false; 2];
+                        for (rf, _) in self.is_launch_pin(v).unwrap_or_default() {
+                            active[rf.idx()] = true;
+                        }
+                        PinClockTimes {
+                            latency: [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+                            slew: [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+                            active,
+                        }
+                    });
+                    for rf in Rf::ALL {
+                        let (e, l) = (El::Early.idx(), El::Late.idx());
+                        o.latency[e][rf.idx()] = o.latency[e][rf.idx()].min(lat[e][rf.idx()]);
+                        o.latency[l][rf.idx()] = o.latency[l][rf.idx()].max(lat[l][rf.idx()]);
+                        o.slew[e][rf.idx()] = o.slew[e][rf.idx()].min(slew[e][rf.idx()]);
+                        o.slew[l][rf.idx()] = o.slew[l][rf.idx()].max(slew[l][rf.idx()]);
+                    }
+                }
+                out.filter(|o| o.latency.iter().flatten().all(|x| x.is_finite()))
+            })
+            .collect())
     }
 
     /// The global skew and the worst launch and capture pair of every clock, in clock order

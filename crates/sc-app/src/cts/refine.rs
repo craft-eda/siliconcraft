@@ -1,0 +1,1119 @@
+//! `cts.refine`: the passes of `sc_cts::refine` against the timer in propagated mode.
+//!
+//! One timer and one parasitics estimator serve the whole command. Each pass reads the clock
+//! tree record of the committed design, builds the trees of `sc_cts::refine` (one per clock
+//! root, the trees below clock gates hung under their gate), asks the timer for the latency
+//! and slew at the input pin of every node (`Timer::clock_pin_times`), lets `sc-cts` propose
+//! the moves, commits them in one transaction with the legalisation of the cells they touch,
+//! syncs the timer and keeps the pass or undoes it. The `ctree` hook of the record follows
+//! every commit. A resize or a move on the clock network makes the timer's values stale (one
+//! full update of the values at the next read); a repeater is a topology edit of the clock
+//! network, which builds the timer again (`IncrStats::rebuilds_clock_network`).
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names of tree nodes, cells and passes in loops"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_buffer::{BufferCell, BuildKnobs, SinkEst, StageEst, StageModel, StageSink};
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{InstId, LibCellId, NetId};
+use sc_ctree::{ClockTreeRecord, NodeData, Obj, Role, Tree};
+use sc_cts::codes::{INTERNAL, REBUILT, REFINE_NO_LATENCY, REFINED, UNCLOCKED};
+use sc_cts::refine::{
+    Cx, Figures, Kind, Limits, Meas, NONE, Pass, RCell, RNode, RTree, Set, Split, SplitCx, figures,
+};
+use sc_cts::{CtsKnobs, CtsRefineKnobs};
+use sc_db::{DesignPlacement, MasterRef, PlaceStatus, Snapshot};
+use sc_kernel::Ctx;
+use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
+use sc_place::{ObjSrc, PlaceModel, Scope};
+use sc_timing::incr::IncrStats;
+use sc_timing::{Estimator, Timer, TimingKnobs, VertexId, WireKnobs};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::build::{Cells, master_pin, setup};
+use super::cmd::cts_flow;
+
+/// The stage model on the timer: its tables and its wire model.
+struct Stages<'a> {
+    timer: &'a Timer,
+}
+
+fn sinks_of(sinks: &[StageSink]) -> Vec<sc_timing::stage::StageSink> {
+    sinks
+        .iter()
+        .map(|k| sc_timing::stage::StageSink {
+            at: k.at,
+            cap_ff: k.cap_ff,
+        })
+        .collect()
+}
+
+fn est(e: &sc_timing::stage::StageEst) -> StageEst {
+    StageEst {
+        load_ff: e.load_ff,
+        delay_ps: e.delay_ps,
+        worst_slew_ps: e.worst_slew_ps,
+    }
+}
+
+impl StageModel for Stages<'_> {
+    fn estimate(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic> {
+        let e = self
+            .timer
+            .stage_estimate(cell, at, &sinks_of(sinks), in_slew_ps, false)?;
+        Ok(est(&e))
+    }
+
+    fn estimate_driver(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        let e = self
+            .timer
+            .driver_stage_estimate(cell, out_pin, at, &sinks_of(sinks), false)?;
+        Ok(est(&e))
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.timer.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
+    }
+
+    fn estimate_sinks(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+        out: &mut Vec<SinkEst>,
+    ) -> Result<StageEst, Diagnostic> {
+        let mut v = Vec::new();
+        let e = self
+            .timer
+            .stage_sinks(cell, at, &sinks_of(sinks), in_slew_ps, false, &mut v)?;
+        out.clear();
+        out.extend(v.into_iter().map(|(w, s)| SinkEst {
+            wire_ps: w,
+            slew_ps: s,
+        }));
+        Ok(est(&e))
+    }
+}
+
+/// One tree of the refinement and what it stands for in the design.
+#[derive(Clone)]
+struct Forest {
+    tree: RTree,
+    /// Per node: the object of the record (the input pin of a repeater, gate or sink; the
+    /// root), and the vertex where the timer measures it.
+    objs: Vec<Obj>,
+    verts: Vec<Option<VertexId>>,
+    /// Per node: the instance of a buffer.
+    insts: Vec<Option<InstId>>,
+    /// Per node: the net it drives (root, buffers, fixed cells).
+    nets: Vec<Option<NetId>>,
+}
+
+/// The cells: those of `cts.cells` first (usable), then the other buffers on the trees.
+struct CellTable {
+    cells: Vec<RCell>,
+    index: BTreeMap<LibCellId, u16>,
+}
+
+fn rcell(
+    libs: &sc_db::LibSet,
+    timer: &Timer,
+    id: LibCellId,
+    max_cap: f64,
+    usable: bool,
+) -> Option<RCell> {
+    let m = libs.master(id);
+    let bt = timer.buffer_timing(id)?;
+    Some(RCell {
+        buf: BufferCell {
+            cell: id,
+            name: m.name.clone(),
+            area_um2: m.area_um2.unwrap_or(0.0),
+            in_cap_ff: bt.in_cap_ff,
+            in_fanout: bt.in_fanout_load.unwrap_or(1.0),
+            in_max_trans: f64::INFINITY,
+            out_max_cap: max_cap,
+            out_max_fanout: f64::INFINITY,
+            out_max_trans: f64::INFINITY,
+            in_off: sc_timing::stage::pin_offset(m, usize::from(bt.in_pin)),
+            out_off: sc_timing::stage::pin_offset(m, usize::from(bt.out_pin)),
+        },
+        out_pin: bt.out_pin,
+        usable,
+    })
+}
+
+impl CellTable {
+    fn new(libs: &sc_db::LibSet, timer: &Timer, cells: &Cells) -> CellTable {
+        let mut t = CellTable {
+            cells: Vec::new(),
+            index: BTreeMap::new(),
+        };
+        for (k, &id) in cells.ids.iter().enumerate() {
+            let cap = cells.model.cells[k].max_cap_ff;
+            if let Some(c) = rcell(libs, timer, id, cap, true)
+                && let Ok(i) = u16::try_from(t.cells.len())
+            {
+                t.index.insert(id, i);
+                t.cells.push(c);
+            }
+        }
+        t
+    }
+
+    /// The index of buffer cell `id`, added as a cell the refinement does not use.
+    fn of(&mut self, libs: &sc_db::LibSet, timer: &Timer, id: LibCellId) -> Option<u16> {
+        if let Some(&i) = self.index.get(&id) {
+            return Some(i);
+        }
+        let c = rcell(libs, timer, id, f64::INFINITY, false)?;
+        let i = u16::try_from(self.cells.len()).ok()?;
+        self.index.insert(id, i);
+        self.cells.push(c);
+        Some(i)
+    }
+}
+
+/// The trees of the record of `d`, one per tree without a parent gate, with the trees below
+/// gates hung under their gate node.
+#[allow(clippy::too_many_lines, reason = "one arm per role")]
+fn forests(
+    d: &sc_db::Design,
+    rec: &ClockTreeRecord,
+    timer: &Timer,
+    place: &dyn sc_db::PlacementView,
+    table: &mut CellTable,
+) -> Result<Vec<Forest>, Diagnostic> {
+    let libs = d.libs.as_deref().ok_or_else(|| {
+        Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+    })?;
+    let below: BTreeMap<u32, usize> = rec
+        .trees()
+        .iter()
+        .enumerate()
+        .filter_map(|(k, t)| t.meta().parent_gate.map(|g| (g, k)))
+        .collect();
+    let origin = |i: InstId| Point {
+        x: *d.insts.x.get(i.raw()),
+        y: *d.insts.y.get(i.raw()),
+    };
+    let mut out = Vec::new();
+    for top in rec
+        .trees()
+        .iter()
+        .filter(|t| t.meta().parent_gate.is_none())
+    {
+        let mut f = Parts::default();
+        let mut nodes: Vec<RNode> = Vec::new();
+        // (tree, record node, parent in `nodes`), breadth first.
+        let mut queue: std::collections::VecDeque<(&Arc<Tree>, u32, u32)> =
+            std::collections::VecDeque::new();
+        // The root.
+        let root_obj = top.root();
+        let (kind, vert) = match root_obj {
+            Obj::Pin(p) => {
+                let cell = master_pin(d, p).and_then(|(_, ix, inst)| {
+                    let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+                        return None;
+                    };
+                    Some((c, u16::try_from(ix).ok()?))
+                });
+                (
+                    Kind::Root(cell),
+                    timer.leaf_pin(p, place).map(|l| VertexId(l.vertex)),
+                )
+            }
+            _ => (
+                Kind::Root(None),
+                timer.vertex(&sc_ctree::netlist::obj_name(d, root_obj)),
+            ),
+        };
+        nodes.push(RNode {
+            parent: NONE,
+            kind,
+            at: top.at(0),
+        });
+        f.objs.push(root_obj);
+        f.verts.push(vert);
+        f.insts.push(None);
+        f.nets.push(top.net(0));
+        for c in top.children(0) {
+            queue.push_back((top, c, 0));
+        }
+        while let Some((t, i, parent)) = queue.pop_front() {
+            let role = t.role(i);
+            if role == Role::Steiner {
+                for c in t.children(i) {
+                    queue.push_back((t, c, parent));
+                }
+                continue;
+            }
+            let obj = t.obj(i);
+            let me = u32::try_from(nodes.len())
+                .map_err(|_| Diagnostic::new(INTERNAL, "too many nodes"))?;
+            let (kind, at, inst, vert) = match obj {
+                Obj::Pin(p) => {
+                    let leaf = timer.leaf_pin(p, place);
+                    let vert = leaf.map(|l| VertexId(l.vertex));
+                    let at = leaf.and_then(|l| l.at).unwrap_or_else(|| t.at(i));
+                    let cap = leaf.map_or(0.0, |l| l.cap_ff);
+                    let mp = master_pin(d, p);
+                    match (role, mp) {
+                        (r, Some((m, _, inst))) if r.is_repeater() || r == Role::Gate => {
+                            let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
+                                return Err(Diagnostic::new(INTERNAL, "a clock cell is a module"));
+                            };
+                            let buf = (r == Role::Buffer)
+                                .then(|| table.of(libs, timer, cell))
+                                .flatten();
+                            if let Some(c) = buf {
+                                (Kind::Buffer { cell: c }, origin(inst), Some(inst), vert)
+                            } else {
+                                // The output pin: the root of the tree below a gate, or the
+                                // output of the repeater.
+                                let out_pin = if r == Role::Gate {
+                                    below
+                                        .get(&p.raw())
+                                        .and_then(|&k| match rec.trees()[k].root() {
+                                            Obj::Pin(o) => master_pin(d, o).map(|x| x.1),
+                                            _ => None,
+                                        })
+                                } else {
+                                    m.repeater().map(|x| usize::from(x.output))
+                                };
+                                let Some(op) = out_pin else {
+                                    return Err(Diagnostic::new(
+                                        INTERNAL,
+                                        "a clock cell has no output pin",
+                                    ));
+                                };
+                                let out = sc_timing::stage::pin_at(
+                                    m,
+                                    op,
+                                    origin(inst),
+                                    *d.insts.orient.get(inst.raw()),
+                                )
+                                .unwrap_or(at);
+                                (
+                                    Kind::Fixed {
+                                        cell,
+                                        out_pin: u16::try_from(op).unwrap_or(0),
+                                        out,
+                                        in_cap_ff: cap,
+                                    },
+                                    at,
+                                    None,
+                                    vert,
+                                )
+                            }
+                        }
+                        _ => (Kind::Leaf { cap_ff: cap }, at, None, vert),
+                    }
+                }
+                Obj::Port(_) => {
+                    let name = sc_ctree::netlist::obj_name(d, obj);
+                    (
+                        Kind::Leaf { cap_ff: 0.0 },
+                        t.at(i),
+                        None,
+                        timer.vertex(&name),
+                    )
+                }
+                Obj::Point => continue,
+            };
+            nodes.push(RNode { parent, kind, at });
+            f.objs.push(obj);
+            f.verts.push(vert);
+            f.insts.push(inst);
+            if role == Role::Gate {
+                let Obj::Pin(p) = obj else { continue };
+                if let Some(&k) = below.get(&p.raw()) {
+                    let g = &rec.trees()[k];
+                    f.nets.push(g.net(0));
+                    for c in g.children(0) {
+                        queue.push_back((g, c, me));
+                    }
+                } else {
+                    f.nets.push(None);
+                }
+            } else {
+                f.nets.push(t.net(i));
+                for c in t.children(i) {
+                    queue.push_back((t, c, me));
+                }
+            }
+        }
+        let tree = RTree::new(nodes).map_err(|why| {
+            Diagnostic::new(
+                INTERNAL,
+                format!("a clock tree is not a refinement tree: {why}"),
+            )
+        })?;
+        out.push(Forest {
+            tree,
+            objs: f.objs,
+            verts: f.verts,
+            insts: f.insts,
+            nets: f.nets,
+        });
+    }
+    Ok(out)
+}
+
+/// The columns of a [`Forest`] while its tree is collected.
+#[derive(Default)]
+struct Parts {
+    objs: Vec<Obj>,
+    verts: Vec<Option<VertexId>>,
+    insts: Vec<Option<InstId>>,
+    nets: Vec<Option<NetId>>,
+}
+
+/// The figures of the trees and what they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct Fig {
+    /// The largest sink latency over both edges, in ps.
+    pub latency_max_ps: f64,
+    /// The largest global skew of the two edges, in ps.
+    pub skew_ps: f64,
+    /// The largest slew at a node of the trees, in ps.
+    pub slew_max_ps: f64,
+    /// The buffers of the trees.
+    pub buffers: u64,
+    /// Their area in um^2.
+    pub area_um2: f64,
+}
+
+/// One pass.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PassOut {
+    /// The round, from 1.
+    pub round: u32,
+    /// `speed`, `relocate`, `repeaters` or `recover`.
+    pub pass: String,
+    /// The moves proposed: buffers resized or moved, or nets that got repeaters.
+    pub moves: u64,
+    /// Whether the pass was kept.
+    pub kept: bool,
+    /// What the stage model predicted for the moves; `null` for repeaters.
+    pub predicted: Option<Predicted>,
+    /// The figures after the pass, as the timer gives them.
+    pub after: Fig,
+}
+
+/// The figures the stage model predicts for the moves of a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Predicted {
+    /// The largest sink latency in ps.
+    pub latency_max_ps: f64,
+    /// The global skew in ps.
+    pub skew_ps: f64,
+}
+
+impl Predicted {
+    fn of(f: Figures) -> Predicted {
+        Predicted {
+            latency_max_ps: f.latency_max,
+            skew_ps: f.skew,
+        }
+    }
+}
+
+/// The parameters of `cts.refine`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RefineParams {}
+
+/// The output of `cts.refine`.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct RefineOut {
+    /// The figures before.
+    pub before: Fig,
+    /// The figures after.
+    pub after: Fig,
+    /// The skew bound the passes kept, in ps.
+    pub max_skew_ps: f64,
+    /// The slew limit, in ps.
+    pub max_slew_ps: f64,
+    /// The passes in order.
+    pub passes: Vec<PassOut>,
+    /// Whether the state the passes ended in was not the best within the bounds, so the
+    /// passes after the best were taken back.
+    pub restored: bool,
+    /// The planned detour wire taken out of the record, in database units.
+    pub detour_removed_dbu: i64,
+    /// Syncs of the timer that built it again, and of those for a change of the clock network.
+    pub timer_rebuilds: u64,
+    /// Of those, for a change of the clock network.
+    pub timer_rebuilds_clock_network: u64,
+    /// Syncs that made the values stale for an edit of the clock network (a full update of
+    /// the values each).
+    pub timer_clock_updates: u64,
+}
+
+/// The state of the command between passes.
+struct Run {
+    timer: Timer,
+    para: Estimator,
+    table: CellTable,
+    lim: Limits,
+    split: BuildKnobs,
+}
+
+/// The trees, their measurements and figures at the committed design. An undo restores the
+/// design exactly, so the state before a commit stands for it again.
+#[derive(Clone)]
+struct State {
+    forests: Vec<Forest>,
+    meas: Vec<Meas>,
+    fig: Fig,
+}
+
+fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let place = DesignPlacement::of(ctx.db.id(), &snap);
+    r.timer.sync(&ctx.db, &place, &mut r.para, &ctx.env.job)?;
+    let rec = ClockTreeRecord::of(&snap.design)
+        .filter(|x| x.is_live())
+        .ok_or_else(|| {
+            Diagnostic::new(
+                sc_ctree::codes::NO_TREE,
+                "the clock tree record was dropped during refinement",
+            )
+        })?;
+    let forests = forests(&snap.design, rec, &r.timer, &place, &mut r.table)?;
+    let mut meas = Vec::with_capacity(forests.len());
+    let mut fig = Fig::default();
+    for f in &forests {
+        let verts: Vec<VertexId> = f
+            .verts
+            .iter()
+            .map(|v| v.unwrap_or(VertexId(u32::MAX)))
+            .collect();
+        let times = r.timer.clock_pin_times(&verts, &ctx.env.job)?;
+        let mut m = Meas {
+            arr: vec![[f64::NAN; 2]; verts.len()],
+            slew: vec![[f64::NAN; 2]; verts.len()],
+        };
+        for (i, t) in times.iter().enumerate() {
+            if let (Some(t), Some(_)) = (t, f.verts[i]) {
+                m.arr[i] = t.latency[1];
+                m.slew[i] = t.slew[1];
+                // A register is timed at its active edges only; another sink at both.
+                if t.active.iter().any(|&a| a) {
+                    for e in 0..2 {
+                        if !t.active[e] {
+                            m.arr[i][e] = f64::NAN;
+                        }
+                    }
+                }
+            } else if matches!(f.tree.nodes()[i].kind, Kind::Buffer { .. }) {
+                return Err(Diagnostic::new(
+                    REFINE_NO_LATENCY,
+                    format!(
+                        "the timer gives no propagated latency at `{}`",
+                        sc_ctree::netlist::obj_name(&snap.design, f.objs[i])
+                    ),
+                ));
+            }
+        }
+        for v in f.tree.nodes() {
+            if let Kind::Buffer { cell } = v.kind {
+                fig.buffers += 1;
+                fig.area_um2 += r.table.cells[usize::from(cell)].buf.area_um2;
+            }
+        }
+        meas.push(m);
+    }
+    let pairs: Vec<(&RTree, &Meas)> = forests.iter().map(|f| &f.tree).zip(&meas).collect();
+    let Figures {
+        latency_max,
+        skew,
+        slew_max,
+    } = figures(&pairs);
+    fig.latency_max_ps = latency_max;
+    fig.skew_ps = skew;
+    fig.slew_max_ps = slew_max;
+    Ok(State { forests, meas, fig })
+}
+
+/// The moves of one pass over every tree.
+enum Moves {
+    Sets(Vec<(usize, Vec<Set>)>),
+    Splits(Vec<(usize, Vec<Split>)>),
+}
+
+impl Moves {
+    fn count(&self) -> u64 {
+        match self {
+            Moves::Sets(v) => v.iter().map(|x| x.1.len() as u64).sum(),
+            Moves::Splits(v) => v.iter().map(|x| x.1.len() as u64).sum(),
+        }
+    }
+}
+
+/// The moves of pass `p` (the repeaters for `None`) over every tree, and for a sizing or
+/// relocation pass the figures the model predicts for them.
+fn propose(r: &Run, s: &State, p: Option<Pass>) -> Result<(Moves, Option<Figures>), Diagnostic> {
+    let model = Stages { timer: &r.timer };
+    let lut = sc_steiner::Lut::load()?;
+    let mut sets = Vec::new();
+    let mut splits = Vec::new();
+    let mut predicted = Vec::new();
+    for (k, f) in s.forests.iter().enumerate() {
+        let cx = Cx {
+            tree: &f.tree,
+            cells: &r.table.cells,
+            model: &model,
+            meas: &s.meas[k],
+            lim: r.lim,
+        };
+        match p {
+            Some(p) => {
+                let (v, pm) = sc_cts::refine::pass(&cx, p)?;
+                predicted.push(pm);
+                sets.push((k, v));
+            }
+            None => splits.push((
+                k,
+                sc_cts::refine::split(
+                    &cx,
+                    &SplitCx {
+                        knobs: r.split,
+                        lut,
+                    },
+                )?,
+            )),
+        }
+    }
+    if p.is_none() {
+        return Ok((Moves::Splits(splits), None));
+    }
+    let pairs: Vec<(&RTree, &Meas)> = s.forests.iter().map(|f| &f.tree).zip(&predicted).collect();
+    Ok((Moves::Sets(sets), Some(figures(&pairs))))
+}
+
+/// Commits the moves in one transaction with the legalisation of the illegal cells.
+#[allow(clippy::too_many_lines, reason = "the edit in order")]
+fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d0 = &snap.design;
+    let libs = d0.libs.clone().ok_or_else(|| {
+        Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+    })?;
+    let top = d0.top.ok_or_else(|| {
+        Diagnostic::new(sc_ctree::codes::NOT_FLAT, "the design has no top module")
+    })?;
+    let cells = &r.table.cells;
+    let mut resizes = Vec::new();
+    let mut places: Vec<(InstId, Point)> = Vec::new();
+    let mut plans: Vec<BufferPlan> = Vec::new();
+    match moves {
+        Moves::Sets(v) => {
+            for (k, sets) in v {
+                let f = &s.forests[*k];
+                for m in sets {
+                    let i = m.node as usize;
+                    let (Some(inst), Kind::Buffer { cell }) = (f.insts[i], &f.tree.nodes()[i].kind)
+                    else {
+                        return Err(Diagnostic::new(
+                            INTERNAL,
+                            "a move of a node that is no buffer",
+                        ));
+                    };
+                    if m.cell != *cell {
+                        resizes.push(ResizePlan {
+                            inst,
+                            from: cells[usize::from(*cell)].buf.cell,
+                            to: cells[usize::from(m.cell)].buf.cell,
+                        });
+                    }
+                    if m.at != f.tree.nodes()[i].at {
+                        places.push((inst, m.at));
+                    }
+                }
+            }
+        }
+        Moves::Splits(v) => {
+            for (k, splits) in v {
+                let f = &s.forests[*k];
+                for sp in splits {
+                    let Some(net) = f.nets[sp.driver as usize] else {
+                        continue;
+                    };
+                    let mut plan = BufferPlan {
+                        net: Some(net),
+                        ..BufferPlan::default()
+                    };
+                    for (j, b) in sp.bufs.iter().enumerate() {
+                        let kj = u32::try_from(j).unwrap_or(u32::MAX);
+                        plan.nets.push(top);
+                        plan.buffers.push(NewBuffer {
+                            module: top,
+                            cell: cells[usize::from(b.cell)].buf.cell,
+                            at: b.at,
+                            input: b.parent.map_or(NetRef::Existing(net), NetRef::New),
+                            output: NetRef::New(kj),
+                        });
+                        for &l in &b.loads {
+                            // A port load stays on the driver's net.
+                            if let Obj::Pin(pin) = f.objs[l as usize] {
+                                plan.moves.push(PinMove {
+                                    pin,
+                                    to: NetRef::New(kj),
+                                });
+                            }
+                        }
+                    }
+                    plans.push(plan);
+                }
+            }
+            plans.sort_by_key(|p| p.net);
+        }
+    }
+    let env = &mut ctx.env;
+    let mut t = ctx.db.begin();
+    let res: Result<(), Diagnostic> = (|| {
+        let mut names = sc_opt::Names::scan(t.design(), &[top]);
+        let applied = sc_opt::apply(&mut t, &libs, &mut names, &plans, &resizes)?;
+        for &(inst, at) in &applied.buffers {
+            t.place(inst, at, Orient::N, PlaceStatus::Placed)?;
+        }
+        for &(inst, at) in &places {
+            t.place(inst, at, Orient::N, PlaceStatus::Placed)?;
+        }
+        let lsnap = Snapshot {
+            design: t.design().clone(),
+            epoch: snap.epoch,
+        };
+        let (model, notes) = PlaceModel::build(&lsnap, &env.job)?;
+        drop(notes);
+        let (pos, orient, _) =
+            sc_place::legalize(&model, &model.objs.at, Scope::Illegal, &env.job)?;
+        for (oi, src) in model.objs.src.iter().enumerate() {
+            if let ObjSrc::Inst(inst) = src
+                && model.objs.movable[oi]
+                && (pos[oi] != model.objs.at[oi] || orient[oi] != model.objs.orient[oi])
+            {
+                t.place(*inst, pos[oi], orient[oi], PlaceStatus::Placed)?;
+            }
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            let _ = t.commit("cts.refine");
+            Ok(())
+        }
+        Err(e) => {
+            drop(t);
+            Err(e)
+        }
+    }
+}
+
+/// Clears the planned detours of every tree of the record; returns the wire taken out.
+fn clear_detours(ctx: &mut Ctx) -> Result<i64, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let Some(rec) = ClockTreeRecord::of(&snap.design).filter(|x| x.is_live()) else {
+        return Ok(0);
+    };
+    let mut removed = 0;
+    let mut trees = Vec::with_capacity(rec.trees().len());
+    for t in rec.trees() {
+        let nodes: Vec<NodeData> = (0..t.len())
+            .map(|i| {
+                let mut n = t.node(i);
+                removed += i64::from(n.detour);
+                n.detour = 0;
+                n
+            })
+            .collect();
+        trees.push(Arc::new(Tree::new(t.meta().clone(), &nodes).map_err(
+            |why| {
+                Diagnostic::new(
+                    INTERNAL,
+                    format!("a tree without detours is not a record tree: {why}"),
+                )
+            },
+        )?));
+    }
+    if removed == 0 {
+        return Ok(0);
+    }
+    let r = ClockTreeRecord::live(trees, rec.user_arc())
+        .map_err(|why| Diagnostic::new(INTERNAL, why))?;
+    let mut t = ctx.db.begin();
+    t.set_extension(Arc::new(r))?;
+    let _ = t.commit("cts.refine");
+    Ok(removed)
+}
+
+/// The sizing passes for area that follow each pass at most.
+const RECOVER_PASSES: u32 = 3;
+
+/// Takes back the last `n` commits of the command.
+fn undo(ctx: &mut Ctx, n: u32) -> Result<(), Diagnostic> {
+    for _ in 0..n {
+        ctx.db
+            .undo()
+            .map_err(|e| Diagnostic::new(INTERNAL, e.to_string()))?;
+    }
+    ctx.db.discard_redo();
+    Ok(())
+}
+
+pub(super) struct RefineCmd;
+
+impl Command<Ctx> for RefineCmd {
+    type Params = RefineParams;
+    type Output = RefineOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.refine",
+            "Refine the clock trees against the timer",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &[],
+        )
+        .with_description(
+            "Lowers the latency of the clock trees of the record under a skew bound, with the timer in propagated mode on the Steiner wire model as the truth (whatever `timing.clocks` and `timing.wire` say; note `CTS0016` gives the figures and the bound). It runs the checks of `cts.check` first for the cells and the slew limit.\n\n\
+            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction with the legalisation of the cells it moved or grew, followed by up to three passes of sizing for area, each kept when the timer finds it lowers the excess over the bounds, or the area at no more latency; one that does not is undone and tried again with half the slack. The timer then decides on the group: a pass for latency is kept when the latency goes down, the slews stay within the limit and the skew stays within `cts.refine.max_skew_ps` (-1: the skew at the start) plus the latency it gained (a ps of skew for a ps of latency, which the later passes take back); sizing for area is kept when the area goes down at no more skew and latency. Refinement stops after `cts.refine.iterations` rounds or a round that keeps nothing, and returns the best state it reached within the bounds (the passes after it are undone). With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
+            The metrics are `cts.refine.latency_start_ps`, `cts.refine.skew_start_ps`, `cts.refine.skew_bound_ps`, `cts.refine.latency_max_ps`, `cts.refine.skew_ps`, `cts.refine.area_um2`, `cts.refine.buffers` and `cts.refine.passes_kept`.",
+        )
+        .with_examples(const { &[Example::flow("Build and refine the clock tree of a placed netlist", concat!(cts_flow!("cts", "cts.build"), "\n[[step]]\npath = \"refine\"\ncommand = \"cts.refine\"\nparams = {}\n"))] })
+        .with_see_also(&["cts.build", "cts.report", "timing.clock_latency"])
+        .with_diagnostics(&[
+            "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
+            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTR0201",
+        ])
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_phases(&["check", "refine"])
+        .with_summary(&["cts.refine.latency_max_ps", "cts.refine.skew_ps"])
+        .with_facts(
+            &[
+                Fact::Library,
+                Fact::Netlist,
+                Fact::Constraints,
+                Fact::Legal,
+                Fact::ClockTree,
+            ],
+            &[],
+            &[Fact::Parasitics],
+        )
+    }
+
+    #[allow(clippy::too_many_lines, reason = "the rounds in order")]
+    fn run(&self, ctx: &mut Ctx, _: RefineParams) -> Result<RefineOut, Diagnostic> {
+        let k = CtsKnobs::from_values(&ctx.env.knobs)?;
+        let rk = CtsRefineKnobs::from_values(&ctx.env.knobs)?;
+        let s = {
+            let _p = ctx.env.live.phase("check");
+            setup(ctx)?
+        };
+        if let Some(e) = s.first_error().cloned() {
+            return Err(e);
+        }
+        for f in s.findings {
+            // The repeaters stay: refinement works on them.
+            if f.code() != REBUILT && f.code() != UNCLOCKED && f.severity() != Severity::Error {
+                ctx.env.emit(f);
+            }
+        }
+        let Some(cells) = s.cells else {
+            return Err(Diagnostic::new(INTERNAL, "the checks passed without cells"));
+        };
+        let snap = ctx.db.snapshot();
+        if !ClockTreeRecord::of(&snap.design).is_some_and(ClockTreeRecord::is_live) {
+            return Err(Diagnostic::new(
+                sc_ctree::codes::NO_TREE,
+                "the design has no live clock tree record: run `cts.build` or `cts.adopt` first",
+            ));
+        }
+        let _p = ctx.env.live.phase("refine");
+        let mut tk = TimingKnobs::from_values(&ctx.env.knobs)?;
+        "steiner".clone_into(&mut tk.wire);
+        "propagated".clone_into(&mut tk.clocks);
+        let wk = WireKnobs::from_values(&ctx.env.knobs)?;
+        let mut para = Estimator::new();
+        let (timer, notes) = {
+            let place = DesignPlacement::of(ctx.db.id(), &snap);
+            Timer::from_db(&ctx.db, &place, &mut para, &tk, &wk, &ctx.env.job)?
+        };
+        drop(notes);
+        let libs = snap.design.libs.clone().ok_or_else(|| {
+            Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+        })?;
+        let table = CellTable::new(&libs, &timer, &cells);
+        let dbu = timer.dbu_per_um().unwrap_or(1000.0);
+        #[allow(clippy::cast_possible_truncation, reason = "a step in DBU")]
+        let step = (rk.repeater_step_um * dbu).round() as i64;
+        let split = BuildKnobs {
+            share: k.limit_share,
+            gain: f64::INFINITY,
+            max_fanout: f64::INFINITY,
+            logical: false,
+            steiner: sc_timing::wire::steiner_knobs(&tk),
+            full: true,
+            critical_slack: 0.0,
+            vg: true,
+            dp_sinks: usize::MAX,
+            step_dbu: step,
+            punch: false,
+            curve_terms: usize::MAX,
+        };
+        let mut r = Run {
+            timer,
+            para,
+            table,
+            lim: Limits {
+                max_slew_ps: s.lim.max_slew_ps,
+                share: k.limit_share,
+            },
+            split,
+        };
+        let mut st = measure(ctx, &mut r)?;
+        let start = st.fig;
+        let bound = if rk.max_skew_ps < 0.0 {
+            start.skew_ps
+        } else {
+            rk.max_skew_ps
+        };
+        let slew = s.lim.max_slew_ps;
+        let mut out = RefineOut {
+            before: start,
+            max_skew_ps: bound,
+            max_slew_ps: slew,
+            ..RefineOut::default()
+        };
+        let rounds = u32::try_from(rk.iterations).unwrap_or(0);
+        let points = u32::try_from(rk.relocate_points).unwrap_or(0);
+        let over = |x: &Fig| (x.skew_ps - bound).max(0.0) + (x.slew_max_ps - slew).max(0.0);
+        // The commits kept so far, and the best state within the bounds: (commits, figures).
+        let mut kept: u32 = 0;
+        let mut best = (0u32, st.clone());
+        let better = |f: &Fig, b: &Fig| {
+            let (o, ob) = (over(f), over(b));
+            o.total_cmp(&ob)
+                .then(f.latency_max_ps.total_cmp(&b.latency_max_ps))
+                .then(f.area_um2.total_cmp(&b.area_um2))
+                .is_lt()
+        };
+        for round in 1..=rounds {
+            let mut kept_any = false;
+            let mut kinds: Vec<&str> = vec!["speed"];
+            if points > 0 {
+                kinds.push("relocate");
+            }
+            if r.split.step_dbu > 0 {
+                kinds.push("repeaters");
+            }
+            kinds.push("recover");
+            for name in kinds {
+                ctx.env.job.check()?;
+                let before = st.fig;
+                let mut share = 1.0;
+                let p = match name {
+                    "speed" => Some(Pass::Speed {
+                        floor: f64::NEG_INFINITY,
+                    }),
+                    "relocate" => Some(Pass::Relocate {
+                        points,
+                        floor: f64::NEG_INFINITY,
+                    }),
+                    "recover" => Some(Pass::Recover {
+                        target: st.fig.latency_max_ps,
+                        share,
+                    }),
+                    _ => None,
+                };
+                let (mut moves, mut pred) = propose(&r, &st, p)?;
+                // The moves again with the floor of the latency the model predicts for them:
+                // no subtree may end earlier than that less the bound.
+                if let (Some(f), Some(Pass::Speed { .. } | Pass::Relocate { .. })) = (pred, p) {
+                    let floor = f.latency_max - bound;
+                    let p2 = match p {
+                        Some(Pass::Relocate { points, .. }) => Pass::Relocate { points, floor },
+                        _ => Pass::Speed { floor },
+                    };
+                    (moves, pred) = propose(&r, &st, Some(p2))?;
+                }
+                let n = moves.count();
+                // A pass the model itself sees no gain in is not committed.
+                let hopeless = pred.is_some_and(|f| {
+                    let o = (f.skew - bound).max(0.0) + (f.slew_max - slew).max(0.0);
+                    if name == "recover" {
+                        o > over(&st.fig) || f.latency_max > st.fig.latency_max_ps
+                    } else {
+                        f.latency_max >= st.fig.latency_max_ps
+                    }
+                });
+                if n == 0 || hopeless {
+                    continue;
+                }
+                let at_start = st.clone();
+                commit(ctx, &r, &st, &moves)?;
+                let mut commits = 1;
+                st = measure(ctx, &mut r)?;
+                let first = out.passes.len();
+                out.passes.push(PassOut {
+                    round,
+                    pass: name.to_owned(),
+                    moves: n,
+                    kept: false,
+                    predicted: pred.map(Predicted::of),
+                    after: st.fig,
+                });
+                // Sizing for area after the pass: the early subtrees move toward the latest
+                // latency, which gives back skew and area. Each is kept when it lowers the
+                // excess over the bounds, or keeps it and the latency and lowers the area.
+                for _ in 0..RECOVER_PASSES {
+                    let p = Pass::Recover {
+                        target: st.fig.latency_max_ps,
+                        share,
+                    };
+                    let (moves, pred) = propose(&r, &st, Some(p))?;
+                    let n = moves.count();
+                    let hopeless = pred.is_some_and(|f| {
+                        let o = (f.skew - bound).max(0.0) + (f.slew_max - slew).max(0.0);
+                        o > over(&st.fig) || f.latency_max > before.latency_max_ps
+                    });
+                    if n == 0 || hopeless {
+                        break;
+                    }
+                    commit(ctx, &r, &st, &moves)?;
+                    let new = measure(ctx, &mut r)?;
+                    let (o, o0) = (over(&new.fig), over(&st.fig));
+                    // Latency may go up by the skew it takes back over the bound (a ps for a
+                    // ps), and only by that; the area must go down when the excess stays.
+                    let good = new.fig.latency_max_ps - st.fig.latency_max_ps <= o0 - o
+                        && (o < o0 || new.fig.area_um2 < st.fig.area_um2);
+                    out.passes.push(PassOut {
+                        round,
+                        pass: "recover".to_owned(),
+                        moves: n,
+                        kept: good,
+                        predicted: pred.map(Predicted::of),
+                        after: new.fig,
+                    });
+                    if good {
+                        st = new;
+                        commits += 1;
+                    } else {
+                        // Again with half the slack: the model is not the timer.
+                        undo(ctx, 1)?;
+                        share /= 2.0;
+                    }
+                }
+                // A pass for latency may spend skew up to the latency it gains (a ps for a ps)
+                // beyond the bound, which the sizing for area and later rounds take back; the
+                // state returned is the best one within the bounds.
+                let gain = before.latency_max_ps - st.fig.latency_max_ps;
+                let room = before.skew_ps.max(bound) + gain.max(0.0);
+                let slew_ok = st.fig.slew_max_ps <= slew.max(before.slew_max_ps);
+                let keep = slew_ok
+                    && if name == "recover" {
+                        st.fig.skew_ps <= before.skew_ps.max(bound)
+                            && st.fig.area_um2 < before.area_um2
+                            && st.fig.latency_max_ps <= before.latency_max_ps
+                    } else {
+                        st.fig.skew_ps <= room && gain > 0.0
+                    };
+                if keep {
+                    out.passes[first].kept = true;
+                    kept_any = true;
+                    kept += commits;
+                    if better(&st.fig, &best.1.fig) {
+                        best = (kept, st.clone());
+                    }
+                } else {
+                    for p in &mut out.passes[first..] {
+                        p.kept = false;
+                    }
+                    undo(ctx, commits)?;
+                    st = at_start;
+                }
+            }
+            if !kept_any {
+                break;
+            }
+        }
+        if best.0 < kept {
+            undo(ctx, kept - best.0)?;
+            st = best.1;
+            out.restored = true;
+        }
+        if rk.remove_detours && st.fig.skew_ps <= bound {
+            out.detour_removed_dbu = clear_detours(ctx)?;
+        }
+        out.after = st.fig;
+        let is: IncrStats = r.timer.incr_stats();
+        out.timer_rebuilds = is.rebuilds;
+        out.timer_rebuilds_clock_network = is.rebuilds_clock_network;
+        out.timer_clock_updates = is.clock_updates;
+        ctx.env.emit(Diagnostic::new(
+            REFINED,
+            format!(
+                "refinement against the timer (propagated clocks, Steiner wires): latency {:.1} to {:.1} ps, skew {:.1} to {:.1} ps (bound {:.1} ps), worst slew {:.1} to {:.1} ps (limit {:.1} ps), {} to {} buffers, {:.1} to {:.1} um^2",
+                start.latency_max_ps,
+                out.after.latency_max_ps,
+                start.skew_ps,
+                out.after.skew_ps,
+                bound,
+                start.slew_max_ps,
+                out.after.slew_max_ps,
+                slew,
+                start.buffers,
+                out.after.buffers,
+                start.area_um2,
+                out.after.area_um2
+            ),
+        ));
+        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+        {
+            let ev = &mut ctx.env.events;
+            ev.metric(
+                None,
+                "cts.refine.latency_start_ps",
+                out.before.latency_max_ps,
+            );
+            ev.metric(None, "cts.refine.skew_start_ps", out.before.skew_ps);
+            ev.metric(None, "cts.refine.skew_bound_ps", out.max_skew_ps);
+            ev.metric(None, "cts.refine.latency_max_ps", out.after.latency_max_ps);
+            ev.metric(None, "cts.refine.skew_ps", out.after.skew_ps);
+            ev.metric(None, "cts.refine.area_um2", out.after.area_um2);
+            ev.metric(None, "cts.refine.buffers", out.after.buffers as f64);
+            ev.metric(
+                None,
+                "cts.refine.passes_kept",
+                out.passes.iter().filter(|p| p.kept).count() as f64,
+            );
+        }
+        Ok(out)
+    }
+}

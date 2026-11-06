@@ -33,6 +33,10 @@ pub const SELF_CHECK: Code = Code::error("CTS0013");
 pub const NO_WIRE: Code = Code::error("CTS0014");
 /// A generated clock gets its own tree, not balanced against its master.
 pub const GENERATED: Code = Code::note("CTS0015");
+/// The figures of a refinement.
+pub const REFINED: Code = Code::note("CTS0016");
+/// The timer gives no propagated latency at a buffer of a tree being refined.
+pub const REFINE_NO_LATENCY: Code = Code::error("CTS0017");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -113,6 +117,16 @@ pub const CODES: &[CodeInfo] = &[
         code: GENERATED,
         summary: "a generated clock gets its own tree",
         explanation: "The tree of a generated clock starts at its source pin and is built apart from the tree of its master; its latency is not balanced against the master's. The message names the clock. Severity: note.",
+    },
+    CodeInfo {
+        code: REFINED,
+        summary: "what refinement did to the clock trees",
+        explanation: "`cts.refine` times the trees with propagated clocks on the Steiner wire model, whatever `timing.clocks` and `timing.wire` say, and gives the figures before and after: the largest sink latency, the global skew with the bound the passes kept (`cts.refine.max_skew_ps`; -1 takes the skew at the start), the worst slew with its limit, the buffers and their area. Severity: note.",
+    },
+    CodeInfo {
+        code: REFINE_NO_LATENCY,
+        summary: "a clock buffer has no propagated latency",
+        explanation: "`cts.refine` reads the propagated latency and slew of the clock at the input pin of every buffer of the clock tree record, and the timer gives none at the buffer the message names: no clock of the constraints reaches it, for example because the record names a tree that no `create_clock` drives. Check the constraints or adopt the trees again with `cts.adopt`. Severity: error.",
     },
     CodeInfo {
         code: INTERNAL,

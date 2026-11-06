@@ -280,3 +280,206 @@ fn a_failing_check_changes_nothing() {
     let after = sc_db::view::view(&snap.design, sc_db::view::ViewOpts::default());
     assert!(before == after, "the failed build changed the netlist");
 }
+
+/// `cts.refine` after the build: the latency the timer gives does not grow, the skew stays
+/// within its bound, every register stays a sink of the record and the placement stays legal.
+#[test]
+fn refine_keeps_the_bounds_and_the_trees() {
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("refine", "cts.refine", &serde_json::json!({})),
+        step(
+            "legal",
+            "place.check",
+            &serde_json::json!({"require": "legal"}),
+        ),
+    ]
+    .concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let start = metric(&sink, "cts.refine.latency_start_ps");
+    let end = metric(&sink, "cts.refine.latency_max_ps");
+    assert!(start > 0.0 && end < start, "{start} {end}");
+    assert!(metric(&sink, "cts.refine.passes_kept") >= 1.0);
+    let bound = metric(&sink, "cts.refine.skew_bound_ps");
+    assert!(metric(&sink, "cts.refine.skew_ps") <= bound);
+    assert!((bound - metric(&sink, "cts.refine.skew_start_ps")).abs() < 1e-9);
+    let c = codes(&sink);
+    assert!(c.contains(&"CTS0016".to_owned()), "{c:?}");
+    assert!(!c.iter().any(|x| x == "CTR0101"), "{c:?}");
+    let snap = s.db().snapshot();
+    let rec = ClockTreeRecord::of(&snap.design).unwrap();
+    assert!(rec.is_live());
+    for p in register_clock_pins(&snap.design) {
+        let r = rec.find(Obj::Pin(p)).unwrap();
+        assert_eq!(rec.trees()[r.tree as usize].role(r.node), Role::Sink);
+    }
+}
+
+/// The design and the record after the build and the refinement, at `threads`.
+fn refined_at(threads: u32) -> Built {
+    let dir = tempfile::tempdir().unwrap();
+    let knobs = format!("{CELLS}\"run.threads\" = {threads}\n");
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("refine", "cts.refine", &serde_json::json!({})),
+    ]
+    .concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let view = sc_db::view::view(d, sc_db::view::ViewOpts::default());
+    let places = (0..d.insts.len())
+        .map(|i| (*d.insts.x.get(i), *d.insts.y.get(i)))
+        .collect();
+    (view, places, ClockTreeRecord::of(d).unwrap().clone())
+}
+
+#[test]
+fn refine_is_the_same_at_1_and_8_threads() {
+    let one = refined_at(1);
+    let other = refined_at(8);
+    assert!(one.0 == other.0, "netlist differs at 8 threads");
+    assert!(one.1 == other.1, "placement differs at 8 threads");
+    assert!(one.2 == other.2, "record differs at 8 threads");
+}
+
+/// A clock tree record dropped by a placement that moves the sinks: the refinement is
+/// `CTR0201` and changes nothing.
+#[test]
+fn refine_of_a_dropped_record_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let head = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step(
+            "again",
+            "place.legalize",
+            &serde_json::json!({"scope": "all"}),
+        ),
+    ]
+    .concat();
+    let (s0, ok0, _) = run(&flow_text(dir.path(), CELLS, &head));
+    assert!(ok0);
+    let before = sc_db::view::view(&s0.db().snapshot().design, sc_db::view::ViewOpts::default());
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [head, step("refine", "cts.refine", &serde_json::json!({}))].concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(!ok);
+    let c = codes(&sink);
+    assert!(c.contains(&"CTR0201".to_owned()), "{c:?}");
+    let after = sc_db::view::view(&s.db().snapshot().design, sc_db::view::ViewOpts::default());
+    assert!(before == after, "the failed refinement changed the netlist");
+}
+
+/// The stage of a built clock buffer per sink, on the Steiner wire model of the placed design:
+/// the same load, delay and worst slew as the stage estimate; each sink has a wire delay, the
+/// farthest sink the largest, and a slew between the buffer's output slew and the worst; with
+/// a lumped stage every sink has no wire delay and the output slew.
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::float_cmp,
+    reason = "short names of the design, timer and nodes; a lumped wire delay is exactly 0"
+)]
+fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ok, sink) = run(&flow_text(
+        dir.path(),
+        CELLS,
+        &step("cts", "cts.build", &serde_json::json!({})),
+    ));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    let mut tk = sc_timing::TimingKnobs::default();
+    "steiner".clone_into(&mut tk.wire);
+    let wk = sc_timing::WireKnobs::default();
+    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let mut para = sc_timing::Estimator::new();
+    let job = sc_kernel::Job::new(None);
+    let (t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
+    // A buffer that drives registers: its sinks at their pins.
+    let tree = &rec.trees()[0];
+    // The loads of node `i`, through Steiner points.
+    let loads = |i: u32| {
+        let mut out = Vec::new();
+        let mut stack: Vec<u32> = tree.children(i).collect();
+        while let Some(c) = stack.pop() {
+            if tree.role(c) == Role::Steiner {
+                stack.extend(tree.children(c));
+            } else {
+                out.push(c);
+            }
+        }
+        out.sort_unstable();
+        out
+    };
+    let b = (0..tree.len())
+        .find(|&i| {
+            let l = loads(i);
+            tree.role(i) == Role::Buffer
+                && l.len() > 3
+                && l.iter().all(|&c| tree.role(c) == Role::Sink)
+        })
+        .unwrap();
+    let Obj::Pin(inp) = tree.obj(b) else {
+        panic!("a buffer node is a pin")
+    };
+    let inst = *d.pins.inst.get(inp.raw());
+    let sc_db::MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
+        panic!("a buffer is a cell")
+    };
+    let out = d
+        .pins_of(inst)
+        .into_iter()
+        .find(|&p| p != inp)
+        .and_then(|p| t.leaf_pin(p, &place))
+        .and_then(|l| l.at)
+        .unwrap();
+    let sinks: Vec<sc_timing::stage::StageSink> = loads(b)
+        .into_iter()
+        .map(|c| {
+            let Obj::Pin(p) = tree.obj(c) else {
+                panic!("a sink is a pin")
+            };
+            let l = t.leaf_pin(p, &place).unwrap();
+            sc_timing::stage::StageSink {
+                at: l.at.unwrap(),
+                cap_ff: l.cap_ff,
+            }
+        })
+        .collect();
+    let mut per = Vec::new();
+    let e = t
+        .stage_sinks(cell, out, &sinks, 80.0, false, &mut per)
+        .unwrap();
+    assert_eq!(e, t.stage_estimate(cell, out, &sinks, 80.0, false).unwrap());
+    assert_eq!(per.len(), sinks.len());
+    let dist = |k: usize| {
+        let a = sinks[k].at;
+        (i64::from(a.x) - i64::from(out.x)).abs() + (i64::from(a.y) - i64::from(out.y)).abs()
+    };
+    let far = (0..sinks.len()).max_by_key(|&k| (dist(k), k)).unwrap();
+    let near = (0..sinks.len()).min_by_key(|&k| (dist(k), k)).unwrap();
+    assert!(per.iter().all(|x| x.0 > 0.0), "{per:?}");
+    assert!(per[far].0 > per[near].0, "{per:?}");
+    assert!(per[far].1 > per[near].1, "{per:?}");
+    assert!(per.iter().all(|x| x.1 <= e.worst_slew_ps), "{per:?}");
+    let max = per.iter().map(|x| x.1).fold(0.0, f64::max);
+    assert!(
+        (max - e.worst_slew_ps).abs() < 1e-9 || max < e.worst_slew_ps,
+        "{per:?}"
+    );
+    let mut lumped = Vec::new();
+    let l = t
+        .stage_sinks(cell, out, &sinks, 80.0, true, &mut lumped)
+        .unwrap();
+    assert!(
+        lumped
+            .iter()
+            .all(|x| x.0 == 0.0 && x.1 > 0.0 && x.1 <= l.worst_slew_ps)
+    );
+}

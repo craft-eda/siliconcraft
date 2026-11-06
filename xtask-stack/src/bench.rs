@@ -288,6 +288,9 @@ pub enum Suite {
         /// Build and measure our tree only: no reference tree and no external timing.
         #[arg(long)]
         ours_only: bool,
+        /// Leave out `cts.refine`: our tree as `cts.build` leaves it.
+        #[arg(long)]
+        no_refine: bool,
     },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
@@ -853,6 +856,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             mem_cap_gib,
             set,
             ours_only,
+            no_refine,
         } => {
             return crate::cts_compare::run(
                 root,
@@ -866,6 +870,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     mem_cap_gib: *mem_cap_gib,
                     set: set.clone(),
                     ours_only: *ours_only,
+                    refine: !*no_refine,
                 },
             )
             .map(|_| ());

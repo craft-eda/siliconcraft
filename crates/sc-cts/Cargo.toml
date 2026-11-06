@@ -14,6 +14,8 @@ sc-core = { path = "../sc-core" }
 sc-kernel = { path = "../sc-kernel" }
 # The nearest-neighbour index of the merges (the routing choice; the exact version as in sc-app).
 rstar = "=0.13.0"
+sc-buffer = { path = "../sc-buffer" }
+sc-steiner = { path = "../sc-steiner" }
 
 [dev-dependencies]
 proptest = "1.12.0"
