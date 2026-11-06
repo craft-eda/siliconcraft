@@ -141,6 +141,15 @@ Violations by class after the trial placement (transition pins, capacitance nets
 
 Both repairs end at the round limit (`OPT0009`) with moves still being made: cva6 made 1397, 584, 35 and 2 upsizes and buffered 750, 29, 4 and 0 nets (12,447, 413, 56 and 0 buffers); snitch_cluster.minimal made 5093, 2066, 55 and 1 upsizes and buffered 1886, 102, 14 and 0 nets (28,263, 1597, 979 and 0 buffers). Fanout has no limit in either library or constraint set, so its count is 0. What is left is named net by net by `OPT0006` to `OPT0008`. The notes of the trees show `OPT0018` (the modules sit far apart after the coarse trial) and `OPT0024` (fixed port boundaries over one stage, a new port is needed) on the nets involved. The nets with the largest load after the repair are driven by a buffer of the trees (`g0/X`, 10 pF against a limit of 5 pF on snitch_cluster.minimal). A net that already has a tree is not given a second one.
 
+**Far fixed loads.** Inputs: the uniquified netlists above after `timing.drc`, an output load of four `inv_1` input pins (9.208 fF, `set_load 0.009208 [all_outputs]` read after the corpus constraints), `opt.buffer.punch = false`, 16 threads, `opt.buffer` and `timing.drc`, the commit before the buffer at the centroid of the fixed loads and the commit with it, run back to back on a shared host (1-minute load 11 to 18 at the start). Violations after the repair with the trial wires:
+
+| Design | Capacitance nets, before / with it | Transition pins, before / with it | Repair buffers, before / with it | `OPT0024`, before / with it | Wall s / CPU s / peak RSS MiB, before / with it |
+|---|---|---|---|---|---|
+| cva6 | 297 / 113 | 29,871 / 18,000 | 12,894 / 16,289 | 708 / 317 | 32.1 / 274 / 1073, 32.6 / 280 / 1129 |
+| snitch_cluster.minimal | 392 / 87 | 27,156 / 4181 | 32,528 / 38,197 | 1223 / 221 | 343.9 / 1301 / 3600, 169.9 / 1330 / 3882 |
+
+The snitch wall times differ by the load of the host (it rose to 39 during the first run); the CPU time is the comparison. On every `OPT0024` net of these runs the failing test is the load with the wire, apart from 5 and 1 nets (pin load above 57.2 fF, the gain target of `buf_16`). What is left with the wire: the segment is entered through a port, so nothing can go between the input side and its fixed ports (210 nets on snitch_cluster.minimal, 198 on cva6), or the fixed loads lie too far apart for one stage at their centroid (6 and 118). `OPT0034` names 75 and 103 nets: on cva6 102 are driven by a `buf_16` of the trees that no larger cell can replace, on snitch_cluster.minimal 45 have a tree builder that by its stage estimate needs no buffer while the check finds the transition above the limit, and 17 got a tree before.
+
 ## Revisit when
 
 - The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. A faster merge of the solution sets is needed if the work of a large `dp_sinks` is too high.
