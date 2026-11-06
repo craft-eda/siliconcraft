@@ -12,6 +12,6 @@ pub mod tracks;
 
 pub use codes::CODES;
 pub use init::{
-    InitParams, IoPlacement, MacroMode, MacroPlacement, Plan, RowSpec, init, init_flat,
+    InitParams, IoPins, IoPlacement, MacroMode, MacroPlacement, Plan, RowSpec, init, init_flat,
 };
 pub use pdn::PDN;

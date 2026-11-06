@@ -1,0 +1,24 @@
+# Pin rules of the flat sky130 netlist (crates/sc-io/testdata/verilog/sky130_flat.v).
+
+# The data inputs together on the left edge, in bit order.
+[[group]]
+name = "data_in"
+ports = ["d[0]", "d[1]", "d[2]", "d[3]"]
+ordered = true
+
+[[region]]
+groups = ["data_in"]
+edge = "left"
+from_um = 2.0
+to_um = 20.0
+
+# The clock on met2.
+[[layer]]
+ports = ["clk"]
+layers = ["met2"]
+
+# No pin on the first 5 um of the top edge.
+[[exclude]]
+edge = "top"
+from_um = 0.0
+to_um = 5.0

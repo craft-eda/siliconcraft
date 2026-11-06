@@ -118,7 +118,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXISTING,
         summary: "the design already has a floorplan",
-        explanation: "The design has a die area, placement rows or I/O pins. The command does not overwrite them. Remove them first or skip the step. Severity: error.",
+        explanation: "The design has a die area, placement rows or I/O pins that are not fixed (fixed pins stay where they are). The command does not overwrite them. Remove them first or skip the step. Severity: error.",
     },
     CodeInfo {
         code: MACRO,

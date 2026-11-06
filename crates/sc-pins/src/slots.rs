@@ -31,9 +31,11 @@
 
 use sc_core::geom::{Orient, Point, Rect, turn_rect};
 use sc_core::id::LayerId;
+use serde::{Deserialize, Serialize};
 
 /// One of the four edges of the boundary, in slot order.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Edge {
     /// The bottom edge; pins move along x.
     Bottom,
@@ -282,34 +284,103 @@ impl SlotGrid {
         Some(
             (0..count)
                 .map(|i| {
-                    let k = (2 * u128::from(i) + 1) * u128::from(total) / (2 * u128::from(count));
-                    let k = u64::try_from(k).expect("an index below the slot count fits u64");
-                    self.get(k)
+                    self.get(spread_index(i, count, total))
                         .expect("an index below the slot count is a slot")
                 })
                 .collect(),
         )
     }
+
+    /// The slots of `n` pins spread evenly over the slots `free` (indices of this grid, in
+    /// index order), as [`SlotGrid::spread`] spreads over all: pin `i` takes
+    /// `free[floor((2i + 1) * F / (2n))]`. `None` when `n` is above `F` or an index is not a
+    /// slot.
+    #[must_use]
+    pub fn spread_among(&self, free: &[u64], n: usize) -> Option<Vec<Slot>> {
+        let total = u64::try_from(free.len()).ok()?;
+        let count = u64::try_from(n).ok()?;
+        if count > total {
+            return None;
+        }
+        (0..count)
+            .map(|i| {
+                let k = usize::try_from(spread_index(i, count, total)).ok()?;
+                self.get(*free.get(k)?)
+            })
+            .collect()
+    }
+
+    /// The position of `slot` along its edge: x on the bottom and top edges, y on the left
+    /// and right edges.
+    #[must_use]
+    pub fn along(slot: &Slot) -> i64 {
+        along(slot.edge, slot.at)
+    }
 }
 
-/// The shape of a pin of width `width` on `edge`, relative to its point: a square of the width,
-/// centred on the point along the edge and reaching from the edge into the boundary. The shape
+/// The index of pin `i` of `count` spread over `total` slots: `floor((2i + 1) * total /
+/// (2 * count))`, below `total` for `i < count`.
+fn spread_index(i: u64, count: u64, total: u64) -> u64 {
+    let k = (2 * u128::from(i) + 1) * u128::from(total) / (2 * u128::from(count));
+    u64::try_from(k).unwrap_or(u64::MAX)
+}
+
+/// The position of the point `at` along `edge`: x on the bottom and top edges, y on the left
+/// and right edges.
+#[must_use]
+pub fn along(edge: Edge, at: Point) -> i64 {
+    if edge.along_x() {
+        i64::from(at.x)
+    } else {
+        i64::from(at.y)
+    }
+}
+
+/// The edge of `boundary` that the point `at` lies on, or `None` for a point off the edges or
+/// on a corner (where two edges meet). The `hi` edges count.
+#[must_use]
+pub fn edge_of(boundary: Rect, at: Point) -> Option<Edge> {
+    let (lo, hi) = (boundary.lo, boundary.hi);
+    let in_x = at.x > lo.x && at.x < hi.x;
+    let in_y = at.y > lo.y && at.y < hi.y;
+    if in_x && at.y == lo.y {
+        Some(Edge::Bottom)
+    } else if in_x && at.y == hi.y {
+        Some(Edge::Top)
+    } else if in_y && at.x == lo.x {
+        Some(Edge::Left)
+    } else if in_y && at.x == hi.x {
+        Some(Edge::Right)
+    } else {
+        None
+    }
+}
+
+/// The shape of a pin of width `width` on `edge`, relative to its point: a square of the width
+/// (see [`pin_rect`]). Our convention, not a published one.
+#[must_use]
+pub fn pin_shape(edge: Edge, width: i32) -> Rect {
+    pin_rect(edge, width, width)
+}
+
+/// The shape of a pin on `edge`, relative to its point: `size` along the edge, centred on the
+/// point (the odd DBU on the high side), and `depth` from the edge into the boundary. The shape
 /// of the bottom edge is turned to the other edges with `sc_core::geom::turn_rect`: mirrored
 /// about the x axis for the top edge (`FS`), turned by 90 degrees for the right edge (`W`) and
-/// mirrored about the diagonal for the left edge (`FW`). Our convention, not a published one.
+/// mirrored about the diagonal for the left edge (`FW`). Negative sizes count as 0.
 ///
 /// # Panics
-/// Never: the corners are within the width of the origin, which `i32` holds.
+/// Never: the corners are within the size and depth of the origin, which `i32` holds.
 #[must_use]
 #[allow(
     clippy::expect_used,
-    reason = "the turned corners stay within the width of the origin"
+    reason = "the turned corners stay within the size and depth of the origin"
 )]
-pub fn pin_shape(edge: Edge, width: i32) -> Rect {
-    let w = width.max(0);
+pub fn pin_rect(edge: Edge, size: i32, depth: i32) -> Rect {
+    let (w, d) = (size.max(0), depth.max(0));
     let bottom = Rect {
         lo: Point { x: -(w / 2), y: 0 },
-        hi: Point { x: w - w / 2, y: w },
+        hi: Point { x: w - w / 2, y: d },
     };
     let orient = match edge {
         Edge::Bottom => return bottom,

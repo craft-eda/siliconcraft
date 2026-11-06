@@ -659,6 +659,15 @@ note = "No pad cell placement"
 
 [[capability]]
 area = "Floorplanning"
+name = "Manual I/O pin rules"
+need = "Pin rules stored in the design: edge intervals, groups with order, mirrored pairs, excluded intervals, layer choice; place, remove and check pins by hand"
+reference = "ppl set_io_pin_constraint, exclude_io_pin_region, place_pin"
+status = "done"
+issues = [994]
+note = "`floorplan.pin_rules` (a TOML rule file of our own), `floorplan.place_pin` (fixed), `floorplan.remove_pins`, `floorplan.pin_check` (one code per violation kind), `floorplan.init pins = \"none\"`; the rules and checks in sc-pins, stored in the `pin_rules` checkpoint section; fixed pins keep their place. Automatic placement does not follow the rules of single ports yet."
+
+[[capability]]
+area = "Floorplanning"
 name = "Wirelength-driven I/O pin placement"
 need = "Pin assignment from net connectivity"
 reference = "ppl (HPWL driven)"

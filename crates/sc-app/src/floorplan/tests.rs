@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::{BuildId, Registry};
 
-fn standard() -> Registry {
+pub(super) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
@@ -23,7 +23,7 @@ fn new_ctx() -> Ctx {
     ctx
 }
 
-fn run(
+pub(super) fn run(
     reg: &Registry,
     id: &str,
     ctx: &mut Ctx,
@@ -55,7 +55,7 @@ fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
 
 /// A session with the library loaded and the flat sky130 netlist read: 21 cells and 10 top
 /// ports, no floorplan.
-fn netlist(reg: &Registry, dir: &std::path::Path) -> Ctx {
+pub(super) fn netlist(reg: &Registry, dir: &std::path::Path) -> Ctx {
     let lib = sclib(reg, dir);
     let mut ctx = new_ctx();
     run(
@@ -72,7 +72,7 @@ fn netlist(reg: &Registry, dir: &std::path::Path) -> Ctx {
     ctx
 }
 
-fn args() -> serde_json::Value {
+pub(super) fn args() -> serde_json::Value {
     json!({
         "utilisation": 0.5,
         "aspect_ratio": 1.0,

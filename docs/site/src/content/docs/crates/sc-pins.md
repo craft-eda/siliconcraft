@@ -9,8 +9,11 @@ Layer 2. It may use any crate of a lower layer.
 
 - the pin rules: the boundary (die or core), a layer per edge direction, the minimum spacing in tracks and the corner keep-out, with the defaults of the reference pin placer and their notes (`resolve`, `PinRules`),
 - the slot grid of a boundary, numbered counter-clockwise from the lower-left corner, any slot computed from its index (`SlotGrid`), the even spread of pins in order, and the pin shape,
+- the port rules a person sets (groups, edge intervals, mirrored pairs, excluded intervals, layer rules), tied to a design by `bind` (`Bound::allows`, `Bound::free_slots`, `Bound::check_region_slots`),
+- the pin rule file (`file::parse`, `file::build`) and the `pin_rules` extension that stores the geometry and the rules (`PinRecord`),
+- the pin check, one code per violation kind (`check`),
 - the codes (prefix `PIN`).
 
-It depends on `sc-api`, `sc-core` and `sc-db`. `sc-floorplan` uses it for `floorplan.init`.
+It depends on `sc-api`, `sc-core` and `sc-db`. `sc-floorplan` uses it for `floorplan.init`, `sc-app` for the pin steps.
 
-Design page: [Floorplan init](/design/floorplan/floorplan-init/).
+Design pages: [Floorplan init](/design/floorplan/floorplan-init/), [Pin rules](/design/floorplan/pin-rules/). Reference: [Pin rule file](/formats/pin-rules/).

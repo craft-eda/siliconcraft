@@ -1216,6 +1216,7 @@ fn section_registry_has_rtl() {
             "lit_nets",
             "map_record",
             "pdn",
+            "pin_rules",
             "rtl",
             "slang.bundle",
             "tops",

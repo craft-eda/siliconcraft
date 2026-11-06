@@ -8,15 +8,16 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Rect};
 use sc_db::PlaceStatus;
-use sc_floorplan::{InitParams, MacroMode, init};
+use sc_floorplan::{InitParams, IoPins, MacroMode, init};
 use sc_kernel::Ctx;
-use sc_pins::{PinBoundary, PinRequest};
+use sc_pins::{PinBoundary, PinRecord, PinRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::registry::Registry;
 
 pub mod pdn;
+pub mod pins;
 pub mod tap;
 pub mod tracks;
 
@@ -25,6 +26,7 @@ use tracks::TrackRuleParam;
 pub(crate) fn add(reg: &mut Registry) {
     reg.add(Box::new(InitCmd));
     pdn::add(reg);
+    pins::add(reg);
     tap::add(reg);
     tracks::add(reg);
 }
@@ -62,6 +64,11 @@ pub struct InitCmdParams {
     /// 15 tracks of the edge layer, at most 1 micron (note `PIN0001`).
     #[serde(default)]
     pub io_corner_keepout_um: Option<f64>,
+    /// What to do with the I/O pins: `even` places one pin per port without a fixed pin,
+    /// spread evenly over the free slots in port order; `none` places none, for the pin steps.
+    /// Not given: `even` (note `PIN0036`).
+    #[serde(default)]
+    pub pins: Option<PinsParam>,
     /// How to treat instances of block masters (macros). Not given: the design must have none.
     /// `movable`: their area counts towards the core and the placer moves them. `fixed`: the
     /// same, and they are placed and fixed along the bottom edge of the core.
@@ -81,6 +88,16 @@ pub enum IoEdgeParam {
     Die,
     /// The core edge.
     Core,
+}
+
+/// The values of the `pins` parameter.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PinsParam {
+    /// One pin per port, spread evenly.
+    Even,
+    /// No pins.
+    None,
 }
 
 /// The values of the `macros` parameter.
@@ -130,8 +147,11 @@ pub struct Floorplan {
     pub rows: u32,
     /// The number of sites in each row.
     pub sites_per_row: u32,
-    /// The number of I/O pins, one per top port.
+    /// The number of I/O pins placed: one per top port without a fixed pin, or none with
+    /// `pins = "none"`.
     pub io_pins: u32,
+    /// The number of fixed I/O pins kept.
+    pub fixed_pins: u32,
     /// The number of routing track patterns.
     pub track_patterns: u32,
     /// The layers of the I/O pins on the left and right edges.
@@ -169,9 +189,9 @@ impl Command<Ctx> for InitCmd {
         .with_description(
             "Makes the die, the placement rows, the routing tracks and the I/O pins of a netlist.\n\n\
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
-            There is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The left and right edges take the layers of `io_layers_horizontal`, each with a horizontal preferred direction, the bottom and top edges those of `io_layers_vertical`, each vertical. A pin slot is a track of one layer of the edge, at least `io_min_spacing_tracks` tracks from the next slot of that layer and `io_corner_keepout_um` from each corner; two layers may have a slot at one position; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). The site is the only `CORE` site of the library set, or `site`.\n\n\
+            With `pins = \"even\"` (or without `pins`, note `PIN0036`) there is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The left and right edges take the layers of `io_layers_horizontal`, each with a horizontal preferred direction, the bottom and top edges those of `io_layers_vertical`, each vertical. A pin slot is a track of one layer of the edge, at least `io_min_spacing_tracks` tracks from the next slot of that layer and `io_corner_keepout_um` from each corner; two layers may have a slot at one position; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). Fixed I/O pins (placed by `floorplan.place_pin` or read from a DEF) stay: their ports get no new pin, and the slots of their layer closer than the spacing are not used; nor are the excluded intervals of the stored pin rules. The even spread does not follow the rules of single ports (groups, edge intervals, mirrored pairs, layer rules): with such rules in the design `pins = \"even\"` is `PIN0017`. With `pins = \"none\"` no pin is placed. Either way the pin geometry (the layer lists, the boundary, the spacing and the keep-out) is stored in the design for the pin steps. The site is the only `CORE` site of the library set, or `site`.\n\n\
             The routing tracks follow the rules of `tracks` as `floorplan.tracks` makes them, or, without `tracks`, the LEF pitch and offset of every routing layer in both directions (note `FLP0045`); the pin slots are on these tracks.\n\n\
-            Utilisation, aspect ratio, margin and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
+            Utilisation, aspect ratio, margin and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins that are not fixed, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -193,8 +213,8 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
 "#,
             ),
         ]})
-        .with_see_also(&["place.global", "io.read_verilog", "floorplan.tracks"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007"])
+        .with_see_also(&["place.global", "io.read_verilog", "floorplan.tracks", "floorplan.place_pin", "floorplan.pin_rules"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PIN0009", "PIN0013", "PIN0017", "PIN0036"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layers_horizontal", "io_layers_vertical", "tracks[].layer"])
         .with_facts(
@@ -204,6 +224,10 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the parameters, one transaction, then the output"
+    )]
     fn run(&self, ctx: &mut Ctx, p: InitCmdParams) -> Result<Floorplan, Diagnostic> {
         let snap = ctx.db.snapshot();
         let params = InitParams {
@@ -221,6 +245,10 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
                 min_spacing_tracks: p.io_min_spacing_tracks,
                 corner_keepout_um: p.io_corner_keepout_um,
             },
+            io_pins: match p.pins {
+                Some(PinsParam::None) => IoPins::None,
+                Some(PinsParam::Even) | None => IoPins::Even,
+            },
             macros: p.macros.map(|m| match m {
                 MacrosParam::Movable => MacroMode::Movable,
                 MacrosParam::Fixed => MacroMode::Fixed,
@@ -228,6 +256,9 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             tracks: tracks::to_rules(p.tracks.as_deref()),
         };
         let plan = init(&snap, &params)?;
+        let rules = sc_pins::record_of(&snap.design)
+            .map(|r| r.rules.clone())
+            .unwrap_or_default();
         let mut t = ctx.db.begin();
         let applied = (|| {
             t.set_die(Some(plan.die))?;
@@ -243,6 +274,10 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             for m in &plan.macros {
                 t.place(m.inst, m.at, Orient::N, PlaceStatus::Fixed)?;
             }
+            t.set_extension(std::sync::Arc::new(PinRecord {
+                geometry: Some(plan.geometry.clone()),
+                rules: rules.clone(),
+            }))?;
             Ok::<(), sc_db::DbError>(())
         })();
         if let Err(e) = applied {
@@ -250,6 +285,15 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("floorplan.init");
+        if p.pins.is_none() {
+            ctx.env.emit(Diagnostic::new(
+                sc_pins::codes::PINS_DEFAULT,
+                format!(
+                    "pins is not given: {} I/O pins are spread evenly over the free slots in port order (pins = \"even\"); give pins = \"none\" to place them with the pin steps",
+                    plan.io.len()
+                ),
+            ));
+        }
         for note in plan.notes {
             ctx.env.emit(note);
         }
@@ -286,6 +330,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             rows: u32::try_from(plan.rows.len()).unwrap_or(u32::MAX),
             sites_per_row: plan.rows.first().map_or(0, |r| r.count),
             io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
+            fixed_pins: plan.fixed_pins,
             track_patterns: u32::try_from(plan.tracks.len()).unwrap_or(u32::MAX),
             io_layers_horizontal: p.io_layers_horizontal,
             io_layers_vertical: p.io_layers_vertical,

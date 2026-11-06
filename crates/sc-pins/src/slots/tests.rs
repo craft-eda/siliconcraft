@@ -227,6 +227,56 @@ fn pin_shapes_reach_into_the_boundary() {
     assert_eq!(pin_shape(Edge::Right, 5), rect(-5, -2, 0, 3));
 }
 
+#[test]
+fn a_pin_rect_has_its_size_along_the_edge_and_its_depth_inward() {
+    assert_eq!(pin_rect(Edge::Bottom, 5, 8), rect(-2, 0, 3, 8));
+    assert_eq!(pin_rect(Edge::Top, 5, 8), rect(-2, -8, 3, 0));
+    assert_eq!(pin_rect(Edge::Left, 5, 8), rect(0, -2, 8, 3));
+    assert_eq!(pin_rect(Edge::Right, 5, 8), rect(-8, -2, 0, 3));
+}
+
+#[test]
+fn spread_among_spreads_over_the_free_slots_only() {
+    let b = rect(0, 0, 60, 80);
+    let g = SlotGrid::new(b, &rules(1, 0));
+    // Over every slot it is the even spread.
+    let every: Vec<u64> = (0..g.len()).collect();
+    assert_eq!(g.spread_among(&every, 4), g.spread(4));
+    // Over slots 8 to 15 (top and left edges): 4 pins take 9, 11, 13, 15.
+    let free: Vec<u64> = (8..16).collect();
+    let got: Vec<u64> = g
+        .spread_among(&free, 4)
+        .unwrap()
+        .iter()
+        .map(|s| s.index)
+        .collect();
+    assert_eq!(got, [9, 11, 13, 15]);
+    assert_eq!(g.spread_among(&free, 9), None);
+    assert_eq!(g.spread_among(&[99], 1), None);
+}
+
+#[test]
+fn edge_of_finds_the_edge_of_a_point_and_refuses_corners() {
+    let b = rect(0, 0, 60, 80);
+    assert_eq!(edge_of(b, p(30, 0)), Some(Edge::Bottom));
+    assert_eq!(edge_of(b, p(60, 30)), Some(Edge::Right));
+    assert_eq!(edge_of(b, p(30, 80)), Some(Edge::Top));
+    assert_eq!(edge_of(b, p(0, 30)), Some(Edge::Left));
+    for off in [
+        p(0, 0),
+        p(60, 80),
+        p(0, 80),
+        p(60, 0),
+        p(30, 30),
+        p(30, -1),
+        p(61, 30),
+    ] {
+        assert_eq!(edge_of(b, off), None, "{off:?}");
+    }
+    assert_eq!(along(Edge::Bottom, p(30, 0)), 30);
+    assert_eq!(along(Edge::Left, p(0, 30)), 30);
+}
+
 fn on(layer: u32, pitch: i64, offset: i64) -> EdgeLayer {
     EdgeLayer {
         layer: LayerId::new(layer),

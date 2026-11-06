@@ -24,7 +24,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::{PlacementOverlay, Snapshot};
-use sc_floorplan::{InitParams, MacroMode, init_flat};
+use sc_floorplan::{InitParams, IoPins, MacroMode, init_flat};
 use sc_kernel::{Backend, Ctx, Env, round_dbu};
 use sc_pins::PinRequest;
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
@@ -115,6 +115,7 @@ pub fn trial_placement(
             vertical: k.io_layers_vertical.clone(),
             ..PinRequest::default()
         },
+        io_pins: IoPins::Even,
         macros: Some(MacroMode::Movable),
         tracks: None,
     };

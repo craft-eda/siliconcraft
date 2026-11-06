@@ -13,7 +13,7 @@ use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, TrackDir};
 
 use sc_pins::{PinBoundary, PinRequest};
 
-use super::{InitParams, MacroMode, Plan, init};
+use super::{InitParams, IoPins, MacroMode, Plan, init};
 use crate::tracks::TrackRuleUm;
 
 fn p(x: i32, y: i32) -> Point {
@@ -180,6 +180,7 @@ pub(super) fn params() -> InitParams {
             min_spacing_tracks: Some(1),
             corner_keepout_um: Some(0.0),
         },
+        io_pins: IoPins::Even,
         macros: None,
         tracks: Some(vec![lef_rule("met1"), lef_rule("met2")]),
     }

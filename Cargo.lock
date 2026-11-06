@@ -4203,9 +4203,13 @@ dependencies = [
 name = "sc-pins"
 version = "0.0.0"
 dependencies = [
+ "postcard",
+ "rayon",
  "sc-api",
  "sc-core",
  "sc-db",
+ "serde",
+ "toml",
 ]
 
 [[package]]

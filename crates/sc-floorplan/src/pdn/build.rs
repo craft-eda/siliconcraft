@@ -118,7 +118,8 @@ fn via_error(msg: String) -> Diagnostic {
 }
 
 /// The core: the bounding box of the live rows.
-pub(crate) fn core(d: &Design, libs: &LibSet) -> Option<Rect> {
+#[must_use]
+pub fn core(d: &Design, libs: &LibSet) -> Option<Rect> {
     let mut out: Option<Rect> = None;
     for (r, _, _, _) in rows(d, libs) {
         out = Some(out.map_or(r, |o| o.union(&r)));

@@ -1406,6 +1406,7 @@ mod tests {
             ("lit_nets", "The literal table of the mapping"),
             ("map_record", "The map record"),
             ("pdn", "The power grid: supply nets, patterns"),
+            ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),
             ("slang.bundle", "request bundle"),
             ("tops", "The top modules of the elaboration"),
@@ -1418,7 +1419,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 11);
+        assert_eq!(page.matches("### Extension `").count(), 12);
     }
 
     #[test]

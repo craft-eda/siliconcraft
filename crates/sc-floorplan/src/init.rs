@@ -24,11 +24,11 @@ use sc_core::id::{InstId, LayerId, PortId};
 use sc_core::names::NameLookup;
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{MasterClass, Site, SiteClass};
-use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlacementOverlay, Snapshot};
+use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlaceStatus, PlacementOverlay, Snapshot};
 
 use crate::codes;
 use crate::tracks::{self, PlannedTracks, TrackRuleUm};
-use sc_pins::{PinBoundary, PinRequest};
+use sc_pins::{PinAt, PinBoundary, PinRequest};
 
 /// The parameters of [`init`]. Utilisation, aspect ratio and margin have no default: no
 /// published default exists. The I/O pin rules (`pins`) take the defaults of `sc_pins`, each
@@ -48,12 +48,23 @@ pub struct InitParams {
     /// The I/O pin rules: the layers of each edge direction, the boundary, the spacing and the
     /// corner keep-out (see `sc_pins::resolve`).
     pub pins: PinRequest,
+    /// Whether to place the I/O pins. A trial plan ([`init_flat`]) always spreads them.
+    pub io_pins: IoPins,
     /// What to do with instances of a block master. `None`: the design must have none
     /// (`FLP0005`).
     pub macros: Option<MacroMode>,
     /// The track rules (see [`crate::tracks`]). `None`: the LEF pitch and offset of every
     /// routing layer (note `FLP0045`).
     pub tracks: Option<Vec<TrackRuleUm>>,
+}
+
+/// What `init` does with the I/O pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoPins {
+    /// One pin per port without a fixed pin, spread evenly over the free slots in port order.
+    Even,
+    /// No pin; the pin steps place them later.
+    None,
 }
 
 /// How `init` treats the instances of block masters (macros).
@@ -117,8 +128,14 @@ pub struct Plan {
     pub core: Rect,
     /// Rows from the bottom.
     pub rows: Vec<RowSpec>,
-    /// One placement per top port, in port ID order.
+    /// One placement per top port without a fixed pin, in port ID order; none for
+    /// [`IoPins::None`].
     pub io: Vec<IoPlacement>,
+    /// The pin geometry of the plan with the boundary and the spacing set, to store in the
+    /// design.
+    pub geometry: PinRequest,
+    /// The fixed I/O pins the plan keeps.
+    pub fixed_pins: u32,
     /// The sum of the standard cell instance areas in square DBU.
     pub cell_area_dbu2: i128,
     /// The sum of the block (macro) instance areas in square DBU.
@@ -141,8 +158,12 @@ pub struct Plan {
 ///
 /// # Errors
 /// `FLP0001` to `FLP0014`, the track rule codes `FLP0046` and `FLP0047` and the pin rule codes
-/// `PIN0002` to `PIN0007` of `sc_pins`. The checks run in this order: parameters, library, top
-/// module, existing floorplan, site, track rules, instances, size, pin rules, pins.
+/// `PIN0002` to `PIN0007` of `sc_pins`, and `PIN0009`, `PIN0013` and `PIN0017` for the port
+/// rules stored in the design. The checks run in this order: parameters, library, top module,
+/// existing floorplan, site, track rules, instances, size, pin rules, pins. Fixed I/O pins
+/// stay where they are: their ports get no new pin, and the slots of their layer closer than
+/// the minimum spacing are not used; nor are the slots of the excluded intervals of the port
+/// rules.
 pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     plan_scope(snap, p, Scope::Committed)
 }
@@ -210,6 +231,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         &|layer, dir| tracks::of_layer(&planned, layer, dir),
     )?;
     let ports = top_ports(d, top);
+    let (geometry, _) = p.pins.settled();
     let mut notes = rules.notes.clone();
     if scope == Scope::Committed {
         notes.extend(track_rules.notes);
@@ -219,8 +241,11 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         PinBoundary::Die => geo.die,
         PinBoundary::Core => geo.core,
     };
-    let slots = rules.spread(boundary, ports.len())?;
-    let io = ports
+    let (to_place, slots, fixed_pins) = match scope {
+        Scope::Flat => (ports.clone(), rules.spread(boundary, ports.len())?, 0),
+        Scope::Committed => committed_slots(d, &ports, &rules, boundary, p)?,
+    };
+    let io = to_place
         .iter()
         .zip(slots)
         .map(|(&port, s)| IoPlacement {
@@ -252,8 +277,76 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         estimated_masters: areas.estimated,
         macros: placed,
         tracks: planned,
+        geometry,
+        fixed_pins,
         notes,
     })
+}
+
+/// The ports to place, their slots and the count of fixed pins kept, for a plan of the design:
+/// ports with a fixed pin keep it; the even spread uses the slots that the excluded intervals
+/// of the stored port rules and the fixed pins leave. Without either it is the spread over
+/// every slot.
+fn committed_slots(
+    d: &Design,
+    ports: &[PortId],
+    rules: &sc_pins::PinRules,
+    boundary: Rect,
+    p: &InitParams,
+) -> Result<(Vec<PortId>, Vec<sc_pins::Slot>, u32), Diagnostic> {
+    let stored = sc_pins::record_of(d)
+        .map(|r| r.rules.clone())
+        .unwrap_or_default();
+    if p.io_pins == IoPins::Even && stored.has_port_rules() {
+        return Err(Diagnostic::new(
+            sc_pins::codes::EVEN_WITH_RULES,
+            format!(
+                "pins = \"even\" spreads the I/O pins in port order and does not follow the port rules of the design ({}); use pins = \"none\" and place the pins with floorplan.place_pin, or remove the port rules",
+                stored.counts()
+            ),
+        ));
+    }
+    let index: std::collections::HashMap<PortId, usize> =
+        ports.iter().enumerate().map(|(i, &q)| (q, i)).collect();
+    let t = &d.io_pins;
+    let fixed: Vec<PinAt> = (0..t.len())
+        .filter(|&i| *t.alive.get(i) && *t.status.get(i) == PlaceStatus::Fixed)
+        .filter_map(|i| {
+            index.get(t.port.get(i)).map(|&port| PinAt {
+                port,
+                at: *t.at.get(i),
+                layer: t.layer_of(sc_core::id::IoPinId::new(i)),
+            })
+        })
+        .collect();
+    let fixed_count = u32::try_from(fixed.len()).unwrap_or(u32::MAX);
+    if stored == sc_pins::PortRules::default() && fixed.is_empty() {
+        let n = if p.io_pins == IoPins::Even {
+            ports.len()
+        } else {
+            0
+        };
+        return Ok((ports.to_vec(), rules.spread(boundary, n)?, 0));
+    }
+    let names: Vec<String> = ports.iter().map(|q| d.port_names(q.raw()).0).collect();
+    let bound = sc_pins::bind(&stored, rules, boundary, &names)?;
+    if p.io_pins == IoPins::None {
+        return Ok((Vec::new(), Vec::new(), fixed_count));
+    }
+    let mut held = vec![false; ports.len()];
+    for f in &fixed {
+        held[f.port] = true;
+    }
+    let to_place: Vec<PortId> = ports
+        .iter()
+        .zip(&held)
+        .filter(|(_, h)| !**h)
+        .map(|(&q, _)| q)
+        .collect();
+    let grid = rules.grid(boundary);
+    let free = bound.free_slots(&grid, rules, &fixed);
+    let slots = rules.spread_free(&grid, &free, to_place.len())?;
+    Ok((to_place, slots, fixed_count))
 }
 
 /// Core, die and rows of a plan.
@@ -382,11 +475,11 @@ fn check_params(p: &InitParams) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// The design has no die, no live row and no live I/O pin.
+/// The design has no die, no live row and no live I/O pin that is not fixed.
 fn check_empty(d: &Design) -> Result<(), Diagnostic> {
     let rows = (0..d.rows.len()).filter(|&i| *d.rows.alive.get(i)).count();
     let pins = (0..d.io_pins.len())
-        .filter(|&i| *d.io_pins.alive.get(i))
+        .filter(|&i| *d.io_pins.alive.get(i) && *d.io_pins.status.get(i) != PlaceStatus::Fixed)
         .count();
     if d.die.is_some() || rows > 0 || pins > 0 {
         return Err(Diagnostic::new(
@@ -735,5 +828,7 @@ impl Plan {
 
 #[cfg(test)]
 mod flat_tests;
+#[cfg(test)]
+mod pin_tests;
 #[cfg(test)]
 pub(crate) mod tests;

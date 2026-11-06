@@ -22,6 +22,8 @@ use sc_db::TrackDir;
 use sc_db::library::{Direction, Layer, LayerKind};
 use sc_db::tracks::TrackPattern;
 
+use serde::{Deserialize, Serialize};
+
 use crate::codes;
 use crate::slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, pin_shape};
 
@@ -38,7 +40,8 @@ pub const DEFAULT_CORNER_KEEPOUT_TRACKS: i64 = 15;
 pub const DEFAULT_CORNER_KEEPOUT_MAX_UM: i64 = 1;
 
 /// The boundary the pins sit on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PinBoundary {
     /// The die edge, the default of the reference pin placer.
     Die,
@@ -60,7 +63,7 @@ impl PinBoundary {
 /// The pin rules a step was given. The parameter names of the messages (`io_layers_horizontal`,
 /// `io_layers_vertical`, `io_edge`, `io_min_spacing_tracks`, `io_corner_keepout_um`) are those
 /// of every step that takes pin rules.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PinRequest {
     /// The routing layers of the left and right edges, each with a horizontal preferred
     /// direction; at least one. No default.
@@ -122,6 +125,40 @@ impl PinRequest {
             ));
         }
         Ok(())
+    }
+}
+
+impl PinRequest {
+    /// The request with the boundary and the spacing set, each one not given taking its
+    /// default with the note `PIN0001`. The corner keep-out stays as given: its default is per
+    /// layer, and [`resolve`] reports it.
+    #[must_use]
+    pub fn settled(&self) -> (PinRequest, Vec<Diagnostic>) {
+        let mut notes = Vec::new();
+        let boundary = self.boundary.unwrap_or_else(|| {
+            notes.push(Diagnostic::new(
+                codes::DEFAULT,
+                "io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer",
+            ));
+            PinBoundary::Die
+        });
+        let min_tracks = self.min_spacing_tracks.unwrap_or_else(|| {
+            notes.push(Diagnostic::new(
+                codes::DEFAULT,
+                format!(
+                    "io_min_spacing_tracks is not given: {DEFAULT_MIN_SPACING_TRACKS} tracks between I/O pins, the default of the reference pin placer"
+                ),
+            ));
+            DEFAULT_MIN_SPACING_TRACKS
+        });
+        let req = PinRequest {
+            boundary: Some(boundary),
+            min_spacing_tracks: Some(min_tracks),
+            // -0.0 is kept as 0.0.
+            corner_keepout_um: self.corner_keepout_um.map(|k| k + 0.0),
+            ..self.clone()
+        };
+        (req, notes)
     }
 }
 
@@ -232,23 +269,11 @@ pub fn resolve(
     }
     let vertical = with_tracks(vertical, TrackDir::X, tracks)?;
     let horizontal = with_tracks(horizontal, TrackDir::Y, tracks)?;
-    let mut notes = Vec::new();
-    let boundary = req.boundary.unwrap_or_else(|| {
-        notes.push(Diagnostic::new(
-            codes::DEFAULT,
-            "io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer",
-        ));
-        PinBoundary::Die
-    });
-    let min_tracks = req.min_spacing_tracks.unwrap_or_else(|| {
-        notes.push(Diagnostic::new(
-            codes::DEFAULT,
-            format!(
-                "io_min_spacing_tracks is not given: {DEFAULT_MIN_SPACING_TRACKS} tracks between I/O pins, the default of the reference pin placer"
-            ),
-        ));
-        DEFAULT_MIN_SPACING_TRACKS
-    });
+    let (settled, mut notes) = req.settled();
+    let boundary = settled.boundary.unwrap_or(PinBoundary::Die);
+    let min_tracks = settled
+        .min_spacing_tracks
+        .unwrap_or(DEFAULT_MIN_SPACING_TRACKS);
     let given = match req.corner_keepout_um {
         Some(k) => Some(
             DbuPerMicron::new(dbu_per_micron)
@@ -378,6 +403,22 @@ impl PinRules {
             .map_or("", |n| n.1.as_str())
     }
 
+    /// The ID of the layer `name` of the rules, `None` for a name in neither list.
+    #[must_use]
+    pub fn layer_id(&self, name: &str) -> Option<LayerId> {
+        self.names.iter().find(|n| n.1 == name).map(|n| n.0)
+    }
+
+    /// The minimum distance in DBU of two pins of `layer` on `edge`: the spacing in tracks
+    /// times the step of the first track pattern of the layer along the edge; 0 for a layer the
+    /// edge does not have.
+    #[must_use]
+    pub fn min_distance(&self, edge: Edge, layer: LayerId) -> i64 {
+        self.slots
+            .layer(edge, layer)
+            .map_or(0, |e| e.pitch * self.slots.min_tracks)
+    }
+
     /// The names of the layers of `edge`, in list order, joined with `, `.
     #[must_use]
     pub fn layer_names(&self, edge: Edge) -> String {
@@ -415,44 +456,73 @@ impl PinRules {
             return Ok(Vec::new());
         }
         let grid = self.grid(boundary);
-        grid.spread(n).ok_or_else(|| {
-            let keep: Vec<String> = self
-                .slots
-                .vertical
+        grid.spread(n).ok_or_else(|| self.short(&grid, n, None))
+    }
+
+    /// The slots of `n` pins spread evenly over the slots `free` of `grid` (see
+    /// [`SlotGrid::spread_among`]): the slots that the excluded intervals and fixed pins leave.
+    ///
+    /// # Errors
+    /// `PIN0004` when `free` has fewer slots than `n`.
+    pub fn spread_free(
+        &self,
+        grid: &SlotGrid,
+        free: &[u64],
+        n: usize,
+    ) -> Result<Vec<Slot>, Diagnostic> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        grid.spread_among(free, n)
+            .ok_or_else(|| self.short(grid, n, Some(free.len())))
+    }
+
+    /// `PIN0004` for `n` ports on `grid`, of which `free` slots are free when some are held.
+    fn short(&self, grid: &SlotGrid, n: usize, free: Option<usize>) -> Diagnostic {
+        let keep: Vec<String> = self
+            .slots
+            .vertical
+            .iter()
+            .chain(&self.slots.horizontal)
+            .map(|e| format!("{} DBU on {}", e.keepout, self.layer_name(e.layer)))
+            .collect();
+        let per_layer = |edge: Edge| {
+            self.slots
+                .layers(edge)
                 .iter()
-                .chain(&self.slots.horizontal)
-                .map(|e| format!("{} DBU on {}", e.keepout, self.layer_name(e.layer)))
-                .collect();
-            let per_layer = |edge: Edge| {
-                self.slots
-                    .layers(edge)
-                    .iter()
-                    .map(|e| {
-                        format!(
-                            "{}: {}",
-                            self.layer_name(e.layer),
-                            grid.count_on(edge, e.layer)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let b = self.boundary.name();
-            let have = grid.len();
-            let short = u64::try_from(n).unwrap_or(u64::MAX).saturating_sub(have);
-            Diagnostic::new(
-                codes::SLOTS,
-                format!(
-                    "{n} ports need as many pin slots; the {b} edges hold {have}, {short} short: bottom and top {} each ({}), left and right {} each ({}); spacing {} tracks; corner keep-out {}. Add layers to io_layers_horizontal or io_layers_vertical, make the {b} larger (a lower utilisation or another aspect ratio), or lower io_min_spacing_tracks or io_corner_keepout_um",
-                    grid.count(Edge::Bottom),
-                    per_layer(Edge::Bottom),
-                    grid.count(Edge::Left),
-                    per_layer(Edge::Left),
-                    self.slots.min_tracks,
-                    keep.join(", "),
-                ),
-            )
-        })
+                .map(|e| {
+                    format!(
+                        "{}: {}",
+                        self.layer_name(e.layer),
+                        grid.count_on(edge, e.layer)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let b = self.boundary.name();
+        let all = grid.len();
+        let have = free.map_or(all, |f| u64::try_from(f).unwrap_or(u64::MAX));
+        let short = u64::try_from(n).unwrap_or(u64::MAX).saturating_sub(have);
+        let held = match free {
+            Some(_) => format!(
+                " ({} of {all} are in excluded intervals or held by fixed pins)",
+                all - have.min(all)
+            ),
+            None => String::new(),
+        };
+        Diagnostic::new(
+            codes::SLOTS,
+            format!(
+                "{n} ports need as many pin slots; the {b} edges hold {have}{held}, {short} short: bottom and top {} each ({}), left and right {} each ({}); spacing {} tracks; corner keep-out {}. Add layers to io_layers_horizontal or io_layers_vertical, make the {b} larger (a lower utilisation or another aspect ratio), or lower io_min_spacing_tracks or io_corner_keepout_um",
+                grid.count(Edge::Bottom),
+                per_layer(Edge::Bottom),
+                grid.count(Edge::Left),
+                per_layer(Edge::Left),
+                self.slots.min_tracks,
+                keep.join(", "),
+            ),
+        )
     }
 }
 
