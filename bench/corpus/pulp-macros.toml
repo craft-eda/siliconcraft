@@ -141,3 +141,45 @@ wmask = "be_i"
 extra_inputs = ["rst_ni"]
 power = "VPWR"
 ground = "VGND"
+
+# Snitch cluster, minimal configuration: every black-box memory is a `tc_sram` of 512 words of
+# 64 bits, one port, a latency of one cycle (one parameter set, as the message of `RTL0266`
+# lists it); the other memories of the variant are register files written as logic. Same pin
+# names and parameters left out as for CVA6; `mux = 2` is what the generator's rule takes for
+# 512 words of 64 bits.
+[[variant]]
+id = "snitch_cluster.minimal"
+ignore_parameters = ["SimInit", "PrintSimCfg", "FPGAImplKey"]
+
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd512",
+  "DataWidth=32'd64",
+  "ByteWidth=32'd8",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd9",
+  "BeWidth=32'd8",
+]
+
+[variant.black_box.view]
+name = "snitch_sram_512x64"
+words = 512
+bits = 64
+mux = 2
+ports = "1rw"
+write_mask = 8
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+power = "VPWR"
+ground = "VGND"

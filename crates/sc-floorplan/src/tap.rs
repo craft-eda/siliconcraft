@@ -32,6 +32,18 @@ pub struct TapParams {
     pub distance_um: f64,
     /// The end cap master, if any.
     pub endcap_master: Option<String>,
+    /// Which placed instances cover a tap position.
+    pub cover: TapCover,
+}
+
+/// Which placed instances cover a tap position, besides placement blockages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapCover {
+    /// Every placed instance: the taps go around the cells.
+    Placed,
+    /// Fixed instances only: a tap may land on a movable cell, which a legalisation of the
+    /// illegal cells then moves away (taps after the macros are placed and fixed).
+    Fixed,
 }
 
 /// One cell to add.
@@ -206,7 +218,10 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
         if *it.parent.get(i) == top {
             names.insert(d.name(*it.name.get(i)));
         }
-        if *it.status.get(i) == PlaceStatus::Unplaced {
+        let status = *it.status.get(i);
+        if status == PlaceStatus::Unplaced
+            || (p.cover == TapCover::Fixed && status != PlaceStatus::Fixed)
+        {
             continue;
         }
         let MasterRef::LibCell(c) = *it.master.get(i) else {

@@ -255,7 +255,7 @@ asap7_period_ps = 1000
 technologies = ["asap7"]
 slang_args = ["--unroll-limit=100000"]
 macros = ["tc_sram_blackbox$*"]
-targets = ["elaborate", "synth"]
+targets = ["elaborate", "synth", "pnr"]
 
 [[variant]]
 id = "snitch_cluster.default"

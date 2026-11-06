@@ -140,11 +140,34 @@ const FINAL_STEPS: [(&str, &str); 2] = [("place_check", "place.check"), ("def", 
 /// guides it stored.
 const ROUTE_STEPS: [(&str, &str); 2] = [("groute", "route.global"), ("guides", "io.write_guides")];
 
+/// The macro halo steps, after the legalisation, for a variant with memory macros:
+/// `floorplan.macro_halos` fixes the placed macros and blocks the halo of the kit around each,
+/// the tap cells go in after it (they are fixed, so before the global placement they would cut
+/// every row and leave no room for a macro; after it they skip the fixed macros and their halos,
+/// and with `cover = "fixed"` they land on movable cells), and a second legalisation of every
+/// cell (`scope = "all"`, from where the first left them) moves the cells out of the halos and
+/// off the taps. Legalising only the illegal cells keeps the others as obstacles: on
+/// cva6.default sky130 it moved cells up to 0.75 mm and left 52.95e9 DBU of wire (44.42e9 after
+/// detailed placement), against 43.90e9 (38.70e9) for every cell.
+const HALO_STEPS: [(&str, &str); 3] = [
+    ("halos", "floorplan.macro_halos"),
+    ("taps", "floorplan.tapcells"),
+    ("legalize_halo", "place.legalize"),
+];
+
 /// The floorplan, placement, clock tree, final and routing steps in order; the clock tree steps
-/// only when `cts` (the kit has clock tree data) and the routing steps only when `route` (the
-/// kit has routing data).
-fn place_steps(cts: bool, route: bool) -> Vec<(&'static str, &'static str)> {
+/// only when `cts` (the kit has clock tree data), the routing steps only when `route` (the kit
+/// has routing data), the halo steps only when `halo` (the variant has memory macros).
+fn place_steps(cts: bool, route: bool, halo: bool) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
+    if halo {
+        v.retain(|(p, _)| *p != "taps");
+        let at = v
+            .iter()
+            .position(|(p, _)| *p == "legalize")
+            .map_or(v.len(), |k| k + 1);
+        v.splice(at..at, HALO_STEPS);
+    }
     if cts {
         v.extend(CTS_STEPS);
     }
@@ -159,14 +182,21 @@ fn place_steps(cts: bool, route: bool) -> Vec<(&'static str, &'static str)> {
 /// `rtl.read`, `synth.elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
-/// The steps of the flow in order; `cts`: with the clock tree steps, `route`: with the routing
-/// steps.
+/// The steps of the flow in order without macro halos; `cts`: with the clock tree steps,
+/// `route`: with the routing steps.
+#[cfg(test)]
 pub(crate) fn steps(cts: bool, route: bool) -> Vec<&'static str> {
+    steps_with(cts, route, false)
+}
+
+/// The steps of the flow in order, with the clock tree steps when `cts`, the routing steps when
+/// `route` and the macro halo steps when `halo`.
+pub(crate) fn steps_with(cts: bool, route: bool, halo: bool) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
         .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
-        .chain(place_steps(cts, route).into_iter().map(|(p, _)| p))
+        .chain(place_steps(cts, route, halo).into_iter().map(|(p, _)| p))
         .collect()
 }
 
@@ -690,7 +720,7 @@ fn back_steps(
         text += &crate::corpus::step_text(path, command, &params)?;
         text.push('\n');
     }
-    for (path, command) in place_steps(cts.is_some(), route.is_some()) {
+    for (path, command) in place_steps(cts.is_some(), route.is_some(), fp.macros.is_some()) {
         let params = match command {
             "floorplan.init" => {
                 let mut p = serde_json::json!({
@@ -710,6 +740,13 @@ fn back_steps(
                 }
                 p
             }
+            "floorplan.tapcells" if fp.macros.is_some() => {
+                // After the macros: the placed cells do not cover a tap, the legalisation
+                // after it moves them.
+                let mut p = tap.params();
+                p["cover"] = serde_json::json!("fixed");
+                p
+            }
             "floorplan.tapcells" => tap.params(),
             "place.global" if path == "global" => {
                 serde_json::json!({"init": SECOND_PLACEMENT_INIT})
@@ -719,6 +756,9 @@ fn back_steps(
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
             "place.legalize" => serde_json::json!({"scope": "all"}),
+            "floorplan.macro_halos" => serde_json::json!({
+                "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
+            }),
             "place.check" => serde_json::json!({"require": "legal"}),
             "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8"}),
             "route.global" => route.map_or_else(
@@ -907,6 +947,8 @@ struct Prepared {
     work: PathBuf,
     flow: PathBuf,
     sets: Vec<String>,
+    /// The variant has memory macros, so the flow has the halo steps.
+    halo: bool,
 }
 
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
@@ -963,7 +1005,13 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     std::fs::write(&flow, flow_text)?;
     let sets = set_args(v, env.dont_use, env.stage_c_kit)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
-    Ok(Prepared { work, flow, sets })
+    let halo = fp.macros.is_some();
+    Ok(Prepared {
+        work,
+        flow,
+        sets,
+        halo,
+    })
 }
 
 /// What one run of the flow (at a fixed thread count) found.
@@ -1015,7 +1063,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
-    let all = steps(env.cts.is_some(), env.route.is_some());
+    let all = steps_with(env.cts.is_some(), env.route.is_some(), p.halo);
     let cap_kib = env.mem_cap_mib * 1024;
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut rows: Vec<StepRow> = Vec::new();
@@ -1350,7 +1398,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
         Ok(p) => p,
     };
-    let all = steps(env.cts.is_some(), env.route.is_some());
+    let all = steps_with(env.cts.is_some(), env.route.is_some(), prepared.halo);
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
@@ -2006,6 +2054,54 @@ mod tests {
         };
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, None).unwrap();
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
+    }
+
+    #[test]
+    fn a_variant_with_macros_blocks_the_halos_after_the_legalisation() {
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        // Without macros there is no halo step.
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(!text.contains("floorplan.macro_halos"), "{text}");
+        assert!(!steps_with(false, false, false).contains(&"halos"));
+        fp.macros = Some(MacroRecord {
+            halo_um: 2.0,
+            lefs: Vec::new(),
+            libertys: Vec::new(),
+        });
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let step = |path: &str| {
+            text.split("[[step]]")
+                .find(|s| s.contains(&format!("path = \"{path}\"")))
+                .unwrap_or_else(|| panic!("{path}: {text}"))
+                .to_owned()
+        };
+        assert!(step("halos").contains("halo_um = 2.0"), "{text}");
+        assert!(step("legalize").contains(r#"scope = "all""#), "{text}");
+        assert!(step("legalize_halo").contains(r#"scope = "all""#), "{text}");
+        assert!(step("taps").contains(r#"cover = "fixed""#), "{text}");
+        let all = steps_with(true, true, true);
+        let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
+        assert_eq!(at("global_first"), at("floorplan") + 1);
+        assert_eq!(at("halos"), at("legalize") + 1);
+        assert_eq!(at("taps"), at("halos") + 1);
+        assert_eq!(at("legalize_halo"), at("taps") + 1);
+        assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
+        assert_eq!(at("detailed"), at("legalize_halo") + 1);
+        // The flow text and the step list agree.
+        let order: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|p| text.contains(&format!("path = \"{p}\"")))
+            .collect();
+        assert!(order.contains(&"halos") && order.contains(&"legalize_halo"));
     }
 
     /// The flow of each kit gets the tap settings of `bench/reference/synth.toml`.

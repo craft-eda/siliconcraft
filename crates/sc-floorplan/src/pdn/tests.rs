@@ -33,7 +33,7 @@ use super::data::{Axis, PdnData, Supply, SupplyUse};
 use super::plan::{PatternParams, PatternSpec, StrategyParams, ViaRuleParams, plan};
 use super::remove::{ShapeUse, remove};
 use super::supply::supply_nets;
-use crate::tap::{TapParams, tapcells};
+use crate::tap::{TapCover, TapParams, tapcells};
 
 fn p(x: i32, y: i32) -> Point {
     Point { x, y }
@@ -1208,6 +1208,7 @@ fn tap_params(distance_um: f64, endcap: bool) -> TapParams {
         tap_master: "tap".into(),
         distance_um,
         endcap_master: endcap.then(|| "cap".into()),
+        cover: TapCover::Placed,
     }
 }
 
@@ -1265,6 +1266,36 @@ fn taps_move_past_cells_and_end_caps_go_to_row_ends() {
         ]
     );
     assert_eq!((plan.endcaps, plan.endcaps_skipped), (7, 1));
+}
+
+#[test]
+fn with_fixed_covers_a_tap_lands_on_a_movable_cell() {
+    // The cell `x` at 1000 in row 0 is movable: with `TapCover::Fixed` it covers nothing, so
+    // the first tap stays at 1000; fixed, it covers the position again.
+    for (status, first) in [(PlaceStatus::Placed, 1000), (PlaceStatus::Fixed, 1200)] {
+        let mut db = design(2);
+        let libs = db.snapshot().design.libs.clone().unwrap();
+        let top = db.snapshot().design.top.unwrap();
+        let mut t = db.begin();
+        let u = t
+            .add_inst("x", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+            .unwrap();
+        t.place(u, p(1000, 0), Orient::N, status).unwrap();
+        let _ = t.commit("x");
+        let plan = taps(
+            &db,
+            &TapParams {
+                cover: TapCover::Fixed,
+                ..tap_params(1.0, false)
+            },
+        );
+        let tap0 = plan
+            .insts
+            .iter()
+            .find(|i| i.name == "TAP_ROW_0_0")
+            .map(|i| i.at.x);
+        assert_eq!(tap0, Some(first), "{status:?}");
+    }
 }
 
 #[test]

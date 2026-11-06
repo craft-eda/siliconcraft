@@ -103,8 +103,22 @@ pub const BAD_TRACK_RULE: Code = Code::error("FLP0047");
 pub const NO_LAYER_TRACKS: Code = Code::warning("FLP0048");
 /// Tracks need a die.
 pub const NO_DIE: Code = Code::error("FLP0049");
+/// A macro halo is not a length.
+pub const HALO_PARAM: Code = Code::error("FLP0050");
+/// A macro is not placed, so it has no halo.
+pub const HALO_UNPLACED: Code = Code::error("FLP0051");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: HALO_PARAM,
+        summary: "a macro halo is not a length",
+        explanation: "The halo of `floorplan.macro_halos` must be a finite number of microns that is 0 or more and fits the database units, and so must each macro grown by it. The message names the value or the macro. Severity: error.",
+    },
+    CodeInfo {
+        code: HALO_UNPLACED,
+        summary: "a macro is not placed, so it has no halo",
+        explanation: "`floorplan.macro_halos` puts a blockage around each macro where it is placed, so every block instance must be placed first, by the placement steps or by `floorplan.init` with `macros = \"fixed\"`. The message names the macro. Severity: error.",
+    },
     CodeInfo {
         code: BAD_PARAM,
         summary: "a floorplan parameter is out of range",

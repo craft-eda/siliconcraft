@@ -4,7 +4,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::{MasterRef, PlaceStatus};
-use sc_floorplan::tap::{TapParams, tapcells};
+use sc_floorplan::tap::{TapCover, TapParams, tapcells};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,21 @@ pub struct TapCellsParams {
     /// The end cap master, placed at both ends of every row. Not given: no end caps.
     #[serde(default)]
     pub endcap_master: Option<String>,
+    /// Which placed instances cover a tap position: `placed`, every placed instance, or
+    /// `fixed`, fixed ones only, so that a tap may land on a movable cell, which `place.legalize`
+    /// with `scope = "illegal"` then moves. Not given: `placed`.
+    #[serde(default)]
+    pub cover: Option<TapCoverParam>,
+}
+
+/// Which placed instances cover a tap position.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TapCoverParam {
+    /// Every placed instance.
+    Placed,
+    /// Fixed instances only.
+    Fixed,
 }
 
 /// The output of `floorplan.tapcells`.
@@ -57,7 +72,7 @@ impl Command<Ctx> for TapCellsCmd {
         )
         .with_description(
             "Adds fixed well tap cells along every row in a checkerboard, and end caps at both ends of every row when `endcap_master` is given.\n\n\
-            The pitch of a row is the tap width times the whole number of tap widths in twice `distance_um` (once `distance_um` on the bottom and top rows). A row in orientation `N` starts at half its pitch from the left end, the bottom and top rows and the other rows at their whole pitch, so the taps of adjacent rows alternate. A position is snapped up to the site grid; when a placed instance, a placement blockage or an end cap covers it, the first free site within one pitch is taken, and a position without one is counted in the note `FLP0034`. The cells take the orientation of their row and are named `TAP_<row>_<k>`, `ENDCAP_<row>_L` and `ENDCAP_<row>_R`.\n\n\
+            The pitch of a row is the tap width times the whole number of tap widths in twice `distance_um` (once `distance_um` on the bottom and top rows). A row in orientation `N` starts at half its pitch from the left end, the bottom and top rows and the other rows at their whole pitch, so the taps of adjacent rows alternate. A position is snapped up to the site grid; when a placed instance (only a fixed one with `cover = \"fixed\"`, for taps put in after the macros are placed, the movable cells under them then legalised away), a placement blockage or an end cap covers it, the first free site within one pitch is taken, and a position without one is counted in the note `FLP0034`. The cells take the orientation of their row and are named `TAP_<row>_<k>`, `ENDCAP_<row>_L` and `ENDCAP_<row>_R`.\n\n\
             A master that is not a well tap cell, not of the row site or not allowed in the orientation of a row, or a distance below the tap width, is `FLP0032`; a name that is taken is `FLP0033`.",
         )
         .with_examples(const { &[Example::flow(
@@ -102,6 +117,10 @@ params = { tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1", distance_um = 14.0 }
                 tap_master: p.tap_master,
                 distance_um: p.distance_um,
                 endcap_master: p.endcap_master,
+                cover: match p.cover {
+                    None | Some(TapCoverParam::Placed) => TapCover::Placed,
+                    Some(TapCoverParam::Fixed) => TapCover::Fixed,
+                },
             },
         )?;
         let top = snap.design.top.ok_or_else(|| {

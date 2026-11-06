@@ -638,6 +638,7 @@ need = "Automatic macro placement with halos and channels"
 reference = "mpl (hierarchical macro placer)"
 status = "planned"
 issues = [75, 109]
+note = "Macros move in the mixed-size global placement; `floorplan.macro_halos` fixes them afterwards and blocks a halo around each, which legalisation and detailed placement keep clear"
 
 [[capability]]
 area = "Floorplanning"
