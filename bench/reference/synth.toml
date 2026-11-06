@@ -53,8 +53,12 @@ driving_cell = "sky130_fd_sc_hd__buf_2"
 load_ff = 10.0
 # Stage C (`opt.buffer`) in the corpus flow of `bench corpus synth`: the buffers it may insert
 # (`opt.buffers`: the plain buffer cells `buf_<n>`; no clock buffers, no delay cells), the row
-# site and the layer of the I/O pins of its trial placement (`synth.wire.site`,
-# `synth.wire.io_layer`). The pin layer is a routing layer of the tech LEF of the kit.
+# site and the I/O pin layers of its trial placement (`synth.wire.site`,
+# `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), also the pin layers of
+# `floorplan.init` in `bench corpus pnr` and `bench ref-pnr`. The pin layers are those of the
+# reference platform: flow/platforms/sky130hd/config.mk of OpenROAD-flow-scripts at commit
+# d4559fcdd0b460bada482e3f91d36c3bbcf0587c, lines 96 and 97, `IO_PLACER_H ?= met3` and
+# `IO_PLACER_V ?= met2`.
 buffers = [
   "sky130_fd_sc_hd__buf_1",
   "sky130_fd_sc_hd__buf_2",
@@ -65,7 +69,8 @@ buffers = [
   "sky130_fd_sc_hd__buf_16",
 ]
 site = "unithd"
-io_layer = "met2"
+io_layers_horizontal = ["met3"]
+io_layers_vertical = ["met2"]
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
@@ -135,7 +140,10 @@ buffers = [
   "BUFx24_ASAP7_75t_R",
 ]
 site = "asap7sc7p5t"
-io_layer = "M4"
+# The pin layers of flow/platforms/asap7/config.mk of the same commit, lines 48 and 49,
+# `IO_PLACER_H ?= M4` and `IO_PLACER_V ?= M5`.
+io_layers_horizontal = ["M4"]
+io_layers_vertical = ["M5"]
 # The tech LEF of the kit has no layer RC, so `lib.build` gets it as parameters (`layer_rc`,
 # `via_rc`; kOhm per um, fF per um and kOhm, the Liberty units of the kit). Each row is a
 # `set_layer_rc` line of flow/platforms/asap7/setRC.tcl in

@@ -36,7 +36,12 @@ fn session(reg: &Registry, dir: &std::path::Path, cells: usize) -> Ctx {
     );
     set(
         &mut ctx,
-        "synth.wire.io_layer",
+        "synth.wire.io_layers_horizontal",
+        KnobValue::List(vec!["met3".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.io_layers_vertical",
         KnobValue::List(vec!["met2".into()]),
     );
     run(
@@ -94,11 +99,18 @@ fn an_unset_layer_or_a_shared_module_stops_the_trial_with_a_code() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path(), 1200);
-    set(&mut ctx, "synth.wire.io_layer", KnobValue::List(Vec::new()));
+    set(
+        &mut ctx,
+        "synth.wire.io_layers_vertical",
+        KnobValue::List(Vec::new()),
+    );
     let before = ctx.db.snapshot().epoch;
     let e = run(&reg, "place.trial", &mut ctx, json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "FLP0003");
-    assert!(e.message.contains("routing layers:"), "{}", e.message);
+    assert_eq!(e.code().as_str(), "PIN0005");
+    assert_eq!(
+        e.message,
+        "io_layers_vertical is empty; it must name at least one routing layer"
+    );
     assert_eq!(ctx.db.snapshot().epoch, before);
 }
 
@@ -456,7 +468,7 @@ fn a_refresh_puts_a_new_buffer_at_its_driver() {
 ///
 /// `SC_TRIAL_NETLIST`, `SC_TRIAL_SDC`, `SC_TRIAL_SCLIB` (the `.sclib` of the technology),
 /// `SC_TRIAL_OUT` (a folder for `slacks.csv` and `run.json`), `SC_TRIAL_THREADS` (default: the
-/// host's), `SC_TRIAL_SITE`, `SC_TRIAL_IO_LAYER`, and `SC_TRIAL_KNOBS` (`knob=value`, `,`
+/// host's), `SC_TRIAL_SITE`, `SC_TRIAL_IO_LAYERS_HORIZONTAL`, `SC_TRIAL_IO_LAYERS_VERTICAL` (one layer each), and `SC_TRIAL_KNOBS` (`knob=value`, `,`
 /// between them, for `synth.wire.*` and `place.global.*`). It reads the netlist, makes it unique
 /// per module, runs the trial placement once (wall time, CPU time and the growth of the peak
 /// resident set over the run) and writes the setup slack of every endpoint under `none` and
@@ -493,7 +505,14 @@ fn measure_trial() {
     ctx.env.step = "step".into();
     for (name, v) in [
         ("synth.wire.site", "SC_TRIAL_SITE"),
-        ("synth.wire.io_layer", "SC_TRIAL_IO_LAYER"),
+        (
+            "synth.wire.io_layers_horizontal",
+            "SC_TRIAL_IO_LAYERS_HORIZONTAL",
+        ),
+        (
+            "synth.wire.io_layers_vertical",
+            "SC_TRIAL_IO_LAYERS_VERTICAL",
+        ),
     ] {
         set(&mut ctx, name, KnobValue::List(vec![var(v)]));
     }
@@ -682,7 +701,7 @@ fn measure_trial() {
         &mut ctx,
         json!({
             "utilisation": k.utilisation, "aspect_ratio": k.aspect_ratio,
-            "core_margin_um": k.margin_um, "site": k.site.first(), "io_layer": k.io_layer[0],
+            "core_margin_um": k.margin_um, "site": k.site.first(), "io_layers_horizontal": k.io_layers_horizontal, "io_layers_vertical": k.io_layers_vertical,
         }),
     )
     .unwrap();
@@ -816,21 +835,21 @@ fn an_instance_without_a_neighbour_is_noted_syn0707() {
     );
 }
 
-/// The site and layer knobs are lists of at most one name.
+/// The site knob is a list of at most one name.
 #[test]
-fn a_list_of_two_layers_is_syn0708() {
+fn a_list_of_two_sites_is_syn0708() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path(), 1200);
     set(
         &mut ctx,
-        "synth.wire.io_layer",
-        KnobValue::List(vec!["met2".into(), "met3".into()]),
+        "synth.wire.site",
+        KnobValue::List(vec!["unithd".into(), "unithddbl".into()]),
     );
     let e = run(&reg, "place.trial", &mut ctx, json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0708");
     assert_eq!(
         e.message,
-        "parameter synth.wire.io_layer is a list of 2 names; it must be at most one"
+        "parameter synth.wire.site is a list of 2 names; it must be at most one"
     );
 }

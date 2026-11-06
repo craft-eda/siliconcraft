@@ -39,9 +39,9 @@ params = {}
 
 # Stage C: every non-MIB module gets its own copy (`opt.buffer` refuses a shared module), the
 # design rules are counted without wires, the high-fanout nets get buffer trees on a trial
-# placement, and the rules are counted again. `opt.buffers`, `synth.wire.site` and
-# `synth.wire.io_layer` come from the library entry of `bench/reference/synth.toml` on the
-# command line.
+# placement, and the rules are counted again. `opt.buffers`, `synth.wire.site`,
+# `synth.wire.io_layers_horizontal` and `synth.wire.io_layers_vertical` come from the library
+# entry of `bench/reference/synth.toml` on the command line.
 [[step]]
 path = "uniquify"
 command = "design.uniquify"
@@ -100,7 +100,13 @@ knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 5.0, site = "unithd", io_layer = "met2" }
+[step.params]
+utilisation = 0.5
+aspect_ratio = 1.0
+core_margin_um = 5.0
+site = "unithd"
+io_layers_horizontal = ["met3"]
+io_layers_vertical = ["met2"]
 
 [[step]]
 path = "global"

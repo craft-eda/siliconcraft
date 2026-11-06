@@ -53,9 +53,14 @@ pub struct Library {
     /// The row site of the trial placement of stage C (`synth.wire.site`).
     #[serde(default)]
     pub site: Option<String>,
-    /// The layer of the I/O pins of that trial placement (`synth.wire.io_layer`).
+    /// The I/O pin layers of the left and right edges of that trial placement
+    /// (`synth.wire.io_layers_horizontal`), the `IO_PLACER_H` of the reference platform.
     #[serde(default)]
-    pub io_layer: Option<String>,
+    pub io_layers_horizontal: Vec<String>,
+    /// The I/O pin layers of the bottom and top edges (`synth.wire.io_layers_vertical`), the
+    /// `IO_PLACER_V` of the reference platform.
+    #[serde(default)]
+    pub io_layers_vertical: Vec<String>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

@@ -2222,7 +2222,7 @@ mod tests {
             stage_c_kit: &StageCKit {
                 buffers: vec![],
                 site: String::new(),
-                io_layer: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
                 signal_layer_range: Vec::new(),
                 reference: None,
             },
@@ -2341,7 +2341,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c_kit: &StageCKit {
                 buffers: vec![],
                 site: String::new(),
-                io_layer: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
                 signal_layer_range: Vec::new(),
                 reference: None,
             },
@@ -2529,7 +2529,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let kit = StageCKit {
             buffers: vec!["b1".into(), "b2".into()],
             site: "s".into(),
-            io_layer: "l".into(),
+            io_layers: crate::pulp::kit::IoLayers {
+                horizontal: vec!["h".into()],
+                vertical: vec!["v".into()],
+            },
             signal_layer_range: Vec::new(),
             reference: None,
         };
@@ -2537,7 +2540,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         for k in [
             r#"opt.buffers=["b1","b2"]"#,
             r#"synth.wire.site=["s"]"#,
-            r#"synth.wire.io_layer=["l"]"#,
+            r#"synth.wire.io_layers_horizontal=["h"]"#,
+            r#"synth.wire.io_layers_vertical=["v"]"#,
         ] {
             assert!(sets.contains(&k.to_owned()), "{k}: {sets:?}");
         }
@@ -2852,7 +2856,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c_kit: &StageCKit {
                 buffers: vec![],
                 site: String::new(),
-                io_layer: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
                 signal_layer_range: Vec::new(),
                 reference: None,
             },

@@ -75,7 +75,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
 
 [[step]]
 path = "supply"
@@ -424,7 +424,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
 
 [[step]]
 path = "supply"
@@ -599,7 +599,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
 
 [[step]]
 path = "supply"
@@ -772,7 +772,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
 
 [[step]]
 path = "supply"
@@ -905,7 +905,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
 
 [[step]]
 path = "supply"

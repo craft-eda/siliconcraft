@@ -135,7 +135,7 @@ fn flow(hd: &Path, sram: &Path, netlist: &Path, sdc: &Path, out: &Path) -> Strin
             "floorplan",
             "floorplan.init",
             "utilisation = 0.4, aspect_ratio = 1.0, core_margin_um = 5.0, site = \"unithd\", \
-             io_layer = \"met2\", macros = \"movable\""
+             io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"], macros = \"movable\""
                 .to_owned(),
         ),
         ("global", "place.global", "init = \"center\"".to_owned()),

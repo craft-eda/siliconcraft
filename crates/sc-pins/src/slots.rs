@@ -1,22 +1,30 @@
 //! The slot grid of a pin boundary.
 //!
-//! The pins sit on the edges of a boundary rectangle (the die or the core). Each edge has a
-//! layer: the bottom and top edges take a layer whose tracks run vertically, the left and right
-//! edges one whose tracks run horizontally. A slot is a track position along the edge:
+//! The pins sit on the edges of a boundary rectangle (the die or the core). The bottom and top
+//! edges take layers whose tracks run vertically, the left and right edges layers whose tracks
+//! run horizontally; an edge may have several layers. A slot is a track position of one layer
+//! along the edge:
 //!
-//! - the slots of an edge are `offset + k * step`, with `step` the minimum spacing in tracks
-//!   times the track pitch along the edge and `offset` the first track of the layer;
+//! - the slots of a layer are `offset + k * step`, with `step` the minimum spacing in tracks
+//!   times the track pitch of the layer along the edge and `offset` its first track;
 //! - the first slot index is the first whose pin shape (half the layer width, rounded up, to
 //!   each side) starts at or after the edge start, plus `ceil(keepout / step)` slots of corner
 //!   keep-out; the last slot is found the same way from the edge end.
 //!
 //! This is the slot grid of the reference pin placer at its default spacing (`OpenROAD`
-//! `IOPlacer::findLayerSlots` at commit `6556255d`). The slots are numbered counter-clockwise
-//! from the lower-left corner: bottom edge to the right, right edge up, top edge to the left,
-//! left edge down. A grid holds four index ranges, not the slots, so it costs the same for any
-//! number of slots; a slot is computed from its index in constant time.
+//! `IOPlacer::findLayerSlots` at commit `6556255d`). The reference makes the slots of each
+//! layer of an edge on its own (`IOPlacer::findSlots`), so the minimum spacing holds per layer
+//! and two layers may have a slot at the same position; so does this grid. The slots of an
+//! edge are the union of the slots of its layers, each slot keeping its layer, in the order of
+//! their position along the edge, a tie in the order of the layer list: our convention (the
+//! reference appends the slots layer by layer). The slots are numbered counter-clockwise from
+//! the lower-left corner: bottom edge to the right, right edge up, top edge to the left, left
+//! edge down. The grid holds the positions of one bottom and one left edge (the top and the
+//! right edge are the same positions), 16 bytes a position, and finds any slot from its index
+//! in constant time.
 
-use sc_core::geom::{Point, Rect};
+use sc_core::geom::{Orient, Point, Rect, turn_rect};
+use sc_core::id::LayerId;
 
 /// One of the four edges of the boundary, in slot order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -42,9 +50,11 @@ impl Edge {
     }
 }
 
-/// The track grid of the pin layer of an edge, along the edge.
+/// The track grid of one pin layer of an edge, along the edge.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EdgeLayer {
+    /// The layer.
+    pub layer: LayerId,
     /// Track pitch along the edge in DBU, above 0.
     pub pitch: i64,
     /// Position of the first track along the edge in DBU.
@@ -56,29 +66,35 @@ pub struct EdgeLayer {
 }
 
 /// The rules of a [`SlotGrid`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlotRules {
-    /// The layer of the bottom and top edges.
-    pub bottom_top: EdgeLayer,
-    /// The layer of the left and right edges.
-    pub left_right: EdgeLayer,
-    /// Minimum spacing between pins in tracks, above 0.
+    /// The layers of the bottom and top edges (vertical tracks), in list order.
+    pub vertical: Vec<EdgeLayer>,
+    /// The layers of the left and right edges (horizontal tracks), in list order.
+    pub horizontal: Vec<EdgeLayer>,
+    /// Minimum spacing between pins of one layer in tracks, above 0.
     pub min_tracks: i64,
 }
 
 impl SlotRules {
-    /// The layer of `edge`.
+    /// The layers of `edge`.
     #[must_use]
-    pub fn layer(&self, edge: Edge) -> &EdgeLayer {
+    pub fn layers(&self, edge: Edge) -> &[EdgeLayer] {
         if edge.along_x() {
-            &self.bottom_top
+            &self.vertical
         } else {
-            &self.left_right
+            &self.horizontal
         }
+    }
+
+    /// The edge layer of `layer` on `edge`, if the edge has it.
+    #[must_use]
+    pub fn layer(&self, edge: Edge, layer: LayerId) -> Option<&EdgeLayer> {
+        self.layers(edge).iter().find(|l| l.layer == layer)
     }
 }
 
-/// One slot: its index in the grid, its point on the boundary and its edge.
+/// One slot: its index in the grid, its point on the boundary, its edge and its layer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Slot {
     /// The index, counter-clockwise from the lower-left corner.
@@ -87,50 +103,55 @@ pub struct Slot {
     pub at: Point,
     /// The edge.
     pub edge: Edge,
+    /// The layer.
+    pub layer: LayerId,
 }
 
-/// The slot index range of one edge: track indices `lo..=hi` of `step` from `offset`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct Range {
-    lo: i64,
-    hi: i64,
-    step: i64,
-    offset: i64,
-}
-
-impl Range {
-    fn new(start: i64, end: i64, l: &EdgeLayer, min_tracks: i64) -> Range {
-        let step = l.pitch * min_tracks;
-        let half = (l.width + 1) / 2;
-        let corner = div_ceil(l.keepout, step);
-        Range {
-            lo: div_ceil(start + half - l.offset, step).max(0) + corner,
-            hi: (end - half - l.offset).div_euclid(step) - corner,
-            step,
-            offset: l.offset,
-        }
-    }
-
-    fn len(&self) -> u64 {
-        u64::try_from(self.hi - self.lo + 1).unwrap_or(0)
-    }
-
-    /// The coordinate of track index `k`.
-    fn at(&self, k: i64) -> i64 {
-        self.offset + k * self.step
-    }
+/// The slot positions of one layer along an edge from `start` to `end`.
+fn layer_positions(
+    start: i64,
+    end: i64,
+    l: &EdgeLayer,
+    min_tracks: i64,
+) -> impl Iterator<Item = i64> {
+    let step = l.pitch * min_tracks;
+    let half = (l.width + 1) / 2;
+    let corner = div_ceil(l.keepout, step);
+    let lo = div_ceil(start + half - l.offset, step).max(0) + corner;
+    let hi = (end - half - l.offset).div_euclid(step) - corner;
+    let offset = l.offset;
+    (lo..=hi).map(move |k| offset + k * step)
 }
 
 fn div_ceil(a: i64, b: i64) -> i64 {
     -((-a).div_euclid(b))
 }
 
+/// The positions of an edge: the union of the slots of its layers, by position, a tie in
+/// layer order.
+fn edge_positions(
+    start: i64,
+    end: i64,
+    layers: &[EdgeLayer],
+    min_tracks: i64,
+) -> Vec<(i64, LayerId)> {
+    let mut v: Vec<(i64, usize, LayerId)> = layers
+        .iter()
+        .enumerate()
+        .flat_map(|(i, l)| layer_positions(start, end, l, min_tracks).map(move |p| (p, i, l.layer)))
+        .collect();
+    v.sort_unstable_by_key(|&(p, i, _)| (p, i));
+    v.into_iter().map(|(p, _, l)| (p, l)).collect()
+}
+
 /// The slots of a boundary under a set of rules.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlotGrid {
     boundary: Rect,
-    x: Range,
-    y: Range,
+    /// Positions along x of the bottom and top edges.
+    x: Vec<(i64, LayerId)>,
+    /// Positions along y of the left and right edges.
+    y: Vec<(i64, LayerId)>,
 }
 
 impl SlotGrid {
@@ -142,8 +163,8 @@ impl SlotGrid {
         let (hi_x, hi_y) = (i64::from(boundary.hi.x), i64::from(boundary.hi.y));
         SlotGrid {
             boundary,
-            x: Range::new(lo_x, hi_x, &rules.bottom_top, rules.min_tracks),
-            y: Range::new(lo_y, hi_y, &rules.left_right, rules.min_tracks),
+            x: edge_positions(lo_x, hi_x, &rules.vertical, rules.min_tracks),
+            y: edge_positions(lo_y, hi_y, &rules.horizontal, rules.min_tracks),
         }
     }
 
@@ -156,17 +177,18 @@ impl SlotGrid {
     /// The number of slots on `edge`.
     #[must_use]
     pub fn count(&self, edge: Edge) -> u64 {
-        if edge.along_x() {
+        let n = if edge.along_x() {
             self.x.len()
         } else {
             self.y.len()
-        }
+        };
+        u64::try_from(n).unwrap_or(u64::MAX)
     }
 
     /// The number of slots.
     #[must_use]
     pub fn len(&self) -> u64 {
-        2 * (self.x.len() + self.y.len())
+        2 * (self.count(Edge::Bottom) + self.count(Edge::Left))
     }
 
     /// Whether the grid has no slot.
@@ -190,13 +212,19 @@ impl SlotGrid {
         for edge in Edge::ALL {
             let count = self.count(edge);
             if k < count {
-                let k = i64::try_from(k).expect("a slot index below the count fits i64");
+                let k = usize::try_from(k).expect("a slot index below the count fits usize");
                 let bnd = self.boundary;
-                let (x, y) = match edge {
-                    Edge::Bottom => (self.x.at(self.x.lo + k), i64::from(bnd.lo.y)),
-                    Edge::Right => (i64::from(bnd.hi.x), self.y.at(self.y.lo + k)),
-                    Edge::Top => (self.x.at(self.x.hi - k), i64::from(bnd.hi.y)),
-                    Edge::Left => (i64::from(bnd.lo.x), self.y.at(self.y.hi - k)),
+                let (x, y, layer) = match edge {
+                    Edge::Bottom => (self.x[k].0, i64::from(bnd.lo.y), self.x[k].1),
+                    Edge::Right => (i64::from(bnd.hi.x), self.y[k].0, self.y[k].1),
+                    Edge::Top => {
+                        let s = self.x[self.x.len() - 1 - k];
+                        (s.0, i64::from(bnd.hi.y), s.1)
+                    }
+                    Edge::Left => {
+                        let s = self.y[self.y.len() - 1 - k];
+                        (i64::from(bnd.lo.x), s.0, s.1)
+                    }
                 };
                 let fit = |v: i64| i32::try_from(v).expect("a slot coordinate fits i32");
                 return Some(Slot {
@@ -206,6 +234,7 @@ impl SlotGrid {
                         y: fit(y),
                     },
                     edge,
+                    layer,
                 });
             }
             k -= count;
@@ -247,30 +276,31 @@ impl SlotGrid {
 }
 
 /// The shape of a pin of width `width` on `edge`, relative to its point: a square of the width,
-/// centred on the point along the edge and reaching from the edge into the boundary. Our
-/// convention, not a published one.
+/// centred on the point along the edge and reaching from the edge into the boundary. The shape
+/// of the bottom edge is turned to the other edges with `sc_core::geom::turn_rect`: mirrored
+/// about the x axis for the top edge (`FS`), turned by 90 degrees for the right edge (`W`) and
+/// mirrored about the diagonal for the left edge (`FW`). Our convention, not a published one.
+///
+/// # Panics
+/// Never: the corners are within the width of the origin, which `i32` holds.
 #[must_use]
+#[allow(
+    clippy::expect_used,
+    reason = "the turned corners stay within the width of the origin"
+)]
 pub fn pin_shape(edge: Edge, width: i32) -> Rect {
     let w = width.max(0);
-    let (a, b) = (-(w / 2), w - w / 2);
-    match edge {
-        Edge::Bottom => Rect {
-            lo: Point { x: a, y: 0 },
-            hi: Point { x: b, y: w },
-        },
-        Edge::Top => Rect {
-            lo: Point { x: a, y: -w },
-            hi: Point { x: b, y: 0 },
-        },
-        Edge::Left => Rect {
-            lo: Point { x: 0, y: a },
-            hi: Point { x: w, y: b },
-        },
-        Edge::Right => Rect {
-            lo: Point { x: -w, y: a },
-            hi: Point { x: 0, y: b },
-        },
-    }
+    let bottom = Rect {
+        lo: Point { x: -(w / 2), y: 0 },
+        hi: Point { x: w - w / 2, y: w },
+    };
+    let orient = match edge {
+        Edge::Bottom => return bottom,
+        Edge::Top => Orient::FS,
+        Edge::Right => Orient::W,
+        Edge::Left => Orient::FW,
+    };
+    turn_rect(bottom, orient, Point { x: 0, y: 0 }).expect("a turned pin shape fits i32")
 }
 
 #[cfg(test)]

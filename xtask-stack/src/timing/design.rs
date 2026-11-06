@@ -309,7 +309,7 @@ pub fn ibex(root: &Path, libs: &LibSet) -> Result<Db> {
         (
             "floorplan.init",
             serde_json::json!({ "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 5.0,
-                "site": "unithd", "io_layer": "met2" }),
+                "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"] }),
         ),
         ("place.global", serde_json::json!({ "init": "center" })),
         ("place.legalize", serde_json::json!({ "scope": "all" })),

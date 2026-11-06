@@ -71,7 +71,11 @@ fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
             &design.library,
             &lib.buffers,
             lib.site.as_deref(),
-            lib.io_layer.as_deref(),
+            crate::pulp::kit::IoLayers::of(
+                &design.library,
+                &lib.io_layers_horizontal,
+                &lib.io_layers_vertical,
+            )?,
         )?
         .sets()?,
     })

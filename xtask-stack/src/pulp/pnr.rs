@@ -336,19 +336,21 @@ pub(crate) struct FloorplanRecord {
     pub aspect_ratio: f64,
     pub core_margin_um: f64,
     pub site: String,
-    pub io_layer: String,
+    pub io_layers_horizontal: Vec<String>,
+    pub io_layers_vertical: Vec<String>,
     /// The `--set` arguments of the run (`NAME=VALUE`), all knobs of the flow steps.
     pub extra_sets: Vec<String>,
 }
 
 impl FloorplanRecord {
-    fn new(site: &str, io_layer: &str, extra_sets: &[String]) -> Self {
+    fn new(site: &str, io_layers: &crate::pulp::kit::IoLayers, extra_sets: &[String]) -> Self {
         FloorplanRecord {
             utilisation: FLOORPLAN_UTILISATION,
             aspect_ratio: FLOORPLAN_ASPECT_RATIO,
             core_margin_um: FLOORPLAN_CORE_MARGIN_UM,
             site: site.to_owned(),
-            io_layer: io_layer.to_owned(),
+            io_layers_horizontal: io_layers.horizontal.clone(),
+            io_layers_vertical: io_layers.vertical.clone(),
             extra_sets: extra_sets.to_vec(),
         }
     }
@@ -376,7 +378,8 @@ fn back_steps(sdc: &Path, fp: &FloorplanRecord) -> Result<String> {
                 "aspect_ratio": fp.aspect_ratio,
                 "core_margin_um": fp.core_margin_um,
                 "site": fp.site,
-                "io_layer": fp.io_layer,
+                "io_layers_horizontal": fp.io_layers_horizontal,
+                "io_layers_vertical": fp.io_layers_vertical,
             }),
             "place.global" => serde_json::json!({"init": "center"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
@@ -563,7 +566,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     std::fs::write(&sdc, text)?;
     let fp = FloorplanRecord::new(
         &env.stage_c_kit.site,
-        &env.stage_c_kit.io_layer,
+        &env.stage_c_kit.io_layers,
         &env.o.extra_sets,
     );
     std::fs::write(
@@ -1231,7 +1234,14 @@ mod tests {
     fn floorplan_init_gets_the_corpus_utilisation_and_the_kit_site_and_layer() {
         let text = back_steps(
             Path::new("/x/default.sdc"),
-            &FloorplanRecord::new("unithd", "met2", &[]),
+            &FloorplanRecord::new(
+                "unithd",
+                &crate::pulp::kit::IoLayers {
+                    horizontal: vec!["met3".into()],
+                    vertical: vec!["met2".into()],
+                },
+                &[],
+            ),
         )
         .unwrap();
         let floor = text
@@ -1242,7 +1252,14 @@ mod tests {
         assert!(floor.contains("aspect_ratio = 1.0"), "{floor}");
         assert!(floor.contains("core_margin_um = 5.0"), "{floor}");
         assert!(floor.contains(r#"site = "unithd""#), "{floor}");
-        assert!(floor.contains(r#"io_layer = "met2""#), "{floor}");
+        assert!(
+            floor.contains(r#"io_layers_horizontal = ["met3"]"#),
+            "{floor}"
+        );
+        assert!(
+            floor.contains(r#"io_layers_vertical = ["met2"]"#),
+            "{floor}"
+        );
         let global = text
             .split("[[step]]")
             .find(|s| s.contains("place.global"))
@@ -1720,7 +1737,14 @@ mod tests {
     /// The flow text takes the floorplan from the record, which is what `ref-pnr` reads.
     #[test]
     fn the_floorplan_record_is_what_floorplan_init_gets() {
-        let mut fp = FloorplanRecord::new("unithd", "met2", &["a=1".to_owned()]);
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &["a=1".to_owned()],
+        );
         fp.utilisation = 0.7;
         let text = back_steps(Path::new("/x/s.sdc"), &fp).unwrap();
         assert!(text.contains("utilisation = 0.7"), "{text}");

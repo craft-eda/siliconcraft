@@ -11,7 +11,7 @@ Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a
 ## Invariants
 
 - `init` reads a snapshot and returns a plan or one diagnostic. Every check runs before a plan exists, so a failure leaves nothing to undo.
-- Utilisation, aspect ratio and margin have no default: no published default exists, so the caller states them. The pin rules (`io_edge`, `io_min_spacing_tracks`, `io_corner_keepout_um`) take the defaults of `sc-pins`, each reported as the note `PIN0001`; `init` computes no slot, layer or keep-out itself.
+- Utilisation, aspect ratio and margin have no default: no published default exists, so the caller states them. The pin layer lists have no default either; the other pin rules (`io_edge`, `io_min_spacing_tracks`, `io_corner_keepout_um`) take the defaults of `sc-pins`, each reported as the note `PIN0001`; `init` computes no slot, layer or keep-out itself.
 - Area is exact integer arithmetic on master sizes in DBU squared; only the core size goes through `f64`.
 - Row orientation alternates `N`, `FS` from the bottom row. I/O pins take the slots of `sc_pins::PinRules::spread` on the die (or the core), evenly in port ID order.
 - `macros: Option<MacroMode>` has no default: `None` makes a block instance `FLP0005`. `Movable` adds the block area to the core area; `Fixed` also packs the blocks in shelves along the bottom edge (`FLP0016` when one does not fit). `FLP0017` is the note for abstract estimated block views. `FLP0018` is an instance of a module whose definition is kept (`design.keep`); `FLP0006` is any other module instance, and the answer is `design.flatten`.
@@ -28,4 +28,4 @@ Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a
 
 - Do not widen a code to cover a new case; add a code and a test that raises it.
 - A pin may sit on the `hi` edge of the die or core, which `Rect` excludes; the plan stores points, not rectangles, so this is intended. Its shape reaches into the boundary.
-- `FLP0015` is retired and never reused.
+- `FLP0003`, `FLP0011` and `FLP0015` are retired and never reused.

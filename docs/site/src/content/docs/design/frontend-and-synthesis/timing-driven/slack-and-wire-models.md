@@ -80,7 +80,7 @@ The provider is within one full timer update; the reads cost a few milliseconds.
 
 `trial_placement` in `sc-app` (the query `place.trial` reports one) does three things:
 
-1. A floorplan of the whole hierarchy. `sc_floorplan::init_flat` sums the leaf cell areas of every module the top module reaches (the hierarchy must have one instance per module, as `design.uniquify` makes it, `FLP0044`) and plans die, core, rows and I/O pins from `synth.wire.utilisation`, `synth.wire.aspect_ratio` and `synth.wire.margin_um`, on `synth.wire.site` and `synth.wire.io_layer`. Blocks are movable macros.
+1. A floorplan of the whole hierarchy. `sc_floorplan::init_flat` sums the leaf cell areas of every module the top module reaches (the hierarchy must have one instance per module, as `design.uniquify` makes it, `FLP0044`) and plans die, core, rows and I/O pins from `synth.wire.utilisation`, `synth.wire.aspect_ratio` and `synth.wire.margin_um`, on `synth.wire.site`, with the I/O pin layers `synth.wire.io_layers_horizontal` and `synth.wire.io_layers_vertical` and the other pin rules at their defaults (see [Floorplan init](/design/floorplan/floorplan-init/)). Blocks are movable macros.
 2. The electrostatic global placement solver of `place.global` [@eplace15] with the coarse stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell`; every other knob is that of `place.global` and `place.mlg`. A design with movable macros takes the same stop for its second phase (`place.global.cgp_overflow_stop`), and the budget bounds the iterations of both phases together (the filler phase and macro legalisation run outside it). Positions are rounded to database units and not legalised.
 3. A Steiner tree and an RC tree per net, as the timer's steiner wire model builds them [@alpert07; @alpert08].
 
@@ -94,7 +94,8 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 | `synth.wire.aspect_ratio` | 1.0 | proposed |
 | `synth.wire.margin_um` | 5.0 | proposed |
 | `synth.wire.site` | none: the only CORE site (`FLP0002` with several) | a list of at most one name (`SYN0708`) |
-| `synth.wire.io_layer` | none: `FLP0003`, which lists the routing layers | a list of at most one name |
+| `synth.wire.io_layers_horizontal` | none: `PIN0005` | the layers of the left and right edges, each horizontal (`PIN0002`) |
+| `synth.wire.io_layers_vertical` | none: `PIN0005` | the layers of the bottom and top edges, each vertical (`PIN0002`) |
 | `synth.wire.overflow_stop` | 0.3 | proposed: X-TRIAL below |
 | `synth.wire.work_per_cell` | 6000 solver work units per cell | measured: [Work budget](#work-budget) below, 2.0 times the largest need; reaching the budget above the stop is the note `PLC0408` |
 | `synth.wire.refresh_share` | 0.1 | proposed, not measured |

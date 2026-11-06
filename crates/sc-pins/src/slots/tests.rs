@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use sc_core::id::LayerId;
+
 use super::*;
 
 fn p(x: i32, y: i32) -> Point {
@@ -16,6 +18,7 @@ fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 /// Pitch 10 from offset 0, width 4, no keep-out.
 fn plain(pitch: i64, keepout: i64) -> EdgeLayer {
     EdgeLayer {
+        layer: LayerId::new(0),
         pitch,
         offset: 0,
         width: 4,
@@ -25,8 +28,8 @@ fn plain(pitch: i64, keepout: i64) -> EdgeLayer {
 
 fn rules(min_tracks: i64, keepout: i64) -> SlotRules {
     SlotRules {
-        bottom_top: plain(10, keepout),
-        left_right: plain(20, keepout),
+        vertical: vec![plain(10, keepout)],
+        horizontal: vec![plain(20, keepout)],
         min_tracks,
     }
 }
@@ -113,7 +116,7 @@ fn the_corner_keep_out_drops_whole_slots_at_each_end() {
 #[test]
 fn a_track_offset_moves_every_slot() {
     let mut r = rules(1, 0);
-    r.bottom_top.offset = 5;
+    r.vertical[0].offset = 5;
     let b = rect(0, 0, 30, 40);
     let bottom: Vec<Point> = all(b, &r)
         .into_iter()
@@ -130,18 +133,20 @@ fn a_track_offset_moves_every_slot() {
 #[test]
 fn the_sky130_die_gives_the_reference_end_slots() {
     let r = SlotRules {
-        bottom_top: EdgeLayer {
+        vertical: vec![EdgeLayer {
+            layer: LayerId::new(0),
             pitch: 460,
             offset: 230,
             width: 140,
             keepout: 1000,
-        },
-        left_right: EdgeLayer {
+        }],
+        horizontal: vec![EdgeLayer {
+            layer: LayerId::new(1),
             pitch: 680,
             offset: 340,
             width: 300,
             keepout: 1000,
-        },
+        }],
         min_tracks: 2,
     };
     let b = rect(0, 0, 496_795, 496_795);
@@ -177,8 +182,8 @@ fn an_edge_too_short_for_a_slot_has_none() {
     // A 30 by 30 boundary with keep-out 20 on step 10: index 1 + 2 = 3 to 2 - 2 = 0, none.
     let b = rect(0, 0, 30, 30);
     let r = SlotRules {
-        bottom_top: plain(10, 20),
-        left_right: plain(10, 20),
+        vertical: vec![plain(10, 20)],
+        horizontal: vec![plain(10, 20)],
         min_tracks: 1,
     };
     assert_eq!(slot_counts(b, &r), [0, 0, 0, 0]);
@@ -191,13 +196,14 @@ fn an_odd_width_rounds_the_half_width_up() {
     // Width 21: half 11, as the reference rounds it. x from ceil(11 / 10) = 2 to
     // floor((60 - 11) / 10) = 4.
     let r = SlotRules {
-        bottom_top: EdgeLayer {
+        vertical: vec![EdgeLayer {
+            layer: LayerId::new(0),
             pitch: 10,
             offset: 0,
             width: 21,
             keepout: 0,
-        },
-        left_right: plain(20, 0),
+        }],
+        horizontal: vec![plain(20, 0)],
         min_tracks: 1,
     };
     let b = rect(0, 0, 60, 80);
@@ -215,4 +221,102 @@ fn pin_shapes_reach_into_the_boundary() {
     assert_eq!(pin_shape(Edge::Top, 5), rect(-2, -5, 3, 0));
     assert_eq!(pin_shape(Edge::Left, 5), rect(0, -2, 5, 3));
     assert_eq!(pin_shape(Edge::Right, 5), rect(-5, -2, 0, 3));
+}
+
+fn on(layer: u32, pitch: i64, offset: i64) -> EdgeLayer {
+    EdgeLayer {
+        layer: LayerId::new(layer),
+        pitch,
+        offset,
+        width: 4,
+        keepout: 0,
+    }
+}
+
+#[test]
+fn an_edge_takes_the_union_of_its_layers_each_slot_with_its_layer() {
+    // Bottom and top: layer 1 on 10, 20, 30, 40, 50 and layer 3 (pitch 20 from 5) on 5, 25 and
+    // 45. Left and right: layer 0 only, y on 20, 40, 60.
+    let r = SlotRules {
+        vertical: vec![on(1, 10, 0), on(3, 20, 5)],
+        horizontal: vec![on(0, 20, 0)],
+        min_tracks: 1,
+    };
+    let g = SlotGrid::new(rect(0, 0, 60, 80), &r);
+    let bottom: Vec<(i32, u32)> = g
+        .iter()
+        .filter(|s| s.edge == Edge::Bottom)
+        .map(|s| (s.at.x, s.layer.raw()))
+        .collect();
+    assert_eq!(
+        bottom,
+        [
+            (5, 3),
+            (10, 1),
+            (20, 1),
+            (25, 3),
+            (30, 1),
+            (40, 1),
+            (45, 3),
+            (50, 1)
+        ]
+    );
+    // The top edge runs the other way over the same positions.
+    let top: Vec<(i32, u32)> = g
+        .iter()
+        .filter(|s| s.edge == Edge::Top)
+        .map(|s| (s.at.x, s.layer.raw()))
+        .collect();
+    let mut back = bottom.clone();
+    back.reverse();
+    assert_eq!(top, back);
+    assert_eq!(
+        (g.count(Edge::Bottom), g.count(Edge::Right), g.len()),
+        (8, 3, 22)
+    );
+    assert!(
+        g.iter()
+            .filter(|s| !s.edge.along_x())
+            .all(|s| s.layer.raw() == 0)
+    );
+}
+
+#[test]
+fn two_layers_may_share_a_position_and_the_list_order_breaks_the_tie() {
+    // Both layers have a track at 20 and 40: each keeps its slot, the first listed first. The
+    // spacing holds per layer: layer 2 with two tracks of 10 has 20 and 40 only.
+    let r = SlotRules {
+        vertical: vec![on(2, 10, 0), on(1, 10, 0)],
+        horizontal: vec![on(0, 20, 0)],
+        min_tracks: 2,
+    };
+    let g = SlotGrid::new(rect(0, 0, 60, 80), &r);
+    let bottom: Vec<(i32, u32)> = g
+        .iter()
+        .filter(|s| s.edge == Edge::Bottom)
+        .map(|s| (s.at.x, s.layer.raw()))
+        .collect();
+    assert_eq!(bottom, [(20, 2), (20, 1), (40, 2), (40, 1)]);
+}
+
+#[test]
+fn each_layer_has_its_own_keep_out() {
+    // Layer 1 keeps 15 DBU (2 slots of 10) off each corner, layer 3 none.
+    let mut a = on(1, 10, 0);
+    a.keepout = 15;
+    let r = SlotRules {
+        vertical: vec![a, on(3, 10, 5)],
+        horizontal: vec![on(0, 20, 0)],
+        min_tracks: 1,
+    };
+    let g = SlotGrid::new(rect(0, 0, 60, 80), &r);
+    let bottom: Vec<(i32, u32)> = g
+        .iter()
+        .filter(|s| s.edge == Edge::Bottom)
+        .map(|s| (s.at.x, s.layer.raw()))
+        .collect();
+    assert_eq!(
+        bottom,
+        [(5, 3), (15, 3), (25, 3), (30, 1), (35, 3), (45, 3), (55, 3)]
+    );
 }

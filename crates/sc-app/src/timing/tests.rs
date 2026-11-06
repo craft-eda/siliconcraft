@@ -663,7 +663,7 @@ fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
             "floorplan.init",
             &mut ctx,
             json!({"utilisation": 0.1, "aspect_ratio": 1.0, "core_margin_um": 2.0,
-                   "site": "unithd", "io_layer": "met2"}),
+                   "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"]}),
         )
         .unwrap();
         run(reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
@@ -889,7 +889,7 @@ fn write_spef_without_placed_fails_contract() {
                params = { files = [\"a.sdc\"] }\n\n";
     let place = "[[step]]\npath = \"fp\"\ncommand = \"floorplan.init\"\n\
                  params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, \
-                 io_layer = \"met2\" }\n\n\
+                 io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"] }\n\n\
                  [[step]]\npath = \"gp\"\ncommand = \"place.global\"\n\
                  params = { init = \"center\" }\n\n";
     let spef = "[[step]]\npath = \"spef\"\ncommand = \"timing.write_spef\"\n\
@@ -942,7 +942,7 @@ fn move_invalidates_parasitics() {
                 params = { files = [\"a.sdc\"] }\n\n\
                 [[step]]\npath = \"fp\"\ncommand = \"floorplan.init\"\n\
                 params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, \
-                io_layer = \"met2\" }\n\n\
+                io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"] }\n\n\
                 [[step]]\npath = \"gp\"\ncommand = \"place.global\"\n\
                 params = { init = \"center\" }\n\n\
                 [[step]]\npath = \"lg\"\ncommand = \"place.legalize\"\n\
@@ -955,7 +955,7 @@ fn move_invalidates_parasitics() {
         ("place.detailed", "{}"),
         (
             "floorplan.init",
-            "{ utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, io_layer = \"met2\" }",
+            "{ utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"] }",
         ),
     ] {
         let text =

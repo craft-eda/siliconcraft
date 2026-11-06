@@ -156,7 +156,7 @@ fn session(
             "aspect_ratio": 1.0,
             "core_margin_um": 2.0,
             "site": "unithd",
-            "io_layer": "met2",
+            "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
         }),
     )
     .unwrap();

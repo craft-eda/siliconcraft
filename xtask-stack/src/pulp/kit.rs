@@ -73,9 +73,14 @@ pub(crate) struct KitEntry {
     /// The row site of the trial placement of stage C (`synth.wire.site`).
     #[serde(default)]
     pub site: Option<String>,
-    /// The layer of the I/O pins of that trial placement (`synth.wire.io_layer`).
+    /// The I/O pin layers of the left and right edges of that trial placement
+    /// (`synth.wire.io_layers_horizontal`), the `IO_PLACER_H` of the reference platform.
     #[serde(default)]
-    pub io_layer: Option<String>,
+    pub io_layers_horizontal: Vec<String>,
+    /// The I/O pin layers of the bottom and top edges (`synth.wire.io_layers_vertical`), the
+    /// `IO_PLACER_V` of the reference platform.
+    #[serde(default)]
+    pub io_layers_vertical: Vec<String>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -121,14 +126,40 @@ struct KitTable {
     kit: BTreeMap<String, KitEntry>,
 }
 
+/// The I/O pin layers of a kit: those of the left and right edges (horizontal) and of the
+/// bottom and top edges (vertical).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct IoLayers {
+    pub horizontal: Vec<String>,
+    pub vertical: Vec<String>,
+}
+
+impl IoLayers {
+    /// The two lists of a kit entry; an empty list is an error (no silent default).
+    pub(crate) fn of(kit: &str, horizontal: &[String], vertical: &[String]) -> Result<IoLayers> {
+        for (name, list) in [
+            ("io_layers_horizontal", horizontal),
+            ("io_layers_vertical", vertical),
+        ] {
+            if list.is_empty() {
+                bail!("{CONFIG}: kit `{kit}` has no `{name}`");
+            }
+        }
+        Ok(IoLayers {
+            horizontal: horizontal.to_vec(),
+            vertical: vertical.to_vec(),
+        })
+    }
+}
+
 /// The knobs of stage C that depend on the kit: the buffers it may insert, the site and the
-/// I/O pin layer of its trial placement, and the routing layers of the wire estimate of signal
+/// I/O pin layers of its trial placement, and the routing layers of the wire estimate of signal
 /// nets.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StageCKit {
     pub buffers: Vec<String>,
     pub site: String,
-    pub io_layer: String,
+    pub io_layers: IoLayers,
     /// `wire.signal_layer_range`: none (every routing layer, the knob is not set) or the
     /// lowest and the highest layer.
     pub signal_layer_range: Vec<String>,
@@ -143,7 +174,7 @@ impl StageCKit {
         kit: &str,
         buffers: &[String],
         site: Option<&str>,
-        io_layer: Option<&str>,
+        io_layers: IoLayers,
     ) -> Result<StageCKit> {
         let miss = |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for stage C");
         if buffers.is_empty() {
@@ -152,7 +183,7 @@ impl StageCKit {
         Ok(StageCKit {
             buffers: buffers.to_vec(),
             site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
-            io_layer: io_layer.ok_or_else(|| miss("`io_layer`"))?.to_owned(),
+            io_layers,
             signal_layer_range: Vec::new(),
             reference: None,
         })
@@ -178,8 +209,12 @@ impl StageCKit {
             serde_json::to_string(&[&self.site])?,
         ));
         out.extend(one(
-            "synth.wire.io_layer",
-            serde_json::to_string(&[&self.io_layer])?,
+            "synth.wire.io_layers_horizontal",
+            serde_json::to_string(&self.io_layers.horizontal)?,
+        ));
+        out.extend(one(
+            "synth.wire.io_layers_vertical",
+            serde_json::to_string(&self.io_layers.vertical)?,
         ));
         if !self.signal_layer_range.is_empty() {
             out.extend(one(
@@ -248,7 +283,11 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                         "sky130_hd",
                         &lib.buffers,
                         lib.site.as_deref(),
-                        lib.io_layer.as_deref(),
+                        IoLayers::of(
+                            "sky130_hd",
+                            &lib.io_layers_horizontal,
+                            &lib.io_layers_vertical,
+                        )?,
                     )?
                 },
             })
@@ -285,7 +324,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                         "asap7",
                         &e.buffers,
                         e.site.as_deref(),
-                        e.io_layer.as_deref(),
+                        IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical)?,
                     )?
                 },
                 dont_use: e.dont_use,
@@ -490,10 +529,23 @@ mod tests {
             "sky130_hd",
             &lib.buffers,
             lib.site.as_deref(),
-            lib.io_layer.as_deref(),
+            IoLayers::of(
+                "sky130_hd",
+                &lib.io_layers_horizontal,
+                &lib.io_layers_vertical,
+            )
+            .unwrap(),
         )
         .unwrap();
-        assert_eq!((c.site.as_str(), c.io_layer.as_str()), ("unithd", "met2"));
+        // The pin layers of the reference platform: `IO_PLACER_H = met3`, `IO_PLACER_V = met2`.
+        assert_eq!(c.site.as_str(), "unithd");
+        assert_eq!(
+            (
+                c.io_layers.horizontal.as_slice(),
+                c.io_layers.vertical.as_slice()
+            ),
+            (&["met3".to_owned()][..], &["met2".to_owned()][..])
+        );
         assert_eq!(c.buffers.len(), 7);
         let sets = c.sets().unwrap();
         assert_eq!(
@@ -501,20 +553,30 @@ mod tests {
             r#"opt.buffers=["sky130_fd_sc_hd__buf_1","sky130_fd_sc_hd__buf_2","sky130_fd_sc_hd__buf_4","sky130_fd_sc_hd__buf_6","sky130_fd_sc_hd__buf_8","sky130_fd_sc_hd__buf_12","sky130_fd_sc_hd__buf_16"]"#
         );
         assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
-        assert_eq!(sets[5], r#"synth.wire.io_layer=["met2"]"#);
+        assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
+        assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2"]"#);
         // The tech LEF gives the RC of every routing layer: no range, every layer in use.
         assert_eq!(c.signal_layer_range, Vec::<String>::new());
-        assert_eq!(sets.len(), 6, "{sets:?}");
+        assert_eq!(sets.len(), 8, "{sets:?}");
     }
 
     #[test]
     fn a_kit_without_stage_c_data_is_refused() {
-        let err = StageCKit::new("k", &[], Some("s"), Some("l")).unwrap_err();
+        let l = || IoLayers::of("k", &["h".into()], &["v".into()]).unwrap();
+        let err = StageCKit::new("k", &[], Some("s"), l()).unwrap_err();
         assert!(format!("{err}").contains("no `buffers`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], None, Some("l")).unwrap_err();
+        let err = StageCKit::new("k", &["b".into()], None, l()).unwrap_err();
         assert!(format!("{err}").contains("no `site`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], Some("s"), None).unwrap_err();
-        assert!(format!("{err}").contains("no `io_layer`"), "{err}");
+        let err = IoLayers::of("k", &[], &["v".into()]).unwrap_err();
+        assert!(
+            format!("{err}").contains("no `io_layers_horizontal`"),
+            "{err}"
+        );
+        let err = IoLayers::of("k", &["h".into()], &[]).unwrap_err();
+        assert!(
+            format!("{err}").contains("no `io_layers_vertical`"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -530,12 +592,17 @@ mod tests {
             "asap7",
             &e.buffers,
             e.site.as_deref(),
-            e.io_layer.as_deref(),
+            IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
         )
         .unwrap();
+        // The pin layers of the reference platform: `IO_PLACER_H = M4`, `IO_PLACER_V = M5`.
+        assert_eq!(c.site.as_str(), "asap7sc7p5t");
         assert_eq!(
-            (c.site.as_str(), c.io_layer.as_str()),
-            ("asap7sc7p5t", "M4")
+            (
+                c.io_layers.horizontal.as_slice(),
+                c.io_layers.vertical.as_slice()
+            ),
+            (&["M4".to_owned()][..], &["M5".to_owned()][..])
         );
         assert!(
             c.buffers
@@ -569,7 +636,7 @@ mod tests {
         };
         let sets = c.sets().unwrap();
         assert_eq!(
-            &sets[6..],
+            &sets[8..],
             ["--set", r#"wire.signal_layer_range=["M1","M9"]"#]
         );
         assert_eq!(rc_range(&[], &stack).unwrap(), Vec::<String>::new());

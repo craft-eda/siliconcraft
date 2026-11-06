@@ -79,7 +79,12 @@ pub(super) fn setup_with(
     );
     set(
         &mut c,
-        "synth.wire.io_layer",
+        "synth.wire.io_layers_horizontal",
+        KnobValue::List(vec!["met3".into()]),
+    );
+    set(
+        &mut c,
+        "synth.wire.io_layers_vertical",
         KnobValue::List(vec!["met2".into()]),
     );
     set(&mut c, "timing.hfn.threshold", KnobValue::Int(threshold));
@@ -214,12 +219,13 @@ fn an_empty_buffer_list_is_opt0001_and_leaves_the_epoch() {
 fn a_failed_trial_leaves_the_epoch() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup(dir.path(), &upward(1200), 1000);
-    c.env
-        .knobs
-        .insert("synth.wire.io_layer".into(), KnobValue::List(Vec::new()));
+    c.env.knobs.insert(
+        "synth.wire.io_layers_vertical".into(),
+        KnobValue::List(Vec::new()),
+    );
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "FLP0003", "{}", e.message);
+    assert_eq!(e.code().as_str(), "PIN0005", "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, before);
 }
 

@@ -110,8 +110,11 @@ pub fn trial_placement(
         aspect_ratio: k.aspect_ratio,
         core_margin_um: k.margin_um,
         site: one_name(&k.site, "site")?,
-        io_layer: one_name(&k.io_layer, "io_layer")?.unwrap_or_default(),
-        pins: PinRequest::default(),
+        pins: PinRequest {
+            horizontal: k.io_layers_horizontal.clone(),
+            vertical: k.io_layers_vertical.clone(),
+            ..PinRequest::default()
+        },
         macros: Some(MacroMode::Movable),
     };
     let _trial = env.live.phase("trial");
@@ -215,15 +218,16 @@ impl Command<Ctx> for PlaceTrialCmd {
             &[],
         )
         .with_description(
-            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layer`) and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell` per cell, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
-            The design needs a library set and, when it has module instances, one instance per module (`design.uniquify`, `FLP0044`). Blocks are placed as movable macros. The I/O pins follow the pin rules of `floorplan.init` with every default (die edge, `synth.wire.io_layer` and the next routing layer above it, two tracks, corner keep-out), each default with the note `PIN0001`. An empty `synth.wire.io_layer` is `FLP0003`, which lists the routing layers; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
+            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`) and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell` per cell, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
+            The design needs a library set and, when it has module instances, one instance per module (`design.uniquify`, `FLP0044`). Blocks are placed as movable macros. The I/O pins follow the pin rules of `floorplan.init` with every default (die edge, two tracks, corner keep-out), each default with the note `PIN0001`. An empty layer list is `PIN0005`; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
             The output has the instances placed, the iterations, the work units charged, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
         )
         .with_examples(const { &[Example::flow(
             "Place a small design coarsely without committing it",
             r#"[knobs]
 "synth.wire.site" = ["unithd"]
-"synth.wire.io_layer" = ["met2"]
+"synth.wire.io_layers_horizontal" = ["met3"]
+"synth.wire.io_layers_vertical" = ["met2"]
 
 [[step]]
 path = "load"
@@ -242,7 +246,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.global", "floorplan.init"])
-        .with_diagnostics(&["FLP0002", "FLP0003", "FLP0044", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["FLP0002", "FLP0044", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PIN0005", "PIN0006", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])
         .with_optional_phases(&["density", "global", "mlg", "filler", "cgp"])
         .with_progress(&[

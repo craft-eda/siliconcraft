@@ -145,7 +145,8 @@ impl Command<Ctx> for BufferCmd {
             "Buffer the nets of two or more sinks of a small netlist",
             r#"[knobs]
 "synth.wire.site" = ["unithd"]
-"synth.wire.io_layer" = ["met2"]
+"synth.wire.io_layers_horizontal" = ["met3"]
+"synth.wire.io_layers_vertical" = ["met2"]
 "timing.hfn.threshold" = 2
 
 [[step]]

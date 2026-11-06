@@ -1,5 +1,5 @@
-//! I/O pin geometry shared by the steps that place pins: the pin rules (boundary, a layer per
-//! edge direction, minimum spacing in tracks, corner keep-out) with their published defaults,
+//! I/O pin geometry shared by the steps that place pins: the pin rules (the layers of each
+//! edge direction, the boundary, minimum spacing in tracks, corner keep-out) with their published defaults,
 //! and the slot grid they give on a boundary.
 //!
 //! [`resolve`] turns the request of a step and the library layers into [`PinRules`];
@@ -14,6 +14,6 @@ pub mod slots;
 pub use codes::CODES;
 pub use rules::{
     DEFAULT_CORNER_KEEPOUT_MAX_UM, DEFAULT_CORNER_KEEPOUT_TRACKS, DEFAULT_MIN_SPACING_TRACKS,
-    PinBoundary, PinLayers, PinRequest, PinRules, layer_pair, resolve,
+    PinBoundary, PinRequest, PinRules, resolve,
 };
 pub use slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, pin_shape};

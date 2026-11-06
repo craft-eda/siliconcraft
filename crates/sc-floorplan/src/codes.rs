@@ -6,8 +6,8 @@ use sc_api::diag::{Code, CodeInfo};
 pub const BAD_PARAM: Code = Code::error("FLP0001");
 /// The site cannot be chosen.
 pub const SITE: Code = Code::error("FLP0002");
-/// The I/O layer is not a routing layer of the library.
-pub const IO_LAYER: Code = Code::error("FLP0003");
+// `FLP0003` (the I/O layer is not a routing layer) is retired and never reused: the pin layer
+// lists are checked by `sc-pins` (`PIN0006`).
 /// The design already has a die, rows or I/O pins.
 pub const EXISTING: Code = Code::error("FLP0004");
 /// The design has an instance of a master that is not a row-based standard cell.
@@ -22,8 +22,8 @@ pub const TOO_LARGE: Code = Code::error("FLP0008");
 pub const NO_LIBRARY: Code = Code::error("FLP0009");
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("FLP0010");
-/// Two I/O pins land on the same point.
-pub const PIN_COLLISION: Code = Code::error("FLP0011");
+// `FLP0011` (two I/O pins land on the same point) is retired and never reused: a layer serves
+// edges of one direction only, so the slots of one layer never meet.
 /// The core has more rows than the cap.
 pub const TOO_MANY_ROWS: Code = Code::error("FLP0012");
 /// The site has no positive size.
@@ -106,11 +106,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Rows need one site of class CORE. Without a `site` parameter the library set must have exactly one such site; with one, the name must be one of them. The message lists the candidates. Name the site in the `site` parameter. Severity: error.",
     },
     CodeInfo {
-        code: IO_LAYER,
-        summary: "the I/O layer is not a routing layer of the library",
-        explanation: "The `io_layer` parameter must name a routing layer of the loaded library set. The message lists the routing layers. Severity: error.",
-    },
-    CodeInfo {
         code: EXISTING,
         summary: "the design already has a floorplan",
         explanation: "The design has a die area, placement rows or I/O pins. The command does not overwrite them. Remove them first or skip the step. Severity: error.",
@@ -144,11 +139,6 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_TOP,
         summary: "the design has no top module",
         explanation: "The I/O pins belong to the ports of the top module. Load a netlist first. Severity: error.",
-    },
-    CodeInfo {
-        code: PIN_COLLISION,
-        summary: "two I/O pins land on the same point",
-        explanation: "Two ports have the same pin location. Slots of two edges can meet only at a corner, with a pin layer of width 0 and no corner keep-out. Give the layer a width or set `io_corner_keepout_um` above 0. Severity: error.",
     },
     CodeInfo {
         code: TOO_MANY_ROWS,

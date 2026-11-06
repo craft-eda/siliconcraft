@@ -284,8 +284,8 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
 /// The files and floorplan data of one technology kit: the tech LEF, the cell LEFs, the
 /// Liberty files, the row site and the I/O pin layers.
 struct KitFiles {
-    /// `(horizontal, vertical)` of `place_pins`, from the tech LEF.
-    pin_layers: (String, String),
+    /// `(horizontal, vertical)` pin layers of `place_pins`, from the kit data.
+    pin_layers: (Vec<String>, Vec<String>),
     tech_lef: PathBuf,
     cell_lefs: Vec<PathBuf>,
     libertys: Vec<PathBuf>,
@@ -333,14 +333,15 @@ fn sky130_files(root: &Path, netlist_text: &str) -> Result<KitFiles> {
         .site
         .clone()
         .with_context(|| format!("{CONFIG}: library `sky130_hd` has no `site`"))?;
-    let io_layer = lib
-        .io_layer
-        .clone()
-        .with_context(|| format!("{CONFIG}: library `sky130_hd` has no `io_layer`"))?;
+    let io = crate::pulp::kit::IoLayers::of(
+        "sky130_hd",
+        &lib.io_layers_horizontal,
+        &lib.io_layers_vertical,
+    )?;
     let lefs = crate::timing::lefs(&hd, netlist_text);
     let (tech, cells) = lefs.split_first().context("no LEF to read")?;
     let tech_lef = PathBuf::from(tech);
-    let pin_layers = tech_pin_layers(&tech_lef, &io_layer)?;
+    let pin_layers = (io.horizontal, io.vertical);
     Ok(KitFiles {
         pin_layers,
         tech_lef,
@@ -361,12 +362,10 @@ fn asap7_files(root: &Path) -> Result<KitFiles> {
         .site
         .clone()
         .with_context(|| format!("{CONFIG}: kit `asap7` has no `site`"))?;
-    let io_layer = e
-        .io_layer
-        .clone()
-        .with_context(|| format!("{CONFIG}: kit `asap7` has no `io_layer`"))?;
+    let io =
+        crate::pulp::kit::IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical)?;
     let tech_lef = dir.join(&e.tech_lef);
-    let pin_layers = tech_pin_layers(&tech_lef, &io_layer)?;
+    let pin_layers = (io.horizontal, io.vertical);
     Ok(KitFiles {
         pin_layers,
         tech_lef,
@@ -437,57 +436,6 @@ fn export_script(odb: &Path, def: &Path, tag: &str) -> String {
     t
 }
 
-/// [`pin_layers`] of the tech LEF file.
-fn tech_pin_layers(tech_lef: &Path, io_layer: &str) -> Result<(String, String)> {
-    let text = std::fs::read_to_string(tech_lef)
-        .with_context(|| format!("cannot read {}", tech_lef.display()))?;
-    pin_layers(&text, io_layer).with_context(|| tech_lef.display().to_string())
-}
-
-/// The `(horizontal, vertical)` layers of `place_pins` \[@openroad-ppl\], from the routing
-/// layers of the tech LEF text: the kit data has one `io_layer`, whose preferred direction the
-/// LEF gives, and the other direction is the next routing layer above it, which must have the
-/// opposite direction. sky130: `met2` is vertical, so `(met3, met2)`; ASAP7: `M4` is horizontal,
-/// so `(M4, M5)`. A layer the LEF does not have, or a next layer with the same direction, is an
-/// error.
-fn pin_layers(tech_lef: &str, io_layer: &str) -> Result<(String, String)> {
-    let mut layers: Vec<(String, String)> = Vec::new();
-    let (mut name, mut routing) = (None::<String>, false);
-    for line in tech_lef.lines() {
-        let w: Vec<&str> = line
-            .trim()
-            .trim_end_matches(';')
-            .split_whitespace()
-            .collect();
-        match w.as_slice() {
-            ["LAYER", n] => (name, routing) = (Some((*n).to_owned()), false),
-            ["TYPE", "ROUTING"] => routing = true,
-            ["DIRECTION", d] if routing => {
-                if let Some(n) = &name {
-                    layers.push((n.clone(), (*d).to_owned()));
-                }
-            }
-            _ => {}
-        }
-    }
-    let at = layers
-        .iter()
-        .position(|(n, _)| n == io_layer)
-        .with_context(|| format!("tech LEF has no routing layer `{io_layer}`"))?;
-    let (_, dir) = &layers[at];
-    let (next, next_dir) = layers
-        .get(at + 1)
-        .with_context(|| format!("no routing layer above `{io_layer}` in the tech LEF"))?;
-    if next_dir == dir {
-        bail!("layers `{io_layer}` and `{next}` are both {dir} in the tech LEF");
-    }
-    match dir.as_str() {
-        "HORIZONTAL" => Ok((io_layer.to_owned(), next.clone())),
-        "VERTICAL" => Ok((next.clone(), io_layer.to_owned())),
-        d => bail!("layer `{io_layer}` has direction {d}"),
-    }
-}
-
 /// The tools the Makefile runs, as `config.mk` names them.
 struct Tools {
     openroad: PathBuf,
@@ -503,7 +451,7 @@ struct DesignConfig {
     sdc: PathBuf,
     utilisation: f64,
     floorplan: Floorplan,
-    pin_layers: (String, String),
+    pin_layers: (Vec<String>, Vec<String>),
     corner: Option<&'static str>,
     threads: u32,
     work_home: PathBuf,
@@ -544,13 +492,13 @@ impl DesignConfig {
             ),
             (
                 "IO_PLACER_H",
-                self.pin_layers.0.clone(),
-                "the horizontal pin layer of our floorplan",
+                self.pin_layers.0.join(" "),
+                "the horizontal pin layers of our floorplan",
             ),
             (
                 "IO_PLACER_V",
-                self.pin_layers.1.clone(),
-                "the vertical pin layer of our floorplan",
+                self.pin_layers.1.join(" "),
+                "the vertical pin layers of our floorplan",
             ),
         ];
         if let Some(c) = self.corner {
@@ -1144,7 +1092,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             );
         }
         files.site.clone_from(&r.site);
-        files.pin_layers = tech_pin_layers(&files.tech_lef, &r.io_layer)?;
+        files.pin_layers = (r.io_layers_horizontal.clone(), r.io_layers_vertical.clone());
         Setting {
             value: r.utilisation,
             given: true,
@@ -1431,7 +1379,7 @@ mod tests {
             cell_lefs: vec![PathBuf::from("a.lef"), PathBuf::from("b.lef")],
             libertys: vec![PathBuf::from("/k/hd.lib")],
             site: "unithd".to_owned(),
-            pin_layers: ("met3".to_owned(), "met2".to_owned()),
+            pin_layers: (vec!["met3".to_owned()], vec!["met2".to_owned()]),
         }
     }
 
@@ -1446,7 +1394,10 @@ mod tests {
                 aspect_ratio: 1.0,
                 core_space_um: 5.0,
             },
-            pin_layers: ("M4".to_owned(), "M5".to_owned()),
+            pin_layers: (
+                vec!["M4".to_owned()],
+                vec!["M5".to_owned(), "M7".to_owned()],
+            ),
             corner: kit.corner(),
             threads: 7,
             work_home: PathBuf::from("/o"),
@@ -1472,7 +1423,7 @@ mod tests {
             "export CORE_ASPECT_RATIO = 1\n",
             "export CORE_MARGIN = 5\n",
             "export IO_PLACER_H = M4\n",
-            "export IO_PLACER_V = M5\n",
+            "export IO_PLACER_V = M5 M7\n",
             "export CORNER = TC\n",
             "export GPL_KEEP_OVERFLOW = 0\n",
             "export NUM_CORES = 7\n",
@@ -1770,36 +1721,6 @@ mod tests {
         assert_eq!(parse_metric(log, "sc"), None);
     }
 
-    const LEF: &str = "LAYER M3\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M3\n\
-        LAYER V3\n  TYPE CUT ;\nEND V3\n\
-        LAYER M4\n  TYPE ROUTING ;\n  DIRECTION HORIZONTAL ;\nEND M4\n\
-        LAYER M5\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M5\n\
-        LAYER M6\n  TYPE ROUTING ;\n  DIRECTION VERTICAL ;\nEND M6\n";
-
-    /// ASAP7's `M4` is horizontal and sky130's `met2` vertical, so the pair differs by kit. A
-    /// mutation that always returns `(next, io_layer)` fails the first assert.
-    #[test]
-    fn pin_layers_follow_the_direction_in_the_tech_lef() {
-        assert_eq!(
-            pin_layers(LEF, "M4").unwrap(),
-            ("M4".to_owned(), "M5".to_owned())
-        );
-        assert_eq!(
-            pin_layers(LEF, "M3").unwrap(),
-            ("M4".to_owned(), "M3".to_owned())
-        );
-    }
-
-    #[test]
-    fn pin_layers_refuse_a_missing_layer_and_two_layers_of_one_direction() {
-        let e = pin_layers(LEF, "M9").unwrap_err().to_string();
-        assert!(e.contains("no routing layer `M9`"), "{e}");
-        let e = pin_layers(LEF, "M5").unwrap_err().to_string();
-        assert!(e.contains("`M5` and `M6` are both VERTICAL"), "{e}");
-        let e = pin_layers(LEF, "M6").unwrap_err().to_string();
-        assert!(e.contains("no routing layer above `M6`"), "{e}");
-    }
-
     /// The default utilisation (0.5) is `50`, not a rounding artefact; proved by a mutation
     /// that scales to the wrong percentage (`* 10.0` instead of `* 100.0`) giving `5`.
     #[test]
@@ -1818,24 +1739,36 @@ mod tests {
     /// module needs; proved by a mutation that reads the wrong library key (`sky130` instead
     /// of `sky130_hd`), which would make this `unwrap` panic.
     #[test]
-    fn the_sky130_config_has_site_and_io_layer() {
+    fn the_sky130_config_has_site_and_io_layers() {
         let root = crate::xtask_dir().join("..");
         let text = std::fs::read_to_string(root.join(CONFIG)).unwrap();
         let cfg: Config = toml::from_str(&text).unwrap();
         let lib = &cfg.library["sky130_hd"];
         assert_eq!(lib.site.as_deref(), Some("unithd"));
-        assert_eq!(lib.io_layer.as_deref(), Some("met2"));
+        assert_eq!(
+            (
+                lib.io_layers_horizontal.as_slice(),
+                lib.io_layers_vertical.as_slice()
+            ),
+            (&["met3".to_owned()][..], &["met2".to_owned()][..])
+        );
     }
 
     /// The ASAP7 kit entry of the real configuration resolves to files under `SC_ASAP7`; proved
     /// by a mutation that reads the wrong kit name (`asap7sc7p5t` instead of `asap7`).
     #[test]
-    fn the_asap7_kit_has_site_and_io_layer() {
+    fn the_asap7_kit_has_site_and_io_layers() {
         let root = crate::xtask_dir().join("..");
         let text = std::fs::read_to_string(root.join(CONFIG)).unwrap();
         let e = crate::pulp::kit::entry(&text, "asap7").unwrap();
         assert_eq!(e.site.as_deref(), Some("asap7sc7p5t"));
-        assert_eq!(e.io_layer.as_deref(), Some("M4"));
+        assert_eq!(
+            (
+                e.io_layers_horizontal.as_slice(),
+                e.io_layers_vertical.as_slice()
+            ),
+            (&["M4".to_owned()][..], &["M5".to_owned()][..])
+        );
         assert_eq!(e.cell_lefs.len(), 1);
     }
 
@@ -1889,7 +1822,7 @@ mod tests {
         tmp
     }
 
-    const RECORD: &str = r#"{"utilisation":0.5,"aspect_ratio":1.0,"core_margin_um":5.0,"site":"unithd","io_layer":"met2","extra_sets":[]}"#;
+    const RECORD: &str = r#"{"utilisation":0.5,"aspect_ratio":1.0,"core_margin_um":5.0,"site":"unithd","io_layers_horizontal":["met3"],"io_layers_vertical":["met2"],"extra_sets":[]}"#;
 
     /// The shape comes from the corpus run's record; no record, or a floorplan knob among its
     /// sets, is refused.

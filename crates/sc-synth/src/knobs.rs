@@ -74,10 +74,13 @@ sc_api::knobs! {
         /// takes the only CORE site of the library set; with several the trial stops with
         /// `FLP0002` and names them.
         site: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
-        /// The routing layer of the trial I/O pins, none or one name. There is no default that
-        /// suits every technology: none stops the trial with `FLP0003`, which lists the routing
-        /// layers.
-        io_layer: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The routing layers of the trial I/O pins on the left and right edges, each with a
+        /// horizontal preferred direction. There is no default that suits every technology:
+        /// none stops the trial with `PIN0005`.
+        io_layers_horizontal: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The routing layers of the trial I/O pins on the bottom and top edges, each with a
+        /// vertical preferred direction. None stops the trial with `PIN0005`.
+        io_layers_vertical: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The density overflow at which the trial stops (`place.global.overflow_stop` of the
         /// trial). Proposed: coarse, set by the time and correlation of X-TRIAL.
         overflow_stop: f64 = 0.3, range(0.0, 1.0), proposed, experimental, semantic;

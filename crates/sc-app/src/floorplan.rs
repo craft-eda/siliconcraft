@@ -41,10 +41,12 @@ pub struct InitCmdParams {
     /// The row site. Required when the library set has more than one `CORE` site.
     #[serde(default)]
     pub site: Option<String>,
-    /// A routing layer of the I/O pins. A layer with vertical tracks serves the bottom and top
-    /// edges, a horizontal one the left and right edges; the other edges take the next routing
-    /// layer above it, which must have the other direction.
-    pub io_layer: String,
+    /// The routing layers of the I/O pins on the left and right edges, each with a horizontal
+    /// preferred direction; at least one.
+    pub io_layers_horizontal: Vec<String>,
+    /// The routing layers of the I/O pins on the bottom and top edges, each with a vertical
+    /// preferred direction; at least one.
+    pub io_layers_vertical: Vec<String>,
     /// The boundary of the I/O pins: `die` or `core`. Not given: `die` (note `PIN0001`).
     #[serde(default)]
     pub io_edge: Option<IoEdgeParam>,
@@ -122,12 +124,10 @@ pub struct Floorplan {
     pub sites_per_row: u32,
     /// The number of I/O pins, one per top port.
     pub io_pins: u32,
-    /// The `io_layer` parameter.
-    pub io_layer: String,
-    /// The layer of the I/O pins on the bottom and top edges.
-    pub io_layer_bottom_top: String,
-    /// The layer of the I/O pins on the left and right edges.
-    pub io_layer_left_right: String,
+    /// The layers of the I/O pins on the left and right edges.
+    pub io_layers_horizontal: Vec<String>,
+    /// The layers of the I/O pins on the bottom and top edges.
+    pub io_layers_vertical: Vec<String>,
     /// The sum of the standard cell instance areas in square microns.
     pub cell_area_um2: f64,
     /// The number of block (macro) instances.
@@ -159,8 +159,8 @@ impl Command<Ctx> for InitCmd {
         .with_description(
             "Makes the die, the placement rows and the I/O pins of a netlist.\n\n\
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
-            There is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The bottom and top edges take a layer with vertical tracks, the left and right edges one with horizontal tracks: `io_layer` and the next routing layer above it. A pin slot is a track of the edge layer, at least `io_min_spacing_tracks` tracks from the next and `io_corner_keepout_um` from each corner; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). The site is the only `CORE` site of the library set, or `site`.\n\n\
-            Utilisation, aspect ratio and margin have no default. The pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
+            There is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The left and right edges take the layers of `io_layers_horizontal`, each with a horizontal preferred direction, the bottom and top edges those of `io_layers_vertical`, each vertical. A pin slot is a track of one layer of the edge, at least `io_min_spacing_tracks` tracks from the next slot of that layer and `io_corner_keepout_um` from each corner; two layers may have a slot at one position; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). The site is the only `CORE` site of the library set, or `site`.\n\n\
+            Utilisation, aspect ratio, margin and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -178,14 +178,14 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "floorplan"
 command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
 "#,
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0011", "FLP0018", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PIN0005"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PIN0005", "PIN0006"])
         .with_undoable(true)
-        .with_plain_strings(&["site", "io_layer"])
+        .with_plain_strings(&["site", "io_layers_horizontal", "io_layers_vertical"])
         .with_facts(
             &[Fact::Library, Fact::Netlist],
             &[Fact::Floorplan],
@@ -200,8 +200,9 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             aspect_ratio: p.aspect_ratio,
             core_margin_um: p.core_margin_um,
             site: p.site,
-            io_layer: p.io_layer.clone(),
             pins: PinRequest {
+                horizontal: p.io_layers_horizontal.clone(),
+                vertical: p.io_layers_vertical.clone(),
                 boundary: p.io_edge.map(|e| match e {
                     IoEdgeParam::Die => PinBoundary::Die,
                     IoEdgeParam::Core => PinBoundary::Core,
@@ -245,14 +246,6 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             .libs
             .as_deref()
             .map_or(1, sc_db::LibSet::dbu_per_micron);
-        let layer_name = |id: sc_core::id::LayerId| {
-            snap.design
-                .libs
-                .as_deref()
-                .and_then(|l| l.layers().get(id.raw() as usize))
-                .map(|l| l.name.clone())
-                .unwrap_or_default()
-        };
         let per_um2 = f64::from(dbu) * f64::from(dbu);
         #[allow(
             clippy::cast_precision_loss,
@@ -280,9 +273,8 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             rows: u32::try_from(plan.rows.len()).unwrap_or(u32::MAX),
             sites_per_row: plan.rows.first().map_or(0, |r| r.count),
             io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
-            io_layer: p.io_layer,
-            io_layer_bottom_top: layer_name(plan.io_layer_bottom_top),
-            io_layer_left_right: layer_name(plan.io_layer_left_right),
+            io_layers_horizontal: p.io_layers_horizontal,
+            io_layers_vertical: p.io_layers_vertical,
             cell_area_um2: cell_dbu2 / per_um2,
             macros: plan.macro_count,
             macro_area_um2: macro_dbu2 / per_um2,

@@ -78,7 +78,7 @@ fn args() -> serde_json::Value {
         "aspect_ratio": 1.0,
         "core_margin_um": 2.0,
         "site": "unithd",
-        "io_layer": "met2",
+        "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
     })
 }
 
@@ -89,7 +89,10 @@ fn floorplan_init_contract() {
     assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
     assert_eq!(m.provides, [Fact::Floorplan]);
     assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
-    assert_eq!(m.plain_strings, ["site", "io_layer"]);
+    assert_eq!(
+        m.plain_strings,
+        ["site", "io_layers_horizontal", "io_layers_vertical"]
+    );
     assert!(m.undoable);
     assert_eq!(m.knobs, [] as [&str; 0]);
 }
@@ -117,9 +120,9 @@ fn failed_init_leaves_epoch() {
     let e = run(&reg, "floorplan.init", &mut ctx, bad).unwrap_err();
     assert_eq!(e.code().as_str(), "FLP0001", "{e:?}");
     let mut bad = args();
-    bad["io_layer"] = json!("nope");
+    bad["io_layers_vertical"] = json!(["nope"]);
     let e = run(&reg, "floorplan.init", &mut ctx, bad).unwrap_err();
-    assert_eq!(e.code().as_str(), "FLP0003", "{e:?}");
+    assert_eq!(e.code().as_str(), "PIN0006", "{e:?}");
     let after = ctx.db.snapshot();
     assert_eq!(before.epoch, after.epoch);
     assert!(before.design.content_eq(&after.design));
@@ -151,7 +154,10 @@ fn sky130_flat_netlist_gets_a_floorplan() {
     let out = run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
     assert_eq!(out["site"], "unithd");
     assert_eq!(out["io_pins"], 10);
-    assert_eq!(out["io_layer"], "met2");
+    assert_eq!(
+        (&out["io_layers_horizontal"], &out["io_layers_vertical"]),
+        (&json!(["met3"]), &json!(["met2"]))
+    );
     // 2 um margin: 2000 DBU rounded up to 5 sites (2300) in x and 1 row (2720) in y.
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -184,10 +190,6 @@ fn sky130_flat_netlist_gets_a_floorplan() {
     // 230) on the bottom and top edges, met3 (horizontal tracks, pitch 680 from 340) on the
     // left and right edges, on every other track, at least 1 um (the default keep-out) from
     // each corner.
-    assert_eq!(
-        (&out["io_layer_bottom_top"], &out["io_layer_left_right"]),
-        (&json!("met2"), &json!("met3"))
-    );
     let pins: Vec<u32> = (0..d.io_pins.len())
         .filter(|&i| *d.io_pins.alive.get(i))
         .collect();

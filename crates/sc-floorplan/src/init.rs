@@ -17,18 +17,16 @@
 //! layer per edge direction, spacing in tracks, corner keep-out) and their defaults follow the
 //! reference pin placer, see `sc_pins`.
 
-use std::collections::BTreeMap;
-
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LayerId, PortId};
 use sc_core::names::NameLookup;
 use sc_core::units::DbuPerMicron;
-use sc_db::library::{LayerKind, MasterClass, Site, SiteClass};
+use sc_db::library::{MasterClass, Site, SiteClass};
 use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlacementOverlay, Snapshot};
 
 use crate::codes;
-use sc_pins::{Edge, PinBoundary, PinRequest};
+use sc_pins::{PinBoundary, PinRequest};
 
 /// The parameters of [`init`]. Utilisation, aspect ratio and margin have no default: no
 /// published default exists. The I/O pin rules (`pins`) take the defaults of `sc_pins`, each
@@ -45,9 +43,8 @@ pub struct InitParams {
     pub core_margin_um: f64,
     /// The row site. `None` takes the only `CORE` site of the library set.
     pub site: Option<String>,
-    /// A routing layer of the I/O pins; see `sc_pins::layer_pair` (`PIN0002`).
-    pub io_layer: String,
-    /// The pin rules other than the layer.
+    /// The I/O pin rules: the layers of each edge direction, the boundary, the spacing and the
+    /// corner keep-out (see `sc_pins::resolve`).
     pub pins: PinRequest,
     /// What to do with instances of a block master. `None`: the design must have none
     /// (`FLP0005`).
@@ -115,10 +112,6 @@ pub struct Plan {
     pub core: Rect,
     /// Rows from the bottom.
     pub rows: Vec<RowSpec>,
-    /// The layer of the I/O pins on the bottom and top edges (vertical tracks).
-    pub io_layer_bottom_top: LayerId,
-    /// The layer of the I/O pins on the left and right edges (horizontal tracks).
-    pub io_layer_left_right: LayerId,
     /// One placement per top port, in port ID order.
     pub io: Vec<IoPlacement>,
     /// The sum of the standard cell instance areas in square DBU.
@@ -139,9 +132,9 @@ pub struct Plan {
 /// Plans the floorplan of the top module. Nothing changes the design.
 ///
 /// # Errors
-/// `FLP0001` to `FLP0014` and the pin rule codes `PIN0002` to `PIN0005` of `sc_pins`. The checks
+/// `FLP0001` to `FLP0014` and the pin rule codes `PIN0002` to `PIN0006` of `sc_pins`. The checks
 /// run in the order of the codes' causes: parameters, library, top module, existing floorplan,
-/// site, layers, instances, size, pins.
+/// site, pin rules, instances, size, pins.
 pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     plan_scope(snap, p, Scope::Committed)
 }
@@ -187,8 +180,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         check_empty(d)?;
     }
     let (site_name, site) = choose_site(libs.sites(), p.site.as_deref())?;
-    let (layer_id, _) = choose_layer(libs, &p.io_layer)?;
-    let rules = sc_pins::resolve(libs.layers(), layer_id, libs.dbu_per_micron(), &p.pins)?;
+    let rules = sc_pins::resolve(libs.layers(), libs.dbu_per_micron(), &p.pins)?;
     let areas = cell_area(d, libs, top, p.macros, scope)?;
     let area = areas.cells + areas.macros;
 
@@ -205,25 +197,6 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         PinBoundary::Core => geo.core,
     };
     let slots = rules.spread(boundary, ports.len())?;
-    let mut seen: BTreeMap<Point, PortId> = BTreeMap::new();
-    for (&port, s) in ports.iter().zip(&slots) {
-        if let Some(first) = seen.insert(s.at, port) {
-            return Err(Diagnostic::new(
-                codes::PIN_COLLISION,
-                format!(
-                    "ports {} and {} both land on ({}, {}), a corner of two edges; layers {} and {} with corner keep-outs of {} and {} DBU",
-                    port_label(d, first),
-                    port_label(d, port),
-                    s.at.x,
-                    s.at.y,
-                    rules.layer_name(Edge::Bottom),
-                    rules.layer_name(Edge::Left),
-                    rules.slots.bottom_top.keepout,
-                    rules.slots.left_right.keepout,
-                ),
-            ));
-        }
-    }
     let io = ports
         .iter()
         .zip(slots)
@@ -231,8 +204,8 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
             port,
             at: s.at,
             orient: Orient::N,
-            layer: rules.layers.of(s.edge),
-            shape: rules.shape(s.edge),
+            layer: s.layer,
+            shape: rules.shape(&s),
         })
         .collect();
     if !areas.estimated.is_empty() {
@@ -249,8 +222,6 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         die: geo.die,
         core: geo.core,
         rows: geo.rows,
-        io_layer_bottom_top: rules.layers.bottom_top,
-        io_layer_left_right: rules.layers.left_right,
         io,
         cell_area_dbu2: areas.cells,
         macro_area_dbu2: areas.macros,
@@ -435,35 +406,6 @@ fn choose_site<'a>(
         };
         Diagnostic::new(codes::SITE, format!("{why}; CORE sites: {}", list()))
     })
-}
-
-fn choose_layer<'a>(
-    libs: &'a sc_db::LibSet,
-    name: &str,
-) -> Result<(LayerId, &'a sc_db::library::Layer), Diagnostic> {
-    let routing = || {
-        libs.layers()
-            .iter()
-            .filter(|l| l.kind == LayerKind::Routing)
-            .map(|l| l.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let id = libs.layer(name).filter(|&id| {
-        libs.layers()
-            .get(id.raw() as usize)
-            .is_some_and(|l| l.kind == LayerKind::Routing)
-    });
-    match id {
-        Some(id) => Ok((id, &libs.layers()[id.raw() as usize])),
-        None => Err(Diagnostic::new(
-            codes::IO_LAYER,
-            format!(
-                "io_layer {name} is not a routing layer of the library set; routing layers: {}",
-                routing()
-            ),
-        )),
-    }
 }
 
 /// A block instance.
@@ -689,14 +631,6 @@ fn top_ports(d: &Design, top: sc_core::id::ModuleId) -> Vec<PortId> {
         .filter(|&i| *d.ports.alive.get(i) && *d.ports.module.get(i) == top)
         .map(PortId::new)
         .collect()
-}
-
-fn port_label(d: &Design, id: PortId) -> String {
-    let name = d.name(*d.ports.name.get(id.raw()));
-    match d.ports.bit_of(id) {
-        Some(b) => format!("{name}[{b}]"),
-        None => name.to_owned(),
-    }
 }
 
 /// The most rows a plan may have. See the design page for the memory per row and the largest

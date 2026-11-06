@@ -110,7 +110,7 @@ fn flow_text(dir: &Path) -> String {
             "floorplan.init",
             &serde_json::json!({
                 "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
-                "site": "unithd", "io_layer": "met2",
+                "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
             }),
         ),
         step(

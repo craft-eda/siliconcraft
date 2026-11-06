@@ -1044,7 +1044,12 @@ fn trial_knobs(c: &mut Ctx) {
     knob(c, "synth.wire.site", KnobValue::List(vec!["unithd".into()]));
     knob(
         c,
-        "synth.wire.io_layer",
+        "synth.wire.io_layers_horizontal",
+        KnobValue::List(vec!["met3".into()]),
+    );
+    knob(
+        c,
+        "synth.wire.io_layers_vertical",
         KnobValue::List(vec!["met2".into()]),
     );
 }
@@ -1099,15 +1104,23 @@ fn a_scoped_map_with_the_trial_wire_runs_the_trial_too() {
 }
 
 #[test]
-fn the_trial_wire_without_a_layer_is_flp0003_and_changes_nothing() {
+fn the_trial_wire_without_a_layer_is_pin0005_and_changes_nothing() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 1000);
     call(&reg, &mut c).unwrap();
     objective(&mut c, "delay");
     trial_knobs(&mut c);
-    knob(&mut c, "synth.wire.io_layer", KnobValue::List(Vec::new()));
+    knob(
+        &mut c,
+        "synth.wire.io_layers_horizontal",
+        KnobValue::List(Vec::new()),
+    );
     let before = c.db.snapshot().epoch;
     let err = call(&reg, &mut c).unwrap_err();
-    assert_eq!(err.code().as_str(), "FLP0003");
+    assert_eq!(err.code().as_str(), "PIN0005");
+    assert_eq!(
+        err.message,
+        "io_layers_horizontal is empty; it must name at least one routing layer"
+    );
     assert_eq!(c.db.snapshot().epoch, before);
 }

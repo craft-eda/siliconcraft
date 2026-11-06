@@ -225,7 +225,7 @@ pub const SYN0705: Code = Code::error("SYN0705");
 pub const SYN0706: Code = Code::note("SYN0706");
 /// New instances found no placed neighbour on a refresh of the trial.
 pub const SYN0707: Code = Code::note("SYN0707");
-/// A list knob of the trial holds more than one name.
+/// The site knob of the trial holds more than one name.
 pub const SYN0708: Code = Code::error("SYN0708");
 
 /// The codes of this crate.
@@ -796,6 +796,6 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0708,
         summary: "a trial knob holds more than one name",
-        explanation: "The knobs `synth.wire.site` and `synth.wire.io_layer` are lists of at most one name, because a knob cannot hold free text. The message names the knob and the number of names. Severity: error.",
+        explanation: "The knob `synth.wire.site` is a list of at most one name, because a knob cannot hold free text. The message names the knob and the number of names. Severity: error.",
     },
 ];

@@ -158,8 +158,9 @@ pub(super) fn params() -> InitParams {
         aspect_ratio: 2.0,
         core_margin_um: 0.0,
         site: None,
-        io_layer: "met1".into(),
         pins: PinRequest {
+            horizontal: vec!["met2".into()],
+            vertical: vec!["met1".into()],
             boundary: Some(PinBoundary::Die),
             min_spacing_tracks: Some(1),
             corner_keepout_um: Some(0.0),
@@ -318,13 +319,6 @@ fn io_pins_take_slots_in_port_order() {
         (7, p(0, 20), 1),
     ];
     assert_eq!(got, want);
-    assert_eq!(
-        (
-            plan.io_layer_bottom_top.raw(),
-            plan.io_layer_left_right.raw()
-        ),
-        (0, 1)
-    );
     // Each shape is a square of the layer width that reaches from the edge into the die.
     let shapes: Vec<Rect> = plan.io.iter().map(|i| i.shape).collect();
     assert_eq!(
@@ -402,7 +396,7 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
     let default = InitParams {
         pins: PinRequest {
             boundary: None,
-            ..die.pins
+            ..die.pins.clone()
         },
         ..die.clone()
     };
@@ -411,7 +405,7 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
     let core = InitParams {
         pins: PinRequest {
             boundary: Some(PinBoundary::Core),
-            ..die.pins
+            ..die.pins.clone()
         },
         ..die
     };
@@ -428,7 +422,12 @@ fn defaults() -> InitParams {
     InitParams {
         utilisation: 0.01,
         aspect_ratio: 1.0,
-        pins: PinRequest::default(),
+        pins: PinRequest {
+            boundary: None,
+            min_spacing_tracks: None,
+            corner_keepout_um: None,
+            ..params().pins
+        },
         ..params()
     }
 }
@@ -488,7 +487,7 @@ fn too_few_slots_is_pin0004() {
     assert_eq!(c, "PIN0004");
     assert_eq!(
         m,
-        "13 ports need as many pin slots; the die edges hold 12 (bottom and top on met1: 3 each, left and right on met2: 3 each) at a spacing of 2 tracks and corner keep-outs of 150 and 150 DBU"
+        "13 ports need as many pin slots; the die edges hold 12 (bottom and top on met1: 3 each, left and right on met2: 3 each) at a spacing of 2 tracks and corner keep-outs of 150 DBU on met1, 150 DBU on met2"
     );
 }
 
@@ -510,37 +509,36 @@ fn a_given_keep_out_applies_to_every_edge() {
 }
 
 #[test]
-fn a_horizontal_io_layer_serves_the_left_and_right_edges() {
+fn the_layer_lists_choose_the_layers_of_the_edges() {
     let mut lib = library(unit(), Vec::new());
     lib.layers[0].direction = Some(Direction::Horizontal);
     lib.layers[1].direction = Some(Direction::Vertical);
     let db = design_on(lib, 4, 8);
-    let plan = plan(&db, &params()).unwrap();
-    assert_eq!(
-        (
-            plan.io_layer_bottom_top.raw(),
-            plan.io_layer_left_right.raw()
-        ),
-        (1, 0)
-    );
+    let swapped = InitParams {
+        pins: PinRequest {
+            horizontal: vec!["met1".into()],
+            vertical: vec!["met2".into()],
+            ..params().pins
+        },
+        ..params()
+    };
+    let plan = plan(&db, &swapped).unwrap();
     assert_eq!((plan.io[0].at, plan.io[0].layer.raw()), (p(20, 0), 1));
     assert_eq!((plan.io[1].at, plan.io[1].layer.raw()), (p(40, 10), 0));
 }
 
 #[test]
-fn colliding_pins_are_flp0011() {
-    // Width 0 and no keep-out: the bottom edge has a slot at x = 40 and the right edge one at
-    // y = 0, both (40, 0). 5 + 9 + 5 + 9 = 28 slots and 28 ports: port i takes slot i.
+fn pins_of_two_layers_may_share_a_corner_point() {
+    // Width 0 and no keep-out: the bottom edge (met1) has a slot at x = 40 and the right edge
+    // (met2) one at y = 0, both (40, 0). 5 + 9 + 5 + 9 = 28 slots and 28 ports: port i takes
+    // slot i, so ports 4 and 5 share the point on two layers, which is allowed.
     let mut lib = library(unit(), Vec::new());
     lib.layers[0].width = 0;
     lib.layers[1].width = 0;
     let db = design_on(lib, 4, 28);
-    let (c, m) = code(plan(&db, &params()));
-    assert_eq!(c, "FLP0011");
-    assert_eq!(
-        m,
-        "ports p4 and p5 both land on (40, 0), a corner of two edges; layers met1 and met2 with corner keep-outs of 0 and 0 DBU"
-    );
+    let plan = plan(&db, &params()).unwrap();
+    let at = |i: usize| (plan.io[i].at, plan.io[i].layer.raw());
+    assert_eq!((at(4), at(5)), ((p(40, 0), 0), (p(40, 0), 1)));
 }
 
 #[test]
@@ -675,25 +673,6 @@ fn existing_die_or_io_pin_is_flp0004() {
 }
 
 #[test]
-fn unknown_io_layer_is_flp0003() {
-    let db = design(unit(), "c4", 4, 0);
-    for name in ["met9", "via1"] {
-        let (c, m) = code(plan(
-            &db,
-            &InitParams {
-                io_layer: name.into(),
-                ..params()
-            },
-        ));
-        assert_eq!(c, "FLP0003", "{name}");
-        assert!(
-            m.contains(name) && m.contains("routing layers: met1, met2"),
-            "{m}"
-        );
-    }
-}
-
-#[test]
 fn block_instance_is_flp0005() {
     let db = design(unit(), "blk", 2, 0);
     let (c, m) = code(plan(&db, &params()));
@@ -823,7 +802,6 @@ fn wide(t: i32) -> (Db, InitParams) {
         aspect_ratio: f64::from(t) / (half * half),
         core_margin_um: 0.0,
         site: None,
-        io_layer: "met1".into(),
         ..params()
     };
     (db, params)
@@ -1108,4 +1086,37 @@ fn only_blocks_and_no_cells_is_allowed_with_macros() {
     let plan = plan(&db, &movable()).unwrap();
     assert_eq!(plan.cell_area_dbu2, 0);
     assert_eq!(plan.macro_area_dbu2, 10_000);
+}
+
+#[test]
+fn an_edge_spreads_its_pins_over_every_layer_of_its_list() {
+    // met3 (vertical, pitch 10 from 5) joins met1 on the bottom and top edges: x on 5 (met3),
+    // 10, 15 (met3), 20, 25 (met3), 30, 35 (met3); left and right keep met2 (y 10 to 70). 28
+    // slots; 7 ports take slots 2, 6, 10, 14, 18, 22, 26.
+    let mut lib = library(unit(), Vec::new());
+    let mut met3 = layer("met3", LayerKind::Routing, Some(Direction::Vertical), 10);
+    met3.offset = p(5, 5);
+    lib.layers.push(met3);
+    let db = design_on(lib, 4, 7);
+    let two = InitParams {
+        pins: PinRequest {
+            vertical: vec!["met1".into(), "met3".into()],
+            ..params().pins
+        },
+        ..params()
+    };
+    let plan = plan(&db, &two).unwrap();
+    let got: Vec<(Point, u32)> = plan.io.iter().map(|i| (i.at, i.layer.raw())).collect();
+    assert_eq!(
+        got,
+        [
+            (p(15, 0), 3),
+            (p(35, 0), 3),
+            (p(40, 40), 1),
+            (p(35, 80), 3),
+            (p(15, 80), 3),
+            (p(0, 60), 1),
+            (p(0, 20), 1),
+        ]
+    );
 }
