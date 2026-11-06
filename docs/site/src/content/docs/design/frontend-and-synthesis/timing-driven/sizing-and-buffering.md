@@ -1,6 +1,6 @@
 ---
 title: Sizing and buffering
-description: Buffer trees for high-fanout nets and the logical repair of design-rule violations on a trial placement (built), and the design of the dynamic program, gain-based sizing, greedy upsizing and area recovery (not built).
+description: Buffer trees for high-fanout nets and the repair of design-rule violations on a trial placement and on the placement, the removal and recovery of inserted buffers (built), and the design of the dynamic program, gain-based sizing, greedy upsizing and area recovery (not built).
 ---
 
 `opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges, and then the repair of the design-rule violations that are left. `opt.size` is not; its section states the design the code follows.
@@ -75,6 +75,27 @@ After the trees the command repairs the violations that are left, in at most `op
 
 **What is ours.** The order of the classes, the order of the moves, the claim rule, the stop rule, the use of the stage estimate for a resize, the input slews of that estimate (the timer's slew at the instance, else the limit the check applies) and the buffer at an input port are our own. Fixing slew, capacitance and fanout by resizing and buffering before timing optimisation is the idea of [@karandikar07].
 
+### Repair on the placement
+
+The trees of `opt.buffer` are built on the trial placement of synthesis. Placement then places the design again, and the stages of those trees no longer hold. So the trees are taken out before placement and the design rules are repaired on the placement, the order of [@alpert07]: buffers out, place, electrical correction, legalise. Legalisation moves cells by up to tens of micrometres and breaks some of the repaired stages again, so the corpus flow repairs a second time on the legal placement and legalises only the cells that are then illegal (the new buffers) before detailed placement. The reference flow does the same: it removes the buffers of synthesis before global placement [@orfs-global-place] and repairs the design rules after it on the placement parasitics [@orfs-resize], with commands that take out buffers inserted by synthesis and insert buffers and resize gates for slew, capacitance and fanout [@openroad-rsz].
+
+**Mark.** Every buffer that `opt.buffer` and `opt.repair_design` insert has the instance origin `Repair` (`InstTable.origin`, set by `sc_opt::apply` in the transaction that adds it; clock trees pass `Netlist`, the clock tree record owns their repeaters). The mark is a column of the database, so it lives in the checkpoints and through `design.flatten`, `design.uniquify` and compaction; no name pattern is read. A netlist file does not carry it: a design read from Verilog has no inserted cells.
+
+**Removal** (`sc_opt::remove`, `opt.remove_buffers`). The marked buffers are grouped into trees by the input net of their topmost marked buffer (the root). For each tree, in parallel, the plan deletes the buffers and the nets they drive and moves every other pin of those nets to the root net. A tree stays whole when that would not keep the function or cannot be done: a marked cell that is no plain buffer, a net of the tree with a port, routing, a constant, another driver or a bidirectional pin, a fixed buffer, or buffers that drive each other (`OPT0039`). The edit is one transaction, checked before the commit by an independent check (`OPT0040`) that reads the operation log and the design before it: only connections and deletions, every deleted cell marked and a buffer by its Liberty function, every moved pin a plain input now on the net its old net reached up through the deleted buffers, no deleted net left behind or constant. No inverter is handled: no step inserts one.
+
+**`opt.repair_design`.** The code of `opt.buffer` on the committed placement (the Steiner wire model with the delay mode and wire RC of the knobs), in four steps:
+
+1. Marked trees with a design-rule violation on a net they drive, on the placement, are taken out; trees that meet the rules stay. `opt.buffer` does the same on its trial placement, so a second `opt.buffer` builds instead of stacking.
+2. The trees of the nets at the threshold and the repair rounds, as above; each new buffer is committed `Placed` at the place its tree gave it, in the transaction that adds it, and the legaliser of the flow places it legally.
+3. Recovery: a marked buffer is a candidate when the driver above it, given the buffer's loads, meets `opt.buffer.limit_share` of its limits by the stage estimate, and, when that driver is itself an inserted buffer, the gain target of the trees. A pass takes the candidates in instance order whose input net no other chosen candidate drives, takes them out in one transaction and keeps the edit when for each no watched net (the input net, and the nets that the cells of the loads of its input and output net drive) has a class (late slew of a pin, load, fanout load, by the timer) further above its limit than before, and the worst late slack at the driver of the input net is not below the lesser of its value before and zero: a positive slack may shrink to zero, a negative one may not. The rule is ours and reads the late (setup) slack only, since timing optimisation follows the repair; hold is out of its scope. Otherwise it undoes the edit (the IDs come back) and tries again without the buffers that got worse, until an edit is kept or none is left; a buffer dropped this way is tried again in the next pass. The candidates a wave leaves out (a buffer behind a chosen one) form the next wave when it takes nothing out. Passes repeat until one takes nothing out.
+4. A failed run undoes every commit.
+
+A second run on its own output changes nothing when the first left no violation on a net of an inserted tree: no marked tree is taken out, no net is at the threshold, the repair has nothing it can move, and the last recovery pass of the first run tried every candidate on that same design and took nothing out. A violation the first run could not repair on a net of an inserted tree makes the second take that tree out and build it again. The upsizes of the first run stay; a removal does not undo a resize. Both commands invalidate the global routes.
+
+**Serial part.** The recovery decides one try after the other, because each reads the timing after the last; it is ordered by nature. Its work is the candidates the estimate keeps. Inside a try the forward pass of the timer and the limits and slews of the watched nets are parallel; the sync of the timer, the edit, the undo and one slack query per buffer are serial. Each pass builds the hierarchy index and the list of routed nets once. The candidate test, the grouping and the planning of the removal are parallel. The units of a parallel step are single nets and buffers under work stealing, so the only long tail is a single net: one tree build takes most of the first round of `propose` (see the evidence).
+
+**What is ours.** The column for the mark, the grouping into trees by root, the rule of what stays, the removal of violating trees only, the candidate test, the slack rule and the retry rule of the recovery are our own; the order of the flow is that of [@alpert07].
+
 ### `opt.size`
 
 Not built.
@@ -89,7 +110,7 @@ A resize and a buffer tree on a net are the first move kinds of `sc-opt`. A move
 
 ### Buffers and equivalence
 
-Buffers keep the function. Inserted buffers get names that the netlist import reads as gates, so `synth.check` and the equivalence sign-off see them as logic, not as fixed cells. No record lists the buffers this step adds; later steps recognise buffers by function (`sc_synth::is_buffer`).
+Buffers keep the function. Inserted buffers get names that the netlist import reads as gates, so `synth.check` and the equivalence sign-off see them as logic, not as fixed cells. The buffers this step adds carry the instance origin `Repair` (see Repair on the placement); other steps recognise buffers by function (`sc_synth::is_buffer`).
 
 ### Knobs
 
@@ -208,11 +229,27 @@ With the tables the command's count equals the standalone count on its own DEF i
 
 The run is the replay from `opt.buffer` to the placed check. On cva6 the placed check no longer has the 64 `hart_id_i` capacitance nets and their 128 transition pins, but the placement of the changed netlist is another one: 550 capacitance nets of the first placement and 823 of the second are above their limit only there, among them `noc_resp_i` port nets the trial check sees clean, so the placed counts move with the placement and not with the repair. Both designs stop at the round limit. On snitch_cluster.minimal no port net violates on the trial placement at the end, and the result is the same.
 
+#### Repair on the placement
+
+Inputs: `cvfpu.full` (297,408 cells in the netlist of synthesis) through the corpus placement flow (`cargo xtask bench corpus pnr --kit sky130 --variant cvfpu.full`, 8 threads, default knobs; `opt.repair_design` and `timing.drc` with `timing.delay_calc = correlate`, `timing.wire = steiner` and the kit wire RC). `cva6.default` and `snitch_cluster.minimal` have memory macros and no placement target in the corpus, so they are not in this table.
+
+| Step | Result |
+|---|---|
+| Stage C (`opt.buffer` on the trial) | 7,736 inserted buffers: 1,934 in trees, 5,802 by the repair |
+| `opt.remove_buffers` before placement | 914 trees, 7,736 buffers out, 55,963 pins moved, none kept; 1.1 s |
+| On the global placement, no buffer | 137,873 transition pins, 2,085 capacitance nets |
+| `opt.repair_design` | 2,402 tree buffers, 6,980 repair buffers, 2,322 upsizes; recovery: 816 candidates, 5 tries, 25 buffers out; 9,357 inserted buffers left; 35.3 s wall, 166 s CPU, 1,293 MiB |
+| `timing.drc` after legalisation, detailed placement and clock trees | 0 of 1,051,123 transition pins, 0 of 298,699 capacitance drivers; fanout not checked (no limit) |
+| `opt.repair_design` again on its own output | 0 trees, 0 repair buffers, 0 upsizes, 0 out (790 candidates, 2 tries); 11.7 s |
+
+The repair step alone on one global placement: 8 threads 28.9 s wall, 139 s CPU, 1,271 MiB; 1 thread 124.3 s, 124 s CPU, 1,222 MiB; the checkpoints are equal byte for byte (load 7 to 9, 8 cores with 16 hardware threads).
+
 ## Revisit when
 
 - The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. A faster merge of the solution sets is needed if the work of a large `dp_sinks` is too high.
 - Port punching and the pull leave most `OPT0024` nets open on a design where the ports lead to segments that cannot move (cycles, ports that leave the design, input or far buffers on the way): a second grouping rule or a pin-level rebinding is needed.
 - Stages whose estimate changes by hundreds of picoseconds when a pin moves by a micrometre (a Steiner tree near a change of shape) are left above their limit after legalization or a later move: the stage check needs a margin against small moves of its pins, or a tree whose shape does not depend on them.
-- Buffer removal after placement undoes most of these trees: the default mode moves to `drc`.
+- The trees of synthesis are taken out before placement in every flow that places: `opt.buffer` in synthesis moves to mode `drc`, or to the timing of the trial only.
+- The recovery tries enough candidates that its serial passes dominate the run time of `opt.repair_design`: tries in parallel on buffers whose fanout cones do not meet, or a what-if of a removal in `Timer::evaluate`.
 - A library offers inverters but few buffer sizes: inverter pairs join the tree builders.
 - A buffer at an input port is left above its own limits (a port net beyond the largest buffer, such as a reset of the whole design): the net of that buffer gets a tree, or the tree of the port starts from the drive of the port instead of one stage of the largest buffer.

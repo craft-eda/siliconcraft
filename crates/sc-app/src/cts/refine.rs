@@ -625,7 +625,14 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
     let mut t = ctx.db.begin();
     let res: Result<(), Diagnostic> = (|| {
         let mut names = sc_opt::Names::scan(t.design(), &[top]);
-        let applied = sc_opt::apply(&mut t, &libs, &mut names, &plans, &resizes)?;
+        let applied = sc_opt::apply(
+            &mut t,
+            &libs,
+            &mut names,
+            &plans,
+            &resizes,
+            sc_db::InstOrigin::Netlist,
+        )?;
         for &(inst, at) in &applied.buffers {
             t.place(inst, at, Orient::N, PlaceStatus::Placed)?;
         }

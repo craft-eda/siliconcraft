@@ -72,7 +72,15 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
     let libs = u.w.libs.clone();
     let mut names = Names::scan(&snap.design, &[u.top, u.m1]);
     let mut t = u.w.db.begin();
-    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     let v = verify(&hier, &t).unwrap();
     assert!(v.buffers >= 2, "{v:?}");
     let d = t.design();
@@ -332,7 +340,15 @@ fn a_guarded_module_refuses_the_port() {
     };
     let mut names = Names::scan(&before, &[u.top, u.m1]);
     let mut t = u.w.db.begin();
-    let e = apply(&mut t, &libs, &mut names, &[plan], &[]).unwrap_err();
+    let e = apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap_err();
     assert!(e.message.contains("m1"), "{}", e.message);
     let _: ModuleId = u.m1;
 }

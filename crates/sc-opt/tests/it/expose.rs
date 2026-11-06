@@ -129,6 +129,7 @@ pub(crate) fn applies_with(
         &mut names,
         std::slice::from_ref(&b.plan),
         &[],
+        sc_db::InstOrigin::Repair,
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -641,7 +642,15 @@ fn a_failed_pull_leaves_the_plan_as_it_was() {
     let libs = w.libs.clone();
     let mut names = Names::scan(&snap.design, &[top, m1]);
     let mut t = w.db.begin();
-    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     verify(&hier, &t).unwrap();
 }
 

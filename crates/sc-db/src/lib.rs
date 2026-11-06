@@ -59,9 +59,9 @@ pub use route_tables::{
 };
 pub use sc_core::id::Epoch;
 pub use tables::{
-    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,
-    IoPinTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir, PortTable,
-    InstOrigin, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
+    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
+    InstTable, IoPinTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir,
+    PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
 };
 pub use txn::Txn;
 pub use uniquify::uniquify;

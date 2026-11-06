@@ -7,6 +7,7 @@
 //! - `names`: [`Names`], the next `g<k>` and `sc_hfn<k>`.
 //! - `edit`: [`apply()`].
 //! - `verify`: [`verify()`].
+//! - `remove`: taking inserted buffers out again, and the check of that edit.
 //! - `buffers`: [`usable_buffers`].
 //! - `knobs`: [`OptKnobs`] and [`OptBufferKnobs`].
 //! - `tree`: the input and result of the tree builder of one flat net.
@@ -20,6 +21,7 @@ pub mod knobs;
 pub mod names;
 pub mod plan;
 pub mod port;
+pub mod remove;
 pub mod run;
 pub mod segment;
 pub mod tree;

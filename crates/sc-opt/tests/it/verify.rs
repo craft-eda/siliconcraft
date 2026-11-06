@@ -60,7 +60,15 @@ fn run_flat(f: &mut Flat, mutate: impl FnOnce(&mut Txn<'_>, &Ctx)) -> Result<Ver
     let hier = Hier::new(&before, &libs).unwrap();
     let mut names = Names::scan(&before, &[f.top]);
     let mut t = f.w.db.begin();
-    let done = apply(&mut t, &libs, &mut names, &[plan], &[]).unwrap();
+    let done = apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     let ctx = Ctx {
         libs: libs.clone(),
         before: before.clone(),
@@ -228,7 +236,15 @@ fn a_connect_port_op() {
     let hier = Hier::new(&before, &libs).unwrap();
     let mut names = Names::scan(&before, &[u.m1]);
     let mut t = u.w.db.begin();
-    apply(&mut t, &libs, &mut names, &[], &[]).unwrap();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     let nn = t.add_net("elsewhere", u.m1).unwrap();
     t.connect_port(u.q, Some(nn)).unwrap();
     let e = verify(&hier, &t).unwrap_err();
@@ -270,7 +286,15 @@ fn run_up(
     let hier = Hier::new(&before, &libs).unwrap();
     let mut names = Names::scan(&before, &[u.m1]);
     let mut t = u.w.db.begin();
-    let done = apply(&mut t, &libs, &mut names, &[plan], &[]).unwrap();
+    let done = apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     mutate(&mut t, &done);
     verify(&hier, &t)
 }

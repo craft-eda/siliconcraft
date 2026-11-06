@@ -551,7 +551,14 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         ports.push(pr);
     }
     let mut names = sc_opt::Names::scan(t.design(), &[top]);
-    let applied = sc_opt::apply(t, &libs, &mut names, &plans, &[])?;
+    let applied = sc_opt::apply(
+        t,
+        &libs,
+        &mut names,
+        &plans,
+        &[],
+        sc_db::InstOrigin::Netlist,
+    )?;
     // Ports, and the buffers with their nets, in plan order.
     let mut base = 0;
     let mut bufs: Vec<(usize, usize, InstId, NetId, usize)> = Vec::new();

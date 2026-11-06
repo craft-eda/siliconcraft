@@ -148,6 +148,29 @@ pub(super) struct RepairState {
     pub port_buffered: BTreeSet<PortId>,
     /// The commits made by the repair.
     pub commits: u32,
+    /// Whether new buffers are committed `Placed` at their places in the transaction that
+    /// makes them (`opt.repair_design`), instead of placed on the trial overlay after it.
+    pub place: bool,
+}
+
+/// `sc_opt::apply` with every new buffer marked as inserted by a repair step and, with `place`,
+/// committed `Placed` at its place in the same transaction (a `Place` operation, which
+/// `sc_opt::verify` allows). The caller drops the transaction on `Err`.
+pub(super) fn apply_placed(
+    txn: &mut sc_db::Txn<'_>,
+    libs: &LibSet,
+    names: &mut Names,
+    plans: &[BufferPlan],
+    resizes: &[ResizePlan],
+    place: bool,
+) -> Result<sc_opt::Applied, Diagnostic> {
+    let applied = apply(txn, libs, names, plans, resizes, sc_db::InstOrigin::Repair)?;
+    if place {
+        for &(inst, at) in &applied.buffers {
+            txn.place(inst, at, Orient::N, sc_db::PlaceStatus::Placed)?;
+        }
+    }
+    Ok(applied)
 }
 
 /// The classes in the order of the repair.
@@ -1133,7 +1156,7 @@ pub(super) fn repair(
         let edit = ctx.env.live.phase("edit");
         let mut names = Names::scan(design, &touched);
         let mut txn = ctx.db.begin();
-        let applied = match apply(&mut txn, libs, &mut names, &plans, &resizes) {
+        let applied = match apply_placed(&mut txn, libs, &mut names, &plans, &resizes, st.place) {
             Ok(a) => a,
             Err(e) => {
                 drop(txn);

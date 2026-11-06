@@ -4,8 +4,9 @@
 //! index of the snapshot before it ([`Hier`]). No plan is read, so a bug in a builder cannot
 //! hide itself. The checks:
 //!
-//! - (a) The log has operations of eight kinds only: `AddInst`, `AddNet`, `AddPin`, `Connect`,
-//!   `SetMaster`, `Place`, and for a punched port `AddPort` and `ConnectPort`. Any other kind, and a bulk transaction (whose log is unknown),
+//! - (a) The log has operations of nine kinds only: `AddInst`, `AddNet`, `AddPin`, `Connect`,
+//!   `SetMaster`, `Place`, `SetInstOrigin` of a new instance, and for a punched port `AddPort`
+//!   and `ConnectPort`. Any other kind, and a bulk transaction (whose log is unknown),
 //!   fails. The changed pins, new instances and new nets come from the log; the design is not
 //!   scanned.
 //! - (b) Every new instance is a buffer by function with its input and output pin connected,
@@ -160,12 +161,21 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
                 }
             }
             Op::Place { .. } => {}
+            Op::SetInstOrigin { inst, .. } => {
+                if !log.new_insts.contains_key(inst) {
+                    return Err(fail(
+                        "a",
+                        format!("the origin of the existing instance {inst} was changed"),
+                    ));
+                }
+            }
             other => {
                 return Err(fail(
                     "a",
                     format!(
                         "operation `{}` is not allowed in a buffer edit (allowed: AddInst, \
-                         AddNet, AddPin, Connect, SetMaster, Place, AddPort, ConnectPort)",
+                         AddNet, AddPin, Connect, SetMaster, Place, AddPort, ConnectPort, \
+                         SetInstOrigin of a new instance)",
                         op_name(other)
                     ),
                 ));

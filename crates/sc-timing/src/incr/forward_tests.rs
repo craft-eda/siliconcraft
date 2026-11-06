@@ -164,6 +164,24 @@ fn the_queries_run_after_forward_ready() {
             f.net_limits(&fx, n).map(|l| l.cap)
         );
         assert_eq!(t.net_stage(n, &o), f.net_stage(n, &o));
+        // `flat_net` is the inverse of `design_nets`.
+        let members = t.design_nets(n);
+        assert_ne!(members.len(), 0);
+        for m in members {
+            assert_eq!(t.flat_net(m), Some(n));
+        }
+    }
+    // `slew_ready` reads what `slew` gives, per early/late and rise/fall.
+    let drivers: Vec<_> = (0..t.graph.nets.driver.len())
+        .filter_map(|n| t.net_driver(u32::try_from(n).unwrap()))
+        .collect();
+    assert_ne!(drivers.len(), 0);
+    for v in drivers {
+        let want = f.slew(v, Scenario(0)).unwrap();
+        assert_eq!(
+            t.slew_ready(v).map(|e| e.map(f64::to_bits)),
+            want.map(|e| e.map(f64::to_bits))
+        );
     }
 }
 

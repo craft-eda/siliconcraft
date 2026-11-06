@@ -1,0 +1,324 @@
+//! Removal of inserted buffers: the plan collapses a tree onto its root, keeps what it cannot
+//! take out, and the independent check refuses each broken edit with `OPT0040`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::assert_is_empty,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Orient;
+use sc_core::id::InstId;
+use sc_db::view::{ViewOpts, view};
+use sc_db::{Design, InstOrigin, MasterRef, PlaceStatus, PortDir, Txn};
+use sc_opt::remove::{self, Keep, RemovePlan};
+use sc_opt::{BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, apply};
+
+use crate::common::{Flat, cell, flat, origin, pin_of};
+
+/// The flat design with a two-level tree on net `a`: `g0` drives `g1` (sinks 0 and 1) and `g2`
+/// (sink 2), all inserted by a repair step.
+fn with_tree() -> (Flat, Design) {
+    let mut f = flat();
+    let before = f.w.db.snapshot().design;
+    let libs = f.w.libs.clone();
+    let b = |input, output| NewBuffer {
+        module: f.top,
+        cell: cell(&libs, "BUF1"),
+        at: origin(),
+        input,
+        output,
+    };
+    let plan = BufferPlan {
+        net: None,
+        punches: Vec::new(),
+        nets: vec![f.top, f.top, f.top],
+        buffers: vec![
+            b(NetRef::Existing(f.a), NetRef::New(0)),
+            b(NetRef::New(0), NetRef::New(1)),
+            b(NetRef::New(0), NetRef::New(2)),
+        ],
+        moves: [(0, 1), (1, 1), (2, 2)]
+            .iter()
+            .map(|&(s, n)| PinMove {
+                pin: pin_of(&before, f.sinks[s], "A"),
+                to: NetRef::New(n),
+            })
+            .collect(),
+    };
+    let mut names = Names::scan(&before, &[f.top]);
+    let mut t = f.w.db.begin();
+    apply(&mut t, &libs, &mut names, &[plan], &[], InstOrigin::Repair).unwrap();
+    let _ = t.commit("tree");
+    (f, before)
+}
+
+fn marked(d: &Design) -> Vec<InstId> {
+    remove::inserted(d, 0)
+}
+
+fn plan_of(f: &Flat) -> (Design, RemovePlan) {
+    let d = f.w.db.snapshot().design;
+    let hier = Hier::new(&d, &f.w.libs).unwrap();
+    let p = remove::plan(&hier, &marked(&d));
+    (d.clone(), p)
+}
+
+fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
+    view(
+        d,
+        ViewOpts {
+            sorted: true,
+            connected_only: true,
+        },
+    )
+}
+
+/// Applies `plan`, lets `mutate` change the edit, checks it.
+fn run(
+    f: &mut Flat,
+    plan: &RemovePlan,
+    mutate: impl FnOnce(&mut Txn<'_>),
+) -> Result<remove::Removed, Diagnostic> {
+    let before = f.w.db.snapshot().design;
+    let libs = f.w.libs.clone();
+    let hier = Hier::new(&before, &libs).unwrap();
+    let mut t = f.w.db.begin();
+    remove::apply(&mut t, plan).unwrap();
+    mutate(&mut t);
+    remove::verify(&hier, &t)
+}
+
+#[test]
+fn a_tree_of_inserted_buffers_collapses_onto_its_root() {
+    let (mut f, before) = with_tree();
+    let (d, plan) = plan_of(&f);
+    assert_eq!(marked(&d).len(), 3);
+    assert_eq!(plan.trees.len(), 1, "{plan:?}");
+    assert!(plan.kept.is_empty(), "{plan:?}");
+    let t = &plan.trees[0];
+    assert_eq!(t.root, f.a);
+    assert_eq!(t.insts.len(), 3);
+    assert_eq!(t.nets.len(), 3);
+    assert_eq!(t.moves.len(), 3);
+    let libs = f.w.libs.clone();
+    let hier = Hier::new(&d, &libs).unwrap();
+    let mut txn = f.w.db.begin();
+    remove::apply(&mut txn, &plan).unwrap();
+    let r = remove::verify(&hier, &txn).unwrap();
+    assert_eq!((r.buffers, r.moved, r.nets), (3, 3, 3));
+    let _ = txn.commit("remove");
+    // The netlist is the one before the tree, and nothing is marked.
+    let after = f.w.db.snapshot().design;
+    assert_eq!(text(&after), text(&before));
+    assert!(marked(&after).is_empty());
+}
+
+#[test]
+fn a_buffer_that_was_not_inserted_is_never_taken_out() {
+    let (f, _) = with_tree();
+    let d = f.w.db.snapshot().design;
+    let hier = Hier::new(&d, &f.w.libs).unwrap();
+    // `bx` is a buffer of the netlist: asking for it plans nothing.
+    let p = remove::plan(&hier, &[f.bx]);
+    assert!(p.trees.is_empty() && p.kept.is_empty(), "{p:?}");
+}
+
+#[test]
+fn a_subset_takes_out_only_its_members() {
+    let (f, _) = with_tree();
+    let d = f.w.db.snapshot().design;
+    let hier = Hier::new(&d, &f.w.libs).unwrap();
+    let all = marked(&d);
+    // Only `g1`: its sinks go to the net of `g0`, which stays.
+    let p = remove::plan(&hier, &all[1..2]);
+    assert_eq!(p.trees.len(), 1);
+    assert_eq!(p.trees[0].insts, vec![all[1]]);
+    assert_ne!(p.trees[0].root, f.a);
+    assert_eq!(p.trees[0].moves.len(), 2);
+}
+
+#[test]
+fn a_tree_with_a_port_or_a_fixed_buffer_stays() {
+    // A port on a net of the tree.
+    let (mut f, _) = with_tree();
+    let d = f.w.db.snapshot().design;
+    let all = marked(&d);
+    let out = *d
+        .pins
+        .net
+        .get(pin_of(&d, all[2], "X").raw())
+        .as_ref()
+        .unwrap();
+    let mut t = f.w.db.begin();
+    let p = t.add_port(f.top, "q", None, PortDir::Output).unwrap();
+    t.connect_port(p, Some(out)).unwrap();
+    let _ = t.commit("port");
+    let (_, plan) = plan_of(&f);
+    assert!(plan.trees.is_empty());
+    assert_eq!(plan.kept.len(), 1);
+    assert_eq!(plan.kept[0].why, Keep::Port);
+    // A fixed buffer.
+    let (mut f, _) = with_tree();
+    let all = marked(&f.w.db.snapshot().design);
+    let mut t = f.w.db.begin();
+    t.place(all[0], origin(), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("fix");
+    let (_, plan) = plan_of(&f);
+    assert!(plan.trees.is_empty());
+    assert_eq!(plan.kept[0].why, Keep::Fixed);
+}
+
+#[test]
+fn a_marked_cell_that_is_no_buffer_keeps_its_tree() {
+    let (mut f, _) = with_tree();
+    // An inverter of the netlist, marked by hand: no step inserts one.
+    let mut t = f.w.db.begin();
+    t.set_inst_origin(f.d2, InstOrigin::Repair).unwrap();
+    let _ = t.commit("mark");
+    let (_, plan) = plan_of(&f);
+    assert_eq!(plan.trees.len(), 1);
+    assert!(
+        plan.kept
+            .iter()
+            .any(|k| k.why == Keep::NotBuffer && k.insts == vec![f.d2]),
+        "{plan:?}"
+    );
+}
+
+fn check_of(e: &Diagnostic) -> String {
+    assert_eq!(e.code().as_str(), "OPT0040", "{e:?}");
+    e.payload["check"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_check_refuses_an_operation_it_does_not_allow() {
+    let (mut f, _) = with_tree();
+    let (_, plan) = plan_of(&f);
+    let libs = f.w.libs.clone();
+    let drv = f.drv;
+    let e = run(&mut f, &plan, |t| {
+        t.set_master(drv, MasterRef::LibCell(cell(&libs, "INV2")))
+            .unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(check_of(&e), "a");
+    assert!(e.message.contains("SetMaster"), "{}", e.message);
+}
+
+#[test]
+fn the_check_refuses_a_deleted_netlist_buffer() {
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let bout = *d
+        .pins
+        .net
+        .get(pin_of(&d, f.bx, "X").raw())
+        .as_ref()
+        .unwrap();
+    let bx = f.bx;
+    let e = run(&mut f, &plan, |t| {
+        t.delete_inst(bx).unwrap();
+        t.delete_nets(&[bout]).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(check_of(&e), "b");
+    assert!(e.message.contains("`bx`"), "{}", e.message);
+}
+
+#[test]
+fn the_check_refuses_a_pin_on_the_wrong_net() {
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let pin = pin_of(&d, f.sinks[0], "A");
+    let other = f.other;
+    let e = run(&mut f, &plan, |t| {
+        t.connect(pin, Some(other)).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(check_of(&e), "c");
+    assert!(e.message.contains("s0/A"), "{}", e.message);
+}
+
+#[test]
+fn the_check_refuses_a_moved_pin_that_was_on_no_deleted_net() {
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let pin = pin_of(&d, f.sb, "A");
+    let a = f.a;
+    let e = run(&mut f, &plan, |t| {
+        t.connect(pin, Some(a)).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(check_of(&e), "c");
+}
+
+#[test]
+fn the_check_refuses_a_net_of_a_deleted_buffer_left_behind() {
+    let (mut f, _) = with_tree();
+    let (_, mut plan) = plan_of(&f);
+    // Leave one leaf buffer's net and its sink where they are.
+    let t = &mut plan.trees[0];
+    let last = t.nets.pop().unwrap();
+    let d = f.w.db.snapshot().design;
+    t.moves.retain(|&p| *d.pins.net.get(p.raw()) != Some(last));
+    let e = run(&mut f, &plan, |_| {}).unwrap_err();
+    assert_eq!(check_of(&e), "d");
+}
+
+#[test]
+fn a_tree_that_reaches_a_module_input_collapses_too() {
+    let (mut f, _) = with_tree();
+    let d = f.w.db.snapshot().design;
+    let leaf = d.pins.net.get(pin_of(&d, f.sinks[2], "A").raw()).unwrap();
+    // A module `m` with one input port, and its one instance on a leaf net of the tree.
+    let mut t = f.w.db.begin();
+    let m = t.add_module("m");
+    let inner = t.add_net("i", m).unwrap();
+    crate::common::port(&mut t, m, "a", PortDir::Input, inner);
+    crate::common::sub(&mut t, f.top, "u", m, &[("a", leaf)]);
+    let _ = t.commit("module");
+    let (_, plan) = plan_of(&f);
+    assert_eq!(plan.trees.len(), 1, "{plan:?}");
+    assert_eq!(plan.trees[0].moves.len(), 4, "{plan:?}");
+    let r = run(&mut f, &plan, |_| {}).unwrap();
+    assert_eq!(r.moved, 4);
+}
+
+#[test]
+fn the_check_refuses_a_moved_pin_that_drives() {
+    let (mut f, _) = with_tree();
+    let (d, mut plan) = plan_of(&f);
+    // `bx/X` drives `bout`; put it on a leaf net of the tree, then take it along in the plan.
+    let leaf = d.pins.net.get(pin_of(&d, f.sinks[2], "A").raw()).unwrap();
+    let x = pin_of(&d, f.bx, "X");
+    let mut t = f.w.db.begin();
+    t.connect(x, Some(leaf)).unwrap();
+    let _ = t.commit("second driver");
+    // The plan keeps such a tree.
+    let (_, kept) = plan_of(&f);
+    assert!(
+        kept.trees.is_empty() && kept.kept[0].why == Keep::OtherDriver,
+        "{kept:?}"
+    );
+    plan.trees[0].moves.push(x);
+    let e = run(&mut f, &plan, |_| {}).unwrap_err();
+    assert_eq!(check_of(&e), "c");
+    assert!(e.message.contains("bx/X"), "{}", e.message);
+}
+
+#[test]
+fn the_check_refuses_a_deleted_buffer_with_another_pin() {
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let g0 = marked(&d)[0];
+    let mut t = f.w.db.begin();
+    let extra = t.add_pin(g0, "EXTRA").unwrap();
+    t.connect(extra, Some(f.other)).unwrap();
+    let _ = t.commit("extra pin");
+    let e = run(&mut f, &plan, |_| {}).unwrap_err();
+    assert_eq!(check_of(&e), "b");
+    assert!(e.message.contains("another connected pin"), "{}", e.message);
+}

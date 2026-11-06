@@ -127,7 +127,14 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
             t.connect(mv.pin, Some(net)).unwrap();
         }
     } else {
-        sc_opt::apply(&mut t, &libs, &mut names, &[plan], &[])?;
+        sc_opt::apply(
+            &mut t,
+            &libs,
+            &mut names,
+            &[plan],
+            &[],
+            sc_db::InstOrigin::Repair,
+        )?;
         verify(&hier, &t)?;
     }
     let _ = t.commit("buffer");

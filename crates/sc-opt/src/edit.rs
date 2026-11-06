@@ -11,7 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId};
 use sc_db::library::{FnVar, Function, Master, PinDirection};
-use sc_db::{LibSet, MasterRef, PortDir, Txn};
+use sc_db::{InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
 use crate::codes::{BAD_PLAN, PLAN_NOT_A_BUFFER};
@@ -67,7 +67,9 @@ fn bad_plan(why: String) -> Diagnostic {
 }
 
 /// Applies `plans` and then `resizes` to `txn`, in the order given. Names come from `names`,
-/// which must have been scanned for every module the plans put a net or a buffer in.
+/// which must have been scanned for every module the plans put a net or a buffer in. Every new
+/// buffer gets `origin`: `InstOrigin::Repair` for the design-rule steps, which may take it out
+/// again, `InstOrigin::Netlist` for a caller that owns its cells otherwise (clock trees).
 ///
 /// The caller drops the transaction on `Err`.
 ///
@@ -82,6 +84,7 @@ pub fn apply(
     names: &mut Names,
     plans: &[BufferPlan],
     resizes: &[ResizePlan],
+    origin: InstOrigin,
 ) -> Result<Applied, Diagnostic> {
     let mut out = Applied::default();
     let mut last: Option<NetId> = None;
@@ -153,6 +156,7 @@ pub fn apply(
             let (in_net, out_net) = (resolve(b.input)?, resolve(b.output)?);
             let name = names.inst(b.module)?;
             let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
+            txn.set_inst_origin(inst, origin)?;
             let pin_in = txn.add_pin(inst, &input)?;
             let pin_out = txn.add_pin(inst, &output)?;
             txn.connect(pin_in, Some(in_net))?;

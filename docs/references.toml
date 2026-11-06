@@ -1663,6 +1663,12 @@ title = "OpenROAD: global placement, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/gpl/README.md"
 note = "src/gpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: global_placement -skip_io ignores the IO ports when computing wirelength during placement, default false; -density default 0.7. With -timing_driven, gpl runs repair_design at overflow thresholds to weight nets with low slack; -keep_resize_below_overflow: when the overflow is below the value, timing-driven iterations retain (non-virtual) the resizer changes instead of reverting them (virtual); the default 1.0 makes all timing-driven iterations non-virtual; allowed values are floats [0, 1]."
 
+[openroad-rsz]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: gate resizer, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/README.md"
+note = "src/rsz/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: remove_buffers removes buffers inserted by synthesis, recommended before repair_design so that there is more flexibility in buffering nets; without instances all buffers except those associated with dont-touch, fixed cell or direct input port to output port feedthrough buffering. repair_design inserts buffers on nets to repair max slew, max capacitance and max fanout violations, and on long wires to reduce RC delay; it also resizes gates to normalize slews. Use estimate_parasitics -placement before repair_design."
+
 [openroad-dpl]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed placement, user guide"

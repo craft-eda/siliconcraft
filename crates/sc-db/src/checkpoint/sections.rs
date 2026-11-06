@@ -18,10 +18,10 @@ use crate::design::Design;
 use crate::ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
 use crate::libset::{LibSet, finish_lib, open_lib};
 use crate::tables::{
-    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin, InstTable,
-    IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir,
-    PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
-    is_normalised,
+    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin,
+    InstTable, IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus,
+    PortDir, PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir,
+    TrackTable, is_normalised,
 };
 
 #[path = "route_sections.rs"]

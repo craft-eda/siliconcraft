@@ -253,7 +253,15 @@ fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
     let libs = s.w.libs.clone();
     let mut w = s.w;
     let mut t = w.db.begin();
-    let applied = apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    let applied = apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     let d = t.design();
     let got: Vec<String> = applied
         .buffers
@@ -458,7 +466,15 @@ fn upward_the_parent_gets_clusters_and_the_child_a_buffer_in_front_of_its_port_n
     // Apply and verify; the log has no `ConnectPort`.
     let mut names = Names::scan(&snap.design, &[ModuleId::new(0), u.m1]);
     let mut t = u.w.db.begin();
-    apply(&mut t, &u.w.libs, &mut names, &[b.plan], &[]).unwrap();
+    apply(
+        &mut t,
+        &u.w.libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     verify(&hier, &t).unwrap();
     assert!(
         !t.ops()
@@ -959,7 +975,15 @@ fn a_long_two_point_net_gets_a_repeater_chain_meeting_the_limits() {
     let libs = s.w.libs.clone();
     let mut w = s.w;
     let mut t = w.db.begin();
-    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     verify(&hier, &t).unwrap();
 }
 
@@ -1037,7 +1061,15 @@ fn a_long_wire_to_a_small_fixed_port_gets_repeaters() {
     // The edit passes the self-check; no port is added.
     let mut names = Names::scan(&snap.design, &[top, m1]);
     let mut t = w.db.begin();
-    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     verify(&hier, &t).unwrap();
     assert!(
         !t.ops()

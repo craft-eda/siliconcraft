@@ -1,8 +1,11 @@
-//! The design-rule stage: `opt.buffer`.
+//! The design-rule stage: `opt.buffer`, `opt.repair_design` and `opt.remove_buffers`.
 //!
-//! `buffer.rs` is the command, `source.rs` reads a flat net from the timer and the hierarchy
-//! index into the input of the tree builder of `sc-opt`, and `drc_view.rs` is the design-rule
-//! check of a design on a trial placement with the one estimator and timer of the command, and
+//! `buffer.rs` holds the two buffering commands (one code: a trial placement for `opt.buffer`,
+//! the committed placement for `opt.repair_design`), `source.rs` reads a flat net from the timer
+//! and the hierarchy index into the input of the tree builder of `sc-opt`, `drc_view.rs` is the
+//! design-rule check of a design with the one estimator and timer of the command, `repair.rs`
+//! the repair rounds, `remove.rs` the removal of inserted buffer trees (and
+//! `opt.remove_buffers`) and `recover.rs` the recovery of `opt.repair_design`, and
 //! `trial_def.rs` writes the trial placement the command ends on as DEF (`def_out`).
 
 use crate::registry::Registry;
@@ -10,8 +13,10 @@ use crate::registry::Registry;
 mod buffer;
 
 #[doc(hidden)]
-pub use buffer::run_timer_per_round;
+pub use buffer::{repair_design_timer_per_round, run_timer_per_round};
 mod drc_view;
+mod recover;
+mod remove;
 mod repair;
 mod source;
 mod trial_def;
@@ -19,4 +24,5 @@ mod trial_def;
 /// Adds the commands of the stage to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
     buffer::add(reg);
+    remove::add(reg);
 }

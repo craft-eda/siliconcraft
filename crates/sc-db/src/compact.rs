@@ -298,9 +298,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         new.insts
             .dp_region
             .set(id.raw(), t.dp_region_of(InstId::new(i)));
-        new.insts
-            .origin
-            .set(id.raw(), t.origin_of(InstId::new(i)));
+        new.insts.origin.set(id.raw(), t.origin_of(InstId::new(i)));
         if let Some(g) = t.group_of(InstId::new(i)) {
             let g = live(&gm, g.raw(), GroupId::new, ObjRef::Group(g))?;
             new.insts.group.set(id.raw(), g.raw());

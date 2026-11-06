@@ -25,8 +25,8 @@ use crate::journal::{Bulk, Op};
 use crate::libset::LibSet;
 use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
 use crate::tables::{
-    BlockageKind, BusKind, InstOrigin, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
-    TrackDir, canonical_place, canonical_step, is_normalised,
+    BlockageKind, BusKind, InstOrigin, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir,
+    RegionKind, TrackDir, canonical_place, canonical_step, is_normalised,
 };
 
 /// A pending set of changes. It works on a copy of the design, so readers never see it.
@@ -3496,10 +3496,7 @@ mod tests {
             let ch = t.commit("mark");
             assert_eq!(ch.dirty.insts, vec![u0]);
             assert!(!ch.dirty.topology);
-            assert_eq!(
-                db.snapshot().design.insts.origin_of(u0),
-                InstOrigin::Repair
-            );
+            assert_eq!(db.snapshot().design.insts.origin_of(u0), InstOrigin::Repair);
             db.undo().unwrap();
             assert_eq!(
                 db.snapshot().design.insts.origin_of(u0),

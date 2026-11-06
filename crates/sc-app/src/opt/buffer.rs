@@ -26,7 +26,7 @@ use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
 };
-use sc_opt::{Hier, Names, OptBufferKnobs, OptKnobs, apply, build_net, usable_buffers, verify};
+use sc_opt::{Hier, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers, verify};
 use sc_synth::{DontUse, WireTrialKnobs};
 use sc_timing::wire::steiner_knobs;
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
@@ -34,7 +34,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers, knobs as timer_knobs};
-use super::repair::{Drv, RepairIn, RepairOut, RepairState, buffer_list, no_tree_why, repair};
+use super::recover::{RecoverIn, RecoveryOut, recover};
+use super::remove::{RemovalOut, inserted, remove_trees};
+use super::repair::{
+    Drv, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why, repair,
+};
 use super::source::{NetJob, Skip, Source};
 use super::trial_def;
 use crate::builtin::fail;
@@ -44,6 +48,7 @@ use sc_timing::stage::StageWire;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(BufferCmd));
+    reg.add(Box::new(RepairDesignCmd));
 }
 
 /// The parameters of `opt.buffer`. The knobs `opt`, `opt.buffer`, `synth.wire` and
@@ -112,6 +117,11 @@ pub struct BufferOut {
     pub drc_after: Option<DrcCounts>,
     /// The repair of the violations.
     pub repair: Option<RepairOut>,
+    /// The inserted buffer trees taken out first because a net of theirs violates a design
+    /// rule, `null` when the design has no inserted buffer.
+    pub removal: Option<RemovalOut>,
+    /// The inserted buffers taken out after the repair (`opt.repair_design` only).
+    pub recovery: Option<RecoveryOut>,
 }
 
 struct BufferCmd;
@@ -146,7 +156,7 @@ impl Command<Ctx> for BufferCmd {
             A net is read per module segment: the part of the net inside one module. Trees are built per segment; a port is never rebound, so a module keeps its ports. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. Each cluster gets the smallest buffer that meets the limits with a load of at most `opt.fanout_gain` times its input capacitance (0 takes `map.gain`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number; when terminals are too far apart for one stage, buffers are put along the Steiner edges between them (repeaters, by dynamic programming), and what still cannot be met is `OPT0018` with the reason. When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the output ports of a module on one net put more load on it than one stage drives, the module gets one new output port (`opt.buffer.punch`, `OPT0032`): the loads behind the ports that lead to nets of the parent module that can move and have a load are joined on one new net there, which has its own tree, and a buffer drives the new port from the net. The former ports keep their pins on nets left without a load. Fixed loads that fit one stage but lie too far from the driver get a buffer at their centroid that drives the port net, and the driver reaches its input through the usual levels and repeaters. Where none of this is possible (the top module, fewer than two such ports, the rest still above one stage), the net is left as it is (`OPT0024`, naming the limit that fails with its value). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
             With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions every `opt.buffer.dp_step_um`: the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
             Nets of the clock network, ideal nets, constant nets, nets with several drivers, a fixed driver or a three-state driver, and nets with a segment in a module of a multiply instantiated block are left out and counted (`OPT0010` to `OPT0013`, `OPT0021` to `OPT0023`, `OPT0028`). The buffers are the cells of `opt.buffers`, or every buffer of the library set that `synth.dont_use` and the Liberty `dont_use` flag do not exclude. New cells are named `g<k>` and new nets `sc_hfn<k>`; both are unplaced.\n\n\
-            All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command reads the delays and slews from the Liberty tables whatever `timing.delay_calc` says: estimate mode caps the slew of a driver above the gain range of its fit, so a check in that mode cannot see its transition. The stage estimates of the trees and of the repair read the same tables, the estimate of a driver with the slew the timer has at each of its input pins, else the transition limit the check applies there. The wire RC is that of the knobs `wire.*`. The timer builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.\n\n\
+            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule on the trial placement (`OPT0039` for a tree that stays, `OPT0040` for the check of that edit), so a second run builds instead of stacking. All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command reads the delays and slews from the Liberty tables whatever `timing.delay_calc` says: estimate mode caps the slew of a driver above the gain range of its fit, so a check in that mode cannot see its transition. The stage estimates of the trees and of the repair read the same tables, the estimate of a driver with the slew the timer has at each of its input pins, else the transition limit the check applies there. The wire RC is that of the knobs `wire.*`. The timer builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.\n\n\
             With `def_out` the command writes the trial placement it ends on, the one of the last count, as DEF 5.8: the flat design (every module instance expanded, cells named by the path of instance names joined with `/` and the local name) with the trial die, rows and I/O pins and every cell, the new buffers included, `PLACED` at its trial position. The positions are not legal and not on the rows or sites. The routing tracks are those of `floorplan.init` without track rules on the trial die (note `FLP0045`). The notes of the track rules and of the DEF writer are reported. It needs `opt.buffer.topology = placed` (`OPT0036`) and a design without a floorplan or placement (`OPT0037`); a cell without a trial place (`OPT0038`) or a design the DEF writer refuses takes the changes of the command back. The file changes nothing else: the design, the result and the metrics are those of the run without it.",
         )
         .with_examples(const { &[Example::flow(
@@ -187,7 +197,7 @@ params = {}
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011",
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
-            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0035", "OPT0036", "OPT0037", "OPT0038", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "FLP0044", "KRN0002",
+            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0035", "OPT0036", "OPT0037", "OPT0038", "OPT0039", "OPT0040", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "FLP0044", "KRN0002",
             "KRN0003",
         ])
         .with_outputs(&["def_out"])
@@ -213,7 +223,106 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: BufferParams) -> Result<BufferOut, Diagnostic> {
-        run(ctx, false, p.def_out.as_deref())
+        run(ctx, false, false, p.def_out.as_deref())
+    }
+}
+
+/// The parameters of `opt.repair_design`: none. The knobs `opt`, `opt.buffer` and `timing`
+/// steer it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepairDesignParams {}
+
+struct RepairDesignCmd;
+
+impl Command<Ctx> for RepairDesignCmd {
+    type Params = RepairDesignParams;
+    type Output = BufferOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "opt.repair_design",
+            "Repair the design rules on the placement and take out buffers not needed",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[
+                "opt",
+                "opt.buffer",
+                "synth",
+                "map",
+                "timing",
+                "wire",
+                "kernel.backend.sta",
+            ],
+            &[],
+        )
+        .with_description(
+            "The design-rule repair of `opt.buffer` on the committed placement, as a flow runs it after global placement (remove buffers, place, repair, legalise). It needs a placed, uniquified design and constraints; the timer uses the Steiner wire model of `timing.wire = steiner` with the delay mode and wire RC of the knobs.\n\n\
+            First the trees of buffers that an earlier design-rule step inserted (marked `Repair` in the database) are taken out where a net the tree drives violates a design rule (`OPT0039` for a tree that cannot be taken out, `OPT0040` for the independent check of the edit); a tree that meets the rules stays, so a second run on its own output finds nothing to take out when the first left no violation on such a net. Then the nets at `timing.hfn.threshold` terminals get trees and the violations left are repaired in rounds, as in `opt.buffer`: each new buffer is committed `Placed` at the place the tree gave it, which the legaliser makes legal afterwards.\n\n\
+            Then the inserted buffers that are no longer needed are taken out again (recovery). A buffer is a candidate when the driver above it, given the buffer's loads, still meets its capacitance, transition and fanout limits by the stage estimate. Candidates are taken in passes: each pass takes, in instance order, those whose input net no other candidate of the pass drives, takes them out in one transaction and keeps the edit when for each of them no class of the net of the driver above, or of a net that a cell of the loads of that net or of the buffer drives, is above its limit by more than before (the late slews, the load and the fanout load by the timer), and the worst late slack at that driver is not below the lesser of its value before and zero; otherwise the edit is undone and tried again without the buffers that got worse, until an edit is kept or none is left. The candidates a wave leaves out (a buffer behind another candidate) are the next wave when it takes nothing out. The passes stop when one takes nothing out, so a second run takes nothing out either (`OPT0043` if an undo fails). A candidate whose driver is a port is not tried.\n\n\
+            `opt.buffer.topology` is not read (`OPT0042` when it is set). A failed run leaves the design as it was.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Repair a small placed design",
+            r#"[knobs]
+"timing.hfn.threshold" = 2
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "repair"
+command = "opt.repair_design"
+params = {}
+"#,
+        )] })
+        .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
+        .with_diagnostics(&[
+            "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
+            "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0014", "OPT0016",
+            "OPT0017", "OPT0018", "OPT0020", "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028",
+            "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0039", "OPT0040",
+            "OPT0042", "OPT0043", "TIM0419", "KRN0002", "KRN0003",
+        ])
+        .with_phases(&["build", "verify", "commit", "repair", "recover"])
+        .with_optional_phases(&[
+            "timing", "classify", "trees", "rules", "propose", "resolve", "edit", "candidates", "tries",
+            "sync", "watch", "slack", "undo",
+        ])
+        .with_progress(&[("trees", "nets"), ("repair", "rounds"), ("recover", "passes")])
+        .with_cancellable(true)
+        .with_undoable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
+            &[],
+            &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: RepairDesignParams) -> Result<BufferOut, Diagnostic> {
+        run(ctx, false, true, None)
     }
 }
 
@@ -260,7 +369,7 @@ fn overlay(
 /// As the command.
 #[doc(hidden)]
 pub fn run_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
-    run(ctx, true, None)
+    run(ctx, true, false, None)
 }
 
 /// Takes back the last `commits` commits of the command after `e` and returns `e`, with the
@@ -279,10 +388,27 @@ fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
     e
 }
 
+/// `opt.repair_design` with a new estimator and timer for every round, as
+/// [`run_timer_per_round`].
+///
+/// # Errors
+/// As the command.
+#[doc(hidden)]
+pub fn repair_design_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
+    run(ctx, true, true, None)
+}
+
+
 /// The command; `per_round` is the reference path of [`run_timer_per_round`], `def_out` the
-/// trial placement file.
+/// trial placement file. `committed` is `opt.repair_design`: the committed placement instead
+/// of a trial, new cells placed where the trees put them, and the recovery after the repair.
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
-fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOut, Diagnostic> {
+fn run(
+    ctx: &mut Ctx,
+    per_round: bool,
+    committed: bool,
+    def_out: Option<&str>,
+) -> Result<BufferOut, Diagnostic> {
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
@@ -305,6 +431,8 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
         drc_trees: None,
         drc_after: None,
         repair: None,
+        removal: None,
+        recovery: None,
     };
     let drc_mode = bk.mode == "drc";
     if drc_mode {
@@ -314,7 +442,17 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
              violations are repaired",
         ));
     }
-    let logical = bk.topology == "logical";
+    if committed && bk.topology != "placed" {
+        ctx.env.emit(Diagnostic::new(
+            sc_opt::codes::TOPOLOGY_UNUSED,
+            format!(
+                "`opt.repair_design` works on the committed placement and does not read \
+                 `opt.buffer.topology = {}`",
+                bk.topology
+            ),
+        ));
+    }
+    let logical = !committed && bk.topology == "logical";
     if logical {
         ctx.env.emit(Diagnostic::new(
             LOGICAL,
@@ -349,9 +487,9 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
         Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
     };
     // The hierarchy index first: a shared module is `OPT0003` before any placement.
-    let hier = Hier::new(design, libs)?;
+    let hier0 = Hier::new(design, libs)?;
     // The trial placement.
-    let ov = overlay(ctx, &snap, !logical)?;
+    let ov = overlay(ctx, &snap, !logical && !committed)?;
     let (tk2, hk2) = timer_knobs(&tk, &hk, !logical);
     let fallback = (ok.max_fanout > 0).then(|| {
         #[allow(clippy::cast_precision_loss, reason = "a limit")]
@@ -367,7 +505,33 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
         created: BTreeSet::new(),
         port_buffered: BTreeSet::new(),
         commits: 0,
+        place: committed,
     };
+    let cfg = TimerCfg {
+        tk: &tk2,
+        wk: &wk,
+        hk: &hk2,
+        fanout_fallback: fallback,
+    };
+    // The inserted trees that violate a design rule go before any tree is built again.
+    let mut commits = 0_u32;
+    let marked = inserted(&snap)?;
+    if !marked.is_empty() {
+        let (rm, did) = stale(ctx, &snap, &hier0, &marked, &cfg, &mut st)?;
+        commits += u32::from(did);
+        out.removal = Some(rm);
+    }
+    drop(hier0);
+    let snap1 = ctx.db.snapshot();
+    let hier = match Hier::new(&snap1.design, libs) {
+        Ok(h) => h,
+        Err(e) => return Err(undo_commits(ctx, commits, e)),
+    };
+    // The buffers inserted before that stay are buffers of this stage for the repair.
+    match inserted(&snap1) {
+        Ok(m) => st.created.extend(m),
+        Err(e) => return Err(undo_commits(ctx, commits, e)),
+    }
     let tin = TreeIn {
         ok: &ok,
         bk: &bk,
@@ -382,9 +546,11 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
         libs,
         ids: &ids,
     };
-    let mut commits = 0_u32;
     if !drc_mode {
-        commits = u32::from(trees(ctx, &snap, &hier, &tin, &mut st, &mut out)?);
+        match trees(ctx, &snap1, &hier, &tin, &mut st, &mut out) {
+            Ok(did) => commits += u32::from(did),
+            Err(e) => return Err(undo_commits(ctx, commits, e)),
+        }
     }
     // The repair of the violations that are left.
     let rin = RepairIn {
@@ -405,6 +571,22 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
         Ok(r) => r,
         Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
     };
+    if committed {
+        let cin = RecoverIn {
+            cfg: &cfg,
+            fallback,
+            share: bk.limit_share,
+            gain: tin.knobs(None, false).gain,
+        };
+        match recover(ctx, &cin, &mut st) {
+            Ok(r) => {
+                out.recovery = Some(r);
+                // The tries the recovery undid are no redo of this command.
+                ctx.db.discard_redo();
+            }
+            Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
+        }
+    }
     if let Some(path) = def_out {
         // The placement `drc_after` was read on; the timers go first, so they and the flat copy
         // of the file are not held at once.
@@ -431,6 +613,35 @@ fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOu
     out.repair = Some(rep);
     record(ctx, &out);
     Ok(out)
+}
+
+/// Takes out the inserted trees (`marked`, of the latest snapshot `snap`) with a design-rule
+/// violation on their root net or a net they drive, by the timer of the command on its
+/// placement. Returns what it did and whether it committed.
+fn stale(
+    ctx: &mut Ctx,
+    snap: &Snapshot,
+    hier: &Hier<'_>,
+    marked: &[sc_core::id::InstId],
+    cfg: &TimerCfg<'_>,
+    st: &mut RepairState,
+) -> Result<(RemovalOut, bool), Diagnostic> {
+    let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
+    let at: &dyn sc_db::PlacementView = match &st.overlay {
+        Some(o) => o,
+        None => &committed,
+    };
+    let (tm, notes) = st.timers.get(&ctx.db, at, cfg, &ctx.env.job)?;
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let rep = tm.design_rules(sc_timing::drc::DrcNets::All)?;
+    let viol: BTreeSet<sc_core::id::NetId> = rep
+        .records
+        .iter()
+        .flat_map(|r| tm.design_nets(r.net))
+        .collect();
+    remove_trees(ctx, snap, hier, marked, Some(&viol))
 }
 
 /// The inputs of the trees that stay as they are over the command.
@@ -649,7 +860,7 @@ fn trees(
     let verify_phase = ctx.env.live.phase("verify");
     let mut names = Names::scan(design, &touched);
     let mut txn = ctx.db.begin();
-    let applied = match apply(&mut txn, libs, &mut names, &plans, &[]) {
+    let applied = match apply_placed(&mut txn, libs, &mut names, &plans, &[], st.place) {
         Ok(a) => a,
         Err(e) => {
             drop(txn);

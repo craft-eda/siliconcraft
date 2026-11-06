@@ -1,0 +1,640 @@
+//! Taking inserted buffers out again: the trees of buffers that a repair step put in
+//! (`InstOrigin::Repair`) collapse onto the net of the driver above them.
+//!
+//! [`inserted`] lists the marked buffers. [`plan`] groups a set of them into trees by root (the
+//! input net of the topmost buffer of the set) and makes, per tree in parallel, the edit: the
+//! buffers go, the nets they drive go, and every other pin on those nets moves to the root net.
+//! A tree is kept whole when that edit would not keep the function or cannot be made (see
+//! [`Keep`]). [`apply`] makes the edit in a transaction; [`verify`] checks it from the operation
+//! log and the design before, without the plan. Both read a buffer by its Liberty function
+//! ([`buffer_pins`], the rule `apply` checks for every buffer it adds).
+//!
+//! Memory: the set, the input net of each member, and per task the nets and pins of one tree;
+//! the plan of all trees (the size of the edit). The one pass over a design table is the list of
+//! marked instances ([`inserted`]), in fixed blocks in parallel, and the list of routed nets when
+//! the design has routing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::{InstId, NetId, PinId, SegId, ViaId};
+use sc_core::names::NameLookup;
+use sc_db::library::{Master, PinDirection};
+use sc_db::{Design, InstOrigin, LibSet, MasterRef, Op, PlaceStatus, Txn};
+
+use crate::codes::REMOVAL_CHECK;
+use crate::edit::buffer_pins;
+use crate::segment::Hier;
+
+/// Why a tree of inserted buffers stays as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Keep {
+    /// A member is no buffer by function or has a connected pin besides its input and output.
+    NotBuffer,
+    /// A net a member drives carries a port.
+    Port,
+    /// A net a member drives has routing.
+    Routed,
+    /// A net a member drives is constant.
+    Constant,
+    /// A net a member drives has another pin that drives, or a bidirectional pin.
+    OtherDriver,
+    /// A member is fixed.
+    Fixed,
+    /// The members drive each other in a loop.
+    Loop,
+}
+
+impl Keep {
+    /// The reason in words.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Keep::NotBuffer => "a buffer of the tree is no plain buffer",
+            Keep::Port => "a net of the tree carries a port",
+            Keep::Routed => "a net of the tree has routing",
+            Keep::Constant => "a net of the tree is constant",
+            Keep::OtherDriver => "a net of the tree has another driver or a bidirectional pin",
+            Keep::Fixed => "a buffer of the tree is fixed",
+            Keep::Loop => "the buffers drive each other in a loop",
+        }
+    }
+}
+
+/// The removal of one tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tree {
+    /// The net the loads go to: the input net of the topmost member.
+    pub root: NetId,
+    /// The members, ascending.
+    pub insts: Vec<InstId>,
+    /// The nets they drive, ascending.
+    pub nets: Vec<NetId>,
+    /// The pins that move to `root`, ascending.
+    pub moves: Vec<PinId>,
+}
+
+/// A tree that stays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The root net, `None` for a loop.
+    pub root: Option<NetId>,
+    /// The members.
+    pub insts: Vec<InstId>,
+    /// Why.
+    pub why: Keep,
+}
+
+/// The removal of a set of inserted buffers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemovePlan {
+    /// The trees that go, in root order.
+    pub trees: Vec<Tree>,
+    /// The trees that stay, in root order (loops last).
+    pub kept: Vec<Kept>,
+}
+
+impl RemovePlan {
+    /// The buffers that go.
+    #[must_use]
+    pub fn buffers(&self) -> usize {
+        self.trees.iter().map(|t| t.insts.len()).sum()
+    }
+}
+
+/// The instance rows of one block of [`inserted`]: `BLOCK` rows each.
+pub const BLOCK: u32 = 1 << 16;
+
+/// The live instances of block `b` (rows `b * BLOCK ..`) marked as inserted by a repair step,
+/// ascending. The caller maps the blocks `0..d.insts.len().div_ceil(BLOCK)` in parallel and
+/// joins them in block order.
+#[must_use]
+pub fn inserted(d: &Design, b: u32) -> Vec<InstId> {
+    let len = d.insts.len();
+    let lo = b.saturating_mul(BLOCK).min(len);
+    (lo..lo.saturating_add(BLOCK).min(len))
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i) && d.insts.origin_of(i) == InstOrigin::Repair)
+        .collect()
+}
+
+/// The input and output pin of a member, `None` when it is no plain buffer or has another
+/// connected pin.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a and z are the input and output pin, d the design, c the cell"
+)]
+fn member_pins(d: &Design, libs: &LibSet, i: InstId) -> Option<(PinId, PinId)> {
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        return None;
+    };
+    let (input, output) = buffer_pins(libs.master(c))?;
+    let (mut a, mut z) = (None, None);
+    for p in d.pins_of(i) {
+        let name = d.name(*d.pins.port.get(p.raw()));
+        if name == input {
+            a = Some(p);
+        } else if name == output {
+            z = Some(p);
+        } else if d.pins.net.get(p.raw()).is_some() {
+            return None;
+        }
+    }
+    Some((a?, z?))
+}
+
+/// The net of a pin.
+fn net_of(d: &Design, p: PinId) -> Option<NetId> {
+    *d.pins.net.get(p.raw())
+}
+
+/// The members of a removal grouped into trees: [`group`] makes it, the caller plans every
+/// tree ([`Grouping::tree`], independent, so in parallel) and joins the results in root order
+/// ([`Grouping::finish`]).
+pub struct Grouping<'h, 'a> {
+    hier: &'h Hier<'a>,
+    set: Vec<InstId>,
+    pins: Vec<Option<(PinId, PinId)>>,
+    routed: &'h BTreeSet<NetId>,
+    /// The trees: root net and the members (indices into `set`).
+    roots: Vec<(NetId, Vec<usize>)>,
+    /// Members with no input net.
+    lone: Vec<usize>,
+    /// Members in a loop.
+    loops: Vec<usize>,
+}
+
+impl Grouping<'_, '_> {
+    /// The trees, in root order: the indices for [`Grouping::tree`].
+    #[must_use]
+    pub fn trees(&self) -> usize {
+        self.roots.len()
+    }
+
+    /// The removal of tree `k`.
+    ///
+    /// # Errors
+    /// The tree stays, with the reason ([`Kept`]).
+    pub fn tree(&self, k: usize) -> Result<Tree, Kept> {
+        let (root, ks) = &self.roots[k];
+        let ix = |i: InstId| self.set.binary_search(&i).ok();
+        plan_tree(
+            self.hier,
+            &self.set,
+            &self.pins,
+            &ix,
+            self.routed,
+            *root,
+            ks,
+        )
+    }
+
+    /// The plan from the results of [`Grouping::tree`] in tree order.
+    #[must_use]
+    pub fn finish(self, results: Vec<Result<Tree, Kept>>) -> RemovePlan {
+        let mut out = RemovePlan::default();
+        for r in results {
+            match r {
+                Ok(t) => out.trees.push(t),
+                Err(k) => out.kept.push(k),
+            }
+        }
+        for k in self.lone {
+            out.kept.push(Kept {
+                root: None,
+                insts: vec![self.set[k]],
+                why: Keep::NotBuffer,
+            });
+        }
+        if !self.loops.is_empty() {
+            out.kept.push(Kept {
+                root: None,
+                insts: self.loops.iter().map(|&k| self.set[k]).collect(),
+                why: Keep::Loop,
+            });
+        }
+        out
+    }
+}
+
+/// The plan of the removal of `set`, one tree after the other: the serial form of
+/// [`group`], [`Grouping::tree`] and [`Grouping::finish`], for tests and small sets.
+#[must_use]
+pub fn plan(hier: &Hier<'_>, set: &[InstId]) -> RemovePlan {
+    plan_routed(hier, set, &routed_nets(hier.design))
+}
+
+/// [`plan`] with the routed nets of the design given ([`routed_nets`]), for a caller that
+/// plans many small sets on one design.
+#[must_use]
+pub fn plan_routed(hier: &Hier<'_>, set: &[InstId], routed: &BTreeSet<NetId>) -> RemovePlan {
+    let g = group(hier, set, routed);
+    let r = (0..g.trees()).map(|k| g.tree(k)).collect();
+    g.finish(r)
+}
+
+/// Groups the inserted buffers `set` (live and marked; others are ignored) into trees by the
+/// input net of their topmost member. The walk up from a member is bounded by the set: a
+/// longer one is a loop. The cost is the members times the depth of their trees. `routed` is
+/// [`routed_nets`] of the design.
+#[must_use]
+pub fn group<'h, 'a>(
+    hier: &'h Hier<'a>,
+    set: &[InstId],
+    routed: &'h BTreeSet<NetId>,
+) -> Grouping<'h, 'a> {
+    let d = hier.design;
+    let libs = hier.libs;
+    let mut set: Vec<InstId> = set
+        .iter()
+        .copied()
+        .filter(|&i| {
+            i.raw() < d.insts.len()
+                && d.insts.is_alive(i)
+                && d.insts.origin_of(i) == InstOrigin::Repair
+        })
+        .collect();
+    set.sort_unstable();
+    set.dedup();
+    let pins: Vec<Option<(PinId, PinId)>> = set.iter().map(|&i| member_pins(d, libs, i)).collect();
+    // The member that drives a net, through the output pin it has: the parent of a member is
+    // the member whose output pin is on its input net.
+    let mut driver_of: BTreeMap<NetId, usize> = BTreeMap::new();
+    for (k, p) in pins.iter().enumerate() {
+        if let Some(n) = p.and_then(|(_, z)| net_of(d, z)) {
+            driver_of.insert(n, k);
+        }
+    }
+    // The root of each member: walk up, bounded by the set (a longer walk is a loop).
+    let mut root_of: Vec<Option<NetId>> = vec![None; set.len()];
+    let mut in_loop = vec![false; set.len()];
+    for k in 0..set.len() {
+        let mut at = k;
+        let mut steps = 0;
+        while let Some(n) = pins[at].and_then(|(a, _)| net_of(d, a)) {
+            match driver_of.get(&n) {
+                Some(&up) if steps <= set.len() => {
+                    at = up;
+                    steps += 1;
+                }
+                Some(_) => {
+                    in_loop[k] = true;
+                    break;
+                }
+                None => {
+                    root_of[k] = Some(n);
+                    break;
+                }
+            }
+        }
+    }
+    let mut roots: BTreeMap<NetId, Vec<usize>> = BTreeMap::new();
+    let mut loops: Vec<usize> = Vec::new();
+    let mut lone: Vec<usize> = Vec::new();
+    for k in 0..set.len() {
+        match (root_of[k], in_loop[k]) {
+            (_, true) => loops.push(k),
+            (Some(r), false) => roots.entry(r).or_default().push(k),
+            // A member with no input net is a tree of its own that stays.
+            (None, false) => lone.push(k),
+        }
+    }
+    Grouping {
+        hier,
+        routed,
+        set,
+        pins,
+        roots: roots.into_iter().collect(),
+        lone,
+        loops,
+    }
+}
+
+/// The nets with a live route segment or via, ascending; empty for a design without routing.
+/// One pass over the segment and via tables.
+#[must_use]
+pub fn routed_nets(d: &Design) -> BTreeSet<NetId> {
+    let mut out = BTreeSet::new();
+    for i in 0..d.segs.len() {
+        if d.segs.is_alive(SegId::new(i)) {
+            out.insert(*d.segs.net.get(i));
+        }
+    }
+    for i in 0..d.vias.len() {
+        if d.vias.is_alive(ViaId::new(i)) {
+            out.insert(*d.vias.net.get(i));
+        }
+    }
+    out
+}
+
+/// The removal of the tree of `root` with members `ks` (indices into `set`), or why it stays.
+fn plan_tree(
+    hier: &Hier<'_>,
+    set: &[InstId],
+    pins: &[Option<(PinId, PinId)>],
+    ix: &dyn Fn(InstId) -> Option<usize>,
+    routed: &BTreeSet<NetId>,
+    root: NetId,
+    ks: &[usize],
+) -> Result<Tree, Kept> {
+    #![allow(
+        clippy::many_single_char_names,
+        reason = "d the design, t the tree, k a member, p a pin, n a net"
+    )]
+    let d = hier.design;
+    let kept = |why| Kept {
+        root: Some(root),
+        insts: ks.iter().map(|&k| set[k]).collect(),
+        why,
+    };
+    let mut t = Tree {
+        root,
+        insts: Vec::new(),
+        nets: Vec::new(),
+        moves: Vec::new(),
+    };
+    let mine: BTreeSet<usize> = ks.iter().copied().collect();
+    let member_pin = |p: PinId| -> bool {
+        let inst = *d.pins.inst.get(p.raw());
+        ix(inst)
+            .is_some_and(|k| mine.contains(&k) && pins[k].is_some_and(|(a, z)| a == p || z == p))
+    };
+    for &k in ks {
+        let i = set[k];
+        let Some((_, z)) = pins[k] else {
+            return Err(kept(Keep::NotBuffer));
+        };
+        if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed {
+            return Err(kept(Keep::Fixed));
+        }
+        t.insts.push(i);
+        let Some(n) = net_of(d, z) else { continue };
+        if !hier.ports_of(n).is_empty() {
+            return Err(kept(Keep::Port));
+        }
+        if routed.contains(&n) {
+            return Err(kept(Keep::Routed));
+        }
+        if d.nets.constant_of(n).is_some() {
+            return Err(kept(Keep::Constant));
+        }
+        t.nets.push(n);
+        for &p in hier.net_pins.row(n.index()) {
+            if member_pin(p) {
+                continue;
+            }
+            if hier.pin_drives(d, p) != Some(false) {
+                return Err(kept(Keep::OtherDriver));
+            }
+            t.moves.push(p);
+        }
+    }
+    t.insts.sort_unstable();
+    t.nets.sort_unstable();
+    t.nets.dedup();
+    t.moves.sort_unstable();
+    t.moves.dedup();
+    Ok(t)
+}
+
+/// Makes the removal in `txn`: the moves of every tree in plan order, then the members, then
+/// the nets in one call. The caller drops the transaction on `Err`.
+///
+/// # Errors
+/// A database error.
+pub fn apply(txn: &mut Txn<'_>, plan: &RemovePlan) -> Result<(), Diagnostic> {
+    for t in &plan.trees {
+        for &p in &t.moves {
+            txn.connect(p, Some(t.root))?;
+        }
+    }
+    let mut nets = Vec::new();
+    for t in &plan.trees {
+        for &i in &t.insts {
+            txn.delete_inst(i)?;
+        }
+        nets.extend(t.nets.iter().copied());
+    }
+    nets.sort_unstable();
+    nets.dedup();
+    if !nets.is_empty() {
+        txn.delete_nets(&nets)?;
+    }
+    Ok(())
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "callers hand over a built message"
+)]
+fn fail(check: &str, why: String) -> Diagnostic {
+    Diagnostic::new(
+        REMOVAL_CHECK,
+        format!("self-check ({check}) of the buffer removal failed: {why}"),
+    )
+    .with_payload(serde_json::json!({ "check": check }))
+}
+
+/// The input and output pin of a buffer by its Liberty function, from the design `d`, without
+/// the rule of the plan: a pin whose name is the input or output of the function.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a and z are the input and output net, d the design, m the master, i, p, n"
+)]
+fn buffer_io(d: &Design, m: &Master, i: InstId) -> Option<(Option<NetId>, Option<NetId>, bool)> {
+    let (input, output) = buffer_pins(m)?;
+    let (mut a, mut z, mut other) = (None, None, false);
+    for p in d.pins_of(i) {
+        let name = d.name(*d.pins.port.get(p.raw()));
+        let n = net_of(d, p);
+        if name == input {
+            a = n;
+        } else if name == output {
+            z = n;
+        } else if n.is_some() {
+            other = true;
+        }
+    }
+    Some((a, z, other))
+}
+
+/// What a passed check saw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// The buffers deleted.
+    pub buffers: usize,
+    /// The pins moved.
+    pub moved: usize,
+    /// The nets deleted.
+    pub nets: usize,
+}
+
+/// The independent check of a removal in `txn`, against the design the transaction started
+/// from (the design of `hier`). It reads the operation log and both designs, never a plan:
+///
+/// - (a) The log holds only `Connect`, `DeleteInst` and `DeleteNets`; a bulk transaction fails.
+/// - (b) Every deleted instance was marked `Repair` in `before`, is a buffer by its Liberty
+///   function and had no connected pin besides its input and output.
+/// - (c) Every moved pin was on a net that a deleted buffer drove, does not drive (by the
+///   direction of its library pin, or of the port of a module instance) and is now on the net
+///   reached from its old net by walking up through the deleted buffers (the input net of the
+///   driver), a net that no deleted buffer drove.
+/// - (d) No deleted net was constant. The database refuses to delete a net with a live pin, port
+///   or routing (`DB0039`, `DB0040`), so a deleted net has none of them.
+///
+/// The cost is the log and the walks (bounded by the deleted buffers).
+///
+/// # Errors
+/// `OPT0040` naming the check and the object.
+#[allow(clippy::too_many_lines, reason = "the checks in order")]
+pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
+    let (before, libs) = (hier.design, hier.libs);
+    let Some(ops) = txn.ops() else {
+        return Err(fail("a", "the edit is a bulk transaction".to_owned()));
+    };
+    let after = txn.design();
+    let mut deleted: BTreeSet<InstId> = BTreeSet::new();
+    let mut nets: BTreeSet<NetId> = BTreeSet::new();
+    let mut moved: BTreeMap<PinId, Option<NetId>> = BTreeMap::new();
+    for op in ops {
+        match op {
+            Op::Connect { pin, prev, .. } => {
+                moved.entry(*pin).or_insert(*prev);
+            }
+            Op::DeleteInst { inst, .. } => {
+                deleted.insert(*inst);
+            }
+            Op::DeleteNets { nets: n } => nets.extend(n.iter().copied()),
+            other => {
+                let text = format!("{other:?}");
+                let name = text.split([' ', '(', '{']).next().unwrap_or("").to_owned();
+                return Err(fail(
+                    "a",
+                    format!(
+                        "operation `{name}` is not allowed in a buffer removal (allowed: \
+                         Connect, DeleteInst, DeleteNets)"
+                    ),
+                ));
+            }
+        }
+    }
+    // (b) and the input net of the deleted buffer that drove each net.
+    let mut up: BTreeMap<NetId, Option<NetId>> = BTreeMap::new();
+    for &i in &deleted {
+        let name = before.name(*before.insts.name.get(i.raw()));
+        if before.insts.origin_of(i) != InstOrigin::Repair {
+            return Err(fail(
+                "b",
+                format!("the deleted instance `{name}` was not inserted by a repair step"),
+            ));
+        }
+        let MasterRef::LibCell(c) = *before.insts.master.get(i.raw()) else {
+            return Err(fail(
+                "b",
+                format!("the deleted instance `{name}` is a module"),
+            ));
+        };
+        let Some((a, z, other)) = buffer_io(before, libs.master(c), i) else {
+            return Err(fail(
+                "b",
+                format!("the deleted instance `{name}` is no buffer by function"),
+            ));
+        };
+        if other {
+            return Err(fail(
+                "b",
+                format!("the deleted buffer `{name}` had another connected pin"),
+            ));
+        }
+        if let Some(z) = z {
+            up.insert(z, a);
+        }
+    }
+    // (c) The walk from a net through the deleted buffers.
+    let walk = |mut n: NetId| -> Option<NetId> {
+        for _ in 0..=deleted.len() {
+            match up.get(&n) {
+                Some(Some(a)) => n = *a,
+                Some(None) => return None,
+                None => return Some(n),
+            }
+        }
+        None
+    };
+    for (&pin, &prev) in &moved {
+        let inst = *before.pins.inst.get(pin.raw());
+        let label = || {
+            format!(
+                "{}/{}",
+                before.name(*before.insts.name.get(inst.raw())),
+                before.name(*before.pins.port.get(pin.raw()))
+            )
+        };
+        if deleted.contains(&inst) {
+            continue;
+        }
+        let Some(prev) = prev.filter(|p| up.contains_key(p)) else {
+            return Err(fail(
+                "c",
+                format!(
+                    "the pin `{}` moved but was on no net a deleted buffer drove",
+                    label()
+                ),
+            ));
+        };
+        let drives = match *before.insts.master.get(inst.raw()) {
+            MasterRef::LibCell(c) => {
+                let m = libs.master(c);
+                let name = before.name(*before.pins.port.get(pin.raw()));
+                m.pins
+                    .iter()
+                    .find(|p| p.name == name)
+                    .is_none_or(|p| p.direction != PinDirection::Input)
+            }
+            // A pin of a module instance is a plain input when its port is an input port.
+            MasterRef::Module(_) => hier.pin_drives(before, pin) != Some(false),
+        };
+        if drives {
+            return Err(fail(
+                "c",
+                format!("the moved pin `{}` is not a plain input", label()),
+            ));
+        }
+        let want = walk(prev);
+        let now = *after.pins.net.get(pin.raw());
+        if want.is_none() || now != want {
+            return Err(fail(
+                "c",
+                format!(
+                    "the pin `{}` went to another net than the one its net reached through \
+                     the deleted buffers",
+                    label()
+                ),
+            ));
+        }
+    }
+    // (d)
+    for z in up.keys() {
+        if !nets.contains(z) {
+            return Err(fail(
+                "d",
+                format!("the net {z} of a deleted buffer was not deleted"),
+            ));
+        }
+    }
+    for &n in &nets {
+        if before.nets.constant_of(n).is_some() {
+            return Err(fail("d", format!("the deleted net {n} was constant")));
+        }
+    }
+    let moved = moved
+        .keys()
+        .filter(|p| !deleted.contains(before.pins.inst.get(p.raw())))
+        .count();
+    Ok(Removed {
+        buffers: deleted.len(),
+        moved,
+        nets: nets.len(),
+    })
+}

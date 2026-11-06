@@ -1760,6 +1760,19 @@ impl Timer {
         Ok(s)
     }
 
+    /// The stored slews of `v`, for parallel readers: per early/late and rise/fall, as
+    /// [`Timer::slew`] gives them after [`Timer::forward_ready`], which the caller has run.
+    #[must_use]
+    pub fn slew_ready(&self, v: VertexId) -> [[f64; 2]; 2] {
+        let mut s = [[f64::NAN; 2]; 2];
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                s[el.idx()][rf.idx()] = self.vals.slew[Values::slew_ix(v.0 as usize, el, rf)];
+            }
+        }
+        s
+    }
+
     /// The worst slack and the total negative slack of the constrained endpoints for `el`.
     /// Endpoints without a capture clock or without a launch are left out of both. The worst
     /// slack is `None` when no endpoint has a slack. The total is summed in fixed point at

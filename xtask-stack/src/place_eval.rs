@@ -276,6 +276,15 @@ fn timer_knobs(w: &WireRc) -> serde_json::Value {
     serde_json::Value::Object(m)
 }
 
+/// The `knobs = ...` line of a timed step: [`timer_knobs`] as TOML, ended by a newline. The
+/// pnr flow of the corpus puts it on its repair and design-rule steps.
+pub(crate) fn step_knobs(w: &WireRc) -> Result<String> {
+    Ok(format!(
+        "knobs = {}\n",
+        toml::Value::try_from(timer_knobs(w)).context("timing knobs")?
+    ))
+}
+
 /// The scoring flow of one placement. `timing.drc` is the last step, so `--print-output`
 /// prints its counts.
 fn flow_text(
@@ -287,10 +296,7 @@ fn flow_text(
 ) -> Result<String> {
     use crate::corpus::step_text;
     use serde_json::json;
-    let knobs = format!(
-        "knobs = {}\n",
-        toml::Value::try_from(timer_knobs(w)).context("timing knobs")?
-    );
+    let knobs = step_knobs(w)?;
     let report = json!({"out_dir": REPORT_DIR, "summary": true, "paths_txt": false,
         "paths_json": false, "points": false, "paths_per_endpoint": 1, "paths": 0,
         "digits": 4, "fanout": false, "cap": false, "nets": false,

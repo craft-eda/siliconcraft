@@ -263,6 +263,14 @@ impl Timer {
         })
     }
 
+    /// The net of the graph that design net `n` joins, the inverse of [`Timer::design_nets`];
+    /// `None` for a net outside the graph or another source. A topology edit can number the
+    /// nets of the graph again, so look it up after each sync.
+    #[must_use]
+    pub fn flat_net(&self, n: sc_core::id::NetId) -> Option<u32> {
+        self.src.as_netlist().and_then(|nl| nl.flat_net_of(n))
+    }
+
     /// The location of the pin of top-level port `port` (an I/O pin of `placement`) and the
     /// load the constraints put on it (`set_load`), in fF.
     #[must_use]

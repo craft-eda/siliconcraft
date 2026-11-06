@@ -76,6 +76,16 @@ pub const TRIAL_DEF_LOGICAL: Code = Code::error("OPT0036");
 pub const TRIAL_DEF_PLACED: Code = Code::error("OPT0037");
 /// A cell of the trial placement file has no trial place.
 pub const TRIAL_DEF_UNPLACED: Code = Code::error("OPT0038");
+/// Trees of inserted buffers that the removal keeps, by reason.
+pub const KEPT_TREES: Code = Code::note("OPT0039");
+/// The independent check of a removal failed.
+pub const REMOVAL_CHECK: Code = Code::error("OPT0040");
+/// The design has no inserted buffer.
+pub const NO_INSERTED: Code = Code::note("OPT0041");
+/// `opt.repair_design` does not read `opt.buffer.topology`.
+pub const TOPOLOGY_UNUSED: Code = Code::note("OPT0042");
+/// The recovery of `opt.repair_design` could not undo a try.
+pub const RECOVER_UNDO: Code = Code::error("OPT0043");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -283,6 +293,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A cell of the flat design that the trial placement file of `opt.buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The command takes its changes back. Severity: error.",
     },
     CodeInfo {
+        code: KEPT_TREES,
+        summary: "inserted buffer trees kept",
+        explanation: "A removal of inserted buffers (`opt.remove_buffers`, and `opt.buffer` and `opt.repair_design` before they build trees again) keeps a tree of them as it is: a buffer of the tree is no buffer by function or has a connected pin besides its input and output, a net it drives carries a port, routing or a constant, or has a pin that drives or is bidirectional, a buffer of the tree is fixed, or the buffers drive each other in a loop. One note per reason gives the count of trees and names the first. Severity: note.",
+    },
+    CodeInfo {
+        code: REMOVAL_CHECK,
+        summary: "self-check of a removal failed",
+        explanation: "The independent check of a removal of inserted buffers found an edit it does not allow: an operation other than a connection, an instance deletion or a net deletion; a deleted instance that was not inserted by a repair step, is no buffer by function or had another connected pin; a moved pin that drives, did not come from a deleted net, or did not go to the net that its old net reached through the deleted buffers; or a deleted constant net. The message names the check and the object. The command changes nothing. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_INSERTED,
+        summary: "no inserted buffer",
+        explanation: "The design has no instance marked as inserted by a repair step, so the removal has nothing to take out. A design read from a netlist file has no marks: its buffers count as netlist cells. Severity: note.",
+    },
+    CodeInfo {
+        code: RECOVER_UNDO,
+        summary: "recovery could not undo a try",
+        explanation: "The recovery of `opt.repair_design` takes inserted buffers out on trial and undoes the edit when a design rule or the slack gets worse; the undo of the database failed. The message gives the reason. The command takes back all its commits. Severity: error.",
+    },
+    CodeInfo {
+        code: TOPOLOGY_UNUSED,
+        summary: "opt.buffer.topology not used",
+        explanation: "`opt.repair_design` works on the committed placement and does not read `opt.buffer.topology`; the knob was set to another value than its default. Severity: note.",
+    },
+    CodeInfo {
         code: SKIP_SHAPE,
         summary: "net skipped: no usable shape",
         explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
@@ -324,6 +359,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 38);
+        assert_eq!(CODES.len(), 43);
     }
 }

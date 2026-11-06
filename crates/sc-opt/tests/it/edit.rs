@@ -50,7 +50,15 @@ fn a_buffer_takes_two_of_three_sinks() {
     let hier = Hier::new(&snap.design, &f.w.libs).unwrap();
     let mut names = Names::scan(&snap.design, &[f.top]);
     let mut t = f.w.db.begin();
-    let done = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap();
+    let done = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     assert_eq!(
         verify(&hier, &t).unwrap(),
         Verified {
@@ -97,7 +105,14 @@ fn names_skip_what_the_module_has_and_nets_are_scalar() {
     let (plan, snap) = plain(&f, &[0]);
     let mut names = Names::scan(&snap.design, &[f.top, f.top]);
     let mut t = f.w.db.begin();
-    let done = apply(&mut t, &f.w.libs, &mut names, &[plan.clone(), plan], &[]);
+    let done = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan.clone(), plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    );
     let done = done.unwrap();
     let _ = t.commit("buffer");
     let d = f.w.db.snapshot().design;
@@ -155,7 +170,15 @@ fn the_upward_insert_keeps_the_port_net() {
     };
     let mut names = Names::scan(&snap.design, &[u.m1]);
     let mut t = u.w.db.begin();
-    let done = apply(&mut t, &u.w.libs, &mut names, &[plan], &[]).unwrap();
+    let done = apply(
+        &mut t,
+        &u.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     assert!(
         !t.ops()
             .unwrap()
@@ -196,7 +219,15 @@ fn a_resize_to_the_same_function_passes() {
     };
     let mut names = Names::scan(&snap.design, &[]);
     let mut t = f.w.db.begin();
-    let done = apply(&mut t, &f.w.libs, &mut names, &[], &[r]).unwrap();
+    let done = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[],
+        &[r],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
     assert_eq!(done.resized, 1);
     assert_eq!(
         verify(&hier, &t).unwrap(),
@@ -223,7 +254,15 @@ fn a_failed_apply_leaves_the_epoch() {
     let mut names = Names::scan(&snap.design, &[f.top]);
     let before = f.w.db.snapshot();
     let mut t = f.w.db.begin();
-    let e = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap_err();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
     assert!(e.message.contains("new net 5"), "{}", e.message);
     drop(t);
@@ -244,7 +283,15 @@ fn a_resize_from_the_wrong_cell_is_refused() {
     };
     let mut names = Names::scan(&snap.design, &[]);
     let mut t = f.w.db.begin();
-    let e = apply(&mut t, &f.w.libs, &mut names, &[], &[r]).unwrap_err();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[],
+        &[r],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
     assert!(e.message.contains("expects cell"), "{}", e.message);
 }
@@ -257,7 +304,15 @@ fn an_inverter_in_a_plan_is_opt0027() {
     plan.buffers[0].cell = cell(&f.w.libs, "INV1");
     let mut names = Names::scan(&snap.design, &[f.top]);
     let mut t = f.w.db.begin();
-    let e = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap_err();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0027");
     assert!(e.message.contains("INV1"), "{}", e.message);
 }
@@ -272,7 +327,15 @@ fn plans_out_of_net_order_are_opt0025() {
     second.net = Some(sc_core::id::NetId::new(3));
     let mut names = Names::scan(&snap.design, &[f.top]);
     let mut t = f.w.db.begin();
-    let e = apply(&mut t, &f.w.libs, &mut names, &[plan, second], &[]).unwrap_err();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan, second],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
     assert!(e.message.contains("net ID order"), "{}", e.message);
 }
@@ -284,6 +347,14 @@ fn an_unscanned_module_is_opt0026() {
     let (plan, snap) = plain(&f, &[0]);
     let mut names = Names::scan(&snap.design, &[]);
     let mut t = f.w.db.begin();
-    let e = apply(&mut t, &f.w.libs, &mut names, &[plan], &[]).unwrap_err();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0026");
 }

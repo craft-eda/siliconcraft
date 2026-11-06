@@ -101,17 +101,30 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// `place_pins` between the two `place.global` steps, the order of the reference flow), and the
 /// pins once more by the cells of the second placement (`pins_again`, measured on the pin
 /// assignment design page).
-const PLACE_STEPS: [(&str, &str); 9] = [
+/// The buffers of stage C come out before the first global placement (`opt.remove_buffers`),
+/// the design rules are repaired on the second (`opt.repair_design`), legalisation places the
+/// new buffers, the rules are repaired again on the legal placement (`repair_legal`: the
+/// moves of legalisation break some stages again) and legalisation of the illegal cells places
+/// the buffers of that repair (`legalize_new`).
+const PLACE_STEPS: [(&str, &str); 13] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("taps", "floorplan.tapcells"),
+    ("remove", "opt.remove_buffers"),
     ("global_first", "place.global"),
     ("pins", "floorplan.place_pins"),
     ("global", "place.global"),
     ("pins_again", "floorplan.place_pins"),
+    ("repair", "opt.repair_design"),
     ("legalize", "place.legalize"),
+    ("repair_legal", "opt.repair_design"),
+    ("legalize_new", "place.legalize"),
     ("detailed", "place.detailed"),
 ];
+
+/// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
+/// check of their result see the same wires.
+const TIMED_STEPS: [&str; 3] = ["repair", "repair_legal", "drc"];
 
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
 /// assignment rough places of the nets, so it stops at a density overflow of 0.5 instead of the
@@ -145,8 +158,13 @@ const CTS_STEPS: [(&str, &str); 3] = [
     ("cts_report", "cts.report"),
 ];
 
-/// The last steps: the legality check (`require = "legal"`) and the DEF.
-const FINAL_STEPS: [(&str, &str); 2] = [("place_check", "place.check"), ("def", "io.write_def")];
+/// The last steps: the legality check (`require = "legal"`), the design-rule check and the
+/// DEF.
+const FINAL_STEPS: [(&str, &str); 3] = [
+    ("place_check", "place.check"),
+    ("drc", "timing.drc"),
+    ("def", "io.write_def"),
+];
 
 /// The global routing steps, after the final steps (so the DEF is written whether or not the
 /// router finishes), for a kit with routing data (`RouteGrid`): `route.global` and the route
@@ -214,14 +232,18 @@ pub(crate) fn steps_with(cts: bool, route: bool, halo: bool) -> Vec<&'static str
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 8] = [
+const OUTPUT_STEPS: [&str; 12] = [
     "drc_before",
     "buffer",
     "drc_after",
+    "remove",
     "global",
+    "repair",
+    "repair_legal",
     "detailed",
     "cts_report",
     "place_check",
+    "drc",
     "groute",
 ];
 
@@ -517,6 +539,10 @@ pub(crate) struct Row {
     /// The global route of `groute`. Only when the flow routes and the step finished.
     #[serde(default)]
     pub route: Option<RouteRow>,
+    /// The summaries of the steps `remove`, `repair`, `repair_legal` and `drc`
+    /// (`step_summary`), by step.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, serde_json::Value>,
     /// One entry per run: 1 thread, and `--threads N` when `N` is more than 1.
     pub runs: Vec<ThreadRun>,
     /// The step of the kept checkpoint (see the module doc), when one was kept.
@@ -714,12 +740,26 @@ impl FloorplanRecord {
 
 /// The `[[step]]` texts of the synthesis steps and the floorplan and placement steps after
 /// them; `sdc` is the constraint file of the variant, `fp` the floorplan settings.
+#[cfg(test)]
 fn back_steps(
     sdc: &Path,
     fp: &FloorplanRecord,
     tap: &TapKit,
     cts: Option<&CtsKit>,
     route: Option<&RouteGrid>,
+) -> Result<String> {
+    back_steps_timed(sdc, fp, tap, cts, route, "")
+}
+
+/// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
+/// the steps of [`TIMED_STEPS`].
+fn back_steps_timed(
+    sdc: &Path,
+    fp: &FloorplanRecord,
+    tap: &TapKit,
+    cts: Option<&CtsKit>,
+    route: Option<&RouteGrid>,
+    knobs: &str,
 ) -> Result<String> {
     let mut text = String::new();
     for (path, command) in SYNTH_STEPS {
@@ -771,7 +811,9 @@ fn back_steps(
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
+            "place.legalize" if path == "legalize_new" => serde_json::json!({"scope": "illegal"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
+            "timing.drc" => serde_json::json!({"nets": "all"}),
             "floorplan.macro_halos" => serde_json::json!({
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
@@ -788,6 +830,9 @@ fn back_steps(
             _ => serde_json::json!({}),
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
+        if TIMED_STEPS.contains(&path) {
+            one += knobs;
+        }
         if path == "global_first" {
             let macro_knobs: &[(&str, f64)] = if fp.macros.is_some() {
                 &FIRST_PLACEMENT_MACRO_KNOBS
@@ -961,6 +1006,8 @@ struct Env<'a> {
     areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
+    /// The `knobs = ...` line of the timed steps.
+    timer_knobs: &'a str,
 }
 
 /// The variant's folder, the shared flow file and the base `--set` arguments (without the
@@ -1021,7 +1068,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let back = back_steps(&sdc, &fp, env.tap, env.cts, env.route)?;
+    let back = back_steps_timed(&sdc, &fp, env.tap, env.cts, env.route, env.timer_knobs)?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
@@ -1049,6 +1096,8 @@ struct ThreadOutcome {
     cts: Option<CtsRow>,
     /// The global route of `groute`.
     route: Option<RouteRow>,
+    /// The summaries of `remove`, `repair`, `repair_legal` and `drc`, by step.
+    outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
 }
@@ -1070,6 +1119,38 @@ fn read_output(step: &str, status: Status, log: &str) -> (Option<f64>, Option<f6
         "detailed" => (None, v.get("hpwl_dbu").and_then(serde_json::Value::as_f64)),
         _ => (None, None),
     }
+}
+
+/// The summary of a step's `--print-output` JSON for the row: the whole output of `remove`;
+/// of `repair` the buffers, the trees taken out, the recovery and the violations before and
+/// after on the placement; of `drc` the counts per class (the list of violations stays in the
+/// log).
+fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Value> {
+    if status != Status::Ok || !matches!(step, "remove" | "repair" | "repair_legal" | "drc") {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(timing::first_json(log).ok()?).ok()?;
+    let pick = |keys: &[&str]| -> serde_json::Value {
+        keys.iter()
+            .filter_map(|k| v.get(*k).map(|x| ((*k).to_owned(), x.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    Some(match step {
+        "remove" => v.clone(),
+        "repair" | "repair_legal" => pick(&[
+            "nets_selected",
+            "nets_buffered",
+            "buffers",
+            "by_cell",
+            "buffer_area_um2",
+            "drc_before",
+            "drc_after",
+            "removal",
+            "recovery",
+        ]),
+        _ => pick(&["transition", "capacitance", "fanout", "no_fanout_limit"]),
+    })
 }
 
 /// Runs every step of the flow, in `run_dir`, at `threads` threads, with a fresh CPU and wall
@@ -1094,6 +1175,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     let mut hpwl_dbu = None;
     let mut hpwl_after_cts_dbu = None;
     let mut cts = None;
+    let mut outputs = BTreeMap::new();
     let mut route = None;
     let mut last_ok = None;
     let mut failure = None;
@@ -1139,6 +1221,9 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         let (step_overflow, step_hpwl) = read_output(step, status, &log);
         overflow = overflow.or(step_overflow);
         hpwl_dbu = hpwl_dbu.or(step_hpwl);
+        if let Some(s) = step_summary(step, status, &log) {
+            outputs.insert((*step).to_owned(), s);
+        }
         // The clock tree figures are part of the result: a report that cannot give them fails
         // the step.
         let mut read_err = None;
@@ -1227,6 +1312,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         hpwl_after_cts_dbu,
         cts,
         route,
+        outputs,
         last_ok,
     }
 }
@@ -1400,6 +1486,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 hpwl_after_cts_dbu: None,
                 cts: None,
                 route: None,
+                outputs: BTreeMap::new(),
                 runs: vec![ThreadRun {
                     threads: 1,
                     steps: vec![row],
@@ -1494,6 +1581,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         hpwl_after_cts_dbu: outcomes[kept].hpwl_after_cts_dbu,
         cts: outcomes[kept].cts.clone(),
         route: outcomes[kept].route.clone(),
+        outputs: outcomes[kept].outputs.clone(),
         runs,
         kept_step,
         loadavg_start: load_start,
@@ -1620,6 +1708,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
     let cts = super::kit::cts_kit(&config, o.kit)?;
+    let timer_knobs = crate::place_eval::step_knobs(&crate::place_eval::kit_wire(&config, o.kit)?)?;
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
@@ -1649,6 +1738,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
+        timer_knobs: &timer_knobs,
         stage_c_kit: &kit.stage_c,
         tracks: &tracks,
         tap: &tap,
@@ -1838,7 +1928,8 @@ mod tests {
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("cts_report"), at("cts") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
-        assert_eq!(at("def"), at("place_check") + 1);
+        assert_eq!(at("drc"), at("place_check") + 1);
+        assert_eq!(at("def"), at("drc") + 1);
         // No placement step after the clock tree: it would drop the tree record.
         assert!(
             !with[at("cts")..]
@@ -1952,8 +2043,8 @@ mod tests {
         assert!(plain.iter().all(no_flow_knobs));
     }
 
-    /// A step without knobs, the first placement, or a design-rule check whose only knob
-    /// is its delay mode.
+    /// A step without knobs, the first placement, or a design-rule check of synthesis whose
+    /// only knobs are its delay mode and no wires.
     fn no_flow_knobs(s: &toml::Value) -> bool {
         match s.get("knobs").and_then(toml::Value::as_table) {
             None => true,
@@ -2179,15 +2270,20 @@ mod tests {
         let all = steps_with(true, true, true);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
         // No tap step between the floorplan and the first global placement.
-        assert_eq!(at("global_first"), at("floorplan") + 1);
+        assert_eq!(at("remove"), at("floorplan") + 1);
+        assert_eq!(at("global_first"), at("remove") + 1);
         assert_eq!(at("halos"), at("legalize") + 1);
         assert_eq!(at("taps"), at("halos") + 1);
         assert_eq!(at("legalize_halo"), at("taps") + 1);
         assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
-        assert_eq!(at("detailed"), at("legalize_halo") + 1);
+        // The second repair sees the macros fixed, the halos blocked and the tap cells.
+        assert_eq!(at("repair_legal"), at("legalize_halo") + 1);
+        assert_eq!(at("legalize_new"), at("repair_legal") + 1);
+        assert_eq!(at("detailed"), at("legalize_new") + 1);
         assert_eq!(at("pins"), at("global_first") + 1);
         assert_eq!(at("global"), at("pins") + 1);
-        assert_eq!(at("legalize"), at("pins_again") + 1);
+        assert_eq!(at("repair"), at("pins_again") + 1);
+        assert_eq!(at("legalize"), at("repair") + 1);
         assert_eq!(at("groute"), at("def") + 1);
         // The flow text and the step list agree.
         let order: Vec<&str> = all
@@ -2235,7 +2331,8 @@ mod tests {
             s.contains("distance_um = 14.0") && !s.contains("endcap_master"),
             "{s}"
         );
-        // The design-rule steps read the Liberty tables, and only they set the delay mode.
+        // The design-rule steps of synthesis read the Liberty tables, and of the steps without
+        // timed knobs (empty in this flow text) only they set the delay mode.
         let tap = crate::pulp::kit::tap_kit(&cfg, Kit::Sky130).unwrap();
         let text = back_steps(Path::new("/x/s.sdc"), &fp("s"), &tap, None, None).unwrap();
         let parsed: toml::Value = toml::from_str(&text).unwrap();
@@ -2245,10 +2342,10 @@ mod tests {
                 .iter()
                 .filter(|s| s["command"].as_str() == Some("timing.drc"))
                 .count(),
-            2
+            3
         );
         for s in steps {
-            let drc = s["command"].as_str() == Some("timing.drc");
+            let drc = matches!(s["path"].as_str(), Some("drc_before" | "drc_after"));
             assert_eq!(
                 s.get("knobs")
                     .and_then(|k| k.get("timing.delay_calc"))
@@ -2288,16 +2385,21 @@ mod tests {
                 "flatten",
                 "floorplan",
                 "taps",
+                "remove",
                 "global_first",
                 "pins",
                 "global",
                 "pins_again",
+                "repair",
                 "legalize",
+                "repair_legal",
+                "legalize_new",
                 "detailed",
                 "cts_check",
                 "cts",
                 "cts_report",
                 "place_check",
+                "drc",
                 "def",
                 "groute",
                 "guides",
@@ -2470,6 +2572,89 @@ mod tests {
         assert!(text.contains(r#"out = "out/netlist.v""#), "{text}");
     }
 
+    /// The buffers come out before global placement, the repair runs on it before
+    /// legalisation, the check after the placement check; only the repair and the check carry
+    /// the timing knobs.
+    #[test]
+    fn the_repair_runs_on_the_global_placement_with_the_timing_knobs() {
+        let fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let knobs = "knobs = { \"timing.wire\" = \"steiner\" }\n";
+        let text = back_steps_timed(Path::new("/x/s.sdc"), &fp, &tap(), None, None, knobs).unwrap();
+        let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
+        assert!(
+            at("floorplan.tapcells") < at("opt.remove_buffers"),
+            "{text}"
+        );
+        assert!(at("opt.remove_buffers") < at("place.global"), "{text}");
+        assert!(at("place.global") < at("opt.repair_design"), "{text}");
+        assert!(at("opt.repair_design") < at("place.legalize"), "{text}");
+        let drc = text.find("path = \"drc\"").unwrap();
+        assert!(at("place.check") < drc, "{text}");
+        assert!(drc < at("io.write_def"), "{text}");
+        let flow0: toml::Value = toml::from_str(&text).unwrap();
+        let wired: Vec<(&str, &str)> = flow0["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| {
+                let w = s.get("knobs")?.get("timing.wire")?.as_str()?;
+                Some((s["path"].as_str()?, w))
+            })
+            .collect();
+        assert_eq!(
+            wired,
+            [
+                ("drc_before", "none"),
+                ("drc_after", "none"),
+                ("repair", "steiner"),
+                ("repair_legal", "steiner"),
+                ("drc", "steiner")
+            ],
+            "{text}"
+        );
+        let legal = |p: &str| {
+            flow0["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()["params"]["scope"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        assert_eq!(legal("legalize").as_deref(), Some("all"));
+        assert_eq!(legal("legalize_new").as_deref(), Some("illegal"));
+        let flow: toml::Value = toml::from_str(&text).unwrap();
+        let drc = flow["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| {
+                s["command"].as_str() == Some("timing.drc") && s["path"].as_str() == Some("drc")
+            })
+            .unwrap();
+        assert_eq!(drc["knobs"]["timing.wire"].as_str(), Some("steiner"));
+    }
+
+    #[test]
+    fn the_row_keeps_the_counts_of_the_check_and_not_its_list() {
+        let log = "noise\n{\n\"nets\": \"all\", \"transition\": {\"checked\": 9, \"violations\": 2}, \"capacitance\": {\"checked\": 3, \"violations\": 1}, \"fanout\": {\"checked\": 0, \"violations\": 0}, \"no_fanout_limit\": 3, \"violations\": [1, 2, 3]}\n";
+        let s = step_summary("drc", Status::Ok, log).unwrap();
+        assert_eq!(s["transition"]["violations"], 2);
+        assert_eq!(s["capacitance"]["violations"], 1);
+        assert!(s.get("violations").is_none(), "{s}");
+        assert!(step_summary("global", Status::Ok, log).is_none());
+        assert!(step_summary("drc", Status::Error, log).is_none());
+    }
+
     fn variant(id: &str, cells: u64, size: &str, macros: &[&str], targets: &[&str]) -> Variant {
         Variant {
             id: id.into(),
@@ -2615,6 +2800,7 @@ mod tests {
                 overflow: Some(0.09),
                 hpwl_after_cts_dbu: Some(124_000.0),
                 cts: Some(cts_row(REPORT).unwrap()),
+                outputs: BTreeMap::new(),
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 runs: vec![
                     ThreadRun {
@@ -2760,6 +2946,7 @@ mod tests {
             hpwl_dbu,
             overflow: None,
             hpwl_after_cts_dbu: None,
+            outputs: BTreeMap::new(),
             cts: None,
             route: None,
             last_ok: None,
