@@ -14,9 +14,11 @@ use sc_opt::{
     BufferCell, BuildKnobs, DriverIn, Entry, Hier, Link, NetInput, SegError, SegInput, Segments,
     Src, StageEst, StageModel, StageSink, Term,
 };
+use sc_timing::codes::PIN_UNPLACED;
 use sc_timing::drc::{NetKind, NetLimits};
 use sc_timing::stage::BufferTiming;
-use sc_timing::{Timer, codes::PIN_UNPLACED};
+
+use super::drc_view::Ready;
 
 /// Why a net gets no tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +94,7 @@ pub(super) fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
 
 /// The stage model on the timer.
 pub(super) struct TimerModel<'a> {
-    pub timer: &'a Timer,
+    pub timer: Ready<'a>,
     pub lumped: bool,
 }
 
@@ -162,7 +164,8 @@ impl TimerModel<'_> {
 
 /// What a net is read from.
 pub(super) struct Source<'a> {
-    pub timer: &'a Timer,
+    /// The timer, its forward pass up to date for every read.
+    pub timer: Ready<'a>,
     /// The positions the timer was built at: the trial overlay or the committed placement.
     pub at: &'a dyn sc_db::PlacementView,
     pub hier: &'a Hier<'a>,
@@ -190,10 +193,6 @@ impl Source<'_> {
         ix: &sc_timing::drc::DrcIndex<'_>,
         flat: u32,
     ) -> Result<NetJob, Skip> {
-        debug_assert!(
-            !self.timer.forward_pending(),
-            "classify: forward work pending, call forward_ready first"
-        );
         match self.timer.net_kind(flat) {
             NetKind::NoDriver => return Err(Skip::Shape),
             NetKind::Ideal => return Err(Skip::Ideal),

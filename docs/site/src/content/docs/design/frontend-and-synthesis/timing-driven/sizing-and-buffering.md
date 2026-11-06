@@ -46,7 +46,7 @@ The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). 
 
 ### Design-rule repair
 
-After the trees the command repairs the violations that are left, in at most `opt.buffer.rounds` rounds. A round builds a fresh timer on the trial overlay (the new buffers placed at their centroids, `timing.hfn.mode = off`), checks the design rules with `Timer::design_rules` and handles each net that violates in parallel, in the order capacitance, transition, fanout of its violations. The timer is rebuilt every round.
+After the trees the command repairs the violations that are left, in at most `opt.buffer.rounds` rounds. The command keeps one trial placement, one parasitics estimator and one timer (`timing.hfn.mode = off`) from the trees to the last round. A round places the new buffers of the round before at their centroids on the trial overlay, syncs the timer with that commit and those moves (`Timer::sync`, see [incremental timing](/design/timing/incremental-timing/)), checks the design rules with `Timer::design_rules` (the forward pass only) and handles each net that violates in parallel, in the order capacitance, transition, fanout of its violations. The sync builds the timer again only for an edit it does not patch, such as a punched port; the metrics `opt.buffer.repair.timer.*` count per round the rebuilds by reason, the patched topology edits and the wire models built. The output equals that of a new timer every round (`tests/it/opt_stores.rs`).
 
 **Moves.** For a net the first of these that applies:
 

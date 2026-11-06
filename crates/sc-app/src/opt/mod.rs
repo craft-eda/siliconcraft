@@ -2,11 +2,14 @@
 //!
 //! `buffer.rs` is the command, `source.rs` reads a flat net from the timer and the hierarchy
 //! index into the input of the tree builder of `sc-opt`, and `drc_view.rs` is the design-rule
-//! check of a design on a trial placement.
+//! check of a design on a trial placement with the one estimator and timer of the command.
 
 use crate::registry::Registry;
 
 mod buffer;
+
+#[doc(hidden)]
+pub use buffer::run_timer_per_round;
 mod drc_view;
 mod repair;
 mod source;

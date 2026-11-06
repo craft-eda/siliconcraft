@@ -202,17 +202,25 @@ impl Timer {
         wire: &WireKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::from_db_hfn(db, placement, para, knobs, wire, &HfnKnobs::default(), job)
+    }
+
+    /// As [`Timer::from_db`], with the high-fanout knobs `hfn` (`from_db` has mode `off`).
+    ///
+    /// # Errors
+    /// As [`Timer::from_db`]; `TIM0311` for `timing.hfn.mode = effort`.
+    pub fn from_db_hfn(
+        db: &Db,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        hfn: &HfnKnobs,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         para.sync(db, placement, job)?;
         let snap = db.snapshot();
-        let (mut t, diags) = Timer::new_placed(
-            &snap,
-            placement,
-            para,
-            knobs,
-            wire,
-            &HfnKnobs::default(),
-            job,
-        )?;
+        let (mut t, diags) = Timer::new_placed(&snap, placement, para, knobs, wire, hfn, job)?;
         t.bound = Some((db.id(), snap.epoch));
         t.para_at = Some((para.id(), para.version()));
         t.place_at = Some((placement.id(), placement.version()));

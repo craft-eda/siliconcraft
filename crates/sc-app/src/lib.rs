@@ -42,6 +42,8 @@ pub use buildid::BuildId;
 pub use registry::Registry;
 
 pub mod view;
+#[doc(hidden)]
+pub use opt::run_timer_per_round;
 pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 pub use synth::provider::{NetlistTiming, ProviderOpts};
 

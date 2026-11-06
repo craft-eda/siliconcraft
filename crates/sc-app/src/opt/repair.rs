@@ -1,7 +1,8 @@
 //! The logical repair of design-rule violations after the trees of `opt.buffer`.
 //!
-//! Rounds, at most `opt.buffer.rounds`. Each round checks the design on the trial placement
-//! with a fresh timer (`drc_view`), takes the nets that violate, and proposes one move per net
+//! Rounds, at most `opt.buffer.rounds`. Each round syncs the timer of the command with the
+//! commit of the round before and the buffers placed since (`drc_view::Timers`), checks the
+//! design on the trial placement, takes the nets that violate, and proposes one move per net
 //! in parallel: the driver goes to a strictly larger cell of its family that meets the limits
 //! of the violating classes, else the net gets a tree (once per driver), else the driver goes
 //! to the first larger cell that fixes the first violating class. Proposals claim the driver
@@ -14,12 +15,11 @@
 //! the moves run out, and a round may leave the count unchanged or higher, for example when an
 //! upsize puts the violation on the input net), or at the round limit (`OPT0009`).
 //!
-//! Memory: one timer and one hierarchy index per round, and per thread the arrays of the net it
-//! works on (as in `opt.buffer`); the proposals of a round are held until its commit, and the
-//! commit uses a dense index of the claimed resources.
+//! Memory: the timer and the estimator of the command, one hierarchy index per round, and per
+//! thread the arrays of the net it works on (as in `opt.buffer`); the proposals of a round are
+//! held until its commit, and the commit uses a dense index of the claimed resources.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Orient;
@@ -34,12 +34,12 @@ use sc_opt::{
 };
 use sc_synth::DontUse;
 use sc_timing::cons::DrcClass;
-use sc_timing::drc::{DrcNets, DrcRecord, DrcReport};
+use sc_timing::drc::{DrcRecord, DrcReport};
 use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::drc_view::{DrcCounts, timer};
+use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers};
 use super::source::{Buf, NetJob, Source, TimerModel};
 
 /// What drives a flat net, for the rule that a driver gets a tree once.
@@ -127,7 +127,9 @@ pub(super) struct RepairIn<'a> {
 /// The state the repair carries over the rounds.
 pub(super) struct RepairState {
     /// The trial placement with the buffers placed, `None` for logical.
-    pub overlay: Option<Arc<PlacementOverlay>>,
+    pub overlay: Option<PlacementOverlay>,
+    /// The estimator and the timer of the command.
+    pub timers: Timers,
     /// The drivers that got a tree or were tried.
     pub buffered: BTreeSet<Drv>,
     /// The buffers made by this stage.
@@ -200,7 +202,7 @@ struct Prop {
 
 /// What `propose` reads.
 struct Env<'a> {
-    tm: &'a Timer,
+    tm: Ready<'a>,
     source: &'a Source<'a>,
     model: &'a TimerModel<'a>,
     bufs: &'a [Buf],
@@ -492,7 +494,6 @@ pub(super) fn repair(
         ctx.env
             .live
             .progress(u64::from(round), u64::from(inp.rounds) + 1);
-        let timing = ctx.env.live.phase("timing");
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let Some(libs) = design.libs.as_deref() else {
@@ -501,25 +502,18 @@ pub(super) fn repair(
                 "the design has no library set",
             ));
         };
-        let overlay = st.overlay.clone();
-        let committed = sc_db::DesignPlacement::new(&snap);
-        let at: &dyn sc_db::PlacementView = match &overlay {
-            Some(o) => &**o,
+        let committed = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
+        let at: &dyn sc_db::PlacementView = match &st.overlay {
+            Some(o) => o,
             None => &committed,
         };
-        let (mut tm, timer_notes) = timer(
-            &snap,
-            at,
-            inp.tk,
-            inp.wk,
-            inp.hk,
-            inp.fanout_fallback,
-            &ctx.env.job,
-        )?;
-        drop(timing);
-        let rules = ctx.env.live.phase("rules");
-        let rep = tm.design_rules(DrcNets::All)?;
-        drop(rules);
+        let cfg = TimerCfg {
+            tk: inp.tk,
+            wk: inp.wk,
+            hk: inp.hk,
+            fanout_fallback: inp.fanout_fallback,
+        };
+        let (tm, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
         let counts = DrcCounts::of(&rep);
         if round == 1 && inp.first_notes {
             for n in timer_notes {
@@ -562,7 +556,7 @@ pub(super) fn repair(
         let viols = group(&rep);
         let hier = Hier::new(design, libs)?;
         let source = Source {
-            timer: &tm,
+            timer: tm,
             at,
             hier: &hier,
             design,
@@ -583,13 +577,13 @@ pub(super) fn repair(
             }
         }
         let model = TimerModel {
-            timer: &tm,
+            timer: tm,
             lumped: inp.logical || !tm.has_wire_model(),
         };
         let mut bknobs = inp.bknobs;
         bknobs.step_dbu = super::buffer::step_dbu(inp.dp_step_um, tm.dbu_per_um());
         let env = Env {
-            tm: &tm,
+            tm,
             source: &source,
             model: &model,
             bufs: &bufs,
@@ -739,12 +733,10 @@ pub(super) fn repair(
             ctx.env.emit(n);
         }
         st.created.extend(applied.buffers.iter().map(|b| b.0));
-        if let Some(o) = st.overlay.take() {
-            let mut o = (*o).clone();
+        if let Some(o) = st.overlay.as_mut() {
             for &(inst, at) in &applied.buffers {
                 o.place(inst, at, Orient::N);
             }
-            st.overlay = Some(Arc::new(o));
         }
         out.upsized += r_out.upsized;
         out.buffered_nets += r_out.buffered_nets;

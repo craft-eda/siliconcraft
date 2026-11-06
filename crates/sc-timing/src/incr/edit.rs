@@ -953,6 +953,21 @@ impl Timer {
 
         // The nets whose pins changed: driver, sinks and net arcs again.
         let mut net_of_fresh: BTreeMap<u32, u32> = BTreeMap::new();
+        // The moved pins and the pins of the pool, by the net they are on now: one pass, so
+        // the work is the edit's, not the number of nets times the number of moved pins.
+        let mut came: BTreeMap<u32, Vec<SrcPin>> = BTreeMap::new();
+        for p in moved_pins
+            .iter()
+            .copied()
+            .chain(pool.iter().map(|&v| self.graph.vertex_src[v as usize]))
+        {
+            if p == NO_PIN {
+                continue;
+            }
+            if let Some(n) = nl.net_of(p).filter(|n| nets.contains(n)) {
+                came.entry(n).or_default().push(p);
+            }
+        }
         // The pins on each of those nets now: those there before that stay, and the pins of
         // the changed cells that are on it.
         let mut on: BTreeMap<u32, BTreeSet<SrcPin>> = BTreeMap::new();
@@ -963,11 +978,10 @@ impl Timer {
                 .then(|| g.nets.driver[ni])
                 .into_iter()
                 .chain(g.nets.sinks.row(ni).iter().copied())
-                .map(|v| g.vertex_src[v as usize]);
+                .map(|v| g.vertex_src[v as usize])
+                .filter(|&p| p != NO_PIN && nl.net_of(p) == Some(n));
             let pins: BTreeSet<SrcPin> = before
-                .chain(moved_pins.iter().copied())
-                .chain(pool.iter().map(|&v| g.vertex_src[v as usize]))
-                .filter(|&p| p != NO_PIN && nl.net_of(p) == Some(n))
+                .chain(came.get(&n).into_iter().flatten().copied())
                 .collect();
             on.insert(n, pins);
         }
