@@ -5,9 +5,10 @@
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
-//! the kit, as the reference platform sets them), `place.global`, `floorplan.place_pins` (the pins
-//! by the cells of that first placement), `place.global` again, `floorplan.place_pins` again (by
-//! the cells of the second placement), `place.legalize`, `place.detailed` (then the clock tree
+//! the kit, as the reference platform sets them), `place.global` (stopped at an overflow of 0.5,
+//! [`FIRST_PLACEMENT_KNOBS`]), `floorplan.place_pins` (the pins by the cells of that first
+//! placement), `place.global` again from those cells ([`SECOND_PLACEMENT_INIT`]),
+//! `floorplan.place_pins` again (by the cells of the second placement), `place.legalize`, `place.detailed` (then the clock tree
 //! steps on a kit with clock tree data) and `place.check` (`require = "legal"`), each the same
 //! way. The flow runs once per variant, at `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
 //!
@@ -85,9 +86,11 @@ const SYNTH_STEPS: [(&str, &str); 11] = [
 /// `bench/flows/synth-area.toml` does. The last step is named `place_check`, not `check`,
 /// because the synthesis steps already use `check` for `synth.check` and a run directory name
 /// must be unique within a variant. The I/O pins are placed by the cells of a first global
-/// placement without pins, then the cells are placed again with them (`place_pins` between the
-/// two `place.global` steps, the order of the reference flow), and the pins once more by the
-/// cells of the second placement (`pins_again`, measured on the pin assignment design page).
+/// placement without pins, stopped early ([`FIRST_PLACEMENT_KNOBS`]), then the cells are placed
+/// again with them from where the first placement left them ([`SECOND_PLACEMENT_INIT`];
+/// `place_pins` between the two `place.global` steps, the order of the reference flow), and the
+/// pins once more by the cells of the second placement (`pins_again`, measured on the pin
+/// assignment design page).
 const PLACE_STEPS: [(&str, &str); 9] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
@@ -99,6 +102,17 @@ const PLACE_STEPS: [(&str, &str); 9] = [
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
 ];
+
+/// The step knobs of the first global placement (`global_first`). It only gives the pin
+/// assignment rough places of the nets, so it stops at a density overflow of 0.5 instead of the
+/// knob default 0.1: half the iterations, the same final HPWL within the spread of global
+/// placement (measured on the pin assignment design page).
+const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 0.5)];
+
+/// The start of the second global placement (`global`): the cells as the first one left them,
+/// so it goes on from overflow 0.5 instead of from the centre (about 40 % fewer iterations,
+/// measured on the pin assignment design page).
+const SECOND_PLACEMENT_INIT: &str = "current";
 
 /// The clock tree steps, between detailed placement and the final check, for a kit with clock
 /// tree data (`CtsKit`). `cts.build` places and legalises its own buffers with every other cell
@@ -558,6 +572,9 @@ fn back_steps(
                 p
             }
             "floorplan.tapcells" => tap.params(),
+            "place.global" if path == "global" => {
+                serde_json::json!({"init": SECOND_PLACEMENT_INIT})
+            }
             "place.global" => serde_json::json!({"init": "center"}),
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
@@ -568,6 +585,14 @@ fn back_steps(
             _ => serde_json::json!({}),
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
+        if path == "global_first" {
+            let knobs: serde_json::Map<String, serde_json::Value> = FIRST_PLACEMENT_KNOBS
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
+                .collect();
+            let knobs = toml::Value::try_from(knobs)?;
+            let _ = writeln!(one, "knobs = {knobs}");
+        }
         if let Some(k) = cts.filter(|_| CTS_STEPS.iter().any(|(p, _)| *p == path)) {
             let knobs = toml::Value::try_from(cts_knobs(k, path))?;
             let _ = writeln!(one, "knobs = {knobs}");
@@ -1424,6 +1449,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_api::knob::KnobValue;
 
     fn tap() -> TapKit {
         TapKit {
@@ -1475,6 +1501,54 @@ mod tests {
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), cts).unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         t["step"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn the_first_placement_stops_early_and_the_second_goes_on_from_it() {
+        let text = back_steps(
+            Path::new("/x/s.sdc"),
+            &FloorplanRecord::new(
+                "unithd",
+                &crate::pulp::kit::IoLayers {
+                    horizontal: vec!["met3".into()],
+                    vertical: vec!["met2".into()],
+                },
+                &[],
+                &[],
+            ),
+            &tap(),
+            None,
+        )
+        .unwrap();
+        let reg =
+            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+        let res = sc_app::resolve::resolve(&reg, &flow, &[]).unwrap();
+        let at = |p: &str| {
+            flow.steps
+                .iter()
+                .position(|s| s.path.as_str() == p)
+                .unwrap()
+        };
+        let stop = |p: &str| {
+            res.for_step(&reg, &flow, at(p))
+                .get("place.global.overflow_stop")
+                .cloned()
+        };
+        // The step table reaches the first placement only; the second keeps the knob default.
+        assert_eq!(stop("global_first"), Some(KnobValue::Float(0.5)));
+        assert_eq!(stop("global"), Some(KnobValue::Float(0.1)));
+        let steps = flow_steps(None);
+        let init = |p: &str| {
+            steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()["params"]["init"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        assert_eq!(init("global_first").as_deref(), Some("center"));
+        assert_eq!(init("global").as_deref(), Some("current"));
     }
 
     #[test]
@@ -1537,12 +1611,17 @@ mod tests {
                 "{p}"
             );
         }
-        // No step before has a knob table, so no earlier checkpoint changes.
+        // No step before has a knob table but the first placement, so no other earlier
+        // checkpoint changes.
         let first = steps
             .iter()
             .position(|s| s["path"].as_str() == Some("cts_check"))
             .unwrap();
-        assert!(steps[..first].iter().all(|s| s.get("knobs").is_none()));
+        assert!(
+            steps[..first]
+                .iter()
+                .all(|s| s.get("knobs").is_none() || s["path"].as_str() == Some("global_first"))
+        );
         // The final check comes after, unchanged.
         assert_eq!(
             by("place_check")["params"]["require"].as_str(),
@@ -1556,7 +1635,11 @@ mod tests {
                 .iter()
                 .all(|s| !s["path"].as_str().unwrap().starts_with("cts"))
         );
-        assert!(plain.iter().all(|s| s.get("knobs").is_none()));
+        assert!(
+            plain
+                .iter()
+                .all(|s| s.get("knobs").is_none() || s["path"].as_str() == Some("global_first"))
+        );
     }
 
     #[test]

@@ -5,13 +5,13 @@ description: Automatic I/O pin placement by slot assignment on the current cell 
 
 ## Decision
 
-`floorplan.place_pins` gives every port without a fixed pin one free slot of the pin geometry, by the current placement of the cells, and replaces the pins that are not fixed. It is the slot assignment of the reference pin placer: sections of slots, a greedy step that sends each pin to a section, and an exact assignment per section by the Hungarian method [@bandeira20; @kuhn55; @munkres57]. The flow is data, not tool logic: place the cells without pins, assign the pins, place the cells again, assign the pins again.
+`floorplan.place_pins` gives every port without a fixed pin one free slot of the pin geometry, by the current placement of the cells, and replaces the pins that are not fixed. It is the slot assignment of the reference pin placer: sections of slots, a greedy step that sends each pin to a section, and an exact assignment per section by the Hungarian method [@bandeira20; @kuhn55; @munkres57]. The flow is data, not tool logic: place the cells without pins, coarsely (to a density overflow of 0.5), assign the pins, place the cells again from there, assign the pins again.
 
 ```mermaid
 flowchart LR
-  fp["floorplan.init pins = none"] --> gp1["place.global (no pins)"]
+  fp["floorplan.init pins = none"] --> gp1["place.global (no pins, to overflow 0.5)"]
   gp1 --> a1["floorplan.place_pins"]
-  a1 --> gp2["place.global"]
+  a1 --> gp2["place.global init = current"]
   gp2 --> a2["floorplan.place_pins"]
   a2 --> lg["place.legalize"] --> dp["place.detailed"]
 ```
@@ -25,7 +25,7 @@ flowchart LR
 - **Settings.** `method` is required. `anchor` (`net`), `section_slots` (200) and `max_move_um` (none: no limit) take the values in brackets when not given, each with the note `PIN0037`; `section_slots` of 0 and a `max_move_um` that is negative, not finite or not a whole number of DBU are `PIN0039`. Too few free slots for the ports is `PIN0004`; a group, pair or port with no slot it may use left is `PIN0038`, naming it. Everything is checked before the transaction; a failed run leaves the epoch.
 - **Facts.** It requires `library`, `netlist`, `floorplan` and `placed`, and invalidates `parasitics`. The cells do not move, so `placed` and `legal` stay.
 - **Parallel work.** The anchors are made one port per task, the section costs one port per task, the group runs and pair candidates one start slot per task, and the sections' assignments one section per task, each collected in order, so the pins are the same at any thread count. Serial parts: groups and pairs one after the other (rule order; each search is parallel), the section step (ports times sections, in port order, on costs computed before it in parallel) and the nearest method (port order, a sorted-set search per port). Both are inherently ordered greedy steps and small next to the matching. Peak memory is the free slots, the cost table of ports by sections and one matrix of a section per thread (at most `section_slots` squared entries).
-- **Corpus flow.** `bench corpus pnr` runs `floorplan.init pins = "none"`, the taps, `place.global`, `floorplan.place_pins` (`assign`, `net`, 200), `place.global`, `floorplan.place_pins` again with the same settings, then legalisation and detailed placement (see [Corpus floorplan and placement](/benchmarks/corpus-pnr-method/)).
+- **Corpus flow.** `bench corpus pnr` runs `floorplan.init pins = "none"`, the taps, `place.global` (`init = "center"`, step knob `place.global.overflow_stop = 0.5`), `floorplan.place_pins` (`assign`, `net`, 200), `place.global` (`init = "current"`, the knob default stop of 0.1), `floorplan.place_pins` again with the same settings, then legalisation and detailed placement (see [Corpus floorplan and placement](/benchmarks/corpus-pnr-method/)).
 
 **Crate choice.** The exact assignment is `pathfinding::kuhn_munkres_min` (MIT or Apache-2.0, already a dependency of `sc-place` for matching): integer costs, rectangular matrices (fewer ports than slots), exact. The Jonker-Volgenant shortest augmenting path solver [@jv87] in the crate `lapjv` 0.3.0 (MIT, maintenance "as-is") needs a square float matrix (dummy rows for a section with fewer ports than slots) and pulls in `ndarray`. Measured on section-sized problems (n ports on m slots of one edge, cost the distance to a target plus a box term, best of 20 runs; host load about 75, so the times are noisy): 100 x 200 Kuhn-Munkres 0.35 ms, `lapjv` 0.50 ms; 150 x 200 0.67 and 0.40 ms; 200 x 200 2.7 and 0.50 ms; 400 x 400 13 and 6.2 ms; 800 x 800 130 and 43 ms; equal optimal costs in every case. At the section size of 200 a whole design needs a few milliseconds either way (the whole step takes 16 to 40 ms on the designs below), so the faster solver does not pay for a new dependency and float costs.
 
@@ -143,6 +143,53 @@ On serial_link the port nets were 38 % of the HPWL with the even spread and are 
 
 The reference runs its first placement at its place density (0.60 on sky130, `PLACE_DENSITY` of the platform), ours at `place.global.target_density` 1. A first placement at 0.6 (step knob), one assignment: S1 230.0, S2 220.1, I1 386.1 (against 237.1, 222.9, 391.4 at 1); at 0.7: S1 225.2, S2 212.0, I1 389.4. It helps a single assignment, is a setting of global placement, and the second assignment gains more; the corpus flow keeps the knob default.
 
+### First placement: stop and start of the second
+
+The first placement only gives the assignment rough places of the nets. Its settings are step knobs of `global_first` in the corpus flow data (`FIRST_PLACEMENT_KNOBS` and `SECOND_PLACEMENT_INIT` in `xtask-stack/src/pulp/pnr.rs`); the defaults of `place.global` do not change. Inputs: the netlists, floorplans and tap cells of `bench corpus pnr --kit sky130 --threads 8` (the checkpoint after `floorplan.tapcells`, kept), then the steps from `global_first` to `place.detailed`, one `sc run` each at 8 threads, as the corpus flow runs them. The knobs of the first placement: the overflow stop `place.global.overflow_stop` (default 0.1), the iteration cap `place.global.max_iters` (default 3000; at the cap the step warns `PLC0401`) and the bin cap `place.global.bins_max` (default 1024; the grid is the smallest power of two whose square holds the cells and fillers, so 64 is coarser than the default grid of every design here). The second placement starts at the centre (`init = "center"`) or at the cells of the first (`init = "current"`, the committed places; the fillers start at random either way).
+
+Final HPWL after detailed placement (million DBU) and its geometric mean against today's flow (full first placement, second from the centre):
+
+| First placement | Second from | serial_link.default | ibex.minimal | cv32e40p.default | cvfpu.fp32_fma | spi_host.default | Geometric mean |
+|---|---|---|---|---|---|---|---|
+| stop 0.1 (default) | center | 226.6 | 389.5 | 806.8 | 84.3 | 414.1 | +0.0 % |
+| stop 0.1 (default) | current | 259.4 | 419.9 | 817.0 | 87.9 | 424.7 | +6.0 % |
+| stop 0.3 | center | 227.5 | 393.6 | 806.3 | 84.0 | 413.7 | +0.2 % |
+| stop 0.3 | current | 227.7 | 399.6 | 804.4 | 85.7 | 412.9 | +0.8 % |
+| stop 0.5 | center | 225.4 | 391.0 | 800.1 | 86.3 | 412.4 | +0.2 % |
+| **stop 0.5** | **current** | 224.9 | 397.5 | 802.1 | 86.5 | 415.3 | **+0.7 %** |
+| 100 iterations | center | 235.8 | 400.4 | 801.5 | 83.9 | 411.9 | +1.0 % |
+| 100 iterations | current | 232.3 | 400.5 | 798.2 | 84.4 | 420.2 | +1.2 % |
+| 64 bins | center | 232.9 | 400.2 | 750.6 | 84.2 | 417.3 | -0.2 % |
+| 64 bins | current | 229.2 | 410.1 | 788.4 | 84.1 | 411.0 | +0.6 % |
+
+Iterations, overflow and CPU time of each placement, the cost of the first assignment (million DBU), and the wall and CPU time of the six steps from `global_first` to `place.detailed` (load average 4.5 to 6.0 of 28 cores; the HPWL is the same in every run, the times move with the load):
+
+| Design | Setting | First: iterations, overflow, CPU s | Pins | Second: iterations, CPU s | Placement wall s | Placement CPU s | Final HPWL |
+|---|---|---|---|---|---|---|---|
+| serial_link.default | stop 0.1, center | 294, 0.10, 4.5 | 106.7 | 261, 4.1 | 3.0 | 12.9 | 226.6 |
+| serial_link.default | stop 0.5, center | 141, 0.50, 2.2 | 120.0 | 261, 4.1 | 2.6 | 10.6 | 225.4 |
+| serial_link.default | stop 0.5, current | 141, 0.50, 2.2 | 120.0 | 177, 2.8 | 2.2 | 8.5 | 224.9 |
+| ibex.minimal | stop 0.1, center | 291, 0.10, 5.3 | 189.2 | 274, 5.0 | 3.4 | 13.4 | 389.5 |
+| ibex.minimal | stop 0.5, center | 146, 0.50, 2.7 | 192.2 | 276, 5.1 | 2.9 | 10.9 | 391.0 |
+| ibex.minimal | stop 0.5, current | 146, 0.50, 2.8 | 192.2 | 172, 3.2 | 2.4 | 8.6 | 397.5 |
+| cv32e40p.default | stop 0.1, center | 309, 0.10, 15.8 | 126.9 | 300, 15.5 | 8.6 | 40.5 | 806.8 |
+| cv32e40p.default | stop 0.5, center | 165, 0.50, 8.4 | 132.3 | 302, 15.5 | 6.8 | 33.1 | 800.1 |
+| cv32e40p.default | stop 0.5, current | 165, 0.50, 8.5 | 132.3 | 178, 9.6 | 5.3 | 24.8 | 802.1 |
+| cvfpu.fp32_fma | stop 0.1, center | 271, 0.10, 1.8 | 15.9 | 252, 1.7 | 1.4 | 4.4 | 84.3 |
+| cvfpu.fp32_fma | stop 0.5, center | 126, 0.49, 0.9 | 16.7 | 255, 1.7 | 1.3 | 4.1 | 86.3 |
+| cvfpu.fp32_fma | stop 0.5, current | 126, 0.49, 1.0 | 16.7 | 164, 1.1 | 1.0 | 3.1 | 86.5 |
+| spi_host.default | stop 0.1, center | 323, 0.10, 6.8 | 35.2 | 318, 6.8 | 3.9 | 19.1 | 414.1 |
+| spi_host.default | stop 0.5, center | 147, 0.50, 3.3 | 34.7 | 328, 6.9 | 3.6 | 16.5 | 412.4 |
+| spi_host.default | stop 0.5, current | 147, 0.50, 3.3 | 34.7 | 173, 3.9 | 3.0 | 12.6 | 415.3 |
+
+- A stop at 0.5 halves the first placement (126 to 165 iterations instead of 271 to 323, 49 % less CPU) and the pins it gives cost at most 13 % more (serial_link 120.0 against 106.7); the second assignment makes up for it, and the final HPWL is within the spread (geometric mean +0.2 %, -0.8 % to +2.4 %). A stop at 0.3 saves 31 % for the same result.
+- A fixed iteration count stops the first placement at a high overflow (0.61 to 0.92 after 100 and 50 iterations), warns `PLC0401` and is worse on serial_link (+4.1 % at 100, +5.7 % at 50).
+- Coarser bins save about as much (45 %) but move the final HPWL the most (serial_link +2.8 %, cv32e40p -7.0 %): the chaos of global placement, not a ranking.
+- The second placement from the cells of the first converges faster: 164 to 178 iterations against 252 to 328 from the centre (38 % fewer), so the six placement steps take 35 % less CPU together (8.5, 8.6, 24.8, 3.1 and 12.6 s against 12.9, 13.4, 40.5, 4.4 and 19.1 s). It costs 0.5 % of HPWL on the mean against the centre start (+0.7 % against today, -0.8 % to +2.6 %; ibex.minimal is +1.5 % to +2.5 % at the stops 0.3 and 0.5 and with 64 bins), within the spread below.
+- From a full first placement the second one from its cells stops at once (overflow already 0.1): the cells never react to the pins and the final HPWL is 6 % longer. The first placement has to stop early for this start.
+
+The corpus flow takes the stop at 0.5 and the second placement from its cells.
+
 ### Spread
 
 The global placement is a chaotic function of the pins: small changes of the pins move the final HPWL by several percent (S2 from 212.0 to 222.9 over first-placement densities from 0.6 to 1). Differences below about 3 % on one design are not a ranking.
@@ -169,7 +216,7 @@ The pin step itself takes 16 to 40 ms; the extra time is the second global place
 
 ## Corpus
 
-`bench corpus pnr --kit sky130 --max-size 20k` with the pin steps (`hpwl_dbu`, the HPWL of `place.detailed`, million DBU): cv32e40p.default 806.8, cvfpu.fp32_fma 84.3, ibex.minimal 389.5, serial_link.default 226.6, spi_host.default 414.1, all legal. Against the even spread on the same netlists (the `netlist.v` that the sweep keeps, read again, so the HPWL is not that of the sweep to the last digit; the same floorplan, tap cells and steps otherwise):
+`bench corpus pnr --kit sky130 --max-size 20k` with the pin steps and the first placement stopped at 0.5 (`hpwl_dbu`, the HPWL of `place.detailed`, million DBU): cv32e40p.default 802.1, cvfpu.fp32_fma 86.5, ibex.minimal 397.5, serial_link.default 224.9, spi_host.default 415.3, all legal. Against the even spread on the same netlists (the `netlist.v` that the sweep keeps, read again, so the HPWL is not that of the sweep to the last digit; the same floorplan, tap cells and steps otherwise, with the first placement to the default stop and the second from the centre):
 
 | Variant | Even spread | One assignment | Two assignments | Change |
 |---|---|---|---|---|
@@ -185,3 +232,4 @@ The pin step itself takes 16 to 40 ms; the extra time is the second global place
 - A timing cost (net criticality, port delays of the constraints) enters the slot cost.
 - A design with many pins per slot shows the greedy section step as the limit: an exact transportation of ports to sections would replace it.
 - The crossing anchor wins on more corpus designs than the net anchor.
+- The second placement from the cells of the first costs more than the spread on a larger corpus (above 3 % on the geometric mean): start it from the centre again, with the first placement still stopped at 0.5.
