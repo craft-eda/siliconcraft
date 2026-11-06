@@ -1496,6 +1496,24 @@ title = "OpenROAD-flow-scripts: wire RC script of the sky130hd platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/setRC.tcl"
 note = "flow/platforms/sky130hd/setRC.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: set_layer_rc for li1 and met1 to met5 (lines 1 to 6; met1 -capacitance 1.72375E-04 -resistance 1.20565E-03, met3 -capacitance 2.14962E-04 -resistance 1.66281E-04), set_layer_rc -via (lines 8 to 12), set_wire_rc -signal -layer met1 (line 14) and set_wire_rc -clock -layer met3 (line 15)."
 
+[orfs-sky130hd-fastroute]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: global routing script of the sky130hd platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/fastroute.tcl"
+note = "flow/platforms/sky130hd/fastroute.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: set_global_routing_layer_adjustment MIN_ROUTING_LAYER-MAX_ROUTING_LAYER 0.2 (line 1), set_routing_layers -clock MIN_CLK_ROUTING_LAYER-MAX_ROUTING_LAYER (line 3) and -signal MIN_ROUTING_LAYER-MAX_ROUTING_LAYER (line 4)."
+
+[orfs-sky130hd-config]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: platform configuration of sky130hd"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/config.mk"
+note = "flow/platforms/sky130hd/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: MIN_ROUTING_LAYER ?= met1 (line 117), MIN_CLK_ROUTING_LAYER ?= met3 (line 118), MAX_ROUTING_LAYER ?= met5 (line 119)."
+
+[orfs-sky130hd-tracks]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: track script of the sky130hd platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/make_tracks.tcl"
+note = "flow/platforms/sky130hd/make_tracks.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: make_tracks for li1 and met1 to met5 with the offsets and pitches of the technology LEF (met1 0.17 and 0.34 um, met2 0.23 and 0.46 um, met3 0.34 and 0.68 um, met4 0.46 and 0.92 um, met5 1.70 and 3.40 um)."
+
 [orfs-report-metrics]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: metrics report script"

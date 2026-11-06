@@ -2,10 +2,13 @@
 //! alike, built on `sc` itself, with `OpenROAD` as an agreement check.
 //!
 //! For each placed DEF the release `sc` runs one flow under the hidden `bench corpus measure`
-//! (wall time, CPU time and peak memory of the scoring): `io.read_def` builds the netlist, die,
-//! rows, pins and placement from the file, `io.read_sdc` reads the constraints, `place.check`
-//! measures the half-perimeter wirelength, `io.write_def` writes the design back (its
-//! `COMPONENTS` give the cells, buffers and area), and `timing.report` and `timing.drc` time it
+//! (wall time, CPU time and peak memory of the scoring): `io.read_placed_def` builds the
+//! netlist, die, rows, pins and placement from the file (and requires every instance placed),
+//! `io.read_sdc` reads the constraints, `place.check` measures the half-perimeter wirelength,
+//! `place.rudy` the wire demand and `place.congestion` the routing capacity and the overflow of
+//! the demand over it on the routing grid of the kit ([`route_grid`]), `io.write_def` writes
+//! the design back (its `COMPONENTS` give the cells, buffers and area), and `timing.report` and
+//! `timing.drc` time it
 //! with ideal clocks and the placement wire estimate of the timer (`timing.wire = steiner`, the
 //! unit RC of the kit, `timing.delay_calc = correlate`). These knobs are set in the knobs of
 //! those two steps only, so the checkpoints of the other steps do not depend on them.
@@ -15,7 +18,11 @@
 //! `estimate_parasitics -placement`, then the wirelength procedure of `bench ref-pnr`
 //! ([`crate::ref_pnr::HPWL_PROC`]) and the same timing numbers. Every number of both sides is
 //! compared with its tolerance ([`TOLERANCES`]); one beyond it fails the command after the
-//! result file is written.
+//! result file is written. On a kit with a routing grid `OpenROAD` then runs `global_route` with
+//! the platform's own global routing setup (`fastroute.tcl` with the routing layers of the
+//! platform `config.mk`, `make_tracks.tcl` when the DEF has no tracks) and writes its capacity
+//! and usage per `GCell`; our overflow map, summed onto its `GCell`s, is compared with its
+//! usage over capacity by the rank correlation over the `GCell`s ([`CONGESTION_RHO_MIN`]).
 //!
 //! The result file has one row per placement. Not part of CI.
 
@@ -43,6 +50,41 @@ const DEFAULT_MEM_CAP_GIB: u64 = 8;
 const REPORT_DIR: &str = "out/timing";
 /// The DEF that `sc` writes back, in the working folder of a placement.
 const SCORED_DEF: &str = "out/scored.def";
+/// The tile map of `place.congestion`, in the working folder of a placement.
+const CONGESTION_MAP: &str = "out/congestion.tsv";
+/// The `GCell` map that `OpenROAD` writes, in the working folder of a placement.
+const OPENROAD_MAP: &str = "openroad-congestion.tsv";
+
+/// The lowest rank correlation over the `GCell`s between our utilisation (RUDY demand over free
+/// track length) and `OpenROAD`'s global routing usage over capacity that agrees. The four
+/// `serial_link` sky130 placements measure 0.62 to 0.87 (method page); the threshold keeps a
+/// margin below the lowest.
+pub(crate) const CONGESTION_RHO_MIN: f64 = 0.5;
+
+/// The routing grid of a kit: the tile side and the routing layers of `place.congestion`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RouteGrid {
+    pub tile_um: f64,
+    pub min_layer: String,
+    pub max_layer: String,
+}
+
+/// The routing grid of `kit`, or `None` for a kit without one (its rows have no routing
+/// numbers). sky130: tiles of 6.9 um, the `GCell` that `OpenROAD` `global_route` takes on the
+/// sky130hd platform (15 pitches of `met2`, 0.46 um; 72 by 72 `GCell`s on the 496.81 um die of
+/// the `serial_link` placements), so both maps share one grid; the routing layers `met1` to
+/// `met5` are `MIN_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of the platform `config.mk`, which
+/// the `OpenROAD` check reads and compares. asap7 has no measured `GCell` yet.
+pub(crate) fn route_grid(kit: Kit) -> Option<RouteGrid> {
+    match kit {
+        Kit::Sky130 => Some(RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met5".into(),
+        }),
+        Kit::Asap7 => None,
+    }
+}
 /// The run folder of `sc`, in the working folder of a placement.
 const RUN_DIR: &str = "run";
 
@@ -165,7 +207,13 @@ fn timer_knobs(w: &WireRc) -> serde_json::Value {
 
 /// The scoring flow of one placement. `timing.drc` is the last step, so `--print-output`
 /// prints its counts.
-fn flow_text(sclibs: &[PathBuf], def: &Path, sdc: &Path, w: &WireRc) -> Result<String> {
+fn flow_text(
+    sclibs: &[PathBuf],
+    def: &Path,
+    sdc: &Path,
+    w: &WireRc,
+    route: Option<&RouteGrid>,
+) -> Result<String> {
     use crate::corpus::step_text;
     use serde_json::json;
     let knobs = format!(
@@ -176,7 +224,7 @@ fn flow_text(sclibs: &[PathBuf], def: &Path, sdc: &Path, w: &WireRc) -> Result<S
         "paths_json": false, "points": false, "paths_per_endpoint": 1, "paths": 0,
         "digits": 4, "fanout": false, "cap": false, "nets": false,
         "endpoint_slacks": "none", "slack_bins": []});
-    let steps = [
+    let mut steps = vec![
         (
             "load",
             "lib.load",
@@ -185,7 +233,7 @@ fn flow_text(sclibs: &[PathBuf], def: &Path, sdc: &Path, w: &WireRc) -> Result<S
         ),
         (
             "def",
-            "io.read_def",
+            "io.read_placed_def",
             json!({"def": def.to_string_lossy()}),
             false,
         ),
@@ -196,15 +244,27 @@ fn flow_text(sclibs: &[PathBuf], def: &Path, sdc: &Path, w: &WireRc) -> Result<S
             false,
         ),
         ("hpwl", "place.check", json!({"require": "report"}), false),
+    ];
+    if let Some(r) = route {
+        steps.push(("rudy", "place.rudy", json!({"tile_um": r.tile_um}), false));
+        steps.push((
+            "congestion",
+            "place.congestion",
+            json!({"tile_um": r.tile_um, "min_layer": r.min_layer, "max_layer": r.max_layer,
+                   "map_out": CONGESTION_MAP}),
+            false,
+        ));
+    }
+    steps.extend([
         (
             "write",
             "io.write_def",
-            json!({"out": SCORED_DEF, "def_version": "5.8"}),
+            json!({"out": SCORED_DEF, "def_version": "5.8", "special_via_form": "path"}),
             false,
         ),
         ("report", "timing.report", report, true),
         ("drc", "timing.drc", json!({"nets": "all"}), true),
-    ];
+    ]);
     let mut t = String::new();
     for (path, command, params, timed) in steps {
         t += &step_text(path, command, &params)?;
@@ -363,6 +423,16 @@ fn def_cells(def: &str, lib: &LibCells, buffers: &BTreeSet<String>) -> Result<Ce
     Ok(out)
 }
 
+/// What `OpenROAD` `global_route` gave, over its `GCell`s: the overflow (usage above capacity, per
+/// layer, in tracks) and the largest usage over capacity of a `GCell`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct OpenroadRouting {
+    pub gcells: u64,
+    pub overflow_tracks: f64,
+    pub overflow_gcells: u64,
+    pub peak_utilisation: f64,
+}
+
 /// What `OpenROAD` measured on a placement.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OpenroadScore {
@@ -370,6 +440,8 @@ pub(crate) struct OpenroadScore {
     pub cells: u64,
     pub setup: Setup,
     pub drc: Drc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<OpenroadRouting>,
     pub wall_s: f64,
     pub cpu_s: f64,
     pub max_rss_mib: u64,
@@ -384,7 +456,12 @@ const OR_TAG: &str = "eval";
 /// `total_negative_slack_cmd`, `endpoint_violation_count` and the three violation counts are
 /// the ones the ORFS metrics report uses (`flow/scripts/report_metrics.tcl`); the times are in
 /// the time unit of the Liberty files.
-fn openroad_script(files: &OpenroadFiles, def: &Path, sdc: &Path) -> String {
+fn openroad_script(
+    files: &OpenroadFiles,
+    def: &Path,
+    sdc: &Path,
+    route: Option<&OpenroadRoute>,
+) -> String {
     let mut t = String::new();
     for l in &files.lefs {
         let _ = writeln!(t, "read_lef {}", l.display());
@@ -407,7 +484,250 @@ fn openroad_script(files: &OpenroadFiles, def: &Path, sdc: &Path) -> String {
          capacitance [sta::max_capacitance_violation_count] \
          fanout [sta::max_fanout_violation_count]\"\n",
     );
+    if let Some(r) = route {
+        t.push_str(&route_script(r));
+    }
     t
+}
+
+/// The routing layers of the platform `config.mk` that its `fastroute.tcl` reads.
+#[derive(Debug, Clone, PartialEq)]
+struct PlatformLayers {
+    min: String,
+    min_clock: String,
+    max: String,
+}
+
+/// `MIN_ROUTING_LAYER`, `MIN_CLK_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of a platform
+/// `config.mk` (`export NAME ?= value` or `export NAME = value`).
+fn platform_layers(config_mk: &str) -> Result<PlatformLayers> {
+    let get = |name: &str| -> Result<String> {
+        config_mk
+            .lines()
+            .find_map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                match w.as_slice() {
+                    ["export", n, "?=" | "=" | ":=", v] if *n == name => Some((*v).to_owned()),
+                    _ => None,
+                }
+            })
+            .with_context(|| format!("config.mk sets no `{name}`"))
+    };
+    Ok(PlatformLayers {
+        min: get("MIN_ROUTING_LAYER")?,
+        min_clock: get("MIN_CLK_ROUTING_LAYER")?,
+        max: get("MAX_ROUTING_LAYER")?,
+    })
+}
+
+/// What the global routing part of the `OpenROAD` script needs.
+struct OpenroadRoute {
+    platform: PathBuf,
+    layers: PlatformLayers,
+    out: PathBuf,
+}
+
+/// Global routing with the platform setup, then one line per `GCell`: its lower-left corner and
+/// the capacity, usage and overflow (usage above capacity per layer) summed over the routing
+/// layers of the platform.
+fn route_script(r: &OpenroadRoute) -> String {
+    let p = r.platform.display();
+    let l = &r.layers;
+    format!(
+        "if {{[llength [[ord::get_db_block] getTrackGrids]] == 0}} {{ source {{{p}/make_tracks.tcl}} }}\n\
+         set ::env(MIN_ROUTING_LAYER) {min}\n\
+         set ::env(MIN_CLK_ROUTING_LAYER) {clk}\n\
+         set ::env(MAX_ROUTING_LAYER) {max}\n\
+         source {{{p}/fastroute.tcl}}\n\
+         global_route -allow_congestion\n\
+         set sc_g [[ord::get_db_block] getGCellGrid]\n\
+         set sc_xs [$sc_g getGridX]\n\
+         set sc_ys [$sc_g getGridY]\n\
+         set sc_lo [[[ord::get_db_tech] findLayer {min}] getRoutingLevel]\n\
+         set sc_hi [[[ord::get_db_tech] findLayer {max}] getRoutingLevel]\n\
+         set sc_layers {{}}\n\
+         foreach l [[ord::get_db_tech] getLayers] {{\n\
+         \x20 if {{[$l getType] eq \"ROUTING\" && [$l getRoutingLevel] >= $sc_lo && [$l getRoutingLevel] <= $sc_hi}} {{ lappend sc_layers $l }}\n\
+         }}\n\
+         set sc_f [open {{{out}}} w]\n\
+         puts $sc_f \"x\\ty\\tcapacity\\tusage\\toverflow\"\n\
+         for {{set i 0}} {{$i < [llength $sc_xs]}} {{incr i}} {{\n\
+         \x20 for {{set j 0}} {{$j < [llength $sc_ys]}} {{incr j}} {{\n\
+         \x20   set c 0.0; set u 0.0; set o 0.0\n\
+         \x20   foreach l $sc_layers {{\n\
+         \x20     set lc [$sc_g getCapacity $l $i $j]; set lu [$sc_g getUsage $l $i $j]\n\
+         \x20     set c [expr {{$c + $lc}}]; set u [expr {{$u + $lu}}]\n\
+         \x20     if {{$lu > $lc}} {{ set o [expr {{$o + $lu - $lc}}] }}\n\
+         \x20   }}\n\
+         \x20   puts $sc_f \"[lindex $sc_xs $i]\\t[lindex $sc_ys $j]\\t$c\\t$u\\t$o\"\n\
+         \x20 }}\n\
+         }}\n\
+         close $sc_f\n",
+        min = l.min,
+        clk = l.min_clock,
+        max = l.max,
+        out = r.out.display(),
+    )
+}
+
+/// A `GCell` of the `OpenROAD` map: its lower-left corner, capacity, usage and overflow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrGcell {
+    x: i64,
+    y: i64,
+    capacity: f64,
+    usage: f64,
+    overflow: f64,
+}
+
+/// The `OpenROAD` `GCell` map written by [`route_script`].
+#[allow(clippy::many_single_char_names, reason = "the five columns of a line")]
+fn parse_openroad_map(text: &str) -> Result<Vec<OrGcell>> {
+    let mut out = Vec::new();
+    for (n, l) in text.lines().enumerate().skip(1) {
+        let w: Vec<&str> = l.split('\t').collect();
+        let [x, y, c, u, o] = w.as_slice() else {
+            bail!("line {}: not five columns: {l}", n + 1);
+        };
+        let num = |v: &str| {
+            v.parse::<f64>()
+                .with_context(|| format!("line {}: {v}", n + 1))
+        };
+        out.push(OrGcell {
+            x: x.parse().with_context(|| format!("line {}: {x}", n + 1))?,
+            y: y.parse().with_context(|| format!("line {}: {y}", n + 1))?,
+            capacity: num(c)?,
+            usage: num(u)?,
+            overflow: num(o)?,
+        });
+    }
+    if out.is_empty() {
+        bail!("the OpenROAD GCell map is empty");
+    }
+    Ok(out)
+}
+
+/// A tile of our map: its lower-left corner, demand and free track length in DBU.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OurTile {
+    x: i64,
+    y: i64,
+    demand_dbu: f64,
+    capacity_dbu: f64,
+}
+
+/// Our tile map written by `place.congestion` (`map_out`): the fixed-point scales come from
+/// its header line.
+fn parse_our_map(text: &str) -> Result<Vec<OurTile>> {
+    let mut lines = text.lines();
+    let head = lines.next().context("the tile map is empty")?;
+    let scale = |key: &str| -> Result<f64> {
+        let at = head
+            .find(&format!("{key}: DBU"))
+            .with_context(|| format!("the tile map header has no `{key}`"))?;
+        let rest = &head[at..];
+        let p = rest
+            .find("2^")
+            .context("the tile map header has no scale")?;
+        let bits: String = rest[p + 2..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        Ok(f64::from(1_u32 << bits.parse::<u32>()?))
+    };
+    let (ds, cs) = (scale("demand")?, scale("capacity")?);
+    let cols = lines.next().context("the tile map has no column line")?;
+    if !cols.starts_with("column\trow\tx\ty\tdemand\tcapacity") {
+        bail!("the tile map columns are `{cols}`");
+    }
+    let mut out = Vec::new();
+    for (n, l) in lines.enumerate() {
+        let w: Vec<&str> = l.split('\t').collect();
+        if w.len() < 6 {
+            bail!("line {}: fewer than six columns: {l}", n + 3);
+        }
+        let int = |v: &str| {
+            v.parse::<i64>()
+                .with_context(|| format!("line {}: {v}", n + 3))
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a length for a ratio")]
+        out.push(OurTile {
+            x: int(w[2])?,
+            y: int(w[3])?,
+            demand_dbu: int(w[4])? as f64 / ds,
+            capacity_dbu: int(w[5])? as f64 / cs,
+        });
+    }
+    Ok(out)
+}
+
+/// Our map against `OpenROAD`'s: our tiles summed onto its `GCell`s (a tile goes to the `GCell`
+/// that holds its lower-left corner), then the rank correlation over the `GCell`s with capacity
+/// on both sides of our demand over free track length against its usage over capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CongestionAgreement {
+    pub gcells: u64,
+    pub compared: u64,
+    pub spearman: f64,
+    pub threshold: f64,
+    pub agrees: bool,
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "GCell, demand, capacity and the two columns"
+)]
+fn compare_congestion(ours: &[OurTile], or: &[OrGcell]) -> Result<CongestionAgreement> {
+    let mut xs: Vec<i64> = or.iter().map(|g| g.x).collect();
+    let mut ys: Vec<i64> = or.iter().map(|g| g.y).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    let at = |v: &[i64], c: i64| v.partition_point(|&e| e <= c).saturating_sub(1);
+    let mut sum = vec![(0.0_f64, 0.0_f64); xs.len() * ys.len()];
+    for t in ours {
+        let k = at(&ys, t.y) * xs.len() + at(&xs, t.x);
+        sum[k].0 += t.demand_dbu;
+        sum[k].1 += t.capacity_dbu;
+    }
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for g in or {
+        let k = at(&ys, g.y) * xs.len() + at(&xs, g.x);
+        let (d, c) = sum[k];
+        if c > 0.0 && g.capacity > 0.0 {
+            a.push(d / c);
+            b.push(g.usage / g.capacity);
+        }
+    }
+    let rho =
+        crate::timing::stats::spearman(&a, &b).context("no GCell has capacity on both sides")?;
+    Ok(CongestionAgreement {
+        gcells: or.len() as u64,
+        compared: a.len() as u64,
+        spearman: rho,
+        threshold: CONGESTION_RHO_MIN,
+        agrees: congestion_agrees(rho),
+    })
+}
+
+/// A rank correlation at or above [`CONGESTION_RHO_MIN`] agrees.
+fn congestion_agrees(rho: f64) -> bool {
+    rho >= CONGESTION_RHO_MIN
+}
+
+/// The overflow and peak utilisation of the `OpenROAD` map.
+fn openroad_routing(or: &[OrGcell]) -> OpenroadRouting {
+    OpenroadRouting {
+        gcells: or.len() as u64,
+        overflow_tracks: or.iter().map(|g| g.overflow).sum(),
+        overflow_gcells: or.iter().filter(|g| g.overflow > 0.0).count() as u64,
+        peak_utilisation: or
+            .iter()
+            .filter(|g| g.capacity > 0.0)
+            .map(|g| g.usage / g.capacity)
+            .fold(0.0, f64::max),
+    }
 }
 
 /// The wirelength, cell count and timing lines of the `OpenROAD` log; times are scaled by
@@ -441,6 +761,7 @@ fn parse_openroad(log: &str, time_unit_ns: f64) -> Result<OpenroadScore> {
         cells,
         setup,
         drc,
+        routing: None,
         wall_s: 0.0,
         cpu_s: 0.0,
         max_rss_mib: 0,
@@ -666,6 +987,54 @@ fn compare(sc: &Score, or: &OpenroadScore) -> Vec<Agreement> {
         .collect()
 }
 
+/// The wire demand and routing overflow of `sc` on the routing grid of the kit, from the
+/// metrics of `place.rudy` and `place.congestion`: RUDY density (um of wire per square um, peak
+/// and densest 1 percent of the tiles), demand and free track length in um, the overflow in um
+/// and tiles, and the peak and highest 1 percent of the utilisation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Routing {
+    pub tile_um: f64,
+    pub rudy_peak: f64,
+    pub rudy_top_1: f64,
+    pub demand_um: f64,
+    pub capacity_um: f64,
+    pub overflow_um: f64,
+    pub overflow_tiles: u64,
+    pub peak_overflow_um: f64,
+    pub peak_utilisation: f64,
+    pub utilisation_top_1: f64,
+}
+
+/// The routing numbers of a run's metrics.
+fn routing_of(metrics: &[crate::place::ispd::Row], tile_um: f64) -> Result<Routing> {
+    let get = |name: &str| {
+        metrics
+            .iter()
+            .rev()
+            .find(|r| r.0 == name)
+            .map(|r| r.2)
+            .with_context(|| format!("the run wrote no metric `{name}`"))
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a tile count"
+    )]
+    let overflow_tiles = get("place.congestion.overflow_tiles")? as u64;
+    Ok(Routing {
+        tile_um,
+        rudy_peak: get("place.rudy.peak")?,
+        rudy_top_1: get("place.rudy.top_1")?,
+        demand_um: get("place.congestion.demand_um")?,
+        capacity_um: get("place.congestion.capacity_um")?,
+        overflow_um: get("place.congestion.overflow_um")?,
+        overflow_tiles,
+        peak_overflow_um: get("place.congestion.peak_overflow_um")?,
+        peak_utilisation: get("place.congestion.peak_utilisation")?,
+        utilisation_top_1: get("place.congestion.top_1")?,
+    })
+}
+
 /// What `sc` measured on a placement.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Score {
@@ -673,6 +1042,8 @@ pub(crate) struct Score {
     pub cells: CellCounts,
     pub setup: Setup,
     pub drc: Drc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<Routing>,
 }
 
 /// One row of the result file: a placement.
@@ -691,6 +1062,8 @@ pub(crate) struct Row {
     pub openroad: Option<OpenroadScore>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agreement: Vec<Agreement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub congestion: Option<CongestionAgreement>,
 }
 
 /// The result file.
@@ -707,6 +1080,8 @@ pub(crate) struct Results {
     pub load_average_end: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openroad: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_grid: Option<RouteGrid>,
     pub tolerances: Vec<(String, Tolerance)>,
     pub rows: Vec<Row>,
 }
@@ -721,6 +1096,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// The table that the command prints.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one block per row, the routing lines with it"
+)]
 fn table(r: &Results) -> String {
     let mut t = format!(
         "{:<20} {:>14} {:>7} {:>7} {:>11} {:>9} {:>11} {:>6} {:>6} {:>5} {:>5} {:>7} {:>6}\n",
@@ -776,6 +1155,43 @@ fn table(r: &Results) -> String {
                 o.max_rss_mib
             );
         }
+        if let Some(g) = &row.score.routing {
+            let _ = writeln!(
+                t,
+                "  routing: tiles of {} um; RUDY peak {:.3} top 1 % {:.3}; demand {:.1} um, \
+                 capacity {:.1} um, overflow {:.1} um in {} tiles, peak {:.1} um; utilisation \
+                 peak {:.3} top 1 % {:.3}",
+                g.tile_um,
+                g.rudy_peak,
+                g.rudy_top_1,
+                g.demand_um,
+                g.capacity_um,
+                g.overflow_um,
+                g.overflow_tiles,
+                g.peak_overflow_um,
+                g.peak_utilisation,
+                g.utilisation_top_1
+            );
+        }
+        if let Some(o) = row.openroad.as_ref().and_then(|o| o.routing) {
+            let _ = writeln!(
+                t,
+                "  OpenROAD global_route: {} GCells, overflow {:.1} tracks in {} GCells, \
+                 utilisation peak {:.3}",
+                o.gcells, o.overflow_tracks, o.overflow_gcells, o.peak_utilisation
+            );
+        }
+        if let Some(c) = &row.congestion {
+            let _ = writeln!(
+                t,
+                "  {}congestion rank correlation {:.3} over {} of {} GCells (at least {})",
+                if c.agrees { "" } else { "differs: " },
+                c.spearman,
+                c.compared,
+                c.gcells,
+                c.threshold
+            );
+        }
         for a in row.agreement.iter().filter(|a| !a.agrees) {
             let _ = writeln!(
                 t,
@@ -806,6 +1222,12 @@ fn disagreements(r: &Results) -> Vec<String> {
                 .iter()
                 .filter(|a| !a.agrees && a.tolerance.gated)
                 .map(move |a| format!("{}: {}", row.name, a.metric))
+                .chain(
+                    row.congestion
+                        .iter()
+                        .filter(|c| !c.agrees)
+                        .map(move |_| format!("{}: congestion_rank_correlation", row.name)),
+                )
         })
         .collect()
 }
@@ -836,11 +1258,13 @@ fn platform_files(kit: Kit) -> (&'static str, [&'static str; 2]) {
     }
 }
 
-/// What the `OpenROAD` check needs.
+/// What the `OpenROAD` check needs: with a routing grid, the platform folder and its routing
+/// layers too.
 struct OpenroadEnv {
     bin: PathBuf,
     files: OpenroadFiles,
     version: String,
+    route: Option<(PathBuf, PlatformLayers)>,
 }
 
 /// Scores one placement with `sc`, in `work`.
@@ -857,6 +1281,7 @@ fn score_sc(
     limits: (u64, u64),
     lib: &LibCells,
     buffers: &BTreeSet<String>,
+    route: Option<&RouteGrid>,
 ) -> Result<(Score, crate::pulp::proctree::Measured)> {
     std::fs::create_dir_all(work.join("out"))?;
     let flow_file = work.join("flow.toml");
@@ -898,6 +1323,7 @@ fn score_sc(
         cells: def_cells(&written, lib, buffers)?,
         setup: parse_report(&summary)?,
         drc: parse_drc(&text)?,
+        routing: route.map(|r| routing_of(&metrics, r.tile_um)).transpose()?,
     };
     // The checkpoints and the written DEF are as large as the design; the logs stay.
     std::fs::remove_dir_all(work.join(RUN_DIR)).ok();
@@ -914,9 +1340,14 @@ fn score_openroad(
     sdc: &Path,
     kit: Kit,
     limits: (u64, u64),
-) -> Result<OpenroadScore> {
+) -> Result<(OpenroadScore, Option<Vec<OrGcell>>)> {
     let tcl = work.join("openroad.tcl");
-    std::fs::write(&tcl, openroad_script(&env.files, def, sdc))?;
+    let route = env.route.as_ref().map(|(platform, layers)| OpenroadRoute {
+        platform: platform.clone(),
+        layers: layers.clone(),
+        out: work.join(OPENROAD_MAP),
+    });
+    std::fs::write(&tcl, openroad_script(&env.files, def, sdc, route.as_ref()))?;
     let argv = [
         env.bin.display().to_string(),
         "-no_init".to_owned(),
@@ -938,7 +1369,17 @@ fn score_openroad(
     s.wall_s = m.wall_s;
     s.cpu_s = m.cpu_s;
     s.max_rss_mib = m.max_rss_kib / 1024;
-    Ok(s)
+    let map = match &route {
+        Some(r) => {
+            let text = std::fs::read_to_string(&r.out)
+                .with_context(|| format!("OpenROAD wrote no {}", r.out.display()))?;
+            let map = parse_openroad_map(&text).with_context(|| r.out.display().to_string())?;
+            s.routing = Some(openroad_routing(&map));
+            Some(map)
+        }
+        None => None,
+    };
+    Ok((s, map))
 }
 
 /// The UTC time of now, as the result files name it.
@@ -983,6 +1424,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let config_text =
         std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
     let wire = kit_wire(&config_text, o.kit)?;
+    let route = route_grid(o.kit);
 
     let openroad = if o.check_openroad {
         let bin = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
@@ -997,6 +1439,26 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         check_wire(&wire, &platform_wire_rc(&text, o.kit.cap_unit_pf())?)
             .with_context(|| set_rc.display().to_string())?;
         let version = crate::ref_pnr::tool_version(&bin, "-version")?;
+        let route = match &route {
+            Some(r) => {
+                let mk = dir.join("config.mk");
+                let text = std::fs::read_to_string(&mk)
+                    .with_context(|| format!("cannot read {}", mk.display()))?;
+                let layers = platform_layers(&text).with_context(|| mk.display().to_string())?;
+                if layers.min != r.min_layer || layers.max != r.max_layer {
+                    bail!(
+                        "{}: the routing layers {} to {} are not {} to {} of the routing grid",
+                        mk.display(),
+                        layers.min,
+                        layers.max,
+                        r.min_layer,
+                        r.max_layer
+                    );
+                }
+                Some((dir.clone(), layers))
+            }
+            None => None,
+        };
         Some(OpenroadEnv {
             bin,
             files: OpenroadFiles {
@@ -1005,6 +1467,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 set_rc,
             },
             version,
+            route,
         })
     } else {
         None
@@ -1026,6 +1489,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let work_root = root.join("out/place-eval").join(&stamp);
     let load_start = crate::pulp::load_average();
+    match &route {
+        Some(r) => println!(
+            "routing grid: tiles of {} um, layers {} to {}",
+            r.tile_um, r.min_layer, r.max_layer
+        ),
+        None => println!("routing grid: none for {kit_name}; no demand, capacity or overflow"),
+    }
     println!(
         "inputs: sdc {}; kit {kit_name}; threads {threads}; timeout {timeout_s} s and memory cap \
          {mem_cap_gib} GiB per run; signal wire {} kOhm/um {} fF/um, clock wire {} kOhm/um {} \
@@ -1043,17 +1513,38 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         std::fs::create_dir_all(&work)?;
         let def_bytes =
             std::fs::read(def).with_context(|| format!("cannot read {}", def.display()))?;
-        let flow = flow_text(&kit.sclibs, def, &sdc, &wire)?;
-        let (score, m) = score_sc(&exe, &sc, &work, &flow, threads, limits, &lib, &buffers)
-            .with_context(|| p.name.clone())?;
-        let or = match &openroad {
-            Some(env) => Some(
-                score_openroad(&exe, env, &work, def, &sdc, o.kit, limits)
-                    .with_context(|| p.name.clone())?,
-            ),
-            None => None,
+        let flow = flow_text(&kit.sclibs, def, &sdc, &wire, route.as_ref())?;
+        let (score, m) = score_sc(
+            &exe,
+            &sc,
+            &work,
+            &flow,
+            threads,
+            limits,
+            &lib,
+            &buffers,
+            route.as_ref(),
+        )
+        .with_context(|| p.name.clone())?;
+        let (or, or_map) = match &openroad {
+            Some(env) => {
+                let (s, map) = score_openroad(&exe, env, &work, def, &sdc, o.kit, limits)
+                    .with_context(|| p.name.clone())?;
+                (Some(s), map)
+            }
+            None => (None, None),
         };
         let agreement = or.as_ref().map(|x| compare(&score, x)).unwrap_or_default();
+        let congestion = match or_map {
+            Some(map) => {
+                let path = work.join(CONGESTION_MAP);
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("place.congestion wrote no {}", path.display()))?;
+                let ours = parse_our_map(&text).with_context(|| path.display().to_string())?;
+                Some(compare_congestion(&ours, &map).with_context(|| p.name.clone())?)
+            }
+            None => None,
+        };
         rows.push(Row {
             name: p.name.clone(),
             def: def.display().to_string(),
@@ -1065,6 +1556,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             sampled_peak_mib: m.sampled_peak_kib / 1024,
             openroad: or,
             agreement,
+            congestion,
         });
     }
     let results = Results {
@@ -1078,6 +1570,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         load_average_start: load_start,
         load_average_end: crate::pulp::load_average(),
         openroad: openroad.as_ref().map(|e| e.version.clone()),
+        route_grid: route,
         tolerances: TOLERANCES
             .iter()
             .map(|(m, t)| ((*m).to_owned(), *t))
@@ -1251,6 +1744,7 @@ dont_use = []
             Path::new("/d/placed.def"),
             Path::new("/d/flow.sdc"),
             &wire(),
+            None,
         )
         .unwrap();
         let v: toml::Value = toml::from_str(&t).unwrap();
@@ -1263,13 +1757,17 @@ dont_use = []
             names,
             [
                 "lib.load",
-                "io.read_def",
+                "io.read_placed_def",
                 "io.read_sdc",
                 "place.check",
                 "io.write_def",
                 "timing.report",
                 "timing.drc"
             ]
+        );
+        assert_eq!(
+            steps[4]["params"]["special_via_form"].as_str(),
+            Some("path")
         );
         assert_eq!(steps[1]["params"]["def"].as_str(), Some("/d/placed.def"));
         assert_eq!(steps[2]["params"]["files"][0].as_str(), Some("/d/flow.sdc"));
@@ -1302,7 +1800,8 @@ dont_use = []
             libertys: vec!["/k/hd.lib".into()],
             set_rc: "/o/setRC.tcl".into(),
         };
-        let t = openroad_script(&files, Path::new("/d/x.def"), Path::new("/d/x.sdc"));
+        let t = openroad_script(&files, Path::new("/d/x.def"), Path::new("/d/x.sdc"), None);
+        assert!(!t.contains("global_route"), "{t}");
         assert!(
             t.starts_with(
                 "read_lef /k/t.tlef\nread_lef /k/a.lef\nread_lef /k/b.lef\n\
@@ -1476,6 +1975,7 @@ dont_use = []
                 capacitance: 10,
                 fanout: 0,
             },
+            routing: None,
         }
     }
 
@@ -1486,6 +1986,7 @@ dont_use = []
             cells: s.cells.cells,
             setup: s.setup,
             drc: s.drc,
+            routing: None,
             wall_s: 1.0,
             cpu_s: 1.0,
             max_rss_mib: 100,
@@ -1581,6 +2082,7 @@ dont_use = []
             load_average_start: "1.0 1.0 1.0".into(),
             load_average_end: "1.0 1.0 1.0".into(),
             openroad: Some("6556255".into()),
+            route_grid: route_grid(Kit::Sky130),
             tolerances: TOLERANCES
                 .iter()
                 .map(|(m, t)| ((*m).to_owned(), *t))
@@ -1596,6 +2098,7 @@ dont_use = []
                 sampled_peak_mib: 130,
                 openroad: Some(or_score()),
                 agreement,
+                congestion: None,
             }],
         }
     }
@@ -1651,5 +2154,225 @@ dont_use = []
             t.contains("  differs (not gated): transition_violations sc 50 OpenROAD 500"),
             "{t}"
         );
+    }
+
+    /// With a routing grid the flow measures the demand and the congestion on it after the
+    /// wirelength, with the tile and layers of the kit and the map file; asap7 has none.
+    #[test]
+    fn the_flow_measures_congestion_on_the_routing_grid() {
+        let r = route_grid(Kit::Sky130).unwrap();
+        assert_eq!(
+            (r.tile_um, r.min_layer.as_str(), r.max_layer.as_str()),
+            (6.9, "met1", "met5")
+        );
+        assert!(route_grid(Kit::Asap7).is_none());
+        let t = flow_text(
+            &[PathBuf::from("/l/hd.sclib")],
+            Path::new("/d/placed.def"),
+            Path::new("/d/flow.sdc"),
+            &wire(),
+            Some(&r),
+        )
+        .unwrap();
+        let v: toml::Value = toml::from_str(&t).unwrap();
+        let steps = v["step"].as_array().unwrap();
+        let names: Vec<&str> = steps
+            .iter()
+            .map(|s| s["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "lib.load",
+                "io.read_placed_def",
+                "io.read_sdc",
+                "place.check",
+                "place.rudy",
+                "place.congestion",
+                "io.write_def",
+                "timing.report",
+                "timing.drc"
+            ]
+        );
+        assert_eq!(steps[4]["params"]["tile_um"].as_float(), Some(6.9));
+        let c = &steps[5]["params"];
+        assert_eq!(c["tile_um"].as_float(), Some(6.9));
+        assert_eq!(c["min_layer"].as_str(), Some("met1"));
+        assert_eq!(c["max_layer"].as_str(), Some("met5"));
+        assert_eq!(c["map_out"].as_str(), Some(CONGESTION_MAP));
+        assert!(steps[4].get("knobs").is_none() && steps[5].get("knobs").is_none());
+    }
+
+    /// The routing layers come from the platform `config.mk`; a missing one is an error.
+    #[test]
+    fn the_platform_routing_layers_are_read() {
+        let mk = "export PLATFORM = sky130hd\nexport MIN_ROUTING_LAYER ?= met1\n\
+                  export MIN_CLK_ROUTING_LAYER ?= met3\nexport MAX_ROUTING_LAYER = met5\n";
+        assert_eq!(
+            platform_layers(mk).unwrap(),
+            PlatformLayers {
+                min: "met1".into(),
+                min_clock: "met3".into(),
+                max: "met5".into()
+            }
+        );
+        let e = platform_layers("export MIN_ROUTING_LAYER ?= met1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no `MIN_CLK_ROUTING_LAYER`"), "{e}");
+    }
+
+    /// The routing part makes tracks only when the DEF has none, sets the layers before the
+    /// platform setup, routes, and writes the `GCell` map summed over the routing layers.
+    #[test]
+    fn the_openroad_script_routes_with_the_platform_setup() {
+        let files = OpenroadFiles {
+            lefs: vec!["/k/t.tlef".into()],
+            libertys: vec!["/k/hd.lib".into()],
+            set_rc: "/o/setRC.tcl".into(),
+        };
+        let r = OpenroadRoute {
+            platform: "/o/sky130hd".into(),
+            layers: PlatformLayers {
+                min: "met1".into(),
+                min_clock: "met3".into(),
+                max: "met5".into(),
+            },
+            out: "/w/or.tsv".into(),
+        };
+        let t = openroad_script(
+            &files,
+            Path::new("/d/x.def"),
+            Path::new("/d/x.sdc"),
+            Some(&r),
+        );
+        let at = |needle: &str| {
+            t.find(needle)
+                .unwrap_or_else(|| panic!("no `{needle}` in {t}"))
+        };
+        let order = [
+            "DRC transition",
+            "if {[llength [[ord::get_db_block] getTrackGrids]] == 0} { source {/o/sky130hd/make_tracks.tcl} }",
+            "set ::env(MIN_ROUTING_LAYER) met1\n",
+            "set ::env(MIN_CLK_ROUTING_LAYER) met3\n",
+            "set ::env(MAX_ROUTING_LAYER) met5\n",
+            "source {/o/sky130hd/fastroute.tcl}\n",
+            "global_route -allow_congestion\n",
+            "findLayer met1] getRoutingLevel",
+            "findLayer met5] getRoutingLevel",
+            "set sc_f [open {/w/or.tsv} w]",
+            "getCapacity $l $i $j",
+            "getUsage $l $i $j",
+            "close $sc_f",
+        ];
+        let pos: Vec<usize> = order.iter().map(|n| at(n)).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}\n{t}");
+        assert!(
+            t.contains("puts $sc_f \"x\\ty\\tcapacity\\tusage\\toverflow\""),
+            "{t}"
+        );
+    }
+
+    const OUR_MAP: &str = "# demand: DBU of wire times 2^16; capacity: DBU of free track over all layers times 2^8; layers: free tracks times 2^8; x, y: the lower-left corner in DBU\n\
+        column\trow\tx\ty\tdemand\tcapacity\tmet1\n\
+        0\t0\t0\t0\t655360\t5120\t1\n\
+        1\t0\t10\t0\t65536\t2560\t1\n\
+        2\t0\t20\t0\t131072\t2560\t1\n\
+        3\t0\t30\t0\t0\t2560\t1\n\
+        4\t0\t40\t0\t327680\t0\t1\n";
+
+    const OR_MAP: &str = "x\ty\tcapacity\tusage\toverflow\n\
+        0\t0\t10.0\t9.0\t1.5\n\
+        20\t0\t10.0\t2.0\t0.0\n\
+        40\t0\t0.0\t3.0\t3.0\n";
+
+    /// The maps are read with their scales; our tiles are summed onto the `GCell`s that hold
+    /// their corners; `GCell`s without capacity on either side are left out of the correlation.
+    #[test]
+    fn the_congestion_maps_are_compared_by_rank() {
+        let ours = parse_our_map(OUR_MAP).unwrap();
+        assert_eq!(ours.len(), 5);
+        assert_eq!((ours[0].demand_dbu, ours[0].capacity_dbu), (10.0, 20.0));
+        let or = parse_openroad_map(OR_MAP).unwrap();
+        assert_eq!(or.len(), 3);
+        let r = openroad_routing(&or);
+        assert_eq!((r.gcells, r.overflow_gcells), (3, 2));
+        assert!((r.overflow_tracks - 4.5).abs() < 1e-12);
+        assert!((r.peak_utilisation - 0.9).abs() < 1e-12);
+        // `GCell` 0: ours (10 + 1) / (20 + 10) against 0.9; `GCell` 20: (2 + 0) / (10 + 10)
+        // against 0.2; `GCell` 40 has no capacity: two pairs in the same order.
+        let c = compare_congestion(&ours, &or).unwrap();
+        assert_eq!((c.gcells, c.compared), (3, 2));
+        assert!((c.spearman - 1.0).abs() < 1e-12, "{c:?}");
+        assert!(c.agrees);
+        // The order reversed: rho -1, below the threshold.
+        let flipped = OR_MAP.replace("10.0\t9.0", "10.0\t1.0");
+        let c = compare_congestion(&ours, &parse_openroad_map(&flipped).unwrap()).unwrap();
+        assert!((c.spearman + 1.0).abs() < 1e-12, "{c:?}");
+        assert!(!c.agrees);
+        assert_eq!(c.threshold, CONGESTION_RHO_MIN);
+        assert!(congestion_agrees(0.5) && !congestion_agrees(0.499_999));
+        assert!(parse_openroad_map("x\ty\n").is_err());
+        assert!(parse_openroad_map("x\ty\tcapacity\tusage\toverflow\n0\t0\t1\n").is_err());
+        assert!(parse_our_map("# nothing\ncolumn\trow\n").is_err());
+    }
+
+    /// The routing numbers come from the metrics of the two steps; a missing one is named.
+    #[test]
+    fn the_routing_numbers_come_from_the_metrics() {
+        let names = [
+            ("place.rudy.peak", 3.0),
+            ("place.rudy.top_1", 2.0),
+            ("place.congestion.demand_um", 100.0),
+            ("place.congestion.capacity_um", 400.0),
+            ("place.congestion.overflow_um", 5.0),
+            ("place.congestion.overflow_tiles", 2.0),
+            ("place.congestion.peak_overflow_um", 4.0),
+            ("place.congestion.peak_utilisation", 1.5),
+            ("place.congestion.top_1", 1.1),
+        ];
+        let rows: Vec<crate::place::ispd::Row> = names
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), None, *v))
+            .collect();
+        let r = routing_of(&rows, 6.9).unwrap();
+        assert_eq!(
+            r,
+            Routing {
+                tile_um: 6.9,
+                rudy_peak: 3.0,
+                rudy_top_1: 2.0,
+                demand_um: 100.0,
+                capacity_um: 400.0,
+                overflow_um: 5.0,
+                overflow_tiles: 2,
+                peak_overflow_um: 4.0,
+                peak_utilisation: 1.5,
+                utilisation_top_1: 1.1,
+            }
+        );
+        let e = routing_of(&rows[1..], 6.9).unwrap_err().to_string();
+        assert!(e.contains("`place.rudy.peak`"), "{e}");
+    }
+
+    /// A rank correlation below the threshold fails the command and is printed.
+    #[test]
+    fn a_low_congestion_correlation_is_a_difference() {
+        let mut r = results(compare(&score(), &or_score()));
+        r.rows[0].congestion = Some(CongestionAgreement {
+            gcells: 10,
+            compared: 9,
+            spearman: 0.5,
+            threshold: CONGESTION_RHO_MIN,
+            agrees: false,
+        });
+        assert_eq!(disagreements(&r), ["ours: congestion_rank_correlation"]);
+        let t = table(&r);
+        assert!(
+            t.contains("differs: congestion rank correlation 0.500 over 9 of 10"),
+            "{t}"
+        );
+        r.rows[0].congestion.as_mut().unwrap().agrees = true;
+        assert_eq!(disagreements(&r), Vec::<String>::new());
     }
 }

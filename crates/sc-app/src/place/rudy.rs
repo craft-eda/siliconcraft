@@ -5,12 +5,11 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use sc_place::PlaceModel;
-use sc_place::codes::{NO_TILE_AREA, TILE_SIZE};
-use sc_place::rudy::{TOP_PER_MILLE, demand_stats, rudy};
-use sc_place::tiles::TileGrid;
+use sc_place::rudy::{demand_stats, rudy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::maps::{PeakTile, TopOut, die, die_grid, top_metrics, top_out};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -24,30 +23,6 @@ pub struct PlaceRudyParams {
     /// The side of a square tile in microns, rounded to whole database units. There is no
     /// default.
     pub tile_um: f64,
-}
-
-/// The densest tile.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct PeakTile {
-    /// The column, from the left.
-    pub column: u64,
-    /// The row, from the bottom.
-    pub row: u64,
-    /// The lower-left corner of the tile in microns.
-    pub x_um: f64,
-    /// The lower-left corner of the tile in microns.
-    pub y_um: f64,
-}
-
-/// The mean density of the densest share of the tiles.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct TopOut {
-    /// The share in percent: 0.5, 1, 2 or 5.
-    pub percent: f64,
-    /// The tiles of the share, rounded up, at least 1.
-    pub tiles: u64,
-    /// Their mean density in um of wire per square um.
-    pub mean: f64,
 }
 
 /// The output of `place.rudy`.
@@ -65,38 +40,9 @@ pub struct PlaceRudied {
     pub peak: f64,
     /// Where the highest density is, the first tile in row order on a tie.
     pub peak_tile: PeakTile,
-    /// The densest 0.5, 1, 2 and 5 percent of the tiles.
+    /// The densest 0.5, 1, 2 and 5 percent of the tiles: their mean density in um of wire per
+    /// square um.
     pub top: Vec<TopOut>,
-}
-
-/// The metric name of a share: `place.rudy.top_0_5` for 0.5 percent.
-fn top_metric(per_mille: u32) -> String {
-    let whole = per_mille / 10;
-    match per_mille % 10 {
-        0 => format!("place.rudy.top_{whole}"),
-        f => format!("place.rudy.top_{whole}_{f}"),
-    }
-}
-
-/// The tile side in DBU: `tile_um` microns rounded half to even.
-fn tile_dbu(tile_um: f64, dbu_per_um: u32) -> Result<i32, Diagnostic> {
-    let v = (tile_um * f64::from(dbu_per_um)).round_ties_even();
-    if v.is_finite() && v >= 1.0 && v <= f64::from(i32::MAX) {
-        #[allow(clippy::cast_possible_truncation, reason = "range checked")]
-        return Ok(v as i32);
-    }
-    Err(Diagnostic::new(
-        TILE_SIZE,
-        format!(
-            "the tile size {tile_um} um at {dbu_per_um} DBU per um rounds to {v} DBU, not 1 to {} DBU",
-            i32::MAX
-        ),
-    ))
-}
-
-#[allow(clippy::cast_precision_loss, reason = "a coordinate for reporting")]
-fn um(dbu: i32, dbu_per_um: u32) -> f64 {
-    f64::from(dbu) / f64::from(dbu_per_um)
 }
 
 struct PlaceRudyCmd;
@@ -117,7 +63,7 @@ impl Command<Ctx> for PlaceRudyCmd {
         .with_description(
             "Lays a grid of square tiles of `tile_um` microns over the die and spreads the wire of each net evenly over the bounding box of its pins (RUDY), so a tile holds the wire of the nets whose boxes cover it, in proportion to the area covered. The demand of all tiles is the half-perimeter wirelength.\n\n\
             It reports demand, not overflow: the density of a tile is its wire over its area, in um of wire per square um (the last column and row can be narrower than a tile). The output gives the peak density and its tile, and the mean density of the densest 0.5, 1, 2 and 5 percent of the tiles. The metrics are `place.rudy.peak`, `place.rudy.top_0_5`, `place.rudy.top_1`, `place.rudy.top_2`, `place.rudy.top_5` and `place.rudy.total_um`.\n\n\
-            `tile_um` has no default and is rounded to whole database units; a size below one unit is an error (`PLC0902`), as is a grid of more than 2^24 tiles (`PLC0903`). A design without a die area is an error (`PLC0901`), as is a pin outside the die (`PLC0904`). It changes no design state.",
+            `tile_um` has no default and is rounded to whole database units; a size below one unit is an error (`GRD0002`), as is a grid of more than 2^24 tiles (`GRD0003`). A design without a die area is an error (`GRD0001`), as is a pin outside the die (`PLC0904`). It changes no design state.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -150,20 +96,17 @@ params = { tile_um = 10.0 }
             ),
         ]})
         .with_see_also(&["place.check", "place.global"])
-        .with_diagnostics(&["PLC0901", "PLC0902", "PLC0903", "PLC0904", "PLC0905", "PLC0001"])
+        .with_diagnostics(&["GRD0001", "GRD0002", "GRD0003", "PLC0904", "PLC0905", "PLC0001"])
         .with_summary(&["place.rudy.peak", "place.rudy.top_1"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: PlaceRudyParams) -> Result<PlaceRudied, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let Some(die) = snap.design.die else {
-            return Err(Diagnostic::new(NO_TILE_AREA, "the design has no die area"));
-        };
+        die(&snap.design)?;
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
         let dbu = model.dbu_per_um;
-        let side = tile_dbu(p.tile_um, dbu)?;
-        let grid = TileGrid::new(die, side, side)?;
+        let grid = die_grid(&snap.design, p.tile_um, dbu)?;
         for n in notes {
             ctx.env.emit(n);
         }
@@ -174,33 +117,19 @@ params = { tile_um = 10.0 }
 
         let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
         metric("place.rudy.peak", s.peak);
-        for (t, pm) in s.top.iter().zip(TOP_PER_MILLE) {
-            metric(&top_metric(pm), t.mean);
+        for (t, name) in s.top.iter().zip(top_metrics("place.rudy")) {
+            metric(&name, t.mean);
         }
         metric("place.rudy.total_um", s.total_um);
-        let (i, j) = s.peak_tile;
-        let at = grid.tile(i, j).lo;
+        let (side, _) = grid.pitch().unwrap_or_default();
         Ok(PlaceRudied {
             tile_dbu: i64::from(side),
             columns: grid.nx() as u64,
             rows: grid.ny() as u64,
             total_um: s.total_um,
             peak: s.peak,
-            peak_tile: PeakTile {
-                column: i as u64,
-                row: j as u64,
-                x_um: um(at.x, dbu),
-                y_um: um(at.y, dbu),
-            },
-            top: s
-                .top
-                .iter()
-                .map(|t| TopOut {
-                    percent: t.percent,
-                    tiles: t.tiles as u64,
-                    mean: t.mean,
-                })
-                .collect(),
+            peak_tile: PeakTile::of(&grid, s.peak_tile, dbu),
+            top: top_out(&s.top),
         })
     }
 }
@@ -216,7 +145,6 @@ mod tests {
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use serde_json::{Value, json};
 
-    use super::top_metric;
     use crate::{BuildId, Registry};
 
     fn standard() -> Registry {
@@ -332,24 +260,24 @@ mod tests {
         let (mut ctx, _dir) = loaded(&reg);
         for bad in [0.4, 0.0, -3.0] {
             let e = run(&reg, "place.rudy", &mut ctx, json!({"tile_um": bad})).unwrap_err();
-            assert_eq!(e.code().as_str(), "PLC0902", "{bad}");
+            assert_eq!(e.code().as_str(), "GRD0002", "{bad}");
             assert!(e.message.contains(&format!("{bad} um")), "{}", e.message);
         }
         let e = run(&reg, "place.rudy", &mut ctx, json!({"tile_um": 0.001})).unwrap_err();
-        assert_eq!(e.code().as_str(), "PLC0902");
+        assert_eq!(e.code().as_str(), "GRD0002");
         let e = run(&reg, "place.rudy", &mut ctx, json!({})).unwrap_err();
         assert_eq!(e.code().as_str(), "API0001");
     }
 
     #[test]
-    fn place_rudy_without_a_die_is_plc0901() {
+    fn place_rudy_without_a_die_is_grd0001() {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
         let mut t = ctx.db.begin();
         t.set_die(None).unwrap();
         let _ = t.commit("no die");
         let e = run(&reg, "place.rudy", &mut ctx, json!({"tile_um": 10.0})).unwrap_err();
-        assert_eq!(e.code().as_str(), "PLC0901");
+        assert_eq!(e.code().as_str(), "GRD0001");
     }
 
     #[test]
@@ -362,7 +290,5 @@ mod tests {
             [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed]
         );
         assert!(meta.knobs.is_empty() && meta.provides.is_empty() && meta.invalidates.is_empty());
-        assert_eq!(top_metric(5), "place.rudy.top_0_5");
-        assert_eq!(top_metric(50), "place.rudy.top_5");
     }
 }

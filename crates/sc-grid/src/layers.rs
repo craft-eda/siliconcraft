@@ -1,0 +1,452 @@
+//! The routing layers of a design with their tracks, and the shapes that block them.
+//!
+//! The tracks of a layer are the design's track patterns (DEF `TRACKS`) on that layer in its
+//! preferred direction. A layer without one takes tracks every `PITCH` from its `OFFSET` (the
+//! technology LEF) over the area, with the note `GRD0014`.
+//!
+//! A track of pitch `p` holds wires of the layer's default width `w`, so a wire on a track
+//! keeps `p - w` from a wire on the next track; a wire on a track keeps that distance from a
+//! shape when its centre line is at least `p - w / 2` from the shape. That distance is the
+//! `bloat` of [`TrackLayer`], with `w / 2` rounded up, so the free tracks of a shape that sits
+//! on the grid are the ones a wire of the next track could use. `p` is the smallest step of the
+//! layer's patterns of more than one track, else the pitch.
+//!
+//! The blocking shapes of a layer are the routing blockages on it, the obstruction shapes of
+//! the placed instances, and the special wiring: the metal of special segments and of special
+//! vias. Pins and regular wiring do not block.
+//!
+//! Work: one parallel pass per table (blockages, instances, segments, vias), in fixed chunks,
+//! each chunk listing its shapes in row order; the lists are joined in chunk order and sorted by
+//! layer with the stable parallel sort, so the shapes of a layer are in table and row order at
+//! any thread count. The via definitions are turned into shapes once each before the vias are
+//! read. Memory: 20 bytes per shape while sorting, then 16 bytes per shape.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
+use sc_core::id::LayerId;
+use sc_db::library::{Direction, LayerKind, Shape, ViaParams};
+use sc_db::{
+    BlockageKind, Design, LibSet, MasterRef, PlaceStatus, RouteKind, Seg, TrackDir, ViaRef,
+    seg_rect,
+};
+use sc_kernel::{for_chunks_mut, sort_by, try_map};
+
+use crate::capacity::{TrackLayer, TrackPattern};
+use crate::codes::{
+    EMPTY_LAYER_RANGE, NO_LAYER_DIRECTION, NO_TRACKS, NOT_A_ROUTING_LAYER, TRACKS_FROM_PITCH,
+    VIA_WITHOUT_SHAPES,
+};
+
+/// The rows per task of the table passes.
+const GRAIN: usize = 4096;
+
+/// A routing layer with its tracks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutingLayer {
+    /// The layer.
+    pub id: LayerId,
+    /// Its name.
+    pub name: String,
+    /// Its tracks in the preferred direction.
+    pub tracks: TrackLayer,
+    /// True when the tracks come from the pitch, not from the design.
+    pub from_pitch: bool,
+}
+
+/// The routing layers from `min` to `max` (names, in library order) with their tracks over
+/// `area`, and the notes of the layers whose tracks come from the pitch.
+///
+/// # Errors
+/// `GRD0011` when a name is not a routing layer, `GRD0012` when `min` comes after `max`,
+/// `GRD0013` for a layer without a horizontal or vertical direction, `GRD0015` for a layer
+/// with neither tracks nor pitch.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the checks and the tracks of one layer in order"
+)]
+pub fn routing_layers(
+    d: &Design,
+    libs: &LibSet,
+    area: Rect,
+    min: &str,
+    max: &str,
+) -> Result<(Vec<RoutingLayer>, Vec<Diagnostic>), Diagnostic> {
+    let layers = libs.layers();
+    let find = |name: &str| -> Result<usize, Diagnostic> {
+        match layers.iter().position(|l| l.name == name) {
+            Some(i) if layers[i].kind == LayerKind::Routing => Ok(i),
+            Some(i) => Err(Diagnostic::new(
+                NOT_A_ROUTING_LAYER,
+                format!(
+                    "layer `{name}` is a {:?} layer, not a routing layer",
+                    layers[i].kind
+                ),
+            )),
+            None => Err(Diagnostic::new(
+                NOT_A_ROUTING_LAYER,
+                format!("the library has no layer `{name}`"),
+            )),
+        }
+    };
+    let (lo, hi) = (find(min)?, find(max)?);
+    if lo > hi {
+        return Err(Diagnostic::new(
+            EMPTY_LAYER_RANGE,
+            format!("the lowest routing layer `{min}` comes after the highest `{max}`"),
+        ));
+    }
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    for (i, l) in layers.iter().enumerate().take(hi + 1).skip(lo) {
+        if l.kind != LayerKind::Routing {
+            continue;
+        }
+        let horizontal = match l.direction {
+            Some(Direction::Horizontal) => true,
+            Some(Direction::Vertical) => false,
+            other => {
+                return Err(Diagnostic::new(
+                    NO_LAYER_DIRECTION,
+                    format!(
+                        "routing layer `{}` has the direction {other:?}, not horizontal or vertical",
+                        l.name
+                    ),
+                ));
+            }
+        };
+        let id = LayerId::new(u32::try_from(i).unwrap_or(u32::MAX));
+        let want = if horizontal { TrackDir::Y } else { TrackDir::X };
+        let t = &d.tracks;
+        // The track table holds a few patterns per layer.
+        let mut patterns: Vec<TrackPattern> = (0..t.len())
+            .filter(|&r| t.is_alive(sc_core::id::TrackId::new(r)))
+            .filter(|&r| *t.layer.get(r) == id && *t.dir.get(r) == want)
+            .map(|r| TrackPattern {
+                start: *t.start.get(r),
+                count: *t.count.get(r),
+                step: *t.step.get(r),
+            })
+            .collect();
+        let (pitch, offset) = if horizontal {
+            (l.pitch.y, l.offset.y)
+        } else {
+            (l.pitch.x, l.offset.x)
+        };
+        let from_pitch = patterns.is_empty();
+        if from_pitch {
+            if pitch < 1 {
+                return Err(Diagnostic::new(
+                    NO_TRACKS,
+                    format!(
+                        "routing layer `{}` has no {} tracks and no pitch",
+                        l.name,
+                        if horizontal { "horizontal" } else { "vertical" }
+                    ),
+                ));
+            }
+            let (alo, ahi) = if horizontal {
+                (area.lo.y, area.hi.y)
+            } else {
+                (area.lo.x, area.hi.x)
+            };
+            patterns.push(pitch_pattern(alo, ahi, pitch, offset));
+            notes.push(Diagnostic::new(
+                TRACKS_FROM_PITCH,
+                format!(
+                    "routing layer `{}` has no {} tracks; they are taken every {pitch} DBU from {offset} DBU (the layer pitch and offset)",
+                    l.name,
+                    if horizontal { "horizontal" } else { "vertical" }
+                ),
+            ));
+        }
+        let step = patterns
+            .iter()
+            .filter(|p| p.count > 1)
+            .map(|p| p.step)
+            .min()
+            .unwrap_or(pitch);
+        let bloat = (i64::from(step) - (i64::from(l.width) + 1) / 2).max(0);
+        out.push(RoutingLayer {
+            id,
+            name: l.name.clone(),
+            tracks: TrackLayer {
+                horizontal,
+                patterns,
+                bloat: Dbu::try_from(bloat).unwrap_or(Dbu::MAX),
+            },
+            from_pitch,
+        });
+    }
+    Ok((out, notes))
+}
+
+/// The tracks every `pitch` from `offset` (and its multiples) that lie in `[lo, hi]`.
+#[must_use]
+pub fn pitch_pattern(lo: Dbu, hi: Dbu, pitch: Dbu, offset: Dbu) -> TrackPattern {
+    let (lo, hi, p, o) = (
+        i64::from(lo),
+        i64::from(hi),
+        i64::from(pitch.max(1)),
+        i64::from(offset),
+    );
+    let first = o + (lo - o).div_euclid(p) * p;
+    let first = if first < lo { first + p } else { first };
+    let count = if first > hi { 0 } else { (hi - first) / p + 1 };
+    TrackPattern {
+        start: Dbu::try_from(first).unwrap_or(Dbu::MAX),
+        count: u32::try_from(count).unwrap_or(u32::MAX),
+        step: pitch.max(1),
+    }
+}
+
+/// An empty rectangle, the fill of new arrays.
+const EMPTY: Rect = Rect {
+    lo: Point { x: 0, y: 0 },
+    hi: Point { x: 0, y: 0 },
+};
+
+/// The items of one table pass: per chunk of rows, what `f` lists, in row order.
+fn pass<T: Send>(
+    rows: usize,
+    f: impl Fn(usize, &mut Vec<T>) + Sync,
+) -> Result<Vec<Vec<T>>, Diagnostic> {
+    let chunks: Vec<usize> = (0..rows.div_ceil(GRAIN)).collect();
+    try_map(&chunks, |_, &c| {
+        let mut v = Vec::new();
+        for r in c * GRAIN..((c + 1) * GRAIN).min(rows) {
+            f(r, &mut v);
+        }
+        Ok(v)
+    })
+}
+
+/// The lists joined in order: each output chunk finds its first list and copies on.
+fn join<T: Copy + Send + Sync>(lists: &[Vec<T>], fill: T) -> Vec<T> {
+    let mut starts = Vec::with_capacity(lists.len() + 1);
+    let mut n = 0_usize;
+    for l in lists {
+        starts.push(n);
+        n += l.len();
+    }
+    starts.push(n);
+    let mut out = vec![fill; n];
+    for_chunks_mut(&mut out, 1 << 14, |start, chunk| {
+        let mut k = starts.partition_point(|&s| s <= start) - 1;
+        for (e, v) in chunk.iter_mut().enumerate() {
+            let e = start + e;
+            while starts[k + 1] <= e {
+                k += 1;
+            }
+            *v = lists[k][e - starts[k]];
+        }
+    });
+    out
+}
+
+/// The metal shapes of one via definition on the layers of interest, by layer slot, relative to
+/// its origin; `None` for a definition without rectangles.
+type ViaShapes = Option<Vec<(u32, Rect)>>;
+
+/// The [`ViaShapes`] of the library vias and of the design vias, by definition.
+fn via_shapes(d: &Design, libs: &LibSet, slot: &[Option<u32>]) -> (Vec<ViaShapes>, Vec<ViaShapes>) {
+    let keep = |shapes: &[Shape]| -> Vec<(u32, Rect)> {
+        shapes
+            .iter()
+            .filter_map(|s| Some((slot.get(s.layer.index()).copied().flatten()?, s.rect)))
+            .collect()
+    };
+    let lib = libs
+        .vias()
+        .iter()
+        .map(|v| (!v.shapes.is_empty()).then(|| keep(&v.shapes)))
+        .collect();
+    let t = &d.via_defs;
+    let design = (0..t.len())
+        .map(|i| {
+            if !*t.alive.get(i) {
+                return None;
+            }
+            if !*t.generated.get(i) {
+                let r: Vec<Shape> = t
+                    .rects
+                    .get(i)
+                    .iter()
+                    .map(|&(layer, rect)| Shape { layer, rect })
+                    .collect();
+                return (!r.is_empty()).then(|| keep(&r));
+            }
+            let p = *t.params.get(i);
+            let params = ViaParams {
+                rule: String::new(),
+                cut_size: p.cut_size,
+                cut_spacing: p.cut_spacing,
+                enc_bottom: p.enc_bottom,
+                enc_top: p.enc_top,
+                rows: p.rows,
+                cols: p.cols,
+                origin: p.origin,
+                offset_bottom: p.offset_bottom,
+                offset_top: p.offset_top,
+                pattern: p.pattern.map(|_| String::new()),
+            };
+            params
+                .shapes(*t.bottom.get(i), *t.cut.get(i), *t.top.get(i))
+                .map(|s| keep(&s))
+        })
+        .collect();
+    (lib, design)
+}
+
+/// The blocking shapes of each layer of `layers` (in that order), and a note for special vias
+/// whose definition has no rectangles. See the module docs.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "one pass per table, named by its table (b, t, g, w) and row (r)"
+)]
+///
+/// # Errors
+/// The first error of a pass (none today; the passes skip shapes that leave the 32-bit range).
+pub fn blockers(
+    d: &Design,
+    libs: &LibSet,
+    layers: &[LayerId],
+) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
+    let mut slot: Vec<Option<u32>> = vec![None; libs.layers().len()];
+    for (k, l) in layers.iter().enumerate() {
+        if let Some(s) = slot.get_mut(l.index()) {
+            *s = u32::try_from(k).ok();
+        }
+    }
+    let slot_of = |l: usize| slot.get(l).copied().flatten();
+    let b = &d.blockages;
+    let mut lists = pass(b.len() as usize, |r, v| {
+        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+        let r = r as u32;
+        if *b.alive.get(r)
+            && *b.kind.get(r) == BlockageKind::Routing
+            && let Some(s) = slot_of(*b.layer.get(r) as usize)
+        {
+            v.push((s, *b.rect.get(r)));
+        }
+    })?;
+    let t = &d.insts;
+    lists.extend(pass(t.len() as usize, |r, v| {
+        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+        let r = r as u32;
+        if !*t.alive.get(r) || *t.status.get(r) == PlaceStatus::Unplaced {
+            return;
+        }
+        let MasterRef::LibCell(c) = *t.master.get(r) else {
+            return;
+        };
+        let m = libs.master(c);
+        let at = Point {
+            x: *t.x.get(r),
+            y: *t.y.get(r),
+        };
+        let o = *t.orient.get(r);
+        for s in &m.obstructions {
+            if let (Some(k), Some(rect)) =
+                (slot_of(s.layer.index()), place_rect(s.rect, m.size, o, at))
+            {
+                v.push((k, rect));
+            }
+        }
+    })?);
+    let g = &d.segs;
+    lists.extend(pass(g.len() as usize, |r, v| {
+        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+        let r = r as u32;
+        if !*g.alive.get(r) || *g.kind.get(r) != RouteKind::Special {
+            return;
+        }
+        let Some(k) = slot_of(g.layer.get(r).index()) else {
+            return;
+        };
+        let s = Seg {
+            net: *g.net.get(r),
+            layer: *g.layer.get(r),
+            a: *g.a.get(r),
+            b: *g.b.get(r),
+            width: *g.width.get(r),
+            ext_a: *g.ext_a.get(r),
+            ext_b: *g.ext_b.get(r),
+            kind: RouteKind::Special,
+            status: *g.status.get(r),
+            shape: *g.shape.get(r),
+            form: *g.form.get(r),
+        };
+        if let Some(rect) = seg_rect(&s) {
+            v.push((k, rect));
+        }
+    })?);
+    let (lib_vias, design_vias) = via_shapes(d, libs, &slot);
+    let w = &d.vias;
+    let shapes_of = |r: u32| -> Option<&Vec<(u32, Rect)>> {
+        match *w.via.get(r) {
+            ViaRef::Lib(i) => lib_vias.get(i as usize)?.as_ref(),
+            ViaRef::Design(id) => design_vias.get(id.raw() as usize)?.as_ref(),
+        }
+    };
+    let special = |r: u32| *w.alive.get(r) && *w.kind.get(r) == RouteKind::Special;
+    lists.extend(pass(w.len() as usize, |r, v| {
+        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+        let r = r as u32;
+        if !special(r) {
+            return;
+        }
+        let (at, o) = (*w.at.get(r), *w.orient.get(r));
+        for &(k, rect) in shapes_of(r).map_or(&[][..], Vec::as_slice) {
+            if let Some(q) = turn_rect(rect, o, at) {
+                v.push((k, q));
+            }
+        }
+    })?);
+    let mut notes = Vec::new();
+    let bare: Vec<Vec<u32>> = pass(w.len() as usize, |r, v| {
+        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+        let r = r as u32;
+        if special(r) && shapes_of(r).is_none() {
+            v.push(r);
+        }
+    })?;
+    let count: usize = bare.iter().map(Vec::len).sum();
+    if let Some(&first) = bare.iter().flatten().next() {
+        let name = match *w.via.get(first) {
+            ViaRef::Lib(i) => libs
+                .vias()
+                .get(i as usize)
+                .map_or_else(String::new, |v| v.name.clone()),
+            ViaRef::Design(id) => d.names.get(d.via_defs.name.get(id.raw()).raw()).to_string(),
+        };
+        notes.push(Diagnostic::new(
+            VIA_WITHOUT_SHAPES,
+            format!(
+                "{count} special via{} without rectangles block nothing; first: `{name}`",
+                if count == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    let mut all = join(&lists, (0, EMPTY));
+    drop(lists);
+    sort_by(&mut all, |a, b| a.0.cmp(&b.0));
+    let mut out = Vec::with_capacity(layers.len());
+    for k in 0..layers.len() {
+        #[allow(clippy::cast_possible_truncation, reason = "a layer slot")]
+        let k = k as u32;
+        let (s, e) = (
+            all.partition_point(|x| x.0 < k),
+            all.partition_point(|x| x.0 <= k),
+        );
+        let mut v = vec![EMPTY; e - s];
+        let src = &all[s..e];
+        for_chunks_mut(&mut v, 1 << 14, |start, chunk| {
+            for (i, r) in chunk.iter_mut().enumerate() {
+                *r = src[start + i].1;
+            }
+        });
+        out.push(v);
+    }
+    Ok((out, notes))
+}

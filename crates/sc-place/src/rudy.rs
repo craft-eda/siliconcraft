@@ -32,11 +32,12 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
-use sc_kernel::{FixedAccum, GRAIN as REDUCE_GRAIN, for_chunks_mut, sort_by, tree_reduce};
+use sc_kernel::{FixedAccum, for_chunks_mut};
 
-use crate::codes::{DEMAND_TOO_LARGE, PIN_OUTSIDE_TILES};
+use crate::codes::{DEMAND_TOO_LARGE, NOT_UNIFORM, PIN_OUTSIDE_TILES};
 use crate::model::PlaceModel;
-use crate::tiles::TileGrid;
+use sc_grid::rank::{TopShare, rank_desc, top_shares};
+use sc_grid::tiles::{Axis, TileGrid};
 
 /// The fractional bits of a DBU of wire in [`RudyMap::demand`].
 pub const DEMAND_FRAC_BITS: u32 = 16;
@@ -212,54 +213,30 @@ fn bounds2(grid: &TileGrid) -> ([i64; 2], [i64; 2]) {
     )
 }
 
-/// One axis of the grid, doubled.
-#[derive(Clone, Copy)]
-struct Axis {
-    lo2: i64,
-    pitch2: i64,
-    n: usize,
-}
-
-impl Axis {
-    /// The column of a coordinate inside the area: half-open, the upper edge in the last.
-    fn at(self, v2: i64) -> usize {
-        usize::try_from((v2 - self.lo2) / self.pitch2).map_or(0, |c| c.min(self.n - 1))
+/// The runs of columns with a constant overlap `(first, last, overlap)` of the span `[a, b]` on
+/// a uniform axis of pitch `pitch`, and the span length (1 for a point, whose one column takes
+/// all of it).
+fn runs(ax: &Axis, pitch: i64, a: i64, b: i64) -> ([(usize, usize, i64); 3], usize, i64) {
+    let mut out = [(0, 0, 0); 3];
+    if a == b {
+        let c = ax.at(a);
+        out[0] = (c, c, 1);
+        return (out, 1, 1);
     }
-
-    /// The last column a span ending at `v2` (above its start) overlaps.
-    fn last(self, v2: i64) -> usize {
-        let c = (v2 - self.lo2 + self.pitch2 - 1) / self.pitch2 - 1;
-        usize::try_from(c).map_or(0, |c| c.min(self.n - 1))
+    let (c0, c1) = (ax.at(a), ax.last(b));
+    if c0 >= c1 {
+        out[0] = (c0, c0, b - a);
+        return (out, 1, b - a);
     }
-
-    fn start(self, c: usize) -> i64 {
-        self.lo2 + i64::try_from(c).unwrap_or(i64::MAX / 4) * self.pitch2
-    }
-
-    /// The runs of columns with a constant overlap `(first, last, overlap)` of the span
-    /// `[a, b]`, and the span length (1 for a point, whose one column takes all of it).
-    fn runs(self, a: i64, b: i64) -> ([(usize, usize, i64); 3], usize, i64) {
-        let mut out = [(0, 0, 0); 3];
-        if a == b {
-            let c = self.at(a);
-            out[0] = (c, c, 1);
-            return (out, 1, 1);
-        }
-        let (c0, c1) = (self.at(a), self.last(b));
-        if c0 >= c1 {
-            out[0] = (c0, c0, b - a);
-            return (out, 1, b - a);
-        }
-        let mut k = 0;
-        out[k] = (c0, c0, self.start(c0 + 1) - a);
+    let mut k = 0;
+    out[k] = (c0, c0, ax.start(c0 + 1) - a);
+    k += 1;
+    if c1 > c0 + 1 {
+        out[k] = (c0 + 1, c1 - 1, pitch);
         k += 1;
-        if c1 > c0 + 1 {
-            out[k] = (c0 + 1, c1 - 1, self.pitch2);
-            k += 1;
-        }
-        out[k] = (c1, c1, b - self.start(c1));
-        (out, k + 1, b - a)
     }
+    out[k] = (c1, c1, b - ax.start(c1));
+    (out, k + 1, b - a)
 }
 
 /// `num / den` rounded half to even; both positive.
@@ -274,18 +251,17 @@ fn div_round(num: i128, den: i128) -> i128 {
 
 fn rudy_core(grid: &TileGrid, boxes: &[Option<NetBox>]) -> Result<RudyMap, Fail> {
     let (lo, hi) = bounds2(grid);
-    let ax = [
-        Axis {
-            lo2: lo[0],
-            pitch2: 2 * i64::from(grid.tile_w()),
-            n: grid.nx(),
-        },
-        Axis {
-            lo2: lo[1],
-            pitch2: 2 * i64::from(grid.tile_h()),
-            n: grid.ny(),
-        },
-    ];
+    let ax = grid.axes(2);
+    let (Some(px), Some(py)) = (ax[0].pitch(), ax[1].pitch()) else {
+        return Err(Fail::Diag(Box::new(Diagnostic::new(
+            NOT_UNIFORM,
+            format!(
+                "the tile grid of {} by {} tiles is not uniform",
+                grid.nx(),
+                grid.ny()
+            ),
+        ))));
+    };
     let sx = grid.nx() + 1;
     let diff = FixedAccum::new(sx * (grid.ny() + 1));
     // Per net: twice the wirelength, or -1 for a box outside the grid.
@@ -304,8 +280,8 @@ fn rudy_core(grid: &TileGrid, boxes: &[Option<NetBox>]) -> Result<RudyMap, Fail>
             if h2 == 0 {
                 continue;
             }
-            let (xr, nx, dx) = ax[0].runs(b.lo2[0], b.hi2[0]);
-            let (yr, ny, dy) = ax[1].runs(b.lo2[1], b.hi2[1]);
+            let (xr, nx, dx) = runs(&ax[0], px, b.lo2[0], b.hi2[0]);
+            let (yr, ny, dy) = runs(&ax[1], py, b.lo2[1], b.hi2[1]);
             // The doubled length counts each DBU twice: one fractional bit less.
             let scale = i128::from(h2) << (DEMAND_FRAC_BITS - 1);
             let den = i128::from(dx) * i128::from(dy);
@@ -345,7 +321,7 @@ fn rudy_core(grid: &TileGrid, boxes: &[Option<NetBox>]) -> Result<RudyMap, Fail>
     }
     drop(len2);
     Ok(RudyMap {
-        grid: *grid,
+        grid: grid.clone(),
         demand: prefix(grid, diff.into_vec()),
     })
 }
@@ -390,23 +366,6 @@ fn prefix(grid: &TileGrid, mut d: Vec<i64>) -> Vec<i64> {
     out
 }
 
-/// The shares of the densest tiles that [`demand_stats`] averages, in per mille: 0.5, 1, 2 and
-/// 5 percent, the shares of the ACE congestion metric (Wei et al., "GLARE: Global and Local
-/// Wiring Aware Routability Evaluation", DAC 2012, doi 10.1145/2228360.2228499), taken here
-/// over demand density, not congestion.
-pub const TOP_PER_MILLE: [u32; 4] = [5, 10, 20, 50];
-
-/// The mean density of the densest share of the tiles.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TopShare {
-    /// The share in percent.
-    pub percent: f64,
-    /// The tiles of the share: the share of all tiles, rounded up, at least 1.
-    pub tiles: usize,
-    /// The mean density of those tiles, in um of wire per square um.
-    pub mean: f64,
-}
-
 /// The summary of a demand map, in density: the demand of a tile over its area, um of wire
 /// per square um. Edge tiles are smaller, so density, not demand, ranks them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -419,14 +378,14 @@ pub struct DemandStats {
     pub peak: f64,
     /// The column and row of the densest tile, the first in tile order on a tie.
     pub peak_tile: (usize, usize),
-    /// The densest 0.5, 1, 2 and 5 percent ([`TOP_PER_MILLE`]).
+    /// The densest 0.5, 1, 2 and 5 percent ([`sc_grid::rank::TOP_PER_MILLE`]).
     pub top: [TopShare; 4],
 }
 
 /// The density statistics of `map` with `dbu_per_um` database units per micron.
 ///
-/// The densities are sorted (parallel, stable, densest first, ties in tile order) and each
-/// share is averaged with [`tree_reduce`], so the result does not depend on the thread count.
+/// The densities are ranked with [`rank_desc`] (densest first, ties in tile order) and each
+/// share is averaged by [`top_shares`], so the result does not depend on the thread count.
 #[must_use]
 pub fn demand_stats(map: &RudyMap, dbu_per_um: u32) -> DemandStats {
     let g = &map.grid;
@@ -442,27 +401,10 @@ pub fn demand_stats(map: &RudyMap, dbu_per_um: u32) -> DemandStats {
             *v = (d, t);
         }
     });
-    sort_by(&mut dens, |a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let n = dens.len();
-    let top = TOP_PER_MILLE.map(|pm| {
-        let k = (n * pm as usize).div_ceil(1000).max(1);
-        let sum = tree_reduce(
-            &dens[..k],
-            REDUCE_GRAIN,
-            |s| s.iter().map(|v| v.0).fold(0.0, |a, b| a + b),
-            |a, b| a + b,
-        )
-        .unwrap_or(0.0);
-        #[allow(clippy::cast_precision_loss, reason = "a tile count")]
-        let mean = sum / k as f64;
-        TopShare {
-            percent: f64::from(pm) / 10.0,
-            tiles: k,
-            mean,
-        }
-    });
+    rank_desc(&mut dens);
+    let top = top_shares(&dens);
     DemandStats {
-        tiles: n,
+        tiles: dens.len(),
         total_um: map.total_dbu() / f64::from(dbu_per_um),
         peak: dens[0].0,
         peak_tile: g.coords(dens[0].1),

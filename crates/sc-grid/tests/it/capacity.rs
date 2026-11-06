@@ -1,0 +1,405 @@
+//! Routing capacity: track counting, blockage deduction, merging, the transpose of vertical
+//! layers, overflow, and thread invariance against a brute-force count.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    clippy::many_single_char_names,
+    reason = "tests; values are compared exactly on purpose"
+)]
+
+use sc_core::geom::{Point, Rect};
+use sc_core::id::LayerId;
+use sc_grid::TileGrid;
+use sc_grid::capacity::{
+    CapacityMap, Demand, LayerInput, MAX_TRACKS, TRACK_FRAC_BITS, TrackLayer, TrackPattern,
+    coarsen_sum, layer_free, overflow_map, overflow_stats, track_positions,
+};
+use sc_kernel::determinism_check;
+
+fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
+}
+
+fn grid(x1: i32, y1: i32, tile: i32) -> TileGrid {
+    TileGrid::new(rect(0, 0, x1, y1), tile, tile).unwrap()
+}
+
+fn pat(start: i32, count: u32, step: i32) -> TrackPattern {
+    TrackPattern { start, count, step }
+}
+
+fn horizontal(patterns: Vec<TrackPattern>, bloat: i32) -> TrackLayer {
+    TrackLayer {
+        horizontal: true,
+        patterns,
+        bloat,
+    }
+}
+
+/// One DBU of demand in the fixed point of the tests.
+const FRAC: u32 = 16;
+const ONE: i64 = 1 << FRAC;
+/// One track of capacity.
+const TRACK: u32 = 1 << TRACK_FRAC_BITS;
+
+#[test]
+fn tracks_are_clipped_to_the_die_and_counted_once() {
+    // 0, 4, ..., 36 clipped to [3, 20]: 4, 8, 12, 16, 20; the second pattern (3, 8, 13)
+    // repeats 8 and adds 3 (on the lower edge) and 13, the third repeats 16.
+    let t = track_positions(3, 20, &[pat(0, 10, 4), pat(3, 3, 5), pat(16, 1, 0)]).unwrap();
+    assert_eq!(t, [3, 4, 8, 12, 13, 16, 20]);
+    // A pattern entirely outside, one ending below the span, an empty one.
+    assert_eq!(
+        track_positions(3, 20, &[pat(21, 4, 1), pat(-9, 3, 4), pat(5, 0, 0)]).unwrap(),
+        Vec::<i32>::new()
+    );
+    // A negative start is counted from its first track inside.
+    assert_eq!(track_positions(0, 10, &[pat(-7, 5, 5)]).unwrap(), [3, 8]);
+}
+
+#[test]
+fn bad_patterns_and_too_many_tracks_are_errors() {
+    let e = track_positions(0, 10, &[pat(1, 2, 0)]).unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0004");
+    assert!(
+        e.message.contains("2 tracks from 1 has the step 0"),
+        "{}",
+        e.message
+    );
+    let n = MAX_TRACKS as i32;
+    assert_eq!(MAX_TRACKS, 1 << 23);
+    let e = track_positions(0, n, &[pat(0, u32::MAX, 1)]).unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0005");
+    assert_eq!(
+        track_positions(0, n - 1, &[pat(0, u32::MAX, 1)])
+            .unwrap()
+            .len(),
+        MAX_TRACKS
+    );
+}
+
+#[test]
+fn free_tracks_fill_each_tile_by_its_length() {
+    // Die 25 by 20, tiles of 10: columns 10, 10, 5. Tracks at y 5 and 15, and one on the upper
+    // edge, which belongs to the last row.
+    let g = grid(25, 20, 10);
+    let c = layer_free(&g, &horizontal(vec![pat(5, 2, 10), pat(20, 1, 0)], 0), &[]).unwrap();
+    assert_eq!(c.free, [10, 10, 5, 20, 20, 10]);
+    assert_eq!((c.tracks, c.total, c.blocked), (3, 75, 0));
+    // A track on a tile edge belongs to the tile above it.
+    let c = layer_free(&g, &horizontal(vec![pat(10, 1, 0)], 0), &[]).unwrap();
+    assert_eq!(c.free, [0, 0, 0, 10, 10, 5]);
+}
+
+#[test]
+fn a_shape_blocks_the_tracks_inside_it_grown_by_the_bloat() {
+    let g = grid(25, 20, 10);
+    let layer = |bloat| horizontal(vec![pat(5, 2, 10)], bloat);
+    // Across the track at y 5 from x 2 to 7.
+    let c = layer_free(&g, &layer(0), &[rect(2, 4, 7, 6)]).unwrap();
+    assert_eq!(c.free, [5, 10, 5, 10, 10, 5]);
+    assert_eq!(c.blocked, 5);
+    // A shape whose edge lies on the track does not block it; grown by 1 it does, along the
+    // track too (1 to 8).
+    let edge = rect(2, 5, 7, 8);
+    let c = layer_free(&g, &layer(0), &[edge]).unwrap();
+    assert_eq!(c.free[0], 10);
+    let c = layer_free(&g, &layer(1), &[edge]).unwrap();
+    assert_eq!(c.free[0], 3);
+    // A shape exactly the bloat away stays clear: y 7 to 9 with bloat 2 is 2 from the track.
+    let c = layer_free(&g, &layer(2), &[rect(2, 7, 7, 9)]).unwrap();
+    assert_eq!(c.free[0], 10);
+    // With bloat 3 it blocks x -1 to 10, clipped to the die: the whole first tile.
+    let c = layer_free(&g, &layer(3), &[rect(2, 7, 7, 9)]).unwrap();
+    assert_eq!(c.free[..2], [0, 10]);
+}
+
+#[test]
+fn long_shapes_cross_whole_tiles_and_the_narrow_last_one() {
+    let g = grid(45, 10, 10);
+    let layer = horizontal(vec![pat(5, 1, 0)], 0);
+    // x 3 to 44: 7 of the first tile, all of the next three, 4 of the last (5 wide).
+    let c = layer_free(&g, &layer, &[rect(3, 0, 44, 10)]).unwrap();
+    assert_eq!(c.free, [3, 0, 0, 0, 1]);
+    // A shape beyond the die is clipped to it.
+    let c = layer_free(&g, &layer, &[rect(-50, 0, 12, 10)]).unwrap();
+    assert_eq!(c.free, [0, 8, 10, 10, 5]);
+    // A shape ending on a tile edge leaves the next tile whole.
+    let c = layer_free(&g, &layer, &[rect(10, 0, 30, 10)]).unwrap();
+    assert_eq!(c.free, [10, 0, 0, 10, 5]);
+}
+
+#[test]
+fn overlapping_shapes_block_a_track_once() {
+    let g = grid(25, 10, 10);
+    let layer = horizontal(vec![pat(5, 1, 0)], 0);
+    // Pieces 2..7, 5..12, 6..6.5 (inside), touching 12..14, and apart 20..22: union 2..14 and
+    // 20..22.
+    let shapes = [
+        rect(2, 0, 7, 10),
+        rect(5, 0, 12, 10),
+        rect(6, 4, 7, 6),
+        rect(12, 0, 14, 10),
+        rect(20, 0, 22, 10),
+    ];
+    let c = layer_free(&g, &layer, &shapes).unwrap();
+    assert_eq!(c.free, [2, 6, 3]);
+    assert_eq!(c.blocked, 14);
+}
+
+#[test]
+fn vertical_tracks_fill_tile_columns() {
+    // Die 30 by 25, tiles of 10: 3 columns, 3 rows (10, 10, 5). Vertical tracks at x 2 and 4
+    // (column 0) and 25 (column 2).
+    let g = grid(30, 25, 10);
+    let layer = TrackLayer {
+        horizontal: false,
+        patterns: vec![pat(2, 2, 2), pat(25, 1, 0)],
+        bloat: 0,
+    };
+    let c = layer_free(&g, &layer, &[]).unwrap();
+    assert_eq!(c.free, [20, 0, 10, 20, 0, 10, 10, 0, 5]);
+    // A shape over x 3 to 5 from y 8 to 12 blocks the track at 4 there: 2 of row 0, 2 of row 1.
+    let c = layer_free(&g, &layer, &[rect(3, 8, 5, 12)]).unwrap();
+    assert_eq!(c.free, [18, 0, 10, 18, 0, 10, 10, 0, 5]);
+}
+
+/// Two layers on 3 by 2 tiles of 10: a horizontal track at y 5 with tile (1, 0) blocked, and a
+/// vertical track at x 15 with tile (1, 0) blocked.
+fn two_layers() -> CapacityMap {
+    let g = grid(30, 20, 10);
+    let h = horizontal(vec![pat(5, 1, 0)], 0);
+    let v = TrackLayer {
+        horizontal: false,
+        patterns: vec![pat(15, 1, 0)],
+        bloat: 0,
+    };
+    let (sh, sv) = ([rect(10, 0, 20, 10)], [rect(14, 0, 16, 10)]);
+    CapacityMap::build(
+        &g,
+        &[
+            LayerInput {
+                id: LayerId::new(2),
+                tracks: &h,
+                shapes: &sh,
+            },
+            LayerInput {
+                id: LayerId::new(4),
+                tracks: &v,
+                shapes: &sv,
+            },
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_map_counts_free_tracks_per_layer() {
+    let c = two_layers();
+    assert_eq!(c.layers().len(), 2);
+    assert_eq!(c.layers()[0].id, LayerId::new(2));
+    assert_eq!(c.layers()[0].tracks, [TRACK, 0, TRACK, 0, 0, 0]);
+    assert_eq!(c.layers()[1].tracks, [0, 0, 0, 0, TRACK, 0]);
+    assert_eq!(
+        (c.layers()[0].total_dbu, c.layers()[0].blocked_dbu),
+        (30, 10)
+    );
+    assert_eq!(
+        (c.layers()[1].total_dbu, c.layers()[1].blocked_dbu),
+        (20, 10)
+    );
+    assert_eq!(c.tracks(1, 4), TRACK);
+    // Along the tracks: tile width on the horizontal layer, tile height on the vertical one.
+    let g = TileGrid::new(rect(0, 0, 30, 25), 10, 10).unwrap();
+    let h = horizontal(vec![pat(22, 1, 0)], 0);
+    let v = TrackLayer {
+        horizontal: false,
+        patterns: vec![pat(5, 1, 0)],
+        bloat: 0,
+    };
+    let c = CapacityMap::build(
+        &g,
+        &[
+            LayerInput {
+                id: LayerId::new(0),
+                tracks: &h,
+                shapes: &[],
+            },
+            LayerInput {
+                id: LayerId::new(1),
+                tracks: &v,
+                shapes: &[],
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(c.along(0, 6), 10);
+    assert_eq!(c.along(1, 6), 5);
+    assert_eq!(c.length(1, 6), 5 * i64::from(TRACK));
+    assert_eq!(c.lengths()[6], 15 * i64::from(TRACK));
+    // A partly blocked tile counts the free fraction, rounded down to 1/256 track.
+    let g = grid(40, 10, 10);
+    let c = CapacityMap::build(
+        &g,
+        &[LayerInput {
+            id: LayerId::new(0),
+            tracks: &horizontal(vec![pat(5, 1, 0)], 0),
+            shapes: &[rect(0, 0, 3, 10)],
+        }],
+    )
+    .unwrap();
+    assert_eq!(c.layers()[0].tracks, [179, TRACK, TRACK, TRACK]);
+}
+
+#[test]
+fn coarse_views_keep_the_free_length() {
+    let g = grid(40, 10, 10);
+    let c = CapacityMap::build(
+        &g,
+        &[LayerInput {
+            id: LayerId::new(0),
+            tracks: &horizontal(vec![pat(5, 1, 0)], 0),
+            shapes: &[rect(0, 0, 3, 10)],
+        }],
+    )
+    .unwrap();
+    let k = c.coarsen(2, 1);
+    assert_eq!((k.grid().nx(), k.grid().ny()), (2, 1));
+    // (179 * 10 + 256 * 10) / 20 = 217.5, rounded down.
+    assert_eq!(k.layers()[0].tracks, [217, TRACK]);
+    assert_eq!(c.coarsen(1, 1), c);
+    // Merging rows runs along the vertical tracks: the column of tiles (1, 0) and (1, 1) is
+    // one tile of height 20 with half its track free. Across the horizontal tracks the free
+    // tracks add: one track at y 5 in a tile of 20 rows.
+    let t = two_layers().coarsen(1, 2);
+    assert_eq!(t.layers()[1].tracks, [0, TRACK / 2, 0]);
+    assert_eq!(t.layers()[0].tracks, [TRACK, 0, TRACK]);
+    // Demand adds.
+    let d = coarsen_sum(&grid(30, 20, 10), &[1, 2, 3, 4, 5, 6], 2, 2);
+    assert_eq!(d, [12, 9]);
+}
+
+#[test]
+fn overflow_is_demand_above_the_free_length() {
+    let c = two_layers();
+    // Demand: (0, 0) 10, (1, 0) 5, (2, 0) 3, (1, 1) 12.
+    let values = [10 * ONE, 5 * ONE, 3 * ONE, 0, 12 * ONE, 0];
+    let d = Demand {
+        values: &values,
+        frac_bits: FRAC,
+    };
+    assert_eq!(
+        overflow_map(d, &c.lengths()),
+        [0, 5 * ONE, 0, 0, 2 * ONE, 0]
+    );
+    let s = overflow_stats(&c, d, 1);
+    assert_eq!(s.tiles, 6);
+    assert_eq!((s.capacity_um, s.demand_um), (30.0, 30.0));
+    assert_eq!((s.overflow_um, s.overflow_tiles), (7.0, 2));
+    assert_eq!((s.peak_overflow_um, s.peak_overflow_tile), (5.0, (1, 0)));
+    // Utilisation of the tiles with capacity: 1, 0.3 and 1.2; tile (1, 0) has demand and no
+    // capacity; the two tiles with neither are left out.
+    assert_eq!((s.peak_utilisation, s.peak_utilisation_tile), (1.2, (1, 1)));
+    assert_eq!(s.blocked_with_demand, 1);
+    assert_eq!((s.top[0].tiles, s.top[0].mean), (1, 1.2));
+    // In DBU of 2 per um the lengths halve, the ratios stay.
+    let h = overflow_stats(&c, d, 2);
+    assert_eq!((h.overflow_um, h.peak_utilisation), (3.5, 1.2));
+}
+
+#[test]
+fn ties_of_overflow_and_utilisation_take_the_first_tile() {
+    let g = grid(30, 10, 10);
+    let c = CapacityMap::build(
+        &g,
+        &[LayerInput {
+            id: LayerId::new(0),
+            tracks: &horizontal(vec![pat(5, 1, 0)], 0),
+            shapes: &[],
+        }],
+    )
+    .unwrap();
+    let values = [20 * ONE; 3];
+    let d = Demand {
+        values: &values,
+        frac_bits: FRAC,
+    };
+    let s = overflow_stats(&c, d, 1);
+    assert_eq!((s.peak_overflow_um, s.peak_overflow_tile), (10.0, (0, 0)));
+    assert_eq!((s.peak_utilisation, s.peak_utilisation_tile), (2.0, (0, 0)));
+}
+
+/// The capacity by brute force: every unit of every track against every grown shape.
+fn brute(g: &TileGrid, tracks: &[i32], bloat: i32, shapes: &[Rect]) -> Vec<i64> {
+    let a = g.area();
+    let mut out = vec![0_i64; g.len()];
+    for &t in tracks {
+        let j = g.axis()[1].at(i64::from(t));
+        for x in a.lo.x..a.hi.x {
+            let blocked = shapes.iter().any(|r| {
+                t > r.lo.y - bloat
+                    && t < r.hi.y + bloat
+                    && x >= r.lo.x - bloat
+                    && x < r.hi.x + bloat
+            });
+            if !blocked {
+                let i = g.axis()[0].at(i64::from(x));
+                out[g.index(i, j)] += 1;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn capacity_matches_a_brute_force_count_at_any_thread_count() {
+    // Fixed pseudo-random shapes (SplitMix64, seed 7) on a die of 503 by 211 with tiles of
+    // 17 by 13 and tracks every 3 from 1, with a bloat of 2.
+    let mut s = 7_u64;
+    let mut next = |m: u64| {
+        s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % m) as i32
+    };
+    let die = rect(0, 0, 503, 211);
+    let g = TileGrid::new(die, 17, 13).unwrap();
+    let shapes: Vec<Rect> = (0..3000)
+        .map(|_| {
+            let (x, y) = (next(520) - 8, next(230) - 8);
+            rect(x, y, x + next(60) + 1, y + next(8) + 1)
+        })
+        .collect();
+    let layer = horizontal(vec![pat(1, 70, 3), pat(4, 30, 6)], 2);
+    let tracks = track_positions(0, 211, &layer.patterns).unwrap();
+    let want = brute(&g, &tracks, 2, &shapes);
+    let got = determinism_check(|| layer_free(&g, &layer, &shapes).unwrap());
+    assert_eq!(got.free, want);
+    assert_eq!(got.total - got.blocked, want.iter().sum::<i64>());
+    // The same shapes mirrored across the diagonal on vertical tracks give the transposed map.
+    let gt = TileGrid::new(rect(0, 0, 211, 503), 13, 17).unwrap();
+    let mirrored: Vec<Rect> = shapes
+        .iter()
+        .map(|r| rect(r.lo.y, r.lo.x, r.hi.y, r.hi.x))
+        .collect();
+    let v = TrackLayer {
+        horizontal: false,
+        ..layer
+    };
+    let got_v = determinism_check(|| layer_free(&gt, &v, &mirrored).unwrap());
+    for i in 0..g.nx() {
+        for j in 0..g.ny() {
+            assert_eq!(
+                got_v.free[gt.index(j, i)],
+                want[g.index(i, j)],
+                "({i}, {j})"
+            );
+        }
+    }
+}

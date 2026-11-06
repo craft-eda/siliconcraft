@@ -155,6 +155,35 @@ pub fn oriented2(c2: [i32; 2], size: [Dbu; 2], o: Orient) -> [i64; 2] {
     [p[0] - 2 * corner[0].min(0), p[1] - 2 * corner[1].min(0)]
 }
 
+/// A rectangle of a master (relative to its origin, north orientation) placed at `at` in
+/// orientation `o`; `size` is the master size. `None` when it leaves the 32-bit range.
+#[must_use]
+pub fn place_rect(r: Rect, size: Point, o: Orient, at: Point) -> Option<Rect> {
+    let s = [size.x, size.y];
+    let p = |q: Point| {
+        let d = oriented2([q.x.checked_mul(2)?, q.y.checked_mul(2)?], s, o);
+        Some(Point {
+            x: Dbu::try_from(d[0] / 2 + i64::from(at.x)).ok()?,
+            y: Dbu::try_from(d[1] / 2 + i64::from(at.y)).ok()?,
+        })
+    };
+    Some(Rect::new(p(r.lo)?, p(r.hi)?))
+}
+
+/// A rectangle given about an origin (a via) turned by orientation `o` about that origin and
+/// moved to `at`. `None` when it leaves the 32-bit range.
+#[must_use]
+pub fn turn_rect(r: Rect, o: Orient, at: Point) -> Option<Rect> {
+    let p = |q: Point| {
+        let d = rot([i64::from(q.x), i64::from(q.y)], o);
+        Some(Point {
+            x: Dbu::try_from(d[0] + i64::from(at.x)).ok()?,
+            y: Dbu::try_from(d[1] + i64::from(at.y)).ok()?,
+        })
+    };
+    Some(Rect::new(p(r.lo)?, p(r.hi)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +212,31 @@ mod tests {
         );
         let big = r(i32::MAX - 1, 0, i32::MAX, 1);
         assert_eq!(centre2([big].into_iter()), None);
+    }
+
+    #[test]
+    fn a_via_shape_turns_about_its_origin() {
+        let r = Rect::new(Point { x: -1, y: -2 }, Point { x: 3, y: 4 });
+        let at = Point { x: 100, y: 200 };
+        let t = |o| turn_rect(r, o, at).unwrap();
+        assert_eq!(
+            t(Orient::N),
+            Rect::new(Point { x: 99, y: 198 }, Point { x: 103, y: 204 })
+        );
+        // West is a quarter turn: (x, y) to (-y, x).
+        assert_eq!(
+            t(Orient::W),
+            Rect::new(Point { x: 96, y: 199 }, Point { x: 102, y: 203 })
+        );
+        assert_eq!(
+            t(Orient::FN),
+            Rect::new(Point { x: 97, y: 198 }, Point { x: 101, y: 204 })
+        );
+        assert!(turn_rect(r, Orient::N, Point { x: i32::MAX, y: 0 }).is_none());
+        // A cell shape is placed from the lower-left corner of the turned cell.
+        let c = Rect::new(Point { x: 1, y: 2 }, Point { x: 3, y: 4 });
+        let p = place_rect(c, Point { x: 10, y: 20 }, Orient::S, Point { x: 0, y: 0 }).unwrap();
+        assert_eq!(p, Rect::new(Point { x: 7, y: 16 }, Point { x: 9, y: 18 }));
     }
 
     #[test]

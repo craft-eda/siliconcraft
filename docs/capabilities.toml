@@ -765,7 +765,16 @@ need = "A first routability signal on a placed design before a routing estimate 
 reference = "gpl RUDY"
 status = "done"
 issues = [991]
-note = "`place.rudy`: RUDY demand per tile on a uniform grid over the die, peak and top-share densities; no capacity or overflow"
+note = "`place.rudy`: RUDY demand per tile on a uniform grid over the die, peak and top-share densities"
+
+[[capability]]
+area = "Placement"
+name = "Routing capacity and overflow of a placement"
+need = "Capacity per tile and layer from tracks and blockages, so demand over capacity gives a first overflow number"
+reference = "grt resource analysis"
+status = "done"
+issues = [992]
+note = "`place.congestion`: free tracks per tile and layer from DEF tracks (LEF pitch otherwise, with a note) minus routing blockages, obstructions and special wiring, on the tile grid of `sc-grid` with coarsened views; RUDY overflow, peak and top-share utilisation; no pin-access reserve"
 
 [[capability]]
 area = "Placement"
@@ -1030,8 +1039,8 @@ name = "External place-and-route reference flow"
 need = "Place a netlist and SDC with the open reference flow, with and without repair, for the comparison with our placement"
 reference = "OpenROAD-flow-scripts with OpenROAD, floorplan through detailed placement"
 status = "done"
-issues = [877, 971, 972]
-note = "bench ref-pnr runs the pinned OpenROAD-flow-scripts Makefile on our netlist and SDC (sky130hd or asap7) from floorplan through repair_design and detailed placement, one measured process per stage, prints every setting with its source and writes the placed DEF with and without repair_design. bench place-eval scores any placed DEF with sc (wirelength, setup timing and design rule violations with ideal clocks and the placement wire estimate, cells, buffers, area, time and peak memory), one result row per placement, and with --check-openroad compares every number with OpenROAD on the same DEF."
+issues = [877, 971, 972, 992]
+note = "bench ref-pnr runs the pinned OpenROAD-flow-scripts Makefile on our netlist and SDC (sky130hd or asap7) from floorplan through repair_design and detailed placement, one measured process per stage, prints every setting with its source and writes the placed DEF with and without repair_design. bench place-eval scores any placed DEF with sc (wirelength, setup timing and design rule violations with ideal clocks and the placement wire estimate, cells, buffers, area, time and peak memory), one result row per placement, RUDY demand and routing overflow on the routing grid of the kit, and with --check-openroad compares every number with OpenROAD on the same DEF and the overflow map with OpenROAD global_route by rank correlation."
 
 [[capability]]
 area = "Timing"

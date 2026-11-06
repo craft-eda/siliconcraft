@@ -3829,6 +3829,7 @@ dependencies = [
  "sc-equiv",
  "sc-floorplan",
  "sc-frontend",
+ "sc-grid",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
@@ -4077,6 +4078,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-grid"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-kernel",
+]
+
+[[package]]
 name = "sc-io"
 version = "0.0.0"
 dependencies = [
@@ -4157,6 +4168,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-grid",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",

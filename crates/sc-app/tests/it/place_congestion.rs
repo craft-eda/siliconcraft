@@ -1,0 +1,190 @@
+//! `place.congestion` on the 20-cell sky130 DEF with a routing blockage and a power stripe:
+//! track counts and blockage deduction by hand, the layer notes and errors, and the map file.
+
+#![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test code")]
+
+use serde_json::{Value, json};
+
+use crate::timing_driven::{new_ctx, run, sclib, standard};
+
+/// The 20-cell DEF with a routing blockage on `met2` over x 0 to 1 um, and a `met3` power
+/// stripe 0.48 um wide along y 5.44 um with an `M2M3_PR` via at (20.01, 5.44) um.
+fn def_text() -> String {
+    let base = std::fs::read_to_string(
+        std::path::Path::new(crate::manifest_dir()).join("../sc-io/testdata/def/sky130_flat.def"),
+    )
+    .unwrap();
+    let extra = "BLOCKAGES 1 ;\n - LAYER met2 RECT ( 0 0 ) ( 1000 10880 ) ;\nEND BLOCKAGES\n\
+        SPECIALNETS 1 ;\n - VPWR + ROUTED met3 480 + SHAPE STRIPE ( 0 5440 ) ( 29900 5440 ) \
+        NEW met2 0 ( 20010 5440 ) M2M3_PR + USE POWER ;\nEND SPECIALNETS\n";
+    let at = base.find("NETS ").unwrap();
+    format!("{}{extra}{}", &base[..at], &base[at..])
+}
+
+fn placed(dir: &std::path::Path) -> sc_kernel::Ctx {
+    let reg = standard();
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    let def = dir.join("t.def");
+    std::fs::write(&def, def_text()).unwrap();
+    run(
+        &reg,
+        "io.read_placed_def",
+        &mut ctx,
+        json!({"def": def.display().to_string()}),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    ctx
+}
+
+fn congestion(ctx: &mut sc_kernel::Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+    run(&standard(), "place.congestion", ctx, p)
+}
+
+#[test]
+fn tracks_minus_blockage_and_stripe_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let epoch = ctx.db.snapshot().epoch;
+    let map = dir.path().join("map.tsv");
+    let out = congestion(
+        &mut ctx,
+        json!({"tile_um": 15.0, "min_layer": "met2", "max_layer": "met3",
+               "map_out": map.display().to_string()}),
+    )
+    .unwrap();
+    // Tiles of 15 um on a die of 29.9 by 10.88 um: columns of 15 and 14.9 um, one row.
+    assert_eq!(
+        (out["columns"].clone(), out["rows"].clone()),
+        (json!(2), json!(1))
+    );
+    let layers = out["layers"].as_array().unwrap();
+    // met2: 65 vertical tracks from the DEF, x = 0.23 + 0.46 k; 33 in the first column. The
+    // blockage over x 0 to 1 um, grown by the pitch less half the width (0.46 - 0.07 um),
+    // covers the tracks at 0.23, 0.69 and 1.15 um over the whole height. The via's met2 shape
+    // (0.28 by 0.37 um), grown the same, covers the tracks at 19.55, 20.01 and 20.47 um over
+    // 1.15 um of height: the second column keeps 32 * 10.88 - 3.45 um, 8110.8 / 256 tracks of
+    // 10.88 um, rounded down.
+    assert_eq!(layers[0]["name"], "met2");
+    assert_eq!(layers[0]["direction"], "vertical");
+    assert_eq!(layers[0]["tracks_from"], "design");
+    assert_eq!(layers[0]["tracks"], 65);
+    assert_eq!(layers[0]["shapes"], 2);
+    let met2 = (30.0 * 10_880.0 + 8110.0 * 10_880.0 / 256.0) / 1000.0;
+    assert!((layers[0]["capacity_um"].as_f64().unwrap() - met2).abs() < 1e-9);
+    assert!((layers[0]["blocked_um"].as_f64().unwrap() - (3.0 * 10.88 + 3.45)).abs() < 1e-9);
+    // met3: no tracks in the DEF; from the pitch 0.68 and offset 0.34 um, 16 tracks. The
+    // stripe over y 5.2 to 5.68 um, grown by 0.68 - 0.15 um, covers the tracks at 5.1 and
+    // 5.78 um over the whole width; the via's met3 shape lies on the same tracks and counts
+    // once.
+    assert_eq!(layers[1]["name"], "met3");
+    assert_eq!(layers[1]["direction"], "horizontal");
+    assert_eq!(layers[1]["tracks_from"], "pitch");
+    assert_eq!(layers[1]["tracks"], 16);
+    assert_eq!(layers[1]["shapes"], 2);
+    assert!((layers[1]["capacity_um"].as_f64().unwrap() - 14.0 * 29.9).abs() < 1e-9);
+    assert!((layers[1]["blocked_um"].as_f64().unwrap() - 2.0 * 29.9).abs() < 1e-9);
+    assert!((out["capacity_um"].as_f64().unwrap() - (met2 + 14.0 * 29.9)).abs() < 1e-9);
+    // The demand is the RUDY demand, the wirelength; the 20 cells do not fill a tile.
+    let rudy = run(
+        &standard(),
+        "place.rudy",
+        &mut ctx,
+        json!({"tile_um": 15.0}),
+    )
+    .unwrap();
+    assert_eq!(out["demand_um"], rudy["total_um"]);
+    assert_eq!(
+        (out["overflow_um"].clone(), out["overflow_tiles"].clone()),
+        (json!(0.0), json!(0))
+    );
+    assert!(out["peak_utilisation"].as_f64().unwrap() > 0.0);
+    // The map: header, then one line per tile with the free tracks of each layer.
+    let text = std::fs::read_to_string(&map).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert_eq!(lines[1], "column\trow\tx\ty\tdemand\tcapacity\tmet2\tmet3");
+    let row0: Vec<&str> = lines[2].split('\t').collect();
+    assert_eq!(&row0[..4], ["0", "0", "0", "0"]);
+    assert_eq!(&row0[6..], ["7680", "3584"]);
+    let row1: Vec<&str> = lines[3].split('\t').collect();
+    assert_eq!(&row1[..4], ["1", "0", "15000", "0"]);
+    assert_eq!(&row1[6..], ["8110", "3584"]);
+    // Capacity of tile 1: the free tracks times their length, in DBU times 2^8.
+    assert_eq!(row1[5], (8110 * 10_880 + 3584 * 14_900).to_string());
+    // One note for the layer without tracks, none for the other.
+    let (diags, metrics) = ctx.env.events.take_sorted();
+    let diags: Vec<_> = diags.into_iter().map(|d| d.2).collect();
+    let notes: Vec<&str> = diags.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(notes, ["GRD0014"]);
+    assert!(diags[0].message.contains("`met3`"), "{}", diags[0].message);
+    assert!(
+        diags[0].message.contains("every 680 DBU from 340 DBU"),
+        "{}",
+        diags[0].message
+    );
+    let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
+    assert!(names.contains(&"place.congestion.overflow_um"), "{names:?}");
+    assert!(names.contains(&"place.congestion.top_0_5"), "{names:?}");
+    assert_eq!(ctx.db.snapshot().epoch, epoch);
+}
+
+/// The cells' obstructions on `li1` block its tracks.
+#[test]
+fn cell_obstructions_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let out = congestion(
+        &mut ctx,
+        json!({"tile_um": 15.0, "min_layer": "li1", "max_layer": "li1"}),
+    )
+    .unwrap();
+    let l = &out["layers"][0];
+    assert_eq!(l["name"], "li1");
+    assert!(l["shapes"].as_u64().unwrap() > 20, "{l}");
+    assert!(l["blocked_um"].as_f64().unwrap() > 0.0, "{l}");
+}
+
+#[test]
+fn layer_names_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let p = |lo: &str, hi: &str| json!({"tile_um": 15.0, "min_layer": lo, "max_layer": hi});
+    let e = congestion(&mut ctx, p("met9", "met3")).unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0011");
+    assert!(e.message.contains("no layer `met9`"), "{}", e.message);
+    let e = congestion(&mut ctx, p("met1", "via2")).unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0011");
+    assert!(e.message.contains("`via2` is a Cut layer"), "{}", e.message);
+    let e = congestion(&mut ctx, p("met3", "met2")).unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0012");
+    let e = congestion(
+        &mut ctx,
+        json!({"tile_um": 0.0001, "min_layer": "met2", "max_layer": "met3"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0002");
+}
+
+/// The map has the same bytes at 1 and 8 threads.
+#[test]
+fn the_map_does_not_depend_on_the_thread_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut texts = Vec::new();
+    for threads in [1, 8] {
+        let mut ctx = placed(dir.path());
+        let map = dir.path().join(format!("map{threads}.tsv"));
+        let p = json!({"tile_um": 1.0, "min_layer": "li1", "max_layer": "met5",
+                       "map_out": map.display().to_string()});
+        let out = sc_kernel::run_at(threads, || congestion(&mut ctx, p.clone())).unwrap();
+        texts.push((out.unwrap(), std::fs::read_to_string(&map).unwrap()));
+    }
+    assert_eq!(texts[0], texts[1]);
+}

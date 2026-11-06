@@ -1,8 +1,8 @@
 //! Rectangles of shapes, pins and instances, and an index for overlap queries.
 
-use sc_core::geom::{Dbu, Orient, Point, Rect, oriented2};
+use sc_core::geom::{Dbu, Point, Rect};
 use sc_db::library::MasterClass;
-use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, Seg, SegForm};
+use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus};
 
 /// The overlap of two rectangles with a positive area.
 #[must_use]
@@ -26,72 +26,8 @@ pub fn touch(a: &Rect, b: &Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
-/// The metal of a segment: a path is its centre line widened by half the width on each side
-/// and lengthened by its extensions (0 for special wiring by default); a rectangle is itself;
-/// a virtual connection has none. `None` also when a coordinate leaves the 32-bit range.
-#[must_use]
-pub fn seg_rect(s: &Seg) -> Option<Rect> {
-    match s.form {
-        SegForm::Virtual => None,
-        SegForm::Rect => Some(Rect { lo: s.a, hi: s.b }),
-        SegForm::Path => {
-            let half_lo = i64::from(s.width) / 2;
-            let half_hi = i64::from(s.width) - half_lo;
-            let ea = i64::from(s.ext_a.unwrap_or(0));
-            let eb = i64::from(s.ext_b.unwrap_or(0));
-            let (a, b) = (s.a, s.b);
-            let fit = |v: i64| Dbu::try_from(v).ok();
-            if a.y == b.y {
-                let (x0, e0, x1, e1) = if a.x <= b.x {
-                    (a.x, ea, b.x, eb)
-                } else {
-                    (b.x, eb, a.x, ea)
-                };
-                Some(Rect {
-                    lo: Point {
-                        x: fit(i64::from(x0) - e0)?,
-                        y: fit(i64::from(a.y) - half_lo)?,
-                    },
-                    hi: Point {
-                        x: fit(i64::from(x1) + e1)?,
-                        y: fit(i64::from(a.y) + half_hi)?,
-                    },
-                })
-            } else {
-                let (y0, e0, y1, e1) = if a.y <= b.y {
-                    (a.y, ea, b.y, eb)
-                } else {
-                    (b.y, eb, a.y, ea)
-                };
-                Some(Rect {
-                    lo: Point {
-                        x: fit(i64::from(a.x) - half_lo)?,
-                        y: fit(i64::from(y0) - e0)?,
-                    },
-                    hi: Point {
-                        x: fit(i64::from(a.x) + half_hi)?,
-                        y: fit(i64::from(y1) + e1)?,
-                    },
-                })
-            }
-        }
-    }
-}
-
-/// A rectangle of a master (relative to its origin, north orientation) placed at `at` in
-/// orientation `o`; `size` is the master size. `None` when it leaves the 32-bit range.
-#[must_use]
-pub fn place_rect(r: Rect, size: Point, o: Orient, at: Point) -> Option<Rect> {
-    let s = [size.x, size.y];
-    let p = |q: Point| {
-        let d = oriented2([q.x.checked_mul(2)?, q.y.checked_mul(2)?], s, o);
-        Some(Point {
-            x: Dbu::try_from(d[0] / 2 + i64::from(at.x)).ok()?,
-            y: Dbu::try_from(d[1] / 2 + i64::from(at.y)).ok()?,
-        })
-    };
-    Some(Rect::new(p(r.lo)?, p(r.hi)?))
-}
+pub use sc_core::geom::place_rect;
+pub use sc_db::seg_rect;
 
 /// The routing blockers of each layer: routing blockages of the design and the obstruction
 /// and pin shapes of placed block instances (macros). Indexed by layer.
@@ -234,6 +170,7 @@ pub fn cut_interval(lo: Dbu, hi: Dbu, mut cuts: Vec<(Dbu, Dbu)>) -> Vec<(Dbu, Db
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_core::geom::Orient;
 
     fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })

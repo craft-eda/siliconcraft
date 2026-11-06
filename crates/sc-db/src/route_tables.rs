@@ -175,6 +175,58 @@ impl Seg {
     }
 }
 
+/// The metal of a segment: a path is its centre line widened by half the width on each side
+/// and lengthened by its extensions (0 for special wiring by default); a rectangle is itself;
+/// a virtual connection has none. `None` also when a coordinate leaves the 32-bit range.
+#[must_use]
+pub fn seg_rect(s: &Seg) -> Option<Rect> {
+    match s.form {
+        SegForm::Virtual => None,
+        SegForm::Rect => Some(Rect { lo: s.a, hi: s.b }),
+        SegForm::Path => {
+            let half_lo = i64::from(s.width) / 2;
+            let half_hi = i64::from(s.width) - half_lo;
+            let ea = i64::from(s.ext_a.unwrap_or(0));
+            let eb = i64::from(s.ext_b.unwrap_or(0));
+            let (a, b) = (s.a, s.b);
+            let fit = |v: i64| Dbu::try_from(v).ok();
+            if a.y == b.y {
+                let (x0, e0, x1, e1) = if a.x <= b.x {
+                    (a.x, ea, b.x, eb)
+                } else {
+                    (b.x, eb, a.x, ea)
+                };
+                Some(Rect {
+                    lo: Point {
+                        x: fit(i64::from(x0) - e0)?,
+                        y: fit(i64::from(a.y) - half_lo)?,
+                    },
+                    hi: Point {
+                        x: fit(i64::from(x1) + e1)?,
+                        y: fit(i64::from(a.y) + half_hi)?,
+                    },
+                })
+            } else {
+                let (y0, e0, y1, e1) = if a.y <= b.y {
+                    (a.y, ea, b.y, eb)
+                } else {
+                    (b.y, eb, a.y, ea)
+                };
+                Some(Rect {
+                    lo: Point {
+                        x: fit(i64::from(a.x) - half_lo)?,
+                        y: fit(i64::from(y0) - e0)?,
+                    },
+                    hi: Point {
+                        x: fit(i64::from(a.x) + half_hi)?,
+                        y: fit(i64::from(y1) + e1)?,
+                    },
+                })
+            }
+        }
+    }
+}
+
 /// The via definition a via instance uses.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum ViaRef {

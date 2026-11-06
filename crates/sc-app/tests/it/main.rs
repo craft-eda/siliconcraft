@@ -15,6 +15,7 @@ mod opt_edit;
 mod opt_repair;
 mod opt_stores;
 mod pdn_sky130;
+mod place_congestion;
 mod place_resume;
 mod place_sky130;
 mod query_steps;

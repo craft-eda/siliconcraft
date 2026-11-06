@@ -17,9 +17,9 @@ use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl, synthetic};
 use sc_core::geom::{Point, Rect};
+use sc_grid::TileGrid;
 use sc_kernel::determinism_check;
 use sc_place::rudy::{DEMAND_FRAC_BITS, NetBox, demand_stats, rudy, rudy_boxes};
-use sc_place::tiles::{MAX_TILES, TileGrid};
 
 fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
     Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
@@ -41,33 +41,14 @@ fn grid(x1: i32, y1: i32, tile: i32) -> TileGrid {
 }
 
 #[test]
-fn grid_counts_and_clips_the_last_tiles() {
-    let g = grid(25, 20, 10);
-    assert_eq!((g.nx(), g.ny(), g.len()), (3, 2, 6));
-    assert_eq!(g.tile(0, 0), rect(0, 0, 10, 10));
-    assert_eq!(g.tile(2, 1), rect(20, 10, 25, 20));
-    assert_eq!(g.index(2, 1), 5);
-    let off = TileGrid::new(rect(-7, 3, 13, 9), 10, 4).unwrap();
-    assert_eq!((off.nx(), off.ny()), (2, 2));
-    assert_eq!(off.tile(1, 1), rect(3, 7, 13, 9));
-}
-
-#[test]
-fn grid_refuses_bad_sizes() {
-    let e = TileGrid::new(rect(0, 0, 10, 10), 0, 5).unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC0902");
-    assert!(e.message.contains("0 by 5"), "{}", e.message);
-    let e = TileGrid::new(rect(0, 0, 10, 10), 5, -1).unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC0902");
-    let e = TileGrid::new(rect(0, 0, 0, 10), 5, 5).unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC0901");
-    // 4097 by 4096 tiles is one column above the cap of 2^24.
-    let side = 4096 * 4;
-    let e = TileGrid::new(rect(0, 0, side + 1, side), 4, 4).unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC0903");
-    assert!(e.message.contains("4097 by 4096"), "{}", e.message);
-    assert_eq!(MAX_TILES, 1 << 24);
-    assert!(TileGrid::new(rect(0, 0, side, side), 4, 4).is_ok());
+fn a_grid_that_is_not_uniform_is_refused() {
+    let g = TileGrid::from_edges(&[0, 10, 15, 30], &[0, 10]).unwrap();
+    let e = rudy_boxes(&g, &[bx(0, 0, 5, 5)]).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0906");
+    assert!(e.message.contains("3 by 1 tiles"), "{}", e.message);
+    // A uniform grid from edges with a narrow last column is accepted.
+    let g = TileGrid::from_edges(&[0, 10, 20, 25], &[0, 10]).unwrap();
+    assert!(rudy_boxes(&g, &[bx(0, 0, 5, 5)]).is_ok());
 }
 
 #[test]

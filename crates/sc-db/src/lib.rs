@@ -54,7 +54,7 @@ pub use overlay::{
 };
 pub use route_tables::{
     GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
-    ViaDefParams, ViaDefTable, ViaRef, ViaTable,
+    ViaDefParams, ViaDefTable, ViaRef, ViaTable, seg_rect,
 };
 pub use sc_core::id::Epoch;
 pub use tables::{

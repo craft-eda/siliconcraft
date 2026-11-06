@@ -198,6 +198,7 @@ export default defineConfig({
               collapsed: true,
               items: [
                 "design/routing",
+                "design/routing/grid-and-capacity",
                 "design/routing/global-routing",
                 "design/routing/estimate",
                 "design/routing/detailed-routing",

@@ -2,7 +2,8 @@
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
 //! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
 //! detailed placement (swap and re-ordering), `PLC075x` matching, `PLC080x` timing-driven
-//! weights, `PLC090x` tile grid and wire demand. `PLC0404` is retired and never reused.
+//! weights, `PLC090x` wire demand. `PLC0404` and `PLC0901` to `PLC0903` are retired and never
+//! reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -113,16 +114,12 @@ pub const TIMING_WIRE_OVERRIDDEN: Code = Code::note("PLC0804");
 /// Global placement reached the first timing iteration but never the overflow of the first
 /// timing update.
 pub const TIMING_OVERFLOW_NOT_REACHED: Code = Code::warning("PLC0805");
-/// There is no die area to lay a tile grid on.
-pub const NO_TILE_AREA: Code = Code::error("PLC0901");
-/// The tile size is out of range.
-pub const TILE_SIZE: Code = Code::error("PLC0902");
-/// The tile grid would have more tiles than the cap.
-pub const TOO_MANY_TILES: Code = Code::error("PLC0903");
 /// A net has a pin outside the tile grid.
 pub const PIN_OUTSIDE_TILES: Code = Code::error("PLC0904");
 /// The wire demand does not fit its fixed-point range.
 pub const DEMAND_TOO_LARGE: Code = Code::error("PLC0905");
+/// The wire demand needs a uniform tile grid.
+pub const NOT_UNIFORM: Code = Code::error("PLC0906");
 
 /// A kind of violation: its code and the name used in metrics (`place.violations.<name>`).
 pub struct Kind {
@@ -445,21 +442,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`place.timing.enabled` is set and a phase of global placement reached iteration `place.timing.start_iter`, but no iteration from there on started at a density overflow of at most `place.timing.start_overflow`, so no net was weighted and the run equals one with the knob off. A phase stops once its overflow is at most `place.global.overflow_stop` (`place.global.cgp_overflow_stop` in cGP), so a start overflow at or below the stop is never reached. The message gives the iterations each phase ran, `start_iter`, `start_overflow` and the lowest overflow an iteration from `start_iter` on started at. Raise `place.timing.start_overflow`. Severity: warning.",
     },
     CodeInfo {
-        code: NO_TILE_AREA,
-        summary: "no die area for the tile grid",
-        explanation: "A tile grid covers the die, and the design has no die area or its die area is empty. Make one with `floorplan.init` or read a DEF with `DIEAREA`. Severity: error.",
-    },
-    CodeInfo {
-        code: TILE_SIZE,
-        summary: "tile size out of range",
-        explanation: "The tile width and height must be whole database units of at least 1 that fit 32 bits. A size in microns is rounded to the nearest unit, half to even, and the message gives the size asked for and the size it rounds to. Severity: error.",
-    },
-    CodeInfo {
-        code: TOO_MANY_TILES,
-        summary: "too many tiles",
-        explanation: "The die divided by the tile size gives more tiles than the cap of 2^24 (`tiles::MAX_TILES`), which bounds the memory of a map. The message gives the columns and rows. Use larger tiles. Severity: error.",
-    },
-    CodeInfo {
         code: PIN_OUTSIDE_TILES,
         summary: "a net has a pin outside the tile grid",
         explanation: "The wire demand of a net is spread over its pin box, and that box leaves the tile grid, so part of its wire would have no tile. The grid covers the die, edges included, so a pin outside it is a pin outside the die. The message gives the count of such nets and the first one with the pin and its place. Severity: error.",
@@ -468,6 +450,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEMAND_TOO_LARGE,
         summary: "wire demand beyond its fixed-point range",
         explanation: "The demand of a tile is kept in fixed point (`rudy::DEMAND_FRAC_BITS` fractional bits of a database unit) in 63 bits, and the total wire length of the nets is beyond that range, so a tile could overflow. Severity: error.",
+    },
+    CodeInfo {
+        code: NOT_UNIFORM,
+        summary: "wire demand on a grid that is not uniform",
+        explanation: "RUDY adds each net as at most nine blocks of tiles with one share each, which needs tiles of one size (the last column and row may be narrower). The grid given has tiles of several sizes. Severity: error.",
     },
 ];
 

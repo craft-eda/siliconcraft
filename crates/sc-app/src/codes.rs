@@ -1064,6 +1064,7 @@ fn equiv_codes() -> Vec<CrateCodes> {
 /// layer up, then the equivalence group (`EQV`, in the order of `sc_equiv::ALL_CODES`), then
 /// `sc-app` last. A group of crates with one prefix is registered together, as a block.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one table entry per crate")]
 pub fn registered() -> Vec<CrateCodes> {
     let mut all = vec![
         CrateCodes {
@@ -1130,6 +1131,11 @@ pub fn registered() -> Vec<CrateCodes> {
             krate: "sc-steiner",
             about: "The Steiner tree builder (`STN`).",
             codes: &[sc_steiner::CODES],
+        },
+        CrateCodes {
+            krate: "sc-grid",
+            about: "The tile grid and the routing capacity (`GRD`).",
+            codes: &[sc_grid::CODES],
         },
         CrateCodes {
             krate: "sc-opt",

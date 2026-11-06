@@ -32,6 +32,7 @@ default-members = [
   "crates/sc-libbuild",
   "crates/sc-mmap",
   "crates/sc-opt",
+  "crates/sc-grid",
   "crates/sc-place",
   "crates/sc-sat",
   "crates/sc-slang",
