@@ -3868,14 +3868,15 @@ mod worker_tests {
         client
             .configure_protected_lanes(20_000_000, 17_000_000)
             .unwrap();
-        let command = client
-            .submit(&Request::CommandRequest(crate::request::CommandRequest {
+        let command = submit_ready(
+            &mut client,
+            &Request::CommandRequest(crate::request::CommandRequest {
                 expected: key(),
                 registry_id: "db.stats".into(),
                 params: serde_json::json!({}),
                 knob_overrides: BTreeMap::new(),
-            }))
-            .unwrap();
+            }),
+        );
         assert_eq!(receive(&mut peer).0, command.0);
         let remaining = client.limits.cache_bytes - client.retained_bytes();
         let held = client.budget.reserve(remaining).unwrap();
@@ -4075,8 +4076,9 @@ mod worker_tests {
     #[test]
     fn queued_request_wakes_worker_during_long_poll() {
         let limits = Limits {
-            refresh_ms: 2_000,
-            query_soft_deadline_ms: 5_000,
+            // Without the wake the worker sleeps far longer than the guard below.
+            refresh_ms: 600_000,
+            query_soft_deadline_ms: 600_000,
             ..Limits::default()
         };
         let (mut client, mut peer, done) = start(limits);
@@ -4094,11 +4096,11 @@ mod worker_tests {
             &peer,
             rustix::event::PollFlags::IN,
         )];
-        let timeout = rustix::event::Timespec::try_from(Duration::from_millis(500)).unwrap();
+        let timeout = rustix::event::Timespec::try_from(Duration::from_secs(60)).unwrap();
         rustix::event::poll(&mut pollfds, Some(&timeout)).unwrap();
         assert!(
             pollfds[0].revents().contains(rustix::event::PollFlags::IN),
-            "queued request was not delivered within 500 ms of the idle poll"
+            "queued request was not delivered before the idle poll timed out"
         );
         let (received, request) = receive(&mut peer);
         assert_eq!(received, id.0);
@@ -4201,6 +4203,31 @@ mod worker_tests {
             }
         }
     }
+    /// The refusal of a request, after any Busy answer of the moment.
+    fn refused(client: &mut Client, request: &Request) -> ViewError {
+        let guard = Instant::now() + Duration::from_secs(60);
+        loop {
+            match client.submit(request) {
+                Err(error) if error.kind == ErrorKind::Busy => {
+                    assert!(Instant::now() < guard, "admission stayed busy: {error:?}");
+                    std::thread::yield_now();
+                }
+                Err(error) => return error,
+                Ok(id) => panic!("request {id:?} was admitted"),
+            }
+        }
+    }
+    /// Wait until the worker entered its idle poll `passes` more times. The
+    /// second one ends a pass that started after the caller's last change; the
+    /// third starts after that pass wrote its requests.
+    fn wait_worker_passes(client: &Client, passes: u64) {
+        let target = client.shared.polls.load(Ordering::Acquire) + passes;
+        let guard = Instant::now() + Duration::from_secs(60);
+        while client.shared.polls.load(Ordering::Acquire) < target {
+            assert!(Instant::now() < guard, "worker stopped polling");
+            std::thread::yield_now();
+        }
+    }
     fn properties_for(lease: &Lease) -> Request {
         Request::PropertiesQuery(PropertiesQuery {
             lease: lease.lease,
@@ -4233,8 +4260,8 @@ mod worker_tests {
         let (mut client, mut peer, done) = start(Limits {
             lease_per_client: 2,
             refresh_ms: 1,
-            lease_idle_ms: 2000,
-            lease_renew_ms: 1000,
+            lease_idle_ms: 600_000,
+            lease_renew_ms: 300_000,
             ..Limits::default()
         });
         handshake(&mut client, &mut peer);
@@ -4244,7 +4271,7 @@ mod worker_tests {
             Lease {
                 lease: LeaseId(7),
                 key: key(),
-                idle_ms: 2000,
+                idle_ms: 600_000,
             },
         );
         let a = client.begin_view(a_lease.clone());
@@ -4264,16 +4291,18 @@ mod worker_tests {
         let mut error = ViewError::new(ErrorKind::Busy, "release temporarily busy").with_key(key());
         error.retry = Some(crate::error::Retry {
             retryable: true,
-            after_ms: Some(1000),
+            after_ms: Some(600_000),
         });
         respond_error(&mut peer, release, &error);
-        peer.set_read_timeout(Some(Duration::from_millis(30)))
-            .unwrap();
+        // A retry that ignored its delay would be on the socket after these passes.
+        wait_worker_passes(&client, 3);
+        peer.set_nonblocking(true).unwrap();
         let mut byte = [0];
         assert!(
-            matches!(peer.read(&mut byte), Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+            matches!(peer.read(&mut byte), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
             "release ignored its retry delay"
         );
+        peer.set_nonblocking(false).unwrap();
         assert!(client.view_is_valid(&a));
         assert!(!client.view_is_valid(&b));
         client.shared.leases.lock().unwrap().records[1]
@@ -4296,8 +4325,8 @@ mod worker_tests {
             requests_per_client: 2,
             refresh_ms: 1,
             query_soft_deadline_ms: 40,
-            lease_idle_ms: 2000,
-            lease_renew_ms: 1000,
+            lease_idle_ms: 600_000,
+            lease_renew_ms: 300_000,
             ..Limits::default()
         });
         handshake(&mut client, &mut peer);
@@ -4307,7 +4336,7 @@ mod worker_tests {
             Lease {
                 lease: LeaseId(7),
                 key: key(),
-                idle_ms: 2000,
+                idle_ms: 600_000,
             },
         );
         let view = client.begin_view(lease);
@@ -4507,9 +4536,7 @@ mod worker_tests {
         let (release, wire) = receive(&mut peer);
         assert_eq!(wire["method"], "release_lease");
         assert_eq!(wire["params"]["lease"], 7);
-        let error = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap_err();
+        let error = refused(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
         assert_eq!(error.message, "client lease limit reached");
         assert!(client.shared.queue.lock().unwrap().commands.is_empty());
@@ -4575,8 +4602,8 @@ mod worker_tests {
                 requests_per_client: capacity,
                 refresh_ms: 1,
                 query_soft_deadline_ms: 200,
-                lease_idle_ms: 2000,
-                lease_renew_ms: 1000,
+                lease_idle_ms: 600_000,
+                lease_renew_ms: 300_000,
                 ..Limits::default()
             });
             handshake(&mut client, &mut peer);
@@ -4586,7 +4613,7 @@ mod worker_tests {
                 Lease {
                     lease: LeaseId(7),
                     key: key(),
-                    idle_ms: 2000,
+                    idle_ms: 600_000,
                 },
             );
             let a = client.begin_view(a_lease.clone());
@@ -4599,7 +4626,7 @@ mod worker_tests {
                         epoch: key().epoch + 1,
                         ..key()
                     },
-                    idle_ms: 2000,
+                    idle_ms: 600_000,
                 },
             );
             let b = client.stage_view(b_lease.clone()).unwrap();
@@ -4852,7 +4879,7 @@ mod worker_tests {
         };
         let mut endpoint_selection = None;
         for page_number in 0..2 {
-            let id = client.submit(&Request::NetQuery(query.clone())).unwrap();
+            let id = submit_ready(&mut client, &Request::NetQuery(query.clone()));
             let (wire_id, wire) = receive(&mut peer);
             assert_eq!(wire_id, id.0);
             assert_eq!(wire["method"], "net_query");
@@ -5120,11 +5147,17 @@ mod worker_tests {
             drop(ledger);
             None
         };
-        std::thread::sleep(Duration::from_millis(if renewal_timeout {
-            90
-        } else {
-            120
-        }));
+        // Wait for the display to expire, then until an engine cancellation
+        // caused by the expiry would be on the socket.
+        let guard = Instant::now() + Duration::from_secs(60);
+        while client
+            .display
+            .is_some_and(|view| client.view_is_valid(&view))
+        {
+            assert!(Instant::now() < guard, "display never expired");
+            std::thread::yield_now();
+        }
+        wait_worker_passes(&client, 3);
         assert!(
             matches!(done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "display lifetime ended the healthy transport"
@@ -5206,12 +5239,14 @@ mod worker_tests {
             ..Limits::default()
         });
         handshake(&mut client, &mut peer);
-        let first = client
-            .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
-            .unwrap();
-        let second = client
-            .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
-            .unwrap();
+        let first = submit_ready(
+            &mut client,
+            &Request::SessionStatus(crate::request::SessionStatus {}),
+        );
+        let second = submit_ready(
+            &mut client,
+            &Request::SessionStatus(crate::request::SessionStatus {}),
+        );
         assert_eq!(receive(&mut peer).0, first.0);
         assert_eq!(receive(&mut peer).0, second.0);
         let remaining = client.limits.cache_bytes - client.budget.used();
@@ -5286,15 +5321,14 @@ mod worker_tests {
     fn one_frozen_lease_is_renewed_and_its_expiry_is_extended() {
         let limits = Limits {
             refresh_ms: 1,
-            lease_renew_ms: 10,
-            lease_idle_ms: 100,
+            // Renewal is due only when the test makes it due below.
+            lease_renew_ms: 300_000,
+            lease_idle_ms: 600_000,
             ..Limits::default()
         };
         let (mut client, mut peer, done) = start(limits);
         handshake(&mut client, &mut peer);
-        let id = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        let id = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, id.0);
         respond(
             &mut peer,
@@ -5302,7 +5336,7 @@ mod worker_tests {
             &Lease {
                 lease: LeaseId(7),
                 key: key(),
-                idle_ms: 100,
+                idle_ms: 600_000,
             },
         );
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -5314,15 +5348,19 @@ mod worker_tests {
         client.begin_view(Lease {
             lease: LeaseId(7),
             key: key(),
-            idle_ms: 100,
+            idle_ms: 600_000,
         });
+        client.shared.leases.lock().unwrap().records[0]
+            .as_mut()
+            .unwrap()
+            .next_renew = Instant::now();
         let (renew_id, request) = receive(&mut peer);
         assert!(renew_id > id.0);
         assert_eq!(request["method"], "renew_lease");
         assert_eq!(request["params"]["lease"], 7);
         let old = fixture_deadline(&client);
         respond(&mut peer, renew_id, &());
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while fixture_deadline(&client) <= old {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
@@ -5338,7 +5376,7 @@ mod worker_tests {
             limit: 8,
             cursor: None,
         });
-        assert!(client.submit(&request).is_ok());
+        submit_ready(&mut client, &request);
         drop(client);
         assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
@@ -5352,9 +5390,7 @@ mod worker_tests {
         };
         let (mut client, mut peer, done) = start(limits);
         handshake(&mut client, &mut peer);
-        let id = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        let id = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, id.0);
         let request_observed = Instant::now();
         std::thread::sleep(Duration::from_millis(60));
@@ -5430,18 +5466,12 @@ mod worker_tests {
         );
         assert_eq!(receive(&mut peer).0, query.0);
         // The query holds the single ordinary slot. Make the renewal due now,
-        // then wait for three more worker passes: the second one decides with
-        // the renewal due, and the third starts after its writes went out.
+        // then wait until a renewal that ignored the slot would be on the socket.
         client.shared.leases.lock().unwrap().records[0]
             .as_mut()
             .unwrap()
             .next_renew = Instant::now();
-        let passes = client.shared.polls.load(Ordering::Acquire);
-        let guard = Instant::now() + Duration::from_secs(60);
-        while client.shared.polls.load(Ordering::Acquire) < passes + 3 {
-            assert!(Instant::now() < guard, "worker stopped polling");
-            std::thread::yield_now();
-        }
+        wait_worker_passes(&client, 3);
         peer.set_nonblocking(true).unwrap();
         let mut byte = [0];
         let read = peer.read(&mut byte);
@@ -5481,15 +5511,14 @@ mod worker_tests {
         let limits = Limits {
             requests_per_client: 1,
             refresh_ms: 1,
-            lease_renew_ms: 20,
-            lease_idle_ms: 500,
+            // Renewal is due only when the test makes it due below.
+            lease_renew_ms: 300_000,
+            lease_idle_ms: 600_000,
             ..Limits::default()
         };
         let (mut client, mut peer, done) = start(limits);
         handshake(&mut client, &mut peer);
-        let id = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        let id = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, id.0);
         respond(
             &mut peer,
@@ -5497,7 +5526,7 @@ mod worker_tests {
             &Lease {
                 lease: LeaseId(7),
                 key: key(),
-                idle_ms: 500,
+                idle_ms: 600_000,
             },
         );
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -5509,8 +5538,12 @@ mod worker_tests {
         client.begin_view(Lease {
             lease: LeaseId(7),
             key: key(),
-            idle_ms: 500,
+            idle_ms: 600_000,
         });
+        client.shared.leases.lock().unwrap().records[0]
+            .as_mut()
+            .unwrap()
+            .next_renew = Instant::now();
         let old_until = fixture_deadline(&client);
         for kind in [ErrorKind::Busy, ErrorKind::ResourceExhausted] {
             let (renew, request) = receive(&mut peer);
@@ -5544,7 +5577,7 @@ mod worker_tests {
         let (renew, request) = receive(&mut peer);
         assert_eq!(request["method"], "renew_lease");
         respond(&mut peer, renew, &());
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while fixture_deadline(&client) <= old_until {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
