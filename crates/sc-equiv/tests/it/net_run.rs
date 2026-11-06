@@ -910,4 +910,36 @@ fn a_false_enum_fact_is_dropped() {
     assert_eq!(count_of(&r, "lemmas-rtl-enum"), 0);
     let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
     assert!(t.ends_with("\t1\t1\t0\n"), "{t}");
+    // `drops.tsv` holds the dropped clause with a round and a cause, and one `kept` row per
+    // lemma of the paired loop, in literals of `model.aig`.
+    let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();
+    let mut rows = table.lines();
+    assert_eq!(
+        rows.next(),
+        Some("loop\tround\tcause\titem\texcuse\trelation")
+    );
+    let rows: Vec<Vec<&str>> = rows.map(|l| l.split('\t').collect()).collect();
+    let model = std::fs::read(d.path().join("equiv/cert/model.aig")).unwrap();
+    let head = String::from_utf8_lossy(&model[..model.iter().position(|&b| b == b'\n').unwrap()])
+        .into_owned();
+    let nums: Vec<u64> = head
+        .split(' ')
+        .skip(1)
+        .map(|x| x.parse().unwrap())
+        .collect();
+    let (inputs, latches) = (nums[1], nums[2]);
+    let is_latch = |lit: &str| {
+        let v = lit.parse::<u64>().unwrap() >> 1;
+        v > inputs && v <= inputs + latches
+    };
+    let dropped_clause = rows.iter().any(|row| {
+        ["base", "reset", "cti", "exhausted"].contains(&row[2])
+            && row[3] == "cand"
+            && row[5].starts_with("holds ")
+            && is_latch(&row[5][6..])
+            && row[4].split(',').count() >= 2
+    });
+    assert!(dropped_clause, "{table}");
+    let kept = rows.iter().filter(|row| row[2] == "kept").count() as u64;
+    assert_eq!(kept, count_of(&r, "lemmas-paired"), "{table}");
 }

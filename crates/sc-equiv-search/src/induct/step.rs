@@ -1426,6 +1426,7 @@ pub(super) fn run_round(
                 log.exhausted += 1;
                 log.dropped += 1;
                 alive[i] = false;
+                out.exhausted_now.push(i);
             }
         }
     }

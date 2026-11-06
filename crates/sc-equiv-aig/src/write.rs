@@ -52,13 +52,14 @@ fn invalid(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-fn ordered(aig: &Aig) -> io::Result<OrderedAig<u32>> {
-    let too_big = || invalid("the graph has more variables than AIGER codes in 32 bits".to_owned());
-    // New variable number of every variable: inputs, then latches, then gates, each group in
-    // creation order.
-    let num = usize::try_from(aig.num_vars()).map_err(|_| too_big())?;
-    let mut new_var = vec![0u32; num + 1];
-    let mut next = 1u32;
+/// The variable number in the written file of every variable of `aig` (index: the variable
+/// of `aig`, 0 for the constant): inputs, then latches, then gates, each group in creation
+/// order, as [`write()`] numbers them. `O(V)`.
+#[must_use]
+pub fn file_vars(aig: &Aig) -> Vec<u64> {
+    let num = usize::try_from(aig.num_vars()).unwrap_or(usize::MAX);
+    let mut new_var = vec![0u64; num.saturating_add(1)];
+    let mut next = 1u64;
     for kind in 0..3 {
         for var in 1..=aig.num_vars() {
             let group = match aig.node(var) {
@@ -73,9 +74,22 @@ fn ordered(aig: &Aig) -> io::Result<OrderedAig<u32>> {
             }
         }
     }
-    if next > u32::MAX >> 2 {
-        return Err(too_big());
-    }
+    new_var
+}
+
+fn ordered(aig: &Aig) -> io::Result<OrderedAig<u32>> {
+    let too_big = || invalid("the graph has more variables than AIGER codes in 32 bits".to_owned());
+    let num = usize::try_from(aig.num_vars()).map_err(|_| too_big())?;
+    // New variable number of every variable, in the order of the format.
+    let new_var = file_vars(aig)
+        .into_iter()
+        .map(|v| {
+            u32::try_from(v)
+                .ok()
+                .filter(|&v| v <= u32::MAX >> 2)
+                .ok_or_else(too_big)
+        })
+        .collect::<io::Result<Vec<u32>>>()?;
     let map = |lit: Lit| -> u32 { new_var[lit.var() as usize] << 1 | u32::from(lit.is_negated()) };
 
     let latches = aig
@@ -238,6 +252,24 @@ mod tests {
             );
             assert_eq!(r.comment.as_deref(), Some(COMMENT));
         }
+    }
+
+    #[test]
+    fn file_vars_are_the_numbers_the_writer_uses() {
+        let aig = mixed();
+        // Creation order x, z, o, f, y, g, dup, h; the file puts the inputs, then the latches,
+        // then the gates (see `round_trip_through_flussab_reader`).
+        let fv = file_vars(&aig);
+        let file = read_ascii(&bytes(&aig, Form::Ascii));
+        let mut seen: Vec<u64> = fv[1..].to_vec();
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=file.max_var_index as u64).collect::<Vec<_>>());
+        let bad = aig.bads()[0].1;
+        let lit = fv[bad.var() as usize] << 1 | u64::from(bad.is_negated());
+        assert_eq!(lit, u64::from(file.bad_state_properties[0]));
+        let next = aig.latches()[1].next;
+        let lit = fv[next.var() as usize] << 1 | u64::from(next.is_negated());
+        assert_eq!(lit, u64::from(file.latches[1].next_state));
     }
 
     #[test]

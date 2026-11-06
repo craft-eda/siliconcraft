@@ -1704,6 +1704,18 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         &cover,
     );
     let stop = staged.stop;
+    let mut loops: Vec<(String, &Induction)> = Vec::new();
+    match &staged.paired {
+        Some(one) => loops.push(("paired".to_owned(), one)),
+        None => loops.push(("single".to_owned(), &staged.last)),
+    }
+    for (k, b) in staged.batches.iter().enumerate() {
+        loops.push((format!("batch{}", k + 2), b));
+    }
+    let table = crate::drops::table(&m.model, &red, first, &loops);
+    if let Err(d) = write_file(&cx.layout.drops(), table.as_bytes()) {
+        st.diags.push(d);
+    }
     let ind = staged_counts(st, staged);
     report_stop(st, "induct", "equiv.induct_work", stop);
     for (name, n) in [

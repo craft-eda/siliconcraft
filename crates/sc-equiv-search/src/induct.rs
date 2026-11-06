@@ -98,6 +98,62 @@ pub struct Induction {
     /// The work units the loop used (one per solver call plus its conflicts), of this loop
     /// only: [`Staged::paired`] has the units of the first loop.
     pub work: u64,
+    /// Every item the loop dropped, in the order of the drops: the round, the cause and the
+    /// item. One entry per item at most, so its size is bounded by the items of the loop.
+    pub dropped: Vec<Dropped>,
+    /// The drops as item indices while the loop runs; [`finish_drops`] turns them into
+    /// `dropped`.
+    raw_drops: Vec<(u32, DropCause, usize)>,
+    /// The items whose step call ran out of conflicts since the last [`note_drops`].
+    exhausted_now: Vec<usize>,
+}
+
+/// Why an item was dropped ([`Induction::dropped`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DropCause {
+    /// The base case: the item is violated in the reset state, or its call ran out.
+    Base,
+    /// The item is violated one step after the reset state (round 1 of the reduced model).
+    Reset,
+    /// The step call of the item ran out of conflicts; no counterexample was found.
+    Exhausted,
+    /// A counterexample to induction: a solver model or a lane around one violates it.
+    Cti,
+}
+
+impl DropCause {
+    /// The name in `drops.tsv`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            DropCause::Base => "base",
+            DropCause::Reset => "reset",
+            DropCause::Exhausted => "exhausted",
+            DropCause::Cti => "cti",
+        }
+    }
+}
+
+/// A dropped item: a reset marker, a bad property or a candidate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DropItem {
+    /// The marker `first -> latch == reset value`.
+    Marker,
+    /// The bad of `Aig::bads` with this index.
+    Bad(u32),
+    /// A candidate lemma.
+    Cand(Candidate),
+}
+
+/// One entry of [`Induction::dropped`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Dropped {
+    /// The round of the step case; 0 for the base case.
+    pub round: u32,
+    /// Why it was dropped.
+    pub cause: DropCause,
+    /// What was dropped.
+    pub item: DropItem,
 }
 
 /// The items a search dropped, by what refuted them.
@@ -107,6 +163,45 @@ pub struct Drops {
     pub by_model: u64,
     /// Violated by a successor of a lane around a model (`lanes_drop`).
     pub by_lanes: u64,
+}
+
+/// Records the items live in `before` and dropped in `alive` as dropped in `round` for `cause`,
+/// or for [`DropCause::Exhausted`] when their call ran out (`out.exhausted_now`). `O(items)`,
+/// once per round and per phase of a round.
+fn note_drops(out: &mut Induction, before: &[bool], alive: &[bool], round: u32, cause: DropCause) {
+    let exhausted = std::mem::take(&mut out.exhausted_now);
+    for (i, (&b, &a)) in before.iter().zip(alive).enumerate() {
+        if b && !a {
+            let c = if exhausted.binary_search(&i).is_ok() {
+                DropCause::Exhausted
+            } else {
+                cause
+            };
+            out.raw_drops.push((round, c, i));
+        }
+    }
+}
+
+/// Turns the recorded drops of a loop over `cands` into [`Induction::dropped`]. The items are
+/// the reset markers (one per latch with a constant reset value), the bads, then the
+/// candidates, as [`items`] builds them.
+fn finish_drops(out: &mut Induction, aig: &Aig, cands: &[Candidate]) {
+    let markers = aig
+        .latches()
+        .iter()
+        .filter(|l| !matches!(l.init, Init::Free))
+        .count();
+    let bads = aig.bads().len();
+    for (round, cause, i) in std::mem::take(&mut out.raw_drops) {
+        let item = if i < markers {
+            DropItem::Marker
+        } else if i < markers + bads {
+            DropItem::Bad(u32::try_from(i - markers).unwrap_or(u32::MAX))
+        } else {
+            DropItem::Cand(cands[i - markers - bads])
+        };
+        out.dropped.push(Dropped { round, cause, item });
+    }
 }
 
 /// What one step round did.
@@ -548,6 +643,9 @@ fn staged_loops(
         stopped: None,
         log,
         work,
+        dropped: Vec::new(),
+        raw_drops: Vec::new(),
+        exhausted_now: Vec::new(),
     };
     if one.stopped.is_none() && one.proves.len() == aig.bads().len() {
         let last = first_result(Vec::new(), 0, Drops::default(), 0);
@@ -894,6 +992,9 @@ fn induct_rec(
         stopped: None,
         log: Vec::new(),
         work: 0,
+        dropped: Vec::new(),
+        raw_drops: Vec::new(),
+        exhausted_now: Vec::new(),
     };
     match fixed_point(
         aig, rails, first, candidates, &run, check, true, rec, &mut out,
@@ -904,6 +1005,7 @@ fn induct_rec(
         }
         Err(stop) => out.stopped = Some(stop),
     }
+    finish_drops(&mut out, aig, candidates);
     out.work = run.work();
     out
 }
@@ -952,7 +1054,10 @@ fn fixed_point(
         let v = enc.violation(base.solver_mut());
         match run.solve_within(base.solver_mut(), &[v], check)? {
             SatResult::Unsat(_) => {}
-            SatResult::Sat(_) | SatResult::Exhausted => alive[i] = false,
+            SatResult::Sat(_) | SatResult::Exhausted => {
+                alive[i] = false;
+                out.raw_drops.push((0, DropCause::Base, i));
+            }
         }
     }
 
@@ -977,6 +1082,7 @@ fn fixed_point(
         out.rounds += 1;
         let round = u64::from(out.rounds);
         let started = run.start.elapsed();
+        let before = alive.clone();
         let mut log = RoundLog {
             live: alive.iter().filter(|&&a| a).count() as u64,
             ..RoundLog::default()
@@ -1057,6 +1163,7 @@ fn fixed_point(
                             log.exhausted += 1;
                             log.dropped += 1;
                             alive[i] = false;
+                            out.exhausted_now.push(i);
                         }
                         Err(e) => {
                             result = Err(e);
@@ -1072,6 +1179,7 @@ fn fixed_point(
             .unwrap_or(u64::MAX);
         // A round cut short by the budget is logged too, so the stats show where it stopped.
         out.log.push(log);
+        note_drops(out, &before, &alive, out.rounds, DropCause::Cti);
         result?;
         if log.dropped == 0 {
             break;
@@ -1113,6 +1221,7 @@ fn reduced_rounds(
             ..RoundLog::default()
         };
         let mut result = Ok(());
+        let mut before = alive.to_vec();
         // Without a latch there is no reset state: the step is the whole check.
         if round == 1 && cx.first.is_some() {
             result = step::run_round(
@@ -1126,6 +1235,8 @@ fn reduced_rounds(
                 &mut log,
                 out,
             );
+            note_drops(out, &before, alive, out.rounds, DropCause::Reset);
+            before.copy_from_slice(alive);
         }
         if result.is_ok() {
             result = step::run_round(
@@ -1140,6 +1251,7 @@ fn reduced_rounds(
                 out,
             );
         }
+        note_drops(out, &before, alive, out.rounds, DropCause::Cti);
         log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
             .unwrap_or(u64::MAX);
         out.log.push(log);
@@ -2169,6 +2281,102 @@ mod tests {
     };
 
     #[test]
+    fn every_dropped_candidate_is_logged_once_with_its_round_and_cause() {
+        let d = two_counters(false, false);
+        let mut c = good(&d);
+        c.push(Candidate::Equal(d.lits[0], d.lits[3]));
+        c.push(Candidate::Const(d.lits[0], false));
+        c.push(Candidate::Inverse(d.lits[1], d.lits[3]));
+        for check in [StepCheck::Any, EACH] {
+            let r = induct_with(
+                &d.aig,
+                &RailMap::new(),
+                d.first,
+                c.clone(),
+                &budget(),
+                check,
+            );
+            let mut logged: Vec<Candidate> = r
+                .dropped
+                .iter()
+                .filter_map(|x| match x.item {
+                    DropItem::Cand(k) => Some(k),
+                    _ => None,
+                })
+                .collect();
+            logged.sort_unstable();
+            let mut gone: Vec<Candidate> = c
+                .iter()
+                .filter(|k| !r.lemmas.contains(k))
+                .copied()
+                .collect();
+            gone.sort_unstable();
+            assert_ne!(gone, Vec::<Candidate>::new());
+            assert_eq!(logged, gone, "{check:?}");
+            for x in &r.dropped {
+                assert!(x.round <= r.rounds, "{x:?}");
+                assert_eq!(x.round == 0, x.cause == DropCause::Base, "{x:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_drop_log_names_the_base_case_and_the_counterexample_round() {
+        // `a == 1` fails in the reset state; `c == 0` holds there but its successor reads an
+        // input, so the first step round refutes it; `a == 0` and `b == 0` stay.
+        let (aig, mut cands) = lanes_design();
+        let Candidate::Const(la, _) = cands[0] else {
+            unreachable!("`lanes_design` gives constants")
+        };
+        cands.push(Candidate::Const(la, true));
+        let r = induct_with(
+            &aig,
+            &RailMap::new(),
+            Lit::FALSE,
+            cands.clone(),
+            &budget(),
+            StepCheck::Any,
+        );
+        assert_eq!(
+            r.dropped,
+            vec![
+                Dropped {
+                    round: 0,
+                    cause: DropCause::Base,
+                    item: DropItem::Cand(cands[3]),
+                },
+                Dropped {
+                    round: 1,
+                    cause: DropCause::Cti,
+                    item: DropItem::Cand(cands[2]),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_that_ran_out_is_logged_as_exhausted() {
+        let mut out = induct_with(
+            &lanes_design().0,
+            &RailMap::new(),
+            Lit::FALSE,
+            Vec::new(),
+            &budget(),
+            StepCheck::Any,
+        );
+        out.dropped.clear();
+        let before = vec![true; 4];
+        let after = vec![true, false, false, true];
+        out.exhausted_now = vec![2];
+        note_drops(&mut out, &before, &after, 3, DropCause::Cti);
+        assert_eq!(
+            out.raw_drops,
+            vec![(3, DropCause::Cti, 1), (3, DropCause::Exhausted, 2)]
+        );
+        assert_eq!(out.exhausted_now, Vec::<usize>::new());
+    }
+
+    #[test]
     fn each_check_reaches_the_same_fixed_point() {
         let d = two_counters(false, false);
         let mut c = good(&d);
@@ -2437,6 +2645,9 @@ mod tests {
             stopped: None,
             log: Vec::new(),
             work: 0,
+            dropped: Vec::new(),
+            raw_drops: Vec::new(),
+            exhausted_now: Vec::new(),
         };
         match fixed_point(
             aig, rails, first, candidates, &run, check, false, None, &mut out,

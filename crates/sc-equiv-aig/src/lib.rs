@@ -15,7 +15,7 @@ pub use trace::{
     eval, read_trace, write_trace,
 };
 pub use vcd::write_vcd;
-pub use write::{Form, write};
+pub use write::{Form, file_vars, write};
 
 #[cfg(test)]
 mod testutil {

@@ -74,6 +74,13 @@ impl Layout {
         self.root.join("facts.tsv")
     }
 
+    /// `equiv/drops.tsv`: the items the loops over the paired candidates dropped, with round
+    /// and cause, and the lemmas they kept, in literals of `model.aig`.
+    #[must_use]
+    pub fn drops(&self) -> PathBuf {
+        self.root.join("drops.tsv")
+    }
+
     /// `equiv/cert/model.aig`.
     #[must_use]
     pub fn model(&self) -> PathBuf {
