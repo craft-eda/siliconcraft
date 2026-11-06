@@ -9,6 +9,7 @@
 //! library set.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_db::library::{ArcKind, FnVar, Function, PinDirection, PinUse};
@@ -278,14 +279,22 @@ fn black_box_of<'b>(
         return Ok(None);
     }
     let at = location(ex, &md.span);
-    let value = |n: &str| md.params.iter().find(|p| p.name == n).map(|p| &p.value);
+    // Exact: every parameter of the module that the entry does not leave out is listed with
+    // its value, and the entry lists no parameter the module does not have.
+    let matches = |b: &BlackBox| {
+        let kept = md
+            .params
+            .iter()
+            .filter(|p| !b.ignore.contains(&p.name))
+            .count();
+        kept == b.parameters.len()
+            && b.parameters.iter().all(|(n, v)| {
+                !b.ignore.contains(n) && md.params.iter().any(|p| p.name == *n && p.value == *v)
+            })
+    };
     let mut cells: Vec<&str> = Vec::new();
     for (k, b) in black_boxes.iter().enumerate() {
-        if b.module == md.def
-            && b.parameters
-                .iter()
-                .all(|(n, v)| value(n).is_some_and(|x| x == v))
-        {
+        if b.module == md.def && matches(b) {
             if let Some(u) = used.get_mut(k) {
                 *u = true;
             }
@@ -837,6 +846,27 @@ impl Run<'_> {
                     p.name
                 )));
             };
+            // Bit k of the port binds to pin `p[k]`, which is the declared bit `k` only when
+            // every packed range runs down to 0 (`[n:0]`) and the ranges make up the width.
+            if let Some(crate::exchange::model::Type::Bits { packed, .. }) =
+                self.ex.types.get(v.ty as usize)
+                && !packed.is_empty()
+            {
+                let size: u64 = packed
+                    .iter()
+                    .map(|[l, r]| u64::from(l.abs_diff(*r)) + 1)
+                    .product();
+                if packed.iter().any(|[l, r]| *r != 0 || l < r) || size != u64::from(leaf.width) {
+                    let text = packed.iter().fold(String::new(), |mut t, [l, r]| {
+                        let _ = write!(t, "[{l}:{r}]");
+                        t
+                    });
+                    return Err(bad(format!(
+                        "port `{}` is declared {text}; the bits bind to the pins `{}[k]` only when every packed range runs down to 0",
+                        p.name, p.name
+                    )));
+                }
+            }
             ports.push((p.name.clone(), input, leaf.width));
         }
         if let Some(c) = self.cells.get(cell) {

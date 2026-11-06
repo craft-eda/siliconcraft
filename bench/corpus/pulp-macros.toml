@@ -31,6 +31,11 @@ halo_um = 2.0
 
 [[variant]]
 id = "cva6.default"
+# `SimInit` and `PrintSimCfg` set up a simulation model and `FPGAImplKey` picks an FPGA
+# primitive (`tc_sram` of tech_cells_generic); none changes the memory a view stands for. Every
+# other parameter of `tc_sram_blackbox` is listed, `ImplKey` too (the string "none" as slang
+# prints it), and the derived `AddrWidth` and `BeWidth`.
+ignore_parameters = ["SimInit", "PrintSimCfg", "FPGAImplKey"]
 
 # The instruction cache data arrays: 128 bits a line.
 [[variant.black_box]]
@@ -41,6 +46,9 @@ parameters = [
   "ByteWidth=32'd8",
   "NumPorts=32'd1",
   "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd16",
 ]
 
 [variant.black_box.view]
@@ -72,6 +80,9 @@ parameters = [
   "ByteWidth=32'd8",
   "NumPorts=32'd1",
   "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd6",
 ]
 
 [variant.black_box.view]
@@ -105,6 +116,9 @@ parameters = [
   "ByteWidth=32'd8",
   "NumPorts=32'd1",
   "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd64",
 ]
 force = true
 

@@ -17,7 +17,7 @@ use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
-    RTL0232, RTL0233, RTL0253, RTL0254, RTL0267, RTL0269, RTL0270, WIDTH_RULE,
+    RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -2647,15 +2647,27 @@ fn mem_top(ns: &[&str]) -> Exchange {
     ex
 }
 
-fn bb(module: &str, params: &[(&str, &str)], cell: &str) -> BlackBox {
+/// An entry that lists `params` and leaves out `ignore`.
+fn bbi(module: &str, params: &[(&str, &str)], ignore: &[&str], cell: &str) -> BlackBox {
     BlackBox {
         module: module.to_owned(),
         parameters: params
             .iter()
             .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
             .collect(),
+        ignore: ignore.iter().map(|n| (*n).to_owned()).collect(),
         cell: cell.to_owned(),
     }
+}
+
+/// An entry that lists `params` and leaves out `Key`, the non-functional parameter of `mem`.
+fn bb(module: &str, params: &[(&str, &str)], cell: &str) -> BlackBox {
+    bbi(module, params, &["Key"], cell)
+}
+
+/// An entry that matches every module of `mem`.
+fn bb_any(cell: &str) -> BlackBox {
+    bbi("mem", &[], &["N", "Key"], cell)
 }
 
 fn lower_bb(ex: &Exchange, bbs: &[BlackBox]) -> Result<Lowered, Vec<Diagnostic>> {
@@ -2670,9 +2682,9 @@ const MEM_TEXT: &str = "sc.word 1\nlibrary \"MEM\" {\n  %0 = input \"A\" : i2\n 
 
 #[test]
 fn a_black_box_is_an_instance_of_its_cell() {
-    // Two modules of `mem` match the entry (it lists `N` only, so `Key` may be anything): both
-    // are the library module `MEM` with the ports of the RTL, each of its width, and no Word
-    // module of `mem` is made.
+    // Two modules of `mem` match the entry (it lists `N` and leaves out `Key`, so `Key` may be
+    // anything): both are the library module `MEM` with the ports of the RTL, each of its width,
+    // and no Word module of `mem` is made.
     let ex = mem_top(&["4", "4"]);
     let l = lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(text(&l), MEM_TEXT);
@@ -2765,13 +2777,13 @@ fn a_port_that_does_not_fit_the_cell_is_rtl0267() {
         ),
     ];
     for (cell, want) in cases {
-        let d = lower_bb(&mem_top(&["4"]), &[bb("mem", &[], cell)]).unwrap_err();
+        let d = lower_bb(&mem_top(&["4"]), &[bb_any(cell)]).unwrap_err();
         let d = of(&d, &RTL0267);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].message, want);
     }
     // A cell input that no port reaches: `MEMX` is `MEM` with one more input `WE`.
-    let d = lower_bb(&mem_top(&["4"]), &[bb("mem", &[], "MEMX")]).unwrap_err();
+    let d = lower_bb(&mem_top(&["4"]), &[bb_any("MEMX")]).unwrap_err();
     let d = of(&d, &RTL0267);
     assert_eq!(d.len(), 1);
     assert_eq!(
@@ -2781,7 +2793,7 @@ fn a_port_that_does_not_fit_the_cell_is_rtl0267() {
     // An output port on an input pin.
     let mut ex = mem_top(&["4"]);
     ex.modules[0].ports[2].dir = crate::exchange::model::PortDir::Out;
-    let d = lower_bb(&ex, &[bb("mem", &[], "MEM")]).unwrap_err();
+    let d = lower_bb(&ex, &[bb_any("MEM")]).unwrap_err();
     let d = of(&d, &RTL0267);
     assert_eq!(d.len(), 1);
     assert_eq!(
@@ -2794,7 +2806,7 @@ fn a_port_that_does_not_fit_the_cell_is_rtl0267() {
 fn a_black_box_top_is_rtl0269_and_two_cells_are_rtl0270() {
     let mut ex = mem_top(&["4"]);
     ex.top = vec![0, 1];
-    let d = lower_bb(&ex, &[bb("mem", &[], "MEM")]).unwrap_err();
+    let d = lower_bb(&ex, &[bb_any("MEM")]).unwrap_err();
     let d = of(&d, &RTL0269);
     assert_eq!(d.len(), 1);
     assert_eq!(
@@ -2803,7 +2815,7 @@ fn a_black_box_top_is_rtl0269_and_two_cells_are_rtl0270() {
     );
     let d = lower_bb(
         &mem_top(&["4"]),
-        &[bb("mem", &[("N", "4")], "MEM"), bb("mem", &[], "MEMX")],
+        &[bb("mem", &[("N", "4")], "MEM"), bb_any("MEMX")],
     )
     .unwrap_err();
     let d = of(&d, &RTL0270);
@@ -2817,8 +2829,67 @@ fn a_black_box_top_is_rtl0269_and_two_cells_are_rtl0270() {
         &mem_top(&["4"]),
         &[
             bb("mem", &[("N", "4")], "MEM"),
-            bb("mem", &[("Key", "\"none\"")], "MEM"),
+            bbi("mem", &[("Key", "\"none\"")], &["N"], "MEM"),
         ],
     );
     assert!(l.is_ok(), "{l:#?}");
+}
+
+#[test]
+fn an_entry_matches_every_parameter_it_does_not_leave_out() {
+    let ex = mem_top(&["4"]);
+    let rtl0266 = |d: &[Diagnostic]| of(d, &RTL0266).len();
+    // `Key` is neither listed nor left out: no match, whatever `N` is.
+    let d = lower_bb(&ex, &[bbi("mem", &[("N", "4")], &[], "MEM")]).unwrap_err();
+    assert_eq!(rtl0266(&d), 1, "{d:#?}");
+    // Listing it, or leaving it out by name, matches.
+    let all = bbi("mem", &[("N", "4"), ("Key", "\"none\"")], &[], "MEM");
+    assert!(lower_bb(&ex, &[all]).is_ok());
+    assert!(lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).is_ok());
+    // A listed value that differs, or a parameter that the module does not have, does not.
+    let other = bbi("mem", &[("N", "4"), ("Key", "\"fast\"")], &[], "MEM");
+    assert_eq!(rtl0266(&lower_bb(&ex, &[other]).unwrap_err()), 1);
+    let extra = bb("mem", &[("N", "4"), ("Latency", "1")], "MEM");
+    assert_eq!(rtl0266(&lower_bb(&ex, &[extra]).unwrap_err()), 1);
+}
+
+/// `mem_top` with the type of port `port` of `mem` declared with the packed dimensions `dims`.
+fn mem_with_range(port: usize, dims: &[[i32; 2]]) -> Exchange {
+    let mut ex = mem_top(&["4"]);
+    let var = ex.modules[0].ports[port].var as usize;
+    let crate::exchange::model::Type::Bits { width, .. } =
+        ex.types[ex.modules[0].vars[var].ty as usize].clone()
+    else {
+        panic!("a packed port");
+    };
+    ex.types.push(crate::exchange::model::Type::Bits {
+        width,
+        signed: false,
+        four_state: false,
+        packed: dims.to_vec(),
+    });
+    ex.modules[0].vars[var].ty = u32::try_from(ex.types.len() - 1).unwrap();
+    ex
+}
+
+#[test]
+fn a_black_box_port_must_run_down_to_bit_0() {
+    // `[1:0]`, one dimension of one element above it, and no declared range bind bit k of the
+    // port to pin `p[k]`.
+    for dims in [&[[1, 0]][..], &[[0, 0], [1, 0]][..], &[][..]] {
+        let l = lower_bb(&mem_with_range(3, dims), &[bb_any("MEM")]);
+        assert!(l.is_ok(), "{dims:?}: {l:#?}");
+    }
+    // `[0:1]` would bind `Q[1]` to `Q[0]`, `[2:1]` every bit one place down: both refused.
+    for (dims, text) in [([[0, 1]], "[0:1]"), ([[2, 1]], "[2:1]")] {
+        let d = lower_bb(&mem_with_range(3, &dims), &[bb_any("MEM")]).unwrap_err();
+        let d = of(&d, &RTL0267);
+        assert_eq!(d.len(), 1, "{dims:?}");
+        assert_eq!(
+            d[0].message,
+            format!(
+                "black box `mem` as cell `MEM`: port `Q` is declared {text}; the bits bind to the pins `Q[k]` only when every packed range runs down to 0"
+            )
+        );
+    }
 }

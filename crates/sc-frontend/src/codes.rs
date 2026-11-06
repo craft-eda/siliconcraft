@@ -352,9 +352,10 @@ pub const CODES: &[CodeInfo] = &[
         code: BLACK_BOX_ENTRY,
         summary: "black-box entry is malformed",
         explanation: "An entry of `black_boxes` of `synth.elaborate` has a module name that is \
-                      not an identifier, an empty cell name, or a parameter that is not \
-                      written `NAME=VALUE` with an identifier as the name. The message names \
-                      the entry. Severity: error.",
+                      not an identifier, an empty cell name, a parameter that is not written \
+                      `NAME=VALUE` with an identifier as the name, a parameter name twice in \
+                      `parameters` or `ignore`, or a name in both. The message names the \
+                      entry. Severity: error.",
     },
     CodeInfo {
         code: PARAM_OVERRIDE,
@@ -892,12 +893,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0266,
         summary: "black-box module matches no entry",
-        explanation: "The `black_boxes` of `synth.elaborate` name this module definition, so each of its modules must be an instance of a library cell, but no entry has the parameter values of this module. An entry matches a module when the definition is its `module` and every parameter it lists has the value that slang gives, as text. The message names the module and lists all of its parameter values. Add an entry for these values, or remove the definition from `black_boxes`. Severity: error.",
+        explanation: "The `black_boxes` of `synth.elaborate` name this module definition, so each of its modules must be an instance of a library cell, but no entry has the parameter values of this module. An entry matches a module when the definition is its `module`, every parameter of the module that the entry does not name in `ignore` is listed with the value that slang gives, as text, and the entry lists no parameter that the module does not have. The message names the module and lists all of its parameter values. Add an entry for these values, or remove the definition from `black_boxes`. Severity: error.",
     },
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]`. Each pin must exist, be a signal or clock pin and have the direction of the port; every signal input of the cell must be reached by a port; an inout port has no pin; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]`, so every packed range of the port must run down to 0 (`[n:0]`) and the ranges must make up its width. Each pin must exist, be a signal or clock pin and have the direction of the port; every signal input of the cell must be reached by a port; an inout port has no pin; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,

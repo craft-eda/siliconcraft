@@ -70,11 +70,11 @@ pub fn verify(ir: &BitIr, dp_regions: &DpRegionTable) -> Report {
 }
 
 /// [`verify`] with the library set of the fixed cells. With it, an output of a fixed cell reads
-/// only the inputs of its combinational arcs that do not end in the storage of the cell (the
-/// pins of a `next_state` function), the rule by which the frontend gives a library output its
-/// dependencies; a cell with only clocked arcs, such as a memory, reads none, so a path from
-/// its output back to its input is no loop. Without it, and for a cell the set does not have,
-/// an output reads every input.
+/// the pins of its function and three-state function and the `from` pins of its combinational
+/// arcs (`master_comb`); an output with no function and only clocked arcs, such as the output of
+/// a memory, reads none, so a path from it back to an input of the cell is no loop. Without the
+/// set, for a cell the set does not have and for a master without Liberty data, an output reads
+/// every input.
 #[must_use]
 pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>) -> Report {
     let mut v = Verifier::new(ir);
@@ -169,37 +169,42 @@ struct Verifier<'a> {
     comb: BTreeMap<u32, Vec<Vec<u16>>>,
 }
 
-/// The pins that a combinational arc of `master` reads, per pin, without the arcs from a pin
-/// of the storage.
-fn master_comb(master: &Master) -> Vec<Vec<u16>> {
-    let storage: BTreeSet<u16> = master
-        .seq
-        .iter()
-        .filter_map(|q| q.next_state.as_ref())
-        .flat_map(|f| {
-            let vars: &[FnVar] = match f {
-                Function::TruthTable { vars, .. } => vars,
-                Function::Aig(aig) => &aig.vars,
-            };
-            vars.iter()
-                .filter_map(|v| match v {
-                    FnVar::Pin(p) => Some(*p),
-                    FnVar::State(_) => None,
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let mut out = vec![Vec::new(); master.pins.len()];
-    for a in &master.arcs {
-        if a.kind == ArcKind::Combinational
-            && !storage.contains(&a.from)
-            && let Some(list) = out.get_mut(usize::from(a.to))
-            && !list.contains(&a.from)
-        {
-            list.push(a.from);
+/// The pins of a function.
+fn function_pins(f: &Function) -> impl Iterator<Item = u16> + '_ {
+    let vars: &[FnVar] = match f {
+        Function::TruthTable { vars, .. } => vars,
+        Function::Aig(aig) => &aig.vars,
+    };
+    vars.iter().filter_map(|v| match v {
+        FnVar::Pin(p) => Some(*p),
+        FnVar::State(_) => None,
+    })
+}
+
+/// The pins that each pin of `master` reads without a clock: the pins of its `function` and of
+/// its `three_state` function, and the `from` pin of every combinational arc to it, whether or
+/// not that pin also feeds the storage (a memory that reads asynchronously). An output with no
+/// function reads the pins of its combinational arcs only, so a memory whose outputs have
+/// clocked arcs only reads none. `None` for a master without Liberty data, whose outputs then
+/// read every input.
+fn master_comb(master: &Master) -> Option<Vec<Vec<u16>>> {
+    if !master.has_liberty {
+        return None;
+    }
+    let mut out: Vec<BTreeSet<u16>> = vec![BTreeSet::new(); master.pins.len()];
+    for (k, pin) in master.pins.iter().enumerate() {
+        for f in pin.function.iter().chain(&pin.three_state) {
+            out[k].extend(function_pins(f));
         }
     }
-    out
+    for a in &master.arcs {
+        if a.kind == ArcKind::Combinational
+            && let Some(set) = out.get_mut(usize::from(a.to))
+        {
+            set.insert(a.from);
+        }
+    }
+    Some(out.into_iter().map(|s| s.into_iter().collect()).collect())
 }
 
 /// [`master_comb`] of the library cell of every fixed cell row that `libs` has.
@@ -213,7 +218,9 @@ fn comb_inputs(ir: &BitIr, libs: &LibSet) -> BTreeMap<u32, Vec<Vec<u16>>> {
         if out.contains_key(&id) || id >= libs.cell_count() {
             continue;
         }
-        out.insert(id, master_comb(libs.master(LibCellId::new(id))));
+        if let Some(comb) = master_comb(libs.master(LibCellId::new(id))) {
+            out.insert(id, comb);
+        }
     }
     out
 }

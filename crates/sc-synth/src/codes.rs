@@ -38,6 +38,8 @@ pub const SYN0109: Code = Code::error("SYN0109");
 pub const SYN0110: Code = Code::error("SYN0110");
 /// A library module has a port that the cell has no pin for.
 pub const SYN0111: Code = Code::error("SYN0111");
+// `SYN0112` (a port of a library module wider than one bit) is retired and never reused: a
+// port of several bits binds to the bit pins of the cell, and a missing pin is `SYN0111`.
 /// The controls taken from the data of a register are not exact.
 pub const SYN0114: Code = Code::error("SYN0114");
 /// A register keeps its multiplexers: the check of its controls did not finish.

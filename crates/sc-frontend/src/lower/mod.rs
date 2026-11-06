@@ -74,15 +74,20 @@ pub struct LowerOptions {
 }
 
 /// A module definition of the RTL that stands for a library cell: each module of definition
-/// `module` whose parameters have the values of `parameters` is not lowered, and its instances
-/// are instances of the library cell `cell` (`module::black_box_module` has the port rule).
+/// `module` whose parameters are exactly `parameters`, apart from those named in `ignore`, is
+/// not lowered, and its instances are instances of the library cell `cell`
+/// (`module::black_box_module` has the port rule).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlackBox {
     /// The name of the module definition.
     pub module: String,
-    /// Parameter names and values, as the text that slang gives for the value. Only these
-    /// parameters are compared; the others may have any value.
+    /// Parameter names and values, as the text that slang gives for the value. A module
+    /// matches when it has each of them with that value and no other parameter outside
+    /// `ignore`.
     pub parameters: Vec<(String, String)>,
+    /// The parameters that do not change what the cell is (a simulation setting), which a
+    /// module may have with any value.
+    pub ignore: Vec<String>,
     /// The library cell.
     pub cell: String,
 }

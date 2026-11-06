@@ -58,6 +58,11 @@ pub(crate) struct KitMacros {
 pub(crate) struct VariantMacros {
     /// `design.variant`.
     pub id: String,
+    /// The parameters of the black-box modules that do not change what a memory is
+    /// (simulation settings), left out of the match; every other parameter is listed by each
+    /// entry.
+    #[serde(default)]
+    pub ignore_parameters: Vec<String>,
     /// One entry per parameter set.
     pub black_box: Vec<BlackBoxEntry>,
 }
@@ -227,6 +232,7 @@ fn black_boxes_param(v: &VariantMacros) -> serde_json::Value {
                 serde_json::json!({
                     "module": b.module,
                     "parameters": b.parameters,
+                    "ignore": v.ignore_parameters,
                     "cell": b.view.name,
                 })
             })
@@ -255,6 +261,7 @@ halo_um = 10.0
 
 [[variant]]
 id = "a.b"
+ignore_parameters = ["Sim"]
 [[variant.black_box]]
 module = "m"
 parameters = ["N=4"]
@@ -274,7 +281,9 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
         assert!(!d.has_views("a.c"));
         assert_eq!(
             black_boxes_param(&d.variant[0]),
-            serde_json::json!([{"module": "m", "parameters": ["N=4"], "cell": "v4"}])
+            serde_json::json!([
+                {"module": "m", "parameters": ["N=4"], "ignore": ["Sim"], "cell": "v4"}
+            ])
         );
     }
 
