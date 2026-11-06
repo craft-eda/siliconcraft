@@ -37,7 +37,7 @@ The corpus is the caller of the step, so its kit data in `bench/reference/synth.
 | sky130 | `met2`, `met4` | `met3` | The grid has `met4` straps over the core only; it extends only its `met5` straps to the die boundary (`-pins {met5}`), on the left and right edges, and `met5` has five times the pitch of `met3`. `met1` carries the cell rails and pins. |
 | ASAP7 | `M5`, `M7` | `M4` | The grid has `M5` straps over the core only and extends its `M6` straps to the die boundary (`-pins {M6}`); `M2` carries the cell rails; `M8` is above the routing layers (`MAX_ROUTING_LAYER ?= M7`). |
 
-With `met4` (pitch 0.92 um, against 0.46 um on `met2`) the bottom and top edges of sky130 hold half as many slots again, which gives cva6.default about 10300 slots on the same die.
+With `met4` (pitch 0.92 um, against 0.46 um on `met2`) the bottom and top edges of sky130 hold half as many slots again, which gives cva6.default about 10300 slots on the same die. Measured with `bench corpus` on sky130 (8 threads, a shared host): cva6.default runs through synthesis again, with 0 transition and 64 capacitance violations on the trial placement after `opt.buffer` and 64 `OPT0024` (all on fixed port boundaries); serial_link.default through `bench corpus pnr` has an HPWL after detailed placement of 302.58M DBU with `met2` alone on the bottom and top edges and 294.06M DBU with `met2` and `met4` (-2.8%).
 
 ## Provenance of the choices
 
