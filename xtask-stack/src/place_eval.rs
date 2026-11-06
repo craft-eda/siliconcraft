@@ -2046,7 +2046,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     // files for `OpenROAD`, their areas for the counts.
     let mut macro_lefs = Vec::new();
     if let Some(dir) = &o.macros {
-        let (sclibs, lefs, libs) = macro_views(dir)?;
+        // Absolute: the scoring runs in its own folder.
+        let dir = std::path::absolute(dir)
+            .with_context(|| format!("cannot resolve {}", dir.display()))?;
+        let (sclibs, lefs, libs) = macro_views(&dir)?;
         kit.sclibs.extend(sclibs);
         kit.libertys.extend(libs);
         macro_lefs = lefs;

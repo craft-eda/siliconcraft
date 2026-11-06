@@ -98,6 +98,12 @@ pub struct PinNames {
     /// no timing arc: inputs of the instances that the memory does not use, such as a reset.
     #[serde(default)]
     pub extra_inputs: Vec<String>,
+    /// The power pin (`vccd1`).
+    #[serde(default)]
+    pub power: Option<String>,
+    /// The ground pin (`vssd1`).
+    #[serde(default)]
+    pub ground: Option<String>,
 }
 
 /// The write mask lanes: `bits / write_mask` rounded up, 0 without a write mask.
@@ -119,6 +125,8 @@ struct Names {
     dout: String,
     wmask: String,
     extra_inputs: Vec<String>,
+    power: String,
+    ground: String,
 }
 
 impl Names {
@@ -133,6 +141,8 @@ impl Names {
                 dout: p.dout.clone(),
                 wmask: p.wmask.clone().unwrap_or_default(),
                 extra_inputs: p.extra_inputs.clone(),
+                power: p.power.clone().unwrap_or_else(|| "vccd1".to_owned()),
+                ground: p.ground.clone().unwrap_or_else(|| "vssd1".to_owned()),
             },
             None => Names {
                 clk: "clk0".to_owned(),
@@ -143,6 +153,8 @@ impl Names {
                 dout: "dout0".to_owned(),
                 wmask: "wmask0".to_owned(),
                 extra_inputs: Vec::new(),
+                power: "vccd1".to_owned(),
+                ground: "vssd1".to_owned(),
             },
         }
     }
@@ -295,6 +307,8 @@ fn check_pin_names(spec: &MacroSpec) -> Result<()> {
         ];
         all.extend(pn.wmask.as_deref());
         all.extend(pn.extra_inputs.iter().map(String::as_str));
+        all.extend(pn.power.as_deref());
+        all.extend(pn.ground.as_deref());
         for name in &all {
             if !is_identifier(name) {
                 bail!("{n}: pin name `{name}` is not an identifier");
@@ -573,7 +587,7 @@ fn content_hash(spec: &MacroSpec, mux: u32, ports: &str) -> String {
     if let Some(p) = &spec.pin_names {
         h.update(
             format!(
-                "|{}|{}|{}|{}|{}|{}|{}|{}",
+                "|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 p.clk,
                 p.select,
                 p.write_enable,
@@ -581,7 +595,9 @@ fn content_hash(spec: &MacroSpec, mux: u32, ports: &str) -> String {
                 p.din,
                 p.dout,
                 p.wmask.as_deref().unwrap_or(""),
-                p.extra_inputs.join(",")
+                p.extra_inputs.join(","),
+                p.power.as_deref().unwrap_or(""),
+                p.ground.as_deref().unwrap_or("")
             )
             .as_bytes(),
         );
@@ -697,7 +713,8 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
         s.push_str("    END\n");
         let _ = writeln!(s, "  END {}", p.name);
     }
-    // The supply rings: vssd1 outside, vccd1 inside, on met3 and met4 like the OpenRAM macros.
+    // The supply rings: ground outside, power inside, on met3 and met4 like the OpenRAM macros.
+    let names = Names::of(spec);
     let ring = |name: &str, usage: &str, outer: i64, wd: i64| {
         let (a, b) = (outer, outer + wd);
         let mut r = String::new();
@@ -725,8 +742,8 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
         let _ = writeln!(r, "  END {name}");
         r
     };
-    s.push_str(&ring("vccd1", "POWER", 4760, 1740));
-    s.push_str(&ring("vssd1", "GROUND", 1360, 1740));
+    s.push_str(&ring(&names.power, "POWER", 4760, 1740));
+    s.push_str(&ring(&names.ground, "GROUND", 1360, 1740));
     // Blockages: met1 and met2 over the macro, met3 and met4 inside the rings and pins.
     s.push_str("  OBS\n");
     let obs = |layer: &str, inset: i64| {
@@ -887,11 +904,12 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
     o.attr("dont_use", "true");
     o.attr("interface_timing", "true");
     o.attr("cell_leakage_power", &dec(n.leakage, 6));
-    o.open("pg_pin (vccd1)");
+    let names = Names::of(spec);
+    o.open(&format!("pg_pin ({})", names.power));
     o.attr("voltage_name", "VCCD1");
     o.attr("pg_type", "primary_power");
     o.close();
-    o.open("pg_pin (vssd1)");
+    o.open(&format!("pg_pin ({})", names.ground));
     o.attr("voltage_name", "VSSD1");
     o.attr("pg_type", "primary_ground");
     o.close();
@@ -1027,7 +1045,28 @@ mod tests {
             dout: "rdata_o".to_owned(),
             wmask: Some("be_i".to_owned()),
             extra_inputs: vec!["rst_ni".to_owned()],
+            power: None,
+            ground: None,
         }
+    }
+
+    #[test]
+    fn supply_pin_names_rename_the_rings_and_the_pg_pins() {
+        let p = Profile::builtin();
+        let mut s = spec(256, 32);
+        s.ports = Ports::OneRw;
+        let mut n = tc_names();
+        n.power = Some("VPWR".to_owned());
+        n.ground = Some("VGND".to_owned());
+        s.pin_names = Some(n);
+        let v = generate(&s, &p, &tech(), false).unwrap();
+        assert!(v.lef.contains("PIN VPWR") && v.lef.contains("PIN VGND"));
+        assert!(v.lib.contains("pg_pin (VPWR)") && v.lib.contains("pg_pin (VGND)"));
+        assert!(!v.lef.contains("vccd1") && !v.lib.contains("vssd1"));
+        // Without them the OpenRAM names stay.
+        s.pin_names = Some(tc_names());
+        let v = generate(&s, &p, &tech(), false).unwrap();
+        assert!(v.lef.contains("PIN vccd1") && v.lib.contains("pg_pin (vssd1)"));
     }
 
     #[test]

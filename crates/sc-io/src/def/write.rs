@@ -193,6 +193,22 @@ pub fn net_name(d: &Design, n: NetId) -> Result<String, Diagnostic> {
     let t = &d.nets;
     bit_name(d.name(*t.name.get(n.raw())), t.bit_of(n), "net", Pos::Net)
 }
+/// The name of a master pin in a component connection. A pin `base[n]` is a bit of a bus of the
+/// master, as the LEF names it with `BUSBITCHARS "[]"`, so the bit is written as a bus bit:
+/// `base` escaped, `[n]` as it is. A reader that matches the pin of the LEF gets the same name;
+/// an escaped `\[n\]` names a scalar with brackets, which the master does not have.
+fn master_pin(name: &str) -> R<String> {
+    if let Some(open) = name.rfind('[')
+        && let Some(digits) = name[open + 1..].strip_suffix(']')
+        && open > 0
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        let base = escape(&name[..open], "pin", Pos::Plain)?;
+        return Ok(format!("{base}[{digits}]"));
+    }
+    escape(name, "pin", Pos::Plain)
+}
 
 /// A name with an optional bus bit: `name[bit]`.
 fn bit_name(name: &str, bit: Option<i32>, what: &str, pos: Pos) -> R<String> {
@@ -849,7 +865,7 @@ impl Writer<'_> {
             for p in conns {
                 let inst = d.pins.inst.get(p.raw()).raw();
                 let comp = escape(self.inst_name(inst), "component", Pos::Comp)?;
-                let pin = escape(d.name(*d.pins.port.get(p.raw())), "pin", Pos::Plain)?;
+                let pin = master_pin(d.name(*d.pins.port.get(p.raw())))?;
                 let _ = write!(line, " ( {comp} {pin} )");
             }
             for p in &ports[n as usize] {
@@ -1178,6 +1194,17 @@ END DESIGN
 
     fn assert_same(a: &Db, b: &Db, text: &str) {
         assert!(design(a).content_eq(&design(b)), "{text}");
+    }
+
+    #[test]
+    fn a_bus_bit_of_a_master_pin_is_written_as_a_bus_bit() {
+        assert_eq!(master_pin("wdata_i[111]").unwrap(), "wdata_i[111]");
+        assert_eq!(master_pin("A").unwrap(), "A");
+        // The base keeps its escapes; brackets that are no bus bit are escaped.
+        assert_eq!(master_pin("a[1][2]").unwrap(), "a\\[1\\][2]");
+        assert_eq!(master_pin("a[x]").unwrap(), "a\\[x\\]");
+        assert_eq!(master_pin("a[]").unwrap(), "a\\[\\]");
+        assert_eq!(master_pin("[3]").unwrap(), "\\[3\\]");
     }
 
     #[test]
