@@ -71,6 +71,7 @@ fn overlay_at(db: &Db, at: impl Fn(i32) -> Point) -> PlacementOverlay {
                 lo: Point { x: -100, y: -100 },
                 hi: Point { x: 100, y: 100 },
             },
+            layer: None,
         })
         .collect();
     let mut o = PlacementOverlay::new(r, r, Vec::new(), io, d.insts.len() as usize, d.generation);

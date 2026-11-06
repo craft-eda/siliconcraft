@@ -238,6 +238,9 @@ pub(crate) struct Options {
     pub stage_c: StageC,
     /// Knobs for the steps (`--set NAME=VALUE`); a run with them is not recorded.
     pub extra_sets: Vec<String>,
+    /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
+    /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
+    pub signoff: bool,
 }
 
 impl Options {
@@ -625,9 +628,20 @@ fn step_status(m: &Measured, log: &str) -> Status {
     }
 }
 
+/// The folder of a variant that holds its sign-off files (`--signoff`): `design.def` (the trial
+/// placement `opt.buffer` ends on), `netlist.v` (the netlist of the flow) and `design.sdc` (the
+/// constraint file the flow read). `clean` keeps it.
+pub(crate) const SIGNOFF_DIR: &str = "signoff";
+
 /// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
-/// (`synth.map` requires the fact `constraints`).
-fn back_steps(sdc: &Path, equiv: Option<(&str, &[PathBuf])>, mode: StageC) -> Result<String> {
+/// (`synth.map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
+/// placement to `SIGNOFF_DIR/design.def`.
+fn back_steps(
+    sdc: &Path,
+    equiv: Option<(&str, &[PathBuf])>,
+    mode: StageC,
+    signoff: bool,
+) -> Result<String> {
     let mut text = String::new();
     for (path, command, from) in BACK_STEPS {
         if !runs_in(mode, from) {
@@ -635,6 +649,8 @@ fn back_steps(sdc: &Path, equiv: Option<(&str, &[PathBuf])>, mode: StageC) -> Re
         }
         let params = if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "opt.buffer" && signoff {
+            serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
         } else if command == "io.read_sdc" {
             serde_json::json!({"files": [sdc.to_string_lossy()]})
         } else {
@@ -1483,7 +1499,14 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     } else {
         sdc
     };
-    let flow = flow_text(&job, env.sclibs, &back_steps(&sdc, equiv, env.o.stage_c)?)?;
+    if env.o.signoff {
+        std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
+    }
+    let flow = flow_text(
+        &job,
+        env.sclibs,
+        &back_steps(&sdc, equiv, env.o.stage_c, env.o.signoff)?,
+    )?;
     std::fs::write(work.join("flow.toml"), flow)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     Ok((work, sets))
@@ -1544,7 +1567,31 @@ fn read_equiv(env: &Env, work: &Path) -> Option<EquivRow> {
         .and_then(|t| equiv_row(&t).ok())
 }
 
-/// The checkpoints and the netlist are large; the logs stay.
+/// Copies the netlist of the flow and the constraint file it read (`stage-c.sdc` when the kit
+/// has a reference cell, else the file of the package) next to the trial placement in
+/// `SIGNOFF_DIR`, before `clean` deletes `out/`. A file the flow did not write is left out and
+/// named on the output.
+fn keep_signoff(env: &Env, v: &Variant, work: &Path) {
+    let dir = work.join(SIGNOFF_DIR);
+    let sdc = if env.stage_c_kit.reference.is_some() {
+        work.join("stage-c.sdc")
+    } else {
+        variant_sdc(env, v)
+    };
+    for (from, to) in [
+        (work.join("out/netlist.v"), "netlist.v"),
+        (sdc, "design.sdc"),
+    ] {
+        if let Err(e) = std::fs::copy(&from, dir.join(to)) {
+            println!("{}: no {SIGNOFF_DIR}/{to}: {e}", v.id);
+        }
+    }
+    if !dir.join("design.def").is_file() {
+        println!("{}: no {SIGNOFF_DIR}/design.def", v.id);
+    }
+}
+
+/// The checkpoints and the netlist are large; the logs and `SIGNOFF_DIR` stay.
 fn clean(work: &Path) {
     for entry in std::fs::read_dir(work).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
@@ -1630,6 +1677,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
     };
     let equiv = read_equiv(env, &work);
+    if env.o.signoff {
+        keep_signoff(env, v, &work);
+    }
     clean(&work);
     let sum: Option<&Totals> = totals.as_ref();
     // The totals are those of the synthesis flow: the timing steps are not part of them, so the
@@ -1730,6 +1780,12 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
+    if o.signoff && (o.record || o.stage_c != StageC::Full) {
+        bail!(
+            "--signoff needs --stage-c full and no --record: writing the files is part of the \
+             measured buffer step"
+        );
     }
     if o.record && o.stage_c != StageC::Full {
         bail!(
@@ -2208,6 +2264,7 @@ mod tests {
             stage_c: StageC::Off,
             threads: 8,
             extra_sets: Vec::new(),
+            signoff: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2327,6 +2384,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Off,
             threads: 8,
             extra_sets: Vec::new(),
+            signoff: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2446,6 +2504,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Full,
             threads: 8,
             extra_sets: vec!["opt.buffer.punch=false".into()],
+            signoff: false,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -2471,6 +2530,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Full,
             threads: 8,
             extra_sets: vec!["run.threads=2".into()],
+            signoff: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -2512,7 +2572,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             flow_text(
                 &job,
                 &[PathBuf::from("/l.sclib")],
-                &back_steps(Path::new("/c.sdc"), None, m).unwrap(),
+                &back_steps(Path::new("/c.sdc"), None, m, false).unwrap(),
             )
             .unwrap()
         };
@@ -2523,6 +2583,20 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
         assert!(!text(StageC::Uniquify).contains("opt.buffer"));
         assert!(text(StageC::Uniquify).contains("design.uniquify"));
+        // `--signoff`: `opt.buffer` writes the trial placement into the sign-off folder.
+        assert!(!full.contains("def_out"), "{full}");
+        let signoff = flow_text(
+            &job,
+            &[PathBuf::from("/l.sclib")],
+            &back_steps(Path::new("/c.sdc"), None, StageC::Full, true).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            signoff.contains(
+                "command = \"opt.buffer\"\nparams = { def_out = \"signoff/design.def\" }"
+            ),
+            "{signoff}"
+        );
         assert!(!text(StageC::Off).contains("design.uniquify"));
         // The steps that the row reads print their output.
         assert_eq!(OUTPUT_STEPS, ["drc_before", "buffer", "drc_after"]);
@@ -2637,7 +2711,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let text = flow_text(
             &job,
             &[PathBuf::from("/l.sclib")],
-            &back_steps(Path::new("/c.sdc"), None, StageC::Full).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None, StageC::Full, false).unwrap(),
         )
         .unwrap();
         let paths: Vec<&str> = text
@@ -2652,6 +2726,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             Path::new("/c.sdc"),
             Some(("t", &[PathBuf::from("/hd.lib")][..])),
             StageC::Full,
+            false,
         )
         .unwrap();
         let text = flow_text(&job, &[PathBuf::from("/l.sclib")], &with).unwrap();
@@ -2842,6 +2917,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Off,
             threads: 8,
             extra_sets: Vec::new(),
+            signoff: false,
         };
         let areas = BTreeMap::new();
         let env = Env {

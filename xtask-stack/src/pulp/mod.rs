@@ -15,6 +15,7 @@ pub(crate) mod pnr;
 pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
+pub(crate) mod signoff;
 pub(crate) mod slang_args;
 pub(crate) mod stage_c;
 pub(crate) mod synth;
@@ -140,6 +141,12 @@ pub enum Action {
         /// the harness. For experiments: the result is not recorded (`--record` is refused).
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// Keep the sign-off files of each variant in `signoff/` of its folder: the trial
+        /// placement `opt.buffer` ends on as DEF (`def_out`), the netlist and the constraint
+        /// file the flow read. Needs `--stage-c full`; refused with `--record`, because the file
+        /// is written inside the measured buffer step.
+        #[arg(long)]
+        signoff: bool,
     },
     /// Takes each `pnr` variant (an SDC and no memory macro) through the synthesis flow of
     /// `synth` (full stage C), then `floorplan.init` (utilisation 0.5, the corpus value),
@@ -210,6 +217,23 @@ pub enum Action {
         /// A knob for the steps of the flow, `NAME=VALUE`, as for `pnr`.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+    },
+    /// Checks with `OpenROAD` (`nix develop .#ref`) that the sign-off files of a variant
+    /// (`netlist.v` and `design.def` in `--dir`, as `synth --signoff` keeps them) link: every
+    /// instance of `link_design` is a component of the DEF, placed at its location and
+    /// orientation after `read_def`, and no component is left over. sky130 only. Writes the
+    /// script, the log and the instance dump to `--dir`.
+    SignoffLink {
+        /// The folder with `netlist.v` and `design.def`.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The top module.
+        #[arg(long)]
+        top: String,
+        /// A LEF file read after the cell LEF files, such as the view of a black box;
+        /// repeatable.
+        #[arg(long)]
+        lef: Vec<PathBuf>,
     },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
@@ -321,6 +345,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             stage_c,
             threads,
             set,
+            signoff,
         } => synth::run(
             root,
             &synth::Options {
@@ -349,6 +374,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stage_c: *stage_c,
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 extra_sets: set.clone(),
+                signoff: *signoff,
             },
         )
         .map(|_| ()),
@@ -406,6 +432,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             },
         )
         .map(|_| ()),
+        Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
         Action::Profile {
             variant,
             to,

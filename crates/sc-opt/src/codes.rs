@@ -70,6 +70,12 @@ pub const LEFT_GAIN: Code = Code::warning("OPT0033");
 pub const LEFT_NO_MOVE: Code = Code::note("OPT0034");
 /// An input port drives its net through a new buffer at the port.
 pub const PORT_BUFFER: Code = Code::note("OPT0035");
+/// The trial placement file is asked for with the logical topology.
+pub const TRIAL_DEF_LOGICAL: Code = Code::error("OPT0036");
+/// The trial placement file is asked for on a design with a floorplan or placement.
+pub const TRIAL_DEF_PLACED: Code = Code::error("OPT0037");
+/// A cell of the trial placement file has no trial place.
+pub const TRIAL_DEF_UNPLACED: Code = Code::error("OPT0038");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -262,6 +268,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The repair put one buffer at a top-level input port whose net violates a design rule and has no tree left to try: the port keeps the buffer input and what cannot move (other ports bound to the net, pins that close a cycle), and the pins of the top module on the net move to the buffer output. The buffer is the smallest of the buffer list whose stage meets its limits and whose input the drive of the port meets, else the largest. The message names the net, the port, the buffer cell, the pins that moved and the loads of the port and the buffer by the stage estimate. Severity: note.",
     },
     CodeInfo {
+        code: TRIAL_DEF_LOGICAL,
+        summary: "trial placement file without a trial placement",
+        explanation: "`opt.buffer` was given `def_out` with `opt.buffer.topology = logical`, which runs no trial placement, so there is no placement to write. The command does nothing. Severity: error.",
+    },
+    CodeInfo {
+        code: TRIAL_DEF_PLACED,
+        summary: "trial placement file on a design with a floorplan",
+        explanation: "`opt.buffer` was given `def_out` on a design that already has a die, rows, tracks, I/O pins, blockages, regions, routing or a placed instance. The file holds the trial floorplan and placement only and would mix with them. The message names the first one found. The command does nothing. Severity: error.",
+    },
+    CodeInfo {
+        code: TRIAL_DEF_UNPLACED,
+        summary: "cell without a trial place",
+        explanation: "A cell of the flat design that the trial placement file of `opt.buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The command takes its changes back. Severity: error.",
+    },
+    CodeInfo {
         code: SKIP_SHAPE,
         summary: "net skipped: no usable shape",
         explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
@@ -303,6 +324,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 35);
+        assert_eq!(CODES.len(), 38);
     }
 }

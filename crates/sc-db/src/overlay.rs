@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, PortId};
+use sc_core::id::{InstId, LayerId, PortId};
 
 use crate::{Design, PlaceStatus};
 
@@ -47,6 +47,8 @@ pub struct OverlayPin {
     pub orient: Orient,
     /// The pin shape relative to `at`.
     pub shape: Rect,
+    /// The layer of the shape, if it has one.
+    pub layer: Option<LayerId>,
 }
 
 /// The place of one instance: its lower-left corner and orientation, as `Txn::place` takes them.
@@ -390,6 +392,7 @@ impl PlacementView for DesignPlacement<'_> {
             at: *d.io_pins.at.get(row),
             orient: *d.io_pins.orient.get(row),
             shape: *d.io_pins.shape.get(row),
+            layer: d.io_pins.layer_of(sc_core::id::IoPinId::new(row)),
         })
     }
 
@@ -416,6 +419,7 @@ mod tests {
             at: pt(x, 0),
             orient: Orient::N,
             shape: rect(pt(-1, -1), pt(1, 1)),
+            layer: None,
         };
         PlacementOverlay::new(
             rect(pt(0, 0), pt(100, 80)),

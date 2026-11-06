@@ -820,6 +820,7 @@ impl Plan {
                 at: p.at,
                 orient: p.orient,
                 shape: p.shape,
+                layer: Some(p.layer),
             })
             .collect();
         PlacementOverlay::new(self.die, self.core, rows, io, insts, generation)

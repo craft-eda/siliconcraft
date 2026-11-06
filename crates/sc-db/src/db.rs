@@ -461,6 +461,30 @@ impl Db {
         self.nested.clone()
     }
 
+    /// A new database that holds the latest snapshot of this one, with the same name store and
+    /// high-water marks, at epoch 0 with no history: a scratch copy for a change that must not
+    /// reach this database (a transaction here, even a dropped one, would leave its names and
+    /// IDs in the name store and the checkpoint). It has its own `id`.
+    ///
+    /// Cost: the tables and the name store are shared copy-on-write; the name index is
+    /// copied (one `u32` per name).
+    #[must_use]
+    pub fn fork(&self) -> Db {
+        let mut design = self.current.design.clone();
+        design.names = self.names.clone();
+        let mut db = Db::new();
+        db.index = self.index.clone();
+        db.names = self.names.clone();
+        db.names_bound.clone_from(&self.names_bound);
+        db.hwm = self.hwm;
+        db.nested = NestedCertificate::new(&design, None);
+        db.install_handle(Snapshot {
+            design,
+            epoch: Epoch(0),
+        });
+        db
+    }
+
     /// A database holding `design`, with the given name store and high-water marks, at
     /// epoch 0 with no history. Tests use it to build designs that no `Txn` call can make.
     #[cfg(test)]
@@ -842,6 +866,42 @@ mod tests {
             layout.size()
                 >= std::mem::size_of::<std::sync::RwLock<super::Snapshot>>()
                     + 2 * std::mem::size_of::<usize>()
+        );
+    }
+    #[test]
+    fn a_fork_starts_from_the_design_and_never_changes_the_database_it_came_from() {
+        let mut db = super::Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("top");
+        let (snap, names, hwm) = (db.snapshot(), db.name_count(), db.high_water());
+        let seed =
+            |d: &super::Db| crate::checkpoint::state_seed(d, sc_api::fact::FactSet::new()).unwrap();
+        let before = seed(&db);
+        let mut f = db.fork();
+        assert_ne!(f.id(), db.id());
+        assert_eq!(f.snapshot().epoch, sc_core::id::Epoch(0));
+        assert!(f.snapshot().design.content_eq(&snap.design));
+        assert_eq!(f.high_water(), hwm);
+        assert_eq!(f.name_count(), names);
+        assert!(f.history().is_empty());
+        // New names, IDs and commits stay in the fork, also those of a dropped transaction.
+        let mut t = f.begin();
+        t.add_module("only_in_the_fork");
+        let _ = t.commit("fork");
+        let mut t = f.begin();
+        t.add_module("dropped_in_the_fork");
+        drop(t);
+        assert_eq!(f.name_count(), names + 2);
+        assert_eq!(db.snapshot().epoch, snap.epoch);
+        assert!(db.snapshot().design.content_eq(&snap.design));
+        assert_eq!(db.name_count(), names);
+        assert_eq!(db.high_water(), hwm);
+        assert_eq!(
+            seed(&db),
+            before,
+            "the checkpoint state of the database changed"
         );
     }
     #[test]

@@ -285,32 +285,47 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             DefVersionParam::V58 => Version::V5_8,
             DefVersionParam::V60 => Version::V6_0,
         };
-        let snap = ctx.db.snapshot();
-        let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::supply_pins(&snap.design)?
-            .into_iter()
-            .map(|s| def::SupplyNet {
-                net: s.net,
-                use_: match s.use_ {
-                    SupplyUse::Power => def::SupplyUse::Power,
-                    SupplyUse::Ground => def::SupplyUse::Ground,
-                },
-                pins: s.pins,
-            })
-            .collect();
-        let opts = def::WriteOptions {
-            special_via_form: match p.special_via_form {
-                SpecialViaFormParam::Via => def::SpecialViaForm::Via,
-                SpecialViaFormParam::Path => def::SpecialViaForm::Path,
-            },
+        let form = match p.special_via_form {
+            SpecialViaFormParam::Via => def::SpecialViaForm::Via,
+            SpecialViaFormParam::Path => def::SpecialViaForm::Path,
         };
-        let written = def::write_opts(&snap.design, version, &supplies, opts)?;
-        std::fs::write(&p.out, &written.text)
-            .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
-        for note in written.notes {
+        let snap = ctx.db.snapshot();
+        for note in write_def_file(&snap.design, version, form, &p.out)? {
             ctx.env.emit(note);
         }
         Ok(DefWritten { out: p.out })
     }
+}
+
+/// Writes the flat `design` as DEF to the file `out` with the supply nets of the power grid,
+/// and returns the notes of the writer. The one DEF file write of the commands: `io.write_def`
+/// and the trial placement file of `opt.buffer`.
+///
+/// # Errors
+/// The errors of `sc_floorplan::pdn::supply::supply_pins` and `def::write_opts`, and `IO0002`
+/// when the file cannot be written.
+pub(crate) fn write_def_file(
+    design: &sc_db::Design,
+    version: Version,
+    special_via_form: def::SpecialViaForm,
+    out: &str,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::supply_pins(design)?
+        .into_iter()
+        .map(|s| def::SupplyNet {
+            net: s.net,
+            use_: match s.use_ {
+                SupplyUse::Power => def::SupplyUse::Power,
+                SupplyUse::Ground => def::SupplyUse::Ground,
+            },
+            pins: s.pins,
+        })
+        .collect();
+    let opts = def::WriteOptions { special_via_form };
+    let written = def::write_opts(design, version, &supplies, opts)?;
+    std::fs::write(out, &written.text)
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
+    Ok(written.notes)
 }
 
 #[cfg(test)]

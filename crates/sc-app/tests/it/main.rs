@@ -15,6 +15,7 @@ mod nested_params;
 mod opt_buffer;
 mod opt_edit;
 mod opt_repair;
+mod opt_signoff;
 mod opt_stores;
 mod pdn_sky130;
 mod place_congestion;

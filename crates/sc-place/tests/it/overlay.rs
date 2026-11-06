@@ -108,6 +108,7 @@ fn an_overlay_of_the_committed_floorplan_gives_the_same_model() {
             at: pt(50, 7),
             orient: Orient::N,
             shape: shape(),
+            layer: None,
         }],
     );
     ov.place(sc_core::id::InstId::new(0), pt(1, 1), Orient::N);
@@ -144,6 +145,7 @@ fn a_design_without_rows_builds_on_an_overlay_and_is_not_changed() {
             at: pt(0, 3),
             orient: Orient::N,
             shape: shape(),
+            layer: None,
         }],
     );
     // The row names the site of the library set; take the one the design's library has.
@@ -215,6 +217,7 @@ fn the_overlay_wins_over_the_rows_and_pins_of_the_design() {
             at: pt(9, 9),
             orient: Orient::FS,
             shape: shape(),
+            layer: None,
         }],
     );
     let (m, _) = build(&db, &ov).unwrap();

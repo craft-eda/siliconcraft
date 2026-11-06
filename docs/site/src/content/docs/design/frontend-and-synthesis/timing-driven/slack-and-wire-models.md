@@ -100,6 +100,16 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 | `synth.wire.work_per_cell` | 6000 solver work units per cell | measured: [Work budget](#work-budget) below, 2.0 times the largest need; reaching the budget above the stop is the note `PLC0408` |
 | `synth.wire.refresh_share` | 0.1 | proposed, not measured |
 
+### The trial placement as a file
+
+`opt.buffer` with `def_out` writes the trial placement it ends on, the one its last design-rule count read, as DEF 5.8, so that a timer outside the tool (OpenSTA in OpenROAD) checks the same placement. The overlay sits beside a hierarchical design and the DEF writer takes a flat one, so the file is made in a fork of the database (`Db::fork`: the same tables shared copy-on-write, the same name store, its own history), never in the database of the command: a transaction there, even one that is dropped, leaves its names and IDs in the checkpoint. In one transaction of the fork the overlay's die, rows and I/O pins (with their layer) are added, every cell gets its trial place with status `PLACED`, the keep markers are cleared and `flatten` expands every module instance. Flatten carries the place of each cell to its flat cell, named by the path of instance names joined with `/` and the local name. The DEF writer of `io.write_def` writes it; the fork is dropped.
+
+- The positions are the rounded output of the global placement solver, and for the buffers of the command the centroid of what they drive. They are not legal and not on the rows or the sites. OpenROAD `read_def` (rev 6556255) keeps such a position as written, with no snapping and no warning.
+- The routing tracks are those `floorplan.init` makes on the trial die without track rules: the LEF pitch and offset of every routing layer (note `FLP0045`), the rule the trial's pin slots use too. A file for a kit whose platform has its own track rules (ASAP7) therefore has the LEF tracks, not those of the platform.
+- Names: the netlist written by `io.write_verilog hierarchy = "stored"` after the command is hierarchical; OpenROAD `link_design` flattens it and names each instance by the same `/`-joined path, with `[` and `]` of an escaped Verilog name escaped in DEF (`u_c\[0\].x/g\[0\]`). `read_verilog`, `link_design`, `read_def -floorplan_initialize` and `read_def -incremental` then leave no instance unplaced. `cargo xtask bench corpus signoff-link` checks it on a pair of files.
+- The file changes nothing else: the design, the result and the metrics of the command are those of the run without it, and only the notes of the track rules and of the DEF writer are added. The step hash covers the parameter, so the checkpoint manifest of the step differs. A design that has a floorplan or placement already is refused (`OPT0037`), as is the logical topology (`OPT0036`); a cell without a trial place is `OPT0038`.
+- Cost: one flatten of the fork and the DEF text, serial and linear in the design, once per command, after the timer of the command is freed; small next to the trial placement before it.
+
 ### What the trial takes from floorplanning and placement
 
 - A flat view: `PlaceModel` walks a uniquified hierarchy, and `init_flat` counts the cells of all modules, so `design.flatten` does not run and the netlist keeps its modules.

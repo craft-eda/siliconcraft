@@ -24,7 +24,7 @@ use sc_db::{LibSet, Snapshot};
 use sc_kernel::{Ctx, try_map};
 use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
-    SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE,
+    SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
 };
 use sc_opt::{Hier, Names, OptBufferKnobs, OptKnobs, apply, build_net, usable_buffers, verify};
 use sc_synth::{DontUse, WireTrialKnobs};
@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers, knobs as timer_knobs};
 use super::repair::{Drv, RepairIn, RepairOut, RepairState, buffer_list, no_tree_why, repair};
 use super::source::{NetJob, Skip, Source};
+use super::trial_def;
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
 use crate::registry::Registry;
@@ -45,11 +46,17 @@ pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(BufferCmd));
 }
 
-/// The parameters of `opt.buffer`: none. The knobs `opt`, `opt.buffer`, `synth.wire` and
+/// The parameters of `opt.buffer`. The knobs `opt`, `opt.buffer`, `synth.wire` and
 /// `timing.hfn` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct BufferParams {}
+pub struct BufferParams {
+    /// A DEF file to write the trial placement the command ends on to: the flat design with
+    /// the trial die, rows and I/O pins and every cell, the new buffers included, `PLACED` at
+    /// its trial position. Not given: no file.
+    #[serde(default)]
+    pub def_out: Option<String>,
+}
 
 /// The nets that were left out, by reason.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -139,7 +146,8 @@ impl Command<Ctx> for BufferCmd {
             A net is read per module segment: the part of the net inside one module. Trees are built per segment; a port is never rebound, so a module keeps its ports. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. Each cluster gets the smallest buffer that meets the limits with a load of at most `opt.fanout_gain` times its input capacitance (0 takes `map.gain`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number; when terminals are too far apart for one stage, buffers are put along the Steiner edges between them (repeaters, by dynamic programming), and what still cannot be met is `OPT0018` with the reason. When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the output ports of a module on one net put more load on it than one stage drives, the module gets one new output port (`opt.buffer.punch`, `OPT0032`): the loads behind the ports that lead to nets of the parent module that can move and have a load are joined on one new net there, which has its own tree, and a buffer drives the new port from the net. The former ports keep their pins on nets left without a load. Fixed loads that fit one stage but lie too far from the driver get a buffer at their centroid that drives the port net, and the driver reaches its input through the usual levels and repeaters. Where none of this is possible (the top module, fewer than two such ports, the rest still above one stage), the net is left as it is (`OPT0024`, naming the limit that fails with its value). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
             With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions every `opt.buffer.dp_step_um`: the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
             Nets of the clock network, ideal nets, constant nets, nets with several drivers, a fixed driver or a three-state driver, and nets with a segment in a module of a multiply instantiated block are left out and counted (`OPT0010` to `OPT0013`, `OPT0021` to `OPT0023`, `OPT0028`). The buffers are the cells of `opt.buffers`, or every buffer of the library set that `synth.dont_use` and the Liberty `dont_use` flag do not exclude. New cells are named `g<k>` and new nets `sc_hfn<k>`; both are unplaced.\n\n\
-            All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.",
+            All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.\n\n\
+            With `def_out` the command writes the trial placement it ends on, the one of the last count, as DEF 5.8: the flat design (every module instance expanded, cells named by the path of instance names joined with `/` and the local name) with the trial die, rows and I/O pins and every cell, the new buffers included, `PLACED` at its trial position. The positions are not legal and not on the rows or sites. The routing tracks are those of `floorplan.init` without track rules on the trial die (note `FLP0045`). The notes of the track rules and of the DEF writer are reported. It needs `opt.buffer.topology = placed` (`OPT0036`) and a design without a floorplan or placement (`OPT0037`); a cell without a trial place (`OPT0038`) or a design the DEF writer refuses takes the changes of the command back. The file changes nothing else: the design, the result and the metrics are those of the run without it.",
         )
         .with_examples(const { &[Example::flow(
             "Buffer the nets of two or more sinks of a small netlist",
@@ -179,9 +187,10 @@ params = {}
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011",
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
-            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "TIM0419", "FLP0044", "KRN0002",
+            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0035", "OPT0036", "OPT0037", "OPT0038", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "FLP0044", "KRN0002",
             "KRN0003",
         ])
+        .with_outputs(&["def_out"])
         .with_phases(&["build", "verify", "commit", "repair"])
         .with_optional_phases(&[
             "trial", "density", "global", "mlg", "filler", "cgp", "timing", "classify", "trees",
@@ -203,8 +212,8 @@ params = {}
         )
     }
 
-    fn run(&self, ctx: &mut Ctx, _: BufferParams) -> Result<BufferOut, Diagnostic> {
-        run(ctx, false)
+    fn run(&self, ctx: &mut Ctx, p: BufferParams) -> Result<BufferOut, Diagnostic> {
+        run(ctx, false, p.def_out.as_deref())
     }
 }
 
@@ -251,12 +260,29 @@ fn overlay(
 /// As the command.
 #[doc(hidden)]
 pub fn run_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
-    run(ctx, true)
+    run(ctx, true, None)
 }
 
-/// The command; `per_round` is the reference path of [`run_timer_per_round`].
+/// Takes back the last `commits` commits of the command after `e` and returns `e`, with the
+/// commits that could not be taken back named in its message.
+fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
+    for left in (1..=commits).rev() {
+        if let Err(u) = ctx.db.undo() {
+            e.message = format!(
+                "{} (and {left} commits of the earlier rounds could not be taken back: {u})",
+                e.message
+            );
+            break;
+        }
+    }
+    ctx.db.discard_redo();
+    e
+}
+
+/// The command; `per_round` is the reference path of [`run_timer_per_round`], `def_out` the
+/// trial placement file.
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
-fn run(ctx: &mut Ctx, per_round: bool) -> Result<BufferOut, Diagnostic> {
+fn run(ctx: &mut Ctx, per_round: bool, def_out: Option<&str>) -> Result<BufferOut, Diagnostic> {
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
@@ -298,6 +324,16 @@ fn run(ctx: &mut Ctx, per_round: bool) -> Result<BufferOut, Diagnostic> {
     }
     let snap = ctx.db.snapshot();
     let design = &snap.design;
+    if def_out.is_some() {
+        if logical {
+            return Err(Diagnostic::new(
+                TRIAL_DEF_LOGICAL,
+                "`def_out` writes the trial placement, but `opt.buffer.topology = logical` runs \
+                 none",
+            ));
+        }
+        trial_def::check_unplaced(design)?;
+    }
     let Some(libs) = design.libs.as_deref() else {
         return Err(Diagnostic::new(
             sc_timing::codes::NO_LIBRARY,
@@ -364,24 +400,29 @@ fn run(ctx: &mut Ctx, per_round: bool) -> Result<BufferOut, Diagnostic> {
         bknobs: tin.knobs(None, false),
         dp_step_um: bk.dp_step_um,
     };
+    // A failed run leaves the design as it was: the commits of this command are taken back.
     let rep = match repair(ctx, &rin, &mut st) {
         Ok(r) => r,
-        Err(e) => {
-            // A failed run leaves the design as it was: take the commits of this command back.
-            let mut e = e;
-            for left in (1..=commits + st.commits).rev() {
-                if let Err(u) = ctx.db.undo() {
-                    e.message = format!(
-                        "{} (and {left} commits of the earlier rounds could not be taken back: {u})",
-                        e.message
-                    );
-                    break;
-                }
-            }
-            ctx.db.discard_redo();
-            return Err(e);
-        }
+        Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
     };
+    if let Some(path) = def_out {
+        // The placement `drc_after` was read on; the timers go first, so they and the flat copy
+        // of the file are not held at once.
+        let commits = commits + st.commits;
+        let ov = st.overlay.take();
+        drop(st);
+        drop(hier);
+        if let Some(ov) = ov {
+            match trial_def::write_trial_def(&ctx.db, &ov, path) {
+                Ok(notes) => {
+                    for n in notes {
+                        ctx.env.emit(n);
+                    }
+                }
+                Err(e) => return Err(undo_commits(ctx, commits, e)),
+            }
+        }
+    }
     if drc_mode {
         out.drc_before = Some(rep.start);
     }

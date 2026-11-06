@@ -9,6 +9,8 @@ mod lib;
 mod sdc;
 mod verilog;
 
+pub(crate) use def::write_def_file;
+
 /// Adds the commands of every format to `reg`.
 pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     bookshelf::add(reg, build);
