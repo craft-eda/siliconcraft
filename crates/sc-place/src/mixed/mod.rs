@@ -37,8 +37,9 @@
 //! Metrics: mGP as [`crate::gp::global`] (`place.global.*`), the filler-only phase as
 //! `place.global.filler.*`, cGP as `place.global.cgp.*` (each with its own iteration numbers
 //! from 1), and mLG as [`mlg::legalize_macros`] (`place.mlg.*`). Work: the job gets the total
-//! of `2 min(max_iters, budget iterations) + filler_iters` iterations of [`crate::gp::nesterov::work_per_iter`] and the
-//! annealing moves of `outer_iters` mLG iterations; each iteration and each batch of
+//! of `2 min(max_iters, budget iterations) + filler_iters` iterations of
+//! [`crate::gp::nesterov::work_per_iter`] and the annealing moves of `outer_iters` mLG
+//! iterations; each iteration and each batch of
 //! [`mlg::MLG_CHARGE_BATCH`] moves is charged before it runs.
 //!
 //! No code of another placer was read for this module.

@@ -127,46 +127,19 @@ fn blocker(busy: &[(Dbu, Dbu)], lo: Dbu, hi: Dbu) -> Option<Dbu> {
     busy.get(i).filter(|&&(a, _)| a < hi).map(|&(_, b)| b)
 }
 
-/// Plans the tap cells and end caps. Nothing changes the design.
+/// Plans the tap cells and end caps of the rows of the design. Nothing changes the design.
 ///
 /// # Errors
 /// `FLP0009`, `FLP0010`, `FLP0036` without rows, `FLP0032` for bad masters or distance,
 /// `FLP0033` when a name is taken.
 #[allow(
-    clippy::too_many_lines,
     clippy::many_single_char_names,
-    reason = "rows, end caps and taps; table and row names"
+    reason = "table, instance and row names"
 )]
 pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
     let (d, libs, top) = crate::pdn::context(snap)?;
-    let (tap, tm) = master(libs, &p.tap_master, "tap master")?;
-    if tm.class != MasterClass::CoreWelltap {
-        return Err(bad(format!(
-            "the tap master `{}` is not a well tap cell (class CORE WELLTAP)",
-            tm.name
-        )));
-    }
-    let endcap = match &p.endcap_master {
-        Some(n) => Some(master(libs, n, "end cap master")?),
-        None => None,
-    };
-    let scale = DbuPerMicron::new(libs.dbu_per_micron())
-        .map_err(|e| bad(format!("the library set: {e}")))?;
-    if !p.distance_um.is_finite() {
-        return Err(bad("`distance_um` is not a number".into()));
-    }
-    let dist = scale
-        .to_dbu(p.distance_um)
-        .map_err(|e| bad(format!("`distance_um`: {e}")))?;
-    let tw = tm.size.x;
-    if tw <= 0 || dist < tw {
-        return Err(bad(format!(
-            "`distance_um` of {dist} DBU is below the tap width of {tw} DBU"
-        )));
-    }
-
     // Rows, bottom to top.
-    let mut rows: Vec<(Rect, Orient, String, String)> = crate::pdn::build::rows(d, libs)
+    let rows: Vec<(Rect, Orient, String, String)> = crate::pdn::build::rows(d, libs)
         .into_iter()
         .map(|(r, o, site, id)| {
             (
@@ -183,30 +156,6 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
             "the design has no rows; run `floorplan.init` first",
         ));
     }
-    rows.sort_by_key(|(r, _, _, n)| (r.lo.y, r.lo.x, n.clone()));
-    let (ymin, ymax) = (rows[0].0.lo.y, rows[rows.len() - 1].0.lo.y);
-    for (_, o, site, name) in &rows {
-        for (what, m) in
-            std::iter::once(("tap master", tm)).chain(endcap.map(|(_, m)| ("end cap master", m)))
-        {
-            let site_ok = m
-                .site
-                .is_some_and(|s| libs.sites().get(s.index()).is_some_and(|x| x.name == *site));
-            if !site_ok {
-                return Err(bad(format!(
-                    "the {what} `{}` is not a cell of site `{site}` of row `{name}`",
-                    m.name
-                )));
-            }
-            if !allows(m.symmetry, *o) {
-                return Err(bad(format!(
-                    "the {what} `{}` does not allow the orientation {o:?} of row `{name}`",
-                    m.name
-                )));
-            }
-        }
-    }
-
     // What already covers the rows: placed instances and placement blockages.
     let mut covers: Vec<Rect> = Vec::new();
     let mut names: BTreeSet<&str> = BTreeSet::new();
@@ -249,6 +198,129 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
     for i in 0..b.len() {
         if *b.alive.get(i) && *b.kind.get(i) == BlockageKind::Placement {
             covers.push(*b.rect.get(i));
+        }
+    }
+
+    plan_rows(libs, rows, covers, &names, p)
+}
+
+/// Plans the tap cells and end caps of the rows of a trial floorplan (`PlacementOverlay`):
+/// the same positions as [`tapcells`] gives on the same rows of a design with nothing placed.
+/// The names are those of the rows; a trial adds no instance, so they are not checked
+/// against the design.
+///
+/// # Errors
+/// `FLP0036` without rows, `FLP0032` for bad masters or distance or a row whose site the
+/// library set does not have.
+pub fn trial_taps(
+    libs: &sc_db::LibSet,
+    rows: &[sc_db::OverlayRow],
+    p: &TapParams,
+) -> Result<TapPlan, Diagnostic> {
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let site = libs.site(&r.site).ok_or_else(|| {
+            bad(format!(
+                "the site `{}` of row `{}` is not in the library set",
+                r.site, r.name
+            ))
+        })?;
+        let extent = libs.sites()[site.index()].size;
+        let w = if r.count > 1 {
+            i64::from(r.count) * i64::from(r.step.x)
+        } else {
+            i64::from(extent.x)
+        };
+        let (Ok(x1), Ok(y1)) = (
+            Dbu::try_from(i64::from(r.origin.x) + w),
+            Dbu::try_from(i64::from(r.origin.y) + i64::from(extent.y)),
+        ) else {
+            return Err(bad(format!(
+                "row `{}` does not fit the coordinates",
+                r.name
+            )));
+        };
+        out.push((
+            Rect {
+                lo: r.origin,
+                hi: Point { x: x1, y: y1 },
+            },
+            r.orient,
+            r.site.clone(),
+            r.name.clone(),
+        ));
+    }
+    plan_rows(libs, out, Vec::new(), &BTreeSet::new(), p)
+}
+
+/// The planning of [`tapcells`] and [`trial_taps`] on `rows` (place, orientation, site name,
+/// row name), with the rectangles `covers` already taken and the instance names `names` of the
+/// top module.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "rows, end caps and taps; table and row names"
+)]
+fn plan_rows(
+    libs: &sc_db::LibSet,
+    mut rows: Vec<(Rect, Orient, String, String)>,
+    covers: Vec<Rect>,
+    names: &BTreeSet<&str>,
+    p: &TapParams,
+) -> Result<TapPlan, Diagnostic> {
+    let (tap, tm) = master(libs, &p.tap_master, "tap master")?;
+    if tm.class != MasterClass::CoreWelltap {
+        return Err(bad(format!(
+            "the tap master `{}` is not a well tap cell (class CORE WELLTAP)",
+            tm.name
+        )));
+    }
+    let endcap = match &p.endcap_master {
+        Some(n) => Some(master(libs, n, "end cap master")?),
+        None => None,
+    };
+    let scale = DbuPerMicron::new(libs.dbu_per_micron())
+        .map_err(|e| bad(format!("the library set: {e}")))?;
+    if !p.distance_um.is_finite() {
+        return Err(bad("`distance_um` is not a number".into()));
+    }
+    let dist = scale
+        .to_dbu(p.distance_um)
+        .map_err(|e| bad(format!("`distance_um`: {e}")))?;
+    let tw = tm.size.x;
+    if tw <= 0 || dist < tw {
+        return Err(bad(format!(
+            "`distance_um` of {dist} DBU is below the tap width of {tw} DBU"
+        )));
+    }
+
+    if rows.is_empty() {
+        return Err(Diagnostic::new(
+            codes::NO_ROWS,
+            "the design has no rows; run `floorplan.init` first",
+        ));
+    }
+    rows.sort_by_key(|(r, _, _, n)| (r.lo.y, r.lo.x, n.clone()));
+    let (ymin, ymax) = (rows[0].0.lo.y, rows[rows.len() - 1].0.lo.y);
+    for (_, o, site, name) in &rows {
+        for (what, m) in
+            std::iter::once(("tap master", tm)).chain(endcap.map(|(_, m)| ("end cap master", m)))
+        {
+            let site_ok = m
+                .site
+                .is_some_and(|s| libs.sites().get(s.index()).is_some_and(|x| x.name == *site));
+            if !site_ok {
+                return Err(bad(format!(
+                    "the {what} `{}` is not a cell of site `{site}` of row `{name}`",
+                    m.name
+                )));
+            }
+            if !allows(m.symmetry, *o) {
+                return Err(bad(format!(
+                    "the {what} `{}` does not allow the orientation {o:?} of row `{name}`",
+                    m.name
+                )));
+            }
         }
     }
 

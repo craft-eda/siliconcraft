@@ -227,6 +227,8 @@ pub const SYN0706: Code = Code::note("SYN0706");
 pub const SYN0707: Code = Code::note("SYN0707");
 /// The site knob of the trial holds more than one name.
 pub const SYN0708: Code = Code::error("SYN0708");
+/// A tap cell knob of the trial holds more than one name.
+pub const SYN0709: Code = Code::error("SYN0709");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -792,5 +794,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0708,
         summary: "a trial knob holds more than one name",
         explanation: "The knob `synth.wire.site` is a list of at most one name, because a knob cannot hold free text. The message names the knob and the number of names. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0709,
+        summary: "a tap cell knob of the trial holds more than one name",
+        explanation: "The knob `synth.wire.tap_master` or `synth.wire.tap_endcap_master` is a list of at most one name, because a knob cannot hold free text: the one tap cell, or end cap cell, of the trial floorplan. The message names the knob and the number of names. Severity: error.",
     },
 ];

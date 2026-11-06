@@ -71,6 +71,62 @@ fn leaves(ctx: &Ctx) -> usize {
         .count()
 }
 
+/// With `synth.wire.tap_master` the trial floorplan gets the tap cells of `floorplan.tapcells`
+/// on its rows as blockages of the overlay: the count, the area kept free of the cells, and
+/// nothing committed. Without it there are none.
+#[test]
+fn the_tap_cells_of_the_trial_are_blockages_of_its_floorplan() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1200);
+    let before = ctx.db.snapshot();
+    let plain = trial_placement(
+        &before,
+        &WireTrialKnobs::from_values(&ctx.env.knobs).unwrap(),
+        &mut ctx.env,
+    )
+    .unwrap();
+    assert_eq!(plain.taps, 0);
+    assert_eq!(plain.overlay.blockages(), &[]);
+    set(
+        &mut ctx,
+        "synth.wire.tap_master",
+        KnobValue::List(vec!["sky130_fd_sc_hd__tapvpwrvgnd_1".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.tap_distance_um",
+        KnobValue::Float(14.0),
+    );
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t = trial_placement(&before, &k, &mut ctx.env).unwrap();
+    // The taps of `floorplan.tapcells` on the same rows.
+    let libs = before.design.libs.clone().unwrap();
+    let p = sc_floorplan::tap::TapParams {
+        tap_master: "sky130_fd_sc_hd__tapvpwrvgnd_1".into(),
+        distance_um: 14.0,
+        endcap_master: None,
+        cover: sc_floorplan::tap::TapCover::Placed,
+    };
+    let taps = sc_floorplan::tap::trial_taps(&libs, t.overlay.rows(), &p).unwrap();
+    assert!(taps.taps > 0);
+    assert_eq!(t.taps, u64::from(taps.taps));
+    let tap = libs.master(libs.cell("sky130_fd_sc_hd__tapvpwrvgnd_1").unwrap());
+    for (b, i) in t.overlay.blockages().iter().zip(&taps.insts) {
+        assert_eq!(b.lo, i.at);
+        assert_eq!((b.hi.x - b.lo.x, b.hi.y - b.lo.y), (tap.size.x, tap.size.y));
+    }
+    assert_eq!(t.overlay.blockages().len(), taps.insts.len());
+    // The cells see less free row: the trial is another placement.
+    assert_ne!(t.hpwl_dbu, plain.hpwl_dbu);
+    let after = ctx.db.snapshot();
+    assert_eq!(before.epoch, after.epoch);
+    assert!(before.design.content_eq(&after.design));
+    // The command reports the count.
+    let out = run(&reg, "place.trial", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["taps"].as_u64().unwrap(), t.taps, "{out}");
+}
+
 #[test]
 fn the_command_commits_nothing() {
     let reg = standard();
@@ -851,5 +907,32 @@ fn a_list_of_two_sites_is_syn0708() {
     assert_eq!(
         e.message,
         "parameter synth.wire.site is a list of 2 names; it must be at most one"
+    );
+}
+
+/// The tap cell knobs are lists of at most one name too, with a code of their own.
+#[test]
+fn a_list_of_two_tap_cells_is_syn0709() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1200);
+    set(
+        &mut ctx,
+        "synth.wire.tap_master",
+        KnobValue::List(vec![
+            "sky130_fd_sc_hd__tapvpwrvgnd_1".into(),
+            "sky130_fd_sc_hd__tap_1".into(),
+        ]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.tap_distance_um",
+        KnobValue::Float(14.0),
+    );
+    let e = run(&reg, "place.trial", &mut ctx, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0709");
+    assert_eq!(
+        e.message,
+        "parameter synth.wire.tap_master is a list of 2 names; it must be at most one"
     );
 }

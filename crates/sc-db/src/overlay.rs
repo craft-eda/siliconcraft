@@ -109,6 +109,9 @@ pub struct PlacementOverlay {
     core: Rect,
     rows: Vec<OverlayRow>,
     io: Vec<OverlayPin>,
+    /// Hard placement blockages of the trial, such as its tap cells: area the trial keeps
+    /// free. Set before the first move, never moved.
+    blockages: Vec<Rect>,
     generation: u32,
     /// The place of each instance slot (by instance ID); `None` for an instance that is not in
     /// the trial. It grows when `place` names a slot beyond it, so it may be longer than the
@@ -132,6 +135,7 @@ impl Clone for PlacementOverlay {
             core: self.core,
             rows: self.rows.clone(),
             io: self.io.clone(),
+            blockages: self.blockages.clone(),
             generation: self.generation,
             inst: self.inst.clone(),
             version: self.version,
@@ -161,6 +165,7 @@ impl PlacementOverlay {
             core,
             rows,
             io,
+            blockages: Vec::new(),
             generation,
             inst: vec![None; insts],
             version: 0,
@@ -191,6 +196,18 @@ impl PlacementOverlay {
     #[must_use]
     pub fn io(&self) -> &[OverlayPin] {
         &self.io
+    }
+
+    /// The hard placement blockages of the trial, in the order they were added.
+    #[must_use]
+    pub fn blockages(&self) -> &[Rect] {
+        &self.blockages
+    }
+
+    /// Adds hard placement blockages (the tap cells of a trial floorplan). They are part of
+    /// the floorplan, not a move: the version does not change.
+    pub fn add_blockages(&mut self, rects: impl IntoIterator<Item = Rect>) {
+        self.blockages.extend(rects);
     }
 
     /// The `generation` of the design the overlay was made for.

@@ -25,10 +25,15 @@ use sc_timing::drc::{DrcNets, DrcReport};
 use sc_timing::incr::IncrStats;
 use sc_timing::{Estimator, HfnKnobs, ParaStats, Timer, TimingKnobs, WireKnobs};
 
-/// The timer knobs of the stage: no cap, and a wire model only when positions exist.
+/// The timer knobs of the stage: no cap, a wire model only when positions exist, and the delays
+/// and slews from the Liberty tables (`correlate`): estimate mode clamps the gain to the range
+/// of its fit and so the slew of an overloaded driver, which a design-rule check must see. The
+/// stage calculation of the trees and the repair (`Timer::stage_calc`) takes the mode of the
+/// timer.
 pub(super) fn knobs(tk: &TimingKnobs, hk: &HfnKnobs, placed: bool) -> (TimingKnobs, HfnKnobs) {
     let mut tk = tk.clone();
     if placed { "steiner" } else { "none" }.clone_into(&mut tk.wire);
+    "correlate".clone_into(&mut tk.delay_calc);
     let mut hk = hk.clone();
     "off".clone_into(&mut hk.mode);
     (tk, hk)

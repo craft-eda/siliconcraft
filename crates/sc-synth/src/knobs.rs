@@ -81,6 +81,17 @@ sc_api::knobs! {
         /// The routing layers of the trial I/O pins on the bottom and top edges, each with a
         /// vertical preferred direction. None stops the trial with `PIN0005`.
         io_layers_vertical: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The well tap cell of the trial floorplan, none or one name. None places no tap
+        /// cells. One places them on the trial rows where `floorplan.tapcells` would, with
+        /// `tap_distance_um` and `tap_endcap_master`, and keeps their area free in the trial
+        /// (hard placement blockages of the overlay). No default: a kit names its own.
+        tap_master: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The tap distance of the trial in microns (`distance_um` of `floorplan.tapcells`),
+        /// read only with `tap_master`; 0 with a tap master is `FLP0032`.
+        tap_distance_um: f64 = 0.0, range(0.0, 1.0e6), proposed, experimental, semantic;
+        /// The end cap cell of the trial rows, none or one name, read only with `tap_master`.
+        /// None places no end caps.
+        tap_endcap_master: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The density overflow at which the trial stops (`place.global.overflow_stop` of the
         /// trial). Proposed: coarse, set by the time and correlation of X-TRIAL.
         overflow_stop: f64 = 0.3, range(0.0, 1.0), proposed, experimental, semantic;

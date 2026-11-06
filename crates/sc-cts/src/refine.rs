@@ -480,7 +480,8 @@ impl Cx<'_> {
             .collect();
         let mut st = Stage::default();
         let drv = |cell: LibCellId, pin: u16, at: Point| {
-            self.model.driver_stage_detail(cell, pin, at, &sinks)
+            self.model
+                .driver_stage_detail(cell, pin, sc_buffer::NO_DRIVER, at, &sinks)
         };
         let detail = match &v.kind {
             Kind::Root(None) | Kind::Leaf { .. } => return Ok(None),
@@ -1070,6 +1071,7 @@ fn split_net(
     let source = Source::Driver(DriverIn {
         cell,
         out_pin,
+        pin: sc_buffer::NO_DRIVER,
         max_trans: cx.lim.max_slew_ps,
         max_cap,
         max_fanout: f64::INFINITY,

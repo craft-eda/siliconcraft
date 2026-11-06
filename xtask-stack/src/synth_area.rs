@@ -67,16 +67,29 @@ fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
         job,
         sdc: root.join(&listed.sdc),
         dont_use: lib.dont_use.clone(),
-        stage_c: StageCKit::new(
-            &design.library,
-            &lib.buffers,
-            lib.site.as_deref(),
-            crate::pulp::kit::IoLayers::of(
+        stage_c: StageCKit {
+            tap: Some(crate::pulp::kit::TapKit::of(
                 &design.library,
-                &lib.io_layers_horizontal,
-                &lib.io_layers_vertical,
-            )?,
-        )?
+                lib.tap_master.as_deref(),
+                lib.tap_distance_um,
+                lib.tap_endcap_master.as_deref(),
+            )?),
+            ..StageCKit::new(
+                &design.library,
+                &lib.buffers,
+                lib.site.as_deref(),
+                crate::pulp::kit::IoLayers::of(
+                    &design.library,
+                    &lib.io_layers_horizontal,
+                    &lib.io_layers_vertical,
+                )?,
+                crate::place_eval::WireRc::of(
+                    &format!("library `{}`", design.library),
+                    lib.wire_signal,
+                    lib.wire_clock,
+                )?,
+            )?
+        }
         .sets()?,
     })
 }

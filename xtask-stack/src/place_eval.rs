@@ -199,10 +199,44 @@ pub(crate) fn placements(args: &[String]) -> Result<Vec<Placement>> {
 }
 
 /// The unit RC of the signal and the clock wires, in kOhm and fF per um.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WireRc {
     pub signal: WireRcRow,
     pub clock: WireRcRow,
+}
+
+impl WireRc {
+    /// The estimate of a kit from its rows `wire_signal` and `wire_clock`; `name` names the kit
+    /// in the error for a missing row.
+    ///
+    /// # Errors
+    /// A missing row.
+    pub(crate) fn of(
+        name: &str,
+        signal: Option<WireRcRow>,
+        clock: Option<WireRcRow>,
+    ) -> Result<WireRc> {
+        Ok(WireRc {
+            signal: signal.with_context(|| format!("{CONFIG}: {name} has no `wire_signal`"))?,
+            clock: clock.with_context(|| format!("{CONFIG}: {name} has no `wire_clock`"))?,
+        })
+    }
+
+    /// The knobs of the estimate and their values: the one place that names them.
+    pub(crate) fn knobs(&self) -> [(&'static str, f64); 4] {
+        [
+            (
+                "wire.signal_r_kohm_per_um",
+                self.signal.resistance_kohm_per_um,
+            ),
+            ("wire.signal_c_ff_per_um", self.signal.capacitance_ff_per_um),
+            (
+                "wire.clock_r_kohm_per_um",
+                self.clock.resistance_kohm_per_um,
+            ),
+            ("wire.clock_c_ff_per_um", self.clock.capacitance_ff_per_um),
+        ]
+    }
 }
 
 /// The wire estimate of the kit in `bench/reference/synth.toml` (`wire_signal`, `wire_clock`);
@@ -227,23 +261,19 @@ pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
         Kit::Sky130 => "library `sky130_hd`",
         Kit::Asap7 => "kit `asap7`",
     };
-    Ok(WireRc {
-        signal: signal.with_context(|| format!("{CONFIG}: {name} has no `wire_signal`"))?,
-        clock: clock.with_context(|| format!("{CONFIG}: {name} has no `wire_clock`"))?,
-    })
+    WireRc::of(name, signal, clock)
 }
 
 /// The knobs of the timing steps: the placement wire estimate with the unit RC of the kit and
 /// the delay calculation from the Liberty tables.
 fn timer_knobs(w: &WireRc) -> serde_json::Value {
-    serde_json::json!({
-        "timing.delay_calc": "correlate",
-        "timing.wire": "steiner",
-        "wire.signal_r_kohm_per_um": w.signal.resistance_kohm_per_um,
-        "wire.signal_c_ff_per_um": w.signal.capacitance_ff_per_um,
-        "wire.clock_r_kohm_per_um": w.clock.resistance_kohm_per_um,
-        "wire.clock_c_ff_per_um": w.clock.capacitance_ff_per_um,
-    })
+    let mut m = serde_json::Map::new();
+    m.insert("timing.delay_calc".into(), "correlate".into());
+    m.insert("timing.wire".into(), "steiner".into());
+    for (k, v) in w.knobs() {
+        m.insert(k.into(), v.into());
+    }
+    serde_json::Value::Object(m)
 }
 
 /// The scoring flow of one placement. `timing.drc` is the last step, so `--print-output`

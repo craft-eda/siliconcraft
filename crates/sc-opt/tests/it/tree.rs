@@ -42,6 +42,7 @@ impl StageModel for Mock {
         &self,
         cell: LibCellId,
         _out_pin: u16,
+        _driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
@@ -202,6 +203,7 @@ pub(crate) fn driver(max_cap: f64) -> DriverIn {
     DriverIn {
         cell: LibCellId::new(0),
         out_pin: 0,
+        pin: 0,
         max_trans: f64::INFINITY,
         max_cap,
         max_fanout: f64::INFINITY,
@@ -791,10 +793,11 @@ impl StageModel for Slow {
         &self,
         cell: LibCellId,
         out_pin: u16,
+        driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
-        self.0.driver_stage_detail(cell, out_pin, at, sinks)
+        self.0.driver_stage_detail(cell, out_pin, driver, at, sinks)
     }
 
     fn stage_detail(

@@ -316,3 +316,29 @@ fn committed_fixed_status_and_blockages_do_not_reach_an_overlay_model() {
         "1 committed placement blockages are left out of the model on the overlay"
     );
 }
+
+#[test]
+fn the_blockages_of_an_overlay_cut_its_rows() {
+    let db = design(&parts(true));
+    let site = site_name(&db);
+    let mut ov = overlay(
+        vec![OverlayRow {
+            site,
+            ..row("r0", 0)
+        }],
+        Vec::new(),
+    );
+    let (whole, _) = build(&db, &ov).unwrap();
+    assert_eq!(whole.rows.segments.len(), 1);
+    // A tap cell of two sites at x = 10 of row r0: two segments, the tap between them.
+    ov.add_blockages([Rect {
+        lo: pt(10, 0),
+        hi: pt(12, 4),
+    }]);
+    assert_eq!(sc_db::PlacementView::version(&ov), 0);
+    let (m, notes) = build(&db, &ov).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let s: Vec<(i32, i32)> = m.rows.segments.iter().map(|g| (g.x_lo, g.x_hi)).collect();
+    assert_eq!(s, [(0, 10), (12, 40)]);
+    assert_eq!(m.blockages.len(), 1);
+}

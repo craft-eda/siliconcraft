@@ -569,7 +569,7 @@ impl Vg<'_> {
             Source::Driver(d) => {
                 let est = self
                     .model
-                    .estimate_driver(d.cell, d.out_pin, entry, &open)?;
+                    .estimate_driver(d.cell, d.out_pin, d.pin, entry, &open)?;
                 let ok = est.load_ff <= k.share * d.max_cap
                     && fanout <= k.share * d.max_fanout.min(k.max_fanout)
                     && est.worst_slew_ps <= k.share * d.max_trans.min(mt);

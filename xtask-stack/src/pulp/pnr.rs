@@ -726,6 +726,9 @@ fn back_steps(
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
+        if command == "timing.drc" {
+            text += super::synth::DRC_KNOBS;
+        }
         text.push('\n');
     }
     for (path, command) in place_steps(cts.is_some(), route.is_some(), fp.macros.is_some()) {
@@ -1882,17 +1885,14 @@ mod tests {
                 "{p}"
             );
         }
-        // No step before has a knob table but the first placement, so no other earlier
-        // checkpoint changes.
+        // No step before has a knob table but the first placement and the design-rule
+        // checks (the delay mode of their own report), so no other earlier checkpoint
+        // changes.
         let first = steps
             .iter()
             .position(|s| s["path"].as_str() == Some("cts_check"))
             .unwrap();
-        assert!(
-            steps[..first]
-                .iter()
-                .all(|s| s.get("knobs").is_none() || s["path"].as_str() == Some("global_first"))
-        );
+        assert!(steps[..first].iter().all(no_flow_knobs));
         // The final check comes after, unchanged.
         assert_eq!(
             by("place_check")["params"]["require"].as_str(),
@@ -1906,11 +1906,22 @@ mod tests {
                 .iter()
                 .all(|s| !s["path"].as_str().unwrap().starts_with("cts"))
         );
-        assert!(
-            plain
-                .iter()
-                .all(|s| s.get("knobs").is_none() || s["path"].as_str() == Some("global_first"))
-        );
+        assert!(plain.iter().all(no_flow_knobs));
+    }
+
+    /// A step without knobs, the first placement, or a design-rule check whose only knob
+    /// is its delay mode.
+    fn no_flow_knobs(s: &toml::Value) -> bool {
+        match s.get("knobs").and_then(toml::Value::as_table) {
+            None => true,
+            Some(k) => {
+                s["path"].as_str() == Some("global_first")
+                    || (s["command"].as_str() == Some("timing.drc")
+                        && k.len() == 1
+                        && k.get("timing.delay_calc").and_then(toml::Value::as_str)
+                            == Some("correlate"))
+            }
+        }
     }
 
     #[test]
@@ -2180,6 +2191,28 @@ mod tests {
             s.contains("distance_um = 14.0") && !s.contains("endcap_master"),
             "{s}"
         );
+        // The design-rule steps read the Liberty tables, and only they set the delay mode.
+        let tap = crate::pulp::kit::tap_kit(&cfg, Kit::Sky130).unwrap();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp("s"), &tap, None, None).unwrap();
+        let parsed: toml::Value = toml::from_str(&text).unwrap();
+        let steps = parsed["step"].as_array().unwrap();
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|s| s["command"].as_str() == Some("timing.drc"))
+                .count(),
+            2
+        );
+        for s in steps {
+            let drc = s["command"].as_str() == Some("timing.drc");
+            assert_eq!(
+                s.get("knobs")
+                    .and_then(|k| k.get("timing.delay_calc"))
+                    .and_then(toml::Value::as_str),
+                drc.then_some("correlate"),
+                "{s}"
+            );
+        }
         let a = step(Kit::Asap7);
         assert!(a.contains(r#"tap_master = "TAPCELL_ASAP7_75t_R""#), "{a}");
         assert!(a.contains("distance_um = 25.0"), "{a}");

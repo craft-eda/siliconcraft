@@ -19,6 +19,6 @@ pub mod vg;
 
 pub use sizes::Sizes;
 pub use stage::{
-    BufferCell, BuildKnobs, DriverIn, Q_FREE, SinkWire, Src, StageDetail, StageEst, StageModel,
-    StageSink, Term,
+    BufferCell, BuildKnobs, DriverIn, NO_DRIVER, Q_FREE, SinkWire, Src, StageDetail, StageEst,
+    StageModel, StageSink, Term,
 };

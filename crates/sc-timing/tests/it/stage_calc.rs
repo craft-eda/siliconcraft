@@ -158,7 +158,9 @@ fn details(t: &Timer, calc: &StageCalc<'_>) -> Vec<StageDetail> {
         .iter()
         .map(|q| match q {
             Query::Buffer(b, sinks, slew) => calc.stage_detail(*b, at, sinks, *slew),
-            Query::Driver(c, p, sinks) => calc.driver_stage_detail(*c, *p, at, sinks),
+            Query::Driver(c, p, sinks) => {
+                calc.driver_stage_detail(*c, *p, sc_buffer::NO_DRIVER, at, sinks)
+            }
         })
         .collect::<Result<_, _>>()
         .unwrap()
@@ -302,7 +304,9 @@ fn the_estimates_are_the_maxima_of_the_detail() {
             // The trait's estimates are the same.
             let m = match q {
                 Query::Buffer(b, sinks, slew) => StageModel::estimate(&calc, *b, at, sinks, *slew),
-                Query::Driver(c, p, sinks) => StageModel::estimate_driver(&calc, *c, *p, at, sinks),
+                Query::Driver(c, p, sinks) => {
+                    StageModel::estimate_driver(&calc, *c, *p, sc_buffer::NO_DRIVER, at, sinks)
+                }
             }
             .unwrap();
             assert_eq!(est_bits(e), est_bits(m));

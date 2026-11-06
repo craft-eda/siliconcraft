@@ -34,7 +34,7 @@ use sc_core::id::LibCellId;
 use sc_steiner::Lut;
 
 use super::{BufKnobs, SlewRule, Variant};
-use crate::stage::{BufferCell, StageDetail, StageModel, StageSink};
+use crate::stage::{BufferCell, NO_DRIVER, StageDetail, StageModel, StageSink};
 
 /// The most outer rounds of the joint fixed point, and the most rounds of the steady slew at
 /// one spacing; a cell that needs more is dropped.
@@ -1169,10 +1169,17 @@ impl Characterised {
         let Some(c_ref) = self.c_ref(g) else {
             return Ok(None);
         };
-        let one = m.driver_stage_detail(cell, out_pin, at, &[StageSink { at, cap_ff: c_ref }])?;
+        let one = m.driver_stage_detail(
+            cell,
+            out_pin,
+            NO_DRIVER,
+            at,
+            &[StageSink { at, cap_ff: c_ref }],
+        )?;
         let four = m.driver_stage_detail(
             cell,
             out_pin,
+            NO_DRIVER,
             at,
             &[StageSink {
                 at,

@@ -188,7 +188,7 @@ need = "Layer RC for a technology LEF that has none, without changing the LEF"
 reference = "ORFS asap7 setRC.tcl"
 status = "done"
 issues = [883]
-note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.signal_layer_range`, `wire.clock_layer_range` (named lowest and highest routing layer) or the explicit RC knobs choose the estimate. The bench kit entry of ASAP7 passes the values of `setRC.tcl` to `lib.build` and records the `set_wire_rc` values for the estimate knobs `wire.signal_*` and `wire.clock_*` (explicit RC, no layer range needed; no bench flow passes them); the bench harness sets `wire.signal_layer_range` of ASAP7 to `M1` to `M9`, the layers of the RC rows"
+note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.signal_layer_range`, `wire.clock_layer_range` (named lowest and highest routing layer) or the explicit RC knobs choose the estimate. The bench kit entry of ASAP7 passes the values of `setRC.tcl` to `lib.build`; the kit entries of both kits record the `set_wire_rc` values for the estimate knobs `wire.signal_*` and `wire.clock_*` (explicit RC, no layer range needed), which stage C of the corpus flows, place-eval and cts-compare pass"
 
 [[capability]]
 area = "Formats"

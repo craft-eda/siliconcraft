@@ -533,7 +533,7 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
     let dd = t
         .stage_calc(StageWire::Clock)
         .unwrap()
-        .driver_stage_detail(cell, out_pin, out, &sinks)
+        .driver_stage_detail(cell, out_pin, sc_buffer::NO_DRIVER, out, &sinks)
         .unwrap();
     let mut drv = Vec::new();
     dd.worst_sinks(&mut drv);

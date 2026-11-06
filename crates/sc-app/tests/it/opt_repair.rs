@@ -729,3 +729,93 @@ fn an_output_port_bound_to_the_input_port_stays_on_its_net() {
         port[0]
     );
 }
+
+/// The slew at `d/Y` by `timing.drc` (no wires) in delay mode `mode`, under the SDC lines `sdc`.
+fn slew_at_d(v: &str, sdc: &str, mode: &str) -> f64 {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), v, 1000, sdc);
+    knob(&mut c, "timing.delay_calc", KnobValue::Str(mode.into()));
+    let out = call(&reg, &mut c, "timing.drc", json!({})).unwrap();
+    out["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["pin"] == "d/Y" && r["class"] == "transition")
+        .map(|r| r["value"].as_f64().unwrap())
+        .fold(0.0, f64::max)
+}
+
+/// `inv_1` `d`, its input on port `port`, drives 6 sinks of `inv_4` (56 fF), far above the
+/// gain range of its fit, under `sdc`, with `timing.delay_calc = estimate` set: `opt.buffer`
+/// ignores the knob. Its check sees the slew, one upsize in one round repairs it, the check of
+/// `timing.drc` in table mode then finds no transition violation, and the cell is returned.
+fn repair_above_the_fit(port: &str, sdc: &str) -> String {
+    let v = format!(
+        "module top (input clk, input a, input b);\n  wire w;\n  {INV} d (.A({port}), .Y(w));\n{}endmodule\n",
+        heavy("w", "", 6)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
+    knob(
+        &mut c,
+        "timing.delay_calc",
+        KnobValue::Str("estimate".into()),
+    );
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert!(
+        out["drc_trees"]["transition"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+    assert_eq!(out["drc_after"]["transition"], 0, "{out}");
+    assert_eq!(out["repair"]["upsized"], 1, "{out}");
+    assert_eq!(
+        out["repair"]["rounds"].as_array().unwrap().len(),
+        1,
+        "{out}"
+    );
+    knob(
+        &mut c,
+        "timing.delay_calc",
+        KnobValue::Str("correlate".into()),
+    );
+    let drc = call(&reg, &mut c, "timing.drc", json!({})).unwrap();
+    assert_eq!(drc["transition"]["violations"], 0, "{drc}");
+    cell_of(&c, "d")
+}
+
+/// The slew of `d` above the fit range: estimate mode clamps the gain and so the slew (111 ps
+/// at any load), the Liberty tables give about 470 ps. The check of `opt.buffer` reads the
+/// tables, as sign-off does, and its upsize estimate reads the slew the timer has at `d/A`
+/// (20 ps, `set_input_transition`): the smallest larger cell that passes, `clkinv_2`. With the
+/// Liberty limit of `d/A` (1.5 ns) as the input slew it takes `clkinv_8`.
+#[test]
+fn a_slew_above_the_fit_range_is_seen_and_repaired() {
+    let v = format!(
+        "module top (input clk, input a);\n  wire w;\n  {INV} d (.A(a), .Y(w));\n{}endmodule\n",
+        heavy("w", "", 6)
+    );
+    // The premise, with a limit of 1 ps so every slew is listed.
+    let all = "set_max_transition 0.001 [current_design]\n";
+    let (est, tab) = (
+        slew_at_d(&v, all, "estimate"),
+        slew_at_d(&v, all, "correlate"),
+    );
+    assert!(
+        est < 300.0 && tab > 400.0,
+        "estimate {est} ps, tables {tab} ps"
+    );
+    let cell = repair_above_the_fit("a", "set_max_transition 0.3 [get_pins d/Y]\n");
+    assert_eq!(cell, "sky130_fd_sc_hd__clkinv_2");
+}
+
+/// The same with `d/A` on port `b`, which no launch reaches: the timer has no slew there, so
+/// the upsize estimate takes the limit the check applies at `d/A`, here the SDC limit of 50 ps
+/// on the pin (the Liberty limit is 1.5 ns, which takes `clkinv_8`).
+#[test]
+fn an_untimed_driver_input_takes_the_limit_of_the_check() {
+    let cell = repair_above_the_fit(
+        "b",
+        "set_max_transition 0.3 [get_pins d/Y]\nset_max_transition 0.05 [get_pins d/A]\n",
+    );
+    assert_eq!(cell, "sky130_fd_sc_hd__clkinv_2");
+}

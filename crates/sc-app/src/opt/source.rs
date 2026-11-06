@@ -286,6 +286,7 @@ impl Source<'_> {
                 Some(DriverIn {
                     cell: pin.cell,
                     out_pin: pin.lib_pin,
+                    pin: pin.vertex,
                     max_trans: job
                         .limits
                         .driver_transition

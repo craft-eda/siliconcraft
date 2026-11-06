@@ -3,10 +3,13 @@
 //! reports one.
 //!
 //! The steps are `sc_floorplan::init_flat` (utilisation, aspect ratio and margin from
-//! `synth.wire.*`), `PlaceModel::build_overlay` and the `place.global` solver (`sc_place::global`)
-//! with the coarse stop `synth.wire.overflow_stop` under the work budget
-//! `synth.wire.work_per_cell` times the cells (the note `PLC0408` when it ends the run; a block design also takes
-//! `place.global.cgp_overflow_stop` from `synth.wire.overflow_stop`); every other knob
+//! `synth.wire.*`), the tap cells of `synth.wire.tap_master` on the trial rows
+//! (`sc_floorplan::tap::trial_taps`, the positions of `floorplan.tapcells`, kept free as hard
+//! placement blockages of the overlay), `PlaceModel::build_overlay` and the `place.global`
+//! solver (`sc_place::global`) with the coarse stop `synth.wire.overflow_stop` under the work
+//! budget `synth.wire.work_per_cell` times the cells (the note `PLC0408` when it ends the run; a
+//! block design also takes `place.global.cgp_overflow_stop` from `synth.wire.overflow_stop`);
+//! every other knob
 //! of the solver is that of `place.global` and `place.mlg`. Cells are not legalised: a trial
 //! position is the rounded output of the solver. Movable macros are placed as movable
 //! (mixed-size flow of the solver). See the design page "Slack and wire models".
@@ -22,8 +25,9 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
-use sc_core::geom::Point;
+use sc_core::geom::{Point, Rect};
 use sc_db::{PlacementOverlay, Snapshot};
+use sc_floorplan::tap::TapParams;
 use sc_floorplan::{InitParams, IoPins, MacroMode, init_flat};
 use sc_kernel::{Backend, Ctx, Env, round_dbu};
 use sc_pins::PinRequest;
@@ -55,15 +59,21 @@ pub struct TrialPlacement {
     pub hpwl_dbu: f64,
     /// The number of instances placed.
     pub cells: u64,
+    /// The tap cells and end caps of the trial floorplan, kept free as blockages.
+    pub taps: u64,
 }
 
-/// The one name of a list knob of the trial, or none.
-fn one_name(list: &[String], knob: &str) -> Result<Option<String>, Diagnostic> {
+/// The one name of a list knob of the trial, or none; `code` is the error for more.
+fn one_name(
+    list: &[String],
+    knob: &str,
+    code: sc_api::diag::Code,
+) -> Result<Option<String>, Diagnostic> {
     match list {
         [] => Ok(None),
         [one] => Ok(Some(one.clone())),
         more => Err(Diagnostic::new(
-            sc_synth::codes::SYN0708,
+            code,
             format!(
                 "parameter synth.wire.{knob} is a list of {} names; it must be at most one",
                 more.len()
@@ -109,7 +119,7 @@ pub fn trial_placement(
         utilisation: k.utilisation,
         aspect_ratio: k.aspect_ratio,
         core_margin_um: k.margin_um,
-        site: one_name(&k.site, "site")?,
+        site: one_name(&k.site, "site", sc_synth::codes::SYN0708)?,
         pins: PinRequest {
             horizontal: k.io_layers_horizontal.clone(),
             vertical: k.io_layers_vertical.clone(),
@@ -125,6 +135,7 @@ pub fn trial_placement(
         env.emit(n.clone());
     }
     let mut overlay = plan.overlay(d.insts.len() as usize, d.generation);
+    let taps = trial_taps(snap, &mut overlay, k, env)?;
     let (model, notes) = PlaceModel::build_overlay(snap, &overlay, &env.job)?;
     for n in notes {
         env.emit(n);
@@ -169,7 +180,70 @@ pub fn trial_placement(
         overflow: r.tau,
         hpwl_dbu: wire.dbu(),
         cells,
+        taps,
     })
+}
+
+/// The tap cells and end caps of `synth.wire.tap_master` on the rows of `overlay`, added to it
+/// as hard placement blockages (the area of each cell at its place); the count. None without a
+/// tap master. Serial and linear in the rows and the taps: one pass, as `floorplan.tapcells`.
+///
+/// # Errors
+/// `SYN0709` for a list of more than one name, and the errors of
+/// `sc_floorplan::tap::trial_taps` (`FLP0032` for a bad master or distance).
+fn trial_taps(
+    snap: &Snapshot,
+    overlay: &mut PlacementOverlay,
+    k: &WireTrialKnobs,
+    env: &mut Env,
+) -> Result<u64, Diagnostic> {
+    let Some(tap_master) = one_name(&k.tap_master, "tap_master", sc_synth::codes::SYN0709)? else {
+        return Ok(0);
+    };
+    let libs = snap.design.libs.as_deref().ok_or_else(|| {
+        Diagnostic::new(
+            sc_floorplan::codes::NO_LIBRARY,
+            "the design has no library set",
+        )
+    })?;
+    let p = TapParams {
+        tap_master,
+        distance_um: k.tap_distance_um,
+        endcap_master: one_name(
+            &k.tap_endcap_master,
+            "tap_endcap_master",
+            sc_synth::codes::SYN0709,
+        )?,
+        // The trial overlay has nothing placed yet, so nothing covers a position.
+        cover: sc_floorplan::tap::TapCover::Placed,
+    };
+    let plan = sc_floorplan::tap::trial_taps(libs, overlay.rows(), &p)?;
+    for n in &plan.notes {
+        env.emit(n.clone());
+    }
+    // `trial_taps` places every cell inside a row, so its corners are coordinates.
+    let rects: Vec<Rect> = plan
+        .insts
+        .iter()
+        .map(|i| {
+            let size = libs.master(i.cell).size;
+            let (w, h) = if sc_core::geom::sideways(i.orient) {
+                (size.y, size.x)
+            } else {
+                (size.x, size.y)
+            };
+            Rect {
+                lo: i.at,
+                hi: Point {
+                    x: i.at.x.saturating_add(w),
+                    y: i.at.y.saturating_add(h),
+                },
+            }
+        })
+        .collect();
+    let n = rects.len() as u64;
+    overlay.add_blockages(rects);
+    Ok(n)
 }
 
 /// The parameters of `place.trial`: none. The knobs `synth.wire`, `place.global` and
@@ -197,6 +271,9 @@ pub struct PlaceTrialed {
     pub core_height_dbu: i32,
     /// The number of rows of the trial floorplan.
     pub rows: u64,
+    /// The tap cells and end caps of the trial floorplan (`synth.wire.tap_master`), kept free
+    /// as blockages.
+    pub taps: u64,
 }
 
 struct PlaceTrialCmd;
@@ -220,9 +297,9 @@ impl Command<Ctx> for PlaceTrialCmd {
             &[],
         )
         .with_description(
-            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`) and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell` per cell, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
+            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), places the tap cells and end caps of `synth.wire.tap_master` (with `synth.wire.tap_distance_um` and `synth.wire.tap_endcap_master`; none without a tap master) on the trial rows where `floorplan.tapcells` would and keeps their area free as blockages, and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell` per cell, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
             The design needs a library set and, when it has module instances, one instance per module (`design.uniquify`, `FLP0044`). Blocks are placed as movable macros. The I/O pins follow the pin rules of `floorplan.init` with every default (die edge, two tracks, corner keep-out), each default with the note `PIN0001`. An empty layer list is `PIN0005`; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
-            The output has the instances placed, the iterations, the work units charged, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
+            The output has the instances placed, the tap cells and end caps, the iterations, the work units charged, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
         )
         .with_examples(const { &[Example::flow(
             "Place a small design coarsely without committing it",
@@ -248,7 +325,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.global", "floorplan.init"])
-        .with_diagnostics(&["FLP0002", "FLP0044", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "FLP0044", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])
         .with_optional_phases(&["density", "global", "mlg", "filler", "cgp"])
         .with_progress(&[
@@ -276,6 +353,7 @@ params = {}
             core_width_dbu: t.overlay.core_width(),
             core_height_dbu: t.overlay.core().hi.y - t.overlay.core().lo.y,
             rows: t.overlay.rows().len() as u64,
+            taps: t.taps,
         })
     }
 }

@@ -113,6 +113,10 @@ impl StageDetail {
     }
 }
 
+/// The driver handle of a stage for which the model has no handle (a clock driver of clock
+/// tree synthesis, a test): the model takes its own input slew assumption.
+pub const NO_DRIVER: u32 = u32::MAX;
+
 /// The model of one stage: a buffer `cell` at `at` driving `sinks`, with an input slew of
 /// `in_slew_ps`. `sc-timing` implements it with the delay calculation and the wire model of
 /// the timer (`StageCalc`). The estimates are the maxima of the detail
@@ -131,8 +135,8 @@ pub trait StageModel: Sync {
     ) -> Result<StageDetail, Diagnostic>;
 
     /// The detail of the stage of the driver of the net: the cell `cell` (any cell) driving
-    /// `sinks` from its output pin `out_pin` at `at`. The input slew is the model's own
-    /// assumption.
+    /// `sinks` from its output pin `out_pin` at `at`. `driver` is the model's handle of the
+    /// driver pin ([`DriverIn::pin`]), from which the model takes the input slews.
     ///
     /// # Errors
     /// What the timer reports (a pin without a location).
@@ -140,6 +144,7 @@ pub trait StageModel: Sync {
         &self,
         cell: LibCellId,
         out_pin: u16,
+        driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic>;
@@ -171,10 +176,13 @@ pub trait StageModel: Sync {
         &self,
         cell: LibCellId,
         out_pin: u16,
+        driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageEst, Diagnostic> {
-        Ok(self.driver_stage_detail(cell, out_pin, at, sinks)?.est())
+        Ok(self
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)?
+            .est())
     }
 }
 
@@ -304,6 +312,9 @@ pub struct DriverIn {
     pub cell: LibCellId,
     /// The index of its output pin among the pins of the cell.
     pub out_pin: u16,
+    /// The model's handle of the driver pin, passed back to [`StageModel::estimate_driver`]:
+    /// the timer's vertex of the pin, whose instance gives the input slews.
+    pub pin: u32,
     /// The transition limit of the output pin in ps.
     pub max_trans: f64,
     /// The capacitance limit in fF.

@@ -1212,6 +1212,44 @@ fn tap_params(distance_um: f64, endcap: bool) -> TapParams {
     }
 }
 
+/// The rows of `db` as a trial floorplan lists them.
+fn overlay_rows(db: &Db) -> Vec<sc_db::OverlayRow> {
+    use sc_core::names::NameLookup as _;
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let t = &d.rows;
+    (0..t.len())
+        .filter(|&i| *t.alive.get(i))
+        .map(|i| sc_db::OverlayRow {
+            name: d.name(*t.name.get(i)).to_owned(),
+            site: d.name(*t.site.get(i)).to_owned(),
+            origin: *t.origin.get(i),
+            orient: *t.orient.get(i),
+            count: *t.count.get(i),
+            step: *t.step.get(i),
+        })
+        .collect()
+}
+
+#[test]
+fn trial_taps_are_the_taps_of_the_same_rows() {
+    let db = design(0);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    for (dist, cap) in [(1.0, false), (1.0, true), (2.5, false)] {
+        let p = tap_params(dist, cap);
+        let on_design = taps(&db, &p);
+        let on_trial = crate::tap::trial_taps(&libs, &overlay_rows(&db), &p).unwrap();
+        assert!(on_design.taps > 0);
+        assert_eq!(on_trial, on_design, "{dist} {cap}");
+    }
+    // A trial without rows, and a bad distance, are refused as for the design.
+    let e = crate::tap::trial_taps(&libs, &[], &tap_params(1.0, false)).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0036");
+    let e =
+        crate::tap::trial_taps(&libs, &overlay_rows(&db), &tap_params(0.05, false)).unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0032");
+}
+
 #[test]
 fn taps_form_a_checkerboard() {
     let db = design(0);

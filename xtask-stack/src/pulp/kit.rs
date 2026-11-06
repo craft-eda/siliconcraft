@@ -152,7 +152,7 @@ pub(crate) fn track_rules(root: &Path, kit: Kit) -> Result<Vec<TrackRow>> {
 }
 
 /// A wire estimate of `bench/reference/synth.toml`: kOhm and fF per um.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireRcRow {
     pub resistance_kohm_per_um: f64,
@@ -395,16 +395,18 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
 }
 
 /// The knobs of stage C that depend on the kit: the buffers it may insert, the site and the
-/// I/O pin layers of its trial placement, and the routing layers of the wire estimate of signal
-/// nets.
+/// I/O pin layers of its trial placement, and the wire estimate (`wire_signal`, `wire_clock`:
+/// the setRC values of the reference platform, the estimate of the sign-off timers).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StageCKit {
     pub buffers: Vec<String>,
     pub site: String,
     pub io_layers: IoLayers,
-    /// `wire.signal_layer_range`: none (every routing layer, the knob is not set) or the
-    /// lowest and the highest layer.
-    pub signal_layer_range: Vec<String>,
+    /// The unit RC of the signal and clock wires, the knobs `wire.*`.
+    pub wire: crate::place_eval::WireRc,
+    /// The tap cells of the trial floorplan (`synth.wire.tap_*`), those of the corpus
+    /// placement flow; none places no tap cells.
+    pub tap: Option<TapKit>,
     /// The driving cell and the load that replace those of the corpus constraint files; none:
     /// the files are read as written (ASAP7).
     pub reference: Option<Reference>,
@@ -417,6 +419,7 @@ impl StageCKit {
         buffers: &[String],
         site: Option<&str>,
         io_layers: IoLayers,
+        wire: crate::place_eval::WireRc,
     ) -> Result<StageCKit> {
         let miss = |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for stage C");
         if buffers.is_empty() {
@@ -426,7 +429,8 @@ impl StageCKit {
             buffers: buffers.to_vec(),
             site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
             io_layers,
-            signal_layer_range: Vec::new(),
+            wire,
+            tap: None,
             reference: None,
         })
     }
@@ -440,8 +444,7 @@ impl StageCKit {
         }
     }
 
-    /// The `--set` arguments of the knobs; `wire.signal_layer_range` only when the kit names a
-    /// range.
+    /// The `--set` arguments of the knobs.
     pub(crate) fn sets(&self) -> Result<Vec<String>> {
         let one = |name: &str, v: String| ["--set".to_owned(), format!("{name}={v}")];
         let mut out = Vec::new();
@@ -458,11 +461,24 @@ impl StageCKit {
             "synth.wire.io_layers_vertical",
             serde_json::to_string(&self.io_layers.vertical)?,
         ));
-        if !self.signal_layer_range.is_empty() {
+        for (k, v) in self.wire.knobs() {
+            out.extend(one(k, format!("{v:?}")));
+        }
+        if let Some(t) = &self.tap {
             out.extend(one(
-                "wire.signal_layer_range",
-                serde_json::to_string(&self.signal_layer_range)?,
+                "synth.wire.tap_master",
+                serde_json::to_string(&[&t.master])?,
             ));
+            out.extend(one(
+                "synth.wire.tap_distance_um",
+                format!("{:?}", t.distance_um),
+            ));
+            if let Some(e) = &t.endcap_master {
+                out.extend(one(
+                    "synth.wire.tap_endcap_master",
+                    serde_json::to_string(&[e])?,
+                ));
+            }
         }
         Ok(out)
     }
@@ -521,6 +537,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 dont_use: lib.dont_use.clone(),
                 stage_c: StageCKit {
                     reference: Some(reference(&liberty, lib, kit.cap_unit_pf())?),
+                    tap: Some(tap_kit(&text, kit)?),
                     ..StageCKit::new(
                         "sky130_hd",
                         &lib.buffers,
@@ -530,6 +547,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                             &lib.io_layers_horizontal,
                             &lib.io_layers_vertical,
                         )?,
+                        crate::place_eval::kit_wire(&text, kit)?,
                     )?
                 },
             })
@@ -561,12 +579,13 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 libertys,
                 sclibs,
                 stage_c: StageCKit {
-                    signal_layer_range: rc_range(&e.layer_rc, &routing_stack(&tech)?)?,
+                    tap: Some(tap_kit(&text, kit)?),
                     ..StageCKit::new(
                         "asap7",
                         &e.buffers,
                         e.site.as_deref(),
                         IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical)?,
+                        crate::place_eval::WireRc::of("kit `asap7`", e.wire_signal, e.wire_clock)?,
                     )?
                 },
                 dont_use: e.dont_use,
@@ -630,59 +649,6 @@ fn reference(
         fanout: r.fanout,
         load: f64::from(r.fanout) * cap * per_unit_pf / kit_cap_pf,
     })
-}
-
-/// The routing layers of the tech LEF `path`, from the lowest, as the timer orders them.
-fn routing_stack(path: &Path) -> Result<Vec<String>> {
-    let name = path.display().to_string();
-    let bytes = std::fs::read(path).with_context(|| name.clone())?;
-    let (lef, _) = sc_io::lef::read(&bytes, &name).map_err(|d| anyhow::anyhow!("{name}: {d:?}"))?;
-    Ok(lef
-        .layers
-        .into_iter()
-        .filter(|l| l.kind == "ROUTING")
-        .map(|l| l.name)
-        .collect())
-}
-
-/// The routing layers of the wire estimate of a kit whose tech LEF has no layer RC: the lowest
-/// and the highest routing layer of `stack` (the routing layers of the LEF, from the lowest)
-/// that a `layer_rc` row names, so that every layer in use has the RC of a row and no layer
-/// without one (above or below them) is in use. The order of the rows does not matter. None
-/// for a kit without rows: every routing layer, whose RC the tech LEF gives.
-///
-/// # Errors
-/// A row that names no routing layer of the stack, or a routing layer between the lowest and
-/// the highest row that no row names.
-fn rc_range(rows: &[LayerRcRow], stack: &[String]) -> Result<Vec<String>> {
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut at = Vec::with_capacity(rows.len());
-    for r in rows {
-        let i = stack.iter().position(|l| *l == r.layer).with_context(|| {
-            format!(
-                "{CONFIG}: `layer_rc` row `{}` is not a routing layer of the tech LEF (routing \
-                 layers from the lowest: {})",
-                r.layer,
-                stack.join(", ")
-            )
-        })?;
-        at.push(i);
-    }
-    let (lo, hi) = (
-        at.iter().copied().min().unwrap_or(0),
-        at.iter().copied().max().unwrap_or(0),
-    );
-    if let Some(gap) = (lo..=hi).find(|i| !at.contains(i)) {
-        bail!(
-            "{CONFIG}: routing layer `{}` is between `{}` and `{}` and has no `layer_rc` row",
-            stack[gap],
-            stack[lo],
-            stack[hi]
-        );
-    }
-    Ok(vec![stack[lo].clone(), stack[hi].clone()])
 }
 
 /// `sc lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
@@ -777,6 +743,7 @@ mod tests {
                 &lib.io_layers_vertical,
             )
             .unwrap(),
+            crate::place_eval::kit_wire(&text, Kit::Sky130).unwrap(),
         )
         .unwrap();
         // The reference layers (`IO_PLACER_H = met3`, `IO_PLACER_V = met2`) and met4, free of the
@@ -801,18 +768,81 @@ mod tests {
         assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
         assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
         assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2","met4"]"#);
-        // The tech LEF gives the RC of every routing layer: no range, every layer in use.
-        assert_eq!(c.signal_layer_range, Vec::<String>::new());
-        assert_eq!(sets.len(), 8, "{sets:?}");
+        // The wire RC of the sign-off timers: the setRC of the reference platform (met1 for
+        // signal nets, met3 for the clock), never the mean of the tech LEF.
+        assert_eq!(
+            &sets[8..],
+            [
+                "--set",
+                "wire.signal_r_kohm_per_um=0.00120565",
+                "--set",
+                "wire.signal_c_ff_per_um=0.172375",
+                "--set",
+                "wire.clock_r_kohm_per_um=0.000166281",
+                "--set",
+                "wire.clock_c_ff_per_um=0.214962",
+            ]
+        );
+        assert!(
+            sets.iter()
+                .all(|s| !s.starts_with("wire.signal_layer_range"))
+        );
+        assert_eq!(sets.len(), 16, "{sets:?}");
+        // With the tap cells of the kit the trial floorplan has them too, as in the corpus
+        // placement flow; sky130 has no end cap.
+        let c = StageCKit {
+            tap: Some(tap_kit(&text, Kit::Sky130).unwrap()),
+            ..c
+        };
+        let sets = c.sets().unwrap();
+        assert_eq!(
+            &sets[16..],
+            [
+                "--set",
+                r#"synth.wire.tap_master=["sky130_fd_sc_hd__tapvpwrvgnd_1"]"#,
+                "--set",
+                "synth.wire.tap_distance_um=14.0",
+            ]
+        );
+        let text_a = text.clone();
+        let a = StageCKit {
+            tap: Some(tap_kit(&text_a, Kit::Asap7).unwrap()),
+            ..c
+        };
+        let sets = a.sets().unwrap();
+        assert_eq!(
+            &sets[18..],
+            [
+                "--set",
+                "synth.wire.tap_distance_um=25.0",
+                "--set",
+                r#"synth.wire.tap_endcap_master=["TAPCELL_ASAP7_75t_R"]"#,
+            ]
+        );
     }
 
     #[test]
     fn a_kit_without_stage_c_data_is_refused() {
         let l = || IoLayers::of("k", &["h".into()], &["v".into()]).unwrap();
-        let err = StageCKit::new("k", &[], Some("s"), l()).unwrap_err();
+        let row = WireRcRow {
+            resistance_kohm_per_um: 0.001,
+            capacitance_ff_per_um: 0.2,
+        };
+        let w = || crate::place_eval::WireRc::of("kit `k`", Some(row), Some(row)).unwrap();
+        let err = StageCKit::new("k", &[], Some("s"), l(), w()).unwrap_err();
         assert!(format!("{err}").contains("no `buffers`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], None, l()).unwrap_err();
+        let err = StageCKit::new("k", &["b".into()], None, l(), w()).unwrap_err();
         assert!(format!("{err}").contains("no `site`"), "{err}");
+        let err = crate::place_eval::WireRc::of("kit `k`", None, Some(row)).unwrap_err();
+        assert!(
+            format!("{err}").contains("kit `k` has no `wire_signal`"),
+            "{err}"
+        );
+        let err = crate::place_eval::WireRc::of("kit `k`", Some(row), None).unwrap_err();
+        assert!(
+            format!("{err}").contains("kit `k` has no `wire_clock`"),
+            "{err}"
+        );
         let err = IoLayers::of("k", &[], &["v".into()]).unwrap_err();
         assert!(
             format!("{err}").contains("no `io_layers_horizontal`"),
@@ -856,6 +886,7 @@ mod tests {
             &e.buffers,
             e.site.as_deref(),
             IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
+            crate::place_eval::kit_wire(&text, Kit::Asap7).unwrap(),
         )
         .unwrap();
         // The reference layers (`IO_PLACER_H = M4`, `IO_PLACER_V = M5`) and M7, free of the
@@ -889,67 +920,27 @@ mod tests {
         assert_eq!(e.layer_rc[8].capacitance_ff_per_um, 9.28446E-02);
         assert_eq!(e.via_rc.len(), 9);
         assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
-        // The range of the wire estimate is that of the RC rows: M1 to M9, so `Pad` is not in
-        // use.
-        // The real tech LEF: ten routing layers, `M1` to `M9` and `Pad`.
-        let stack = routing_stack(&sc_io::testdata::asap7().join(&e.tech_lef)).unwrap();
-        assert_eq!(stack.len(), 10);
-        assert_eq!(stack.last().map(String::as_str), Some("Pad"));
-        let range = rc_range(&e.layer_rc, &stack).unwrap();
-        assert_eq!(range, ["M1", "M9"]);
-        let c = StageCKit {
-            signal_layer_range: range,
-            ..c
-        };
+        // Stage C takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
         let sets = c.sets().unwrap();
         assert_eq!(
             &sets[8..],
-            ["--set", r#"wire.signal_layer_range=["M1","M9"]"#]
+            [
+                "--set",
+                "wire.signal_r_kohm_per_um=0.0265684",
+                "--set",
+                "wire.signal_c_ff_per_um=0.16579",
+                "--set",
+                "wire.clock_r_kohm_per_um=0.0214161",
+                "--set",
+                "wire.clock_c_ff_per_um=0.145426",
+            ]
         );
-        assert_eq!(rc_range(&[], &stack).unwrap(), Vec::<String>::new());
         // The estimate is the `set_wire_rc` lines of the same file.
         let (signal, clock) = (e.wire_signal.unwrap(), e.wire_clock.unwrap());
         assert_eq!(signal.resistance_kohm_per_um, 2.65684E-02);
         assert_eq!(signal.capacitance_ff_per_um, 1.65790E-01);
         assert_eq!(clock.resistance_kohm_per_um, 2.14161E-02);
         assert_eq!(clock.capacitance_ff_per_um, 1.45426E-01);
-    }
-
-    #[test]
-    fn the_rc_range_follows_the_stack_order_and_refuses_gaps() {
-        let stack: Vec<String> = ["M1", "M2", "M3", "Pad"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        let row = |l: &str| LayerRcRow {
-            layer: l.to_owned(),
-            resistance_kohm_per_um: 0.1,
-            capacitance_ff_per_um: 0.1,
-        };
-        // The rows in reverse give the same range: the stack orders them.
-        let rows = [row("M3"), row("M2"), row("M1")];
-        assert_eq!(rc_range(&rows, &stack).unwrap(), ["M1", "M3"]);
-        // A range may start above the lowest layer.
-        assert_eq!(
-            rc_range(&[row("M3"), row("M2")], &stack).unwrap(),
-            ["M2", "M3"]
-        );
-        // A layer between two rows without a row of its own is refused.
-        let err = rc_range(&[row("M1"), row("M3")], &stack).unwrap_err();
-        assert!(
-            format!("{err}")
-                .contains("routing layer `M2` is between `M1` and `M3` and has no `layer_rc` row"),
-            "{err}"
-        );
-        // A row that names no routing layer is refused.
-        let err = rc_range(&[row("V1")], &stack).unwrap_err();
-        assert!(
-            format!("{err}").contains(
-                "`layer_rc` row `V1` is not a routing layer of the tech LEF (routing layers from \
-                 the lowest: M1, M2, M3, Pad)"
-            ),
-            "{err}"
-        );
     }
 
     #[test]

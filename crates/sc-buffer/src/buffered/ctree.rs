@@ -94,6 +94,7 @@ impl StageModel for TableStage<'_> {
         &self,
         cell: LibCellId,
         _out_pin: u16,
+        _driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {

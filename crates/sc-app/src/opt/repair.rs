@@ -243,12 +243,12 @@ struct Env<'a> {
     sizes: &'a Sizes,
     knobs: BuildKnobs,
     fallback: Option<f64>,
-    logical: bool,
     buffered: &'a BTreeSet<Drv>,
     created: &'a BTreeSet<InstId>,
     port_buffered: &'a BTreeSet<PortId>,
     tree_why: &'a BTreeMap<Drv, String>,
     ids: &'a [LibCellId],
+    logical: bool,
 }
 
 /// The move for net `v`. A `dry` proposal builds no tree: where one would be tried it gives
@@ -271,7 +271,6 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         p.why = Some("the timer gives the net no driver stage".to_owned());
         return Ok(p);
     };
-    let lumped = env.logical || !tm.has_wire_model();
     let at = ns.at.unwrap_or(sc_core::geom::Point { x: 0, y: 0 });
     let first = v.first();
     // The strictly larger cells of the driver: the first that meets the limits of every
@@ -281,7 +280,13 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
     let mut driver_inst = None;
     // Why no larger cell is taken: the cells tried and the last estimate of the first class.
     let mut sizing = "the driver is a port or has no cell to resize".to_owned();
-    if let Some((pin, cell, out_pin)) = ns.driver {
+    // A stage with a driver cell has a driver vertex.
+    let drv_v = tm.net_driver(v.net);
+    debug_assert!(
+        ns.driver.is_none() || drv_v.is_some(),
+        "a net stage with a driver cell has a driver vertex"
+    );
+    if let (Some((pin, cell, out_pin)), Some(drv_v)) = (ns.driver, drv_v) {
         let mut tried_cells = 0_u32;
         // The last cell tried: its name, the test it failed and its value and limit.
         let mut last: Option<(String, &str, f64, f64, &str)> = None;
@@ -332,7 +337,9 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
                     )
                 })
                 .unwrap_or(at);
-            let est = tm.driver_stage_estimate(cand, out_pin, cand_at, &ns.sinks, lumped)?;
+            let est = env
+                .model
+                .driver_stage_estimate(cand, out_pin, drv_v.0, cand_at, &ns.sinks)?;
             let ok_cap = lim.max_cap.is_none_or(|m| est.load_ff <= m);
             let tmax = lim.max_transition.unwrap_or(f64::INFINITY).min(sink_trans);
             let ok_tr = est.worst_slew_ps <= tmax;
@@ -444,7 +451,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         if dry {
             return Ok(p);
         }
-        match port_move(env, job, &ns, port, lumped)? {
+        match port_move(env, job, &ns, port)? {
             Ok(mv) => p.mv = mv,
             Err(w) => p.why = Some(format!("{sizing}; {tree}; no buffer at the port: {w}")),
         }
@@ -475,9 +482,9 @@ fn port_move(
     job: &NetJob,
     ns: &sc_timing::stage::NetStage,
     port: PortId,
-    lumped: bool,
 ) -> Result<Result<Move, String>, Diagnostic> {
     let tm = env.tm;
+    let lumped = env.logical || !tm.has_wire_model();
     let Some((port_at, _)) = tm.top_port(port, env.source.at) else {
         return Ok(Err("the port is not in the timing graph".to_owned()));
     };
@@ -932,9 +939,11 @@ pub(super) fn repair(
                 ctx.env.emit(n);
             }
         }
+        let inputs = tm.timer().driver_inputs();
         let model = tm
             .timer()
-            .stage_calc(StageWire::of(inp.logical || !tm.has_wire_model()))?;
+            .stage_calc(StageWire::of(inp.logical || !tm.has_wire_model()))?
+            .with_inputs(&inputs);
         let mut bknobs = inp.bknobs;
         bknobs.step_dbu = super::buffer::step_dbu(inp.dp_step_um, tm.dbu_per_um());
         let env = Env {
@@ -945,12 +954,12 @@ pub(super) fn repair(
             sizes: &sizes,
             knobs: bknobs,
             fallback: inp.fanout_fallback,
-            logical: inp.logical,
             buffered: &st.buffered,
             created: &st.created,
             port_buffered: &st.port_buffered,
             tree_why: &st.tree_why,
             ids: inp.ids,
+            logical: inp.logical,
         };
         let propose_phase = ctx.env.live.phase("propose");
         // At the round limit the proposals are dry: they only name the nets with no move.

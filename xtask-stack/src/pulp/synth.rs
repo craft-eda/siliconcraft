@@ -128,10 +128,15 @@ pub(crate) enum StageC {
     Off,
 }
 
+/// The step knobs of `drc_before` and `drc_after`: the delays and slews from the Liberty
+/// tables.
+pub(crate) const DRC_KNOBS: &str = "knobs = { \"timing.delay_calc\" = \"correlate\" }\n";
+
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the least
 /// stage C mode that runs it. `drc_before` and `drc_after` count the violations of the design
-/// rules without wires (`timing.wire = none`); the count on the trial placement is in the output
-/// of `opt.buffer`.
+/// rules without wires (`timing.wire = none`) and with the Liberty tables
+/// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
+/// output of `opt.buffer`.
 const BACK_STEPS: [(&str, &str, StageC); 11] = [
     ("lower", "synth.lower", StageC::Off),
     ("opt", "synth.logic_opt", StageC::Off),
@@ -657,6 +662,11 @@ fn back_steps(
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
+        if command == "timing.drc" {
+            // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
+            // mode clamps the slew of a driver above the range of its fit.
+            text += DRC_KNOBS;
+        }
         text.push('\n');
     }
     if let Some((top, libertys)) = equiv {
@@ -2280,7 +2290,8 @@ mod tests {
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                signal_layer_range: Vec::new(),
+                wire: crate::place_eval::WireRc::default(),
+                tap: None,
                 reference: None,
             },
             areas: &areas,
@@ -2400,7 +2411,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                signal_layer_range: Vec::new(),
+                wire: crate::place_eval::WireRc::default(),
+                tap: None,
                 reference: None,
             },
             areas: &areas,
@@ -2581,6 +2593,23 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             assert!(full.contains(&format!("command = \"{c}\"")), "{c}");
         }
         assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
+        // Both design-rule steps read the Liberty tables, and only they.
+        assert_eq!(
+            full.matches("knobs = { \"timing.delay_calc\" = \"correlate\" }")
+                .count(),
+            2
+        );
+        let parsed: toml::Value = toml::from_str(&full).unwrap();
+        for s in parsed["step"].as_array().unwrap() {
+            let drc = s["command"].as_str() == Some("timing.drc");
+            assert_eq!(
+                s.get("knobs")
+                    .and_then(|k| k.get("timing.delay_calc"))
+                    .and_then(toml::Value::as_str),
+                drc.then_some("correlate"),
+                "{s}"
+            );
+        }
         assert!(!text(StageC::Uniquify).contains("opt.buffer"));
         assert!(text(StageC::Uniquify).contains("design.uniquify"));
         // `--signoff`: `opt.buffer` writes the trial placement into the sign-off folder.
@@ -2607,7 +2636,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 horizontal: vec!["h".into()],
                 vertical: vec!["v".into()],
             },
-            signal_layer_range: Vec::new(),
+            wire: crate::place_eval::WireRc::default(),
+            tap: None,
             reference: None,
         };
         let sets = set_args(&broken_variant("a.b"), &[], None, Some(&kit)).unwrap();
@@ -2933,7 +2963,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 buffers: vec![],
                 site: String::new(),
                 io_layers: crate::pulp::kit::IoLayers::default(),
-                signal_layer_range: Vec::new(),
+                wire: crate::place_eval::WireRc::default(),
+                tap: None,
                 reference: None,
             },
             areas: &areas,

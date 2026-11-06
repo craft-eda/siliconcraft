@@ -17,6 +17,7 @@ use sc_steiner::Lut;
 pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 
 use crate::delay::{ArcRec, DelayMode, PackedLib, PinThr, calc};
+use crate::drc::DrcIndex;
 use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
 use crate::prop::fwd::sink_hop;
 use crate::source::SrcPin;
@@ -376,7 +377,7 @@ impl Timer {
         lumped: bool,
     ) -> Result<StageEst, Diagnostic> {
         self.stage_calc(StageWire::of(lumped))?
-            .driver_stage_estimate(cell, out_pin, at, sinks)
+            .driver_stage_estimate(cell, out_pin, sc_buffer::NO_DRIVER, at, sinks)
     }
 }
 
@@ -404,6 +405,40 @@ pub struct StageCalc<'a> {
     /// a lumped stage.
     net: Option<(&'a WireCtx, &'a UnitRc, bool)>,
     mode: DelayMode,
+    /// The input slews of a driver stage ([`StageCalc::with_inputs`]); `None`: the transition
+    /// limit of each input pin of the cell.
+    inputs: Option<&'a DriverInputs<'a>>,
+}
+
+/// The input slews of the stage of a driver of the design: at each input pin of the driver's
+/// instance, the late slew the timer has there, else the transition limit the check applies
+/// there (`Timer::driver_in_slew`). Made by [`Timer::driver_inputs`]; the forward pass of the
+/// timer must be up to date.
+pub struct DriverInputs<'a> {
+    timer: &'a Timer,
+    ix: DrcIndex<'a>,
+}
+
+impl std::fmt::Debug for DriverInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DriverInputs")
+    }
+}
+
+impl Timer {
+    /// The input slews of the driver stages of this timer, for [`StageCalc::with_inputs`]. A
+    /// debug build asserts that no forward work is pending: run [`Timer::forward_ready`] first.
+    #[must_use]
+    pub fn driver_inputs(&self) -> DriverInputs<'_> {
+        debug_assert!(
+            !self.forward_pending(),
+            "driver_inputs: forward work pending, call forward_ready first"
+        );
+        DriverInputs {
+            timer: self,
+            ix: self.drc_index(),
+        }
+    }
 }
 
 impl<'a> StageCalc<'a> {
@@ -427,7 +462,12 @@ impl<'a> StageCalc<'a> {
                 Some((c, c.clock_unit.as_ref().map_err(Clone::clone)?, true))
             }
         };
-        Ok(StageCalc { lib, net, mode })
+        Ok(StageCalc {
+            lib,
+            net,
+            mode,
+            inputs: None,
+        })
     }
 
     /// The lumped calculation on `lib` in mode `mode`.
@@ -437,6 +477,18 @@ impl<'a> StageCalc<'a> {
             lib,
             net: None,
             mode,
+            inputs: None,
+        }
+    }
+
+    /// This calculation with the input slews of the driver stages from `inputs`: the stage of a
+    /// driver with a handle (`sc_buffer::DriverIn::pin`, the vertex of the driver pin) takes the
+    /// slew at each input pin of its instance.
+    #[must_use]
+    pub fn with_inputs(self, inputs: &'a DriverInputs<'a>) -> Self {
+        StageCalc {
+            inputs: Some(inputs),
+            ..self
         }
     }
 
@@ -529,17 +581,25 @@ impl<'a> StageCalc<'a> {
         &self,
         cell: LibCellId,
         out_pin: u16,
+        driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageEst, Diagnostic> {
-        Ok(self.driver_stage_detail(cell, out_pin, at, sinks)?.est())
+        Ok(self
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)?
+            .est())
     }
 
     /// The detail of the stage of a driver that is any cell: `cell` driving `sinks` from its
-    /// output pin `out_pin` at `at`. Every arc to the pin counts, each with the input slew of
-    /// the transition limit of its input pin (else of the output pin, else 0); each value is
-    /// the worst over the arcs. A cell with no arc to the pin has no delay and no slew (NaN).
-    /// See [`StageCalc::stage_detail`] for the load.
+    /// output pin `out_pin` at `at`. Every arc to the pin counts. With the input slews of the
+    /// timer ([`StageCalc::with_inputs`]) and a driver handle `driver` (the vertex of the driver
+    /// pin, not `sc_buffer::NO_DRIVER`), each arc takes the slew at the input pin of the same
+    /// name of the driver's instance (`Timer::driver_in_slew`: the timer's late slew, else the
+    /// transition limit the check applies there), and an input whose arcs into the driver the
+    /// timer disabled (a constant input) gives no arc; otherwise each arc takes the transition
+    /// limit of its input pin (else of the output pin, else 0). Each value is the worst over the
+    /// arcs. A cell with no arc to the pin has no delay and no slew (NaN). See
+    /// [`StageCalc::stage_detail`] for the load.
     ///
     /// # Errors
     /// `TIM0606` for an output pin the cell does not have; else as
@@ -548,6 +608,7 @@ impl<'a> StageCalc<'a> {
         &self,
         cell: LibCellId,
         out_pin: u16,
+        driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
@@ -557,16 +618,24 @@ impl<'a> StageCalc<'a> {
                 .and_then(|r| r.limits.max_transition)
                 .map(|l| l.value)
         };
+        let inputs = self.inputs.filter(|_| driver != sc_buffer::NO_DRIVER);
         let arcs: Vec<(&ArcRec, f64)> = self
             .lib
             .arcs_of(cell)
             .iter()
             .filter(|a| a.to_pin == out_pin)
-            .map(|a| {
-                (
-                    a,
-                    limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0),
-                )
+            .filter_map(|a| {
+                let slew = match inputs {
+                    Some(i) => i.timer.driver_in_slew(
+                        &i.ix,
+                        VertexId(driver),
+                        cell,
+                        a.from_pin,
+                        out_pin,
+                    )?,
+                    None => limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0),
+                };
+                Some((a, slew))
             })
             .collect();
         let thr = pins
@@ -683,10 +752,11 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         &self,
         cell: LibCellId,
         out_pin: u16,
+        driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
-        StageCalc::driver_stage_detail(self, cell, out_pin, at, sinks)
+        StageCalc::driver_stage_detail(self, cell, out_pin, driver, at, sinks)
     }
 
     fn wire_rc(&self) -> (f64, f64) {

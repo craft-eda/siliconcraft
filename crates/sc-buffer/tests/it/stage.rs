@@ -100,6 +100,7 @@ impl StageModel for M {
         &self,
         _cell: LibCellId,
         out_pin: u16,
+        _driver: u32,
         _at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
@@ -129,7 +130,8 @@ fn the_estimates_of_a_model_are_those_of_its_detail() {
     }
     assert_eq!(M.estimate(c, at, &sinks, 10.0).unwrap().delay_ps, 30.0);
     assert_eq!(
-        M.estimate_driver(c, 3, at, &sinks).unwrap(),
+        M.estimate_driver(c, 3, sc_buffer::NO_DRIVER, at, &sinks)
+            .unwrap(),
         StageEst {
             load_ff: 1.0,
             delay_ps: 3.0,

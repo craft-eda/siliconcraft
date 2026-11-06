@@ -716,6 +716,10 @@ impl PlaceModel {
                 BlockageKind::Routing => {}
             }
         }
+        // The trial's own blockages (its tap cells) are part of its floorplan.
+        if let Some(ov) = overlay {
+            blockages.extend_from_slice(ov.blockages());
+        }
         if left_out > 0 {
             notes.push(Diagnostic::new(
                 OVERLAY_BLOCKAGES,

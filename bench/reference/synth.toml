@@ -117,7 +117,8 @@ cts_max_slew_ps = 400.0
 route_tile_um = 6.9
 route_min_layer = "met1"
 route_max_layer = "met5"
-# The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
+# The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, stage C of
+# the corpus flows): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
 # The-OpenROAD-Project/OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c
@@ -266,8 +267,7 @@ via_rc = [
 # 12 (`set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`) of the same file at
 # the same commit, the values the OpenROAD reference flow reads. With
 # these values set, no layer range (`wire.signal_layer_range`, `wire.clock_layer_range`) is used
-# or needed. Without them, the bench harness sets `wire.signal_layer_range` from the first to the
-# last `layer_rc` row (M1 to M9), so the layer `Pad`, which has no row, is not in use.
+# or needed. `bench place-eval`, `bench cts-compare` and stage C of the corpus flows pass them.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
 

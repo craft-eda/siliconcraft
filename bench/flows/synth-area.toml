@@ -39,9 +39,10 @@ params = {}
 
 # Stage C: every non-MIB module gets its own copy (`opt.buffer` refuses a shared module), the
 # design rules are counted without wires, the high-fanout nets get buffer trees on a trial
-# placement, and the rules are counted again. `opt.buffers`, `synth.wire.site`,
-# `synth.wire.io_layers_horizontal` and `synth.wire.io_layers_vertical` come from the library
-# entry of `bench/reference/synth.toml` on the command line.
+# placement, and the rules are counted again, from the Liberty tables. `opt.buffers`,
+# `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical` and the
+# wire RC `wire.*` come from the library entry of `bench/reference/synth.toml` on the command
+# line.
 [[step]]
 path = "uniquify"
 command = "design.uniquify"
@@ -51,7 +52,7 @@ params = {}
 path = "drc_before"
 command = "timing.drc"
 params = {}
-knobs = { "timing.wire" = "none" }
+knobs = { "timing.wire" = "none", "timing.delay_calc" = "correlate" }
 
 [[step]]
 path = "buffer"
@@ -62,7 +63,7 @@ params = {}
 path = "drc_after"
 command = "timing.drc"
 params = {}
-knobs = { "timing.wire" = "none" }
+knobs = { "timing.wire" = "none", "timing.delay_calc" = "correlate" }
 
 [[step]]
 path = "check"

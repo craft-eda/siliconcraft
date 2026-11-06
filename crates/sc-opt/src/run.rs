@@ -161,6 +161,7 @@ enum Top {
         trans: f64,
         cell: LibCellId,
         out_pin: u16,
+        pin: u32,
     },
     /// One stage of the largest buffer.
     Stage,
@@ -318,13 +319,14 @@ impl Builder<'_> {
                 trans,
                 cell,
                 out_pin,
+                pin,
                 ..
             } => {
                 // The driver's own stage: load, and the worst slew at its pin and its sinks.
                 let est = self
                     .input
                     .model
-                    .estimate_driver(cell, out_pin, entry, &sinks)?;
+                    .estimate_driver(cell, out_pin, pin, entry, &sinks)?;
                 (est, k.share * trans.min(mt))
             }
             Top::Stage => {
@@ -538,9 +540,11 @@ impl Builder<'_> {
                 trans,
                 cell,
                 out_pin,
+                pin,
             } => Source::Driver(DriverIn {
                 cell,
                 out_pin,
+                pin,
                 max_trans: trans,
                 max_cap: cap,
                 max_fanout: fanout,
@@ -1139,6 +1143,7 @@ impl Builder<'_> {
                 trans: d.max_trans,
                 cell: d.cell,
                 out_pin: d.out_pin,
+                pin: d.pin,
             },
             _ => Top::Stage,
         };

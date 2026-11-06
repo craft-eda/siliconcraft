@@ -47,6 +47,7 @@ impl StageModel for Lin {
         &self,
         _cell: LibCellId,
         _out_pin: u16,
+        _driver: u32,
         _at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
@@ -108,6 +109,7 @@ fn driver(max_cap: f64, max_trans: f64) -> DriverIn {
     DriverIn {
         cell: LibCellId::new(0),
         out_pin: 0,
+        pin: 0,
         max_trans,
         max_cap,
         max_fanout: f64::INFINITY,
@@ -272,7 +274,7 @@ fn eval_root(
 ) -> Option<f64> {
     let o = eval(m, bufs, shape, terms, step, sl, assign, 0)?;
     let e = m
-        .estimate_driver(d.cell, d.out_pin, shape.nodes[0], &o.sinks)
+        .estimate_driver(d.cell, d.out_pin, d.pin, shape.nodes[0], &o.sinks)
         .unwrap();
     (e.load_ff <= d.max_cap && e.worst_slew_ps <= d.max_trans.min(o.mt)).then_some(o.cost)
 }
@@ -607,6 +609,7 @@ impl StageModel for StarWire {
         &self,
         cell: LibCellId,
         _out_pin: u16,
+        _driver: u32,
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
@@ -692,6 +695,7 @@ impl StageModel for Recorder {
         &self,
         _cell: LibCellId,
         _out_pin: u16,
+        _driver: u32,
         _at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
