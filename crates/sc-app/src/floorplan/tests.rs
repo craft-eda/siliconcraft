@@ -224,7 +224,7 @@ fn sky130_flat_netlist_gets_a_floorplan() {
     // Each pin rule took its default, with a note.
     let notes: Vec<String> = diags(&mut ctx)
         .iter()
-        .filter(|n| n.code().as_str() == "FLP0045")
+        .filter(|n| n.code().as_str() == "PIN0001")
         .map(|n| n.message.clone())
         .collect();
     assert_eq!(notes.len(), 3, "{notes:?}");

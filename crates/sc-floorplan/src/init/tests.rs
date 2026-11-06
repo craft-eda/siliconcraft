@@ -10,7 +10,9 @@ use sc_db::library::{
 };
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
 
-use super::{InitParams, IoEdge, MacroMode, Plan, init};
+use sc_pins::{PinBoundary, PinRequest};
+
+use super::{InitParams, MacroMode, Plan, init};
 
 fn p(x: i32, y: i32) -> Point {
     Point { x, y }
@@ -157,9 +159,11 @@ pub(super) fn params() -> InitParams {
         core_margin_um: 0.0,
         site: None,
         io_layer: "met1".into(),
-        io_edge: Some(IoEdge::Die),
-        io_min_spacing_tracks: Some(1),
-        io_corner_keepout_um: Some(0.0),
+        pins: PinRequest {
+            boundary: Some(PinBoundary::Die),
+            min_spacing_tracks: Some(1),
+            corner_keepout_um: Some(0.0),
+        },
         macros: None,
     }
 }
@@ -396,13 +400,19 @@ fn io_pins_go_on_the_die_edge_or_on_the_core_edge() {
     );
     // No io_edge is the die edge.
     let default = InitParams {
-        io_edge: None,
+        pins: PinRequest {
+            boundary: None,
+            ..die.pins
+        },
         ..die.clone()
     };
     assert_eq!(points(&plan(&db, &default).unwrap()), points(&plan_die));
     // Core: 3 slots on x (30 to 50), 7 on y (30 to 90), 20 in all: slots 2, 7, 12, 17.
     let core = InitParams {
-        io_edge: Some(IoEdge::Core),
+        pins: PinRequest {
+            boundary: Some(PinBoundary::Core),
+            ..die.pins
+        },
         ..die
     };
     let plan_core = plan(&db, &core).unwrap();
@@ -418,9 +428,7 @@ fn defaults() -> InitParams {
     InitParams {
         utilisation: 0.01,
         aspect_ratio: 1.0,
-        io_edge: None,
-        io_min_spacing_tracks: None,
-        io_corner_keepout_um: None,
+        pins: PinRequest::default(),
         ..params()
     }
 }
@@ -458,15 +466,15 @@ fn the_pin_rule_defaults_are_two_tracks_and_15_tracks_of_keep_out() {
         notes,
         [
             (
-                "FLP0045",
+                "PIN0001",
                 "io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer"
             ),
             (
-                "FLP0045",
+                "PIN0001",
                 "io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer"
             ),
             (
-                "FLP0045",
+                "PIN0001",
                 "io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 150 DBU on met1 (bottom and top), 150 DBU on met2 (left and right)"
             ),
         ]
@@ -474,26 +482,10 @@ fn the_pin_rule_defaults_are_two_tracks_and_15_tracks_of_keep_out() {
 }
 
 #[test]
-fn the_default_keep_out_is_at_most_one_micron() {
-    // Pitch 100 on met1: 15 tracks would be 1500 DBU; the cap is 1000 (1 micron).
-    let mut lib = library(unit(), Vec::new());
-    lib.layers[0].pitch = p(100, 100);
-    let db = design_on(lib, 4, 0);
-    let plan = plan(&db, &defaults()).unwrap();
-    assert!(
-        plan.notes[2]
-            .message
-            .ends_with(": 1000 DBU on met1 (bottom and top), 150 DBU on met2 (left and right)"),
-        "{}",
-        plan.notes[2].message
-    );
-}
-
-#[test]
-fn too_few_slots_is_flp0048() {
+fn too_few_slots_is_pin0004() {
     let db = design(unit(), "c4", 4, 13);
     let (c, m) = code(plan(&db, &defaults()));
-    assert_eq!(c, "FLP0048");
+    assert_eq!(c, "PIN0004");
     assert_eq!(
         m,
         "13 ports need as many pin slots; the die edges hold 12 (bottom and top on met1: 3 each, left and right on met2: 3 each) at a spacing of 2 tracks and corner keep-outs of 150 and 150 DBU"
@@ -505,7 +497,10 @@ fn a_given_keep_out_applies_to_every_edge() {
     // 0.02 micron = 20 DBU at a step of 10: 2 slots off each end of every edge.
     let db = design(unit(), "c4", 4, 4);
     let keep = InitParams {
-        io_corner_keepout_um: Some(0.02),
+        pins: PinRequest {
+            corner_keepout_um: Some(0.02),
+            ..params().pins
+        },
         ..params()
     };
     let plan = plan(&db, &keep).unwrap();
@@ -533,72 +528,6 @@ fn a_horizontal_io_layer_serves_the_left_and_right_edges() {
 }
 
 #[test]
-fn a_missing_layer_of_the_other_direction_is_flp0046() {
-    let head = "io_layer {} serves one edge direction and the other takes the next routing layer above it; ";
-    // met2 is the top routing layer.
-    let db = design(unit(), "c4", 4, 0);
-    let (c, m) = code(plan(
-        &db,
-        &InitParams {
-            io_layer: "met2".into(),
-            ..params()
-        },
-    ));
-    assert_eq!(c, "FLP0046");
-    assert_eq!(
-        m,
-        format!(
-            "{}no routing layer is above met2",
-            head.replace("{}", "met2")
-        )
-    );
-    // A layer without a direction.
-    let mut lib = library(unit(), Vec::new());
-    lib.layers[0].direction = None;
-    let (c, m) = code(plan(&design_on(lib, 4, 0), &params()));
-    assert_eq!(c, "FLP0046");
-    assert_eq!(
-        m,
-        format!(
-            "{}met1 has the direction none, not horizontal or vertical",
-            head.replace("{}", "met1")
-        )
-    );
-    // Two vertical layers.
-    let mut lib = library(unit(), Vec::new());
-    lib.layers[1].direction = Some(Direction::Vertical);
-    let (c, m) = code(plan(&design_on(lib, 4, 0), &params()));
-    assert_eq!(c, "FLP0046");
-    assert_eq!(
-        m,
-        format!(
-            "{}the next routing layer met2 has the direction vertical, and met1 has vertical",
-            head.replace("{}", "met1")
-        )
-    );
-}
-
-#[test]
-fn a_layer_without_a_pitch_along_its_edges_is_flp0047() {
-    let mut lib = library(unit(), Vec::new());
-    lib.layers[0].pitch = p(0, 10);
-    let (c, m) = code(plan(&design_on(lib, 4, 0), &params()));
-    assert_eq!(c, "FLP0047");
-    assert_eq!(
-        m,
-        "I/O pin layer met1 has the track pitch 0 DBU along x, the direction of its edges; pin slots need a pitch above 0"
-    );
-    let mut lib = library(unit(), Vec::new());
-    lib.layers[1].pitch = p(10, 0);
-    let (c, m) = code(plan(&design_on(lib, 4, 0), &params()));
-    assert_eq!(c, "FLP0047");
-    assert!(
-        m.starts_with("I/O pin layer met2 has the track pitch 0 DBU along y"),
-        "{m}"
-    );
-}
-
-#[test]
 fn colliding_pins_are_flp0011() {
     // Width 0 and no keep-out: the bottom edge has a slot at x = 40 and the right edge one at
     // y = 0, both (40, 0). 5 + 9 + 5 + 9 = 28 slots and 28 ports: port i takes slot i.
@@ -611,49 +540,6 @@ fn colliding_pins_are_flp0011() {
     assert_eq!(
         m,
         "ports p4 and p5 both land on (40, 0), a corner of two edges; layers met1 and met2 with corner keep-outs of 0 and 0 DBU"
-    );
-}
-
-#[test]
-fn bad_pin_rules_are_flp0001() {
-    let db = design(unit(), "c4", 4, 0);
-    let (c, m) = code(plan(
-        &db,
-        &InitParams {
-            io_min_spacing_tracks: Some(0),
-            ..params()
-        },
-    ));
-    assert_eq!(c, "FLP0001");
-    assert_eq!(
-        m,
-        "parameter io_min_spacing_tracks is 0; it must be above 0"
-    );
-    for k in [-0.001, f64::NAN, f64::INFINITY] {
-        let (c, m) = code(plan(
-            &db,
-            &InitParams {
-                io_corner_keepout_um: Some(k),
-                ..params()
-            },
-        ));
-        assert_eq!(c, "FLP0001", "{k}");
-        assert_eq!(
-            m,
-            format!("parameter io_corner_keepout_um is {k}; it must be a finite number, 0 or more")
-        );
-    }
-    let (c, m) = code(plan(
-        &db,
-        &InitParams {
-            io_corner_keepout_um: Some(1e10),
-            ..params()
-        },
-    ));
-    assert_eq!(c, "FLP0001");
-    assert_eq!(
-        m,
-        "parameter io_corner_keepout_um is 10000000000; it must be at most the largest coordinate at 1000 DBU per micron"
     );
 }
 

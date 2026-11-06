@@ -31,7 +31,7 @@ pub const SITE_SIZE: Code = Code::error("FLP0013");
 /// The core margin does not fit the database coordinate range.
 pub const MARGIN_RANGE: Code = Code::error("FLP0014");
 // `FLP0015` (I/O pins on an edge with no track keep the unsnapped location) is retired and
-// never reused: pins take slots on tracks, and too few slots is `FLP0048`.
+// never reused: pins take slots on tracks, and too few slots is `PIN0004` of `sc-pins`.
 
 /// A block does not fit the core, or the fixed blocks do not fit together.
 pub const MACRO_FIT: Code = Code::error("FLP0016");
@@ -93,15 +93,6 @@ pub const VIA_SKIPPED: Code = Code::note("FLP0042");
 pub const STRATEGY_DROPPED: Code = Code::warning("FLP0043");
 /// A trial floorplan met a module that is instantiated twice.
 pub const SHARED_MODULE: Code = Code::error("FLP0044");
-/// An I/O pin rule was not given and takes the published default.
-pub const IO_DEFAULT: Code = Code::note("FLP0045");
-/// The I/O pin layer of the other edge direction cannot be found.
-pub const IO_LAYER_PAIR: Code = Code::error("FLP0046");
-/// An I/O pin layer has no track pitch along the edges it serves.
-pub const IO_PITCH: Code = Code::error("FLP0047");
-/// The edges hold fewer I/O pin slots than the design has ports.
-pub const IO_SLOTS: Code = Code::error("FLP0048");
-
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -318,25 +309,5 @@ pub const CODES: &[CodeInfo] = &[
         code: SHARED_MODULE,
         summary: "a trial floorplan met a module instantiated twice",
         explanation: "The floorplan of a trial placement sums the cells of every module below the top module and needs a hierarchy in which each module has one instance. The message names the first instance that reaches a module for the second time, the module and the number of such instances. Run `design.uniquify` first. Severity: error.",
-    },
-    CodeInfo {
-        code: IO_DEFAULT,
-        summary: "an I/O pin rule takes the published default",
-        explanation: "`floorplan.init` was not given `io_edge`, `io_min_spacing_tracks` or `io_corner_keepout_um`, and that rule takes the default of the reference pin placer: pins on the die edge, a minimum spacing of two tracks, and a corner keep-out of 15 tracks of the edge layer, at most 1 micron. The message names the parameter and the value used. Severity: note.",
-    },
-    CodeInfo {
-        code: IO_LAYER_PAIR,
-        summary: "the I/O pin layer of the other edge direction cannot be found",
-        explanation: "The pins of the bottom and top edges are on a layer whose tracks run vertically, those of the left and right edges on one whose tracks run horizontally. `io_layer` gives one of them; the other is the next routing layer above it, which must have the other preferred direction. The message names the layer and why: `io_layer` has no horizontal or vertical direction, no routing layer is above it, or the layer above has the same direction. Severity: error.",
-    },
-    CodeInfo {
-        code: IO_PITCH,
-        summary: "an I/O pin layer has no track pitch along its edges",
-        explanation: "Pin slots are tracks of the edge layer, so the layer needs a track pitch above 0 along the edge: along x for the layer of the bottom and top edges, along y for the layer of the left and right edges. The message names the layer and its pitch. Severity: error.",
-    },
-    CodeInfo {
-        code: IO_SLOTS,
-        summary: "the edges hold fewer I/O pin slots than there are ports",
-        explanation: "Each port needs its own slot. The message gives the number of ports, the slots on the bottom and top edges and on the left and right edges, the spacing in tracks and the corner keep-outs. Lower `io_min_spacing_tracks` or `io_corner_keepout_um`, or make the core larger. Severity: error.",
     },
 ];

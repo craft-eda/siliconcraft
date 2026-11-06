@@ -22,6 +22,7 @@
 "sc-steiner" = 2
 "sc-grid" = 2
 "sc-ctree" = 2
+"sc-pins" = 2
 "sc-sat" = 3
 "sc-check" = 3
 "sc-synth" = 3

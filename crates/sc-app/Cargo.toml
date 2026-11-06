@@ -50,6 +50,7 @@ sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt" }
 sc-sat = { path = "../sc-sat" }
 sc-synth = { path = "../sc-synth" }
+sc-pins = { path = "../sc-pins" }
 sc-steiner = { path = "../sc-steiner" }
 sc-timing = { path = "../sc-timing" }
 sc-word = { path = "../sc-word" }

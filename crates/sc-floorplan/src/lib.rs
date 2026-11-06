@@ -6,12 +6,11 @@
 
 pub mod codes;
 pub mod init;
-pub mod io_pins;
 pub mod pdn;
 pub mod tap;
 
 pub use codes::CODES;
 pub use init::{
-    InitParams, IoEdge, IoPlacement, MacroMode, MacroPlacement, Plan, RowSpec, init, init_flat,
+    InitParams, IoPlacement, MacroMode, MacroPlacement, Plan, RowSpec, init, init_flat,
 };
 pub use pdn::PDN;

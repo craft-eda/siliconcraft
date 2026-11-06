@@ -117,6 +117,7 @@ mod tests {
             ("sc-sat", vec!["SAT"]),
             ("sc-check", vec!["CHK"]),
             ("sc-synth", vec!["SYN"]),
+            ("sc-pins", vec!["PIN"]),
             ("sc-steiner", vec!["STN"]),
             ("sc-ctree", vec!["CTR"]),
             ("sc-opt", vec!["OPT"]),

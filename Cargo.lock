@@ -3835,6 +3835,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-opt",
+ "sc-pins",
  "sc-place",
  "sc-sat",
  "sc-steiner",
@@ -4067,6 +4068,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-pins",
  "serde",
 ]
 
@@ -4170,6 +4172,15 @@ dependencies = [
  "sc-steiner",
  "sc-synth",
  "serde_json",
+]
+
+[[package]]
+name = "sc-pins"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
 ]
 
 [[package]]

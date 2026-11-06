@@ -32,13 +32,26 @@ fn rules(min_tracks: i64, keepout: i64) -> SlotRules {
 }
 
 fn all(boundary: Rect, r: &SlotRules) -> Vec<(Point, Edge)> {
-    let n: u64 = slot_counts(boundary, r).iter().sum();
-    (0..n)
-        .map(|k| {
-            let s = slot(boundary, r, k).unwrap();
-            (s.at, s.edge)
-        })
-        .collect()
+    let g = SlotGrid::new(boundary, r);
+    let got: Vec<(Point, Edge)> = g.iter().map(|s| (s.at, s.edge)).collect();
+    assert_eq!(u64::try_from(got.len()).unwrap(), g.len());
+    for (k, s) in g.iter().enumerate() {
+        assert_eq!(s.index, u64::try_from(k).unwrap());
+    }
+    got
+}
+
+fn slot_counts(boundary: Rect, r: &SlotRules) -> [u64; 4] {
+    let g = SlotGrid::new(boundary, r);
+    Edge::ALL.map(|e| g.count(e))
+}
+
+fn slot(boundary: Rect, r: &SlotRules, index: u64) -> Option<Slot> {
+    SlotGrid::new(boundary, r).get(index)
+}
+
+fn spread(boundary: Rect, r: &SlotRules, n: usize) -> Option<Vec<Slot>> {
+    SlotGrid::new(boundary, r).spread(n)
 }
 
 #[test]

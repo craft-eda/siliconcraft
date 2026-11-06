@@ -123,6 +123,30 @@ impl DbuPerMicron {
         Ok(rounded as Dbu)
     }
 
+    /// Converts microns to DBU, rounded up, so the result is never below the request. A
+    /// product within `1e-9 * dbu_per_micron` of a whole number counts as that number, the
+    /// tolerance of [`DbuPerMicron::to_dbu`].
+    ///
+    /// # Errors
+    /// Returns [`UnitError::Overflow`] when the value is not finite or the result does not fit
+    /// in `i32`.
+    #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
+    pub fn to_dbu_ceil(self, microns: f64) -> Result<Dbu, UnitError> {
+        work::step();
+        let scale = f64::from(self.0);
+        let product = microns * scale;
+        let near = product.round_ties_even();
+        let v = if (product - near).abs() <= 1e-9 * scale {
+            near
+        } else {
+            product.ceil()
+        };
+        if !(v >= f64::from(Dbu::MIN) && v <= f64::from(Dbu::MAX)) {
+            return Err(UnitError::Overflow { microns });
+        }
+        Ok(v as Dbu)
+    }
+
     /// The smallest scale that is a multiple of this one and converts `microns` exactly, or
     /// `None` for a value that is not finite.
     ///
@@ -287,6 +311,24 @@ mod tests {
             u.to_dbu(-2_147_483_649.0),
             Err(UnitError::Overflow { .. })
         ));
+    }
+
+    #[test]
+    fn to_dbu_ceil_rounds_up_within_the_tolerance() {
+        let u = DbuPerMicron::new(1000).unwrap();
+        // 0.0105 um is 10.5 DBU: up to 11 (half to even would give 10).
+        assert_eq!(u.to_dbu_ceil(0.0105), Ok(11));
+        // 0.015 * 1000 is 15.000000000000002, within the tolerance of 15.
+        assert_eq!(u.to_dbu_ceil(0.015), Ok(15));
+        assert_eq!(u.to_dbu_ceil(-0.0105), Ok(-10));
+        let one = DbuPerMicron::new(1).unwrap();
+        assert_eq!(one.to_dbu_ceil(2_147_483_647.0), Ok(Dbu::MAX));
+        for v in [2_147_483_648.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                matches!(one.to_dbu_ceil(v), Err(UnitError::Overflow { .. })),
+                "{v}"
+            );
+        }
     }
 
     #[test]

@@ -8,8 +8,9 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Rect};
 use sc_db::PlaceStatus;
-use sc_floorplan::{InitParams, IoEdge, MacroMode, init};
+use sc_floorplan::{InitParams, MacroMode, init};
 use sc_kernel::Ctx;
+use sc_pins::{PinBoundary, PinRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ pub(crate) fn add(reg: &mut Registry) {
 
 /// The parameters of `floorplan.init`. Utilisation, aspect ratio and margin have no default: no
 /// published default exists, so the flow states them. The I/O pin rules take the defaults of
-/// the reference pin placer, each reported as the note `FLP0045`.
+/// the reference pin placer, each reported as the note `PIN0001`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InitCmdParams {
@@ -44,15 +45,15 @@ pub struct InitCmdParams {
     /// edges, a horizontal one the left and right edges; the other edges take the next routing
     /// layer above it, which must have the other direction.
     pub io_layer: String,
-    /// The boundary of the I/O pins: `die` or `core`. Not given: `die` (note `FLP0045`).
+    /// The boundary of the I/O pins: `die` or `core`. Not given: `die` (note `PIN0001`).
     #[serde(default)]
     pub io_edge: Option<IoEdgeParam>,
     /// The minimum spacing between I/O pins in tracks of the edge layer, above 0. Not given: 2
-    /// (note `FLP0045`).
+    /// (note `PIN0001`).
     #[serde(default)]
     pub io_min_spacing_tracks: Option<u32>,
     /// The distance from each corner in microns that holds no I/O pin, 0 or more. Not given:
-    /// 15 tracks of the edge layer, at most 1 micron (note `FLP0045`).
+    /// 15 tracks of the edge layer, at most 1 micron (note `PIN0001`).
     #[serde(default)]
     pub io_corner_keepout_um: Option<f64>,
     /// How to treat instances of block masters (macros). Not given: the design must have none.
@@ -159,7 +160,7 @@ impl Command<Ctx> for InitCmd {
             "Makes the die, the placement rows and the I/O pins of a netlist.\n\n\
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
             There is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The bottom and top edges take a layer with vertical tracks, the left and right edges one with horizontal tracks: `io_layer` and the next routing layer above it. A pin slot is a track of the edge layer, at least `io_min_spacing_tracks` tracks from the next and `io_corner_keepout_um` from each corner; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). The site is the only `CORE` site of the library set, or `site`.\n\n\
-            Utilisation, aspect ratio and margin have no default. The pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `FLP0045`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
+            Utilisation, aspect ratio and margin have no default. The pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -182,7 +183,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0011", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0011", "FLP0018", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PIN0005"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layer"])
         .with_facts(
@@ -200,12 +201,14 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             core_margin_um: p.core_margin_um,
             site: p.site,
             io_layer: p.io_layer.clone(),
-            io_edge: p.io_edge.map(|e| match e {
-                IoEdgeParam::Die => IoEdge::Die,
-                IoEdgeParam::Core => IoEdge::Core,
-            }),
-            io_min_spacing_tracks: p.io_min_spacing_tracks,
-            io_corner_keepout_um: p.io_corner_keepout_um,
+            pins: PinRequest {
+                boundary: p.io_edge.map(|e| match e {
+                    IoEdgeParam::Die => PinBoundary::Die,
+                    IoEdgeParam::Core => PinBoundary::Core,
+                }),
+                min_spacing_tracks: p.io_min_spacing_tracks,
+                corner_keepout_um: p.io_corner_keepout_um,
+            },
             macros: p.macros.map(|m| match m {
                 MacrosParam::Movable => MacroMode::Movable,
                 MacrosParam::Fixed => MacroMode::Fixed,
