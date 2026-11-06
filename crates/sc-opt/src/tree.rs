@@ -88,6 +88,49 @@ pub struct BufferCell {
     pub out_max_fanout: f64,
     /// The transition limit of the output pin in ps.
     pub out_max_trans: f64,
+    /// Where the input pin is from the place of the cell (its origin, orientation N), in
+    /// database units: a new buffer is placed with its origin at its place, and the timer puts
+    /// each pin at the centre of its shapes.
+    pub in_off: Point,
+    /// Where the output pin is from the place of the cell, as `in_off`.
+    pub out_off: Point,
+}
+
+fn shift(at: Point, off: Point) -> Point {
+    Point {
+        x: at.x.saturating_add(off.x),
+        y: at.y.saturating_add(off.y),
+    }
+}
+
+impl BufferCell {
+    /// The place of the input pin of the cell placed at `at`.
+    #[must_use]
+    pub fn in_at(&self, at: Point) -> Point {
+        shift(at, self.in_off)
+    }
+
+    /// The place of the output pin of the cell placed at `at`: where its stage starts.
+    #[must_use]
+    pub fn out_at(&self, at: Point) -> Point {
+        shift(at, self.out_off)
+    }
+
+    /// The terminal of the input pin of the cell placed at `at`: at its pin, with the
+    /// capacitance, fanout load and transition limit of the pin and the required time `q_ps`.
+    /// Every buffer input that becomes a terminal is made here.
+    #[must_use]
+    pub fn input_term(&self, src: Src, at: Point, q_ps: f64) -> Term {
+        Term {
+            src,
+            at: self.in_at(at),
+            cap_ff: self.in_cap_ff,
+            fanout: self.in_fanout,
+            max_trans: self.in_max_trans,
+            q_ps,
+            pts: None,
+        }
+    }
 }
 
 /// What a terminal is: a pin to move, or the input of a buffer of the plan.

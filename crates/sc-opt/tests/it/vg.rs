@@ -73,6 +73,8 @@ fn buf(id: u32, area: f64, max_cap: f64, max_trans: f64) -> BufferCell {
         out_max_cap: max_cap,
         out_max_fanout: f64::INFINITY,
         out_max_trans: max_trans,
+        in_off: Point { x: 0, y: 0 },
+        out_off: Point { x: 0, y: 0 },
     }
 }
 
@@ -571,4 +573,195 @@ fn a_buffer_at_the_entry_serves_sinks_on_top_of_the_driver() {
         .sol
         .unwrap();
     assert_eq!(bufs_of(&s).len(), 1);
+}
+
+/// The load of a stage is the pin capacitance plus `cw` fF per unit of distance from the
+/// driver to each pin (a star); no delay, no slew.
+struct StarWire {
+    cw: f64,
+}
+
+impl StarWire {
+    fn load(&self, at: Point, sinks: &[StageSink]) -> f64 {
+        sinks
+            .iter()
+            .map(|s| s.cap_ff + self.cw * f64::from((s.at.x - at.x).abs() + (s.at.y - at.y).abs()))
+            .sum()
+    }
+}
+
+impl StageModel for StarWire {
+    fn estimate(
+        &self,
+        _cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic> {
+        Ok(StageEst {
+            load_ff: self.load(at, sinks),
+            delay_ps: 0.0,
+            worst_slew_ps: 0.0,
+        })
+    }
+
+    fn estimate_driver(
+        &self,
+        cell: LibCellId,
+        _out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        self.estimate(cell, at, sinks, 0.0)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        (0.0, self.cw)
+    }
+}
+
+/// A terminal that stands for the two pins of a child segment, at (10,000, 20,000) and
+/// (10,000, -20,000), 0.25 fF each, with its one place at (10,000, 0). The wire inside the
+/// child (40,000 units, 4 fF) puts the driver stage (5 fF) beyond its limit when the terminal
+/// stays open, and a buffer (input 3 fF) next to the child fits. Without that wire in its open
+/// capacitance, the open terminal looks smaller than the buffer input everywhere along the edge
+/// and drops every solution with the buffer, so the program finds none.
+#[test]
+fn the_open_capacitance_of_a_child_terminal_has_the_wire_inside_it() {
+    let m = StarWire { cw: 0.0001 };
+    let mut b = buf(0, 2.0, 6.0, f64::INFINITY);
+    b.in_cap_ff = 3.0;
+    let bufs = [b];
+    let k = knobs(false, 1000);
+    let mut t = term(0, 10_000, 0, 0.5, 0.0);
+    t.pts = Some(
+        [20_000, -20_000]
+            .map(|y| StageSink {
+                at: Point { x: 10_000, y },
+                cap_ff: 0.25,
+            })
+            .to_vec()
+            .into(),
+    );
+    let terms = [t];
+    let lut = Lut::load().unwrap();
+    let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+    let vg = Vg {
+        model: &m,
+        buffers: &bufs,
+        knobs: &k,
+        prune_by_cost: true,
+    };
+    let s = vg
+        .solve(
+            Source::Driver(driver(5.0, f64::INFINITY)),
+            &shape,
+            &terms,
+            &Extra::default(),
+        )
+        .unwrap()
+        .sol
+        .expect("a buffer next to the child fits");
+    // One buffer on the edge, at least 3000 units from the entry: its stage has 0.5 fF of pins
+    // and at most 5.4 fF of wire, the driver 3 fF and at most 0.9 fF of wire.
+    let bs = bufs_of(&s);
+    assert_eq!(bs.len(), 1, "{bs:?}");
+    assert!(
+        bs[0].0.y == 0 && (3000..=9000).contains(&bs[0].0.x),
+        "{bs:?}"
+    );
+}
+
+/// A lumped model that records where each buffer stage starts and where its sinks are.
+struct Recorder {
+    calls: std::sync::Mutex<Vec<(Point, Vec<StageSink>)>>,
+}
+
+impl StageModel for Recorder {
+    fn estimate(
+        &self,
+        _cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic> {
+        self.calls.lock().unwrap().push((at, sinks.to_vec()));
+        Ok(StageEst {
+            load_ff: sinks.iter().map(|s| s.cap_ff).sum(),
+            delay_ps: 1.0,
+            worst_slew_ps: 0.0,
+        })
+    }
+
+    fn estimate_driver(
+        &self,
+        _cell: LibCellId,
+        _out_pin: u16,
+        _at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        Ok(StageEst {
+            load_ff: sinks.iter().map(|s| s.cap_ff).sum(),
+            delay_ps: 0.0,
+            worst_slew_ps: 0.0,
+        })
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+}
+
+/// The candidates lie on the x axis; a buffer has its input pin 333 and its output pin 777
+/// units above its place (input 1.25 fF, the sink 2 fF, so a solution with a buffer is not
+/// dropped for the open sink). Every buffer stage the program estimates, at a candidate and at
+/// the entry of a repeater chain, starts at the output pin, and every buffer input it puts on a
+/// stage is at the input pin.
+#[test]
+fn every_stage_of_the_program_starts_and_ends_at_buffer_pins() {
+    let mut b = buf(0, 2.0, 100.0, f64::INFINITY);
+    b.in_cap_ff = 1.25;
+    b.in_off = Point { x: 0, y: 333 };
+    b.out_off = Point { x: 0, y: 777 };
+    let bufs = [b];
+    let k = knobs(false, 1000);
+    let terms = [term(0, 5000, 0, 2.0, 0.0)];
+    let lut = Lut::load().unwrap();
+    let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+    let mut entry = Vec::new();
+    for source in [Source::Driver(driver(100.0, f64::INFINITY)), Source::Stage] {
+        let m = Recorder {
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let vg = Vg {
+            model: &m,
+            buffers: &bufs,
+            knobs: &k,
+            prune_by_cost: true,
+        };
+        let out = vg.solve(source, &shape, &terms, &Extra::default()).unwrap();
+        assert!(out.sol.is_some());
+        let calls = m.calls.into_inner().unwrap();
+        // The buffers at the entry, and for a chain also the stage at the entry.
+        entry.push(calls.iter().filter(|c| c.0.x == 0).count());
+        let mut inputs = 0;
+        for (at, sinks) in &calls {
+            assert_eq!(at.y, 777, "a stage starts off the output pin: {calls:?}");
+            for s in sinks {
+                if s.cap_ff.to_bits() == 1.25_f64.to_bits() {
+                    inputs += 1;
+                    assert_eq!(s.at.y, 333, "a buffer input off its pin: {calls:?}");
+                } else {
+                    assert_eq!(s.at, Point { x: 5000, y: 0 });
+                }
+            }
+        }
+        if matches!(source, Source::Stage) {
+            assert!(
+                inputs > 0,
+                "the entry stage sees the buffer inputs: {calls:?}"
+            );
+        }
+    }
+    assert!(entry[0] > 0 && entry[1] > entry[0], "{entry:?}");
 }

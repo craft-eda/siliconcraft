@@ -187,9 +187,12 @@ impl Cx<'_> {
         for &i in members {
             terms[i].sinks_into(&mut sinks);
         }
-        let est = self
-            .model
-            .estimate(self.bmax.cell, at, &sinks, self.in_slew(self.bmax))?;
+        let est = self.model.estimate(
+            self.bmax.cell,
+            self.bmax.out_at(at),
+            &sinks,
+            self.in_slew(self.bmax),
+        )?;
         let min_trans = members
             .iter()
             .map(|&i| terms[i].max_trans)

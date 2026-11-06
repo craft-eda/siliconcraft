@@ -23,7 +23,8 @@
 //!    wire from the input side does not, a buffer at their centroid drives them (`drive_far`)
 //!    and its input joins the terminals, which the levels and the repeaters bring to the input
 //!    side; when that fails, or the fixed loads exceed one stage by pin load or fanout, the
-//!    loads behind them that can move are brought to the input side (`pull`). A segment
+//!    loads behind them that can move are brought to the input side (`pull`), through the
+//!    ports of the segments behind them as well (`roots`, `behind`). A segment
 //!    entered through a port (`through_port`) instead brings the loads behind
 //!    its fixed ports to its entry (`pull`), or moves its entry to them when one stage there
 //!    fits them (below the top), whichever lies nearer the driver of the flat net first. Else
@@ -33,6 +34,11 @@
 //!
 //! A sink whose pin capacitance alone is above the capacitance limit of every allowed buffer
 //! is put alone behind the largest buffer (`OPT0016`).
+//!
+//! A new buffer is placed with its origin at its place; its pins are at the offsets of
+//! `BufferCell`, as the timer places them. Every stage of a buffer starts at its output pin
+//! (`BufferCell::out_at`) and every buffer input is a terminal at its pin
+//! (`BufferCell::input_term`), so the stage estimated is the stage built.
 //!
 //! Memory: the terminals of one segment (about 64 B each) plus the order, one cluster list and
 //! the plan of the net, twice while a punch or a pull runs (its roll-back copy); the exposed
@@ -158,9 +164,16 @@ struct Builder<'a> {
     plan: BufferPlan,
     notes: Vec<Diagnostic>,
     expo: Vec<Option<Expo>>,
-    /// The final terminals of a segment that a port of its parent can take over: entered by a
-    /// pin, no port, no cycle pin, no input buffer.
+    /// The final terminals of a segment whose load a pull can bring elsewhere: entered by a pin,
+    /// no cycle pin, no input buffer, no far buffer, no punch or pull of its own, and every port
+    /// leads to such a segment or to one that exposes nothing (see `behind`); a port of its own
+    /// that leaves the design stops it, loaded or not, since what it drives outside stays at its
+    /// place (an unloaded port further on, behind a segment that exposes nothing, is not seen:
+    /// the builder counts no wire to an unloaded port anywhere). A punch takes only those
+    /// without a port.
     roots: Vec<Option<Vec<Term>>>,
+    /// For a segment in `roots`: the segments behind its ports that have a load, in port order.
+    behind: Vec<Vec<u32>>,
     punched: u32,
     levels: u32,
     root_load: f64,
@@ -190,6 +203,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         notes: Vec::new(),
         expo: vec![None; input.segs.segs.len()],
         roots: vec![None; input.segs.segs.len()],
+        behind: vec![Vec::new(); input.segs.segs.len()],
         punched: 0,
         levels: 0,
         root_load: 0.0,
@@ -306,7 +320,7 @@ impl Builder<'_> {
             Top::Stage => {
                 let est = self.input.model.estimate(
                     self.cx.bmax.cell,
-                    entry,
+                    self.cx.bmax.out_at(entry),
                     &sinks,
                     self.cx.in_slew(self.cx.bmax),
                 )?;
@@ -409,19 +423,13 @@ impl Builder<'_> {
             input: NetRef::New(u32::MAX),
             output: NetRef::New(net),
         });
-        Ok(Term {
-            src: Src::Buf(u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX)),
-            at,
-            cap_ff: cell.in_cap_ff,
-            fanout: cell.in_fanout,
-            max_trans: cell.in_max_trans,
-            q_ps: if self.input.knobs.full {
-                members.iter().map(|t| t.q_ps).fold(f64::INFINITY, f64::min)
-            } else {
-                0.0
-            },
-            pts: None,
-        })
+        let q = if self.input.knobs.full {
+            members.iter().map(|t| t.q_ps).fold(f64::INFINITY, f64::min)
+        } else {
+            0.0
+        };
+        let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+        Ok(cell.input_term(Src::Buf(j), at, q))
     }
 
     /// Writes the decisions of `sol` into the plan and returns the terminals left on the input
@@ -454,15 +462,7 @@ impl Builder<'_> {
                         output: NetRef::New(net),
                     });
                     let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
-                    let t = Term {
-                        src: Src::Buf(j),
-                        at,
-                        cap_ff: cell.in_cap_ff,
-                        fanout: cell.in_fanout,
-                        max_trans: cell.in_max_trans,
-                        q_ps: q,
-                        pts: None,
-                    };
+                    let t = cell.input_term(Src::Buf(j), at, q);
                     match dest {
                         None => top.push(t),
                         Some(d) => self.attach(&t, NetRef::New(d)),
@@ -590,15 +590,8 @@ impl Builder<'_> {
             input: NetRef::New(u32::MAX),
             output: NetRef::Existing(net),
         });
-        Ok(Ok(Term {
-            src: Src::Buf(u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX)),
-            at,
-            cap_ff: cell.in_cap_ff,
-            fanout: cell.in_fanout,
-            max_trans: cell.in_max_trans,
-            q_ps: Q_FREE,
-            pts: None,
-        }))
+        let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+        Ok(Ok(cell.input_term(Src::Buf(j), at, Q_FREE)))
     }
 
     /// Port punching. The fixed ports of segment `s` put more on its net than one stage drives;
@@ -630,12 +623,14 @@ impl Builder<'_> {
         }
         let elig: Vec<usize> = (0..fixed.len())
             .filter(|&i| {
-                // A port with nothing behind it that can move has no load to bring up: the new
-                // buffer would drive a port that nothing reads.
+                // The new net of the parent takes the final terminals of segments without ports
+                // of their own; a port with no such terminals behind it has no load to bring up
+                // (the new buffer would drive a port that nothing reads).
                 fixed[i].child.is_some_and(|c| {
-                    self.roots[c as usize]
-                        .as_ref()
-                        .is_some_and(|r| !r.is_empty())
+                    input.segs.segs[c as usize].ports.is_empty()
+                        && self.roots[c as usize]
+                            .as_ref()
+                            .is_some_and(|r| !r.is_empty())
                 }) && inp.port_out.get(fixed[i].port).copied().unwrap_or(false)
             })
             .collect();
@@ -787,23 +782,43 @@ impl Builder<'_> {
         Ok(Err(why.join("; ")))
     }
 
+    /// The segment `c` and the segments behind its ports, depth first in port order (see
+    /// `behind`).
+    fn subtree(&self, c: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack = vec![c];
+        while let Some(v) = stack.pop() {
+            out.push(v);
+            stack.extend(self.behind[v].iter().rev().map(|&d| d as usize));
+        }
+        out
+    }
+
     /// The pull of `through_port`: the final terminals of every segment behind a fixed load
-    /// that can move (entered by a pin, see `roots`) get levels and repeaters in their own
-    /// module from `entry` until they fit one stage there, and a buffer at `entry` on their net
-    /// drives them; the fixed load is then its input. All or nothing. `Err` gives why it was
-    /// not done.
+    /// that can move (see `roots`), and of the segments behind the ports of that segment, get
+    /// levels and repeaters in their own module from `entry` until they fit one stage there,
+    /// and a buffer at `entry` on their net drives them. A segment that only passes the signal
+    /// on through its ports gets nothing. Every pin on the nets behind the fixed load is then a
+    /// buffer input at `entry` or a port, and the fixed load is those inputs. All or nothing.
+    /// `Err` gives why it was not done.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pull in its steps, with the roll-back of a failed one"
+    )]
     fn pull(
         &mut self,
         entry: Point,
         fixed: &mut [Fixed],
     ) -> Result<Result<(), String>, Diagnostic> {
-        let idx: Vec<usize> = (0..fixed.len())
-            .filter(|&i| {
-                fixed[i].child.is_some_and(|c| {
-                    self.roots[c as usize]
-                        .as_ref()
-                        .is_some_and(|r| !r.is_empty())
-                })
+        // Per fixed load that can move: the segments behind it.
+        let idx: Vec<(usize, Vec<usize>)> = (0..fixed.len())
+            .filter_map(|i| {
+                let c = fixed[i].child? as usize;
+                self.roots[c].as_ref()?;
+                let sub = self.subtree(c);
+                sub.iter()
+                    .any(|&v| self.roots[v].as_ref().is_some_and(|r| !r.is_empty()))
+                    .then_some((i, sub))
             })
             .collect();
         if idx.is_empty() {
@@ -814,61 +829,63 @@ impl Builder<'_> {
         let saved_plan = self.plan.clone();
         let saved_roots: Vec<(usize, Option<Vec<Term>>)> = idx
             .iter()
-            .map(|&i| {
-                let c = fixed[i].child.map_or(0, |c| c as usize);
-                (c, self.roots[c].clone())
-            })
+            .flat_map(|(_, sub)| sub.iter().map(|&v| (v, self.roots[v].clone())))
             .collect();
-        let mut done: Vec<(usize, Vec<Term>)> = Vec::with_capacity(idx.len());
+        let mut done: Vec<(usize, usize, Vec<Term>)> = Vec::new();
         let mut deepest_group = 0_u32;
-        for &i in &idx {
-            let c = fixed[i].child.map_or(0, |c| c as usize);
-            let module = self.input.segs.segs[c].module;
-            let mut group = self.roots[c].take().unwrap_or_default();
-            let mut repeated = false;
-            let mut depth = 0_u32;
-            let failed = loop {
-                if self.fits(&group, &[], Top::Stage, entry)? {
-                    break None;
-                }
-                if let Some(next) = self.level(module, entry, &group)? {
-                    group = next;
-                    depth += 1;
+        for (i, sub) in &idx {
+            for &c in sub {
+                let module = self.input.segs.segs[c].module;
+                let mut group = self.roots[c].take().unwrap_or_default();
+                if group.is_empty() {
                     continue;
                 }
-                if repeated {
-                    break Some(
-                        "the repeaters were built and the loads still do not fit".to_owned(),
-                    );
-                }
-                repeated = true;
-                match self.repeaters(module, entry, &group, &[], Top::Stage)? {
-                    Ok((next, deepest)) => {
-                        group = next;
-                        depth += deepest;
+                let mut repeated = false;
+                let mut depth = 0_u32;
+                let failed = loop {
+                    if self.fits(&group, &[], Top::Stage, entry)? {
+                        break None;
                     }
-                    Err(w) => break Some(w),
+                    if let Some(next) = self.level(module, entry, &group)? {
+                        group = next;
+                        depth += 1;
+                        continue;
+                    }
+                    if repeated {
+                        break Some(
+                            "the repeaters were built and the loads still do not fit".to_owned(),
+                        );
+                    }
+                    repeated = true;
+                    match self.repeaters(module, entry, &group, &[], Top::Stage)? {
+                        Ok((next, deepest)) => {
+                            group = next;
+                            depth += deepest;
+                        }
+                        Err(w) => break Some(w),
+                    }
+                };
+                if let Some(w) = failed {
+                    self.plan = saved_plan;
+                    for (c, r) in saved_roots {
+                        self.roots[c] = r;
+                    }
+                    return Ok(Err(format!(
+                        "the loads behind a fixed port cannot be brought to the entry: {w}"
+                    )));
                 }
-            };
-            if let Some(w) = failed {
-                self.plan = saved_plan;
-                for (c, r) in saved_roots {
-                    self.roots[c] = r;
-                }
-                return Ok(Err(format!(
-                    "the loads behind a fixed port cannot be brought to the entry: {w}"
-                )));
+                deepest_group = deepest_group.max(depth);
+                done.push((*i, c, group));
             }
-            deepest_group = deepest_group.max(depth);
-            done.push((i, group));
         }
         // The buffer at the entry is one more level.
         self.levels = self.levels.max(deepest_group + 1);
-        // A buffer at the entry drives each group, so the port-bound net only reaches the
+        // The buffer inputs at the entry, per fixed load.
+        let mut inputs: Vec<Vec<Term>> = vec![Vec::new(); fixed.len()];
+        // A buffer at the entry drives each group, so the port-bound nets only reach the
         // entry: the group alone fits one stage from there, the groups and the terminals of the
         // segment together need not.
-        for (i, group) in done {
-            let c = fixed[i].child.map_or(0, |c| c as usize);
+        for (i, c, group) in done {
             let (module, net) = (self.input.segs.segs[c].module, self.input.segs.segs[c].net);
             let sinks = stage_sinks(&group, &[]);
             let st = Stage {
@@ -890,12 +907,19 @@ impl Builder<'_> {
                 input: NetRef::Existing(net),
                 output: NetRef::New(out),
             });
+            let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+            inputs[i].push(cell.input_term(Src::Buf(j), entry, Q_FREE));
+        }
+        for (i, ins) in inputs.into_iter().enumerate() {
+            if ins.is_empty() {
+                continue;
+            }
             let f = &mut fixed[i];
             f.at = entry;
-            f.cap = cell.in_cap_ff;
-            f.fanout = cell.in_fanout;
-            f.max_trans = cell.in_max_trans;
-            f.pts = None;
+            f.cap = ins.iter().map(|t| t.cap_ff).sum();
+            f.fanout = ins.iter().map(|t| t.fanout).sum();
+            f.max_trans = min_trans(ins.iter().map(|t| &t.max_trans));
+            f.pts = Some(stage_sinks(&ins, &[]).into());
         }
         Ok(Ok(()))
     }
@@ -1192,15 +1216,7 @@ impl Builder<'_> {
                         };
                         let bc = &input.buffers[bi];
                         let mut probe = terms.clone();
-                        probe.push(Term {
-                            src: Src::Buf(u32::MAX),
-                            at: entry_at,
-                            cap_ff: bc.in_cap_ff,
-                            fanout: bc.in_fanout,
-                            max_trans: bc.in_max_trans,
-                            q_ps: Q_FREE,
-                            pts: None,
-                        });
+                        probe.push(bc.input_term(Src::Buf(u32::MAX), entry_at, Q_FREE));
                         if self.fits(&probe, &[], top, entry_at)? {
                             mode_b = true;
                             break;
@@ -1295,7 +1311,7 @@ impl Builder<'_> {
             }
             let mut pts = stage_sinks(&terms, &[]);
             pts.push(StageSink {
-                at,
+                at: cell.in_at(at),
                 cap_ff: cell.in_cap_ff,
             });
             Some(Expo {
@@ -1330,13 +1346,29 @@ impl Builder<'_> {
         if s == 0 {
             self.root_load = expo.as_ref().map_or(0.0, |e| e.cap);
         }
-        if matches!(seg.entry, Entry::Pin(_))
-            && seg.ports.is_empty()
+        // A pull can take the segment when its fixed loads are still those its ports lead to,
+        // each behind a segment it can take as well.
+        let mut behind = Vec::new();
+        let mut movable = matches!(seg.entry, Entry::Pin(_))
             && seg.fixed_pins() == 0
             && !mode_b
             && !far_drive
-        {
+            && !punched_here
+            && !tried.0;
+        // A port that leaves the design stays where it is, with what it drives outside.
+        for pe in &seg.ports {
+            if !movable {
+                break;
+            }
+            match pe.link {
+                Link::Child(d) if self.expo[d as usize].is_none() => {}
+                Link::Child(d) if self.roots[d as usize].is_some() => behind.push(d),
+                _ => movable = false,
+            }
+        }
+        if movable {
             self.roots[s] = Some(terms);
+            self.behind[s] = behind;
         }
         self.expo[s] = expo;
         Ok(true)

@@ -83,6 +83,8 @@ pub(crate) fn buffers(w: &World) -> Vec<BufferCell> {
         out_max_cap: max_cap,
         out_max_fanout: f64::INFINITY,
         out_max_trans: f64::INFINITY,
+        in_off: Point { x: 0, y: 0 },
+        out_off: Point { x: 0, y: 0 },
     };
     vec![b("BUF1", 2.0, 4.0), b("BUF2", 3.0, 8.0)]
 }
@@ -1256,4 +1258,62 @@ fn measure_order() {
         };
         println!("{n} | {:.1} | {:.1}", time(usize::MAX), time(0));
     }
+}
+
+/// Twenty sinks of 1 fF at the driver (the origin); a new buffer has its output pin 10,000
+/// units and its input pin 5,000 units above its place, as a cell has its pins inside its box.
+/// A stage starts at the output pin and reaches each buffer input at its pin: from the place of
+/// a buffer every sink is 1 fF of wire away. Every stage of the plan, with each pin at its
+/// place, meets its limit: a builder that takes the place of a buffer for its pins puts eight
+/// sinks on a `BUF2` (16 fF against 8 fF).
+#[test]
+fn every_stage_starts_and_ends_at_the_pins_of_its_buffers() {
+    let s = star(20);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let origin = Point { x: 0, y: 0 };
+    let at = |_| origin;
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), knobs(), &m);
+    for b in &mut input.buffers {
+        b.in_off = Point { x: 0, y: 5000 };
+        b.out_off = Point { x: 0, y: 10_000 };
+    }
+    let b = build_net(&input).unwrap();
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    assert!(!b.plan.buffers.is_empty());
+    let cell_of = |c| input.buffers.iter().find(|x| x.cell == c).unwrap();
+    // The load of a stage from `from` over `leaves` leaf pins (at the origin) and the inputs of
+    // the buffers on `net`, each at its pin.
+    let load = |from: Point, net: NetRef, leaves: usize| -> f64 {
+        let dist = |p: Point| f64::from((p.x - from.x).abs() + (p.y - from.y).abs());
+        let bufs: f64 = b
+            .plan
+            .buffers
+            .iter()
+            .filter(|x| x.input == net)
+            .map(|x| 1.0 + m.wire * dist(cell_of(x.cell).in_at(x.at)))
+            .sum();
+        bufs + leaves as f64 * (1.0 + m.wire * dist(origin))
+    };
+    for (j, x) in b.plan.buffers.iter().enumerate() {
+        let NetRef::New(n) = x.output else {
+            panic!("buffer {j} drives an old net")
+        };
+        let leaves = b.plan.moves.iter().filter(|mv| mv.to == x.output).count();
+        let c = cell_of(x.cell);
+        let l = load(c.out_at(x.at), NetRef::New(n), leaves);
+        assert!(
+            l <= c.out_max_cap + 1e-9,
+            "buffer {j} (`{}`, {leaves} sinks) drives {l} fF against {} fF",
+            c.name,
+            c.out_max_cap
+        );
+    }
+    let root = load(origin, NetRef::Existing(s.a), 20 - b.plan.moves.len());
+    assert!(root <= DRIVER_CAP + 1e-9, "the driver drives {root} fF");
 }

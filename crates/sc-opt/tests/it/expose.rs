@@ -21,9 +21,26 @@ use sc_opt::{
 use crate::common::{World, inst, pin_of, port, sub};
 use crate::tree::{DRIVER_CAP, Mock, buffers, count, driver, knobs};
 
+/// Where the input and the output pin of every buffer of these tests are from its place, as a
+/// cell has its pins inside its box: every stage estimate and every check of `applies` puts
+/// them there.
+pub(crate) const IN_OFF: Point = Point { x: 0, y: 300 };
+pub(crate) const OUT_OFF: Point = Point { x: 0, y: 700 };
+
+/// The buffers of the tests with their pins at [`IN_OFF`] and [`OUT_OFF`].
+pub(crate) fn pinned_buffers(w: &World) -> Vec<sc_opt::BufferCell> {
+    let mut v = buffers(w);
+    for b in &mut v {
+        b.in_off = IN_OFF;
+        b.out_off = OUT_OFF;
+    }
+    v
+}
+
 /// The input of a net whose sink `i` of segment `k` is at `at(k, i)`, each 1 fF. The driver is
 /// at `drv`; the entry of any other segment is the centroid of its sinks, (0, 0) without one,
-/// as the command computes it.
+/// as the command computes it. The buffers have their pins off their places
+/// ([`pinned_buffers`]).
 pub(crate) fn input_at<'a>(
     w: &World,
     segs: &'a Segments,
@@ -65,7 +82,7 @@ pub(crate) fn input_at<'a>(
         segs,
         segments,
         driver: Some(driver(DRIVER_CAP)),
-        buffers: buffers(w),
+        buffers: pinned_buffers(w),
         model,
         knobs: kn,
     }
@@ -78,7 +95,8 @@ pub(crate) fn seg_of(segs: &Segments, net: NetId) -> usize {
 /// Applies the plan, runs the self-check and then checks every stage of the result on its own:
 /// for the driver `g0` (at `drv`, limit `DRIVER_CAP`) and each new buffer (at its place, the
 /// limit of its cell), the Mock load over the leaf pins of its flat net at their places
-/// (`places` by instance name, a new buffer at its place in the plan), 1 fF each.
+/// (`places` by instance name; a new buffer drives from its output pin and loads at its input
+/// pin, [`OUT_OFF`] and [`IN_OFF`] from its place in the plan), 1 fF each.
 pub(crate) fn applies(
     w: &mut World,
     b: &NetBuild,
@@ -110,9 +128,13 @@ pub(crate) fn applies(
     );
     let d = t.design();
     let after = Hier::new(d, &libs).unwrap();
+    let pin = |p: Point, off: Point| Point {
+        x: p.x + off.x,
+        y: p.y + off.y,
+    };
     let place = |i: InstId| -> Point {
         if i.index() >= old {
-            return b.plan.buffers[i.index() - old].at;
+            return pin(b.plan.buffers[i.index() - old].at, IN_OFF);
         }
         let name = d.name(*d.insts.name.get(i.raw()));
         places
@@ -136,7 +158,12 @@ pub(crate) fn applies(
             } else {
                 4.0
             };
-            drivers.push((id, place(id), lim, "X"));
+            drivers.push((
+                id,
+                pin(b.plan.buffers[i as usize - old].at, OUT_OFF),
+                lim,
+                "X",
+            ));
         }
     }
     for (id, at, lim, out) in drivers {
@@ -453,9 +480,9 @@ fn far_fixed_loads_too_far_apart_keep_opt0024() {
     for want in [
         "the 2 fixed port boundaries put 2 fF of pin load on one net, the farthest 100000 \
          database units from the entry",
-        "the load with the wire, 22 fF, is above the limit 8 fF",
+        "the load with the wire, 22.14 fF, is above the limit 8 fF",
         "no load behind the fixed ports can move to the entry; at their centroid one stage \
-         does not fit them either: the load with the wire, 22 fF",
+         does not fit them either: the load with the wire, 22.14 fF",
     ] {
         assert!(msg.contains(want), "{want}: {msg}");
     }
@@ -602,4 +629,159 @@ fn a_failed_pull_leaves_the_plan_as_it_was() {
     let mut t = w.db.begin();
     apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
     verify(&hier, &t).unwrap();
+}
+
+/// Two levels: `m1` drives `n` (driver `g0` at the origin) out through `q1` and `q2` to `a1`
+/// and `a2` of `mid`, which go on through the ports `o1` and `o2` of `mid` to `b1` and `b2` of
+/// `top`, one sink each (`r0` at x = 100,000, `l0` at x = -100,000). `a1` has a sink of its own,
+/// `k0` at x = 99,000; `a2` passes the signal through. The segments of `mid` have ports of
+/// their own, so a pull that takes only segments without ports has nothing to take.
+struct Deep {
+    w: World,
+    top: ModuleId,
+    mid: ModuleId,
+    m1: ModuleId,
+    n: NetId,
+    a1: NetId,
+    a2: NetId,
+    b1: NetId,
+    b2: NetId,
+}
+
+fn deep() -> Deep {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let mid = t.add_module("mid");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let (b1, b2) = (t.add_net("b1", top).unwrap(), t.add_net("b2", top).unwrap());
+    let (a1, a2) = (t.add_net("a1", mid).unwrap(), t.add_net("a2", mid).unwrap());
+    let n = t.add_net("n", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    port(&mut t, m1, "q1", PortDir::Output, n);
+    port(&mut t, m1, "q2", PortDir::Output, n);
+    port(&mut t, mid, "o1", PortDir::Output, a1);
+    port(&mut t, mid, "o2", PortDir::Output, a2);
+    inst(&w.libs, &mut t, m1, "g0", "INV1", &[("A", i1), ("Y", n)]);
+    inst(&w.libs, &mut t, mid, "k0", "INV1", &[("A", a1)]);
+    inst(&w.libs, &mut t, top, "r0", "INV1", &[("A", b1)]);
+    inst(&w.libs, &mut t, top, "l0", "INV1", &[("A", b2)]);
+    sub(&mut t, mid, "c1", m1, &[("q1", a1), ("q2", a2)]);
+    sub(&mut t, top, "c2", mid, &[("o1", b1), ("o2", b2)]);
+    let _ = t.commit("two levels");
+    Deep {
+        w,
+        top,
+        mid,
+        m1,
+        n,
+        a1,
+        a2,
+        b1,
+        b2,
+    }
+}
+
+fn deep_places() -> Vec<(&'static str, Point)> {
+    vec![
+        ("r0", Point { x: 100_000, y: 0 }),
+        ("l0", Point { x: -100_000, y: 0 }),
+        ("k0", Point { x: 99_000, y: 0 }),
+    ]
+}
+
+fn build_deep(d: &Deep, dp_sinks: usize) -> NetBuild {
+    let snap = d.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &d.w.libs).unwrap();
+    let segs = hier.segments(d.n).unwrap();
+    assert_eq!(segs.segs.len(), 5);
+    let (ka1, ka2) = (seg_of(&segs, d.a1), seg_of(&segs, d.a2));
+    let (kb1, kb2) = (seg_of(&segs, d.b1), seg_of(&segs, d.b2));
+    for k in [ka1, ka2] {
+        assert!(matches!(segs.segs[k].entry, Entry::Pin(_)));
+        assert_eq!(
+            segs.segs[k].ports.len(),
+            1,
+            "the segments of `mid` have a port"
+        );
+    }
+    let at = move |k: usize, _| {
+        if k == kb1 {
+            Point { x: 100_000, y: 0 }
+        } else if k == kb2 {
+            Point { x: -100_000, y: 0 }
+        } else {
+            assert_eq!(k, ka1, "only `a1` of `mid` has a sink");
+            Point { x: 99_000, y: 0 }
+        }
+    };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.punch = false;
+    kn.step_dbu = 20_000;
+    kn.dp_sinks = dp_sinks;
+    let input = input_at(&d.w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
+    build_net(&input).unwrap()
+}
+
+/// The loads behind the two far fixed ports of `m1` pass through one more module boundary.
+/// Each group of the segments behind them is pulled to the driver in its own module: a buffer
+/// at the origin on `a1` (for `k0`), on `b1` and on `b2`; `a2` only passes the signal and gets
+/// none. Not given up, no `OPT0024`, and every stage meets its limit.
+#[test]
+fn fixed_loads_far_apart_are_pulled_through_a_module_boundary() {
+    let mut d = deep();
+    let b = build_deep(&d, 64);
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
+    let origin = Point { x: 0, y: 0 };
+    for (net, module) in [(d.a1, d.mid), (d.b1, d.top), (d.b2, d.top)] {
+        let on: Vec<_> = b
+            .plan
+            .buffers
+            .iter()
+            .filter(|x| x.input == NetRef::Existing(net))
+            .collect();
+        assert_eq!(on.len(), 1, "{:?}", b.plan.buffers);
+        assert_eq!(on[0].at, origin);
+        assert_eq!(on[0].module, module);
+    }
+    assert!(
+        !b.plan
+            .buffers
+            .iter()
+            .any(|x| x.input == NetRef::Existing(d.a2)),
+        "{:?}",
+        b.plan.buffers
+    );
+    let (top, mid, m1) = (d.top, d.mid, d.m1);
+    applies(&mut d.w, &b, &[top, mid, m1], origin, &deep_places());
+}
+
+/// The same with no repeaters (`dp_sinks` = 0): the group of `a1` cannot be brought to the
+/// driver, so the pull is not made and the net is given up; the message names the step that
+/// failed, not that nothing could move.
+#[test]
+fn a_pull_through_a_module_boundary_that_cannot_bridge_keeps_opt0024() {
+    let d = deep();
+    let b = build_deep(&d, 0);
+    assert!(b.given_up);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    let msg = &b
+        .notes
+        .iter()
+        .find(|n| n.code().as_str() == "OPT0024")
+        .unwrap()
+        .message;
+    for want in [
+        "the 2 fixed port boundaries put 3 fF of pin load on one net",
+        "the loads behind a fixed port cannot be brought to the entry: 1 terminals are more \
+         than `opt.buffer.dp_sinks` = 0",
+    ] {
+        assert!(msg.contains(want), "{want}: {msg}");
+    }
 }

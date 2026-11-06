@@ -448,8 +448,19 @@ fn a_failed_punch_leaves_the_plan_as_it_was() {
         b.notes
     );
     // Every buffer is in `top`: per side a pair buffer, one repeater and a buffer at the entry
-    // of `m1`; none of the punch.
-    assert_eq!(b.plan.buffers.len(), 6, "{:?}", b.plan.buffers);
+    // of `m1`, and one at the driver for `c1` (`s0` and the two buffer inputs, whose pins lie
+    // `IN_OFF` from the origin, are 3.06 fF against the 3 fF of the driver); none of the punch.
+    assert_eq!(b.plan.buffers.len(), 7, "{:?}", b.plan.buffers);
+    assert_eq!(
+        b.plan
+            .buffers
+            .iter()
+            .filter(|x| x.input == sc_opt::NetRef::Existing(a))
+            .count(),
+        1,
+        "{:?}",
+        b.plan.buffers
+    );
     assert!(
         b.plan.buffers.iter().all(|x| x.module == top),
         "{:?}",

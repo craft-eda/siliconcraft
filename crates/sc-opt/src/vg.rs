@@ -164,6 +164,9 @@ pub struct Shape {
     pub post: Vec<u32>,
     /// The number of terminals.
     pub n: usize,
+    /// Per terminal, the length in database units of the Steiner tree of its place and the
+    /// pins it stands for (`Term::pts`): the wire inside a child segment. 0 for a pin.
+    pub inner: Vec<i64>,
 }
 
 fn manhattan(a: Point, b: Point) -> i64 {
@@ -217,12 +220,26 @@ impl Shape {
                 stack.pop();
             }
         }
+        let inner = terms
+            .iter()
+            .map(|t| {
+                t.pts.as_ref().map_or(0, |p| {
+                    let mut pins = Vec::with_capacity(p.len() + 1);
+                    pins.push((t.at, 0_u32));
+                    for (i, s) in p.iter().enumerate() {
+                        pins.push((s.at, u32::try_from(i + 1).unwrap_or(u32::MAX)));
+                    }
+                    steiner(&pins, &knobs.steiner, lut).length()
+                })
+            })
+            .collect();
         Shape {
             nodes,
             parent,
             children,
             post,
             n,
+            inner,
         }
     }
 
@@ -420,7 +437,9 @@ impl Vg<'_> {
             return Ok(None);
         }
         run.work += 1;
-        let est = self.model.estimate(b.cell, at, &s.open, Self::in_slew(b))?;
+        let est = self
+            .model
+            .estimate(b.cell, b.out_at(at), &s.open, Self::in_slew(b))?;
         Ok((est.load_ff <= k.share * b.out_max_cap
             && est.worst_slew_ps <= k.share * b.out_max_trans.min(s.mt))
         .then_some(est))
@@ -460,7 +479,7 @@ impl Vg<'_> {
                     fanout: b.in_fanout,
                     mt: b.in_max_trans,
                     open: vec![StageSink {
-                        at,
+                        at: b.in_at(at),
                         cap_ff: b.in_cap_ff,
                     }],
                     trace,
@@ -564,7 +583,7 @@ impl Vg<'_> {
                 };
                 let est = self
                     .model
-                    .estimate(b.cell, entry, &open, Self::in_slew(b))?;
+                    .estimate(b.cell, b.out_at(entry), &open, Self::in_slew(b))?;
                 let ok = est.load_ff <= (k.share * b.out_max_cap).min(b.in_cap_ff * k.gain)
                     && fanout <= k.share * b.out_max_fanout.min(k.max_fanout)
                     && est.worst_slew_ps <= k.share * b.out_max_trans.min(mt);
@@ -664,6 +683,10 @@ impl Vg<'_> {
                     },
                     trace: u32::try_from(run.arena.len() - 1).unwrap_or(NONE),
                 }]);
+                // The wire inside a child segment, from the place of the terminal to its pins.
+                if let Some(a) = acc.as_mut() {
+                    Self::wire(a, shape.inner[vi - 1], &run);
+                }
             }
             for &c in &shape.children[vi] {
                 let mut s = sets[c as usize].take().unwrap_or_default();

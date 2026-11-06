@@ -75,7 +75,9 @@ pub fn pick(
         if cap > cap_lim || st.fanout > fo_lim {
             continue;
         }
-        let est = cx.model.estimate(b.cell, st.at, st.sinks, cx.in_slew(b))?;
+        let est = cx
+            .model
+            .estimate(b.cell, b.out_at(st.at), st.sinks, cx.in_slew(b))?;
         if est.load_ff <= cap_lim
             && est.worst_slew_ps <= cx.knobs.share * b.out_max_trans.min(st.min_trans)
         {

@@ -41,6 +41,27 @@ pub struct StageEst {
     pub worst_slew_ps: f64,
 }
 
+/// Where pin `pin` of `master` is for an instance placed at `at` in orientation `orient`: the
+/// centre of its shapes, as the netlist source places the pin. `None` for a pin without shapes
+/// or out of range (such a pin has no location in the timer).
+#[must_use]
+pub fn pin_at(
+    master: &sc_db::library::Master,
+    pin: usize,
+    at: Point,
+    orient: sc_core::geom::Orient,
+) -> Option<Point> {
+    crate::source::netlist::NetlistSource::point_in(master, pin, at, orient)
+}
+
+/// Where pin `pin` of `master` is from the origin of an instance placed in orientation N
+/// ([`pin_at`]); (0, 0) for a pin without a location.
+#[must_use]
+pub fn pin_offset(master: &sc_db::library::Master, pin: usize) -> Point {
+    let o = Point { x: 0, y: 0 };
+    pin_at(master, pin, o, sc_core::geom::Orient::N).unwrap_or(o)
+}
+
 /// The pins of a buffer cell, as the timer knows them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BufferTiming {

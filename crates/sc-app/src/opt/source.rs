@@ -49,6 +49,9 @@ pub(super) struct Buf {
     pub name: String,
     pub area: f64,
     pub timing: BufferTiming,
+    /// Where its input and output pins are from the place of the cell (`stage::pin_offset`).
+    pub in_off: Point,
+    pub out_off: Point,
 }
 
 /// A cell of the buffer list with what the library and the timer know of it.
@@ -57,6 +60,9 @@ pub(super) struct Cand {
     pub name: String,
     pub area: Option<f64>,
     pub timing: Option<BufferTiming>,
+    /// Where its input and output pins are from the place of the cell (`stage::pin_offset`),
+    /// (0, 0) without `timing`.
+    pub offs: (Point, Point),
 }
 
 /// The buffers that may be used, in list order, and a note for each cell left out: one without
@@ -66,12 +72,16 @@ pub(super) fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
     let mut notes = Vec::new();
     for c in cands {
         match (c.timing, c.area) {
-            (Some(timing), Some(area)) => bufs.push(Buf {
-                cell: c.cell,
-                name: c.name,
-                area,
-                timing,
-            }),
+            (Some(timing), Some(area)) => {
+                bufs.push(Buf {
+                    cell: c.cell,
+                    name: c.name,
+                    area,
+                    in_off: c.offs.0,
+                    out_off: c.offs.1,
+                    timing,
+                });
+            }
             (None, _) => notes.push(Diagnostic::new(
                 SKIP_BUFFER_TIMING,
                 format!(
@@ -378,6 +388,17 @@ impl Source<'_> {
                     out_max_cap: inf(o.max_cap),
                     out_max_fanout: inf(o.max_fanout),
                     out_max_trans: inf(o.max_transition),
+                    // The logical topology puts every pin at the driver.
+                    in_off: if knobs.logical {
+                        Point::default()
+                    } else {
+                        b.in_off
+                    },
+                    out_off: if knobs.logical {
+                        Point::default()
+                    } else {
+                        b.out_off
+                    },
                 }
             })
             .collect();
@@ -412,6 +433,7 @@ mod tests {
             name: name.to_owned(),
             area,
             timing: t,
+            offs: Default::default(),
         }
     }
 

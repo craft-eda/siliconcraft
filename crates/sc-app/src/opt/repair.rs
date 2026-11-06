@@ -306,7 +306,22 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
                 ));
                 continue;
             }
-            let est = tm.driver_stage_estimate(cand, out_pin, at, &ns.sinks, lumped)?;
+            // The output pin of the larger cell where the timer puts it after the resize: the
+            // place of the instance and the shapes of the new master.
+            let cand_at = env
+                .source
+                .at
+                .inst_place(inst)
+                .and_then(|pl| {
+                    sc_timing::stage::pin_at(
+                        env.source.libs.master(cand),
+                        usize::from(out_pin),
+                        pl.at,
+                        pl.orient,
+                    )
+                })
+                .unwrap_or(at);
+            let est = tm.driver_stage_estimate(cand, out_pin, cand_at, &ns.sinks, lumped)?;
             let ok_cap = lim.max_cap.is_none_or(|m| est.load_ff <= m);
             let tmax = lim.max_transition.unwrap_or(f64::INFINITY).min(sink_trans);
             let ok_tr = est.worst_slew_ps <= tmax;
@@ -615,11 +630,14 @@ pub(super) fn buffer_list(
         ids.iter()
             .map(|&c| {
                 let m = libs.master(c);
+                let timing = tm.buffer_timing(c);
+                let off = |p: u16| sc_timing::stage::pin_offset(m, usize::from(p));
                 super::source::Cand {
                     cell: c,
                     name: m.name.clone(),
                     area: m.area_um2,
-                    timing: tm.buffer_timing(c),
+                    offs: timing.map_or_else(Default::default, |t| (off(t.in_pin), off(t.out_pin))),
+                    timing,
                 }
             })
             .collect(),

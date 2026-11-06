@@ -490,6 +490,21 @@ fn locations_follow_the_instance_and_its_orientation() {
     let src = NetlistSource::new(&fx.snap()).unwrap();
     assert_eq!(loc(&src, &fx.snap(), y), Some(Point { x: 140, y: 250 }));
     assert_eq!(loc(&src, &fx.snap(), a_pin), None);
+    // A buffering pass places a pin of a new cell at its place plus the offset, as here.
+    let libs = fx.snap().design.libs.clone().unwrap();
+    let m = libs.master(inv);
+    let iy = m.pins.iter().position(|p| p.name == "Y").unwrap();
+    let ia = m.pins.iter().position(|p| p.name == "A").unwrap();
+    let off = crate::stage::pin_offset(m, iy);
+    assert_ne!(off, Point { x: 0, y: 0 });
+    assert_eq!(
+        loc(&src, &fx.snap(), y),
+        Some(Point {
+            x: 100 + off.x,
+            y: 200 + off.y
+        })
+    );
+    assert_eq!(crate::stage::pin_offset(m, ia), Point { x: 0, y: 0 });
     // West: the cell is 460 x 2720, turned by 90 degrees, and the pin is at (2720 - 50, 40).
     fx.edit(|t| {
         t.place(i, Point { x: 100, y: 200 }, Orient::W, PlaceStatus::Placed)
@@ -502,6 +517,10 @@ fn locations_follow_the_instance_and_its_orientation() {
             x: 100 + 2670,
             y: 200 + 40
         })
+    );
+    assert_eq!(
+        crate::stage::pin_at(m, iy, Point { x: 100, y: 200 }, Orient::W),
+        loc(&src, &fx.snap(), y)
     );
     // An I/O pin: the shape centre (5, 5) from the location.
     fx.edit(|t| {
