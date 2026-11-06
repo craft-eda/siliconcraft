@@ -58,6 +58,8 @@ pub struct FactRow {
 /// register `i` with origin `(module, local)` belongs to the instance whose first register is
 /// `i - local` (the flattening keeps the registers of a path together, in module order).
 /// At most [`MAX_RTL_CANDIDATES`] candidates, the cap of the paired loop, in both modes.
+/// Serial: one pass over the facts and the instances of their modules, bounded by the cap and
+/// small next to the simulation and induction around it.
 /// `O(facts * template + instances)` beyond the clauses it makes.
 #[must_use]
 pub fn expand(m: &Miter, facts: &Facts, red: &Reduced) -> Expanded {
