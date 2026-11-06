@@ -601,8 +601,8 @@ name = "I/O pin placement"
 need = "Connectivity-driven pin assignment"
 reference = "ppl"
 status = "done"
-issues = [183]
-note = "Even spacing around the boundary, snapped to tracks; no wirelength-driven assignment"
+issues = [183, 993]
+note = "Pins on the die edge (or the core edge), a layer per edge direction, slots on tracks with a minimum spacing in tracks and a corner keep-out (defaults of the reference pin placer, each a note), spread evenly in port order; no wirelength-driven assignment"
 
 [[capability]]
 area = "Floorplanning"

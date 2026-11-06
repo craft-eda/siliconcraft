@@ -113,7 +113,7 @@ fn the_plan_becomes_an_overlay_without_positions() {
     assert_eq!(ov.io().len(), 3);
     for (pin, io) in ov.io().iter().zip(&plan.io) {
         assert_eq!((pin.port, pin.at, pin.orient), (io.port, io.at, io.orient));
-        assert_eq!(pin.shape, plan.io_shape);
+        assert_eq!(pin.shape, io.shape);
     }
     assert_eq!((ov.slots(), ov.generation()), (4, 7));
     assert_eq!(ov.placed(), 0);

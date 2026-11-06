@@ -180,36 +180,59 @@ fn sky130_flat_netlist_gets_a_floorplan() {
     let util = out["utilisation"].as_f64().unwrap();
     assert!(util <= 0.5 && util > 0.4, "{util}");
 
-    // Ten pins in port order, on the core boundary, on met2, placed.
-    let core_lo = Point { x: 2300, y: 2720 };
-    let core_hi = Point {
-        x: i32::try_from(2300 + width).unwrap(),
-        y: i32::try_from(2720 + height).unwrap(),
-    };
+    // Ten pins in port order on the die edge, placed: met2 (vertical tracks, pitch 460 from
+    // 230) on the bottom and top edges, met3 (horizontal tracks, pitch 680 from 340) on the
+    // left and right edges, on every other track, at least 1 um (the default keep-out) from
+    // each corner.
+    assert_eq!(
+        (&out["io_layer_bottom_top"], &out["io_layer_left_right"]),
+        (&json!("met2"), &json!("met3"))
+    );
     let pins: Vec<u32> = (0..d.io_pins.len())
         .filter(|&i| *d.io_pins.alive.get(i))
         .collect();
     assert_eq!(pins.len(), 10);
-    let layer = d.libs.as_deref().unwrap().layer("met2").unwrap();
+    let libs = d.libs.as_deref().unwrap();
+    let (met2, met3) = (libs.layer("met2").unwrap(), libs.layer("met3").unwrap());
     let mut last_port = None;
     for &pin in &pins {
         let at = *d.io_pins.at.get(pin);
-        let on_edge =
-            at.x == core_lo.x || at.x == core_hi.x || at.y == core_lo.y || at.y == core_hi.y;
-        let inside =
-            (core_lo.x..=core_hi.x).contains(&at.x) && (core_lo.y..=core_hi.y).contains(&at.y);
-        assert!(on_edge && inside, "pin {pin} at {at:?}");
-        assert_eq!(
-            d.io_pins.layer_of(sc_core::id::IoPinId::new(pin)),
-            Some(layer)
-        );
+        let layer = d.io_pins.layer_of(sc_core::id::IoPinId::new(pin));
+        if at.y == 0 || at.y == die.hi.y {
+            assert_eq!(layer, Some(met2), "pin {pin} at {at:?}");
+            assert_eq!((at.x - 230) % 920, 0, "pin {pin} at {at:?}");
+            assert!(
+                at.x >= 1000 && at.x <= die.hi.x - 1000,
+                "pin {pin} at {at:?}"
+            );
+        } else {
+            assert!(at.x == 0 || at.x == die.hi.x, "pin {pin} at {at:?}");
+            assert_eq!(layer, Some(met3), "pin {pin} at {at:?}");
+            assert_eq!((at.y - 340) % 1360, 0, "pin {pin} at {at:?}");
+            assert!(
+                at.y >= 1000 && at.y <= die.hi.y - 1000,
+                "pin {pin} at {at:?}"
+            );
+        }
         assert_eq!(*d.io_pins.status.get(pin), PlaceStatus::Placed);
         let port = d.io_pins.port.get(pin).raw();
         assert!(last_port.is_none_or(|p| p < port), "port order");
         last_port = Some(port);
     }
     // The first pin is on the bottom edge (counter-clockwise from the lower-left corner).
-    assert_eq!(d.io_pins.at.get(pins[0]).y, core_lo.y);
+    assert_eq!(d.io_pins.at.get(pins[0]).y, 0);
+    // Each pin rule took its default, with a note.
+    let notes: Vec<String> = diags(&mut ctx)
+        .iter()
+        .filter(|n| n.code().as_str() == "FLP0045")
+        .map(|n| n.message.clone())
+        .collect();
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert!(
+        notes[2]
+            .ends_with(": 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)"),
+        "{notes:?}"
+    );
 
     // A second run refuses to overwrite and changes nothing.
     let epoch = snap.epoch;

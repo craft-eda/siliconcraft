@@ -12,8 +12,10 @@
 //! row orientations" (chapter 1, the lead-in before Example 1-6, p. 43). Starting the
 //! alternation with `N` on the bottom row is our convention, not a cited rule. Also our
 //! conventions, proposed and not published: the margin rounding up to whole sites and rows,
-//! the I/O pin spacing (see [`crate::io_pins`], to be measured on ISPD 2005), pin orientation
-//! `N`, a square pin shape of the layer width and the status `Placed`.
+//! the even spread of the I/O pins over their slots (see [`crate::io_pins`]), pin orientation
+//! `N`, a square pin shape of the layer width and the status `Placed`. The pin slots (edge,
+//! layer per edge direction, spacing in tracks, corner keep-out) and their defaults follow the
+//! reference pin placer, see [`crate::io_pins`].
 
 use std::collections::BTreeMap;
 
@@ -21,13 +23,29 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LayerId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::library::{LayerKind, MasterClass, Site, SiteClass};
+use sc_db::library::{Direction, Layer, LayerKind, MasterClass, Site, SiteClass};
 use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlacementOverlay, Snapshot};
 
 use crate::codes;
-use crate::io_pins::{Tracks, boundary_points};
+use crate::io_pins::{EdgeLayer, SlotRules, pin_shape, slot_counts, spread};
 
-/// The parameters of [`init`]. None has a default: no published default exists.
+/// The default minimum spacing of I/O pins in tracks, from the user guide of the reference pin
+/// placer (`OpenROAD` `place_pins`, commit `6556255d`): "the length of two routing tracks between
+/// each pin".
+pub const DEFAULT_IO_MIN_SPACING_TRACKS: u32 = 2;
+
+/// The default corner keep-out in tracks of the edge layer, at most
+/// [`DEFAULT_IO_CORNER_KEEPOUT_MAX_UM`]: the source of the reference pin placer at commit
+/// `6556255d` (`num_tracks_offset_` in `src/ppl/include/ppl/IOPlacer.h`, applied in
+/// `IOPlacer::findLayerSlots`). Its user guide gives no value.
+pub const DEFAULT_IO_CORNER_KEEPOUT_TRACKS: i64 = 15;
+
+/// The cap of the default corner keep-out in microns, from the same source.
+pub const DEFAULT_IO_CORNER_KEEPOUT_MAX_UM: i64 = 1;
+
+/// The parameters of [`init`]. Utilisation, aspect ratio and margin have no default: no
+/// published default exists. The I/O pin rules take the defaults of the reference pin placer,
+/// each reported as the note `FLP0045`.
 #[derive(Clone, Debug)]
 pub struct InitParams {
     /// Sum of the cell instance areas over the core area, above 0 and at most 1. The core is
@@ -40,11 +58,31 @@ pub struct InitParams {
     pub core_margin_um: f64,
     /// The row site. `None` takes the only `CORE` site of the library set.
     pub site: Option<String>,
-    /// The routing layer of the I/O pins.
+    /// A routing layer of the I/O pins. A layer whose tracks run vertically serves the bottom
+    /// and top edges, a horizontal one the left and right edges; the other edges take the next
+    /// routing layer above it, which must have the other direction (`FLP0046`).
     pub io_layer: String,
+    /// The boundary the I/O pins sit on. `None`: the die.
+    pub io_edge: Option<IoEdge>,
+    /// The minimum spacing between I/O pins in tracks, above 0. `None`:
+    /// [`DEFAULT_IO_MIN_SPACING_TRACKS`].
+    pub io_min_spacing_tracks: Option<u32>,
+    /// The distance from each corner, in microns, that holds no I/O pin, 0 or more. `None`:
+    /// [`DEFAULT_IO_CORNER_KEEPOUT_TRACKS`] tracks of the edge layer, at most
+    /// [`DEFAULT_IO_CORNER_KEEPOUT_MAX_UM`] micron.
+    pub io_corner_keepout_um: Option<f64>,
     /// What to do with instances of a block master. `None`: the design must have none
     /// (`FLP0005`).
     pub macros: Option<MacroMode>,
+}
+
+/// The boundary of the I/O pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoEdge {
+    /// The die edge, the default of the reference pin placer.
+    Die,
+    /// The core edge.
+    Core,
 }
 
 /// How `init` treats the instances of block masters (macros).
@@ -89,10 +127,14 @@ pub struct RowSpec {
 pub struct IoPlacement {
     /// The top-module port.
     pub port: PortId,
-    /// The pin location, on the core boundary.
+    /// The pin location, on the pin boundary (die or core).
     pub at: Point,
     /// The pin orientation.
     pub orient: Orient,
+    /// The pin layer: that of the edge.
+    pub layer: LayerId,
+    /// The pin shape relative to `at`: a square of the layer width reaching into the boundary.
+    pub shape: Rect,
 }
 
 /// The floorplan to apply.
@@ -104,10 +146,10 @@ pub struct Plan {
     pub core: Rect,
     /// Rows from the bottom.
     pub rows: Vec<RowSpec>,
-    /// The layer of every I/O pin.
-    pub io_layer: LayerId,
-    /// The shape of every I/O pin, relative to its location: a square of the layer width.
-    pub io_shape: Rect,
+    /// The layer of the I/O pins on the bottom and top edges (vertical tracks).
+    pub io_layer_bottom_top: LayerId,
+    /// The layer of the I/O pins on the left and right edges (horizontal tracks).
+    pub io_layer_left_right: LayerId,
     /// One placement per top port, in port ID order.
     pub io: Vec<IoPlacement>,
     /// The sum of the standard cell instance areas in square DBU.
@@ -128,9 +170,9 @@ pub struct Plan {
 /// Plans the floorplan of the top module. Nothing changes the design.
 ///
 /// # Errors
-/// `FLP0001` to `FLP0014`, see [`crate::codes::CODES`]. The checks run in the order of the
-/// codes' causes: parameters, library, top module, existing floorplan, site, layer,
-/// instances, size, pins.
+/// `FLP0001` to `FLP0014` and `FLP0046` to `FLP0048`, see [`crate::codes::CODES`]. The checks
+/// run in the order of the codes' causes: parameters, library, top module, existing floorplan,
+/// site, layers, instances, size, pins.
 pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     plan_scope(snap, p, Scope::Committed)
 }
@@ -158,6 +200,10 @@ enum Scope {
     Flat,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the checks in the order of their codes, then the plan"
+)]
 fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Diagnostic> {
     check_params(p)?;
     let d = &snap.design;
@@ -172,7 +218,13 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         check_empty(d)?;
     }
     let (site_name, site) = choose_site(libs.sites(), p.site.as_deref())?;
-    let (layer_id, layer) = choose_layer(libs, &p.io_layer)?;
+    let (layer_id, _) = choose_layer(libs, &p.io_layer)?;
+    let (bt_id, lr_id) = layer_pair(libs, layer_id)?;
+    let (bt, lr) = (
+        &libs.layers()[bt_id.raw() as usize],
+        &libs.layers()[lr_id.raw() as usize],
+    );
+    check_pitch(bt, lr)?;
     let areas = cell_area(d, libs, top, p.macros, scope)?;
     let area = areas.cells + areas.macros;
 
@@ -183,40 +235,67 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         Vec::new()
     };
     let ports = top_ports(d, top);
-    let tracks = Tracks {
-        pitch: layer.pitch,
-        offset: layer.offset,
+    let mut notes = Vec::new();
+    let rules = pin_rules(p, libs.dbu_per_micron(), bt, lr, &mut notes)?;
+    let (boundary, edge_name) = match p.io_edge.unwrap_or(IoEdge::Die) {
+        IoEdge::Die => (geo.die, "die"),
+        IoEdge::Core => (geo.core, "core"),
     };
-    let pins = boundary_points(geo.core, ports.len(), Some(tracks));
-    let points = pins.points;
+    let slots = spread(boundary, &rules, ports.len()).ok_or_else(|| {
+        let c = slot_counts(boundary, &rules);
+        Diagnostic::new(
+            codes::IO_SLOTS,
+            format!(
+                "{} ports need as many pin slots; the {edge_name} edges hold {} (bottom and top on {}: {} each, left and right on {}: {} each) at a spacing of {} tracks and corner keep-outs of {} and {} DBU",
+                ports.len(),
+                c.iter().sum::<u64>(),
+                bt.name,
+                c[0],
+                lr.name,
+                c[1],
+                rules.min_tracks,
+                rules.bottom_top.keepout,
+                rules.left_right.keepout,
+            ),
+        )
+    })?;
     let mut seen: BTreeMap<Point, PortId> = BTreeMap::new();
-    for (&port, &at) in ports.iter().zip(&points) {
-        if let Some(first) = seen.insert(at, port) {
+    for (&port, s) in ports.iter().zip(&slots) {
+        if let Some(first) = seen.insert(s.at, port) {
             return Err(Diagnostic::new(
                 codes::PIN_COLLISION,
                 format!(
-                    "ports {} and {} both land on ({}, {}); the core boundary has too little room for {} pins at this spacing on layer {}",
+                    "ports {} and {} both land on ({}, {}), a corner of two edges; layers {} and {} with corner keep-outs of {} and {} DBU",
                     port_label(d, first),
                     port_label(d, port),
-                    at.x,
-                    at.y,
-                    ports.len(),
-                    layer.name,
+                    s.at.x,
+                    s.at.y,
+                    bt.name,
+                    lr.name,
+                    rules.bottom_top.keepout,
+                    rules.left_right.keepout,
                 ),
             ));
         }
     }
     let io = ports
         .iter()
-        .zip(points)
-        .map(|(&port, at)| IoPlacement {
-            port,
-            at,
-            orient: Orient::N,
+        .zip(slots)
+        .map(|(&port, s)| {
+            let (layer, width) = if s.edge.along_x() {
+                (bt_id, bt.width)
+            } else {
+                (lr_id, lr.width)
+            };
+            IoPlacement {
+                port,
+                at: s.at,
+                orient: Orient::N,
+                layer,
+                shape: pin_shape(s.edge, width),
+            }
         })
         .collect();
-    let half = layer.width.max(0) / 2;
-    let mut notes = Vec::new();
     if !areas.estimated.is_empty() {
         notes.push(Diagnostic::new(
             codes::ESTIMATED_MACROS,
@@ -227,29 +306,12 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
             ),
         ));
     }
-    if pins.no_track > 0 {
-        notes.push(Diagnostic::new(
-            codes::NO_TRACK,
-            format!(
-                "{} of {} I/O pins sit on a core edge with no track of layer {}; they keep the unsnapped location",
-                pins.no_track,
-                ports.len(),
-                layer.name,
-            ),
-        ));
-    }
     Ok(Plan {
         die: geo.die,
         core: geo.core,
         rows: geo.rows,
-        io_layer: layer_id,
-        io_shape: Rect {
-            lo: Point { x: -half, y: -half },
-            hi: Point {
-                x: layer.width.max(0) - half,
-                y: layer.width.max(0) - half,
-            },
-        },
+        io_layer_bottom_top: bt_id,
+        io_layer_left_right: lr_id,
         io,
         cell_area_dbu2: areas.cells,
         macro_area_dbu2: areas.macros,
@@ -382,7 +444,154 @@ fn check_params(p: &InitParams) -> Result<(), Diagnostic> {
             "a finite number, 0 or more",
         );
     }
+    if p.io_min_spacing_tracks == Some(0) {
+        return bad("io_min_spacing_tracks", 0.0, "above 0");
+    }
+    if let Some(k) = p.io_corner_keepout_um
+        && !(k >= 0.0 && k.is_finite())
+    {
+        return bad("io_corner_keepout_um", k, "a finite number, 0 or more");
+    }
     Ok(())
+}
+
+/// A direction in lower case, or `none`.
+fn direction_name(d: Option<Direction>) -> &'static str {
+    match d {
+        Some(Direction::Horizontal) => "horizontal",
+        Some(Direction::Vertical) => "vertical",
+        Some(Direction::Diag45) => "diag45",
+        Some(Direction::Diag135) => "diag135",
+        None => "none",
+    }
+}
+
+/// The layers of the bottom and top edges (vertical tracks) and of the left and right edges
+/// (horizontal tracks): `io` and the next routing layer above it, which must have the other
+/// preferred direction (`FLP0046`).
+fn layer_pair(libs: &sc_db::LibSet, io: LayerId) -> Result<(LayerId, LayerId), Diagnostic> {
+    let layers = libs.layers();
+    let l = &layers[io.raw() as usize];
+    let fail = |why: String| {
+        Diagnostic::new(
+            codes::IO_LAYER_PAIR,
+            format!(
+                "io_layer {} serves one edge direction and the other takes the next routing layer above it; {why}",
+                l.name
+            ),
+        )
+    };
+    if !matches!(
+        l.direction,
+        Some(Direction::Horizontal | Direction::Vertical)
+    ) {
+        return Err(fail(format!(
+            "{} has the direction {}, not horizontal or vertical",
+            l.name,
+            direction_name(l.direction)
+        )));
+    }
+    let above = layers
+        .iter()
+        .enumerate()
+        .skip(io.raw() as usize + 1)
+        .find(|(_, x)| x.kind == LayerKind::Routing);
+    let Some((i, next)) = above else {
+        return Err(fail(format!("no routing layer is above {}", l.name)));
+    };
+    let next_id = LayerId::new(u32::try_from(i).map_err(|_| fail("too many layers".into()))?);
+    match (l.direction, next.direction) {
+        (Some(Direction::Vertical), Some(Direction::Horizontal)) => Ok((io, next_id)),
+        (Some(Direction::Horizontal), Some(Direction::Vertical)) => Ok((next_id, io)),
+        _ => Err(fail(format!(
+            "the next routing layer {} has the direction {}, and {} has {}",
+            next.name,
+            direction_name(next.direction),
+            l.name,
+            direction_name(l.direction)
+        ))),
+    }
+}
+
+/// The layer of the bottom and top edges needs a pitch along x, that of the left and right
+/// edges one along y (`FLP0047`).
+fn check_pitch(bt: &Layer, lr: &Layer) -> Result<(), Diagnostic> {
+    for (l, along, pitch) in [(bt, "x", bt.pitch.x), (lr, "y", lr.pitch.y)] {
+        if pitch <= 0 {
+            return Err(Diagnostic::new(
+                codes::IO_PITCH,
+                format!(
+                    "I/O pin layer {} has the track pitch {pitch} DBU along {along}, the direction of its edges; pin slots need a pitch above 0",
+                    l.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The slot rules of the pins, with one note `FLP0045` per rule that takes its default.
+fn pin_rules(
+    p: &InitParams,
+    dbu_per_micron: u32,
+    bt: &Layer,
+    lr: &Layer,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<SlotRules, Diagnostic> {
+    if p.io_edge.is_none() {
+        notes.push(Diagnostic::new(
+            codes::IO_DEFAULT,
+            "io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer",
+        ));
+    }
+    let tracks = p.io_min_spacing_tracks.unwrap_or_else(|| {
+        notes.push(Diagnostic::new(
+            codes::IO_DEFAULT,
+            format!(
+                "io_min_spacing_tracks is not given: {DEFAULT_IO_MIN_SPACING_TRACKS} tracks between I/O pins, the default of the reference pin placer"
+            ),
+        ));
+        DEFAULT_IO_MIN_SPACING_TRACKS
+    });
+    let (bt_pitch, lr_pitch) = (i64::from(bt.pitch.x), i64::from(lr.pitch.y));
+    let (bt_keep, lr_keep) = if let Some(k) = p.io_corner_keepout_um {
+        let v = margin_dbu(k, dbu_per_micron).ok_or_else(|| {
+            Diagnostic::new(
+                codes::BAD_PARAM,
+                format!(
+                    "parameter io_corner_keepout_um is {k}; it must be at most the largest coordinate at {dbu_per_micron} DBU per micron"
+                ),
+            )
+        })?;
+        (v, v)
+    } else {
+        let cap = DEFAULT_IO_CORNER_KEEPOUT_MAX_UM * i64::from(dbu_per_micron);
+        let bt_keep = (DEFAULT_IO_CORNER_KEEPOUT_TRACKS * bt_pitch).min(cap);
+        let lr_keep = (DEFAULT_IO_CORNER_KEEPOUT_TRACKS * lr_pitch).min(cap);
+        notes.push(Diagnostic::new(
+            codes::IO_DEFAULT,
+            format!(
+                "io_corner_keepout_um is not given: {DEFAULT_IO_CORNER_KEEPOUT_TRACKS} tracks, at most {DEFAULT_IO_CORNER_KEEPOUT_MAX_UM} micron, the default of the reference pin placer: {bt_keep} DBU on {} (bottom and top), {lr_keep} DBU on {} (left and right)",
+                bt.name, lr.name
+            ),
+        ));
+        (bt_keep, lr_keep)
+    };
+    Ok(SlotRules {
+        bottom_top: EdgeLayer {
+            pitch: bt_pitch,
+            offset: i64::from(bt.offset.x),
+            width: i64::from(bt.width.max(0)),
+            keepout: bt_keep,
+        },
+        left_right: EdgeLayer {
+            pitch: lr_pitch,
+            offset: i64::from(lr.offset.y),
+            width: i64::from(lr.width.max(0)),
+            keepout: lr_keep,
+        },
+        min_tracks: i64::from(tracks),
+    })
 }
 
 /// The design has no die, no live row and no live I/O pin.
@@ -768,7 +977,7 @@ impl Plan {
                 port: p.port,
                 at: p.at,
                 orient: p.orient,
-                shape: self.io_shape,
+                shape: p.shape,
             })
             .collect();
         PlacementOverlay::new(self.die, self.core, rows, io, insts, generation)

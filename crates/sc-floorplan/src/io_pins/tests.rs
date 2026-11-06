@@ -1,0 +1,205 @@
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use super::*;
+
+fn p(x: i32, y: i32) -> Point {
+    Point { x, y }
+}
+
+fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    Rect {
+        lo: p(x0, y0),
+        hi: p(x1, y1),
+    }
+}
+
+/// Pitch 10 from offset 0, width 4, no keep-out.
+fn plain(pitch: i64, keepout: i64) -> EdgeLayer {
+    EdgeLayer {
+        pitch,
+        offset: 0,
+        width: 4,
+        keepout,
+    }
+}
+
+fn rules(min_tracks: i64, keepout: i64) -> SlotRules {
+    SlotRules {
+        bottom_top: plain(10, keepout),
+        left_right: plain(20, keepout),
+        min_tracks,
+    }
+}
+
+fn all(boundary: Rect, r: &SlotRules) -> Vec<(Point, Edge)> {
+    let n: u64 = slot_counts(boundary, r).iter().sum();
+    (0..n)
+        .map(|k| {
+            let s = slot(boundary, r, k).unwrap();
+            (s.at, s.edge)
+        })
+        .collect()
+}
+
+#[test]
+fn slots_go_counter_clockwise_on_tracks_inside_the_edge() {
+    // 0..60 by 0..80, one track spacing, no keep-out. Width 4: half 2, so x = 0 and x = 60 are
+    // out (the shape would leave the edge); x on 10, 20, ..., 50 and y on 20, 40, 60.
+    let b = rect(0, 0, 60, 80);
+    let got = all(b, &rules(1, 0));
+    let (bo, ri, to, le) = (Edge::Bottom, Edge::Right, Edge::Top, Edge::Left);
+    let want = [
+        (p(10, 0), bo),
+        (p(20, 0), bo),
+        (p(30, 0), bo),
+        (p(40, 0), bo),
+        (p(50, 0), bo),
+        (p(60, 20), ri),
+        (p(60, 40), ri),
+        (p(60, 60), ri),
+        (p(50, 80), to),
+        (p(40, 80), to),
+        (p(30, 80), to),
+        (p(20, 80), to),
+        (p(10, 80), to),
+        (p(0, 60), le),
+        (p(0, 40), le),
+        (p(0, 20), le),
+    ];
+    assert_eq!(got, want);
+    assert_eq!(slot(b, &rules(1, 0), 16), None);
+}
+
+#[test]
+fn min_spacing_counts_tracks_from_the_first_track() {
+    // Two tracks: x on 20, 40 (every other track from offset 0), y on 40 (step 40).
+    let b = rect(0, 0, 60, 80);
+    let got: Vec<Point> = all(b, &rules(2, 0)).into_iter().map(|s| s.0).collect();
+    assert_eq!(
+        got,
+        [
+            p(20, 0),
+            p(40, 0),
+            p(60, 40),
+            p(40, 80),
+            p(20, 80),
+            p(0, 40)
+        ]
+    );
+}
+
+#[test]
+fn the_corner_keep_out_drops_whole_slots_at_each_end() {
+    // Keep-out 15 DBU at step 10 is 2 slots at each end: x on 30 only; y (step 20) drops 1
+    // slot at each end: 40 only.
+    let b = rect(0, 0, 60, 80);
+    let got: Vec<Point> = all(b, &rules(1, 15)).into_iter().map(|s| s.0).collect();
+    assert_eq!(got, [p(30, 0), p(60, 40), p(30, 80), p(0, 40)]);
+}
+
+#[test]
+fn a_track_offset_moves_every_slot() {
+    let mut r = rules(1, 0);
+    r.bottom_top.offset = 5;
+    let b = rect(0, 0, 30, 40);
+    let bottom: Vec<Point> = all(b, &r)
+        .into_iter()
+        .filter(|s| s.1 == Edge::Bottom)
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(bottom, [p(5, 0), p(15, 0), p(25, 0)]);
+}
+
+/// The slot grid on the `serial_link` sky130 die of the reference flow (0..496795 square): met2
+/// pitch 460 from 230, width 140; met3 pitch 680 from 340, width 300; two tracks and a corner
+/// keep-out of 1000 DBU. The first and last slots are those of the reference pins in that
+/// DEF: bottom from x = 2070, top up to x = 494270, right and left from y = 1700 to 494020.
+#[test]
+fn the_sky130_die_gives_the_reference_end_slots() {
+    let r = SlotRules {
+        bottom_top: EdgeLayer {
+            pitch: 460,
+            offset: 230,
+            width: 140,
+            keepout: 1000,
+        },
+        left_right: EdgeLayer {
+            pitch: 680,
+            offset: 340,
+            width: 300,
+            keepout: 1000,
+        },
+        min_tracks: 2,
+    };
+    let b = rect(0, 0, 496_795, 496_795);
+    let counts = slot_counts(b, &r);
+    // Bottom: index 2 to 537 of step 920; right: index 1 to 363 of step 1360.
+    assert_eq!(counts, [536, 363, 536, 363]);
+    assert_eq!(slot(b, &r, 0).unwrap().at, p(2070, 0));
+    assert_eq!(slot(b, &r, 535).unwrap().at, p(494_270, 0));
+    assert_eq!(slot(b, &r, 536).unwrap().at, p(496_795, 1700));
+    assert_eq!(slot(b, &r, 536 + 362).unwrap().at, p(496_795, 494_020));
+    assert_eq!(slot(b, &r, 899).unwrap().at, p(494_270, 496_795));
+    assert_eq!(slot(b, &r, 2 * 536 + 363).unwrap().at, p(0, 494_020));
+    assert_eq!(slot(b, &r, 2 * 536 + 2 * 363 - 1).unwrap().at, p(0, 1700));
+}
+
+#[test]
+fn pins_spread_evenly_over_the_slots_in_order() {
+    // 16 slots, 4 pins: slots 2, 6, 10, 14.
+    let b = rect(0, 0, 60, 80);
+    let got: Vec<Point> = spread(b, &rules(1, 0), 4)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.at)
+        .collect();
+    assert_eq!(got, [p(30, 0), p(60, 40), p(30, 80), p(0, 40)]);
+    // As many pins as slots take every slot; one more does not fit.
+    assert_eq!(spread(b, &rules(1, 0), 16).unwrap().len(), 16);
+    assert_eq!(spread(b, &rules(1, 0), 17), None);
+}
+
+#[test]
+fn an_edge_too_short_for_a_slot_has_none() {
+    // A 30 by 30 boundary with keep-out 20 on step 10: index 1 + 2 = 3 to 2 - 2 = 0, none.
+    let b = rect(0, 0, 30, 30);
+    let r = SlotRules {
+        bottom_top: plain(10, 20),
+        left_right: plain(10, 20),
+        min_tracks: 1,
+    };
+    assert_eq!(slot_counts(b, &r), [0, 0, 0, 0]);
+    assert_eq!(spread(b, &r, 1), None);
+    assert_eq!(spread(b, &r, 0), Some(Vec::new()));
+}
+
+#[test]
+fn an_odd_width_rounds_the_half_width_up() {
+    // Width 21: half 11, as the reference rounds it. x from ceil(11 / 10) = 2 to
+    // floor((60 - 11) / 10) = 4.
+    let r = SlotRules {
+        bottom_top: EdgeLayer {
+            pitch: 10,
+            offset: 0,
+            width: 21,
+            keepout: 0,
+        },
+        left_right: plain(20, 0),
+        min_tracks: 1,
+    };
+    let b = rect(0, 0, 60, 80);
+    let bottom: Vec<Point> = all(b, &r)
+        .into_iter()
+        .filter(|s| s.1 == Edge::Bottom)
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(bottom, [p(20, 0), p(30, 0), p(40, 0)]);
+}
+
+#[test]
+fn pin_shapes_reach_into_the_boundary() {
+    assert_eq!(pin_shape(Edge::Bottom, 5), rect(-2, 0, 3, 5));
+    assert_eq!(pin_shape(Edge::Top, 5), rect(-2, -5, 3, 0));
+    assert_eq!(pin_shape(Edge::Left, 5), rect(0, -2, 5, 3));
+    assert_eq!(pin_shape(Edge::Right, 5), rect(-5, -2, 0, 3));
+}

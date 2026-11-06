@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Rect};
 use sc_db::PlaceStatus;
-use sc_floorplan::{InitParams, MacroMode, init};
+use sc_floorplan::{InitParams, IoEdge, MacroMode, init};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,8 +24,9 @@ pub(crate) fn add(reg: &mut Registry) {
     tap::add(reg);
 }
 
-/// The parameters of `floorplan.init`. The three numbers have no default: no published
-/// default exists, so the flow states them.
+/// The parameters of `floorplan.init`. Utilisation, aspect ratio and margin have no default: no
+/// published default exists, so the flow states them. The I/O pin rules take the defaults of
+/// the reference pin placer, each reported as the note `FLP0045`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InitCmdParams {
@@ -39,13 +40,36 @@ pub struct InitCmdParams {
     /// The row site. Required when the library set has more than one `CORE` site.
     #[serde(default)]
     pub site: Option<String>,
-    /// The routing layer of the I/O pins.
+    /// A routing layer of the I/O pins. A layer with vertical tracks serves the bottom and top
+    /// edges, a horizontal one the left and right edges; the other edges take the next routing
+    /// layer above it, which must have the other direction.
     pub io_layer: String,
+    /// The boundary of the I/O pins: `die` or `core`. Not given: `die` (note `FLP0045`).
+    #[serde(default)]
+    pub io_edge: Option<IoEdgeParam>,
+    /// The minimum spacing between I/O pins in tracks of the edge layer, above 0. Not given: 2
+    /// (note `FLP0045`).
+    #[serde(default)]
+    pub io_min_spacing_tracks: Option<u32>,
+    /// The distance from each corner in microns that holds no I/O pin, 0 or more. Not given:
+    /// 15 tracks of the edge layer, at most 1 micron (note `FLP0045`).
+    #[serde(default)]
+    pub io_corner_keepout_um: Option<f64>,
     /// How to treat instances of block masters (macros). Not given: the design must have none.
     /// `movable`: their area counts towards the core and the placer moves them. `fixed`: the
     /// same, and they are placed and fixed along the bottom edge of the core.
     #[serde(default)]
     pub macros: Option<MacrosParam>,
+}
+
+/// The values of the `io_edge` parameter.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IoEdgeParam {
+    /// The die edge.
+    Die,
+    /// The core edge.
+    Core,
 }
 
 /// The values of the `macros` parameter.
@@ -97,8 +121,12 @@ pub struct Floorplan {
     pub sites_per_row: u32,
     /// The number of I/O pins, one per top port.
     pub io_pins: u32,
-    /// The layer of the I/O pins.
+    /// The `io_layer` parameter.
     pub io_layer: String,
+    /// The layer of the I/O pins on the bottom and top edges.
+    pub io_layer_bottom_top: String,
+    /// The layer of the I/O pins on the left and right edges.
+    pub io_layer_left_right: String,
     /// The sum of the standard cell instance areas in square microns.
     pub cell_area_um2: f64,
     /// The number of block (macro) instances.
@@ -130,8 +158,8 @@ impl Command<Ctx> for InitCmd {
         .with_description(
             "Makes the die, the placement rows and the I/O pins of a netlist.\n\n\
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
-            There is one I/O pin per top port, on the core boundary, evenly spaced in port ID order counter-clockwise from the lower-left corner (a proposed spacing). The pins are on `io_layer` and snapped to its track pitch. The site is the only `CORE` site of the library set, or `site`.\n\n\
-            Utilisation, aspect ratio and margin have no default. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
+            There is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The bottom and top edges take a layer with vertical tracks, the left and right edges one with horizontal tracks: `io_layer` and the next routing layer above it. A pin slot is a track of the edge layer, at least `io_min_spacing_tracks` tracks from the next and `io_corner_keepout_um` from each corner; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). The site is the only `CORE` site of the library set, or `site`.\n\n\
+            Utilisation, aspect ratio and margin have no default. The pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `FLP0045`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -154,7 +182,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0015", "FLP0018"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0003", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0011", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layer"])
         .with_facts(
@@ -172,6 +200,12 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             core_margin_um: p.core_margin_um,
             site: p.site,
             io_layer: p.io_layer.clone(),
+            io_edge: p.io_edge.map(|e| match e {
+                IoEdgeParam::Die => IoEdge::Die,
+                IoEdgeParam::Core => IoEdge::Core,
+            }),
+            io_min_spacing_tracks: p.io_min_spacing_tracks,
+            io_corner_keepout_um: p.io_corner_keepout_um,
             macros: p.macros.map(|m| match m {
                 MacrosParam::Movable => MacroMode::Movable,
                 MacrosParam::Fixed => MacroMode::Fixed,
@@ -186,7 +220,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             }
             for io in &plan.io {
                 let pin = t.add_io_pin(io.port)?;
-                t.set_io_pin_shape(pin, Some(plan.io_layer), plan.io_shape)?;
+                t.set_io_pin_shape(pin, Some(io.layer), io.shape)?;
                 t.place_io_pin(pin, io.at, io.orient, PlaceStatus::Placed)?;
             }
             for m in &plan.macros {
@@ -208,6 +242,14 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             .libs
             .as_deref()
             .map_or(1, sc_db::LibSet::dbu_per_micron);
+        let layer_name = |id: sc_core::id::LayerId| {
+            snap.design
+                .libs
+                .as_deref()
+                .and_then(|l| l.layers().get(id.raw() as usize))
+                .map(|l| l.name.clone())
+                .unwrap_or_default()
+        };
         let per_um2 = f64::from(dbu) * f64::from(dbu);
         #[allow(
             clippy::cast_precision_loss,
@@ -236,6 +278,8 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             sites_per_row: plan.rows.first().map_or(0, |r| r.count),
             io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
             io_layer: p.io_layer,
+            io_layer_bottom_top: layer_name(plan.io_layer_bottom_top),
+            io_layer_left_right: layer_name(plan.io_layer_left_right),
             cell_area_um2: cell_dbu2 / per_um2,
             macros: plan.macro_count,
             macro_area_um2: macro_dbu2 / per_um2,
