@@ -47,3 +47,6 @@ sha2 = "0.11.0"
 tempfile = "3.27.0"
 toml = "1.1.7"
 xtask = { path = "../xtask" }
+
+[dev-dependencies]
+sc-io = { path = "../crates/sc-io", features = ["testing"] }
