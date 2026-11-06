@@ -1,0 +1,141 @@
+//! The diagnostic codes of clock tree building. Ranges: `CTS00xx` the checks and the build of
+//! `cts.check` and `cts.build` (raised by `sc-app`), `CTS01xx` faults of the builder.
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// `cts.cells` is empty.
+pub const NO_CELLS: Code = Code::error("CTS0001");
+/// A name of `cts.cells` is no cell of the library set.
+pub const UNKNOWN_CELL: Code = Code::error("CTS0002");
+/// A cell of `cts.cells` is not a buffer.
+pub const NOT_A_BUFFER: Code = Code::error("CTS0003");
+/// A cell of `cts.cells` is `dont_use`.
+pub const DONT_USE: Code = Code::error("CTS0004");
+/// No slew limit for the clock nets.
+pub const NO_SLEW_LIMIT: Code = Code::error("CTS0005");
+/// A cell of `cts.cells` has no capacitance limit.
+pub const NO_CAP_LIMIT: Code = Code::error("CTS0006");
+/// A cell of `cts.cells` has no area.
+pub const NO_AREA: Code = Code::error("CTS0007");
+/// Register clock pins that no clock tree reaches.
+pub const UNCLOCKED: Code = Code::warning("CTS0008");
+/// The repeaters already on the clock trees are taken out and built again.
+pub const REBUILT: Code = Code::note("CTS0009");
+/// The limits and the cell models a build uses.
+pub const LIMITS: Code = Code::note("CTS0010");
+/// Stages of the built trees above a limit under the model.
+pub const OVER_LIMIT: Code = Code::warning("CTS0011");
+/// No clock tree has a sink.
+pub const NO_SINKS: Code = Code::error("CTS0012");
+/// The netlist after the edit does not hold the built trees.
+pub const SELF_CHECK: Code = Code::error("CTS0013");
+/// The clock wire has no resistance or capacitance.
+pub const NO_WIRE: Code = Code::error("CTS0014");
+/// A generated clock gets its own tree, not balanced against its master.
+pub const GENERATED: Code = Code::note("CTS0015");
+
+/// A fault of the builder.
+pub const INTERNAL: Code = Code::error("CTS0101");
+
+/// Every code of this crate, for the registry.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: NO_CELLS,
+        summary: "the clock cell list is empty",
+        explanation: "Clock tree synthesis inserts only the cells that the knob `cts.cells` names. The library marks no cell for clock use, and a fallback to every buffer would put data-path cells with unequal rise and fall delays into the clock trees, so the list has no default. Set `cts.cells` to the clock buffers of the library, for sky130 the `clkbuf` cells. Severity: error.",
+    },
+    CodeInfo {
+        code: UNKNOWN_CELL,
+        summary: "a clock cell is not in the library",
+        explanation: "A name of `cts.cells` is no cell of the library set. The message names it. Check the spelling against the library. Severity: error.",
+    },
+    CodeInfo {
+        code: NOT_A_BUFFER,
+        summary: "a clock cell is not a buffer",
+        explanation: "The tree builder inserts buffers only: a core cell with one signal input, one signal output whose function is the input, and one positive unate arc between them. A name of `cts.cells` is another cell, for example an inverter or a delay cell with more pins. The message names it and what it is. Severity: error.",
+    },
+    CodeInfo {
+        code: DONT_USE,
+        summary: "a clock cell is marked dont_use",
+        explanation: "A cell of `cts.cells` carries the Liberty `dont_use` attribute, so no tool may insert it. The message names it. Take it out of the list. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SLEW_LIMIT,
+        summary: "the clock nets have no slew limit",
+        explanation: "The tree builder sizes its stages to a slew limit: the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the clock cells (else the library `default_max_transition`). The knob is unset and the library gives no transition limit for the named cell. Set `cts.max_slew_ps`. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_CAP_LIMIT,
+        summary: "a clock cell has no capacitance limit",
+        explanation: "The tree builder keeps the load of each buffer within the Liberty `max_capacitance` of its output pin (else the library `default_max_capacitance`). The library gives neither for the named cell. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_AREA,
+        summary: "a clock cell has no area",
+        explanation: "The build reports the area of the buffers it inserts. The library gives no area for the named cell of `cts.cells`. Severity: error.",
+    },
+    CodeInfo {
+        code: UNCLOCKED,
+        summary: "register clock pins that no clock tree reaches",
+        explanation: "A clock pin of a register or latch is on no tree of the clocks of the constraints, so the build does not balance it. The message gives the count and the first pins. Check the clock definitions and the nets behind the clock ports. Severity: warning.",
+    },
+    CodeInfo {
+        code: REBUILT,
+        summary: "the repeaters of the clock trees are built again",
+        explanation: "The clock trees already hold buffers or inverters (from synthesis or an earlier run). `cts.build` takes them out, as `cts.remove` does for owned repeaters, and builds the trees from their sinks. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: LIMITS,
+        summary: "the limits and cell models of the build",
+        explanation: "The note gives the slew limit with its source, the share of the limits a stage may use, the unit wire resistance and capacitance of the clock nets, and per clock cell the input capacitance, the capacitance limit and the straight-line delay and slew in the load that the build fitted to the timer's tables at the slew limit. Severity: note.",
+    },
+    CodeInfo {
+        code: OVER_LIMIT,
+        summary: "built stages above a limit",
+        explanation: "Under the delay model of the build, some stages of the built trees are above the slew limit or some buffers above their capacitance limit: a cluster of one sink or a merge whose wire is too long for the strongest cell, or a buffer moved by legalisation. The message gives the counts and the worst slew. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_SINKS,
+        summary: "no clock tree has a sink",
+        explanation: "The clocks of the constraints reach no register, gate or port in the netlist, so there is nothing to build. Severity: error.",
+    },
+    CodeInfo {
+        code: SELF_CHECK,
+        summary: "the edited netlist does not hold the built trees",
+        explanation: "After the edit, `cts.build` traces the clock trees on the netlist again and compares them with the built trees: every sink must be reached once, behind the buffers the build made. A difference is a fault of the edit; nothing is committed. The message names the first difference. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_WIRE,
+        summary: "the clock wire has no resistance or capacitance",
+        explanation: "The tree builder balances delays under the Elmore delay of the clock wires, from the unit resistance and capacitance of the timer's wire knobs (`wire.clock_*`, else the signal ones). They give a resistance or a capacitance of 0. Set the wire knobs of the kit. Severity: error.",
+    },
+    CodeInfo {
+        code: GENERATED,
+        summary: "a generated clock gets its own tree",
+        explanation: "The tree of a generated clock starts at its source pin and is built apart from the tree of its master; its latency is not balanced against the master's. The message names the clock. Severity: note.",
+    },
+    CodeInfo {
+        code: INTERNAL,
+        summary: "a fault of the tree builder",
+        explanation: "The tree builder reached a state its rules exclude, for example two merging regions that do not meet. The message names it. Report it with the design. Severity: error.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_valid_and_end_with_their_severity() {
+        for c in CODES {
+            let name = c.code.as_str();
+            assert!(c.code.is_valid() && name.starts_with("CTS"), "{name}");
+            let sev = match c.severity() {
+                sc_api::diag::Severity::Error => "Severity: error.",
+                sc_api::diag::Severity::Warning => "Severity: warning.",
+                sc_api::diag::Severity::Note => "Severity: note.",
+            };
+            assert!(c.explanation.ends_with(sev), "{name}");
+        }
+    }
+}

@@ -1,0 +1,32 @@
+# sc-cts
+
+## Purpose
+
+Layer 3, see `xtask/layers.toml`. Owns the clock tree builders on plain data: sinks (place, load, offset) and a delay model in, a buffered, embedded tree out. It reads no design and no timer; `sc-app` (`cts/`) traces the trees, characterises the clock cells through the timer, commits the buffers and writes the clock tree record of `sc-ctree`.
+
+- `geom.rs`: `Trr`, merging regions in `(u, v) = (x + y, x - y)`, integer coordinates.
+- `merge.rs`: the tapping point of one merge under the Elmore delay (`split`), with detours and the skew bound.
+- `model.rs`: `DelayModel` (extension point E7), `Linear` (straight-line delay and slew per cell), `WireRc`, `BuildLimits`, `stage_fits`, `pick_cell`.
+- `dme.rs`: the arena `Node` (96 bytes) and `greedy`, greedy DME in rounds of mutually nearest pairs (index: `rstar`), with optional buffering per merge and delay buffers on the faster side.
+- `cluster.rs`: leaf clusters by recursive bisection, each a zero-skew subtree with its cell.
+- `build.rs`: `TreeBuilder` (extension point E1), `GreedyDme`, `Built`, `embed`, `root_buffer`.
+- `level.rs`: `LevelCluster`, the default builder: clusters level by level with the cells of a level chosen to equalise delays.
+- `eval.rs`: `evaluate`, the Elmore figures of a built tree read from the built nodes only (the self-check of the builders and the source of the model figures of `cts.build`).
+- `knobs.rs`: `cts.*` and `cts.cluster.*`, registered by `sc-app`.
+- Codes use the prefix `CTS`, in `CODES`: `CTS00xx` the checks and the build of `cts.check` and `cts.build` (raised by `sc-app`), `CTS0101` a fault of a builder.
+- Depends on `sc-api`, `sc-core`, `sc-kernel` and `rstar` (exact version as in `sc-app`). The buffering of the optimiser (`sc-opt`) is not used: it is in the same layer, and the shared buffering crate it moves to is the future home of `StageModel` and the cell data both sides need.
+- Design pages: `design/cts/tree-building.md` (the builders), `design/cts/extension-points.md`.
+- Test: `nix develop -c cargo nextest run -p sc-cts`.
+
+## Invariants
+
+- Output is a function of the input: work is split by data (parts of a bisection wave, pairs of a round, trees of a level), results are placed in input order, ties break by node ID. `the_tree_is_the_same_at_any_thread_count` runs the builder at 1, 2 and 8 threads.
+- Arrays are sized by the tree's own sinks; the peak is the threads times the largest unit (a part, a round) plus the arena of the tree.
+- Geometry is integer; a length is a whole number of database units. Delays are `f64` in ps, computed in a fixed order.
+- A built tree lists parents before children; every sink is reached once (`evaluate` counts it).
+- `evaluate` reads `Built` only, never the arena, so it checks the builders.
+
+## Recurring mistakes
+
+- Two subtrees at distance 0 are balanced by a detour too (`split` must not treat them as balanced).
+- The wire of a 130 nm clock layer moves a delay by a few picoseconds per hundred micrometres: skew comes from buffer delays, so a change that unbalances buffer levels shows in `evaluate` long before it shows in the wire.

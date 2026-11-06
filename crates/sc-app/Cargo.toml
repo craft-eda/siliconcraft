@@ -40,6 +40,7 @@ sc-db = { path = "../sc-db" }
 sc-view = { path = "../sc-view" }
 sc-equiv = { path = "../sc-equiv" }
 sc-ctree = { path = "../sc-ctree" }
+sc-cts = { path = "../sc-cts" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }

@@ -1153,6 +1153,15 @@ note = "The `ctree` record with transaction hooks that follow resizes, moves and
 
 [[capability]]
 area = "Clock tree synthesis"
+name = "Clock tree check and build"
+need = "Build buffered, balanced, legal clock trees on a placed design and record them"
+reference = "cts (TritonCTS)"
+status = "in-progress"
+issues = [742]
+note = "`cts.check` (clock cells, limits, unclocked sinks, generated clocks, trace errors) and `cts.build`: clock cells characterised through the timer's tables, leaf clusters by bisection with zero-skew DME subtrees under the Elmore delay, levels of clusters with cells chosen to equalise delays (default) or greedy DME with buffers per merge, gate inputs balanced with the latency of the tree below, delay buffers, incremental legalisation of the buffers, the trees written to the `ctree` record in one transaction, a trace of the edited netlist as self-check. Latency and skew of the built tree come from the build's model; propagated timing is the external timer's (`bench cts-compare`). One scenario, buffers only, no refinement"
+
+[[capability]]
+area = "Clock tree synthesis"
 name = "Light CTS for estimation (clustering, levels, balance)"
 need = "Fast clock tree for latency and power estimate"
 reference = "cts (TritonCTS)"
@@ -3008,10 +3017,10 @@ area = "Clock tree synthesis"
 name = "Electrical-limit-feasible sink clustering with re-cluster repair"
 need = "Cluster clock sinks within slew, capacitance, RC and fanout limits and repair bad clusters."
 reference = "cts (simpler: CKMeans with exponent and unbalance ratio)"
-status = "planned"
+status = "in-progress"
 issues = [382]
 own = true
-note = "Expected impact: medium. Own design."
+note = "Expected impact: medium. Own design. Leaf clusters of `cts.build`: recursive bisection until a part meets the size, diameter, capacitance and slew limits under the build's model, a part that breaks a limit after its subtree is built split again; no fanout limit and no repair after legalisation"
 
 [[capability]]
 area = "Clock tree synthesis"

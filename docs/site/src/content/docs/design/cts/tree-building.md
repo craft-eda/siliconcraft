@@ -1,24 +1,24 @@
 ---
 title: Tree building
-description: The clock graph, the ctree record, clock cell characterisation, the tree builders, embedding and determinism.
+description: The clock graph, the ctree record, clock cell characterisation, the tree builders, embedding, the measurements against the reference tree and determinism.
 ---
 
 ## Decision
 
-A clock tree is built per clock root by one implementation of the `TreeBuilder` trait: sinks with offsets, groups and limits in; a buffered, embedded tree out. The default builder is buffered greedy deferred-merge embedding (DME) with sink clustering and sink offsets [@chao92; @boese92; @edahiro93]. Level-by-level electrically-limited clustering [@han20] is a peer builder. Of this page the clock tree record, its hooks and adoption are built; the builders are the design the code follows.
+A clock tree is built per clock root by one implementation of the `TreeBuilder` trait: sinks with offsets and limits in; a buffered, embedded tree out. The default builder is level-by-level clustering [@han20] whose clusters are zero-skew deferred-merge embedding (DME) subtrees [@chao92; @boese92; @tsay93]; buffered greedy DME with sink clustering and sink offsets [@edahiro93; @chen96] is the peer builder. The record, its hooks, adoption, `cts.check` and `cts.build` are built; skew groups as build input, the H-tree options, multi-level tops, inverter pairs, wire rules and placement of points on legal sites before legalisation are the design the code follows.
 
 ```mermaid
 flowchart TD
   cg["Clock graph: roots, gates, sinks with offsets"] --> chk["cts.check"]
-  chk --> ch["Characterise clock cells per wire rule"]
+  chk --> ch["Characterise clock cells"]
   ch --> tb["TreeBuilder"]
-  tb --> dme["Default: clustering, greedy DME, buffering per merge"]
-  tb --> lvl["Peer: level-by-level clustering"]
+  tb --> lvl["Default: leaf clusters, then levels of DME clusters"]
+  tb --> dme["Peer: leaf clusters, greedy DME, buffering per merge"]
   tb --> ht["Options: H-tree, multi-level top"]
-  dme --> emb["Embedding with the nearest-legal-site query"]
+  dme --> emb["Embedding"]
   lvl --> emb
   ht --> emb
-  emb --> com["Commit and legalise new buffers"]
+  emb --> com["Commit, legalise the new buffers, trace again"]
   com --> ct["ctree extension"]
 ```
 
@@ -80,16 +80,18 @@ The tree is a checkpointed extension, `ctree`, like `hier` and `groute`. It live
 
 ## Clock cells and characterisation
 
-- **Cell list.** `cts.cells` names the buffers and inverters CTS may use, `cts.delay_cells` the delay buffers for refinement only, and `cts.gates` the gates it may clone or resize. sky130 flows set `clkbuf_*` and `clkinv_*`. The sky130 hd Liberty marks no cell for clock use, so an empty `cts.cells` is an error found by `cts.check`. A fallback to all buffers would put data-path cells with unbalanced rise and fall into clock trees.
-- **Polarity.** The default builder uses buffers only; inverter pairs are a builder option.
-- **Characterisation.** At command start, for each allowed cell and each wire rule (layer pair and routing rule): the delay and output slew of the cell driving a wire of length `l` into a load `c`, from the NLDM tables through the timer's delay provider, at the slew limit. From that, per cell, the longest wire and the largest load it drives within the limit, and a small delay table over wire length and load. This is the wire-segment characterisation of buffered tree builders [@chen96; @han20]. It is cached per run, keyed by the library body digest, the wire rule and its RC and the knob values, and never stored in the compiled library.
+- **Cell list.** `cts.cells` names the buffers CTS may use. The sky130 hd Liberty marks no cell for clock use, so an empty `cts.cells` is an error (`CTS0001`), as are a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`: inverters included, the builders insert buffers only) and a `dont_use` cell (`CTS0004`). A fallback to all buffers would put data-path cells with unbalanced rise and fall into clock trees.
+- **Limits.** The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library default); without either the build is `CTS0005`. The capacitance limit of a cell is the Liberty `max_capacitance` of its output pin (else the library default, else `CTS0006`). A stage may use `cts.limit_share` of both.
+- **Wire.** The unit RC of the clock nets is the timer's: the explicit `wire.clock_*` pair, else the mean over `wire.clock_layer_range`, else the signal estimate. A resistance or capacitance of 0 is `CTS0014`.
+- **Characterisation.** At command start, each cell's delay and output slew are straight lines in its load, fitted by least squares to eight lumped loads from an eighth of its capacitance limit to all of it, through the timer's stage estimate on the Liberty tables. The input slew of each point is the cell's own output slew at that load, a fixed point of four rounds from half the slew limit: the slew along a path of like stages. A first version took the slew limit itself as input slew and over-estimated the delay of lightly loaded stages by about 70 ps against the external timer (107 ps per stage of a delay chain against 177 in the model), which unbalanced the trees that delay chains feed. The note `CTS0010` gives the fitted lines. The slew at a sink adds `ln((1 - p_lo) / (1 - p_hi))` times the Elmore delay of the wire to the driver slew, the one-pole response between the slew thresholds of the library [@elmore48]. Wire-segment tables over wire length [@chen96; @han20] are not built: the wire of a clock stage enters as Elmore delay and capacitance.
+- **Gates.** A gate input of a tree takes as offset the latency of the tree below it plus the delay of the gate's arc from that input to the root of the tree below, at half the slew limit, from the Liberty tables.
 
 ## Candidate methods
 
 | Method | Core idea | Strength | Weakness for us |
 |---|---|---|---|
 | H-tree, MMM [@jsk90] | Symmetric recursive tree; median splits and centres of mass | Simple, robust top level | Wasteful for uneven sinks |
-| Generalised H-tree and level clustering [@han20] | Branching factors per level, buffering by DP; sinks clustered level by level under electrical limits; the method of OpenROAD's tree builder | Low latency and power on large uniform designs | Needs a leaf level that absorbs uneven sinks |
+| Generalised H-tree and level clustering [@han20] | Branching factors per level, buffering by DP; sinks clustered level by level under electrical limits | Low latency and power on large uniform designs | Needs a leaf level that absorbs uneven sinks |
 | Exact zero skew [@tsay93] | Bottom-up merge with the tapping point from Elmore delays [@elmore48]; detour when no point balances | Exact zero skew under Elmore | Topology must be given |
 | DME [@chao92; @boese92] | Merging segments bottom-up, embedding top-down | Minimum wire for a given topology | Topology must be given |
 | Greedy DME [@edahiro93] | Topology from repeated nearest-pair merges | Near-optimal wire, O(n log n) with a spatial index | Unbuffered as published |
@@ -103,53 +105,75 @@ The tree is a checkpointed extension, `ctree`, like `hier` and `groute`. It live
 | Mesh, spine, cross links, multisource [@restle01; @meshworks10; @rajaram04; @rajaram08] | Redundant distribution | Low skew under variation | Power, area and SPICE-class analysis |
 | Gated trees [@ohpedram01; @farrahi01] | Gates in the tree, activity-aware topology | Clock power | Needs activity |
 
-## The default builder
+## The builders
 
-1. **Leaf clustering.** The sinks of a tree are split by recursive geometric bisection (alternating axis, median, ties by sink ID) until each part meets the leaf limits: total load under the driving cell's characterised limit, diameter under `cts.cluster.diameter`, count under `cts.cluster.size`. Each cluster becomes a zero-skew DME subtree driven by one leaf buffer. A cluster that fails the slew check after embedding is split again. Basis: clustering-based zero-skew routing [@edahiro93] and the sink pre-clustering of [@han20]. Bisection needs no seed and gives balanced clusters.
-2. **Upper tree.** Leaf buffers and gate sinks are merged by greedy DME [@edahiro93]: the pair of merging regions with the smallest merge cost (wire plus detour for balance) is merged next, found with a nearest-neighbour index. Each merge computes the zero-skew tapping point under Elmore delay with sink offsets added [@tsay93]. When the merged subtree's capacitance or its wire would break the slew limit, a characterised buffer is inserted at the subtree root (buffering per merge [@chen96]). Where the zero-skew point lies outside the segment, the shorter side gets a detour [@tsay93].
-3. **Embedding.** Top-down, each merging region is reduced to the point nearest its parent's point [@chao92; @boese92]. Each point goes through the nearest-legal-site query of the legaliser's site map, so points inside macros and blockages move to the nearest legal site. The delay error this makes is left to refinement.
-4. **Commit.** Buffers become instances at their points, nets are cut and reconnected, and the new buffers are legalised by the Abacus legaliser in the incremental scope: only the new cells move. All in one transaction.
-5. **Timing check.** The timer switches to propagated clocks with clock-net wires from the stored embedding and reports latency, skew and design-rule checks per group.
+`cts.build` traces the trees as `cts.adopt` does (one tree per clock source and per gate output), takes the buffers and inverters already on them out (note `CTS0009`, as `cts.remove` does) and builds each tree from its sinks in `sc-cts`. Both builders share these parts:
 
-**Peer builder: level-by-level clustering.** Sinks are clustered under slew, capacitance and fan-out limits; each cluster gets a buffer; the buffers are clustered again, level by level, up to the root [@han20]. **Options:** the generalised H-tree with its DP buffering [@han20] for trees with more than `cts.htree.min_sinks` sinks spread over the core, and a multi-level top (an H-tree or level-clustered top over DME leaves).
+1. **Leaf clusters.** The sinks of a tree that are not gate inputs are split by recursive geometric bisection (the median of the longer side of their bounding box, ties by sink index) until each part has at most `cts.cluster.size` sinks, a rectilinear diameter of at most `cts.cluster.diameter_um`, and a zero-skew subtree that the strongest cell drives within the limits. A part that breaks the electrical check after its subtree is built is split again (re-cluster repair). Each cluster is driven by the weakest cell that keeps the limits. Basis: clustering-based zero-skew routing [@edahiro93] and sink pre-clustering [@han20]; bisection needs no seed and gives balanced clusters.
+2. **Zero-skew merges.** A subtree is a merging region (a Manhattan arc, integer coordinates in `u = x + y`, `v = x - y`), its latest and earliest sink delay with offsets, and its load. Two subtrees merge at the tapping point that balances their Elmore delays (Tsay, eq. 5 [@tsay93]); when no point on the wire balances them, the slower side keeps the point and the wire to the faster side is lengthened (a detour), by at most `cts.max_detour_um`. Two subtrees that touch are balanced the same way. Lengths are whole database units (the interior split half to even, the detour up), so rounding leaves at most the delay of one unit of wire per merge. With `cts.skew_target_ps` above 0 a merge takes only the detour that keeps its skew at the target; the region stays a Manhattan arc, a simplification of bounded-skew merging [@huang95; @cong98].
+3. **Embedding.** Top down, each region is reduced to its point nearest the point of its parent [@chao92; @boese92]; a planned wire longer than the distance keeps the difference as its detour. A buffer at the root pin drives the wire to the top of the tree, so a weak gate drives one buffer input. Points are not moved to legal sites here: the buffers are placed with their input pin at the planned point and legalised afterwards.
+4. **Commit.** The buffers are `sc_opt::apply` plans (the buffer edit API of the optimiser: cells by function, `g<k>` on nets `sc_hfn<k>`), placed, and legalised by Abacus in the incremental scope: the cells that are already legal stay as obstacles. The netlist is then traced again and must give the built trees, every sink once behind the new buffers (`CTS0013`). The record holds the trees with their Steiner points and detours, the builder and its knobs. All of it is one transaction.
 
-**Decision: DME is the default builder.** Evidence: DME gives exact zero skew under Elmore with minimum wire for its topology, carries gate and useful-skew offsets in one merge, and is the basis of the ISPD 2010 winner [@contango10]. Revisit when: the DME against level-clustering experiment (skew, latency, buffer area, clock wirelength, run time) on sky130 and the ISPD CTS benchmarks favours level clustering.
+**The default builder: levels of clusters (`level_cluster`).** After the leaf clusters, the buffers of each level are fixed at the point of their region nearest the centroid of what they drive and clustered again, by the same bisection with the electrical limits only (the diameter bounds the leaf level), each cluster a zero-skew subtree with one buffer, until one buffer is left: level-by-level electrically-limited clustering [@han20] with DME inside each cluster. Every sink sees the same number of buffers. The clusters of one level take the cells that equalise their delays: the target is the latest sink delay that the slowest cluster reaches with its fastest cell that keeps the limits, and each cluster takes the cell (among those that keep the limits) whose latest sink delay is closest to it. A gate input joins the level whose latest delay is closest to its offset; while a single node is left and a gate waits for a later level, the node gets a delay buffer. A level that does not reduce its nodes (every pair breaks a limit) is merged by the greedy builder below.
 
-**Decision: zero skew per group.** Zero skew within one group per clock is the default target [@chao92]; a bounded skew per group is a knob [@huang95; @cong98]. Revisit when: a measured trade-off of wire and power against slack favours a bound.
+**Peer builder: greedy DME with buffers per merge (`greedy_dme`).** The cluster buffers and the gate inputs are merged pair by pair by greedy DME [@edahiro93]: in each round every subtree finds its partner of least merge wire (detour included; ties by node ID) through an R-tree over the regions, and all mutually nearest pairs merge in parallel. Before a merge, the faster side gets delay buffers while it is behind the slower side by at least half a buffer stage; when the merged stage would break a limit for the strongest cell, each side without a buffer gets one (buffering per merge, both sides at once as in level-balanced buffering [@chen96]).
 
-**Decision: existing clock buffers are rebuilt.** Buffers and inverters on clock nets are removed and rebuilt; gates and user-instantiated cells stay. Revisit when: netlists arrive mostly with good trees, which `cts.adopt` and `keep` already cover.
+**Decision: `level_cluster` is the default builder.** The D3 experiment on the corpus Ibex below (the sky130 part; the ISPD part waits for the contest data): `greedy_dme` left 206 ps of skew under the external timer, `level_cluster` 88 ps, at a lower latency. The cause is the wire of a 130 nm clock layer: 100 um of it adds well under a picosecond, so the tapping point of a merge cannot balance two subtrees whose buffer delays differ by tens of picoseconds, and buffers added per merge at different depths leave exactly such differences; levels give every sink the same number of buffers and balance the delays of a level by the cell choice. DME keeps its role inside each cluster, where it gives the least wire for zero skew under Elmore. Revisit when: the ISPD part of the experiment, a wire with more resistance per delay, or `greedy_dme` with level-balanced buffering favours the merge builder.
+
+**Decision: zero skew per group.** Zero skew within one group per clock is the default target [@chao92]; a bounded skew is `cts.skew_target_ps` [@huang95; @cong98]. Revisit when: a measured trade-off of wire and power against slack favours a bound.
+
+**Decision: existing clock buffers are rebuilt.** Buffers and inverters on clock nets are removed and rebuilt; gates and user-instantiated cells stay. Revisit when: netlists arrive mostly with good trees, which `cts.adopt` already covers.
+
+**Decision: no clustering or buffering code of the optimiser.** The optimiser's clustering (a Steiner order cut by stage estimates) and van Ginneken buffering serve data nets with required times; the clock builders need zero-skew subtrees and balanced levels. They share the edit API (`sc_opt::BufferPlan`, `apply`, `Names`) through `sc-app`. `sc-cts` cannot use `sc-opt` (same layer). The shared buffering crate the optimiser's buffering moves to must offer, for the builders to move onto it: the stage model of one buffer driving a set of sinks at a given input slew (delay, output slew, load) and of any cell's arc, the buffer cell record with its limits and pin offsets, and the cell list check; the builders keep their own `DelayModel` until then. Revisit when: that crate exists.
+
+**Decision: an R-tree for the partner search, own merging regions.** The partner search of the greedy builder is a box query in `(u, v)` on `rstar` 0.13.0 (MIT or Apache-2.0, the routing choice): a box of half side `R` holds every region within rectilinear distance `R`, and a second query with `R` set to the best merge cost finds every cheaper partner. A nearest-neighbour query of `rstar` takes a point and a Euclidean bound, which does not fit a region-to-region rectilinear distance. No maintained Rust crate implements DME, its merging regions or clock clustering.
+
+**Measured: the D3 experiment and the reference tree on the corpus Ibex.** Input: `ibex.minimal` (sky130 hd, 2 007 edge-triggered register clock pins behind one integrated clock gate, plus 4 on the clock port), placed by OpenROAD-flow-scripts with repair (`bench ref-pnr`), constraints of the corpus with the clock at 1000 ns; both trees on that placement with `clkbuf_4`, `clkbuf_8` and `clkbuf_16` (`bench cts-compare`, 8 threads, load average 12). Our knobs: `cts.max_slew_ps` 400, the other defaults. The reference: `clock_tree_synthesis -sink_clustering_enable -repair_clock_nets` and `detailed_placement`. Both timed by OpenSTA inside OpenROAD in propagated mode on its placement parasitics with the platform's `setRC.tcl`.
+
+| Figure | `level_cluster` | `greedy_dme` | Reference |
+|---|---|---|---|
+| Latency, rising edge (ns) | 1.529 to 1.617, median 1.581 | 1.797 to 2.002, median 1.887 | 1.301 to 1.438, median 1.392 |
+| Global skew, rising / falling edge (ps) | 88 / 242 | 206 / 396 | 138 / 318 |
+| Clock buffers and inverters | 353 | 366 | 441 |
+| Their area (um^2) | 4 108 | 3 074 | 8 291 |
+| Clock wire, Steiner trees over each net (mm) | 28.2 | 28.4 | 28.1 |
+| Legal by both checkers | yes | yes | yes |
+| Run time of the tree, wall / CPU (s) | 0.31 / 0.25 | 0.0 / 0.22 | 2.46 / 3.34 |
+| Peak memory of the run (MiB) | 126 (reading alone 122) | 125 (117) | 353 (157) |
+
+The `greedy_dme` column is the same command with `--set cts.builder=greedy_dme`. The run time is the run with the tree less the run that only reads the inputs, both whole processes; below a second it is within the noise of the two runs. The worst skew of a timed register pair (`report_clock_skew`) is 1.32 ns for ours and 1.20 ns for the reference; both are the internal latch of the clock gate against the registers behind it. Sweep of `cts.max_slew_ps` with `level_cluster` on the same input (rising-edge latency and global skew): 200 ps 1.715 to 1.914 ns and 199 ps, 300 ps 1.715 to 1.881 ns and 166 ps, 400 ps 1.529 to 1.617 ns and 88 ps, 600 ps and 800 ps 1.586 to 1.721 ns and 135 ps (the clusters are bounded by size and diameter there). `cts.max_detour_um` 0 at 400 ps: 299 ps of skew; 150: 201 ps. The figures move by tens of picoseconds with small knob changes; refinement against the timer is the next stage.
+
+**Measured: threads.** The same input at 1 and 8 threads, twice each, back to back, load average 5.4 to 5.6: the same trees (353 buffers, 28 247 um of wire, identical checkpoints in the property test); the run with the tree took 0.83 and 0.84 s wall at 1 thread, 0.62 and 0.92 s at 8, against 0.41 and 0.92 s for reading alone: the build is below the noise of a whole run on this design. Peak memory 126 to 130 MiB at 1 thread, 128 to 164 MiB at 8.
 
 ## Determinism and parallelism
 
-- **Integer geometry.** Merging segments and regions are Manhattan arcs with DBU coordinates; distances are exact integers. Delays are `f64` computed in a fixed order; tapping points are rounded to DBU half to even and the delays recomputed from the rounded points.
-- **Order.** Trees in topological order, then by root pin ID. Merges are picked by (cost, smaller node ID, larger node ID).
-- **Parallel work.** Independent trees build in parallel and commit in tree order. Inside a tree, bisection is a parallel recursion with a fixed split, and greedy merging runs in rounds: each round finds all mutually nearest pairs in parallel and commits them in pair order. The result is the same at any thread count.
-- **No random numbers** in estimate, build and refine.
-- **Work units**: one per sink clustered, per merge and per move evaluated. Cancellation at round boundaries; a cancelled command commits nothing.
+- **Integer geometry.** Merging regions are rectangles in `(u, v)` with integer coordinates; distances are exact. Delays are `f64` computed in a fixed order; lengths are whole database units.
+- **Order.** Trees are built level by level, the trees below gates first; the trees of one level in parallel (`sc_kernel::try_map`), committed in record order. Inside a tree: the parts of one bisection wave in parallel, kept in bisection order; in the greedy builder, the partners of one round in parallel, the merges of one round in parallel, new nodes appended in pair order, ties by node ID. The R-tree of a round is built serially from the active nodes, `O(m log m)`, small against the queries and merges of the round. The result is the same at any thread count (`the_tree_is_the_same_at_any_thread_count`, `build_is_the_same_at_1_2_and_8_threads`).
+- **No random numbers** in the builders.
+- **Work units**: one per merge. Cancellation between rounds and levels; a cancelled command commits nothing.
 
 ## Budgets
 
-Two reference designs give the sizes: design S (sky130, 5 million instances, 0.5 million sinks) and design A (10 million nets, 2 million sinks). The figures are targets, not measurements of our code.
+Two reference designs give the sizes: design S (sky130, 5 million instances, 0.5 million sinks) and design A (10 million nets, 2 million sinks). The bounds of the table are targets; the arena node is 96 bytes as built.
 
 | Data | Bound | S | A |
 |---|---|---|---|
-| Clock graph | at most 64 bytes per sink | 32 MB | 128 MB |
-| Tree nodes during the build | at most 96 bytes per node, about 2 nodes per sink | 96 MB | 384 MB |
-| Nearest-neighbour index | at most 64 bytes per active node | 32 MB | 128 MB |
+| Sinks of a tree as the builder reads them | 32 bytes per sink | 16 MB | 64 MB |
+| Tree nodes during the build | 96 bytes per node, about 2 nodes per sink | 96 MB | 384 MB |
+| Nearest-neighbour index of a round | at most 64 bytes per active node | 32 MB | 128 MB |
 | `ctree` extension | at most 32 bytes per node plus planned wires | 40 MB | 160 MB |
 
-Peak for `cts.build` on design A is under 1 GB beyond the database and timer. Per-gate subtrees size their arrays by their own sinks. At 16 threads the time targets are: `cts.estimate` under 10 s on design S; `cts.build` without legalisation and the first timer update under 60 s on S and 4 min on A.
+The trees of a level are built at once, each with arrays sized by its own sinks, so the peak beyond the database and timer is the threads times the largest tree, plus the built trees kept for the commit. At 16 threads the time targets are: `cts.estimate` under 10 s on design S; `cts.build` without legalisation and the first timer update under 60 s on S and 4 min on A.
 
 ## Knobs
 
 | Knob | Default | Source |
 |---|---|---|
-| `cts.cells`, `cts.delay_cells`, `cts.gates` | none; an empty `cts.cells` is an error | flow files for sky130 |
-| `cts.max_slew`, `cts.max_cap` | the tighter of SDC `set_max_transition -clock_path` and Liberty `max_transition`, `max_capacitance`; a note when neither exists | [@liberty-rm; @sdc22] |
-| `cts.skew_target` | 0 | [@chao92] |
-| `cts.cluster.size`, `cts.cluster.diameter` | measured on the pinned designs | |
-| `cts.builder` | `greedy_dme`; `level_cluster` and `htree` as options | this page |
-| `cts.htree.min_sinks` | off until measured | [@han20] |
-| `cts.existing` | `rebuild` | this page |
-| `cts.wire.rule` | the default rule; per level when set | routing rules |
-| `cts.wire.layer` | the clock unit RC that the [timing correlation](/design/timing/timing-correlation/) sets, else the signal RC | |
+| `cts.cells` | none; an empty list is an error | flow files for sky130 |
+| `cts.max_slew_ps` | unset: the Liberty `max_transition` of the cells; the sky130 comparison sets 400 | [@liberty-rm], measured above |
+| `cts.limit_share` | 0.9 | proposed |
+| `cts.skew_target_ps` | 0 | [@chao92] |
+| `cts.max_detour_um` | 50 | proposed; measured above against 0 and 150 |
+| `cts.cluster.size`, `cts.cluster.diameter_um` | 32, 60 | proposed |
+| `cts.builder` | `level_cluster`; `greedy_dme` | measured above |
+| `wire.clock_*`, `wire.clock_layer_range` | the timer's | [timing correlation](/design/timing/timing-correlation/) |

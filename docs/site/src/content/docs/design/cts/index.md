@@ -3,7 +3,7 @@ title: Clock tree synthesis
 description: Stages, crates, commands, the flow recipe and the decisions behind clock tree synthesis.
 ---
 
-This group covers the clock tree synthesis (CTS) design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. The clock tree record with its hooks, `cts.adopt`, `cts.report`, `cts.remove` and the user data commands are built; the rest is the design the code follows. The [capability matrix](/overview/capabilities/) holds the status of each part.
+This group covers the clock tree synthesis (CTS) design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. The clock tree record with its hooks, `cts.adopt`, `cts.report`, `cts.remove`, the user data commands, `cts.check` and `cts.build` are built; the rest is the design the code follows. The [capability matrix](/overview/capabilities/) holds the status of each part.
 
 CTS builds the clock network of a placed, legal design: buffers and wires from each clock source to every register clock pin, with low skew, short latency and clean slew. It has three jobs. As an estimator it gives pre-CTS timing, placement and synthesis per-sink clock latency in seconds. As a builder it commits a buffered, legal tree and records it. As a tuner it refines a tree, its own or one built elsewhere, against the real timer.
 
@@ -40,9 +40,9 @@ flowchart TD
 | Crate | Layer | Holds |
 |---|---|---|
 | `sc-ctree` | L2 | The clock tree record `ctree` and the work on it every stage shares: adoption of a netlist tree, the transaction hook, removal, the report and the user data; below every crate that reads the record, and with no dependency on the timer |
-| `sc-cts` | L3 | The clock graph, characterisation, clustering, the tree builders, embedding, refinement passes and skew schedulers; depends on `sc-steiner` for Elmore on trees and on `rstar` for nearest-neighbour merging, not on `sc-timing` |
+| `sc-cts` | L3 | The tree builders on plain data: clustering, the merges of deferred-merge embedding, buffering, embedding and the Elmore evaluation of a built tree; later the refinement passes and skew schedulers. It depends on `rstar` for the partner search of merges, not on `sc-timing`: `sc-app` traces the trees, characterises the clock cells through the timer and commits the result |
 
-`sc-cts` reaches the timer through a delay provider trait that `sc-app` implements, the same way placement and routing do. Unit tests of the builders run on Elmore delay alone. DME, clustering and the scheduling graph algorithms are our own code: no maintained Rust crate implements them. The LP scheduler uses `good_lp` with the pure-Rust `microlp` solver, the routing choice; an out-of-process solver can sit behind the same trait as a [worker process](/design/platform/worker-processes/).
+`sc-cts` reads delays through its `DelayModel` trait; `sc-app` fills the characterised model from the timer, the same split as placement and routing. Unit tests of the builders run on Elmore delay alone. DME, clustering and the scheduling graph algorithms are our own code: no maintained Rust crate implements them. The LP scheduler uses `good_lp` with the pure-Rust `microlp` solver, the routing choice; an out-of-process solver can sit behind the same trait as a [worker process](/design/platform/worker-processes/).
 
 ## Commands and facts
 
@@ -52,7 +52,7 @@ flowchart TD
 | `cts.estimate` | query, cancellable | library, netlist, constraints, floorplan, placed | | |
 | `cts.annotate` | mutation | library, netlist, constraints, placed | latency annotations | |
 | `cts.schedule` | mutation, cancellable | library, netlist, constraints, placed | latency annotations (offsets) | |
-| `cts.build` | mutation, cancellable | library, netlist, constraints, floorplan, legal | clock_tree | parasitics, global_routed, routed |
+| `cts.build` | mutation, cancellable | library, netlist, constraints, floorplan, legal | clock_tree | parasitics |
 | `cts.adopt` | mutation | library, netlist, constraints, placed | clock_tree | |
 | `cts.refine` | mutation, cancellable | clock_tree, legal | clock_tree kept | parasitics, global_routed, routed |
 | `cts.report` | query | netlist, clock_tree | | |
@@ -61,7 +61,7 @@ flowchart TD
 | `timing.clock_latency`, `timing.clock_skew` | query | library, netlist, constraints | | |
 | `timing.drc` | query | library, netlist | | |
 
-- `cts.check` runs before the build and reports each finding as a coded diagnostic: the clock cell list is set and its cells exist and are usable; sinks that no clock reaches and sinks that conflicting clocks reach; slew, capacitance and fan-out limits present and reachable by the listed cells; the paths of generated clocks to their masters; timer errors on the clock network. `cts.build` runs the same checks and refuses on an error.
+- `cts.check` runs before the build and reports each finding as a coded diagnostic: the clock cell list is set and its cells exist, are buffers and are usable (`CTS0001` to `CTS0004`); slew and capacitance limits present (`CTS0005`, `CTS0006`); register clock pins that no clock tree reaches (`CTS0008`); trees that meet or loop (the trace errors of `cts.adopt`); generated clocks, which get their own trees (`CTS0015`); the build notes of the timer. Fan-out limits and the paths of generated clocks to their masters are not checked. `cts.build` runs the same checks and refuses on the first error.
 - `cts.estimate` is a query: it builds the tree in memory and commits nothing. `cts.annotate` stores its per-sink latencies in the timer's latency annotation table, so pre-CTS timing sees them.
 - `cts.schedule` needs only constraints and a placement. It times with ideal clocks, computes target offsets from the setup and hold slacks of register pairs and writes them into the same table as `Offset` entries, next to the zero-offset `Absolute` entries of `cts.annotate`. `cts.build` builds to them and `cts.refine` tunes to them.
 - `cts.adopt` derives the `ctree` record from a tree already in the netlist, for example one built by OpenROAD or read with the netlist. `cts.refine` and `cts.report` run on adopted trees. `cts.report` gives the figures of the record (levels, sinks, repeaters, nets, planned wire); latency and skew come with propagated clocks in the timer.
@@ -100,7 +100,7 @@ Every decision below has its evidence and its revisit condition here or on the p
 |---|---|---|---|---|
 | D1 | Stage order: timer readiness first, the estimate next, then the build | Every later gate is a timing number in propagated mode; the timer stage alone times trees built by other tools, which is also the baseline of the build gate | A stage proves useful without its predecessor | This page |
 | D2 | New L3 crate `sc-cts` without a dependency on `sc-timing`; a delay provider trait in `sc-app` | The same split as placement and routing; builder tests run on Elmore alone | A same-layer edge costs less than the trait | This page |
-| D3 | Buffered greedy DME with sink clustering and sink offsets is the default `TreeBuilder`; level-by-level electrically-limited clustering is a peer builder; the generalised H-tree and a multi-level top are options | DME gives exact zero skew under Elmore with minimum wire for its topology and carries gate and useful-skew offsets in one merge [@chao92; @boese92; @edahiro93; @tsay93]; the ISPD 2010 winner built on DME [@contango10]; level clustering and the H-tree are published for large uniform designs [@han20] | The DME against level-clustering experiment on sky130 and the ISPD CTS benchmarks favours level clustering | [Tree building](/design/cts/tree-building/) |
+| D3 | Level-by-level clustering with zero-skew DME clusters and per-level cell choice is the default `TreeBuilder`; buffered greedy DME with sink clustering and sink offsets is a peer builder; the generalised H-tree and a multi-level top are options | On the sky130 Ibex the level builder left 88 ps of global skew under the external timer against 206 ps for greedy DME, at lower latency: the clock wire of a 130 nm layer balances only picoseconds, so equal buffer levels matter more than the tapping point; DME keeps the least wire inside each cluster [@chao92; @tsay93; @han20] | The ISPD part of the experiment, or greedy DME with level-balanced buffering, favours the merge builder | [Tree building](/design/cts/tree-building/) |
 | D4 | The clock cell list `cts.cells` is required; an empty list is an error | sky130 marks no cell for clock use; a fallback would put data-path buffers with unbalanced rise and fall into clock trees | A library marks clock cells, and that mark is read instead | [Tree building](/design/cts/tree-building/) |
 | D5 | The tree is stored as a checkpointed `ctree` extension, kept up to date by transaction hooks, and derivable from a netlist tree by `cts.adopt` | Removal, optimisation, routing guides and rules, the GUI and the timer's wire model all need roles and the planned topology; hooks let hold repair and optimisation edit the tree without losing it | Deriving the record on demand costs less than keeping it | [Tree building](/design/cts/tree-building/) |
 | D6 | Before routing, clock nets are timed on the planned topology from `ctree`, not on a fresh Steiner tree | A fresh tree disagrees with the embedding by construction, so our skew and the router's result would differ | Clock routing does not follow the planned topology | [Timer requirements](/design/cts/timer-requirements/) |

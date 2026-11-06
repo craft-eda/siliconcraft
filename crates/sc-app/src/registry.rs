@@ -141,6 +141,8 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, HfnKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptBufferKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, sc_cts::CtsKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, sc_cts::CtsClusterKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DpKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, SynthKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DatapathKnobs::defs());

@@ -1,4 +1,5 @@
-//! The clock tree commands on the record of `sc-ctree`: `cts.adopt`, `cts.report`,
+//! The clock tree commands: `cts.check` and `cts.build` (`build.rs`, `commit.rs`, `cmd.rs`, on
+//! the builders of `sc-cts`), and on the record of `sc-ctree` `cts.adopt`, `cts.report`,
 //! `cts.remove`, and the user data `cts.group`, `cts.balance_point` and `cts.exclude`.
 
 use std::sync::Arc;
@@ -15,11 +16,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::Registry;
 
+mod build;
+mod cmd;
+mod commit;
 #[cfg(test)]
 mod tests;
 
 /// Adds the clock tree commands to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
+    reg.add(Box::new(cmd::CheckCmd));
+    reg.add(Box::new(cmd::BuildCmd));
     reg.add(Box::new(AdoptCmd));
     reg.add(Box::new(ReportCmd));
     reg.add(Box::new(RemoveCmd));
@@ -111,6 +117,11 @@ fn clock_sources(ctx: &mut Ctx) -> Result<Vec<ClockSource>, Diagnostic> {
     for n in notes {
         ctx.env.emit(n);
     }
+    Ok(sources_of(&snap, &timer))
+}
+
+/// The clocks of `timer` and their sources in the design of `snap`.
+fn sources_of(snap: &sc_db::Snapshot, timer: &Timer) -> Vec<ClockSource> {
     let mut named: Vec<(String, Vec<String>)> = Vec::new();
     for c in &timer.resolved().clocks {
         named.push((
@@ -135,7 +146,7 @@ fn clock_sources(ctx: &mut Ctx) -> Result<Vec<ClockSource>, Diagnostic> {
             });
         }
     }
-    Ok(out)
+    out
 }
 
 /// The parameters of `cts.adopt`.
@@ -269,6 +280,49 @@ pub struct TreeOut {
     pub max_path_dbu: i64,
     /// The shortest planned wire from the root to a leaf, in database units.
     pub min_path_dbu: i64,
+    /// The wire of the nets of the tree as Steiner trees over the places of their nodes (the
+    /// driver and the loads of each net, Steiner points left out), in database units: one
+    /// measure for every tree, built or adopted.
+    pub steiner_wire_dbu: i64,
+    /// The library area of the repeaters in um^2.
+    pub repeater_area_um2: f64,
+}
+
+/// The Steiner wire of the nets of `t` and the area of its repeaters.
+fn tree_extra(
+    d: &sc_db::Design,
+    t: &sc_ctree::Tree,
+    knobs: &sc_steiner::SteinerKnobs,
+    lut: &sc_steiner::Lut,
+) -> (i64, f64) {
+    let mut wire = 0;
+    let mut area = 0.0;
+    for i in 0..t.len() {
+        let role = t.role(i);
+        if role.is_repeater()
+            && let sc_ctree::Obj::Pin(p) = t.obj(i)
+            && let Some((m, _, _)) = build::master_pin(d, p)
+        {
+            area += m.area_um2.unwrap_or(0.0);
+        }
+        if !role.drives() {
+            continue;
+        }
+        // The loads of the net of node `i`: its descendants through Steiner points.
+        let mut pins = vec![(t.at(i), 0u32)];
+        let mut stack: Vec<u32> = t.children(i).collect();
+        while let Some(c) = stack.pop() {
+            if t.role(c) == sc_ctree::Role::Steiner {
+                stack.extend(t.children(c));
+            } else {
+                pins.push((t.at(c), u32::try_from(pins.len()).unwrap_or(u32::MAX)));
+            }
+        }
+        if pins.len() > 1 {
+            wire += sc_steiner::steiner(&pins, knobs, lut).length();
+        }
+    }
+    (wire, area)
 }
 
 /// The output of `cts.report`.
@@ -294,7 +348,7 @@ impl Command<Ctx> for ReportCmd {
             &[],
         )
         .with_description(
-            "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours.\n\n\
+            "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
             Latency and skew need propagated clocks in the timer, which times ideal clocks only; the note `CTR0303` says so. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
@@ -326,10 +380,16 @@ impl Command<Ctx> for ReportCmd {
             ev.metric(None, "cts.report.sinks", sinks as f64);
             ev.metric(None, "cts.report.wire_dbu", wire as f64);
         }
+        let lut = sc_steiner::Lut::load()?;
+        let sk = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
+        let extra: Vec<(i64, f64)> = sc_kernel::try_map(rec.trees(), |_, t| {
+            Ok(tree_extra(&snap.design, t, &sk, lut))
+        })?;
         Ok(ReportOut {
             trees: reps
                 .into_iter()
-                .map(|r| TreeOut {
+                .zip(extra)
+                .map(|(r, (steiner_wire_dbu, repeater_area_um2))| TreeOut {
                     root: r.root,
                     clocks: r.clocks,
                     parent_gate: r.parent_gate,
@@ -344,6 +404,8 @@ impl Command<Ctx> for ReportCmd {
                     wire_dbu: r.wire_dbu,
                     max_path_dbu: r.max_path_dbu,
                     min_path_dbu: r.min_path_dbu,
+                    steiner_wire_dbu,
+                    repeater_area_um2,
                 })
                 .collect(),
         })

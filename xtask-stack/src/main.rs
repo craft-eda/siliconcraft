@@ -11,6 +11,7 @@ mod codelinks;
 mod codes;
 mod corpus;
 mod coverage;
+mod cts_compare;
 mod def_roundtrip;
 mod docs;
 mod equiv;

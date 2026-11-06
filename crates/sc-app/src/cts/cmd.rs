@@ -1,0 +1,673 @@
+//! The commands `cts.check` and `cts.build`.
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names of tree nodes in loops"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{InstId, NetId, PinId};
+use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
+use sc_cts::codes::{INTERNAL, OVER_LIMIT, SELF_CHECK};
+use sc_cts::{CtsClusterKnobs, CtsKnobs, NodeKind};
+use sc_db::{PlaceStatus, Snapshot, Txn};
+use sc_kernel::Ctx;
+use sc_opt::NetRef;
+use sc_place::{ObjSrc, PlaceModel, Scope};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::build::{Cells, Setup, setup};
+use super::commit::{Made, build_all, jobs, plan_of, record_nodes};
+
+/// The flow of the examples: a placed netlist with a buffered clock tree, its constraints and
+/// the clock cells.
+macro_rules! cts_flow {
+    ($path:literal, $cmd:literal) => {
+        concat!(
+            r#"[knobs]
+"cts.cells" = ["sky130_fd_sc_hd__clkbuf_4", "sky130_fd_sc_hd__clkbuf_8", "sky130_fd_sc_hd__clkbuf_16"]
+"cts.max_slew_ps" = 400.0
+
+[knobs.diag.policy]
+TIM0304 = "allow"
+TIM0509 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-app/help/data/clock_tree.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/clock_tree.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.3, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = ""#,
+            $path,
+            "\"\ncommand = \"",
+            $cmd,
+            "\"\nparams = {}\n"
+        )
+    };
+}
+
+/// The knobs a tree records with it, by name.
+fn tree_knobs(k: &CtsKnobs, ck: &CtsClusterKnobs) -> Vec<(String, String)> {
+    let mut v = vec![
+        ("cts.builder".to_owned(), k.builder.clone()),
+        ("cts.cells".to_owned(), k.cells.join(",")),
+        (
+            "cts.cluster.diameter_um".to_owned(),
+            ck.diameter_um.to_string(),
+        ),
+        ("cts.cluster.size".to_owned(), ck.size.to_string()),
+        ("cts.limit_share".to_owned(), k.limit_share.to_string()),
+        ("cts.max_detour_um".to_owned(), k.max_detour_um.to_string()),
+        ("cts.max_slew_ps".to_owned(), k.max_slew_ps.to_string()),
+        (
+            "cts.skew_target_ps".to_owned(),
+            k.skew_target_ps.to_string(),
+        ),
+    ];
+    v.sort();
+    v
+}
+
+/// The parameters of `cts.check`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckParams {}
+
+/// The output of `cts.check`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CheckOut {
+    /// The clock cells, weakest first, as the build would use them.
+    pub cells: Vec<String>,
+    /// The slew limit in ps, 0 when there is none.
+    pub max_slew_ps: f64,
+    /// The trees: one per clock source and one per gate output.
+    pub trees: u64,
+    /// The sinks of all trees (register pins, gate inputs, ports).
+    pub sinks: u64,
+    /// Buffers and inverters already on the trees.
+    pub repeaters: u64,
+    /// Register clock pins on no tree.
+    pub unclocked: u64,
+    /// Findings that are errors.
+    pub errors: u64,
+}
+
+fn check_out(s: &Setup) -> CheckOut {
+    let (trees, sinks) = s.adopted.as_ref().map_or((0, 0), |a| {
+        let t = a.record.trees();
+        let sinks = t
+            .iter()
+            .map(|t| {
+                (0..t.len())
+                    .filter(|&i| matches!(t.role(i), Role::Sink | Role::Gate))
+                    .count() as u64
+            })
+            .sum();
+        (t.len() as u64, sinks)
+    });
+    CheckOut {
+        cells: s
+            .cells
+            .as_ref()
+            .map(|c| c.model.cells.iter().map(|m| m.name.clone()).collect())
+            .unwrap_or_default(),
+        max_slew_ps: s.lim.max_slew_ps,
+        trees,
+        sinks,
+        repeaters: s.existing,
+        unclocked: s.unclocked,
+        errors: s
+            .findings
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .count() as u64,
+    }
+}
+
+pub(super) struct CheckCmd;
+
+impl Command<Ctx> for CheckCmd {
+    type Params = CheckParams;
+    type Output = CheckOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.check",
+            "Check that the clock trees can be built",
+            CommandKind::Query,
+            Stability::Experimental,
+            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &[],
+        )
+        .with_description(
+            "Runs the checks of `cts.build` and changes nothing. Each finding is a coded diagnostic: an empty `cts.cells` (`CTS0001`), a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`) or is `dont_use` (`CTS0004`), no slew limit (`CTS0005`), a cell without a capacitance limit (`CTS0006`) or area (`CTS0007`), register clock pins on no clock tree (warning `CTS0008`), repeaters already on the trees that the build takes out (note `CTS0009`), a generated clock that gets its own tree (note `CTS0015`), no sink (`CTS0012`), and the errors of the trace of the trees (`CTR` codes, as `cts.adopt` gives them). The note `CTS0010` gives the slew limit and its source, the clock wire and the straight-line delay and slew of each cell in its load, fitted to the timer's tables at the slew limit.\n\n\
+            The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the signal estimate. The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
+        )
+        .with_examples(const { &[Example::flow("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check"))] })
+        .with_see_also(&["cts.build", "cts.adopt"])
+        .with_diagnostics(&[
+            "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
+            "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015",
+        ])
+        .with_summary(&["cts.check.errors", "cts.check.sinks"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
+            &[],
+            &[],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: CheckParams) -> Result<CheckOut, Diagnostic> {
+        let s = setup(ctx)?;
+        let out = check_out(&s);
+        for f in s.findings {
+            ctx.env.emit(f);
+        }
+        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+        {
+            let ev = &mut ctx.env.events;
+            ev.metric(None, "cts.check.errors", out.errors as f64);
+            ev.metric(None, "cts.check.sinks", out.sinks as f64);
+            ev.metric(None, "cts.check.unclocked", out.unclocked as f64);
+        }
+        Ok(out)
+    }
+}
+
+/// The parameters of `cts.build`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildParams {}
+
+/// The output of `cts.build`.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct BuildOut {
+    /// Trees built.
+    pub trees: u64,
+    /// Sinks of all trees.
+    pub sinks: u64,
+    /// Buffers inserted.
+    pub buffers: u64,
+    /// Repeaters taken out before the build.
+    pub removed: u64,
+    /// Leaf clusters.
+    pub clusters: u64,
+    /// The area of the buffers in um^2.
+    pub area_um2: f64,
+    /// The planned clock wire in database units, detours included.
+    pub wire_dbu: i64,
+    /// The detour part of the planned wire.
+    pub detour_dbu: i64,
+    /// The largest sink latency under the build's delay model in ps (from the clock source,
+    /// before legalisation).
+    pub model_latency_max_ps: f64,
+    /// The smallest sink latency under the model in ps.
+    pub model_latency_min_ps: f64,
+    /// The largest skew of a tree under the model in ps.
+    pub model_skew_ps: f64,
+    /// The largest move of a cell by legalisation in database units.
+    pub legal_max_disp_dbu: f64,
+    /// Per tree, in record order.
+    pub per_tree: Vec<TreeBuilt>,
+}
+
+/// The figures of one built tree.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct TreeBuilt {
+    /// The root: the clock source, or the output of the gate of the tree above.
+    pub root: String,
+    /// Sinks.
+    pub sinks: u64,
+    /// Buffers.
+    pub buffers: u64,
+    /// Leaf clusters.
+    pub clusters: u64,
+    /// The smallest sink latency under the model in ps, offsets included.
+    pub model_latency_min_ps: f64,
+    /// The largest sink latency under the model in ps, offsets included.
+    pub model_latency_max_ps: f64,
+}
+
+pub(super) struct BuildCmd;
+
+impl Command<Ctx> for BuildCmd {
+    type Params = BuildParams;
+    type Output = BuildOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.build",
+            "Build buffered clock trees",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["cts", "timing", "wire", "kernel.backend.sta"],
+            &[],
+        )
+        .with_description(
+            "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
+            The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`). The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate is built first; its latency plus the delay of the gate is the offset of the gate input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
+            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and legalised with the cells that are already legal as obstacles. The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
+            The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`.",
+        )
+        .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
+        .with_see_also(&["cts.check", "cts.report", "cts.remove"])
+        .with_diagnostics(&[
+            "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
+            "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
+            "CTS0015", "CTS0101",
+        ])
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_phases(&["check", "build", "commit", "legalize"])
+        .with_summary(&["cts.build.buffers", "cts.build.model_skew_ps"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Floorplan, Fact::Legal],
+            &[Fact::ClockTree],
+            &[Fact::Parasitics],
+        )
+    }
+
+    #[allow(clippy::too_many_lines, reason = "the steps of the build in order")]
+    fn run(&self, ctx: &mut Ctx, _: BuildParams) -> Result<BuildOut, Diagnostic> {
+        let k = CtsKnobs::from_values(&ctx.env.knobs)?;
+        let ck = CtsClusterKnobs::from_values(&ctx.env.knobs)?;
+        let snap = ctx.db.snapshot();
+        let s = {
+            let _p = ctx.env.live.phase("check");
+            setup(ctx)?
+        };
+        let first = s.first_error().cloned();
+        let Setup {
+            findings,
+            cells,
+            lim,
+            adopted,
+            sources,
+            timer,
+            existing,
+            ..
+        } = s;
+        let mut first_seen = false;
+        for f in findings {
+            if !first_seen && first.as_ref() == Some(&f) {
+                first_seen = true;
+                continue;
+            }
+            ctx.env.emit(f);
+        }
+        if let Some(e) = first {
+            return Err(e);
+        }
+        let (Some(cells), Some(a)) = (cells, adopted) else {
+            return Err(Diagnostic::new(
+                INTERNAL,
+                "the checks passed without cells or trees",
+            ));
+        };
+        let made = {
+            let _p = ctx.env.live.phase("build");
+            let (todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
+            let libs = snap.design.libs.clone().ok_or_else(|| {
+                Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+            })?;
+            let (packed, _) = sc_timing::delay::packed::PackedLib::build(&libs)?;
+            build_all(
+                &snap,
+                &a,
+                todo,
+                &depth,
+                &cells,
+                &lim,
+                &packed,
+                &ctx.env.job,
+                k.builder == "level_cluster",
+            )?
+        };
+        let mut out = BuildOut {
+            trees: made.len() as u64,
+            removed: existing,
+            model_latency_min_ps: f64::INFINITY,
+            ..BuildOut::default()
+        };
+        let (mut slew_over, mut cap_over, mut over) = (0u64, 0u64, 0u64);
+        let mut worst_slew: f64 = 0.0;
+        for m in &made {
+            out.per_tree.push(TreeBuilt {
+                root: sc_ctree::netlist::obj_name(&snap.design, a.record.trees()[m.tree].root()),
+                sinks: m.sinks.len() as u64,
+                buffers: u64::from(m.ev.buffers),
+                clusters: u64::from(m.built.clusters),
+                model_latency_min_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.min_ps },
+                model_latency_max_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.max_ps },
+            });
+            out.sinks += m.sinks.len() as u64;
+            out.buffers += u64::from(m.ev.buffers);
+            out.clusters += u64::from(m.built.clusters);
+            out.area_um2 += m.ev.area_um2;
+            out.wire_dbu += m.ev.wire_dbu;
+            out.detour_dbu += m.ev.detour_dbu;
+            if !m.sinks.is_empty() {
+                out.model_latency_max_ps = out.model_latency_max_ps.max(m.ev.max_ps);
+                out.model_latency_min_ps = out.model_latency_min_ps.min(m.ev.min_ps);
+                out.model_skew_ps = out.model_skew_ps.max(m.ev.skew_ps());
+            }
+            slew_over += u64::from(m.ev.slew_over);
+            cap_over += u64::from(m.ev.cap_over);
+            over += u64::from(m.built.over_limit);
+            worst_slew = worst_slew.max(m.ev.worst_slew_ps);
+        }
+        if !out.model_latency_min_ps.is_finite() {
+            out.model_latency_min_ps = 0.0;
+        }
+        if slew_over + cap_over + over > 0 {
+            ctx.env.emit(Diagnostic::new(
+                OVER_LIMIT,
+                format!(
+                    "{slew_over} stage leaves above the slew limit of {} ps (worst {worst_slew:.1} ps), {cap_over} buffers above their capacitance limit, {over} merges or clusters the strongest cell does not drive within the limits",
+                    lim.max_slew_ps
+                ),
+            ));
+        }
+        let user = super::record_of(ctx).user_arc();
+        let meta_knobs = tree_knobs(&k, &ck);
+        let env = &mut ctx.env;
+        let mut t = ctx.db.begin();
+        let edited = edit(
+            env,
+            &mut t,
+            &Edit {
+                snap: &snap,
+                a: &a,
+                made: &made,
+                cells: &cells,
+                sources: &sources,
+                user,
+                knobs: meta_knobs,
+                existing,
+                builder: k.builder.clone(),
+                skew: k.skew_target_ps,
+            },
+        );
+        match edited {
+            Ok(disp) => out.legal_max_disp_dbu = disp,
+            Err(e) => {
+                drop(t);
+                return Err(e);
+            }
+        }
+        let _ = t.commit("cts.build");
+        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+        {
+            let ev = &mut ctx.env.events;
+            ev.metric(None, "cts.build.trees", out.trees as f64);
+            ev.metric(None, "cts.build.sinks", out.sinks as f64);
+            ev.metric(None, "cts.build.buffers", out.buffers as f64);
+            ev.metric(None, "cts.build.clusters", out.clusters as f64);
+            ev.metric(None, "cts.build.area_um2", out.area_um2);
+            ev.metric(None, "cts.build.wire_dbu", out.wire_dbu as f64);
+            ev.metric(None, "cts.build.model_skew_ps", out.model_skew_ps);
+            ev.metric(
+                None,
+                "cts.build.model_latency_max_ps",
+                out.model_latency_max_ps,
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// What the edit reads.
+struct Edit<'a> {
+    snap: &'a Snapshot,
+    a: &'a Adopted,
+    made: &'a [Made],
+    cells: &'a Cells,
+    sources: &'a [ClockSource],
+    user: Arc<UserData>,
+    knobs: Vec<(String, String)>,
+    existing: u64,
+    builder: String,
+    skew: f64,
+}
+
+/// The leaves (sinks and gates) of each tree of a record by root, and its repeater count.
+fn shape(rec: &ClockTreeRecord) -> BTreeMap<Option<u64>, (Vec<Obj>, u64)> {
+    let mut out = BTreeMap::new();
+    for t in rec.trees() {
+        let mut leaves = Vec::new();
+        let mut reps = 0;
+        for i in 0..t.len() {
+            match t.role(i) {
+                Role::Sink | Role::Gate => leaves.push(t.obj(i)),
+                r if r.is_repeater() => reps += 1,
+                _ => {}
+            }
+        }
+        leaves.sort_unstable();
+        out.insert(t.root().key(), (leaves, reps));
+    }
+    out
+}
+
+/// The input pin of the new buffer `inst` of cell `cell`.
+fn input_pin(t: &Txn<'_>, inst: InstId, cells: &Cells, cell: usize) -> Option<PinId> {
+    let d = t.design();
+    let libs = d.libs.as_deref()?;
+    let m = libs.master(cells.ids[cell]);
+    let rep = m.repeater()?;
+    let want = m.pins.get(usize::from(rep.input))?.name.as_str();
+    d.pins_of(inst)
+        .into_iter()
+        .find(|&p| t.name(*d.pins.port.get(p.raw())) == want)
+}
+
+/// The edit of `cts.build` in `t`: removal of the old repeaters, the buffers and moves of every
+/// tree, their placement and legalisation, the self-check and the record. Returns the largest
+/// move of legalisation.
+#[allow(clippy::too_many_lines, reason = "the steps of the edit in order")]
+fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, Diagnostic> {
+    let d0 = &e.snap.design;
+    let libs = d0.libs.clone().ok_or_else(|| {
+        Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+    })?;
+    let top = d0.top.ok_or_else(|| {
+        Diagnostic::new(sc_ctree::codes::NOT_FLAT, "the design has no top module")
+    })?;
+    {
+        let _p = env.live.phase("commit");
+        if e.existing > 0 {
+            let plan = sc_ctree::remove::plan(d0, &e.a.record)?;
+            sc_ctree::remove::apply(t, &e.a.record, &plan)?;
+        }
+    }
+    let trees = e.a.record.trees();
+    // Plans in ascending order of their root nets.
+    let mut order: Vec<(NetId, usize)> = Vec::with_capacity(e.made.len());
+    for (k, m) in e.made.iter().enumerate() {
+        let Some(n) = trees[m.tree].net(0) else {
+            return Err(Diagnostic::new(INTERNAL, "a clock tree root drives no net"));
+        };
+        order.push((n, k));
+    }
+    order.sort_unstable();
+    let mut plans = Vec::with_capacity(order.len());
+    let mut ports = Vec::with_capacity(order.len());
+    for &(n, k) in &order {
+        let (p, pr) = plan_of(&e.made[k], n, top, e.cells);
+        plans.push(p);
+        ports.push(pr);
+    }
+    let mut names = sc_opt::Names::scan(t.design(), &[top]);
+    let applied = sc_opt::apply(t, &libs, &mut names, &plans, &[])?;
+    // Ports, and the buffers with their nets, in plan order.
+    let mut base = 0;
+    let mut bufs: Vec<(usize, usize, InstId, NetId, usize)> = Vec::new();
+    let mut b = 0;
+    for (pi, &(_, k)) in order.iter().enumerate() {
+        let net = |r: NetRef| match r {
+            NetRef::Existing(n) => Some(n),
+            NetRef::New(j) => applied.nets.get(base + j as usize).copied(),
+        };
+        for &(port, r) in &ports[pi] {
+            t.connect_port(port, net(r))?;
+        }
+        let mut j = 0;
+        for (i, v) in e.made[k].built.nodes.iter().enumerate() {
+            if let NodeKind::Buffer(c) = v.kind {
+                let pb = &plans[pi].buffers[j];
+                j += 1;
+                let Some(&(inst, _)) = applied.buffers.get(b) else {
+                    return Err(Diagnostic::new(INTERNAL, "fewer buffers made than planned"));
+                };
+                let onet = net(pb.output)
+                    .ok_or_else(|| Diagnostic::new(INTERNAL, "a planned net was not made"))?;
+                bufs.push((k, i, inst, onet, usize::from(c)));
+                b += 1;
+            }
+        }
+        base += plans[pi].nets.len();
+    }
+    // Each buffer with its input pin at the planned point.
+    for &(k, i, inst, _, c) in &bufs {
+        let at = e.made[k].built.nodes[i].at;
+        let off = e.cells.in_off[c];
+        let origin = Point {
+            x: at.x.saturating_sub(off.x),
+            y: at.y.saturating_sub(off.y),
+        };
+        t.place(inst, origin, Orient::N, PlaceStatus::Placed)?;
+    }
+    // Legalisation of the new buffers; the legal cells stay as obstacles.
+    let disp = {
+        let _p = env.live.phase("legalize");
+        let lsnap = Snapshot {
+            design: t.design().clone(),
+            epoch: e.snap.epoch,
+        };
+        let (model, notes) = PlaceModel::build(&lsnap, &env.job)?;
+        for n in notes {
+            env.emit(n);
+        }
+        let (pos, orient, stats) =
+            sc_place::legalize(&model, &model.objs.at, Scope::Illegal, &env.job)?;
+        for (oi, src) in model.objs.src.iter().enumerate() {
+            if let ObjSrc::Inst(inst) = src
+                && model.objs.movable[oi]
+                && (pos[oi] != model.objs.at[oi] || orient[oi] != model.objs.orient[oi])
+            {
+                t.place(*inst, pos[oi], orient[oi], PlaceStatus::Placed)?;
+            }
+        }
+        stats.max_disp
+    };
+    // The self-check: the netlist traced again gives the built trees.
+    let again = sc_ctree::adopt(t.design(), e.sources, e.user.clone())?;
+    let want = {
+        let mut w = BTreeMap::new();
+        for m in e.made {
+            let mut leaves: Vec<Obj> = m.objs.iter().map(|o| o.0).collect();
+            leaves.sort_unstable();
+            w.insert(
+                trees[m.tree].root().key(),
+                (leaves, u64::from(m.ev.buffers)),
+            );
+        }
+        w
+    };
+    let got = shape(&again.record);
+    if got != want {
+        let first = want
+            .iter()
+            .find(|(r, v)| got.get(*r) != Some(*v))
+            .map_or_else(|| "a tree the build did not make".to_owned(), |(r, (l, b))| {
+                format!(
+                    "the tree of root key {r:?} should have {} leaves and {b} buffers; the netlist gives {:?}",
+                    l.len(),
+                    got.get(r).map(|g| (g.0.len(), g.1))
+                )
+            });
+        return Err(Diagnostic::new(SELF_CHECK, first));
+    }
+    // The record: per built buffer its input pin, output net and the place of its input pin.
+    let d = t.design();
+    let mut per_tree: Vec<BTreeMap<usize, (PinId, NetId, Point)>> =
+        vec![BTreeMap::new(); e.made.len()];
+    for &(k, i, inst, onet, c) in &bufs {
+        let pin = input_pin(t, inst, e.cells, c)
+            .ok_or_else(|| Diagnostic::new(INTERNAL, "a new buffer has no input pin"))?;
+        let m = libs.master(e.cells.ids[c]);
+        let rep = m
+            .repeater()
+            .ok_or_else(|| Diagnostic::new(INTERNAL, "a clock cell is no buffer"))?;
+        let origin = Point {
+            x: *d.insts.x.get(inst.raw()),
+            y: *d.insts.y.get(inst.raw()),
+        };
+        let at = m
+            .pin_point(
+                usize::from(rep.input),
+                origin,
+                *d.insts.orient.get(inst.raw()),
+            )
+            .unwrap_or(origin);
+        per_tree[k].insert(i, (pin, onet, at));
+    }
+    let mut built_trees = Vec::with_capacity(e.made.len());
+    for (k, m) in e.made.iter().enumerate() {
+        let src = &trees[m.tree];
+        let nodes = record_nodes(m, src, &per_tree[k]);
+        let meta = TreeMeta {
+            clocks: src.meta().clocks.clone(),
+            parent_gate: src.meta().parent_gate,
+            builder: format!("{} 1", e.builder),
+            scenario: 0,
+            target_skew_ps: Some(e.skew),
+            knobs: e.knobs.clone(),
+        };
+        let tree = Tree::new(meta, &nodes).map_err(|why| {
+            Diagnostic::new(
+                INTERNAL,
+                format!("a built tree is not a record tree: {why}"),
+            )
+        })?;
+        built_trees.push(Arc::new(tree));
+    }
+    let rec = ClockTreeRecord::live(built_trees, e.user.clone()).map_err(|why| {
+        Diagnostic::new(INTERNAL, format!("the built trees are not a record: {why}"))
+    })?;
+    t.set_extension(Arc::new(rec))?;
+    Ok(disp)
+}

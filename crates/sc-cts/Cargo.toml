@@ -1,0 +1,19 @@
+[package]
+name = "sc-cts"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-kernel = { path = "../sc-kernel" }
+# The nearest-neighbour index of the merges (the routing choice; the exact version as in sc-app).
+rstar = "=0.13.0"
+
+[dev-dependencies]
+proptest = "1.12.0"

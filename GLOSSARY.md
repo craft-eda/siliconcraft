@@ -195,7 +195,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |
 | DEF | Design Exchange Format: placed and routed design data. |
 | Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. |
-| DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. |
+| DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. Bottom up, each merge keeps the merging region of all points that balance its two subtrees; top down, each region is reduced to its point nearest the parent. | `sc_cts::dme` |
 | Elmore delay | The first moment of the impulse response of a node of an RC tree, `sum_k R_ki C_k`; the time constant of its one-pole approximation. | `sc_timing::wire::elmore` |
 | Endpoint | A timing path end: a register data pin or a primary output. |
 | FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). |
@@ -207,9 +207,11 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. |
 | LEF | Library Exchange Format: technology layers and abstract cell geometry. |
 | Legalisation | Snapping a global placement to rows and sites without overlap. |
+| Level clustering | A clock tree built level by level: sinks clustered under electrical limits, each cluster driven by one buffer, the buffers clustered again up to the root (Han, Kahng, Li, 2020); in `cts.build` each cluster is a DME subtree. | `sc_cts::LevelCluster` |
 | Liberty | The text format for cell timing, power and function characterisation (`.lib`). |
 | Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. |
 | Macro | A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle. |
+| Merging region | The points of a subtree's root that keep the subtree balanced: a Manhattan arc, a rectangle in the rotated coordinates `x + y`, `x - y`. | `sc_cts::Trr` |
 | MIG | Majority-inverter graph. |
 | Mixed-size placement | Global placement of standard cells and movable macros together (mGP), macro legalisation by simulated annealing (mLG), then global placement of the standard cells with the macros fixed (cGP), after ePlace-MS (Lu et al., 2015). | `sc_place::mixed` |
 | Nesterov's method | An accelerated gradient method used by modern analytic placers. |
@@ -226,6 +228,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
+| Tapping point | The point on the wire between two merged subtrees that gives both the same Elmore delay (Tsay, 1993); outside the wire, a detour lengthens the wire to the faster side. | `sc_cts::merge::split` |
 | Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |

@@ -120,6 +120,7 @@ mod tests {
             ("sc-pins", vec!["PIN"]),
             ("sc-steiner", vec!["STN"]),
             ("sc-ctree", vec!["CTR"]),
+            ("sc-cts", vec!["CTS"]),
             ("sc-opt", vec!["OPT"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-floorplan", vec!["FLP"]),

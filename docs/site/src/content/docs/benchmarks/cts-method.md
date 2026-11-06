@@ -5,7 +5,7 @@ sidebar:
   order: 11
 ---
 
-No clock tree harness exists yet, so no result is recorded. This page pins the sets the gates of clock tree synthesis run on; the gates and the external checkers are on [Clock tree verification](/design/cts/verification/).
+The comparison harness `bench cts-compare` runs our tree and the reference tree on the same placement and times both with the same external timer (method on [Clock tree verification](/design/cts/verification/)); its first numbers, on the corpus Ibex, are on [Tree building](/design/cts/tree-building/). No result file is recorded yet. This page pins the sets the gates of clock tree synthesis run on.
 
 ## Sets
 

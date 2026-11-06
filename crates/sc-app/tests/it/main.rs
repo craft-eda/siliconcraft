@@ -3,6 +3,7 @@
 mod command_history;
 mod command_rollback;
 mod common;
+mod cts_build;
 mod execute;
 mod flatten_sky130;
 mod flatten_writeback;

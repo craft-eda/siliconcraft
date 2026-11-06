@@ -172,7 +172,7 @@ pub(crate) struct WireRc {
 
 /// The wire estimate of the kit in `bench/reference/synth.toml` (`wire_signal`, `wire_clock`);
 /// a kit without both is an error.
-fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
+pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
     let (signal, clock) = match kit {
         Kit::Sky130 => {
             let cfg: Config =
@@ -1448,7 +1448,7 @@ struct OpenroadFiles {
 }
 
 /// The platform folder and its `TECH_LEF` and `SC_LEF`, relative to it.
-fn platform_files(kit: Kit) -> (&'static str, [&'static str; 2]) {
+pub(crate) fn platform_files(kit: Kit) -> (&'static str, [&'static str; 2]) {
     match kit {
         Kit::Sky130 => (
             "sky130hd",
@@ -1610,7 +1610,7 @@ fn score_openroad(
     clippy::disallowed_methods,
     reason = "the time stamp of the result file name, not a result"
 )]
-fn now_stamp() -> String {
+pub(crate) fn now_stamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

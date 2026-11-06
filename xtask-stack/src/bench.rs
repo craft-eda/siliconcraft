@@ -212,6 +212,41 @@ pub enum Suite {
         #[arg(long, value_name = "GIB")]
         mem_cap_gib: Option<u64>,
     },
+    /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `sc` runs
+    /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
+    /// buffers; `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
+    /// and pair skew, worst slacks), `sc` adopts both (buffers, area, clock wire), both check
+    /// the placement, and each run is measured (wall, CPU, peak memory). Writes one row per
+    /// placement (needs `nix develop .#ref`).
+    CtsCompare {
+        /// A pre-CTS placed DEF, `NAME=FILE` or `FILE`; repeatable.
+        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
+        defs: Vec<String>,
+        /// The SDC of the placements.
+        #[arg(long, value_name = "FILE")]
+        sdc: PathBuf,
+        /// The technology kit (sky130 only).
+        #[arg(long, value_enum)]
+        kit: crate::pulp::kit::Kit,
+        /// The result file. Default: `target/bench/cts-compare/<UTC time>-cts-compare-sky130.json`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// `run.threads` of `sc` and the threads of `OpenROAD`. Default: the physical cores.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// Wall time limit of each run, in seconds. Default 1800.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of each run, in GiB. Default 8.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+        /// A knob of our flows (`NAME=VALUE`), after the harness knobs; repeatable.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Build and measure our tree only: no reference tree and no external timing.
+        #[arg(long)]
+        ours_only: bool,
+    },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -731,6 +766,33 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     threads: *threads,
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
+                },
+            )
+            .map(|_| ());
+        }
+        Suite::CtsCompare {
+            defs,
+            sdc,
+            kit,
+            out,
+            threads,
+            timeout,
+            mem_cap_gib,
+            set,
+            ours_only,
+        } => {
+            return crate::cts_compare::run(
+                root,
+                &crate::cts_compare::Options {
+                    defs: defs.clone(),
+                    sdc: sdc.clone(),
+                    kit: *kit,
+                    out: out.clone(),
+                    threads: *threads,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                    set: set.clone(),
+                    ours_only: *ours_only,
                 },
             )
             .map(|_| ());

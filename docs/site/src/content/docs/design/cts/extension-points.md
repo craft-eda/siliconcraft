@@ -5,7 +5,7 @@ description: The interfaces that keep other published clock methods possible, an
 
 ## Decision
 
-No CTS decision may make another published method hard to adopt or to compare by experiment. Each point below is an interface added from the start: its cost is small now and large later. The table records what each interface keeps open, the experiment that compares the alternatives, and what would change the default. Nothing of CTS is built yet; the interfaces are the design the code follows, and no comparison has been run.
+No CTS decision may make another published method hard to adopt or to compare by experiment. Each point below is an interface added from the start: its cost is small now and large later. The table records what each interface keeps open, the experiment that compares the alternatives, and what would change the default. Built: E1 (`TreeBuilder`, with `level_cluster` and `greedy_dme`, compared on the sky130 Ibex on [Tree building](/design/cts/tree-building/)), E3 (sink offsets, used for gate inputs), E7 (`DelayModel`, the characterised straight-line model) and E12 (hooks and `cts.adopt`); the others are the design the code follows.
 
 ```mermaid
 flowchart TD
