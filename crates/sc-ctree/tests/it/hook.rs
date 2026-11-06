@@ -386,3 +386,59 @@ fn a_sink_moved_to_another_tree_is_absorbed_and_trees_that_meet_are_dropped() {
     );
     assert!(!record(&s.db).is_live());
 }
+
+#[test]
+fn io_pin_edits_of_a_port_node_move_it() {
+    use sc_core::geom::Rect;
+    let (mut s, _) = adopted();
+    let root = |db: &sc_db::Db| {
+        let r = record(db);
+        let f = r.find(Obj::Port(s.clk_port)).unwrap();
+        r.trees()[f.tree as usize].at(f.node)
+    };
+    assert_eq!(root(&s.db), Point { x: 0, y: 0 });
+    let mut t = s.db.begin();
+    let p = t.add_io_pin(s.clk_port).unwrap();
+    t.set_io_pin_shape(
+        p,
+        None,
+        Rect::new(Point { x: -2, y: -2 }, Point { x: 2, y: 2 }),
+    )
+    .unwrap();
+    t.place_io_pin(p, Point { x: 40, y: 7 }, Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("pin");
+    assert_eq!(root(&s.db), Point { x: 40, y: 7 });
+    assert_eq!(record(&s.db), fresh(&s.db, &s));
+    let mut t = s.db.begin();
+    t.place_io_pin(p, Point { x: 60, y: 9 }, Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("move");
+    assert_eq!(root(&s.db), Point { x: 60, y: 9 });
+    let mut t = s.db.begin();
+    t.delete_io_pin(p).unwrap();
+    let _ = t.commit("delete");
+    assert_eq!(root(&s.db), Point { x: 0, y: 0 });
+    assert_eq!(record(&s.db), fresh(&s.db, &s));
+}
+
+#[test]
+fn a_record_on_a_design_without_a_library_drops_with_its_own_code() {
+    // A record in a design with no library set, as a crafted checkpoint could give.
+    let (_, rec) = adopted();
+    let mut db = sc_db::Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let clk = t.add_net("clk", top).unwrap();
+    let port = t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
+    t.connect_port(port, Some(clk)).unwrap();
+    t.set_extension(Arc::new(rec)).unwrap();
+    let _ = t.commit("crafted");
+    let mut t = db.begin();
+    t.connect_port(port, None).unwrap();
+    let ch = t.commit("edit");
+    assert_eq!(ch.notes.len(), 1);
+    assert_eq!(ch.notes[0].code().as_str(), "CTR0104");
+    assert!(ch.notes[0].message.contains("no library set"));
+}

@@ -205,17 +205,24 @@ pub fn libset() -> LibSet {
         design_rules: sc_db::library::DesignRules::default(),
         source_units: None,
         inputs: Vec::new(),
-        layers: vec![sc_db::library::Layer {
-            name: "m1".into(),
-            kind: sc_db::library::LayerKind::Routing,
-            direction: None,
-            pitch: Point { x: 10, y: 10 },
-            offset: Point { x: 0, y: 0 },
-            width: 2,
-            r_kohm_per_um: None,
-            c_ff_per_um: None,
-            via_r_kohm: None,
-        }],
+        layers: ["m1", "via1", "m2"]
+            .iter()
+            .map(|n| sc_db::library::Layer {
+                name: (*n).into(),
+                kind: if *n == "via1" {
+                    sc_db::library::LayerKind::Cut
+                } else {
+                    sc_db::library::LayerKind::Routing
+                },
+                direction: None,
+                pitch: Point { x: 10, y: 10 },
+                offset: Point { x: 0, y: 0 },
+                width: 2,
+                r_kohm_per_um: None,
+                c_ff_per_um: None,
+                via_r_kohm: None,
+            })
+            .collect(),
         sites: Vec::new(),
         masters,
         families: Vec::new(),

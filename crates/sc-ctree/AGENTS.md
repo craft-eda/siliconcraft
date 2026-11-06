@@ -5,7 +5,7 @@
 Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception. Owns the clock tree record, the extension `ctree` (`record.rs`: `ClockTreeRecord`, `Tree`, `NodeData`, `Role`, `Obj`, `TreeMeta`, `UserData`, the section `ctree.record`), the trace of a tree on the netlist (`trace.rs`), adoption (`adopt.rs`), the transaction hook (`hook.rs`, `Extension::absorb`), removal (`remove.rs`), the report (`report.rs`) and the user data (`user.rs`). The commands `cts.*` are in `sc-app` (`cts/`). Every clock tree stage (builders, refinement, hold repair, the timer's wire model, routing, the GUI) reads the record through `ClockTreeRecord` and `Tree` only.
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel`, `serde` and `postcard` (the body encoding, exact version as in `sc-db`). No dependency on the timer or any engine; the clock sources come from the caller (`ClockSource`).
-- Codes use the prefix `CTR`, in `CODES`: `CTR00xx` adoption, `CTR01xx` the reasons a record is dropped (`CTR0101` an edit the hook cannot follow, `CTR0102` placement, `CTR0103` compaction), `CTR02xx` removal, `CTR03xx` user data and the report.
+- Codes use the prefix `CTR`, in `CODES`: `CTR00xx` adoption (`CTR0003` a loop, `CTR0007` a trace that gives no tree, `CTR0008` trees that meet), `CTR01xx` the reasons a record is dropped (`CTR0101` an edit the hook cannot follow, `CTR0102` placement, `CTR0103` compaction, `CTR0104` no library set, `CTR0105` a kernel limit, `CTR0106` a trace that gives no tree; one `DropReason` each), `CTR02xx` removal, `CTR03xx` user data and the report.
 - Design page: `design/cts/tree-building.md` (section "The clock tree record").
 - Test: `nix develop -c cargo nextest run -p sc-ctree`.
 
@@ -18,6 +18,8 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 - The hook (`hook.rs`) runs inside `Txn::commit`. It finds the touched trees from the operations by the index and traces each again in parallel. It never scans the design for an edit, except a repeater of a tree put on a net that was there before and no tree drove (documented there). A bulk transaction reads the pin table once. An edit it cannot express drops the trees with `CTR0101` and keeps the user data.
 - Adoption and the hook share `trace.rs`; a new classification of a load goes there, never into one caller.
 - Parallel work goes through `sc_kernel::try_map` over trees; results are placed by tree order, so the record is the same at any thread count (`adopt_is_the_same_at_any_thread_count`).
+- `cts.remove` deletes the route segments and vias of the nets it deletes (`Txn::delete_nets` refuses a net with routing, `DB0040`).
+- The hook maps I/O pin edits to their port: a port node sits at its first live I/O pin.
 - `Master::repeater` (in `sc-db`) is the one buffer and inverter rule of this crate.
 
 ## Recurring mistakes

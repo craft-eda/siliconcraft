@@ -87,6 +87,8 @@ pub const DB0037: Code = Code::error("DB0037");
 pub const DB0038: Code = Code::warning("DB0038");
 /// Code `DB0039`: a net to delete still has a pin or a port.
 pub const DB0039: Code = Code::error("DB0039");
+/// Code `DB0040`: a net to delete still has a route segment or via.
+pub const DB0040: Code = Code::error("DB0040");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -318,6 +320,14 @@ pub enum DbError {
         /// A live pin or port on it.
         obj: ObjRef,
     },
+    /// A net cannot be deleted while a live route segment or via is on it.
+    #[error("{net} still has the routing {obj}")]
+    NetRouted {
+        /// The net.
+        net: NetId,
+        /// A live segment or via on it.
+        obj: ObjRef,
+    },
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -391,16 +401,19 @@ impl From<DbError> for Diagnostic {
             DbError::ConstantConflict { .. } => DB0032,
             DbError::NoSuchModule(_) => DB0027,
             DbError::NetInUse { .. } => DB0039,
+            DbError::NetRouted { .. } => DB0040,
         };
         let d = Diagnostic::new(code, e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
             }
-            DbError::NetInUse { net, .. } => d.at(Location::Object {
-                obj: ObjRef::Net(net),
-                at: None,
-            }),
+            DbError::NetInUse { net, .. } | DbError::NetRouted { net, .. } => {
+                d.at(Location::Object {
+                    obj: ObjRef::Net(net),
+                    at: None,
+                })
+            }
             DbError::RegionInUse { region, .. } => d.at(Location::Object {
                 obj: ObjRef::Region(region),
                 at: None,
@@ -639,6 +652,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`Txn::delete_nets` deletes nets that nothing is on any more. A live pin of a live instance, or a live port, is still on one of them. The message names the net and one pin or port. The call had no effect. Move or delete the pins and ports first. Severity: error.",
     },
     CodeInfo {
+        code: DB0040,
+        summary: "net to delete still has routing",
+        explanation: "`Txn::delete_nets` deletes nets that nothing is on any more. A live route segment or via is still on one of them, and a checkpoint with routing on a deleted net cannot be read. The message names the net and one segment or via. The call had no effect. Delete the routing of the net first. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -802,6 +820,10 @@ mod tests {
             DbError::NetInUse {
                 net: NetId::new(0),
                 obj: ObjRef::Pin(sc_core::id::PinId::new(0)),
+            },
+            DbError::NetRouted {
+                net: NetId::new(0),
+                obj: ObjRef::Seg(sc_core::id::SegId::new(0)),
             },
             DbError::RegionInUse {
                 region: RegionId::new(0),

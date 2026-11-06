@@ -94,7 +94,8 @@ fn root_net(v: &View<'_>, obj: Obj) -> Option<NetId> {
 /// # Errors
 /// `CTR0001` for a design that is not flat, `CTR0006` without a library set, `CTR0004`
 /// without a clock source, `CTR0002` for a source that drives no net, `CTR0003` for a trace
-/// that reaches a net twice.
+/// that reaches a net twice, `CTR0007` for a trace that gives no tree, `CTR0008` for trees
+/// that share a node or a net.
 pub fn adopt(
     d: &Design,
     sources: &[ClockSource],
@@ -190,6 +191,6 @@ pub fn adopt(
         }
     }
     let record = ClockTreeRecord::live(trees.into_iter().map(Arc::new).collect(), user)
-        .map_err(|e| Diagnostic::new(crate::codes::TRACE_LOOP, format!("the trees {e}")))?;
+        .map_err(|e| Diagnostic::new(crate::codes::TREES_MEET, format!("the trees {e}")))?;
     Ok(Adopted { record, notes })
 }

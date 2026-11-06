@@ -559,14 +559,18 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// Deletes nets that no live pin of a live instance and no live port is on. The check is
-    /// one pass over the pin and port tables for the whole list, so delete the nets of a
-    /// change in one call.
+    /// Deletes nets that no live pin of a live instance, no live port and no live route
+    /// segment or via is on. The check is one pass over the pin, port, segment and via tables
+    /// for the whole list, so delete the nets of a change in one call. The database keeps no
+    /// index from a net to its pins, so the cost is that of the tables, not of the nets; an
+    /// index needs a linked list of the pins of each net kept by `connect`, as the pins of an
+    /// instance are (`PinTable::prev_in_inst`).
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when a net is not live;
     /// [`DbError::NetInUse`] when a pin or port is still on one, naming the lowest such pin,
-    /// then port. The call has no effect.
+    /// then port; [`DbError::NetRouted`] when a route segment or via is still on one, naming
+    /// the lowest such segment, then via. The call has no effect.
     pub fn delete_nets(&mut self, nets: &[NetId]) -> Result<(), DbError> {
         let mut nets = nets.to_vec();
         nets.sort_unstable();
@@ -597,6 +601,24 @@ impl<'a> Txn<'a> {
                 return Err(DbError::NetInUse {
                     net: d.ports.net_of(id).unwrap_or(nets[0]),
                     obj: ObjRef::Port(id),
+                });
+            }
+        }
+        for s in 0..d.segs.len() {
+            let id = SegId::new(s);
+            if d.segs.is_alive(id) && listed(Some(*d.segs.net.get(s))) {
+                return Err(DbError::NetRouted {
+                    net: *d.segs.net.get(s),
+                    obj: ObjRef::Seg(id),
+                });
+            }
+        }
+        for v in 0..d.vias.len() {
+            let id = ViaId::new(v);
+            if d.vias.is_alive(id) && listed(Some(*d.vias.net.get(v))) {
+                return Err(DbError::NetRouted {
+                    net: *d.vias.net.get(v),
+                    obj: ObjRef::Via(id),
                 });
             }
         }
@@ -1844,7 +1866,16 @@ impl<'a> Txn<'a> {
                 }
             }
         }
+        // `put_extension`, not `set_extension`: the tag check of `set_extension` cannot fail
+        // here. The region table never shrinks (a dissolve keeps the row, IDs are not reused),
+        // so a value that keeps the tags of the value it replaces stays within it, and
+        // `Extension::absorb` may only give tags of regions of the design after the commit.
         for v in put {
+            debug_assert!(
+                v.dp_region_tag_end() <= self.design.dp_regions.len(),
+                "the hook of extension {} gave a datapath region tag past the region table",
+                v.def().name
+            );
             self.put_extension(v);
         }
         notes
@@ -3767,5 +3798,66 @@ mod tests {
         ));
         db.undo().unwrap();
         assert!(db.snapshot().design.nets.is_alive(a));
+    }
+
+    #[test]
+    fn delete_nets_refuses_a_net_with_routing() {
+        use sc_core::geom::{Orient, Point, Rect};
+        use sc_core::id::LayerId;
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net("b", top).unwrap();
+        let (l0, l1, l2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
+        let seg = t
+            .add_seg(crate::Seg::wire(a, l1, pt(0, 0), pt(0, 8), 2))
+            .unwrap();
+        let def = t
+            .add_via_def(
+                "v",
+                l0,
+                l1,
+                l2,
+                vec![(l1, Rect::new(pt(-1, -1), pt(1, 1)))],
+                None,
+            )
+            .unwrap();
+        let via = t
+            .add_via(crate::Via {
+                net: b,
+                via: crate::ViaRef::Design(def),
+                at: pt(0, 8),
+                orient: Orient::N,
+                kind: crate::RouteKind::Regular,
+                status: crate::RouteStatus::Routed,
+                shape: crate::RouteShape::None,
+            })
+            .unwrap();
+        let _ = t.commit("routed");
+        let mut t = db.begin();
+        assert_eq!(
+            t.delete_nets(&[a, b]).unwrap_err(),
+            DbError::NetRouted {
+                net: a,
+                obj: ObjRef::Seg(seg)
+            }
+        );
+        assert_eq!(
+            t.delete_nets(&[b]).unwrap_err(),
+            DbError::NetRouted {
+                net: b,
+                obj: ObjRef::Via(via)
+            }
+        );
+        assert!(t.design().nets.is_alive(a) && t.design().nets.is_alive(b));
+        // Without the routing the nets go, and the design compacts.
+        t.delete_seg(seg).unwrap();
+        t.delete_via(via).unwrap();
+        t.delete_nets(&[a, b]).unwrap();
+        let _ = t.commit("del");
+        db.compact().unwrap();
+        assert_eq!(db.snapshot().design.nets.len(), 0);
     }
 }

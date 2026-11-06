@@ -78,6 +78,8 @@ pub(crate) enum Op {
     Gcell(bool, i32, u32, i32),
     DeleteGcell(u32),
     SetLibs(u32),
+    /// `delete_nets` of the picked nets; most have a pin, a port or routing and are refused.
+    DeleteNets(Vec<u32>),
 }
 
 /// A rectangle as `(x, y, width, height)`. A negative size gives an inverted rectangle.
@@ -178,6 +180,7 @@ fn arb_route_ops() -> impl Strategy<Value = Op> {
         any::<u32>().prop_map(Op::DeleteVia),
         (any::<bool>(), -9..9, 0..4u32, -1..9).prop_map(|(a, s, c, st)| Op::Gcell(a, s, c, st)),
         any::<u32>().prop_map(Op::DeleteGcell),
+        proptest::collection::vec(any::<u32>(), 1..3).prop_map(Op::DeleteNets),
     ]
 }
 
@@ -628,6 +631,16 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
             if let Some(v) = pick(k, txn.design().vias.len()) {
                 let res = txn.delete_via(sc_core::id::ViaId::new(v));
                 log.push(line(res.map(|()| "delete_via")));
+            }
+        }
+        Op::DeleteNets(ref ks) => {
+            let nets: Vec<NetId> = ks
+                .iter()
+                .filter_map(|&k| pick(k, txn.design().nets.len()))
+                .map(NetId::new)
+                .collect();
+            if !nets.is_empty() {
+                log.push(line(txn.delete_nets(&nets).map(|()| "delete_nets")));
             }
         }
         Op::Gcell(x, start, count, step) => {

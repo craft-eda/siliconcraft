@@ -11,7 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{NetId, PinId};
 use sc_db::{Csr, Design};
 
-use crate::codes::TRACE_LOOP;
+use crate::codes::{NOT_A_TREE, TRACE_LOOP};
 use crate::netlist::{View, net_name, obj_name, pin_net};
 use crate::record::{NONE, NodeData, Obj, Role, Tree, TreeMeta};
 
@@ -86,7 +86,7 @@ impl TraceError {
                 ),
             ),
             TraceError::Tree(e) => Diagnostic::new(
-                TRACE_LOOP,
+                NOT_A_TREE,
                 format!("the tree of clock {} is not a tree: {e}", clocks.join(", ")),
             ),
         }

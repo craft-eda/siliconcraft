@@ -4,9 +4,15 @@
 //! The plan is made per tree in parallel and merged in tree order; the edit is one
 //! transaction. A node behind an odd number of removed inverters would see the inverted clock,
 //! so the plan refuses it (`CTR0202`). Memory: per task the nodes of its tree, and the plan.
+//!
+//! The route segments and vias of the nets that go are deleted with them: they are the wires
+//! of nets that no longer exist, and a net with routing cannot be deleted (`DB0040`). The
+//! routing of the nets that stay is kept as it is; it no longer covers the pins moved onto
+//! them, as after any netlist edit. Finding them is one pass over the segment and via tables
+//! (the database keeps no index from a net to its routing), in fixed blocks in parallel.
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PinId, PortId};
+use sc_core::id::{InstId, NetId, PinId, PortId, SegId, ViaId};
 use sc_db::{Design, Txn};
 
 use crate::codes::{NO_TREE, ODD_INVERTERS};
@@ -24,6 +30,23 @@ pub struct RemovePlan {
     pub insts: Vec<InstId>,
     /// The nets they drove, deleted after them, ascending.
     pub nets: Vec<NetId>,
+    /// The route segments on those nets, ascending, deleted before them.
+    pub segs: Vec<SegId>,
+    /// The vias on those nets, ascending, deleted before them.
+    pub vias: Vec<ViaId>,
+}
+
+/// The live rows `0..len` for which `on` holds, in fixed blocks in parallel, ascending.
+fn rows_on(len: u32, on: impl Fn(u32) -> bool + Sync) -> Result<Vec<u32>, Diagnostic> {
+    const BLOCK: u32 = 1 << 16;
+    let blocks: Vec<u32> = (0..len.div_ceil(BLOCK)).collect();
+    let parts = sc_kernel::try_map(&blocks, |_, &b| {
+        let lo = b * BLOCK;
+        Ok((lo..lo.saturating_add(BLOCK).min(len))
+            .filter(|&i| on(i))
+            .collect::<Vec<u32>>())
+    })?;
+    Ok(parts.into_iter().flatten().collect())
 }
 
 fn plan_tree(d: &Design, t: &Tree) -> Result<RemovePlan, Diagnostic> {
@@ -108,6 +131,21 @@ pub fn plan(d: &Design, rec: &ClockTreeRecord) -> Result<RemovePlan, Diagnostic>
     out.insts.dedup();
     out.nets.sort_unstable();
     out.nets.dedup();
+    if !out.nets.is_empty() {
+        let gone = |n: NetId| out.nets.binary_search(&n).is_ok();
+        out.segs = rows_on(d.segs.len(), |i| {
+            d.segs.is_alive(SegId::new(i)) && gone(*d.segs.net.get(i))
+        })?
+        .into_iter()
+        .map(SegId::new)
+        .collect();
+        out.vias = rows_on(d.vias.len(), |i| {
+            d.vias.is_alive(ViaId::new(i)) && gone(*d.vias.net.get(i))
+        })?
+        .into_iter()
+        .map(ViaId::new)
+        .collect();
+    }
     Ok(out)
 }
 
@@ -123,7 +161,8 @@ pub fn no_tree(rec: &ClockTreeRecord) -> Diagnostic {
 }
 
 /// Applies `plan` in `txn` and leaves the record without trees (state `Absent`), keeping the
-/// user data. The connections come first, then the instances, then the nets.
+/// user data. The connections come first, then the instances, then the routing of the nets
+/// that go, then the nets.
 ///
 /// # Errors
 /// A database error of an edit; the caller drops the transaction.
@@ -140,6 +179,12 @@ pub fn apply(
     }
     for &i in &plan.insts {
         txn.delete_inst(i)?;
+    }
+    for &s in &plan.segs {
+        txn.delete_seg(s)?;
+    }
+    for &v in &plan.vias {
+        txn.delete_via(v)?;
     }
     txn.delete_nets(&plan.nets)?;
     txn.set_extension(std::sync::Arc::new(rec.without_trees(State::Absent)))?;

@@ -83,6 +83,9 @@ struct Insert {
     net: usize,
     mask: u64,
     pair: bool,
+    /// An edit of the I/O pins of the clock port first: 0 add and place one, 1 place the first
+    /// elsewhere, 2 shape the first, 3 delete the first, else none.
+    io: u8,
 }
 
 fn arb_case() -> impl Strategy<Value = (usize, bool, bool, Vec<Insert>)> {
@@ -91,11 +94,14 @@ fn arb_case() -> impl Strategy<Value = (usize, bool, bool, Vec<Insert>)> {
         any::<bool>(),
         any::<bool>(),
         prop::collection::vec(
-            (any::<usize>(), any::<u64>(), any::<bool>()).prop_map(|(net, mask, pair)| Insert {
-                net,
-                mask,
-                pair,
-            }),
+            (any::<usize>(), any::<u64>(), any::<bool>(), 0u8..6).prop_map(
+                |(net, mask, pair, io)| Insert {
+                    net,
+                    mask,
+                    pair,
+                    io,
+                },
+            ),
             0..10,
         ),
     )
@@ -156,10 +162,58 @@ fn pre_cts(regs: usize, gate: bool) -> (World, BTreeMap<NetId, Vec<PinId>>) {
     (w, loads)
 }
 
-/// Applies the insertions, one transaction each, keeping `loads` up to date.
+/// Applies edit `io` of [`Insert`] to the I/O pins of the clock port, in one transaction.
+fn io_edit(w: &mut World, k: usize, io: u8) {
+    use sc_core::geom::{Orient, Point, Rect};
+    let first = {
+        let d = w.db.snapshot().design;
+        d.io_pins_of(w.clk_port).first().copied()
+    };
+    let at = |k: usize| Point {
+        x: i32::try_from(k).unwrap() * 7,
+        y: 3,
+    };
+    let mut t = w.db.begin();
+    match (io, first) {
+        (0, _) => {
+            let p = t.add_io_pin(w.clk_port).unwrap();
+            t.place_io_pin(p, at(k), Orient::N, sc_db::PlaceStatus::Placed)
+                .unwrap();
+        }
+        (1, Some(p)) => t
+            .place_io_pin(p, at(k + 1), Orient::S, sc_db::PlaceStatus::Fixed)
+            .unwrap(),
+        (2, Some(p)) => t
+            .set_io_pin_shape(
+                p,
+                None,
+                Rect::new(Point { x: -4, y: -2 }, Point { x: 4, y: 2 }),
+            )
+            .unwrap(),
+        (3, Some(p)) => t.delete_io_pin(p).unwrap(),
+        _ => return,
+    }
+    let _ = t.commit("io");
+}
+
+/// Applies the insertions, one transaction each, keeping `loads` up to date. With `check`, the
+/// record after every transaction must equal a fresh adoption.
 fn insert_all(w: &mut World, loads: &mut BTreeMap<NetId, Vec<PinId>>, ins: &[Insert]) {
+    insert_checked(w, loads, ins, false);
+}
+
+fn insert_checked(
+    w: &mut World,
+    loads: &mut BTreeMap<NetId, Vec<PinId>>,
+    ins: &[Insert],
+    check: bool,
+) {
     let top = w.top;
     for (k, i) in ins.iter().enumerate() {
+        io_edit(w, k, i.io);
+        if check {
+            assert_eq!(record(&w.db), fresh(w), "after I/O pin edit {}", i.io);
+        }
         let nets: Vec<NetId> = loads.keys().copied().collect();
         let net = nets[i.net % nets.len()];
         let here = loads[&net].clone();
@@ -213,6 +267,9 @@ fn insert_all(w: &mut World, loads: &mut BTreeMap<NetId, Vec<PinId>>, ins: &[Ins
         l.retain(|p| !picked.contains(p));
         l.push(a_in);
         loads.insert(out, picked);
+        if check {
+            assert_eq!(record(&w.db), fresh(w), "after insertion {k}");
+        }
     }
 }
 
@@ -254,7 +311,7 @@ proptest! {
         if adopt_first {
             adopt_into(&mut w);
         }
-        insert_all(&mut w, &mut loads, &ins);
+        insert_checked(&mut w, &mut loads, &ins, adopt_first);
         if adopt_first {
             prop_assert_eq!(record(&w.db), fresh(&w));
         } else {
@@ -277,16 +334,19 @@ fn a_sample_with_pairs_of_inverters_is_restored() {
             net: 0,
             mask: 0b1011,
             pair: true,
+            io: 0,
         },
         Insert {
             net: 2,
             mask: 0b1,
             pair: false,
+            io: 1,
         },
         Insert {
             net: 1,
             mask: 0b11,
             pair: true,
+            io: 3,
         },
     ];
     insert_all(&mut w, &mut loads, &ins);
@@ -296,4 +356,64 @@ fn a_sample_with_pairs_of_inverters_is_restored() {
     assert_eq!(rec, fresh(&w));
     remove(&mut w.db).unwrap();
     assert_eq!(view(&w.db), before);
+}
+
+#[test]
+fn remove_deletes_the_routing_of_the_nets_that_go_and_keeps_the_rest() {
+    use sc_core::geom::{Orient, Point, Rect};
+    use sc_core::id::LayerId;
+    let pt = |x, y| Point { x, y };
+    let (mut s, _) = adopted();
+    // Keep the inverter, so only b0 and its net n0 go.
+    let rec = record(&s.db);
+    let t1 = &rec.trees()[1];
+    let mut nodes: Vec<sc_ctree::NodeData> = (0..t1.len()).map(|i| t1.node(i)).collect();
+    nodes[3].owned = false;
+    let mut trees = rec.trees().to_vec();
+    trees[1] = Arc::new(sc_ctree::Tree::new(t1.meta().clone(), &nodes).unwrap());
+    let rec = ClockTreeRecord::live(trees, rec.user_arc()).unwrap();
+    let (l0, l1, l2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
+    let mut t = s.db.begin();
+    t.set_extension(Arc::new(rec)).unwrap();
+    let gone = t
+        .add_seg(sc_db::Seg::wire(s.n0, l0, pt(0, 0), pt(0, 8), 2))
+        .unwrap();
+    let kept = t
+        .add_seg(sc_db::Seg::wire(s.clk, l2, pt(0, 0), pt(8, 0), 2))
+        .unwrap();
+    let def = t
+        .add_via_def(
+            "v",
+            l0,
+            l1,
+            l2,
+            vec![(l1, Rect::new(pt(-1, -1), pt(1, 1)))],
+            None,
+        )
+        .unwrap();
+    let via = t
+        .add_via(sc_db::Via {
+            net: s.n0,
+            via: sc_db::ViaRef::Design(def),
+            at: pt(0, 8),
+            orient: Orient::N,
+            kind: sc_db::RouteKind::Regular,
+            status: sc_db::RouteStatus::Routed,
+            shape: sc_db::RouteShape::None,
+        })
+        .unwrap();
+    let _ = t.commit("route");
+    let d = s.db.snapshot().design;
+    let plan = sc_ctree::remove::plan(&d, &record(&s.db)).unwrap();
+    assert_eq!(
+        (plan.segs.clone(), plan.vias.clone()),
+        (vec![gone], vec![via])
+    );
+    remove(&mut s.db).unwrap();
+    let d = s.db.snapshot().design;
+    assert!(!d.segs.is_alive(gone) && !d.vias.is_alive(via));
+    assert!(d.segs.is_alive(kept));
+    assert!(!d.nets.is_alive(s.n0));
+    // A design with routing on a deleted net could not compact or load.
+    s.db.compact().unwrap();
 }

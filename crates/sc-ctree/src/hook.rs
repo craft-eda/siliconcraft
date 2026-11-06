@@ -3,8 +3,10 @@
 //!
 //! The operations of the commit name the trees they touch, by the record's index: a pin
 //! connected to or from a net a tree drives, a pin, cell or port of a node resized, moved or
-//! deleted, a net of a tree deleted or tied. Each touched tree is traced again on the design
-//! after the commit, in parallel, one task per tree; the pins on a net come from the record
+//! deleted, an I/O pin of a port node shaped, placed or deleted (a port node sits at its
+//! first live I/O pin; a new one is unplaced at the origin, where a port without pins sits),
+//! a net of a tree deleted or tied. Each touched tree is traced again on the design after the
+//! commit, in parallel, one task per tree; the pins on a net come from the record
 //! (the loads of a net a tree drives are its nodes) and from the connections of the commit,
 //! so no pass over the design is made. A bulk transaction, a new library set, a new top
 //! module and a bulk placement retrace every tree; a bulk netlist edit reads the pin table
@@ -33,7 +35,7 @@ use sc_db::{Absorbed, CommitCx, Design, Op};
 
 use crate::netlist::{View, inst_pins, net_name, obj_name, pin_inst, pin_live, pin_net};
 use crate::record::{ClockTreeRecord, DropReason, NONE, Obj, Role, State, Tree};
-use crate::trace::{AllLoads, Keep, Loads, trace};
+use crate::trace::{AllLoads, Keep, Loads, TraceError, trace};
 
 /// The pins on a net after the commit, from the record and the commit's connections.
 struct EditLoads<'a> {
@@ -81,6 +83,11 @@ impl Loads for EditLoads<'_> {
                 .map(|e| e.1),
         );
     }
+}
+
+/// The port of I/O pin `pin`, if it is a row of `d`.
+fn io_port(d: &Design, pin: sc_core::id::IoPinId) -> Option<sc_core::id::PortId> {
+    (pin.raw() < d.io_pins.len()).then(|| *d.io_pins.port.get(pin.raw()))
 }
 
 /// What the operations of a commit touch.
@@ -153,6 +160,19 @@ fn touched(rec: &ClockTreeRecord, cx: &CommitCx<'_>) -> Touched {
                 net(*n, &mut t.trees);
             }
             Op::SetNetConstant { net: n, .. } => net(Some(*n), &mut t.trees),
+            // A port node sits at its first live I/O pin. A new I/O pin is unplaced at the
+            // origin with no shape, where a port without pins sits too, so adding one moves
+            // nothing until it is shaped or placed.
+            Op::SetIoPinShape { pin, .. } | Op::PlaceIoPin { pin, .. } => {
+                if let Some(p) = io_port(cx.after, *pin) {
+                    obj(Obj::Port(p), &mut t.trees);
+                }
+            }
+            Op::DeleteIoPin { pin } => {
+                if let Some(p) = io_port(cx.before, *pin) {
+                    obj(Obj::Port(p), &mut t.trees);
+                }
+            }
             Op::DeleteNets { nets } => {
                 for n in nets {
                     net(Some(*n), &mut t.trees);
@@ -196,16 +216,19 @@ fn gates_of(t: &Tree) -> Vec<PinId> {
     g
 }
 
-/// Traces tree `ti` again: the new tree, or the message of why the record is dropped.
+/// Traces tree `ti` again: the new tree, or the reason and message of the drop of the record.
 fn retrace(
     rec: &ClockTreeRecord,
     ti: u32,
     v: &View<'_>,
     loads: &dyn Loads,
-) -> Result<Tree, String> {
+) -> Result<Tree, (DropReason, String)> {
     let d = v.d;
     let Some(old) = rec.tree(ti) else {
-        return Err(format!("tree {ti} is not in the record"));
+        return Err((
+            DropReason::NotATree,
+            format!("tree {ti} is not in the record"),
+        ));
     };
     let clocks = old.meta().clocks.join(", ");
     let root = old.root();
@@ -222,28 +245,39 @@ fn retrace(
         Obj::Point => None,
     };
     let Some(net) = net else {
-        return Err(format!(
-            "the root `{}` of the tree of clock {clocks} no longer drives a net",
-            obj_name(d, root)
+        return Err((
+            DropReason::Edit,
+            format!(
+                "the root `{}` of the tree of clock {clocks} no longer drives a net",
+                obj_name(d, root)
+            ),
         ));
     };
-    let traced = trace(v, loads, old.meta().clone(), root, net, &Keep::of(old))
-        .map_err(|e| e.diagnostic(d, &old.meta().clocks).message.clone())?;
+    let traced = trace(v, loads, old.meta().clone(), root, net, &Keep::of(old)).map_err(|e| {
+        let why = match e {
+            TraceError::Loop(..) => DropReason::Edit,
+            TraceError::Tree(_) => DropReason::NotATree,
+        };
+        (why, e.diagnostic(d, &old.meta().clocks).message.clone())
+    })?;
     let t = traced.tree;
     // Gates come and go only with an edit the record cannot follow.
     let (was, now) = (gates_of(old), gates_of(&t));
     if was != now {
         if let Some(p) = now.iter().find(|p| was.binary_search(p).is_err()) {
             let on = pin_net(d, *p).map_or_else(String::new, |n| net_name(d, n));
-            return Err(format!(
-                "cell `{}`, which is not a buffer or an inverter, is now on clock net `{on}` of clock {clocks}",
-                cell_of(d, *p)
+            return Err((
+                DropReason::Edit,
+                format!(
+                    "cell `{}`, which is not a buffer or an inverter, is now on clock net `{on}` of clock {clocks}",
+                    cell_of(d, *p)
+                ),
             ));
         }
         if let Some(p) = was.iter().find(|p| now.binary_search(p).is_err()) {
-            return Err(format!(
-                "gate `{}` left the tree of clock {clocks}",
-                cell_of(d, *p)
+            return Err((
+                DropReason::Edit,
+                format!("gate `{}` left the tree of clock {clocks}", cell_of(d, *p)),
             ));
         }
     }
@@ -251,9 +285,9 @@ fn retrace(
 }
 
 /// The record with its trees dropped for `msg`, and the note.
-fn dropped(rec: &ClockTreeRecord, msg: &str) -> Absorbed {
+fn dropped(rec: &ClockTreeRecord, why: DropReason, msg: &str) -> Absorbed {
     let r = rec.without_trees(State::Dropped(
-        DropReason::Edit,
+        why,
         format!("the clock tree record was dropped: {msg}"),
     ));
     let notes = r.drop_note().into_iter().collect();
@@ -274,7 +308,7 @@ pub(crate) fn absorb(rec: &ClockTreeRecord, cx: &CommitCx<'_>) -> Absorbed {
     }
     let roots: Vec<u64> = rec.trees().iter().filter_map(|t| t.root().key()).collect();
     let Some(view) = View::new(cx.after, roots) else {
-        return dropped(rec, "the design has no library set");
+        return dropped(rec, DropReason::NoLibrary, "the design has no library set");
     };
     let all_loads;
     let edit_loads;
@@ -284,7 +318,7 @@ pub(crate) fn absorb(rec: &ClockTreeRecord, cx: &CommitCx<'_>) -> Absorbed {
                 all_loads = l;
                 &all_loads
             }
-            Err(e) => return dropped(rec, &e.message),
+            Err(e) => return dropped(rec, DropReason::Kernel, &e.message),
         }
     } else {
         edit_loads = EditLoads {
@@ -298,18 +332,18 @@ pub(crate) fn absorb(rec: &ClockTreeRecord, cx: &CommitCx<'_>) -> Absorbed {
     let out = sc_kernel::try_map(&t.trees, |_, &ti| Ok(retrace(rec, ti, &view, loads)));
     let out = match out {
         Ok(o) => o,
-        Err(e) => return dropped(rec, &e.message),
+        Err(e) => return dropped(rec, DropReason::Kernel, &e.message),
     };
     let mut trees: Vec<Arc<Tree>> = rec.trees().to_vec();
     for (&ti, r) in t.trees.iter().zip(out) {
         match r {
             Ok(tree) => trees[ti as usize] = Arc::new(tree),
-            Err(msg) => return dropped(rec, &msg),
+            Err((why, msg)) => return dropped(rec, why, &msg),
         }
     }
     match rec.replace_trees(trees) {
         Ok(r) if r == *rec => Absorbed::Keep,
         Ok(r) => Absorbed::Replace(Arc::new(r), Vec::new()),
-        Err(e) => dropped(rec, &format!("the trees {e}")),
+        Err(e) => dropped(rec, DropReason::Edit, &format!("the trees {e}")),
     }
 }

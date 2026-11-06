@@ -87,6 +87,9 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
     /// [`Absorbed::Keep`] when the commit leaves it as it is. It runs before the commit is
     /// published, so readers never see a value that does not match its design.
     ///
+    /// A replacement keeps the datapath region tags of the value or uses regions of the design
+    /// after the commit, so it passes the tag check of `Txn::set_extension`.
+    ///
     /// The default keeps the value: an extension that names objects by flat name, or that
     /// nothing in the netlist changes, needs no hook.
     fn absorb(&self, _cx: &CommitCx<'_>) -> Absorbed {

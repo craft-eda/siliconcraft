@@ -16,6 +16,10 @@ pub const NO_CLOCK: Code = Code::error("CTR0004");
 pub const VIRTUAL_CLOCK: Code = Code::note("CTR0005");
 /// The design has no library set.
 pub const NO_LIBRARY: Code = Code::error("CTR0006");
+/// The nodes a trace found do not form a tree.
+pub const NOT_A_TREE: Code = Code::error("CTR0007");
+/// Two adopted trees share a node or a driven net.
+pub const TREES_MEET: Code = Code::error("CTR0008");
 
 /// The record was dropped: an edit that the hooks cannot express.
 pub const DROPPED_EDIT: Code = Code::note("CTR0101");
@@ -23,6 +27,12 @@ pub const DROPPED_EDIT: Code = Code::note("CTR0101");
 pub const DROPPED_PLACEMENT: Code = Code::note("CTR0102");
 /// The record was dropped: a compaction dropped a row the record names.
 pub const DROPPED_COMPACTION: Code = Code::note("CTR0103");
+/// The record was dropped: the design lost its library set.
+pub const DROPPED_NO_LIBRARY: Code = Code::note("CTR0104");
+/// The record was dropped: a kernel limit stopped the hook.
+pub const DROPPED_KERNEL: Code = Code::note("CTR0105");
+/// The record was dropped: the trace of an edited tree gave no tree.
+pub const DROPPED_NOT_A_TREE: Code = Code::note("CTR0106");
 
 /// The design has no clock tree to work on.
 pub const NO_TREE: Code = Code::error("CTR0201");
@@ -71,9 +81,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The record tells buffers, inverters, clock gates and registers apart by their library cells, and places nodes at their library pins. Load a library set first. Severity: error.",
     },
     CodeInfo {
+        code: NOT_A_TREE,
+        summary: "the nodes of a trace do not form a tree",
+        explanation: "The trace of a clock tree found nodes that do not form a tree: one load twice under a node, or a node the root does not reach. The trace guards against both, so this is a fault of the trace. The message names the clock and the rule. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: TREES_MEET,
+        summary: "two clock trees share a node or a net",
+        explanation: "`cts.adopt` traced two trees that share a pin, a port or a driven net, for example a buffer of one clock that drives the net of another. A record holds each object in one tree. The message names the rule. Severity: error.",
+    },
+    CodeInfo {
         code: DROPPED_EDIT,
         summary: "the clock tree record was dropped by an edit it cannot follow",
-        explanation: "A transaction changed a clock tree in a way the hooks of the record cannot express: a cell that is not a buffer or an inverter was put on a clock net, a clock gate left a tree, a clock source stopped driving its net, or two trees were joined. The record no longer holds the trees and the fact `clock_tree` is lost; the cells stay in the netlist. The message names the cell or pin. Run `cts.adopt` to derive the record again. Severity: note.",
+        explanation: "A transaction changed a clock tree in a way the hooks of the record cannot express: a cell that is not a buffer or an inverter was put on a clock net, a clock gate left a tree, a clock source stopped driving its net, the buffers of a tree now form a loop (the trace reaches a net twice), or two trees were joined (they share a pin, a port or a driven net). The record no longer holds the trees and the fact `clock_tree` is lost; the cells stay in the netlist. The message names the cell or pin. Run `cts.adopt` to derive the record again. Severity: note.",
     },
     CodeInfo {
         code: DROPPED_PLACEMENT,
@@ -86,9 +106,24 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A compaction renumbers the rows of the design and drops the deleted ones. The clock tree record named a row that the compaction dropped, so it cannot be renumbered. The record no longer holds the trees. The message names the row. Run `cts.adopt` to derive the record again. Severity: note.",
     },
     CodeInfo {
+        code: DROPPED_NO_LIBRARY,
+        summary: "the clock tree record was dropped: no library set",
+        explanation: "The transaction hook of the record reads the library cells of the clock cells, and the design after the edit has no library set. The record no longer holds the trees; the cells stay in the netlist. Load a library set and run `cts.adopt`. Severity: note.",
+    },
+    CodeInfo {
+        code: DROPPED_KERNEL,
+        summary: "the clock tree record was dropped: a kernel limit",
+        explanation: "The transaction hook of a bulk transaction reads the pin table of the design into a table of the pins of each net, and that table does not fit its 32-bit offsets. The record no longer holds the trees. The message has the reason of the kernel. Severity: note.",
+    },
+    CodeInfo {
+        code: DROPPED_NOT_A_TREE,
+        summary: "the clock tree record was dropped: the trace gave no tree",
+        explanation: "The transaction hook traced an edited clock tree again, and the nodes it found do not form a tree. The trace guards against this, so it is a fault of the trace; the record drops the trees rather than keep a wrong one. The message names the clock and the rule. Report it with the design. Severity: note.",
+    },
+    CodeInfo {
         code: NO_TREE,
         summary: "the design has no clock tree record",
-        explanation: "The command works on the trees of the clock tree record, and the design has none: no `cts.adopt` ran, or an edit or a placement command dropped the record (`CTR0101`, `CTR0102`, `CTR0103`). The message says which. Run `cts.adopt`. Severity: error.",
+        explanation: "The command works on the trees of the clock tree record, and the design has none: no `cts.adopt` ran, or an edit or a placement command dropped the record (`CTR0101` to `CTR0106`). The message says which. Run `cts.adopt`. Severity: error.",
     },
     CodeInfo {
         code: ODD_INVERTERS,

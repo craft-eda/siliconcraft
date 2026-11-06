@@ -26,7 +26,10 @@ use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
 use serde::{Deserialize, Serialize};
 
-use crate::codes::{DROPPED_COMPACTION, DROPPED_EDIT, DROPPED_PLACEMENT};
+use crate::codes::{
+    DROPPED_COMPACTION, DROPPED_EDIT, DROPPED_KERNEL, DROPPED_NO_LIBRARY, DROPPED_NOT_A_TREE,
+    DROPPED_PLACEMENT,
+};
 
 /// Marks "none" in the stored columns: no parent, no net, no object.
 pub const NONE: u32 = u32::MAX;
@@ -595,6 +598,12 @@ pub enum DropReason {
     Placement,
     /// A compaction dropped a row the record named (`CTR0103`).
     Compaction,
+    /// The design lost its library set (`CTR0104`).
+    NoLibrary,
+    /// A kernel limit stopped the hook (`CTR0105`).
+    Kernel,
+    /// The trace of an edited tree gave no tree (`CTR0106`).
+    NotATree,
 }
 
 impl DropReason {
@@ -603,6 +612,9 @@ impl DropReason {
             DropReason::Edit => DROPPED_EDIT,
             DropReason::Placement => DROPPED_PLACEMENT,
             DropReason::Compaction => DROPPED_COMPACTION,
+            DropReason::NoLibrary => DROPPED_NO_LIBRARY,
+            DropReason::Kernel => DROPPED_KERNEL,
+            DropReason::NotATree => DROPPED_NOT_A_TREE,
         }
     }
 }

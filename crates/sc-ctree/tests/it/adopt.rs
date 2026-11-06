@@ -229,3 +229,24 @@ fn repeaters_are_told_by_function_pins_and_arc() {
     let r = lib.master(lib.cell("INV").unwrap()).repeater().unwrap();
     assert_eq!((r.input, r.output), (0, 1));
 }
+
+#[test]
+fn two_clock_ports_on_one_net_meet() {
+    let mut s = build();
+    let mut t = s.db.begin();
+    let top = t.design().top.unwrap();
+    let p2 = t
+        .add_port(top, "clk2", None, sc_db::PortDir::Input)
+        .unwrap();
+    t.connect_port(p2, Some(s.clk)).unwrap();
+    let _ = t.commit("clk2");
+    let mut src = sources(&s);
+    src.push(ClockSource {
+        clock: "clk2".into(),
+        obj: Some(Obj::Port(p2)),
+    });
+    let d = s.db.snapshot().design;
+    let err = sc_ctree::adopt(&d, &src, Arc::new(UserData::default())).unwrap_err();
+    assert_eq!(err.code().as_str(), "CTR0008");
+    assert!(err.message.contains("two nodes"), "{}", err.message);
+}
