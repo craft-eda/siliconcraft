@@ -66,6 +66,16 @@ buffers = [
 ]
 site = "unithd"
 io_layer = "met2"
+# The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
+# `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
+# `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
+# The-OpenROAD-Project/OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c
+# (`nix/orfs.nix`) sets the signal wires to the layer met1 (line 14, `set_wire_rc -signal -layer
+# met1`; line 2, `-capacitance 1.72375E-04 -resistance 1.20565E-03`) and the clock wires to met3
+# (line 15; line 4, `-capacitance 2.14962E-04 -resistance 1.66281E-04`), in the Liberty units
+# of the kit (kOhm, pF), copied here with the capacitance in fF.
+wire_signal = { resistance_kohm_per_um = 1.20565E-03, capacitance_ff_per_um = 1.72375E-01 }
+wire_clock = { resistance_kohm_per_um = 1.66281E-04, capacitance_ff_per_um = 2.14962E-01 }
 # The cells that stand in for the driver and the load of the ASAP7 constraint files of the
 # corpus (`set_driving_cell INVx1_ASAP7_75t_R`, `set_load 1.0`): the inverter `inv_1` drives the
 # input ports, and the output ports carry `fanout` times its input capacitance (pin A, read from

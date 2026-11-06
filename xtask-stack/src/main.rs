@@ -21,6 +21,7 @@ mod help_examples;
 mod mdtext;
 mod oracle;
 mod place;
+mod place_eval;
 mod pulp;
 mod ref_designs;
 mod ref_pnr;

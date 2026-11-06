@@ -181,6 +181,37 @@ pub enum Suite {
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
     },
+    /// Score placed DEFs with `sc`: wirelength, setup timing and design rule violations with
+    /// ideal clocks and the placement wire estimate of the timer, cells, buffers and area, and
+    /// the time and peak memory of the scoring. Writes one result row per placement.
+    /// `--check-openroad` makes `OpenROAD` score the same DEFs and fails beyond the tolerance
+    /// of a number (needs `nix develop .#ref`).
+    PlaceEval {
+        /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
+        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
+        defs: Vec<String>,
+        /// The SDC of the placements.
+        #[arg(long, value_name = "FILE")]
+        sdc: PathBuf,
+        /// The technology kit of the placements.
+        #[arg(long, value_enum)]
+        kit: crate::pulp::kit::Kit,
+        /// Score the same DEFs with `OpenROAD` and compare.
+        #[arg(long)]
+        check_openroad: bool,
+        /// The result file. Default: `target/bench/place-eval/<UTC time>-place-eval-<kit>.json`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// `run.threads` of `sc`. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// Wall time limit of each scoring run, in seconds. Default 1800.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of each scoring run, in GiB. Default 8.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+    },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -679,6 +710,31 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::Sec { .. } => return sec(root, suite),
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
+        Suite::PlaceEval {
+            defs,
+            sdc,
+            kit,
+            check_openroad,
+            out,
+            threads,
+            timeout,
+            mem_cap_gib,
+        } => {
+            return crate::place_eval::run(
+                root,
+                &crate::place_eval::Options {
+                    defs: defs.clone(),
+                    sdc: sdc.clone(),
+                    kit: *kit,
+                    check_openroad: *check_openroad,
+                    out: out.clone(),
+                    threads: *threads,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                },
+            )
+            .map(|_| ());
+        }
         Suite::DefRoundtrip { update_fixture } => {
             return crate::def_roundtrip::run(root, *update_fixture);
         }
@@ -823,6 +879,33 @@ mod tests {
 
     fn parse_ref_pnr(args: &[&str]) -> std::result::Result<(), clap::Error> {
         RefPnrCli::try_parse_from(std::iter::once("bench").chain(args.iter().copied())).map(|_| ())
+    }
+
+    /// `place-eval` needs a DEF, the SDC and the kit, and takes several DEFs; a mutation that
+    /// drops `required` from `--def` makes the first case parse.
+    #[test]
+    fn place_eval_needs_a_def_the_sdc_and_the_kit() {
+        let e = parse_ref_pnr(&["place-eval", "--sdc", "c.sdc", "--kit", "sky130"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        let e = parse_ref_pnr(&["place-eval", "--def", "a.def", "--kit", "sky130"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        let e = parse_ref_pnr(&["place-eval", "--def", "a.def", "--sdc", "c.sdc"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(
+            parse_ref_pnr(&[
+                "place-eval",
+                "--def",
+                "ours=a.def",
+                "--def",
+                "b.def",
+                "--sdc",
+                "c.sdc",
+                "--kit",
+                "asap7",
+                "--check-openroad"
+            ])
+            .is_ok()
+        );
     }
 
     /// Exactly one of `--design` or the `--netlist`/`--sdc`/`--top` trio is required; proved by

@@ -84,28 +84,16 @@ pub(crate) struct KitEntry {
     pub via_rc: Vec<ViaRcRow>,
     /// The signal estimate of a timing flow on the kit (`wire.signal_*` knobs).
     #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
-    )]
     pub wire_signal: Option<WireRcRow>,
     /// The clock estimate of a timing flow on the kit (`wire.clock_*` knobs).
     #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
-    )]
     pub wire_clock: Option<WireRcRow>,
 }
 
 /// A wire estimate of `bench/reference/synth.toml`: kOhm and fF per um.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
-)]
-pub(crate) struct WireRcRow {
+pub struct WireRcRow {
     pub resistance_kohm_per_um: f64,
     pub capacitance_ff_per_um: f64,
 }

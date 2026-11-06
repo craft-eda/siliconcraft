@@ -18,7 +18,7 @@ ORFS's timing-driven global placement calls `repair_design` itself and, by defau
 
 **Same inputs.** Both flows read the netlist our synthesis wrote and the SDC our flow read (`bench corpus pnr` keeps both), with the same utilisation, aspect ratio, core margin and pin layers. ORFS skips synthesis with its own mechanism for a given netlist, `SYNTH_NETLIST_FILES` [@orfs-synth-preamble]. The command refuses a platform whose Liberty files or row site are not the kit's. On `asap7` it selects the corner of the kit's Liberty files (`CORNER = TC`, TT); the platform default is the fast corner `BC` [@orfs-asap7-config]. Every other setting is the platform's or the ORFS default, and the command prints each with its source.
 
-**One measure.** Both placements are written as DEF and measured by one procedure (the half-perimeter wirelength over the same database code, pin positions and I/O pins included). The same code measures our `placed.def`.
+**One measure.** Every placement is written as DEF and scored by one command, `cargo xtask bench place-eval` ([Placement scoring, method](/benchmarks/place-eval-method/)): `sc` reads the DEF and reports the wirelength, the setup timing and design rule violations with ideal clocks and the placement wire estimate, and the cells, buffers and area. OpenROAD scores the same files as an agreement check, with the wire RC of the ORFS platform on both sides.
 
 **The ORFS pin.** ORFS commit `d4559fcdd0b460bada482e3f91d36c3bbcf0587c` (master, 2026-10-28) with OpenROAD `6556255d82c707820dd400e9b8cf331b378b735e` (2026-10-27), the OpenROAD that `nix develop .#ref` already builds. It is the first ORFS master commit whose OpenROAD submodule (`98c6045c`, 2026-10-27) is not older than our OpenROAD pin; the master commit before it points at an OpenROAD 731 commits older. The 61 OpenROAD commits between our pin and that submodule change global routing, IR drop analysis, multi-bit flop clustering and the timer update, and none of the floorplan, pin placement, global placement, `repair_design` or detailed placement commands that the stages run. ORFS is a separate fixed-output fetch (`nix/orfs.nix`, sparse: the flow scripts and the two platforms), so changing it rebuilds nothing else.
 
@@ -46,7 +46,7 @@ The floorplan `repair_timing` sized up 181 cells (ibex.minimal) and 251 cells (s
 
 ## Evidence
 
-Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench ref-pnr` (20 threads):
+Half-perimeter wirelength in database units (1000 per um on both kits), one measure for all three placements, on the netlists and floorplans of `bench corpus pnr` (`--threads 4`) and `bench ref-pnr` (20 threads). This table puts each instance pin at the mean of the centres of its shapes (OpenROAD `getAvgXY`), which on serial_link.default sky130 without repair gives 0.12 % more than the centre of their bounding box that `bench place-eval` uses:
 
 | Variant, kit | Ours | ORFS without repair | ORFS with repair |
 | --- | --- | --- | --- |
@@ -56,6 +56,17 @@ Half-perimeter wirelength in database units (1000 per um on both kits), one meas
 | serial_link.default, ASAP7 | 43106321 | 31162152 | 36059256 |
 
 The numbers compare placements of different netlists (the table above): ORFS places tap cells and port buffers and drops dead cells and the buffers of our synthesis. On serial_link.default the dead cells are 7 to 8 % of our cells. The ORFS stages through detailed placement took 49 s (serial_link.default, sky130) to 117 s (ibex.minimal, ASAP7) of wall time, global placement 16 s to 29 s of it.
+
+Scored with `bench place-eval` (sky130, serial_link.default, from one `bench corpus pnr` run with the SDC copy in the units of the library; OpenROAD agrees on the wirelength, the cells and the violating endpoints, and within 2.2 % on WNS):
+
+| Placement | HPWL (dbu) | Cells | WNS (ns) | TNS (ns) | Violating endpoints |
+| --- | --- | --- | --- | --- | --- |
+| Our flow | 303866065 | 12554 | -7.358 | -8256.1 | 2255 |
+| ORFS without repair | 191365887.5 | 15042 | -28.562 | -18410.2 | 2556 |
+| ORFS with repair | 215521057.5 | 15229 | -5.863 | -6620.0 | 2038 |
+| Our placer on the ORFS design of `3_2_place_iop` | 212226280 | 14795 | -5.564 | -6396.8 | 2036 |
+
+Our placer on the ORFS design (its netlist, taps and pins) is 11 % longer than ORFS without repair and 30 % shorter than our flow. It keeps the 446 buffers of our synthesis and has a WNS of -5.6 ns; ORFS without repair has them removed by `remove_buffers`, gets back only the port buffers, and has -28.6 ns.
 
 ## What would change it
 

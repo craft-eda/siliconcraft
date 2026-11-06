@@ -59,6 +59,12 @@ pub struct Library {
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,
+    /// The signal estimate of a timing flow with a wire model (`wire.signal_*` knobs).
+    #[serde(default)]
+    pub wire_signal: Option<crate::pulp::kit::WireRcRow>,
+    /// The clock estimate of a timing flow with a wire model (`wire.clock_*` knobs).
+    #[serde(default)]
+    pub wire_clock: Option<crate::pulp::kit::WireRcRow>,
 }
 
 /// The reference inverter of a library: the driving cell of the input ports and, with

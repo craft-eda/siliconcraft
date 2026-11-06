@@ -1021,8 +1021,8 @@ name = "External place-and-route reference flow"
 need = "Place a netlist and SDC with the open reference flow, with and without repair, for the comparison with our placement"
 reference = "OpenROAD-flow-scripts with OpenROAD, floorplan through detailed placement"
 status = "done"
-issues = [877, 971]
-note = "bench ref-pnr runs the pinned OpenROAD-flow-scripts Makefile on our netlist and SDC (sky130hd or asap7) from floorplan through repair_design and detailed placement, one measured process per stage, prints every setting with its source and writes the placed DEF with and without repair_design."
+issues = [877, 971, 972]
+note = "bench ref-pnr runs the pinned OpenROAD-flow-scripts Makefile on our netlist and SDC (sky130hd or asap7) from floorplan through repair_design and detailed placement, one measured process per stage, prints every setting with its source and writes the placed DEF with and without repair_design. bench place-eval scores any placed DEF with sc (wirelength, setup timing and design rule violations with ideal clocks and the placement wire estimate, cells, buffers, area, time and peak memory), one result row per placement, and with --check-openroad compares every number with OpenROAD on the same DEF."
 
 [[capability]]
 area = "Timing"

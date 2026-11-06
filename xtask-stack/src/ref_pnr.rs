@@ -83,7 +83,7 @@ const DEF_NO_REPAIR: &str = "orfs-no-repair.def";
 /// starts. The cap is enforced by sampling the resident sets of the run, so a cap above the
 /// memory that is free leaves the kernel to kill the run (or another process) before the cap
 /// does.
-fn check_mem_cap(cap_gib: u64, available_kib: u64) -> Result<()> {
+pub(crate) fn check_mem_cap(cap_gib: u64, available_kib: u64) -> Result<()> {
     let free_gib = available_kib / (1024 * 1024);
     if cap_gib > free_gib {
         bail!(
@@ -95,7 +95,7 @@ fn check_mem_cap(cap_gib: u64, available_kib: u64) -> Result<()> {
 }
 
 /// `MemAvailable` of `/proc/meminfo`, in KiB.
-fn mem_available_kib() -> Result<u64> {
+pub(crate) fn mem_available_kib() -> Result<u64> {
     let t = std::fs::read_to_string("/proc/meminfo").context("cannot read /proc/meminfo")?;
     t.lines()
         .find_map(|l| l.strip_prefix("MemAvailable:"))
@@ -384,9 +384,12 @@ fn pct(utilisation: f64) -> String {
 }
 
 /// The Tcl procedure that prints the cell count and the half-perimeter wirelength of the
-/// signal nets in database units (`METRIC <step> cells <n> hpwl_dbu <v>`): the bounding box of
-/// the pin positions of every net with two pins or more, like `sc-place`'s `hpwl`.
-const HPWL_PROC: &str = r#"proc sc_report {step} {
+/// signal and clock nets in database units (`METRIC <step> cells <n> hpwl_dbu <v>`): the
+/// bounding box of the pin positions of every net with two pins or more, like `sc-place`'s
+/// `hpwl`. An instance pin sits at the centre of the bounding box of its shapes in the instance
+/// (`getBBox`, the oriented master pin box), an I/O pin at the centre of its box, the same
+/// positions as `sc-place` takes, so the two totals are equal.
+pub(crate) const HPWL_PROC: &str = r#"proc sc_report {step} {
   set block [ord::get_db_block]
   set total 0
   foreach net [$block getNets] {
@@ -394,8 +397,9 @@ const HPWL_PROC: &str = r#"proc sc_report {step} {
     set xs {}
     set ys {}
     foreach it [$net getITerms] {
-      lassign [$it getAvgXY] ok x y
-      if {$ok} { lappend xs $x; lappend ys $y }
+      set bb [$it getBBox]
+      lappend xs [expr {([$bb xMin] + [$bb xMax]) / 2.0}]
+      lappend ys [expr {([$bb yMin] + [$bb yMax]) / 2.0}]
     }
     foreach bt [$net getBTerms] {
       set bb [$bt getBBox]
@@ -976,7 +980,7 @@ fn stage_script_texts(flow: &Path, platform: &str) -> Result<Vec<String>> {
 /// every child the calling process ever waited for, so the measured run needs a fresh process.
 /// The `make` variables of the environment are removed, so a `make` that runs this command
 /// passes nothing to the ORFS Makefile.
-fn measure(
+pub(crate) fn measure(
     exe: &Path,
     work: &Path,
     logs: &Path,
@@ -1013,7 +1017,7 @@ fn measure(
 }
 
 /// The last `n` lines of the file at `path`.
-fn tail(path: &Path, n: usize) -> String {
+pub(crate) fn tail(path: &Path, n: usize) -> String {
     let t = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = t.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
@@ -1057,7 +1061,7 @@ fn orfs_rev(root: &Path) -> String {
 
 /// The first line of `bin <arg>`, as `bench ref-tools` and `bench ref-synth` print the tools
 /// they run: the version the pinned build reports, not a string read out of a nix file.
-fn tool_version(bin: &Path, arg: &str) -> Result<String> {
+pub(crate) fn tool_version(bin: &Path, arg: &str) -> Result<String> {
     let out = Command::new(bin)
         .arg(arg)
         .output()
@@ -1080,7 +1084,7 @@ fn on_path(program: &str) -> Result<PathBuf> {
 }
 
 /// The `METRIC <tag> cells <n> hpwl_dbu <v>` line of [`HPWL_PROC`] in a log, as `(cells, hpwl)`.
-fn parse_metric(log: &str, tag: &str) -> Option<(u64, f64)> {
+pub(crate) fn parse_metric(log: &str, tag: &str) -> Option<(u64, f64)> {
     log.lines().find_map(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();
         match w.as_slice() {
@@ -1573,6 +1577,27 @@ mod tests {
                     PathBuf::from("/o/results/asap7/top/no_repair/2_floorplan.sdc")
                 ),
             ]
+        );
+    }
+
+    /// The procedure puts an instance pin at the centre of the bounding box of its shapes in the
+    /// instance, as `sc-place` does (`PlaceModel::pin_off2`), and an I/O pin at the centre of
+    /// its box; the mean of the shape centres (`getAvgXY`) differs from it on cells with
+    /// several pin shapes. A mutation back to `getAvgXY` fails.
+    #[test]
+    fn the_wirelength_procedure_takes_the_centre_of_the_pin_box() {
+        assert!(
+            HPWL_PROC.contains(
+                "foreach it [$net getITerms] {\n      set bb [$it getBBox]\n      \
+                 lappend xs [expr {([$bb xMin] + [$bb xMax]) / 2.0}]\n      \
+                 lappend ys [expr {([$bb yMin] + [$bb yMax]) / 2.0}]\n    }"
+            ),
+            "{HPWL_PROC}"
+        );
+        assert!(!HPWL_PROC.contains("getAvgXY"), "{HPWL_PROC}");
+        assert!(
+            HPWL_PROC.contains("foreach bt [$net getBTerms]"),
+            "{HPWL_PROC}"
         );
     }
 

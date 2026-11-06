@@ -1490,6 +1490,18 @@ title = "OpenROAD-flow-scripts: wire RC script of the asap7 platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/64939f3717ad7c694199ba04cb98924b98022868/flow/platforms/asap7/setRC.tcl"
 note = "flow/platforms/asap7/setRC.tcl at commit 64939f3717ad7c694199ba04cb98924b98022868: set_layer_rc for M1 to M9 (lines 1 to 9), set_wire_rc -signal and -clock (lines 11 and 12), set_layer_rc -via for V1 to V9 (lines 14 to 22)."
 
+[orfs-sky130hd-setrc]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: wire RC script of the sky130hd platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/setRC.tcl"
+note = "flow/platforms/sky130hd/setRC.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: set_layer_rc for li1 and met1 to met5 (lines 1 to 6; met1 -capacitance 1.72375E-04 -resistance 1.20565E-03, met3 -capacitance 2.14962E-04 -resistance 1.66281E-04), set_layer_rc -via (lines 8 to 12), set_wire_rc -signal -layer met1 (line 14) and set_wire_rc -clock -layer met3 (line 15)."
+
+[orfs-report-metrics]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: metrics report script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/report_metrics.tcl"
+note = "flow/scripts/report_metrics.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: the counts sta::max_slew_violation_count, sta::max_fanout_violation_count, sta::max_capacitance_violation_count and sta::endpoint_violation_count max (lines 129 to 146)."
+
 [orfs-makefile]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: flow Makefile"
