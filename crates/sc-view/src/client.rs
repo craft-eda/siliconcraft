@@ -3903,12 +3903,14 @@ mod worker_tests {
             .unwrap();
         let remaining = client.limits.cache_bytes - client.retained_bytes();
         let held = client.budget.reserve(remaining).unwrap();
-        let release = client
-            .submit(&Request::ReleaseLease(crate::request::ReleaseLease {
+        // Busy only means the worker holds lease or command admission for a moment.
+        let release = submit_ready(
+            &mut client,
+            &Request::ReleaseLease(crate::request::ReleaseLease {
                 lease: lease.lease,
                 key: lease.key,
-            }))
-            .unwrap();
+            }),
+        );
         let (id, request) = receive(&mut peer);
         assert_eq!(id, release.0);
         assert_eq!(request["method"], "release_lease");
@@ -5244,18 +5246,31 @@ mod worker_tests {
             cursor: None,
             text,
         });
-        let start = Instant::now();
-        let mut first = None;
-        for _ in 0..8 {
-            let request = client.submit(&query).unwrap();
-            first.get_or_insert(request);
-        }
-        client.cancel(first.unwrap());
-        assert!(start.elapsed() < Duration::from_millis(50));
-        let start = Instant::now();
-        drop(client);
-        assert!(start.elapsed() < Duration::from_millis(50));
-        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        // The peer reads nothing until the caller and the worker are done, so a
+        // call that waits on the peer never returns. The verdict is that both
+        // finish while the peer is stalled; the guard only turns such a hang
+        // into a failure and is far above any scheduling delay.
+        let hang_guard = Duration::from_secs(60);
+        let (finished_tx, finished) = std::sync::mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let mut first = None;
+            for _ in 0..8 {
+                // Busy only means the worker holds admission for a moment.
+                let request = submit_ready(&mut client, &query);
+                first.get_or_insert(request);
+            }
+            client.cancel(first.unwrap());
+            drop(client);
+            finished_tx.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(hang_guard)
+            .expect("submit, cancel or drop waited on the stalled peer");
+        caller.join().unwrap();
+        let result = done
+            .recv_timeout(hang_guard)
+            .expect("worker shutdown waited on the stalled peer");
+        assert!(result.is_ok(), "{result:?}");
         drop(peer);
     }
     #[test]

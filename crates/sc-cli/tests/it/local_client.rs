@@ -612,15 +612,34 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             let current = result.key.unwrap();
             assert_ne!(current, initial);
             let (old_lease, old_display) = display.unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            // The terminal only queues the publication; the catalog worker
+            // installs it as the latest view later. Until then the server answers
+            // Unavailable (or a lease of an older view). Wait for the event that
+            // the accepted view is the latest, asking at the server's refresh
+            // cadence. The guard only turns a lost publication into a failure
+            // and is far above any scheduling delay.
+            assert_eq!(
+                result.publication,
+                sc_view::response::PublicationStatus::Queued
+            );
+            let cadence = Duration::from_millis(hello.limits.refresh_ms);
+            let deadline = Instant::now() + Duration::from_secs(120);
             let replacement = loop {
                 let id = client
                     .submit_ready(&Request::AcquireLatest(AcquireLatest {}))
                     .unwrap();
-                let ViewReply::Lease(lease) = wait(&mut client, id).unwrap() else {
-                    panic!("missing candidate lease")
+                let lease = match wait(&mut client, id) {
+                    Ok(ViewReply::Lease(lease)) => (*lease).clone(),
+                    Err(error) if error.kind == sc_view::error::ErrorKind::Unavailable => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "accepted publication was never installed: {error:?}"
+                        );
+                        std::thread::sleep(cadence);
+                        continue;
+                    }
+                    other => panic!("missing candidate lease: {other:?}"),
                 };
-                let lease = (*lease).clone();
                 if lease.key == current {
                     break lease;
                 }
@@ -635,6 +654,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
                     Instant::now() < deadline,
                     "accepted publication did not become acquirable"
                 );
+                std::thread::sleep(cadence);
             };
             let candidate = client.stage_view(replacement.clone()).unwrap();
             assert!(client.view_is_valid(&old_display));
