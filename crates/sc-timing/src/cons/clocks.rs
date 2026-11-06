@@ -127,6 +127,10 @@ pub struct ClockNet {
     /// a net with an ideal driver must be skipped by design-rule checks and by the cap of
     /// high-fanout nets (neither exists in the timer yet; they call `in_ideal_net`).
     pub ideal_net: BitSet,
+    /// The members of the network of the clocks the clock pre-pass times
+    /// (`prop::clock::ClockModes::members`): their nets have a wire model. Set by the timer
+    /// after the trace; empty when every clock is ideal.
+    pub propagated: BitSet,
 }
 
 impl ClockNet {
@@ -176,6 +180,13 @@ impl ClockNet {
     #[must_use]
     pub fn is_member(&self, v: VertexId) -> bool {
         self.members.contains(v)
+    }
+
+    /// Whether `v` is a member of the network of a clock the clock pre-pass times, so its
+    /// net has a wire model.
+    #[must_use]
+    pub fn is_propagated(&self, v: VertexId) -> bool {
+        self.propagated.contains(v)
     }
 
     /// Whether `v` is a member of the network that carries no data arrival: every member but
@@ -1068,6 +1079,7 @@ fn finish(
             reach,
             launches,
             ideal_net: BitSet::default(),
+            propagated: BitSet::default(),
         },
         diags,
     )

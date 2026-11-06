@@ -1,5 +1,5 @@
 //! `cts.report`: the figures of the record, per tree. Computed per tree in parallel, in tree
-//! order. Latency and skew need propagated clocks in the timer and are not part of it.
+//! order. Latency and skew come from the timer and are added by `cts.report` in `sc-app`.
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::PinId;

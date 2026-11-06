@@ -291,6 +291,7 @@ fn unit(a: &mut Accounting, u: Option<&Unit>) -> Result<(), AccountingError> {
     }
     Ok(())
 }
+#[allow(clippy::too_many_lines, reason = "one arm per command")]
 fn constraints(a: &mut Accounting, c: &crate::Constraints) -> Result<(), AccountingError> {
     a.arc::<crate::Constraints>()?;
     strings(a, &c.files)?;
@@ -366,6 +367,7 @@ fn constraints(a: &mut Accounting, c: &crate::Constraints) -> Result<(), Account
             Cmd::SetLoad { objects, .. }
             | Cmd::SetIdealNetwork { objects, .. }
             | Cmd::SetCaseAnalysis { objects, .. }
+            | Cmd::SetPropagatedClock { objects }
             | Cmd::SetMaxTransition { objects, .. }
             | Cmd::SetMaxCapacitance { objects, .. }
             | Cmd::SetMaxFanout { objects, .. } => {

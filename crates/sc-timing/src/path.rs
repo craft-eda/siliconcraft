@@ -45,7 +45,7 @@ use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::FixedScale;
 
 use crate::checks::flop::{Capture, CheckEnv, captures};
-use crate::checks::{EndKind, clock_arrival, first_edge, network_latency, source_latency};
+use crate::checks::{EndKind, first_edge};
 use crate::codes::{FEWER_PATHS, NO_OWN_CHECK};
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
@@ -140,6 +140,9 @@ pub struct LaunchInfo {
     pub ext_delay: Option<f64>,
     /// The time borrowed after the opening edge, for the data pin of a latch, in ps.
     pub borrow: Option<f64>,
+    /// Whether the clock is propagated at the start, so the network latency is the
+    /// propagated delay of the clock pre-pass.
+    pub propagated: bool,
 }
 
 /// The capture side of a path.
@@ -155,6 +158,8 @@ pub struct CaptureInfo {
     pub name: String,
     /// The library cell of a register.
     pub cell: Option<String>,
+    /// Whether the capture clock is propagated at the capture pin.
+    pub propagated: bool,
 }
 
 /// A path from a startpoint to an endpoint.
@@ -414,6 +419,7 @@ impl Timer {
             calc: calc(self.mode) as &dyn DelayCalc,
             res: &self.res,
             clk: &self.clk,
+            ct: &self.ct,
             rel: &self.rel,
             tags: &self.tags,
             vals: &self.vals,
@@ -683,7 +689,7 @@ impl Timer {
                             _ => continue,
                         };
                         for &(_, c, pol) in self.clk.pins_at(uid) {
-                            let (edge, at) = clock_arrival(&self.res, uid, c, pol, pin_edge, el);
+                            let (edge, at) = self.clocks().arrival(uid, c, pol, pin_edge, el);
                             if tag.clock != c || tag.edge != edge {
                                 continue;
                             }
@@ -737,7 +743,7 @@ impl Timer {
             if tag.from != Origin::Internal {
                 break;
             }
-            let (edge, at) = clock_arrival(&self.res, v, c, pol, rf, el);
+            let (edge, at, _) = self.clocks().start(v, c, pol, rf, el);
             if tag.clock == c && tag.edge == edge && same(at, x) {
                 return Some(Step::Start(Start::ClockData { at }));
             }
@@ -857,8 +863,10 @@ impl Timer {
             let d = &self.res.io_delays[i];
             if d.el == el && d.rf == rf && d.clock == tag.clock && io_edge(d) == tag.edge {
                 let base = first_edge(&self.res.clocks[d.clock.0 as usize], tag.edge)
-                    + source_latency(&self.res, d.clock, tag.edge, d.el)
-                    + network_latency(&self.res, None, d.clock, tag.edge, d.el);
+                    + self.clocks().source_latency(d.clock, tag.edge, d.el)
+                    + self
+                        .clocks()
+                        .network(None, d.clock, Rf::Rise, tag.edge, d.el);
                 if same(base + d.value + drive, x) {
                     return Some((i, drive));
                 }
@@ -1068,8 +1076,10 @@ impl Timer {
                 match walk.start {
                     Start::Port { index, drive } => {
                         let d = &self.res.io_delays[index];
-                        let latency = source_latency(&self.res, d.clock, tag.edge, d.el)
-                            + network_latency(&self.res, None, d.clock, tag.edge, d.el);
+                        let latency = self.clocks().source_latency(d.clock, tag.edge, d.el)
+                            + self
+                                .clocks()
+                                .network(None, d.clock, Rf::Rise, tag.edge, d.el);
                         if keep {
                             points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
                         }
@@ -1085,6 +1095,7 @@ impl Timer {
                             latency,
                             ext_delay: Some(d.value),
                             borrow: None,
+                            propagated: self.ct.prop_clock.get(d.clock.0 as usize) == Some(&true),
                         });
                     }
                     Start::Unclocked { drive } => {
@@ -1103,6 +1114,7 @@ impl Timer {
                             latency: 0.0,
                             ext_delay: None,
                             borrow: None,
+                            propagated: false,
                         });
                     }
                     Start::Launch {
@@ -1131,6 +1143,7 @@ impl Timer {
                             latency: at - clock_time,
                             ext_delay: None,
                             borrow: None,
+                            propagated: self.clocks().propagated_any(ck, tag.clock),
                         });
                     }
                     Start::Borrow {
@@ -1160,6 +1173,7 @@ impl Timer {
                             latency: opens - clock_time,
                             ext_delay: None,
                             borrow: Some(at - opens),
+                            propagated: self.ct.prop_clock.get(tag.clock.0 as usize) == Some(&true),
                         });
                     }
                     Start::ClockData { at } => {
@@ -1178,6 +1192,7 @@ impl Timer {
                             latency: at - clock_time,
                             ext_delay: None,
                             borrow: None,
+                            propagated: self.clocks().start_propagated(hop.v, tag.clock),
                         });
                     }
                 }
@@ -1236,6 +1251,10 @@ impl Timer {
                 instance_of(&end_name)
             },
             cell: self.cell_name(ep.vertex),
+            propagated: match cap.ck {
+                Some(ck) => self.clocks().propagated_any(ck, cap.clock),
+                None => self.ct.prop_clock.get(cap.clock.0 as usize) == Some(&true),
+            },
         });
         let slack = match el {
             El::Late => required - arrival,

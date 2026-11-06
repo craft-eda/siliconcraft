@@ -212,17 +212,45 @@ impl Timer {
         self.pending.fwd = remap(&self.pending.fwd);
         self.pending.bwd = remap(&self.pending.bwd);
 
-        // The clock network.
-        for list in [
-            &mut self.clk.pins,
-            &mut self.clk.starts,
-            &mut self.clk.reach,
-        ] {
+        // The clock network, and the propagated clock values that follow the order of its
+        // entries.
+        for p in &mut self.clk.pins {
+            p.0 = vid(new_of, p.0);
+        }
+        self.clk.pins.sort_unstable();
+        let order = |list: &mut Vec<(VertexId, crate::types::ClockId, crate::types::Rf)>| {
             for p in list.iter_mut() {
                 p.0 = vid(new_of, p.0);
             }
-            list.sort_unstable();
+            let mut idx: Vec<usize> = (0..list.len()).collect();
+            idx.sort_unstable_by_key(|&i| list[i]);
+            *list = idx.iter().map(|&i| list[i]).collect();
+            idx
+        };
+        let reach = order(&mut self.clk.reach);
+        let starts = order(&mut self.clk.starts);
+        let ct = &mut self.ct;
+        let take = |v: &mut Vec<_>, idx: &[usize]| {
+            if !v.is_empty() {
+                *v = idx.iter().map(|&i| v[i]).collect();
+            }
+        };
+        take(&mut ct.lat, &reach);
+        take(&mut ct.slew, &reach);
+        take(&mut ct.st_lat, &starts);
+        take(&mut ct.st_slew, &starts);
+        if !ct.prop.is_empty() {
+            ct.prop = reach.iter().map(|&i| ct.prop[i]).collect();
         }
+        if !ct.st_prop.is_empty() {
+            ct.st_prop = starts.iter().map(|&i| ct.st_prop[i]).collect();
+        }
+        ct.found = rekey(std::mem::take(&mut ct.found), new_of);
+        for v in &mut self.modes.pins {
+            *v = vid(new_of, *v);
+        }
+        self.modes.pins.sort_unstable();
+        self.clk.propagated = permute_bits(&self.clk.propagated, old_of);
         self.clk.members = permute_bits(&self.clk.members, old_of);
         self.clk.launches = permute_bits(&self.clk.launches, old_of);
         self.clk.ideal_net = permute_bits(&self.clk.ideal_net, old_of);
@@ -278,6 +306,9 @@ impl Timer {
         }
         for l in &mut res.latency {
             target(&mut l.target, new_of);
+        }
+        for t in &mut res.propagated {
+            target(t, new_of);
         }
         for i in &mut res.ideal {
             i.vertex = vid(new_of, i.vertex);

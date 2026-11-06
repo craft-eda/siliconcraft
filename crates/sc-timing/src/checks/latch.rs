@@ -47,7 +47,7 @@
 use std::collections::BTreeMap;
 
 use super::flop::{CheckEnv, CheckLabel, captures};
-use super::{Endpoint, clock_arrival, first_edge};
+use super::{Endpoint, first_edge};
 use sc_db::library::ArcKind as LibArcKind;
 
 use crate::graph::{ArcKind, Graph, NONE, Values};
@@ -207,9 +207,8 @@ pub fn initial(env: &CheckEnv<'_>, latches: &[Latch], endpoints: &[Endpoint]) ->
             let ck = VertexId(env.graph.arcs.from[arc.0 as usize]);
             for &(_, clock, pol) in env.clk.pins_at(ck) {
                 let open_pin = close_pin.flip();
-                let opens =
-                    El::ALL.map(|el| clock_arrival(env.res, ck, clock, pol, open_pin, el).1);
-                let open_edge = clock_arrival(env.res, ck, clock, pol, open_pin, El::Early).0;
+                let opens = El::ALL.map(|el| env.clocks().arrival(ck, clock, pol, open_pin, el).1);
+                let open_edge = env.clocks().arrival(ck, clock, pol, open_pin, El::Early).0;
                 let i = leave_of(&mut tags, out_tag(clock, open_edge), opens);
                 for rf in Rf::ALL {
                     merge(
@@ -273,7 +272,7 @@ fn seed(env: &CheckEnv<'_>, ep: &Endpoint) -> Option<Seed> {
             } else {
                 Rf::Fall
             };
-            let opens = El::ALL.map(|el| clock_arrival(env.res, ck, c.clock, pol, open_pin, el).1);
+            let opens = El::ALL.map(|el| env.clocks().arrival(ck, c.clock, pol, open_pin, el).1);
             let i = leave_of(&mut tags, out_tag(c.clock, open_edge), opens);
             if setup {
                 let end = c.window_end.map_or(f64::NAN, |w| w - shift);

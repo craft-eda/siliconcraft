@@ -260,6 +260,8 @@ pub struct Resolved {
     pub uncertainty: Uncertainty,
     /// The clock latencies.
     pub latency: Vec<Latency>,
+    /// The objects of `set_propagated_clock`, clocks and pins, in command order.
+    pub propagated: Vec<Target>,
     /// The clock groups, in command order.
     pub groups: Vec<ClockGroups>,
     /// The sources of the ideal networks, in command order.
@@ -558,6 +560,7 @@ impl Resolved {
             out_load,
             uncertainty,
             latency,
+            propagated,
             groups,
             ideal,
             drc,
@@ -788,6 +791,7 @@ impl Cx<'_> {
                 no_propagate,
                 objects,
             } => self.ideal_network(k, r, *no_propagate, objects),
+            Cmd::SetPropagatedClock { objects } => self.propagated_clock(k, r, objects),
             // Applied before the walk, by `case_analysis`: it changes the graph.
             Cmd::SetCaseAnalysis { value, objects } => {
                 if self.only_case {
@@ -859,6 +863,23 @@ impl Cx<'_> {
     }
 
     /// The target of a latency or an uncertainty: a clock, or the vertex of a pin or port.
+    /// `set_propagated_clock`: the clocks, ports and pins whose clocks are propagated.
+    fn propagated_clock(&mut self, k: &Constraint, r: &mut Resolved, objects: &[ObjSpec]) {
+        let Some(targets) = self.object_list(
+            objects,
+            k.file,
+            "set_propagated_clock object list",
+            &[&[Want::Clock, Want::Port, Want::Pin]],
+        ) else {
+            return;
+        };
+        for t in targets {
+            if let Some(target) = self.target_of(t, k) {
+                r.propagated.push(target);
+            }
+        }
+    }
+
     fn target_of(&mut self, o: Obj, k: &Constraint) -> Option<Target> {
         match o {
             Obj::Clock(c) => Some(Target::Clock(c)),

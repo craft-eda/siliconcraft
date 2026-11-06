@@ -106,8 +106,8 @@ pub fn key_of(graph: &Graph, n: u32) -> NetId {
     NetId::new(graph.nets.name_id[n as usize])
 }
 
-/// Whether net `n` has a wire model: a driver and a sink, not a net of the clock network or an
-/// ideal data net, not a capped high-fanout net and not a constant net (a tied net or a tie
+/// Whether net `n` has a wire model: a driver and a sink, not a net of the ideal clock network
+/// (a net of a clock the clock pre-pass times has one) or an ideal data net, not a capped high-fanout net and not a constant net (a tied net or a tie
 /// cell output: its net arcs are disabled and the design-rule check skips the net, so nothing
 /// behind it reads the model; a driver with enabled cell arcs is timed with the pin load).
 #[must_use]
@@ -120,7 +120,7 @@ fn routed(graph: &Graph, clk: &ClockNet, hfn: Option<&crate::hfn::Hfn>, n: u32) 
     let driver = graph.nets.driver[n as usize];
     !(driver == NONE
         || graph.nets.sinks.row(n as usize).is_empty()
-        || clk.is_ideal(VertexId(driver))
+        || (clk.is_ideal(VertexId(driver)) && !clk.is_propagated(VertexId(driver)))
         || clk.in_ideal_net(VertexId(driver))
         || hfn.is_some_and(|h| h.caps(graph, clk, n as usize)))
 }

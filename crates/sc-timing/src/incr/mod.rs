@@ -155,6 +155,9 @@ pub struct IncrStats {
     /// Incremental updates that ran a full update of the values because the tags of a vertex
     /// changed, or their IDs left the order a full update gives them.
     pub tag_changes: u64,
+    /// Syncs that changed a net of the network of a propagated clock and so made the values
+    /// stale: the next read runs a full update, the clock pre-pass included.
+    pub clock_updates: u64,
     /// Vertices the forward propagation computed.
     pub forward: u64,
     /// Endpoints whose check was computed.
@@ -901,6 +904,7 @@ impl Timer {
                 calc: calc(self.mode) as &dyn DelayCalc,
                 res: &self.res,
                 clk: &self.clk,
+                ct: &self.ct,
                 rel: &self.rel,
                 tags: &self.tags,
                 vals: &self.vals,
@@ -1214,8 +1218,14 @@ impl Timer {
             );
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
-            // clock arrival whatever the net: nothing on it changes.
+            // clock arrival whatever the net: nothing on it changes. A net of the network of a
+            // propagated clock changes the clock arrivals behind it: the values are stale and
+            // the next read runs a full update, the clock pre-pass included.
             if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
+                if self.clk.is_propagated(VertexId(driver)) && !self.stale {
+                    self.stale = true;
+                    self.stats.clock_updates += 1;
+                }
                 continue;
             }
             if driver != NONE {

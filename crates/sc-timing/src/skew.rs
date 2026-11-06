@@ -1,0 +1,481 @@
+//! Clock latency and skew queries: `Timer::clock_latency` and `Timer::clock_skew`.
+//!
+//! The latency of a clock at a clock pin is its source latency plus its network latency: the
+//! propagated delay of the clock pre-pass for a propagated clock, the latency of the
+//! constraints for an ideal one (`prop::clock::ClockView`). The sinks are the clock pins of
+//! registers and latches (the pins a clock-to-output arc starts from), and the clock pins of
+//! clock gates, marked apart.
+//!
+//! Global skew is the largest minus the smallest latency over the register sinks of a clock
+//! (BC09 section 2.6, p. 30), per edge at the pin: the late latency for the largest, the
+//! early one for the smallest.
+//!
+//! The skew of a launch and capture pair is the definition of the reference timer's clock skew
+//! report: for setup, the late latency of the launch clock pin at its active edge, plus the
+//! setup uncertainty of the check, minus the early latency of the capture clock pin at the
+//! edge of the check; for hold, the early launch latency, minus the hold uncertainty, minus
+//! the late capture latency. The pairs are every register (or latch) clock pin and every
+//! clock pin of a setup or hold check that a data path from its output reaches through nets
+//! and combinational arcs, both of the same clock; the worst pair has the largest skew in
+//! magnitude. No common path pessimism is removed (one scenario, no derates).
+//!
+//! The pairs come from one forward pass over the levels of the graph: each vertex keeps, per
+//! clock and launch edge, the largest and smallest launch latency that reaches it (late and
+//! early) and the launch pin of each, merged from its fan-in in parallel per level. Ties go to
+//! the launch pin first in `Graph::key` order, and the worst pair over the endpoints to the
+//! pair first in that order, so the answer is the same at any thread count. Memory: one list
+//! per vertex of the data cones of the registers, 80 bytes per clock and launch edge that
+//! reaches it, freed after the query.
+
+#![allow(
+    clippy::float_cmp,
+    reason = "exact ties of latencies and skews go to the pin first by key"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_db::constraints::SetupHold;
+use sc_db::library::ArcKind as LibArcKind;
+use sc_kernel::{Job, for_chunks_mut};
+
+use crate::checks::uncertainty;
+use crate::delay::ArcModel;
+use crate::graph::{ArcKind, NONE};
+use crate::timer::Timer;
+use crate::types::{ClockId, El, Rf, VertexId};
+
+/// What a clock pin is, for the latency queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkKind {
+    /// The clock pin of a register or latch: a clock-to-output arc starts there.
+    Register,
+    /// Any other clock pin with a check: the clock pin of a clock gate.
+    Gate,
+}
+
+/// The latency of one clock at one clock pin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SinkLatency {
+    /// The clock pin.
+    pub pin: VertexId,
+    /// The clock.
+    pub clock: ClockId,
+    /// The polarity of the clock at the pin: `Fall` when the network inverts it.
+    pub pol: Rf,
+    /// What the pin is.
+    pub kind: SinkKind,
+    /// Whether the clock is propagated at the pin.
+    pub propagated: bool,
+    /// The source latency `[el][edge at the pin]`, in ps (for the source edge that makes the
+    /// pin edge).
+    pub source: [[f64; 2]; 2],
+    /// The network latency `[el][edge at the pin]`, in ps: the propagated delay, or the latency
+    /// of the constraints of an ideal clock.
+    pub network: [[f64; 2]; 2],
+    /// The slew of the clock at the pin `[el][edge]`, in ps; 0 for an ideal clock.
+    pub slew: [[f64; 2]; 2],
+}
+
+impl SinkLatency {
+    /// The latency, source plus network, for `el` and edge `rf` at the pin.
+    #[must_use]
+    pub fn latency(&self, el: El, rf: Rf) -> f64 {
+        self.source[el.idx()][rf.idx()] + self.network[el.idx()][rf.idx()]
+    }
+}
+
+/// The smallest or largest latency of a clock and the pin that has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extreme {
+    /// The latency in ps.
+    pub latency: f64,
+    /// The clock pin.
+    pub pin: VertexId,
+}
+
+/// The global skew of one clock for one edge at the pins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlobalSkew {
+    /// The smallest early latency.
+    pub min: Extreme,
+    /// The largest late latency.
+    pub max: Extreme,
+}
+
+impl GlobalSkew {
+    /// The largest minus the smallest latency.
+    #[must_use]
+    pub fn skew(&self) -> f64 {
+        self.max.latency - self.min.latency
+    }
+}
+
+/// The skew of one launch and capture pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairSkew {
+    /// The launch clock pin and its active edge.
+    pub launch: (VertexId, Rf),
+    /// The capture clock pin and the edge of its check.
+    pub capture: (VertexId, Rf),
+    /// The launch latency (late for setup, early for hold).
+    pub launch_latency: f64,
+    /// The capture latency (early for setup, late for hold).
+    pub capture_latency: f64,
+    /// What the clock uncertainty adds: the setup uncertainty, or minus the hold uncertainty.
+    pub uncertainty: f64,
+    /// `launch_latency + uncertainty - capture_latency`.
+    pub skew: f64,
+}
+
+/// The skew of one clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClockSkew {
+    /// The clock.
+    pub clock: ClockId,
+    /// The global skew over the register sinks for each edge at the pins; `None` when no
+    /// register sink sees that edge.
+    pub global: [Option<GlobalSkew>; 2],
+    /// The worst setup pair (`El::Late`) and the worst hold pair (`El::Early`), by `El` index;
+    /// `None` when no data path joins two registers of the clock.
+    pub worst: [Option<PairSkew>; 2],
+}
+
+/// One bound of the pass: a latency and the launch pin that has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bound {
+    lat: f64,
+    pin: u32,
+}
+
+/// What reaches a vertex from the launches of one clock and launch edge: for each `El`, the
+/// largest and the smallest launch latency.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reach {
+    clock: ClockId,
+    /// The edge at the launch clock pin.
+    pin_rf: Rf,
+    /// The edge at the clock source.
+    edge: Rf,
+    /// `[el][0 = max, 1 = min]`.
+    b: [[Bound; 2]; 2],
+}
+
+impl Timer {
+    fn is_launch_pin(&self, v: VertexId) -> Option<Vec<(Rf, u32)>> {
+        let g = &self.graph;
+        let mut out = Vec::new();
+        for &a in g.fanout.row(v.0 as usize) {
+            let ai = a.0 as usize;
+            if g.arcs.disabled[ai] || !g.arcs.cut[ai] {
+                continue;
+            }
+            let ArcKind::Cell(m) = g.arcs.kind[ai] else {
+                continue;
+            };
+            let ArcModel::Lib(la) = g.models[m as usize] else {
+                continue;
+            };
+            let rf = match self.lib.arcs[la as usize].kind {
+                LibArcKind::RisingEdge => Rf::Rise,
+                LibArcKind::FallingEdge => Rf::Fall,
+                _ => continue,
+            };
+            out.push((rf, g.arcs.to[ai]));
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// The latency of every clock at every clock pin of a register, latch or clock gate, in
+    /// the order of the pins of the clock network (vertex, clock, polarity). The timer is
+    /// brought up to date as far as arrivals go (`Timer::forward_ready`).
+    ///
+    /// # Errors
+    /// The errors of the update.
+    pub fn clock_latency(&mut self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
+        self.forward_ready(job)?;
+        let cv = self.clocks();
+        let mut out = Vec::with_capacity(self.clk.pins.len());
+        for &(v, c, pol) in &self.clk.pins {
+            let kind = if self.is_launch_pin(v).is_some() {
+                SinkKind::Register
+            } else {
+                SinkKind::Gate
+            };
+            let mut s = SinkLatency {
+                pin: v,
+                clock: c,
+                pol,
+                kind,
+                propagated: cv.propagated(v, c, pol),
+                source: [[0.0; 2]; 2],
+                network: [[0.0; 2]; 2],
+                slew: [[0.0; 2]; 2],
+            };
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    let edge = if pol == Rf::Rise { rf } else { rf.flip() };
+                    s.source[el.idx()][rf.idx()] = cv.source_latency(c, edge, el);
+                    s.network[el.idx()][rf.idx()] = cv.network(Some(v), c, pol, rf, el);
+                    s.slew[el.idx()][rf.idx()] = cv.clock_slew(v, el, rf).0;
+                }
+            }
+            out.push(s);
+        }
+        Ok(out)
+    }
+
+    /// The global skew and the worst launch and capture pair of every clock, in clock order
+    /// (see the module comment).
+    ///
+    /// # Errors
+    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
+    pub fn clock_skew(&mut self, job: &Job) -> Result<Vec<ClockSkew>, Diagnostic> {
+        let sinks = self.clock_latency(job)?;
+        let nc = self.res.clocks.len();
+        let mut out: Vec<ClockSkew> = (0..nc)
+            .map(|c| ClockSkew {
+                clock: ClockId(u32::try_from(c).unwrap_or(NONE)),
+                global: [None, None],
+                worst: [None, None],
+            })
+            .collect();
+        // Global skew over the register sinks of each clock.
+        for (c, o) in out.iter_mut().enumerate() {
+            let mine: Vec<&SinkLatency> = sinks
+                .iter()
+                .filter(|s| s.clock.0 as usize == c && s.kind == SinkKind::Register)
+                .collect();
+            o.global = self.global_skew(&mine);
+        }
+        let reach = self.launch_reach(job)?;
+        let cv = self.clocks();
+        let g = &self.graph;
+        let key = |v: u32| g.key(v);
+        for e in &self.endpoints {
+            let at = &reach[e.vertex.0 as usize];
+            if at.is_empty() {
+                continue;
+            }
+            for &arc in &e.check {
+                let ArcKind::Check(m) = g.arcs.kind[arc.0 as usize] else {
+                    continue;
+                };
+                let ArcModel::Lib(la) = g.models[m as usize] else {
+                    continue;
+                };
+                let (el, tgt_rf) = match self.lib.arcs[la as usize].kind {
+                    LibArcKind::SetupRising => (El::Late, Rf::Rise),
+                    LibArcKind::SetupFalling => (El::Late, Rf::Fall),
+                    LibArcKind::HoldRising => (El::Early, Rf::Rise),
+                    LibArcKind::HoldFalling => (El::Early, Rf::Fall),
+                    _ => continue,
+                };
+                let tgt = VertexId(g.arcs.from[arc.0 as usize]);
+                for &(_, c, pol) in self.clk.pins_at(tgt) {
+                    let cap_edge = if pol == Rf::Rise {
+                        tgt_rf
+                    } else {
+                        tgt_rf.flip()
+                    };
+                    // Setup: early capture latency; hold: late.
+                    let tgt_el = match el {
+                        El::Late => El::Early,
+                        El::Early => El::Late,
+                    };
+                    let tgt_lat = cv.source_latency(c, cap_edge, tgt_el)
+                        + cv.network(Some(tgt), c, pol, tgt_rf, tgt_el);
+                    for r in at.iter().filter(|r| r.clock == c) {
+                        let sh = match el {
+                            El::Late => SetupHold::Setup,
+                            El::Early => SetupHold::Hold,
+                        };
+                        let u = uncertainty(&self.res, (c, r.edge), (c, cap_edge), Some(tgt), sh);
+                        let unc = match el {
+                            El::Late => u,
+                            El::Early => -u,
+                        };
+                        for b in r.b[el.idx()] {
+                            let skew = b.lat + unc - tgt_lat;
+                            if !skew.is_finite() {
+                                continue;
+                            }
+                            let cand = PairSkew {
+                                launch: (VertexId(b.pin), r.pin_rf),
+                                capture: (tgt, tgt_rf),
+                                launch_latency: b.lat,
+                                capture_latency: tgt_lat,
+                                uncertainty: unc,
+                                skew,
+                            };
+                            let slot = &mut out[c.0 as usize].worst[el.idx()];
+                            let better = slot.is_none_or(|w| {
+                                cand.skew.abs() > w.skew.abs()
+                                    || (cand.skew.abs() == w.skew.abs()
+                                        && (key(cand.launch.0.0), key(cand.capture.0.0))
+                                            < (key(w.launch.0.0), key(w.capture.0.0)))
+                            });
+                            if better {
+                                *slot = Some(cand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The global skew over `sinks` (latencies of `Timer::clock_latency`), per edge at the
+    /// pins: the smallest early and the largest late latency, ties to the pin first by
+    /// `Graph::key`. `None` for an edge no sink has a finite latency for.
+    #[must_use]
+    pub fn global_skew(&self, sinks: &[&SinkLatency]) -> [Option<GlobalSkew>; 2] {
+        let g = &self.graph;
+        let key = |v: u32| g.key(v);
+        let mut out = [None, None];
+        for s in sinks {
+            for rf in Rf::ALL {
+                let (lo, hi) = (s.latency(El::Early, rf), s.latency(El::Late, rf));
+                if !(lo.is_finite() && hi.is_finite()) {
+                    continue;
+                }
+                let gs: &mut Option<GlobalSkew> = &mut out[rf.idx()];
+                let pick = |cur: Extreme, x: f64, smaller: bool| {
+                    let better = if smaller {
+                        x < cur.latency
+                    } else {
+                        x > cur.latency
+                    };
+                    if better || (x == cur.latency && key(s.pin.0) < key(cur.pin.0)) {
+                        Extreme {
+                            latency: x,
+                            pin: s.pin,
+                        }
+                    } else {
+                        cur
+                    }
+                };
+                *gs = Some(match *gs {
+                    None => GlobalSkew {
+                        min: Extreme {
+                            latency: lo,
+                            pin: s.pin,
+                        },
+                        max: Extreme {
+                            latency: hi,
+                            pin: s.pin,
+                        },
+                    },
+                    Some(x) => GlobalSkew {
+                        min: pick(x.min, lo, true),
+                        max: pick(x.max, hi, false),
+                    },
+                });
+            }
+        }
+        out
+    }
+
+    /// The forward pass of the pairs: per vertex, what reaches it from the launch pins.
+    fn launch_reach(&self, job: &Job) -> Result<Vec<Vec<Reach>>, Diagnostic> {
+        let g = &self.graph;
+        let cv = self.clocks();
+        let nv = g.vertices();
+        let mut reach: Vec<Vec<Reach>> = vec![Vec::new(); nv];
+        // The seeds: the outputs of the launch arcs, with the latency of their clock pins.
+        let mut seeds: Vec<(u32, Reach)> = Vec::new();
+        for &(v, c, pol) in &self.clk.pins {
+            let Some(outs) = self.is_launch_pin(v) else {
+                continue;
+            };
+            for (pin_rf, q) in outs {
+                let edge = if pol == Rf::Rise {
+                    pin_rf
+                } else {
+                    pin_rf.flip()
+                };
+                let lat =
+                    |el| cv.source_latency(c, edge, el) + cv.network(Some(v), c, pol, pin_rf, el);
+                let b = El::ALL.map(|el| {
+                    let x = Bound {
+                        lat: lat(el),
+                        pin: v.0,
+                    };
+                    [x, x]
+                });
+                seeds.push((
+                    q,
+                    Reach {
+                        clock: c,
+                        pin_rf,
+                        edge,
+                        b,
+                    },
+                ));
+            }
+        }
+        seeds.sort_by_key(|s| key_of(g, s.0));
+        for (q, r) in seeds {
+            merge(g, &mut reach[q as usize], &r);
+        }
+        let grain = self.grain;
+        for l in 0..g.levels() {
+            let verts = g.level_verts(l);
+            job.charge(verts.len() as u64)?;
+            let mut outs: Vec<Vec<Reach>> = vec![Vec::new(); verts.len()];
+            {
+                let reach_ref = &reach;
+                for_chunks_mut(&mut outs, grain, |start, chunk| {
+                    for (k, o) in chunk.iter_mut().enumerate() {
+                        let v = verts[start + k] as usize;
+                        let mut acc = reach_ref[v].clone();
+                        for &a in g.fanin.row(v) {
+                            let ai = a.0 as usize;
+                            if g.arcs.disabled[ai] || g.arcs.cut[ai] {
+                                continue;
+                            }
+                            if matches!(g.arcs.kind[ai], ArcKind::Check(_)) {
+                                continue;
+                            }
+                            for r in &reach_ref[g.arcs.from[ai] as usize] {
+                                merge(g, &mut acc, r);
+                            }
+                        }
+                        *o = acc;
+                    }
+                });
+            }
+            for (k, o) in outs.into_iter().enumerate() {
+                reach[verts[k] as usize] = o;
+            }
+        }
+        Ok(reach)
+    }
+}
+
+fn key_of(g: &crate::graph::Graph, v: u32) -> (u32, crate::source::SrcPin) {
+    g.key(v)
+}
+
+/// Merges `r` into the list `acc`: per clock and launch edge, the largest and the smallest
+/// latency of each `El`, ties to the launch pin first by `Graph::key`.
+fn merge(g: &crate::graph::Graph, acc: &mut Vec<Reach>, r: &Reach) {
+    let Some(x) = acc
+        .iter_mut()
+        .find(|x| x.clock == r.clock && x.pin_rf == r.pin_rf && x.edge == r.edge)
+    else {
+        acc.push(*r);
+        return;
+    };
+    for el in El::ALL {
+        let (mine, theirs) = (&mut x.b[el.idx()], r.b[el.idx()]);
+        let earlier = |a: &Bound, b: &Bound| key_of(g, a.pin) < key_of(g, b.pin);
+        let max = theirs[0];
+        if max.lat > mine[0].lat || (max.lat == mine[0].lat && earlier(&max, &mine[0])) {
+            mine[0] = max;
+        }
+        let min = theirs[1];
+        if min.lat < mine[1].lat || (min.lat == mine[1].lat && earlier(&min, &mine[1])) {
+            mine[1] = min;
+        }
+    }
+}

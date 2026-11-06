@@ -17,6 +17,7 @@
 //! - `incr`: [`Timer::sync`], the lazy incremental update from the change log of the database.
 //! - `path`: paths, endpoint summaries and cones of a [`Timer`].
 //! - `report`: text views of paths and summaries.
+//! - `skew`: the clock latency and skew queries.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
 
@@ -37,6 +38,7 @@ pub mod para;
 pub mod path;
 pub mod prop;
 pub mod report;
+pub mod skew;
 pub mod source;
 pub mod stage;
 #[cfg(test)]

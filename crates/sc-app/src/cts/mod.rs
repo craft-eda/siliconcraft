@@ -286,6 +286,9 @@ pub struct TreeOut {
     pub steiner_wire_dbu: i64,
     /// The library area of the repeaters in um^2.
     pub repeater_area_um2: f64,
+    /// The latency of each clock of the tree over the register sinks of the tree, from the
+    /// latencies of `timing.clock_latency`; empty when the timer is not available (`CTR0303`).
+    pub latency: Vec<TreeLatency>,
 }
 
 /// The Steiner wire of the nets of `t` and the area of its repeaters.
@@ -325,6 +328,101 @@ fn tree_extra(
     (wire, area)
 }
 
+/// The latency of one clock over the sinks of one tree.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TreeLatency {
+    /// The clock.
+    pub clock: String,
+    /// Whether the clock is propagated at every sink of the tree.
+    pub propagated: bool,
+    /// The register sinks of the tree the clock reaches.
+    pub sinks: u64,
+    /// The smallest and largest latency and their difference for the rising edge at the
+    /// pins; `null` when no sink has one.
+    pub rise: Option<crate::timing::clocks::GlobalOut>,
+    /// The same for the falling edge at the pins.
+    pub fall: Option<crate::timing::clocks::GlobalOut>,
+}
+
+/// The latency of the clocks of each tree of `rec` over its sinks, by the timer of the
+/// committed design; `None`, with the note `CTR0303`, when the design has no constraints or
+/// the timer cannot be built.
+fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLatency>>> {
+    let snap = ctx.db.snapshot();
+    if snap.design.constraints.cmds.is_empty() {
+        ctx.env.emit(Diagnostic::new(
+            sc_ctree::codes::NO_LATENCY,
+            "the report gives no latency or skew: the design has no constraints",
+        ));
+        return None;
+    }
+    let mut t = match crate::timing::timer(ctx) {
+        Ok(t) => t,
+        Err(e) => {
+            ctx.env.emit(Diagnostic::new(
+                sc_ctree::codes::NO_LATENCY,
+                format!(
+                    "the report gives no latency or skew: the timer cannot be built: {}: {}",
+                    e.code().as_str(),
+                    e.message
+                ),
+            ));
+            return None;
+        }
+    };
+    let sinks = match t.clock_latency(&ctx.env.job) {
+        Ok(s) => s,
+        Err(e) => {
+            ctx.env.emit(Diagnostic::new(
+                sc_ctree::codes::NO_LATENCY,
+                format!(
+                    "the report gives no latency or skew: the timer cannot be updated: {}: {}",
+                    e.code().as_str(),
+                    e.message
+                ),
+            ));
+            return None;
+        }
+    };
+    let d = &snap.design;
+    let mut out = Vec::with_capacity(rec.trees().len());
+    for tree in rec.trees() {
+        let mut pins: Vec<sc_timing::VertexId> = (0..tree.len())
+            .filter(|&i| tree.role(i) == sc_ctree::record::Role::Sink)
+            .filter_map(|i| t.vertex(&sc_ctree::netlist::obj_name(d, tree.obj(i))))
+            .collect();
+        pins.sort_unstable();
+        let mut per = Vec::new();
+        for name in &tree.meta().clocks {
+            let Ok(c) = crate::timing::clocks::clock_of(&t, name) else {
+                continue;
+            };
+            let mine: Vec<&sc_timing::skew::SinkLatency> = sinks
+                .iter()
+                .filter(|s| {
+                    s.clock == c
+                        && s.kind == sc_timing::skew::SinkKind::Register
+                        && pins.binary_search(&s.pin).is_ok()
+                })
+                .collect();
+            let g = t.global_skew(&mine);
+            per.push(TreeLatency {
+                clock: name.clone(),
+                propagated: !mine.is_empty() && mine.iter().all(|s| s.propagated),
+                sinks: mine.len() as u64,
+                rise: g[0]
+                    .as_ref()
+                    .map(|x| crate::timing::clocks::global_out(&t, x)),
+                fall: g[1]
+                    .as_ref()
+                    .map(|x| crate::timing::clocks::global_out(&t, x)),
+            });
+        }
+        out.push(per);
+    }
+    Some(out)
+}
+
 /// The output of `cts.report`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReportOut {
@@ -344,17 +442,18 @@ impl Command<Ctx> for ReportCmd {
             "Report the clock trees of the record",
             CommandKind::Query,
             Stability::Experimental,
-            &[],
+            &["timing", "wire", "kernel.backend.sta"],
             &[],
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            Latency and skew need propagated clocks in the timer, which times ideal clocks only; the note `CTR0303` says so. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. Without constraints, or when the timer cannot be built, the report has no latency and the note `CTR0303` says why. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
-        .with_see_also(&["cts.adopt", "cts.remove"])
+        .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
         .with_diagnostics(&["CTR0201", "CTR0303"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
+        .with_optional_phases(&["build", "update"])
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
     }
 
@@ -365,10 +464,9 @@ impl Command<Ctx> for ReportCmd {
             .unwrap_or_default();
         let reps = sc_ctree::report::report(&snap.design, &rec)?;
         ctx.env.job.charge(rec.node_count())?;
-        ctx.env.emit(Diagnostic::new(
-            sc_ctree::codes::NO_LATENCY,
-            "the report gives no latency or skew: the timer times ideal clocks only",
-        ));
+        let mut latency = tree_latency(ctx, &rec)
+            .unwrap_or_else(|| reps.iter().map(|_| Vec::new()).collect())
+            .into_iter();
         let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);
         let sinks: u64 = reps.iter().map(|r| r.sinks).sum();
         let wire: i64 = reps.iter().map(|r| r.wire_dbu).sum();
@@ -406,6 +504,7 @@ impl Command<Ctx> for ReportCmd {
                     min_path_dbu: r.min_path_dbu,
                     steiner_wire_dbu,
                     repeater_area_um2,
+                    latency: latency.next().unwrap_or_default(),
                 })
                 .collect(),
         })

@@ -55,7 +55,7 @@ use sc_db::library::{ArcKind as LibArcKind, Sense};
 use sc_kernel::Job;
 
 use crate::checks::flop::required_at;
-use crate::codes::{MOVE_NO_DATAPATH, MOVE_SHAPE, MOVE_TAGS, MOVE_UNUSABLE};
+use crate::codes::{MOVE_NO_DATAPATH, MOVE_PROPAGATED_CLOCK, MOVE_SHAPE, MOVE_TAGS, MOVE_UNUSABLE};
 use crate::delay::{ArcModel, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
@@ -480,6 +480,7 @@ impl Timer {
         if old == to {
             return Ok(None);
         }
+        self.refuse_propagated(&verts, &name())?;
         let (o, n) = (
             self.lib.cells[old.raw() as usize].arcs.start,
             self.lib.cells[to.raw() as usize].arcs.start,
@@ -540,6 +541,30 @@ impl Timer {
         Ok(Some((seeds, ends)))
     }
 
+    /// `TIM0611` when a pin of `verts` (the pins of instance `inst`) is on a net that a member
+    /// of the network of a propagated clock drives: the cone does not run the clock pre-pass,
+    /// so it cannot give the effect of the move.
+    fn refuse_propagated(&self, verts: &[u32], inst: &str) -> Result<(), Diagnostic> {
+        let mut touched: BTreeSet<u32> = BTreeSet::new();
+        for &v in verts {
+            self.nets_of(v, &mut touched);
+        }
+        if let Some(&net) = touched.iter().find(|&&n| {
+            let d = self.graph.nets.driver[n as usize];
+            d != NONE && self.clk.is_propagated(VertexId(d))
+        }) {
+            return Err(Diagnostic::new(
+                MOVE_PROPAGATED_CLOCK,
+                format!(
+                    "instance `{inst}` is on net `{}` of the network of a propagated clock, \
+                     which the cone of a move does not time",
+                    self.src.names().net(self.graph.nets.name_id[net as usize])
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The buffer overlay of a [`Move::Buffer`]: the load and wire model of the net with the
     /// buffer input in place of the sinks that move, and the [`Hop`] that computes the moved
     /// sinks. The seeds are the driver, the sinks that stay and the sinks that move.
@@ -571,6 +596,12 @@ impl Timer {
         let driver = g.nets.driver[ni];
         if driver == NONE {
             return Err(bad(format!("net `{net_name}` has no driver")));
+        }
+        if self.clk.is_propagated(VertexId(driver)) {
+            return Err(Diagnostic::new(
+                MOVE_PROPAGATED_CLOCK,
+                format!("net `{net_name}` is on the network of a propagated clock"),
+            ));
         }
         if self.clk.is_ideal(VertexId(driver)) {
             return Err(bad(format!("net `{net_name}` is on the clock network")));

@@ -185,7 +185,7 @@ target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --set ru
 ```
 
 ```text out
-error[APP0602]: the stored checkpoint for step `stats` has hash 93084c45aafccb150df36013824fb529fecfb9ad7d8035d838eff209f0a20c52, expected 4acd7a0f83f544ecc7d63145da80509bc57399955db713eaff6f57e1fbd496d2: a knob, param, input file or the step path changed
+error[APP0602]: the stored checkpoint for step `stats` has hash 7879c76893a4012244172fef1f7a11e9400f8d9e4f2c88f6eb7d0558a9829da0, expected 1a1e44686b13b070080efb05823b72d705b0e855cb0f82074c49e3fb59297781: a knob, param, input file or the step path changed
 ```
 
 Nothing is written for a refused resume. Read on in [Concepts](/guide/concepts/).

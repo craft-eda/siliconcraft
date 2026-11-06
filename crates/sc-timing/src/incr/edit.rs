@@ -522,7 +522,11 @@ impl Timer {
         }
         // A fallback names its net; one of a dissolved net is found again when its
         // vertex, on a created net, is computed again.
-        for list in self.v_fallbacks.values_mut() {
+        for list in self
+            .v_fallbacks
+            .values_mut()
+            .chain(self.ct.found.values_mut().map(|f| &mut f.fallbacks))
+        {
             for x in list {
                 if let Some(&j) = map.get(x.1 as usize)
                     && j != NONE

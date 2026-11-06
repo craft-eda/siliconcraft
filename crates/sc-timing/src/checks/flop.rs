@@ -31,10 +31,7 @@
 use sc_db::constraints::{SetupHold, StartEnd};
 use sc_db::library::ArcKind as LibArcKind;
 
-use super::{
-    EndKind, Endpoint, Relation, Relations, exact, first_edge, network_latency, source_latency,
-    to_ps, uncertainty,
-};
+use super::{EndKind, Endpoint, Relation, Relations, exact, first_edge, to_ps, uncertainty};
 use crate::cons::clocks::ClockNet;
 use crate::cons::paths::Entry;
 use crate::cons::{ExcKind, Resolved, UNCLOCKED};
@@ -57,6 +54,8 @@ pub struct CheckEnv<'a> {
     pub res: &'a Resolved,
     /// The clock network.
     pub clk: &'a ClockNet,
+    /// The propagated clock values; empty when every clock is ideal.
+    pub ct: &'a crate::prop::clock::ClockTimes,
     /// The relations between clock edges.
     pub rel: &'a Relations,
     /// The tags.
@@ -65,6 +64,18 @@ pub struct CheckEnv<'a> {
     pub vals: &'a Values,
     /// The output delays of each port: the range in `res.io_delays`, by port vertex.
     pub out_delays: &'a std::collections::BTreeMap<VertexId, std::ops::Range<usize>>,
+}
+
+impl CheckEnv<'_> {
+    /// The clock side: constraints, network and propagated values.
+    #[must_use]
+    pub fn clocks(&self) -> crate::prop::clock::ClockView<'_> {
+        crate::prop::clock::ClockView {
+            res: self.res,
+            clk: self.clk,
+            ct: self.ct,
+        }
+    }
 }
 
 /// Which side a library check arc is on, and the clock edge at the pin it is taken on.
@@ -249,8 +260,8 @@ fn output_required(
         let cap_edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
         let rel = relation_of(env, launch, d.clock, cap_edge);
         let lat = |el| {
-            source_latency(env.res, d.clock, cap_edge, el)
-                + network_latency(env.res, None, d.clock, cap_edge, el)
+            env.clocks().source_latency(d.clock, cap_edge, el)
+                + env.clocks().network(None, d.clock, Rf::Rise, cap_edge, el)
         };
         let kind = match d.el {
             El::Late => SetupHold::Setup,
@@ -452,8 +463,13 @@ fn effect(
 fn borrowed(env: &CheckEnv<'_>, c: Capture, open_time: f64, arrival: f64) -> Capture {
     let (open_edge, open_pin) = (c.edge.flip(), c.pin_edge.flip());
     let ck = c.ck;
-    let latency = source_latency(env.res, c.clock, open_edge, El::Late)
-        + network_latency(env.res, ck, c.clock, open_pin, El::Late);
+    let pol = if c.pin_edge == c.edge {
+        Rf::Rise
+    } else {
+        Rf::Fall
+    };
+    let latency = env.clocks().source_latency(c.clock, open_edge, El::Late)
+        + env.clocks().network(ck, c.clock, pol, open_pin, El::Late);
     let opens = open_time + latency;
     if c.required < opens {
         return c;
@@ -526,8 +542,8 @@ fn register_required(
                 (env.rel.get(launch.clock, launch.edge, clock, cap_edge), 0.0)
             };
             let lat = |el| {
-                source_latency(env.res, clock, cap_edge, el)
-                    + network_latency(env.res, Some(ck), clock, pin_edge, el)
+                env.clocks().source_latency(clock, cap_edge, el)
+                    + env.clocks().network(Some(ck), clock, pol, pin_edge, el)
             };
             // The data slew of the side: late for setup, early for hold.
             let el = if is_setup { El::Late } else { El::Early };
@@ -548,7 +564,9 @@ fn register_required(
                 if !slew.is_finite() {
                     continue;
                 }
-                let Some(value) = env.calc.check(env.lib, rec, slew, 0.0, rf) else {
+                // The clock slew of the side at the pin: propagated, or 0 for an ideal clock.
+                let (clk_slew, _) = env.clocks().clock_slew(ck, el, pin_edge);
+                let Some(value) = env.calc.check(env.lib, rec, slew, clk_slew, rf) else {
                     continue;
                 };
                 let (shift, max) = match effect(env, launch, ep.vertex, clock, rf, kind) {

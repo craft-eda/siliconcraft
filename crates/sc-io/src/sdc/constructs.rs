@@ -30,6 +30,7 @@ pub const PARSED: &[&str] = &[
     "set_input_transition",
     "set_case_analysis",
     "set_ideal_network",
+    "set_propagated_clock",
     "set_max_transition",
     "set_max_capacitance",
     "set_max_fanout",
@@ -79,7 +80,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "stored as a constraint";
         "set_driving_cell", "set_input_transition", "set_load", "create_clock",
         "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_uncertainty",
-        "set_ideal_network", "set_case_analysis", "set_max_transition", "set_max_capacitance", "set_max_fanout",
+        "set_ideal_network", "set_propagated_clock", "set_case_analysis", "set_max_transition", "set_max_capacitance", "set_max_fanout",
         "set_input_delay", "set_output_delay", "set_false_path", "set_max_delay",
         "set_multicycle_path", "current_design", "set_units");
     Supported("top", "run by the evaluator, not stored";
@@ -92,8 +93,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "set_ideal_latency");
     Warned("top", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
         "set_ideal_transition");
-    Warned("top", "clocks stay ideal until propagation is supported (#121)";
-        "set_propagated_clock");
     Ignored("top", "a design rule limit is not checked"; "set_min_capacitance");
     Ignored("top", "path groups are not used (#126)"; "group_path");
     Error("top", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost"; "set_disable_timing");
@@ -315,8 +314,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Supported("set_output_delay argument", ""; "value", "objects");
 
-    Warned("set_propagated_clock argument", "clocks stay ideal until propagation is supported (#121)";
-        "object_list");
+    Supported("set_propagated_clock argument", ""; "object_list");
 
     Error("set_resistance", "net resistance is not applied, so wire delay could be too low";
         "-min", "-max");
@@ -544,8 +542,9 @@ mod tests {
         let row = |n| find("top", n).unwrap();
         assert_eq!(row("set_timing_derate").support, Support::Error);
         assert!(row("set_timing_derate").note.contains("#122"));
-        assert_eq!(row("set_propagated_clock").support, Support::Warned);
-        assert!(row("set_propagated_clock").note.contains("#121"));
+        assert_eq!(row("set_propagated_clock").support, Support::Supported);
+        assert_eq!(row("set_clock_transition").support, Support::Warned);
+        assert!(row("set_clock_transition").note.contains("#150"));
         for cmd in ["foreach", "proc", "source"] {
             let row = find("top", cmd).unwrap();
             assert_eq!(row.support, Support::Error, "{cmd}");
@@ -566,6 +565,7 @@ mod tests {
                     "set_units"
                         | "current_design"
                         | "set_ideal_network"
+                        | "set_propagated_clock"
                         | "set_case_analysis"
                         | "set_max_transition"
                         | "set_max_capacitance"
@@ -850,6 +850,9 @@ mod tests {
                 value: _,
                 objects: _,
             } => args("set_case_analysis", &["value", "port_or_pin_list"]),
+            Cmd::SetPropagatedClock { objects: _ } => {
+                args("set_propagated_clock", &["object_list"])
+            }
             Cmd::SetIdealNetwork {
                 no_propagate: _,
                 objects: _,
@@ -1046,6 +1049,7 @@ mod tests {
                 no_propagate: false,
                 objects: o.clone(),
             },
+            Cmd::SetPropagatedClock { objects: o.clone() },
             Cmd::SetMaxTransition {
                 value: 0.0,
                 rf: RiseFall::Both,

@@ -193,6 +193,13 @@ pub const CLOCK_FILTER_DEFINES: Code = Code::error("TIM0283");
 pub const IDEAL_NET_PROPAGATE: Code = Code::warning("TIM0284");
 /// A net of a `set_ideal_network` has no driver, so nothing is made ideal.
 pub const IDEAL_NET_NO_DRIVER: Code = Code::warning("TIM0285");
+/// A network latency of the constraints on a propagated clock or pin is ignored.
+pub const NETWORK_LATENCY_VOID: Code = Code::note("TIM0286");
+/// A source latency of the constraints on a generated clock whose master is propagated is
+/// ignored.
+pub const GEN_SOURCE_LATENCY_VOID: Code = Code::note("TIM0287");
+/// A propagated clock is defined on a pin that is not a port: slew 0 there.
+pub const PROPAGATED_PIN_SOURCE: Code = Code::note("TIM0288");
 /// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
 pub const UNCONSTRAINED: Code = Code::note("TIM0501");
 // `TIM0502` (latches timed without time borrowing) is retired and never reused: the timer
@@ -244,6 +251,8 @@ pub const MOVE_TAGS: Code = Code::error("TIM0607");
 pub const RESOLUTION_KEPT: Code = Code::error("TIM0609");
 /// `Timer::evaluate` at a placement other than the one of the timer's last build or sync.
 pub const EVAL_PLACEMENT: Code = Code::error("TIM0610");
+/// A move touches a net of the network of a propagated clock.
+pub const MOVE_PROPAGATED_CLOCK: Code = Code::error("TIM0611");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -1095,6 +1104,34 @@ pub const CODES: &[CodeInfo] = &[
                       nets. Severity: warning.",
     },
     CodeInfo {
+        code: NETWORK_LATENCY_VOID,
+        summary: "network latency of a propagated clock ignored",
+        explanation: "A propagated clock is timed through its network, and the propagated \
+                      delay takes the place of the network latency of the constraints (BC09 \
+                      section 7.2). A `set_clock_latency` without `-source` on a propagated \
+                      clock, or on a pin that only propagated clocks reach, is therefore \
+                      ignored; its source latency stays. The message names the clock or the \
+                      pin. Severity: note.",
+    },
+    CodeInfo {
+        code: GEN_SOURCE_LATENCY_VOID,
+        summary: "source latency of a generated clock with a propagated master ignored",
+        explanation: "The source latency of a generated clock models the path from the \
+                      definition of its master to its own pins (BC09 section 7.3). With a \
+                      propagated master the timer computes that path, so a `set_clock_latency \
+                      -source` on the generated clock is ignored and the segment is not \
+                      counted twice. The message names the generated clock. Severity: note.",
+    },
+    CodeInfo {
+        code: PROPAGATED_PIN_SOURCE,
+        summary: "propagated clock defined on a pin that is not a port",
+        explanation: "A propagated clock starts at its source with slew 0 at a pin that is not \
+                      a port, the slew of an ideal clock: the timer does not time the cell that \
+                      drives the pin for it. At a port the slew is that of the port (its driving \
+                      cell or input transition). The message names the clock and the pin. \
+                      Severity: note.",
+    },
+    CodeInfo {
         code: IDEAL_NET_NO_DRIVER,
         summary: "set_ideal_network names a net with no driver",
         explanation: "A net named by `set_ideal_network` has no driver pin or port, so there \
@@ -1421,6 +1458,16 @@ pub const CODES: &[CodeInfo] = &[
                       resolution on the connectivity or on a name. Severity: error.",
     },
     CodeInfo {
+        code: MOVE_PROPAGATED_CLOCK,
+        summary: "move on the network of a propagated clock",
+        explanation: "The cone of a move does not run the clock pre-pass, so it cannot give the \
+                      effect of a move on a net that a member of the network of a propagated \
+                      clock drives: a `Resize` of an instance with a pin on such a net (a clock \
+                      buffer, or a register whose clock pin loads it) or a `Buffer` on such a \
+                      net. Commit the move and read the timer instead. Nothing is changed. \
+                      Severity: error.",
+    },
+    CodeInfo {
         code: EVAL_PLACEMENT,
         summary: "move evaluated at a placement the timer is not at",
         explanation: "With a wire model (`timing.wire = steiner`), `Timer::evaluate` builds the wire models of the nets a move touches at the \
@@ -1465,17 +1512,18 @@ mod tests {
                 "TIM0223", "TIM0251", "TIM0252", "TIM0253", "TIM0254", "TIM0255", "TIM0256",
                 "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274", "TIM0275",
                 "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281", "TIM0282",
-                "TIM0283", "TIM0284", "TIM0285", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
-                "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0310", "TIM0311", "TIM0312",
-                "TIM0313", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415",
-                "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0501", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
-                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0601", "TIM0602", "TIM0603",
-                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
-                "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
-                "TIM0716", "TIM0717", "TIM0718", "TIM0719", "TIM0720"
+                "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288", "TIM0302",
+                "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309",
+                "TIM0310", "TIM0311", "TIM0312", "TIM0313", "TIM0401", "TIM0403", "TIM0404",
+                "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411",
+                "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419",
+                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
+                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
+                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
+                "TIM0609", "TIM0610", "TIM0611", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
+                "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711",
+                "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0717", "TIM0718",
+                "TIM0719", "TIM0720"
             ]
         );
     }

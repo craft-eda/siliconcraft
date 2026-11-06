@@ -46,6 +46,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
         .chain(LibSyntheticKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())
+        .chain(sc_timing::HfnKnobs::defs())
         .chain([sc_kernel::backend_knob("sta")])
     {
         ctx.env.knobs.insert(d.name, d.default);
@@ -136,7 +137,14 @@ fn adopt_report_user_data_and_remove() {
         (&json!(2), &json!(4), &json!(3))
     );
     assert_eq!((&t["owned"], &t["nets"]), (&json!(3), &json!(4)));
-    assert!(codes(&mut ctx).contains(&"CTR0303".to_owned()));
+    // Ideal clocks: every latency is that of the constraints, 0.
+    let lat = &t["latency"][0];
+    assert_eq!(
+        (&lat["clock"], &lat["propagated"], &lat["sinks"]),
+        (&json!("clk"), &json!(false), &json!(4))
+    );
+    assert_eq!(lat["rise"]["skew"], json!(0.0));
+    assert!(!codes(&mut ctx).contains(&"CTR0303".to_owned()));
 
     let u = run(
         &reg,
@@ -197,4 +205,68 @@ fn adopt_report_user_data_and_remove() {
     let out = run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
     assert_eq!(out["repeaters"], 0);
     assert_eq!(out["sinks"], 4);
+}
+
+/// With propagated clocks `cts.report` gives the latencies of `timing.clock_latency` and the
+/// global skew of `timing.clock_skew`; when the timer cannot be built it says so with
+/// `CTR0303` and the error of the timer.
+#[test]
+fn the_report_gives_the_latency_of_the_timing_queries() {
+    use sc_api::knob::KnobValue;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        KnobValue::Str("propagated".to_owned()),
+    );
+    let rep = run(&reg, "cts.report", &mut ctx, json!({})).unwrap();
+    let l = &rep["trees"][0]["latency"][0];
+    assert_eq!((&l["propagated"], &l["sinks"]), (&json!(true), &json!(4)));
+    let lat = run(&reg, "timing.clock_latency", &mut ctx, json!({})).unwrap();
+    let sinks = lat["sinks"].as_array().unwrap();
+    assert_eq!(sinks.len(), 4);
+    let early: Vec<f64> = sinks
+        .iter()
+        .map(|s| s["latency"]["rise"]["early"].as_f64().unwrap())
+        .collect();
+    let late: Vec<f64> = sinks
+        .iter()
+        .map(|s| s["latency"]["rise"]["late"].as_f64().unwrap())
+        .collect();
+    let min = early.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = late.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // Two buffers deep: the latency is positive.
+    assert!(min > 0.0, "{min}");
+    assert_eq!(
+        l["rise"]["min_latency"].as_f64().unwrap().to_bits(),
+        min.to_bits()
+    );
+    assert_eq!(
+        l["rise"]["max_latency"].as_f64().unwrap().to_bits(),
+        max.to_bits()
+    );
+    let sk = run(&reg, "timing.clock_skew", &mut ctx, json!({})).unwrap();
+    assert_eq!(sk["clocks"][0]["rise"], l["rise"]);
+    // A timer that cannot be built: Steiner wires on a design that is not placed.
+    ctx.env.knobs.insert(
+        "timing.wire".to_owned(),
+        KnobValue::Str("steiner".to_owned()),
+    );
+    let _ = codes(&mut ctx);
+    let rep = run(&reg, "cts.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(rep["trees"][0]["latency"], json!([]));
+    let (d, _) = ctx.env.events.take_sorted();
+    let n: Vec<_> = d
+        .iter()
+        .filter(|(_, _, d)| d.code().as_str() == "CTR0303")
+        .map(|(_, _, d)| d.message.clone())
+        .collect();
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(
+        n[0].contains("the timer cannot be built: TIM0404"),
+        "{}",
+        n[0]
+    );
 }

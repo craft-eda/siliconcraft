@@ -25,6 +25,7 @@ use crate::types::VertexId;
 use crate::wire::Fallback;
 
 pub mod bwd;
+pub mod clock;
 pub mod delays;
 pub mod exc;
 pub mod fwd;
@@ -80,6 +81,9 @@ pub struct Env<'a> {
     pub res: &'a Resolved,
     /// The clock network.
     pub clk: &'a ClockNet,
+    /// The propagated clock values of the clock pre-pass (`clock`); empty when every clock is
+    /// ideal.
+    pub ct: &'a clock::ClockTimes,
     /// What each vertex is in the library.
     pub info: &'a [VInfo],
     /// The load of each net.
@@ -104,6 +108,16 @@ pub struct Env<'a> {
 }
 
 impl Env<'_> {
+    /// The clock side: constraints, network and propagated values.
+    #[must_use]
+    pub fn clocks(&self) -> clock::ClockView<'_> {
+        clock::ClockView {
+            res: self.res,
+            clk: self.clk,
+            ct: self.ct,
+        }
+    }
+
     /// The library arc of model `m`, if it is a library arc.
     #[must_use]
     pub fn rec(&self, m: u32) -> Option<&ArcRec> {

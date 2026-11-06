@@ -61,6 +61,7 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
     ("set_input_transition", set_input_transition),
     ("set_case_analysis", set_case_analysis),
     ("set_ideal_network", set_ideal_network),
+    ("set_propagated_clock", set_propagated_clock),
     ("set_max_transition", set_max_transition),
     ("set_max_capacitance", set_max_capacitance),
     ("set_max_fanout", set_max_fanout),
@@ -914,6 +915,14 @@ fn set_ideal_network(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         no_propagate: a.has("-no_propagate"),
         objects,
     })
+}
+
+fn set_propagated_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    a.at_most(cx, 1)?;
+    let v = a.need(cx, 0, "the clocks, ports or pins")?;
+    let objects = cx.some_objects(v, "the object list")?;
+    Ok(Cmd::SetPropagatedClock { objects })
 }
 
 /// The `-from`, `-through` and `-to` of an exception and the transition at its end point.

@@ -38,6 +38,12 @@ pub enum FrozenWireMode {
     Steiner,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrozenClockMode {
+    Sdc,
+    Propagated,
+    Ideal,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrozenTimingBackend {
     Cpu,
 }
@@ -114,6 +120,7 @@ pub struct FrozenTimingConfig {
     pub overflow_rebuild: f64,
     pub cone_limit: i64,
     pub preset_clear_arcs: bool,
+    pub clocks: FrozenClockMode,
     pub wire_signal_layer_range: FrozenLayerRange,
     pub wire_clock_layer_range: FrozenLayerRange,
     pub wire_signal_r_kohm_per_um: f64,
@@ -157,6 +164,12 @@ impl FrozenTimingConfig {
             overflow_rebuild: t.overflow_rebuild,
             cone_limit: t.cone_limit,
             preset_clear_arcs: t.preset_clear_arcs,
+            clocks: match t.clocks.as_str() {
+                "sdc" => FrozenClockMode::Sdc,
+                "propagated" => FrozenClockMode::Propagated,
+                "ideal" => FrozenClockMode::Ideal,
+                _ => unreachable!("validated clock mode"),
+            },
             wire_signal_layer_range: config.signal_range,
             wire_clock_layer_range: config.clock_range,
             wire_signal_r_kohm_per_um: config.wire().signal_r_kohm_per_um,
@@ -280,7 +293,7 @@ mod tests {
         names(&r.names().map_or_else(Vec::new, |n| n.to_vec()))
     }
     fn fields() -> BTreeMap<String, KnobValue> {
-        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"timing.preset_clear_arcs":false,"wire.signal_layer_range":[],"wire.clock_layer_range":[],"wire.signal_r_kohm_per_um":-1.0,"wire.signal_c_ff_per_um":-1.0,"wire.clock_r_kohm_per_um":-1.0,"wire.clock_c_ff_per_um":-1.0,"kernel.backend.sta":"cpu"}"#).unwrap()
+        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"timing.preset_clear_arcs":false,"timing.clocks":"sdc","wire.signal_layer_range":[],"wire.clock_layer_range":[],"wire.signal_r_kohm_per_um":-1.0,"wire.signal_c_ff_per_um":-1.0,"wire.clock_r_kohm_per_um":-1.0,"wire.clock_c_ff_per_um":-1.0,"kernel.backend.sta":"cpu"}"#).unwrap()
     }
     #[test]
     #[allow(
@@ -346,6 +359,17 @@ mod tests {
                     "timing.preset_clear_arcs",
                     KnobValue::Bool(f.preset_clear_arcs),
                 ),
+                (
+                    "timing.clocks",
+                    KnobValue::Str(
+                        match f.clocks {
+                            FrozenClockMode::Sdc => "sdc",
+                            FrozenClockMode::Propagated => "propagated",
+                            FrozenClockMode::Ideal => "ideal",
+                        }
+                        .into(),
+                    ),
+                ),
                 ("wire.signal_layer_range", list(f.wire_signal_layer_range)),
                 ("wire.clock_layer_range", list(f.wire_clock_layer_range)),
                 (
@@ -399,6 +423,7 @@ mod tests {
                     ("timing.overflow_rebuild", KnobValue::Float(0.04)),
                     ("timing.cone_limit", KnobValue::Int(20001)),
                     ("timing.preset_clear_arcs", KnobValue::Bool(true)),
+                    ("timing.clocks", KnobValue::Str("propagated".into())),
                     ("wire.signal_layer_range", names(&["M1", "M3"])),
                     ("wire.clock_layer_range", names(&["M2", "M4"])),
                     ("wire.signal_r_kohm_per_um", KnobValue::Float(0.5)),

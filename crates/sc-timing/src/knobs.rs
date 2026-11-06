@@ -36,6 +36,10 @@ sc_api::knobs! {
         /// The wire model: `none` has no wire, `steiner` builds Steiner trees with unit RC and
         /// needs a placed design.
         wire: String = "none", one_of("none", "steiner"), proposed, experimental, semantic;
+        /// The mode of the clocks: `sdc` takes `set_propagated_clock` of the constraints,
+        /// `propagated` times every clock through its network and `ideal` none. The SDC
+        /// default of a clock is ideal; the knob overrides the constraints.
+        clocks: String = "sdc", one_of("sdc", "propagated", "ideal"), proposed, experimental, semantic;
         /// Whether the asynchronous preset and clear arcs of cells (a reset pin to the output
         /// of a register) are delay arcs of the graph. Off, as in the documented default of
         /// OpenSTA (`sta_preset_clear_arcs_enabled`, default 0): the arcs are left out

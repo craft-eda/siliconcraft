@@ -387,6 +387,21 @@ pub fn source_latency(res: &Resolved, clock: ClockId, edge: Rf, el: El) -> f64 {
             .map_or(0.0, |l| l.value)
 }
 
+/// Whether the constraints give `clock` a source latency of its own (`set_clock_latency
+/// -source` on the clock or on one of its source pins), for any edge and analysis kind.
+#[must_use]
+pub fn has_own_source_latency(res: &Resolved, clock: ClockId) -> bool {
+    let c = &res.clocks[clock.0 as usize];
+    res.latency.iter().any(|l| {
+        l.source
+            && l.clock.is_none_or(|k| k == clock)
+            && match l.target {
+                Target::Clock(k) => k == clock,
+                Target::Pin(v) => c.sources.contains(&v),
+            }
+    })
+}
+
 /// The network latency of `clock` in ps for edge `edge` at `pin` (or, with no pin, at the clock
 /// itself) and analysis kind `el`. A latency set on the pin wins over one set on the clock;
 /// later commands win over earlier ones. Without any the latency is 0, the value of an ideal

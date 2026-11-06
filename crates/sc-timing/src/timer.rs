@@ -19,7 +19,6 @@ use sc_db::constraints::IoDir;
 use sc_db::{DesignPlacement, Epoch, LibSet, PlacementView, Snapshot};
 use sc_kernel::Job;
 
-use crate::checks::clock_arrival;
 use crate::checks::flop::{CheckEnv, has_capture_clock};
 use crate::checks::latch::{
     Latch, Seeds, behind, changed, clip, initial, latches, monotone, rising, seeds,
@@ -105,6 +104,11 @@ pub struct Timer {
     #[cfg(test)]
     pub(crate) force_keep: bool,
     pub(crate) clk: ClockNet,
+    /// Which clocks and pins are propagated (`timing.clocks` and `set_propagated_clock`).
+    pub(crate) modes: crate::prop::clock::ClockModes,
+    /// The propagated clock values of the last full update (`prop::clock::pre_pass`); empty
+    /// when every clock is ideal.
+    pub(crate) ct: crate::prop::clock::ClockTimes,
     pub(crate) info: Vec<VInfo>,
     pub(crate) loads: Vec<NetLoad>,
     pub(crate) drives: Vec<u32>,
@@ -583,7 +587,7 @@ impl Timer {
         diags.extend(rd);
 
         // The clock network, which also makes the waveforms of the generated clocks.
-        let (clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
+        let (mut clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
         if cd
             .iter()
             .any(|d| d.severity() == sc_api::diag::Severity::Error)
@@ -603,6 +607,17 @@ impl Timer {
             return Err(first_error(&rn));
         }
         diags.extend(rn);
+        // Which clocks are propagated; their members get wire models.
+        let clock_modes = crate::prop::clock::ClockModes::new(&res, &knobs.clocks);
+        clk.propagated = clock_modes.members(&clk, nv);
+        diags.extend(crate::prop::clock::mode_notes(
+            &res,
+            &clk,
+            &clock_modes,
+            &kinds,
+            src.names(),
+            &graph,
+        ));
 
         // Loads and drivers of the nets.
         let nn = graph.nets.driver.len();
@@ -815,6 +830,8 @@ impl Timer {
             #[cfg(test)]
             force_keep: false,
             clk,
+            modes: clock_modes,
+            ct: crate::prop::clock::ClockTimes::default(),
             info,
             loads,
             drives,
@@ -912,6 +929,9 @@ impl Timer {
         self.stale = true;
         self.full_runs += 1;
         let mut vals = std::mem::take(&mut self.vals);
+        // The clock pre-pass: the propagated clocks, before any data arrival reads them.
+        self.ct = crate::prop::clock::ClockTimes::default();
+        self.ct = crate::prop::clock::pre_pass(&self.env(), &self.modes, self.grain, job)?;
         // The time borrowing iteration of latches: a forward pass per round, from the first departures (`initial`).
         self.seeds = initial(
             &self.check_env_of(&TagTable::new(), &vals),
@@ -988,6 +1008,7 @@ impl Timer {
             calc: calc(self.mode) as &dyn DelayCalc,
             res: &self.res,
             clk: &self.clk,
+            ct: &self.ct,
             rel: &self.rel,
             tags,
             vals,
@@ -1032,6 +1053,15 @@ impl Timer {
         self.clipped.dedup();
     }
 
+    /// The clock side: constraints, network and propagated values.
+    pub(crate) fn clocks(&self) -> crate::prop::clock::ClockView<'_> {
+        crate::prop::clock::ClockView {
+            res: &self.res,
+            clk: &self.clk,
+            ct: &self.ct,
+        }
+    }
+
     /// What both passes read.
     pub(crate) fn env(&self) -> Env<'_> {
         Env {
@@ -1040,6 +1070,7 @@ impl Timer {
             calc: calc(self.mode),
             res: &self.res,
             clk: &self.clk,
+            ct: &self.ct,
             info: &self.info,
             loads: &self.loads,
             drives: &self.drives,
@@ -1656,7 +1687,7 @@ impl Timer {
         for &(_, clock, pol) in self.clk.reach_at(v) {
             for pin_edge in Rf::ALL {
                 for el in El::ALL {
-                    let (edge, at) = clock_arrival(&self.res, v, clock, pol, pin_edge, el);
+                    let (edge, at) = self.clocks().arrival(v, clock, pol, pin_edge, el);
                     let tag = Tag {
                         clock,
                         edge,
@@ -1945,6 +1976,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "clock_tests.rs"]
 mod clock_tests;
+
+#[cfg(test)]
+#[path = "clock_prop_tests.rs"]
+mod clock_prop_tests;
 
 #[cfg(test)]
 #[path = "exc_tests.rs"]

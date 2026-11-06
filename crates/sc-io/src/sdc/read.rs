@@ -600,6 +600,39 @@ mod tests {
     }
 
     #[test]
+    fn propagated_clock_is_stored() {
+        let src = "set_propagated_clock [get_clocks c]";
+        assert_eq!(
+            one(src),
+            Cmd::SetPropagatedClock {
+                objects: vec![query(src, "", "[get_clocks c]", QueryKind::Clocks, &["c"])],
+            }
+        );
+        let src = "set_propagated_clock u/CK";
+        assert_eq!(
+            one(src),
+            Cmd::SetPropagatedClock {
+                objects: vec![nm(src, "set_propagated_clock ", "u/CK")],
+            }
+        );
+        let d = errs("set_propagated_clock");
+        assert_eq!(codes(&d), ["SDC0010"]);
+        assert!(
+            d[0].message.contains("clocks, ports or pins"),
+            "{}",
+            d[0].message
+        );
+        let src = "set_propagated_clock a b";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0014"]);
+        assert_eq!(text(src, &d[0]), "b");
+        let src = "set_propagated_clock -rise a";
+        let d = errs(src);
+        assert_eq!(codes(&d), ["SDC0006"]);
+        assert_eq!(text(src, &d[0]), "-rise");
+    }
+
+    #[test]
     fn ideal_network_is_stored_and_the_other_ideal_commands_warn() {
         let src = "set_ideal_network -no_propagate [get_ports rst]";
         assert_eq!(
@@ -950,7 +983,7 @@ mod tests {
 
     #[test]
     fn ignored_commands_fold() {
-        let src = "set_max_area 4\nset_max_area 5\nset_max_area 6\nset_propagated_clock [get_clocks c]\ncurrent_design t";
+        let src = "set_max_area 4\nset_max_area 5\nset_max_area 6\nset_clock_transition 0.1 [get_clocks c]\ncurrent_design t";
         let (c, d) = run(src).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(codes(&d), ["SDC0003", "SDC0015"]);
@@ -959,15 +992,14 @@ mod tests {
         assert_eq!(text(src, &d[0]), "set_max_area");
         assert_eq!(d[1].payload["count"], 1);
         assert_eq!(d[1].severity(), Severity::Warning);
-        assert!(d[1].message.contains("#121"), "{}", d[1].message);
-        assert_eq!(text(src, &d[1]), "set_propagated_clock");
+        assert!(d[1].message.contains("#150"), "{}", d[1].message);
+        assert_eq!(text(src, &d[1]), "set_clock_transition");
     }
 
     #[test]
     fn commands_that_can_make_timing_optimistic_warn() {
         let rows = [
             ("set_clock_transition 0.1 [get_clocks c]", "#150"),
-            ("set_propagated_clock [get_clocks c]", "#121"),
             ("set_ideal_latency 1 [get_pins p]", "#130"),
             ("set_ideal_transition 1 [get_pins p]", "#130"),
             ("set_min_pulse_width 1 [get_clocks c]", "#124"),
@@ -1254,6 +1286,7 @@ mod tests {
                 Cmd::SetInputTransition { .. } => "set_input_transition",
                 Cmd::SetCaseAnalysis { .. } => "set_case_analysis",
                 Cmd::SetIdealNetwork { .. } => "set_ideal_network",
+                Cmd::SetPropagatedClock { .. } => "set_propagated_clock",
                 Cmd::SetMaxTransition { .. } => "set_max_transition",
                 Cmd::SetMaxCapacitance { .. } => "set_max_capacitance",
                 Cmd::SetMaxFanout { .. } => "set_max_fanout",

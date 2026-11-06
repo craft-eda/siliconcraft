@@ -41,7 +41,7 @@ use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
 use super::wire::NetWire;
 use super::{Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
-use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
+use crate::checks::first_edge;
 use crate::codes::INVARIANT;
 use crate::delay::{ArcOut, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
@@ -297,20 +297,31 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
     let vi = v as usize;
     let mut out = VOut::new();
     let vid = VertexId(v);
+    let cv = env.clocks();
     if env.clk.is_ideal(vid) {
-        // Ideal clock: slew 0 at a clock pin, no data arrival anywhere in the network.
-        if !env.clk.pins_at(vid).is_empty() {
+        // No data arrival anywhere in the network. A pin a propagated clock reaches has the
+        // slew of the clock pre-pass and what the pre-pass found there; an ideal clock pin has
+        // slew 0.
+        if let Some(s) = cv.member_slew(vid) {
+            out.slew = s;
+            if let Some(f) = env.ct.found.get(&v) {
+                out.clamped = f.clamped;
+                out.overload = f.overload;
+                out.fallbacks.clone_from(&f.fallbacks);
+            }
+        } else if !env.clk.pins_at(vid).is_empty() {
             out.slew = [[0.0; 2]; 2];
         }
         return out;
     }
     let g = env.graph;
-    // A clock that stops being a clock starts as data at its ideal arrival, slew 0.
+    // A clock that stops being a clock starts as data at its arrival there: the propagated
+    // one with its slew, or the ideal one with slew 0.
     for &(_, c, pol) in env.clk.starts_at(vid) {
         let exc = exc::launch(env, tags, &mut out, c, &[v]);
         for pin_edge in Rf::ALL {
             for el in El::ALL {
-                let (edge, at) = clock_arrival(env.res, vid, c, pol, pin_edge, el);
+                let (edge, at, slew) = cv.start(vid, c, pol, pin_edge, el);
                 let tag = Tag {
                     clock: c,
                     edge,
@@ -318,7 +329,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                     exc,
                 };
                 merge_into(el, &mut entry(&mut out, tag)[el.idx()][pin_edge.idx()], at);
-                merge_into(el, &mut out.slew[el.idx()][pin_edge.idx()], 0.0);
+                merge_into(el, &mut out.slew[el.idx()][pin_edge.idx()], slew);
             }
         }
     }
@@ -333,8 +344,8 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             out.clamped += clamped;
             out.overload += over;
             let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge)
-                + source_latency(env.res, d.clock, edge, d.el)
-                + network_latency(env.res, None, d.clock, edge, d.el);
+                + cv.source_latency(d.clock, edge, d.el)
+                + cv.network(None, d.clock, Rf::Rise, edge, d.el);
             let tag = Tag {
                 clock: d.clock,
                 edge,
@@ -464,23 +475,29 @@ fn launch(
         u32::try_from(u).unwrap_or(NONE),
         u32::try_from(v).unwrap_or(NONE),
     ];
+    let cv = env.clocks();
     for &(_, c, pol) in env.clk.pins_at(uid) {
         let exc = exc::launch(env, tags, out, c, &pins);
         for el in El::ALL {
-            let (edge, at) = clock_arrival(env.res, uid, c, pol, pin_edge, el);
+            let (edge, at) = cv.arrival(uid, c, pol, pin_edge, el);
             let tag = Tag {
                 clock: c,
                 edge,
                 from: Origin::Internal,
                 exc,
             };
+            // The slew of a propagated clock at the pin, or 0 at an ideal clock pin.
+            let (s_in, propagated) = cv.clock_slew(uid, el, pin_edge);
             for &out_rf in out_edges(rec.sense, pin_edge) {
-                let Some(r) = eval_cell(env, rec, v, 0.0, el, out_rf, out) else {
+                let Some(r) = eval_cell(env, rec, v, s_in, el, out_rf, out) else {
                     continue;
                 };
-                // Slew 0 is below the slew range of the fit, not a real overload; a load
-                // beyond the gain range stays a `TIM0303` query.
-                if r.gain_clamped {
+                if propagated {
+                    out.clamped += u32::from(r.clamped);
+                    out.overload += u32::from(r.gain_clamped);
+                } else if r.gain_clamped {
+                    // Slew 0 is below the slew range of the fit, not a real overload; a load
+                    // beyond the gain range stays a `TIM0303` query.
                     out.clamped += 1;
                     out.overload += 1;
                 } else {

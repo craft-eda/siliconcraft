@@ -475,7 +475,7 @@ mod tests {
         let f = write_file(
             dir.path(),
             "w.sdc",
-            "set_propagated_clock [get_clocks c]\nset_propagated_clock [get_clocks d]\nset_clock_transition 0.1 [get_clocks c]\ncreate_clock -name c -period 10 [get_ports clk -quiet]\n",
+            "set_min_pulse_width 1 [get_clocks c]\nset_min_pulse_width 1 [get_clocks d]\nset_clock_transition 0.1 [get_clocks c]\ncreate_clock -name c -period 10 [get_ports clk -quiet]\n",
         );
         let mut ctx = Ctx::new(Db::new());
         let r = run(&reg, &mut ctx, json!({"files": [f]})).unwrap();

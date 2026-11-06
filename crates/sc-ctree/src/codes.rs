@@ -143,7 +143,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_LATENCY,
         summary: "the report has no latency or skew",
-        explanation: "Latency and skew of a clock tree need propagated clocks in the timer, which times ideal clocks only. `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
+        explanation: "Latency and skew of a clock tree come from the timer. When the design has no constraints, or the timer cannot be built or updated (the message gives its error), `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
     },
     CodeInfo {
         code: BAD_GROUP,

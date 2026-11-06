@@ -119,6 +119,15 @@ fn describe_end(p: &Path) -> String {
     }
 }
 
+/// The row of the clock network delay: propagated or ideal.
+fn network_row(propagated: bool) -> &'static str {
+    if propagated {
+        "clock network delay (propagated)"
+    } else {
+        "clock network delay (ideal)"
+    }
+}
+
 /// The rows of the table in order.
 fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -130,11 +139,7 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
         t,
     ));
     t += l.latency;
-    rows.push(Row::timed(
-        "clock network delay (ideal)",
-        Some(l.latency),
-        t,
-    ));
+    rows.push(Row::timed(network_row(l.propagated), Some(l.latency), t));
     if let Some(e) = l.ext_delay {
         t += e;
         rows.push(Row::timed("input external delay", Some(e), t));
@@ -179,11 +184,7 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
             t,
         ));
         t += c.latency;
-        rows.push(Row::timed(
-            "clock network delay (ideal)",
-            Some(c.latency),
-            t,
-        ));
+        rows.push(Row::timed(network_row(info.propagated), Some(c.latency), t));
         if c.label != CheckLabel::TimeBorrowed {
             t += c.unc_delta;
             rows.push(Row::timed("clock uncertainty", Some(c.unc_delta), t));

@@ -1,5 +1,5 @@
-//! The timing commands: `timing.report`, `timing.slack`, `timing.paths`, `timing.drc` and
-//! `timing.write_spef`.
+//! The timing commands: `timing.report`, `timing.slack`, `timing.paths`, `timing.clock_latency`,
+//! `timing.clock_skew`, `timing.drc` and `timing.write_spef`.
 //!
 //! The queries build a timer on the committed design, run one full update and read it.
 //! `timing.write_spef` builds the timer's wire model only and writes it. None changes the
@@ -12,6 +12,7 @@ use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
 use crate::registry::Registry;
 
+pub(crate) mod clocks;
 mod drc;
 mod query;
 mod report;
@@ -25,6 +26,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     report::add(reg);
     drc::add(reg);
     query::add(reg);
+    clocks::add(reg);
     write_spef::add(reg);
 }
 
@@ -34,7 +36,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
 /// # Errors
 /// The errors of `Timer::new` (`TIM0404` for `timing.wire = steiner` on a design that is not
 /// placed, among others) and of the update.
-fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
+pub(crate) fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
     let hfn = HfnKnobs::from_values(&ctx.env.knobs)?;
     timer_with(ctx, &hfn)
 }

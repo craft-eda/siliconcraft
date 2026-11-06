@@ -915,8 +915,9 @@ area = "Timing"
 name = "Propagated clocks and common-path pessimism removal"
 need = "Clock reconvergence handling"
 reference = "OpenSTA"
-status = "planned"
-issues = [121]
+status = "in-progress"
+issues = [121, 747, 775, 746]
+note = "`set_propagated_clock` on clocks, ports and pins and the knob `timing.clocks`: a propagated clock is timed through its buffers, inverters, gates and Steiner wires in a clock pre-pass, its latency and slew feed the launch, the setup and hold tables and the gate enable checks, and a generated clock takes the delay of its propagated master; `timing.clock_latency` and `timing.clock_skew` give the latency per sink, the global skew and the worst register pair; an edit on the network of a propagated clock runs a full update; common path pessimism is not removed"
 
 [[capability]]
 area = "Timing"
@@ -1150,7 +1151,7 @@ need = "Keep the clock trees of a design with roles and planned topology across 
 reference = "cts (TritonCTS clock tree objects)"
 status = "in-progress"
 issues = [741]
-note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures, no latency or skew), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
+note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures, and the latency of each clock over the sinks of a tree from the timer), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
 
 [[capability]]
 area = "Clock tree synthesis"
