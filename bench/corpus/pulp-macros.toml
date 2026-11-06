@@ -29,26 +29,101 @@ halo_um = 2.0
 # own rule takes for 256 words of these widths; it is written out so that the view does not
 # change if the rule does.
 
-# The instruction cache data arrays: 128 bits a line.
 [[variant]]
 id = "cva6.default"
 
+# The instruction cache data arrays: 128 bits a line.
 [[variant.black_box]]
 module = "tc_sram_blackbox"
-parameters = ["NumWords=32'd256", "DataWidth=32'd128", "ByteWidth=32'd8", "NumPorts=32'd1", "Latency=32'd1"]
-view = { name = "cva6_sram_256x128", words = 256, bits = 128, mux = 1, ports = "1rw", write_mask = 8, pin_names = { clk = "clk_i", select = "req_i", write_enable = "we_i", addr = "addr_i", din = "wdata_i", dout = "rdata_o", wmask = "be_i", extra_inputs = ["rst_ni"], power = "VPWR", ground = "VGND" } }
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd128",
+  "ByteWidth=32'd8",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+]
+
+[variant.black_box.view]
+name = "cva6_sram_256x128"
+words = 256
+bits = 128
+mux = 1
+ports = "1rw"
+write_mask = 8
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+power = "VPWR"
+ground = "VGND"
 
 # The tag arrays of both caches: 45 bits, so the sixth lane of `be_i` holds 5 bits.
 [[variant.black_box]]
 module = "tc_sram_blackbox"
-parameters = ["NumWords=32'd256", "DataWidth=32'd45", "ByteWidth=32'd8", "NumPorts=32'd1", "Latency=32'd1"]
-view = { name = "cva6_sram_256x45", words = 256, bits = 45, mux = 1, ports = "1rw", write_mask = 8, pin_names = { clk = "clk_i", select = "req_i", write_enable = "we_i", addr = "addr_i", din = "wdata_i", dout = "rdata_o", wmask = "be_i", extra_inputs = ["rst_ni"], power = "VPWR", ground = "VGND" } }
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd45",
+  "ByteWidth=32'd8",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+]
+
+[variant.black_box.view]
+name = "cva6_sram_256x45"
+words = 256
+bits = 45
+mux = 1
+ports = "1rw"
+write_mask = 8
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+power = "VPWR"
+ground = "VGND"
 
 # The data cache data banks: 512 bits a line. 512 bits is four times the widest macro of the
 # profile's data (128), so the view is an extrapolation of the fit (`force`): one black box is
 # one instance, and the corpus RTL gives the bank as one memory of 512 bits.
 [[variant.black_box]]
 module = "tc_sram_blackbox"
-parameters = ["NumWords=32'd256", "DataWidth=32'd512", "ByteWidth=32'd8", "NumPorts=32'd1", "Latency=32'd1"]
-view = { name = "cva6_sram_256x512", words = 256, bits = 512, mux = 1, ports = "1rw", write_mask = 8, pin_names = { clk = "clk_i", select = "req_i", write_enable = "we_i", addr = "addr_i", din = "wdata_i", dout = "rdata_o", wmask = "be_i", extra_inputs = ["rst_ni"], power = "VPWR", ground = "VGND" } }
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd512",
+  "ByteWidth=32'd8",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+]
 force = true
+
+[variant.black_box.view]
+name = "cva6_sram_256x512"
+words = 256
+bits = 512
+mux = 1
+ports = "1rw"
+write_mask = 8
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+power = "VPWR"
+ground = "VGND"
