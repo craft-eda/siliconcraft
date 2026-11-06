@@ -3,7 +3,8 @@
 //! characterised numbers.
 //!
 //! A level is cut while its terminals do not fit one stage of the largest cell at the driver,
-//! and stops when every cluster holds one terminal, as `opt.buffer`'s level step. The cut sees
+//! and stops when every cluster holds one terminal; each cluster's buffer is the one
+//! `choose::pick` gives it, as `opt.buffer`'s level step. The cut sees
 //! the characterised stage ([`TableStage`]: the cell's linear fits in the load, the wire's
 //! capacitance per unit length over the Steiner tree of the stage, no wire delay) instead of a
 //! stage model call per candidate. A sink's hop is the top leg from the driver (the class
@@ -26,7 +27,7 @@ use sc_steiner::{Lut, SteinerKnobs, steiner};
 use super::characterise::{Characterised, Group};
 use super::eval::Hop;
 use super::{BufNetEst, BufNetIn, BufOut, BufSink, NET_WIDE, SinkEst};
-use crate::choose::largest;
+use crate::choose::{Stage, by_area, largest, pick};
 use crate::cluster::{Cx, centroid};
 use crate::stage::{
     BufferCell, BuildKnobs, SinkWire, Src, StageDetail, StageModel, StageSink, Term,
@@ -132,6 +133,10 @@ pub struct Level {
     pub terms: Vec<Term>,
     /// The clusters, in the order of the cut.
     pub clusters: Vec<Vec<usize>>,
+    /// Per cluster the buffer `choose::pick` gives it (an index into the group's chains, the
+    /// cells the characterisation kept); `None` for a cluster of one terminal, which passes
+    /// through.
+    pub buffer: Vec<Option<usize>>,
 }
 
 impl Characterised {
@@ -223,6 +228,7 @@ impl Characterised {
             knobs: &knobs,
             lut,
         };
+        let order_a = by_area(&cells);
         let mut levels = Vec::new();
         while levels.len() < MAX_LEVELS && !Self::top_fits(&cx, entry, &terms)? {
             let order = cx.order(entry, &terms);
@@ -231,20 +237,43 @@ impl Characterised {
                 break;
             }
             let mut next = Vec::with_capacity(clusters.len());
+            let mut buffer = Vec::with_capacity(clusters.len());
             for (j, c) in clusters.iter().enumerate() {
                 if let [one] = c.as_slice() {
                     next.push(terms[*one].clone());
+                    buffer.push(None);
                 } else {
+                    // The buffer of the cluster as `opt.buffer`'s level step picks it.
                     let at = centroid(c.iter().map(|&i| terms[i].at));
+                    let mut sinks = Vec::with_capacity(c.len());
+                    for &i in c {
+                        terms[i].sinks_into(&mut sinks);
+                    }
+                    let st = Stage {
+                        at,
+                        sinks: &sinks,
+                        fanout: c.iter().map(|&i| terms[i].fanout).sum(),
+                        min_trans: c
+                            .iter()
+                            .map(|&i| terms[i].max_trans)
+                            .fold(f64::INFINITY, f64::min),
+                    };
+                    let bi = pick(&cx, &cells, &order_a, big, &st)?;
                     let src = Src::Buf(u32::try_from(j).unwrap_or(u32::MAX));
-                    next.push(cells[big].input_term(src, at, 0.0));
+                    next.push(cells[bi].input_term(src, at, 0.0));
+                    buffer.push(Some(bi));
                 }
             }
-            levels.push(Level { terms, clusters });
+            levels.push(Level {
+                terms,
+                clusters,
+                buffer,
+            });
             terms = next;
         }
         levels.push(Level {
             clusters: (0..terms.len()).map(|i| vec![i]).collect(),
+            buffer: vec![None; terms.len()],
             terms,
         });
         Ok(levels)
@@ -294,8 +323,7 @@ impl Characterised {
             return None;
         }
         let lut = self.lut?;
-        let (cells, big) = self.chain_cells(gr);
-        let bclass = &gr.classes[big];
+        let (cells, _) = self.chain_cells(gr);
         let dclass = &gr.classes[drive];
         let model = TableStage {
             gr,
@@ -309,6 +337,7 @@ impl Characterised {
         let mut slew = vec![[f64::NAN; 2]; n];
         let mut per_um = vec![[f64::NAN; 2]; n];
         let mut buffers = 0_u32;
+        let mut area = 0.0_f64;
         for lv in &levels[..levels.len() - 1] {
             let mut up = vec![0_usize; lv.terms.len()];
             let mut cost = vec![[0.0_f64; 2]; lv.terms.len()];
@@ -318,17 +347,19 @@ impl Characterised {
                 for &i in c {
                     up[i] = j;
                 }
-                if c.len() == 1 {
+                let Some(bi) = lv.buffer[j] else {
                     continue;
-                }
+                };
+                let bclass = &gr.classes[bi];
                 buffers = buffers.saturating_add(1);
+                area += cells[bi].area_um2;
                 let at = centroid(c.iter().map(|&i| lv.terms[i].at));
                 let mut sinks = Vec::new();
                 for &i in c {
                     lv.terms[i].sinks_into(&mut sinks);
                 }
                 let st = model
-                    .stage_detail(cells[big].cell, cells[big].out_at(at), &sinks, 0.0)
+                    .stage_detail(cells[bi].cell, cells[bi].out_at(at), &sinks, 0.0)
                     .ok()?;
                 for &i in c {
                     let lk = self.look(gr, bclass, manhattan(at, lv.terms[i].at));
@@ -412,7 +443,6 @@ impl Characterised {
             out.sink[0][i] = h.est[0];
             out.sink[1][i] = h.est[1];
         }
-        let area = f64::from(buffers) * cells[big].area_um2;
         out.area_at.clear();
         if area > 0.0 {
             out.area_at.push((NET_WIDE, area));

@@ -20,7 +20,14 @@
 //! - Selection: the net is selected when the larger edge of driver stage plus worst hop is
 //!   below that of the same net on its `k = 0` path (whole-net driver load, the table's `k = 0`
 //!   entries), or when the `k = 0` path breaks a limit of the class cell that the buffered net
-//!   meets. The driver stage is the class cell's linear fit in the load.
+//!   meets. The driver stage is the class cell's linear fit in the load (ours: the model has
+//!   no stage model at evaluation, so the fit of `stage_detail` at the reference load and four
+//!   times it stands for the stage at the net's load). Beyond the table the `k = 0` path is
+//!   continued with its last slope, a lower bound of its convex delay, and counts as breaking
+//!   a limit, so a net longer than the table is selected when its buffered side meets the
+//!   limits.
+//! - The tangent in the driver slew is taken at the output slew of the class cell driven at
+//!   its own steady slew (ours), the slew the timer's driver of that class gives.
 //!
 //! All of it is ours, except the per-sink rule. Arrays are sized by the net's tree.
 
@@ -31,7 +38,7 @@
               loops over the two edges index several arrays"
 )]
 
-use super::characterise::{Characterised, Class, Group, Vals};
+use super::characterise::{Characterised, Class, Group, Vals, max2};
 use super::{
     BufNetEst, BufNetIn, BufOut, BufWire, BufferedModel, NET_WIDE, SinkEst, Variant, gain_buffers,
     gain_levels,
@@ -74,10 +81,6 @@ fn lerp_vals(a: &Vals, b: &Vals, f: f64) -> Vals {
 
 fn hop_ref(v: &Vals, e: usize) -> f64 {
     v.delay0[e] + v.per_slew[e] * v.drv[e]
-}
-
-fn max2(v: [f64; 2]) -> f64 {
-    v[0].max(v[1])
 }
 
 /// The per-net arrays of a tree, sized by its nodes.
@@ -222,8 +225,9 @@ impl Characterised {
             k: near.k,
             extra: 0,
             a: near.a,
-            feasible: near.feasible,
-            k0_feasible: near.k0_feasible,
+            // Feasibility from the longer row: a limit is broken no later in the length.
+            feasible: r1.feasible,
+            k0_feasible: r1.k0_feasible,
             v: lerp_vals(&r0.v, &r1.v, f),
             k0: lerp_vals(&r0.k0, &r1.k0, f),
             per_um: [
@@ -248,20 +252,25 @@ impl Characterised {
             feasible: lk.feasible,
             k0_feasible: lk.k0_feasible,
         };
+        let s_g = gr.chains[g.chain].slew_ps;
         for e in 0..2 {
-            let mut d0 = lk.v.delay0[e];
-            if !behind {
-                d0 += lk.v.last[e] * (cap[e] - gr.c_ref);
-            }
+            // With the gain tree at the driver, the driver slew enters at its root: the chain
+            // behind it is taken at its characterised slew (its tangent there), and the root
+            // level's tangent is at the gain cell's own slew.
+            let (mut d0, ps) = if p.gain_at_driver {
+                (
+                    hop_ref(&lk.v, e) + g.stage_ps[e] * p.levels - g.per_slew[e] * s_g[e],
+                    g.per_slew[e],
+                )
+            } else {
+                (lk.v.delay0[e] + g.stage_ps[e] * p.levels, lk.v.per_slew[e])
+            };
+            // The last stage drives the sink pin, or behind a gain tree its root (ours).
+            let load = if behind { g.in_cap_ff } else { cap[e] };
+            d0 += lk.v.last[e] * (load - gr.c_ref);
             if branch {
                 d0 += gr.chains[lk.b].iso_ps[e] * p.branches;
             }
-            d0 += g.stage_ps[e] * p.levels;
-            let ps = if p.gain_at_driver {
-                g.per_slew[e]
-            } else {
-                lk.v.per_slew[e]
-            };
             let slew = if behind { g.slew_ps[e] } else { lk.v.slew[e] };
             h.b[e] = (d0, ps);
             h.u[e] = (
@@ -369,7 +378,12 @@ impl Characterised {
         let xt = tail.x_dbu as f64;
         let cg = gr.gain.in_cap_ff;
         let is_sink = |v: usize| (1..=n).contains(&v);
-        // Gain levels bottom up.
+        // The net's chain: the row of its longest path.
+        let lmax = (1..=n).map(|v| s.dist[v]).fold(0.0_f64, f64::max);
+        let lk = self.look(gr, cl, lmax);
+        let chained = lk.k >= 1;
+        // Gain levels bottom up. A repeater cuts the downstream capacitance only on a buffered
+        // net.
         let gain = self.gain_applies();
         let mut cdown = vec![[0.0_f64; 2]; m];
         for (j, sk) in q.sinks.iter().enumerate() {
@@ -382,15 +396,15 @@ impl Characterised {
                 lv[c] = self.levels(gr, max2(cdown[c]));
             }
             let l = s.len[i];
+            let cut = chained && l >= xt;
             for e in 0..2 {
-                cdown[p][e] += cw * l.min(xt)
-                    + if l >= xt {
-                        gr.c_ref
-                    } else if lv[c] > 0.0 {
-                        cg
-                    } else {
-                        cdown[c][e]
-                    };
+                cdown[p][e] += if cut {
+                    cw * xt + gr.c_ref
+                } else if lv[c] > 0.0 {
+                    cw * l + cg
+                } else {
+                    cw * l + cdown[c][e]
+                };
             }
         }
         if gain {
@@ -410,8 +424,10 @@ impl Characterised {
         for &(p, c) in &t.edges {
             let (p, c) = (p as usize, c as usize);
             path_lv[c] = path_lv[p] + lv[c];
+            // A side branch costs where a decoupling buffer is counted: beyond the first
+            // segment of a buffered net (inside it the branch is the driver's load).
             path_br[c] = path_br[p]
-                + if p != 0 && s.dist[p] > 0.0 {
+                + if chained && s.dist[p] > lk.a {
                     br(p)
                 } else {
                     0.0
@@ -444,8 +460,6 @@ impl Characterised {
                 load_u[e] += sk.cap_ff[e];
             }
         }
-        let lmax = (1..=n).map(|v| s.dist[v]).fold(0.0_f64, f64::max);
-        let lk = self.look(gr, cl, lmax);
         let rep = self.cells[gr.chains[lk.b].idx].clone();
         let any_lv = lv.iter().any(|&x| x > 0.0);
         let load_b = if lv[0] > 0.0 {
@@ -491,21 +505,24 @@ impl Characterised {
         if lk.k >= 1 {
             let (a, sp) = (lk.a, (lmax - lk.a) / f64::from(lk.k));
             let a_rep = self.rep_area(gr, &lk);
+            // The repeaters `j` in `0..k` at path distance `a + j * sp` with `lo < d <= hi`, so
+            // one on a node counts on the edge into it. The quotient is rounded to a millionth
+            // of a spacing first, so a position on a node is not lost to the division.
+            let kf = f64::from(lk.k);
+            let upto = |x: f64| -> f64 {
+                if x < a {
+                    return 0.0;
+                }
+                let qt = ((x - a) / sp * 1e6).round() / 1e6;
+                (qt.floor() + 1.0).min(kf)
+            };
             #[allow(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
                 reason = "counts of a net's repeaters, clamped"
             )]
             let count = |lo: f64, hi: f64| -> u32 {
-                let lt = |x: f64| if x <= a { 0.0 } else { ((x - a) / sp).ceil() };
-                let le = |x: f64| {
-                    if x < a {
-                        0.0
-                    } else {
-                        ((x - a) / sp).floor() + 1.0
-                    }
-                };
-                (lt(hi) - le(lo)).max(0.0).min(f64::from(u32::MAX)) as u32
+                (upto(hi) - upto(lo)).max(0.0).min(f64::from(u32::MAX)) as u32
             };
             for (i, &(p, c)) in t.edges.iter().enumerate() {
                 let r = count(s.dist[p as usize], s.dist[c as usize]);
@@ -673,7 +690,13 @@ impl BufferedModel for Characterised {
             return None;
         }
         let n = q.sinks.len();
-        if n == 0 || out.sink[0].len() != n || out.sink[1].len() != n {
+        if n == 0
+            || out.sink[0].len() != n
+            || out.sink[1].len() != n
+            || q.sinks
+                .iter()
+                .any(|s| !(s.cap_ff[0].is_finite() && s.cap_ff[1].is_finite()))
+        {
             return None;
         }
         let placed = q.driver_at.is_some() && q.sinks.iter().all(|s| s.at.is_some());

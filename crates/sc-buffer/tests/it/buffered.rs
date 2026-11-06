@@ -282,6 +282,17 @@ fn spacing_and_tail_slope_equal_alpert_on_the_hand_model() {
         f64::from(a.sinks[0][0].delay0_ps),
         f64::from(b.sinks[0][0].delay0_ps),
     );
+    // No jump where the tail takes over from the table: half a step either side of its end.
+    let step = model.step_dbu(0).unwrap();
+    let lt = (model.rows(0, 0).unwrap() - 1) as f64 * step;
+    let (inside, beyond) = (
+        model.row(0, 0, lt - step / 2.0).unwrap(),
+        model.row(0, 0, lt + step / 2.0).unwrap(),
+    );
+    for e in 0..2 {
+        let d = beyond.delay0_ps[e] - inside.delay0_ps[e];
+        assert!((d - tau * step).abs() <= tau * step, "{d} {}", tau * step);
+    }
     let want = tau * f64::from(l2 - l1);
     assert!((db - da - want).abs() <= 1e-5 * db, "{da} {db} {want}");
 }
@@ -800,6 +811,14 @@ fn branch_rules_free_and_isolate() {
             assert!(term[e] > 0.0);
         }
     }
+    // A side branch inside the first segment is the driver's load, not a term.
+    let a = free.row(0, class, f64::from(l)).unwrap().first_dbu;
+    assert!(a > 2.0, "{a}");
+    let (tree, sinks) = branchy(l, (a / 2.0) as i32, 1);
+    let i = run(&iso, class, &sinks, BufWire::Tree(&tree));
+    for e in 0..2 {
+        assert_eq!(i.sinks[e][0].delay0_ps, a_iso.sinks[e][0].delay0_ps);
+    }
 }
 
 #[test]
@@ -846,11 +865,30 @@ fn gain_depth_is_the_ideal_tree_plus_its_root() {
         r.area_at,
         [(NET_WIDE, f64::from(est.buffers) * gi.area_um2)]
     );
+    // The hop by hand at two driver slews: the root level at the driver slew, the other
+    // levels at the gain cell's own slew, each driving `gain` times its input.
+    let s_g = model.chain(0, gi.cell).unwrap().slew_ps;
+    let level = |s: f64, e: usize| {
+        m.detail(
+            gi.cell,
+            p(0, 0),
+            &[StageSink {
+                at: p(0, 0),
+                cap_ff: 4.0 * gi.in_cap_ff,
+            }],
+            s,
+        )
+        .delay_ps[e]
+    };
     for e in 0..2 {
-        let row0 = model.row(0, 0, 0.0).unwrap();
-        let want = row0.delay0_ps[e] + lv * gi.stage_ps[e];
-        assert!((f64::from(r.sinks[e][0].delay0_ps) - want).abs() < 1e-3);
-        assert_eq!(r.sinks[e][0].per_slew, gi.per_slew[e] as f32);
+        for drv in [0.0, 50.0] {
+            let hand = level(drv, e) + (lv - 1.0) * level(s_g[e], e);
+            let got = r.sinks[e][0].delay_ps(drv);
+            assert!(
+                (got - hand).abs() < 1e-3,
+                "edge {e} slew {drv}: {got} {hand}"
+            );
+        }
         assert_eq!(r.sinks[e][0].slew_ps, gi.slew_ps[e] as f32);
     }
 }
@@ -884,11 +922,12 @@ fn buffers_are_counted_once_per_tree_edge() {
         row.first_dbu,
         (f64::from(l) - row.first_dbu) / f64::from(row.k),
     );
-    // Repeaters at a + j sp strictly inside each edge's path span.
+    // The repeaters of the chain of the longest path, `a + j sp` for `j < k`, on the edge
+    // whose path span `(lo, hi]` holds them.
     let on = |lo: f64, hi: f64| {
-        (0..100)
+        (0..row.k)
             .map(|j| a + f64::from(j) * sp)
-            .filter(|&d| d > lo && d < hi)
+            .filter(|&d| d > lo && d <= hi)
             .count() as u32
     };
     let (trunk, b1, b2) = (
@@ -896,6 +935,9 @@ fn buffers_are_counted_once_per_tree_edge() {
         on(f64::from(4 * x), f64::from(5 * x)),
         on(f64::from(4 * x), f64::from(5 * x)),
     );
+    // Both sinks are 5x away: each path holds the chain's k repeaters, the trunk's once.
+    assert_eq!(trunk + b1, row.k);
+    assert_eq!(trunk + b2, row.k);
     // One decoupling buffer at `s` (two children, beyond the first segment).
     assert_eq!(est.buffers, trunk + b1 + b2 + 1);
     let want: Vec<(u32, f64)> = [(0, trunk + 1), (1, b1), (2, b2)]
@@ -906,6 +948,30 @@ fn buffers_are_counted_once_per_tree_edge() {
     assert_eq!(r.area_at, want);
     // The two-sink net shares the trunk: fewer repeaters than two chains of the same lengths.
     assert!(est.buffers < 2 * row.k + 1);
+    // A chain holds its row's count at every length, whatever the rounding of the spacing.
+    let mut chains = 0;
+    for l in (x / 2..12 * x).step_by(997) {
+        let tree = two_pin(l);
+        let r = run(&model, class, &[sink(p(l, 0), 1.0)], BufWire::Tree(&tree));
+        let row = model.row(0, class, f64::from(l)).unwrap();
+        if let Some(est) = r.est {
+            assert_eq!(est.buffers, row.k, "length {l}");
+            chains += 1;
+        }
+    }
+    assert!(chains > 50, "{chains}");
+    // A node on a repeater's place: the repeater is counted once, on the edge into it.
+    let l = 5 * x;
+    let row = model.row(0, class, f64::from(l)).unwrap();
+    let a = row.first_dbu as i32;
+    assert_eq!(f64::from(a), row.first_dbu);
+    let tree = Tree {
+        nodes: vec![p(0, 0), p(l, 0), p(a, 0)],
+        edges: vec![(0, 2), (2, 1)],
+    };
+    let r = run(&model, class, &[sink(p(l, 0), 1.0)], BufWire::Tree(&tree));
+    assert_eq!(r.est.unwrap().buffers, row.k);
+    assert_eq!(r.area_at[0].0, 0);
 }
 
 #[test]
@@ -956,11 +1022,44 @@ fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
         knobs: &bk,
         lut: Lut::load().unwrap(),
     };
+    let by_area = sc_buffer::choose::by_area(&cells);
+    let mut picked = std::collections::BTreeSet::new();
     for (i, lv) in levels[..levels.len() - 1].iter().enumerate() {
         let order = cx.order(p(0, 0), &lv.terms);
         assert_eq!(cx.cut(&lv.terms, &order).unwrap(), lv.clusters, "level {i}");
-        assert_eq!(levels[i + 1].terms.len(), lv.clusters.len());
+        let next = &levels[i + 1].terms;
+        assert_eq!(next.len(), lv.clusters.len());
+        // Each cluster's buffer is `opt.buffer`'s choice, and its input the next terminal.
+        for (j, c) in lv.clusters.iter().enumerate() {
+            if c.len() == 1 {
+                assert_eq!(lv.buffer[j], None);
+                assert_eq!(next[j], lv.terms[c[0]]);
+                continue;
+            }
+            let at = sc_buffer::cluster::centroid(c.iter().map(|&t| lv.terms[t].at));
+            let mut ss = Vec::new();
+            for &t in c {
+                lv.terms[t].sinks_into(&mut ss);
+            }
+            let st = sc_buffer::choose::Stage {
+                at,
+                sinks: &ss,
+                fanout: c.len() as f64,
+                min_trans: f64::INFINITY,
+            };
+            let want =
+                sc_buffer::choose::pick(&cx, &cells, &by_area, largest(&cells), &st).unwrap();
+            assert_eq!(lv.buffer[j], Some(want), "level {i} cluster {j}");
+            let src = sc_buffer::Src::Buf(j as u32);
+            assert_eq!(next[j], cells[want].input_term(src, at, 0.0));
+            picked.insert(want);
+        }
     }
+    assert_eq!(
+        picked.len(),
+        2,
+        "both cells are picked somewhere: {picked:?}"
+    );
     // The net takes it: one buffer per cluster of more than one terminal.
     let r = run(&model, 0, &sinks, BufWire::None);
     let est = r.est.unwrap();

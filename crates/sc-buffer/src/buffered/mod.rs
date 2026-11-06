@@ -138,8 +138,11 @@ pub struct BufNetEst {
 pub trait BufferedModel: Send + Sync + std::fmt::Debug {
     /// The estimate of `q`, written into `out`; `None` when the net does not take the model
     /// (buffering does not beat the net's own unbuffered path for its drive class, and the
-    /// unbuffered net breaks no limit the buffered one meets). After `None` the contents of
-    /// `out` are unspecified.
+    /// unbuffered net breaks no limit the buffered one meets), and for a net the model cannot
+    /// read: no sinks, a sink capacitance that is not finite, `out` slices of another length,
+    /// a group or class without a table, or a tree that does not have the driver at node 0, the
+    /// sinks next and its edges in preorder. After `None` the contents of `out` are
+    /// unspecified.
     fn net(&self, q: &BufNetIn<'_>, out: &mut BufOut<'_>) -> Option<BufNetEst>;
     /// The identity: the model kind, the variant knobs and the bits of every table number.
     fn fingerprint(&self) -> u64;

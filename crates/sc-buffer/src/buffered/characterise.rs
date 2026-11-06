@@ -365,7 +365,7 @@ fn slew_step(s: f64) -> f64 {
     (0.1 * s).max(1.0)
 }
 
-fn max2(v: [f64; 2]) -> f64 {
+pub(super) fn max2(v: [f64; 2]) -> f64 {
     if v[0].is_nan() || v[1].is_nan() {
         f64::NAN
     } else {
@@ -1216,7 +1216,14 @@ impl Characterised {
         )
             .hash(&mut h);
         for c in &self.cells {
-            c.cell.raw().hash(&mut h);
+            (
+                c.cell.raw(),
+                c.in_off.x,
+                c.in_off.y,
+                c.out_off.x,
+                c.out_off.y,
+            )
+                .hash(&mut h);
             hash_f(
                 &mut h,
                 &[
