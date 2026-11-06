@@ -69,6 +69,13 @@ pub struct Library {
     /// The end cap cell of `floorplan.tapcells`; none: no end caps.
     #[serde(default)]
     pub tap_endcap_master: Option<String>,
+    /// The buffers of `cts.build` in `bench corpus pnr` (`cts.cells`); none: the kit has no
+    /// clock tree data and the flow stops after placement.
+    #[serde(default)]
+    pub cts_cells: Vec<String>,
+    /// The slew limit of the clock nets in ps (`cts.max_slew_ps`); none: the knob stays unset.
+    #[serde(default)]
+    pub cts_max_slew_ps: Option<f64>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

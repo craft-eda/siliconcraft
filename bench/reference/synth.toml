@@ -93,6 +93,18 @@ io_layers_vertical = ["met2", "met4"]
 # platform gives no end cap master, so there are no end caps (`tap_endcap_master` is left out).
 tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1"
 tap_distance_um = 14.0
+# The clock tree of `bench corpus pnr` (`cts.build`): the buffers it may insert and the slew
+# limit of the clock nets (`cts.cells`, `cts.max_slew_ps`). The library marks no cell for clock
+# use and the reference platform gives no clock buffer list (its `config.mk` has no CTS
+# variable), so these are our choice, from the measurement on the design page
+# `design/cts/tree-building` ("Measured: the D3 experiment"): the `clkbuf` cells of the
+# library, weakest first, which the reference tool's `clock_tree_synthesis` got in the same
+# comparison, and 400 ps, the best of the sweep of 200, 300, 400, 600 and 800 ps on the corpus
+# Ibex (the Liberty `max_transition` of the cells, 1.5 ns, is far above what a clock net
+# should see). ASAP7 has no such measurement, so `kit.asap7` has no `cts_cells` and its flow
+# stops after placement.
+cts_cells = ["sky130_fd_sc_hd__clkbuf_4", "sky130_fd_sc_hd__clkbuf_8", "sky130_fd_sc_hd__clkbuf_16"]
+cts_max_slew_ps = 400.0
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of

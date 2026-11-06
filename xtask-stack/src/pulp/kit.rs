@@ -89,6 +89,12 @@ pub(crate) struct KitEntry {
     /// The end cap cell of `floorplan.tapcells`; none: no end caps.
     #[serde(default)]
     pub tap_endcap_master: Option<String>,
+    /// The buffers of `cts.build` in `bench corpus pnr`; none: no clock tree data.
+    #[serde(default)]
+    pub cts_cells: Vec<String>,
+    /// The slew limit of the clock nets in ps; none: the knob stays unset.
+    #[serde(default)]
+    pub cts_max_slew_ps: Option<f64>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -261,6 +267,74 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
             )
         }
     }
+}
+
+/// The clock tree data of a kit (`bench corpus pnr`): the knobs of the clock tree steps.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CtsKit {
+    /// `cts.cells`.
+    pub cells: Vec<String>,
+    /// `cts.max_slew_ps`; none: unset (the Liberty `max_transition` limits).
+    pub max_slew_ps: Option<f64>,
+    /// The wire estimate of the kit: `wire.signal_*` and `wire.clock_*`.
+    pub wire: crate::place_eval::WireRc,
+}
+
+impl CtsKit {
+    /// The knobs of the clock tree steps.
+    pub(crate) fn knobs(&self) -> serde_json::Value {
+        let mut k = serde_json::Map::new();
+        k.insert("cts.cells".into(), serde_json::json!(self.cells));
+        if let Some(s) = self.max_slew_ps {
+            k.insert("cts.max_slew_ps".into(), serde_json::json!(s));
+        }
+        k.insert("timing.delay_calc".into(), serde_json::json!("correlate"));
+        let w = &self.wire;
+        for (name, v) in [
+            ("wire.signal_r_kohm_per_um", w.signal.resistance_kohm_per_um),
+            ("wire.signal_c_ff_per_um", w.signal.capacitance_ff_per_um),
+            ("wire.clock_r_kohm_per_um", w.clock.resistance_kohm_per_um),
+            ("wire.clock_c_ff_per_um", w.clock.capacitance_ff_per_um),
+        ] {
+            k.insert(name.into(), serde_json::json!(v));
+        }
+        serde_json::Value::Object(k)
+    }
+}
+
+/// The clock tree data of `kit` in the text of the configuration; none when the kit lists no
+/// `cts_cells`. A slew limit without cells, or not above 0, is an error.
+pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
+    let (name, cells, slew) = match kit {
+        Kit::Sky130 => {
+            let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+            let l = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            ("sky130_hd", l.cts_cells.clone(), l.cts_max_slew_ps)
+        }
+        Kit::Asap7 => {
+            let e = entry(text, "asap7")?;
+            ("asap7", e.cts_cells, e.cts_max_slew_ps)
+        }
+    };
+    if cells.is_empty() {
+        if slew.is_some() {
+            bail!("{CONFIG}: kit `{name}` has `cts_max_slew_ps` but no `cts_cells`");
+        }
+        return Ok(None);
+    }
+    if let Some(s) = slew
+        && !(s.is_finite() && s > 0.0)
+    {
+        bail!("{CONFIG}: kit `{name}` has a `cts_max_slew_ps` that is not above 0");
+    }
+    Ok(Some(CtsKit {
+        cells,
+        max_slew_ps: slew,
+        wire: crate::place_eval::kit_wire(text, kit)?,
+    }))
 }
 
 /// The knobs of stage C that depend on the kit: the buffers it may insert, the site and the
