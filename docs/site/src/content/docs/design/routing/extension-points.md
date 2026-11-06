@@ -5,7 +5,7 @@ description: The interfaces that keep other published strategies possible, and t
 
 ## Decision
 
-No routing decision may make another published strategy hard to adopt or to compare by experiment. Each point below is an interface added from the start: its cost is small now and large later. The table is the record of what each interface keeps open, the experiment that compares the alternatives, and what would change the default. Nothing of the routing engine is built yet; the interfaces are the design the code follows, and no comparison has been run.
+No routing decision may make another published strategy hard to adopt or to compare by experiment. Each point below is an interface added from the start: its cost is small now and large later. The table is the record of what each interface keeps open, the experiment that compares the alternatives, and what would change the default. The routing estimate is built with these interfaces as traits in `sc-route`, one implementation each: E1 (`sc_grid::TileGrid` with `coarsen`, `CapacityMap::coarsen`, the index alias `GIdx`), E2 (`LayerAssign`, implemented by the pattern dynamic program; the criticality provider is not built), E3 (`CostModel` with an integer table and `max_step`, implemented by the logistic cost), E5 (`GlobalRouter::reroute(view, dirty, mode)`; `full` is the error `RTE0006`), E13 (`TopologySource`, the trees of `sc-steiner`) and E15 (`PlacedView`, implemented in `sc-app` over the placement model). The other interfaces are the design the code follows. The comparisons of the table have not been run.
 
 ```mermaid
 flowchart TD

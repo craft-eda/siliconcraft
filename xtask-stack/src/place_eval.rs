@@ -52,6 +52,12 @@ const REPORT_DIR: &str = "out/timing";
 const SCORED_DEF: &str = "out/scored.def";
 /// The tile map of `place.congestion`, in the working folder of a placement.
 const CONGESTION_MAP: &str = "out/congestion.tsv";
+/// The `GCell` map of `route.estimate`, in the working folder of a placement.
+const ESTIMATE_MAP: &str = "out/estimate.tsv";
+/// The share of the compared `GCell`s that are hotspots: the highest utilisation on each side.
+const HOTSPOT_SHARE: f64 = 0.05;
+/// The per-net global route wirelength that `OpenROAD` writes, in the working folder.
+const OPENROAD_WIRE: &str = "openroad-wire.txt";
 /// The `GCell` map that `OpenROAD` writes, in the working folder of a placement.
 const OPENROAD_MAP: &str = "openroad-congestion.tsv";
 
@@ -254,6 +260,13 @@ fn flow_text(
                    "map_out": CONGESTION_MAP}),
             false,
         ));
+        steps.push((
+            "estimate",
+            "route.estimate",
+            json!({"tile_um": r.tile_um, "min_layer": r.min_layer, "max_layer": r.max_layer,
+                   "map_out": ESTIMATE_MAP}),
+            false,
+        ));
     }
     steps.extend([
         (
@@ -431,6 +444,12 @@ pub(crate) struct OpenroadRouting {
     pub overflow_tracks: f64,
     pub overflow_gcells: u64,
     pub peak_utilisation: f64,
+    /// The wall time of `global_route` in ms, measured in the script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_ms: Option<f64>,
+    /// The total wirelength that `global_route` reports, in um.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wirelength_um: Option<f64>,
 }
 
 /// What `OpenROAD` measured on a placement.
@@ -525,6 +544,8 @@ struct OpenroadRoute {
     platform: PathBuf,
     layers: PlatformLayers,
     out: PathBuf,
+    /// The per-net global route wirelength file of `report_wire_length`.
+    wire: PathBuf,
 }
 
 /// Global routing with the platform setup, then one line per `GCell`: its lower-left corner and
@@ -539,7 +560,10 @@ fn route_script(r: &OpenroadRoute) -> String {
          set ::env(MIN_CLK_ROUTING_LAYER) {clk}\n\
          set ::env(MAX_ROUTING_LAYER) {max}\n\
          source {{{p}/fastroute.tcl}}\n\
+         set sc_t0 [clock milliseconds]\n\
          global_route -allow_congestion\n\
+         puts \"SC_GRT_MS [expr {{[clock milliseconds] - $sc_t0}}]\"\n\
+         report_wire_length -net * -global_route -file {{{wire}}}\n\
          set sc_g [[ord::get_db_block] getGCellGrid]\n\
          set sc_xs [$sc_g getGridX]\n\
          set sc_ys [$sc_g getGridY]\n\
@@ -567,6 +591,7 @@ fn route_script(r: &OpenroadRoute) -> String {
         clk = l.min_clock,
         max = l.max,
         out = r.out.display(),
+        wire = r.wire.display(),
     )
 }
 
@@ -578,6 +603,31 @@ struct OrGcell {
     capacity: f64,
     usage: f64,
     overflow: f64,
+}
+
+/// The time of `global_route` in the `OpenROAD` log: the last `SC_GRT_MS` line of
+/// [`route_script`].
+fn parse_grt_ms(log: &str) -> Option<f64> {
+    log.lines().rev().find_map(|l| {
+        let at = l.find("SC_GRT_MS")? + "SC_GRT_MS".len();
+        l[at..].split_whitespace().next()?.parse().ok()
+    })
+}
+
+/// The total global route wirelength in um of the file of `report_wire_length -net *
+/// -global_route`: a header, then `grt: <net> <length um> <pins>` per net.
+fn parse_grt_wirelength(text: &str) -> Result<f64> {
+    let mut total = 0.0;
+    for (n, l) in text.lines().enumerate().skip(1) {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let [_, _, len, _] = w.as_slice() else {
+            bail!("line {}: not four columns: {l}", n + 1);
+        };
+        total += len
+            .parse::<f64>()
+            .with_context(|| format!("line {}: {len}", n + 1))?;
+    }
+    Ok(total)
 }
 
 /// The `OpenROAD` `GCell` map written by [`route_script`].
@@ -671,6 +721,17 @@ pub(crate) struct CongestionAgreement {
     pub spearman: f64,
     pub threshold: f64,
     pub agrees: bool,
+    /// The rank correlation of the overflow (demand above capacity, ours summed over the
+    /// layers before the difference, `OpenROAD`'s per layer); `None` when one side has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow_spearman: Option<f64>,
+    /// The hotspots: [`HOTSPOT_SHARE`] of the compared `GCell`s, rounded up.
+    #[serde(default)]
+    pub hotspots: u64,
+    /// The share of `OpenROAD`'s hotspots (highest usage over capacity) that are ours too
+    /// (highest utilisation): precision and recall at equal hotspot count.
+    #[serde(default)]
+    pub hotspot_overlap: f64,
 }
 
 #[allow(
@@ -692,22 +753,49 @@ fn compare_congestion(ours: &[OurTile], or: &[OrGcell]) -> Result<CongestionAgre
         sum[k].1 += t.capacity_dbu;
     }
     let (mut a, mut b) = (Vec::new(), Vec::new());
+    let (mut oa, mut ob) = (Vec::new(), Vec::new());
     for g in or {
         let k = at(&ys, g.y) * xs.len() + at(&xs, g.x);
         let (d, c) = sum[k];
         if c > 0.0 && g.capacity > 0.0 {
             a.push(d / c);
             b.push(g.usage / g.capacity);
+            oa.push((d - c).max(0.0));
+            ob.push(g.overflow);
         }
     }
     let rho =
         crate::timing::stats::spearman(&a, &b).context("no GCell has capacity on both sides")?;
+    let any = |v: &[f64]| v.iter().any(|&x| x > 0.0);
+    let overflow_spearman = if any(&oa) && any(&ob) {
+        crate::timing::stats::spearman(&oa, &ob)
+    } else {
+        None
+    };
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a share of a GCell count"
+    )]
+    let k = ((a.len() as f64 * HOTSPOT_SHARE).ceil() as usize).max(1);
+    let top = |v: &[f64]| -> BTreeSet<usize> {
+        let mut idx: Vec<usize> = (0..v.len()).collect();
+        idx.sort_by(|&i, &j| v[j].total_cmp(&v[i]).then(i.cmp(&j)));
+        idx.into_iter().take(k).collect()
+    };
+    let common = top(&a).intersection(&top(&b)).count();
+    #[allow(clippy::cast_precision_loss, reason = "a GCell count")]
+    let hotspot_overlap = common as f64 / k as f64;
     Ok(CongestionAgreement {
         gcells: or.len() as u64,
         compared: a.len() as u64,
         spearman: rho,
         threshold: CONGESTION_RHO_MIN,
         agrees: congestion_agrees(rho),
+        overflow_spearman,
+        hotspots: k as u64,
+        hotspot_overlap,
     })
 }
 
@@ -719,6 +807,8 @@ fn congestion_agrees(rho: f64) -> bool {
 /// The overflow and peak utilisation of the `OpenROAD` map.
 fn openroad_routing(or: &[OrGcell]) -> OpenroadRouting {
     OpenroadRouting {
+        route_ms: None,
+        wirelength_um: None,
         gcells: or.len() as u64,
         overflow_tracks: or.iter().map(|g| g.overflow).sum(),
         overflow_gcells: or.iter().filter(|g| g.overflow > 0.0).count() as u64,
@@ -1035,6 +1125,76 @@ fn routing_of(metrics: &[crate::place::ispd::Row], tile_um: f64) -> Result<Routi
     })
 }
 
+/// What `route.estimate` gave, from its metrics, and the wall time of the three routing steps
+/// from `live.jsonl` (step ends, in ms; times are not results and move with the load).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Estimated {
+    pub wirelength_um: f64,
+    /// The wirelength between `GCell` centres, the measure of `OpenROAD`'s global route.
+    pub grid_wirelength_um: f64,
+    pub vias: u64,
+    pub ripped: u64,
+    pub overflow_um: f64,
+    pub overflow_gcells: u64,
+    pub peak_utilisation: f64,
+    pub utilisation_top_1: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rudy_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub congestion_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_ms: Option<f64>,
+}
+
+/// The numbers of `route.estimate` in a run's metrics.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "counts"
+)]
+fn estimated_of(metrics: &[crate::place::ispd::Row]) -> Result<Estimated> {
+    let get = |name: &str| {
+        metrics
+            .iter()
+            .rev()
+            .find(|r| r.0 == name)
+            .map(|r| r.2)
+            .with_context(|| format!("the run wrote no metric `{name}`"))
+    };
+    Ok(Estimated {
+        wirelength_um: get("route.estimate.wirelength_um")?,
+        grid_wirelength_um: get("route.estimate.grid_wirelength_um")?,
+        vias: get("route.estimate.vias")? as u64,
+        ripped: get("route.estimate.ripped")? as u64,
+        overflow_um: get("route.estimate.overflow_um")?,
+        overflow_gcells: get("route.estimate.overflow_gcells")? as u64,
+        peak_utilisation: get("route.estimate.peak_utilisation")?,
+        utilisation_top_1: get("route.estimate.top_1")?,
+        rudy_ms: None,
+        congestion_ms: None,
+        estimate_ms: None,
+    })
+}
+
+/// The wall time of each step of `live.jsonl`: the time from the end of the step before (or
+/// the start of the file) to its own end, in ms, in file order.
+fn step_times(live: &str) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    let mut last = 0.0;
+    for line in live.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["kind"] == "step_end"
+            && let (Some(step), Some(t)) = (v["step"].as_str(), v["t_ms"].as_f64())
+        {
+            out.push((step.to_owned(), t - last));
+            last = t;
+        }
+    }
+    out
+}
+
 /// What `sc` measured on a placement.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Score {
@@ -1044,6 +1204,8 @@ pub(crate) struct Score {
     pub drc: Drc,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<Routing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Estimated>,
 }
 
 /// One row of the result file: a placement.
@@ -1064,6 +1226,9 @@ pub(crate) struct Row {
     pub agreement: Vec<Agreement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub congestion: Option<CongestionAgreement>,
+    /// The map of `route.estimate` against `OpenROAD`'s, as `congestion` does for RUDY.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_congestion: Option<CongestionAgreement>,
 }
 
 /// The result file.
@@ -1173,23 +1338,58 @@ fn table(r: &Results) -> String {
                 g.utilisation_top_1
             );
         }
+        if let Some(e) = &row.score.estimate {
+            let ms = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.0} ms"));
+            let _ = writeln!(
+                t,
+                "  route.estimate: wirelength {:.1} um ({:.1} um between GCell centres), {} vias, {} nets ripped up, overflow \
+                 {:.1} um in {} GCell layers, utilisation peak {:.3} top 1 % {:.3}; time {} \
+                 (place.rudy {}, place.congestion {})",
+                e.wirelength_um,
+                e.grid_wirelength_um,
+                e.vias,
+                e.ripped,
+                e.overflow_um,
+                e.overflow_gcells,
+                e.peak_utilisation,
+                e.utilisation_top_1,
+                ms(e.estimate_ms),
+                ms(e.rudy_ms),
+                ms(e.congestion_ms)
+            );
+        }
         if let Some(o) = row.openroad.as_ref().and_then(|o| o.routing) {
             let _ = writeln!(
                 t,
                 "  OpenROAD global_route: {} GCells, overflow {:.1} tracks in {} GCells, \
-                 utilisation peak {:.3}",
-                o.gcells, o.overflow_tracks, o.overflow_gcells, o.peak_utilisation
+                 utilisation peak {:.3}, wirelength {} um, time {} ms",
+                o.gcells,
+                o.overflow_tracks,
+                o.overflow_gcells,
+                o.peak_utilisation,
+                o.wirelength_um
+                    .map_or("-".to_owned(), |v| format!("{v:.0}")),
+                o.route_ms.map_or("-".to_owned(), |v| format!("{v:.0}"))
             );
         }
-        if let Some(c) = &row.congestion {
+        for (what, c) in [
+            ("congestion", &row.congestion),
+            ("estimate", &row.estimate_congestion),
+        ] {
+            let Some(c) = c else { continue };
             let _ = writeln!(
                 t,
-                "  {}congestion rank correlation {:.3} over {} of {} GCells (at least {})",
+                "  {}{what} rank correlation {:.3} over {} of {} GCells (at least {}); overflow \
+                 rank correlation {}; hotspots {:.3} of {} shared",
                 if c.agrees { "" } else { "differs: " },
                 c.spearman,
                 c.compared,
                 c.gcells,
-                c.threshold
+                c.threshold,
+                c.overflow_spearman
+                    .map_or("-".to_owned(), |v| format!("{v:.3}")),
+                c.hotspot_overlap,
+                c.hotspots
             );
         }
         for a in row.agreement.iter().filter(|a| !a.agrees) {
@@ -1227,6 +1427,12 @@ fn disagreements(r: &Results) -> Vec<String> {
                         .iter()
                         .filter(|c| !c.agrees)
                         .map(move |_| format!("{}: congestion_rank_correlation", row.name)),
+                )
+                .chain(
+                    row.estimate_congestion
+                        .iter()
+                        .filter(|c| !c.agrees)
+                        .map(move |_| format!("{}: estimate_rank_correlation", row.name)),
                 )
         })
         .collect()
@@ -1324,7 +1530,17 @@ fn score_sc(
         setup: parse_report(&summary)?,
         drc: parse_drc(&text)?,
         routing: route.map(|r| routing_of(&metrics, r.tile_um)).transpose()?,
+        estimate: route.map(|_| estimated_of(&metrics)).transpose()?,
     };
+    let mut score = score;
+    if let Some(e) = &mut score.estimate {
+        let live =
+            std::fs::read_to_string(work.join(RUN_DIR).join("live.jsonl")).unwrap_or_default();
+        let times = step_times(&live);
+        let find = |s: &str| times.iter().find(|t| t.0 == s).map(|t| t.1);
+        (e.rudy_ms, e.congestion_ms, e.estimate_ms) =
+            (find("rudy"), find("congestion"), find("estimate"));
+    }
     // The checkpoints and the written DEF are as large as the design; the logs stay.
     std::fs::remove_dir_all(work.join(RUN_DIR)).ok();
     std::fs::remove_file(work.join(SCORED_DEF)).ok();
@@ -1346,6 +1562,7 @@ fn score_openroad(
         platform: platform.clone(),
         layers: layers.clone(),
         out: work.join(OPENROAD_MAP),
+        wire: work.join(OPENROAD_WIRE),
     });
     std::fs::write(&tcl, openroad_script(&env.files, def, sdc, route.as_ref()))?;
     let argv = [
@@ -1374,7 +1591,13 @@ fn score_openroad(
             let text = std::fs::read_to_string(&r.out)
                 .with_context(|| format!("OpenROAD wrote no {}", r.out.display()))?;
             let map = parse_openroad_map(&text).with_context(|| r.out.display().to_string())?;
-            s.routing = Some(openroad_routing(&map));
+            let mut routing = openroad_routing(&map);
+            routing.route_ms = parse_grt_ms(&std::fs::read_to_string(&log).unwrap_or_default());
+            let wire = std::fs::read_to_string(&r.wire)
+                .with_context(|| format!("OpenROAD wrote no {}", r.wire.display()))?;
+            routing.wirelength_um =
+                Some(parse_grt_wirelength(&wire).with_context(|| r.wire.display().to_string())?);
+            s.routing = Some(routing);
             Some(map)
         }
         None => None,
@@ -1535,16 +1758,18 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             None => (None, None),
         };
         let agreement = or.as_ref().map(|x| compare(&score, x)).unwrap_or_default();
-        let congestion = match or_map {
-            Some(map) => {
-                let path = work.join(CONGESTION_MAP);
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("place.congestion wrote no {}", path.display()))?;
-                let ours = parse_our_map(&text).with_context(|| path.display().to_string())?;
-                Some(compare_congestion(&ours, &map).with_context(|| p.name.clone())?)
-            }
-            None => None,
+        let against = |file: &str, step: &str| -> Result<Option<CongestionAgreement>> {
+            let Some(map) = &or_map else { return Ok(None) };
+            let path = work.join(file);
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("{step} wrote no {}", path.display()))?;
+            let ours = parse_our_map(&text).with_context(|| path.display().to_string())?;
+            Ok(Some(
+                compare_congestion(&ours, map).with_context(|| p.name.clone())?,
+            ))
         };
+        let congestion = against(CONGESTION_MAP, "place.congestion")?;
+        let estimate_congestion = against(ESTIMATE_MAP, "route.estimate")?;
         rows.push(Row {
             name: p.name.clone(),
             def: def.display().to_string(),
@@ -1557,6 +1782,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             openroad: or,
             agreement,
             congestion,
+            estimate_congestion,
         });
     }
     let results = Results {
@@ -1976,6 +2202,7 @@ dont_use = []
                 fanout: 0,
             },
             routing: None,
+            estimate: None,
         }
     }
 
@@ -2099,6 +2326,7 @@ dont_use = []
                 openroad: Some(or_score()),
                 agreement,
                 congestion: None,
+                estimate_congestion: None,
             }],
         }
     }
@@ -2189,6 +2417,7 @@ dont_use = []
                 "place.check",
                 "place.rudy",
                 "place.congestion",
+                "route.estimate",
                 "io.write_def",
                 "timing.report",
                 "timing.drc"
@@ -2201,6 +2430,12 @@ dont_use = []
         assert_eq!(c["max_layer"].as_str(), Some("met5"));
         assert_eq!(c["map_out"].as_str(), Some(CONGESTION_MAP));
         assert!(steps[4].get("knobs").is_none() && steps[5].get("knobs").is_none());
+        let est = &steps[6]["params"];
+        assert_eq!(est["tile_um"].as_float(), Some(6.9));
+        assert_eq!(est["min_layer"].as_str(), Some("met1"));
+        assert_eq!(est["max_layer"].as_str(), Some("met5"));
+        assert_eq!(est["map_out"].as_str(), Some(ESTIMATE_MAP));
+        assert!(steps[6].get("knobs").is_none());
     }
 
     /// The routing layers come from the platform `config.mk`; a missing one is an error.
@@ -2239,6 +2474,7 @@ dont_use = []
                 max: "met5".into(),
             },
             out: "/w/or.tsv".into(),
+            wire: "/w/wire.txt".into(),
         };
         let t = openroad_script(
             &files,
@@ -2257,7 +2493,10 @@ dont_use = []
             "set ::env(MIN_CLK_ROUTING_LAYER) met3\n",
             "set ::env(MAX_ROUTING_LAYER) met5\n",
             "source {/o/sky130hd/fastroute.tcl}\n",
+            "set sc_t0 [clock milliseconds]\n",
             "global_route -allow_congestion\n",
+            "puts \"SC_GRT_MS [expr {[clock milliseconds] - $sc_t0}]\"\n",
+            "report_wire_length -net * -global_route -file {/w/wire.txt}\n",
             "findLayer met1] getRoutingLevel",
             "findLayer met5] getRoutingLevel",
             "set sc_f [open {/w/or.tsv} w]",
@@ -2305,16 +2544,86 @@ dont_use = []
         assert_eq!((c.gcells, c.compared), (3, 2));
         assert!((c.spearman - 1.0).abs() < 1e-12, "{c:?}");
         assert!(c.agrees);
+        // No overflow of ours on the two GCells: no overflow correlation. One hotspot (5 % of
+        // two, rounded up): `GCell` 0 on both sides.
+        assert_eq!(c.overflow_spearman, None);
+        assert_eq!((c.hotspots, c.hotspot_overlap), (1, 1.0));
         // The order reversed: rho -1, below the threshold.
         let flipped = OR_MAP.replace("10.0\t9.0", "10.0\t1.0");
         let c = compare_congestion(&ours, &parse_openroad_map(&flipped).unwrap()).unwrap();
         assert!((c.spearman + 1.0).abs() < 1e-12, "{c:?}");
         assert!(!c.agrees);
+        assert_eq!(c.hotspot_overlap, 0.0);
         assert_eq!(c.threshold, CONGESTION_RHO_MIN);
         assert!(congestion_agrees(0.5) && !congestion_agrees(0.499_999));
         assert!(parse_openroad_map("x\ty\n").is_err());
         assert!(parse_openroad_map("x\ty\tcapacity\tusage\toverflow\n0\t0\t1\n").is_err());
         assert!(parse_our_map("# nothing\ncolumn\trow\n").is_err());
+    }
+
+    /// The time of `global_route` comes from the last line that carries it, the wirelength
+    /// from the sum of the per-net file.
+    #[test]
+    fn the_global_route_gives_time_and_wirelength() {
+        assert_eq!(parse_grt_ms("SC_GRT_MS 3\nx\nSC_GRT_MS 812\n"), Some(812.0));
+        assert_eq!(parse_grt_ms("nothing\n"), None);
+        let csv = "tool net total_wl #pins \ngrt: a[0] 13.8 2\ngrt: b 0 2\ngrt: c 6.9 3\n";
+        assert!((parse_grt_wirelength(csv).unwrap() - 20.7).abs() < 1e-9);
+        assert!(parse_grt_wirelength("h\ngrt: a 1\n").is_err());
+    }
+
+    /// A step's time runs from the end of the step before it.
+    #[test]
+    fn step_times_come_from_the_step_ends() {
+        let live = "{\"kind\":\"step_end\",\"t_ms\":100,\"step\":\"load\"}\n\
+                    {\"kind\":\"work\",\"t_ms\":150,\"step\":\"rudy\",\"done\":1,\"total\":0}\n\
+                    not json\n\
+                    {\"kind\":\"step_end\",\"t_ms\":180,\"step\":\"rudy\"}\n\
+                    {\"kind\":\"step_end\",\"t_ms\":500,\"step\":\"estimate\"}\n";
+        assert_eq!(
+            step_times(live),
+            vec![
+                ("load".to_owned(), 100.0),
+                ("rudy".to_owned(), 80.0),
+                ("estimate".to_owned(), 320.0)
+            ]
+        );
+    }
+
+    /// The numbers of `route.estimate` come from its metrics; a missing one is named.
+    #[test]
+    fn the_estimate_numbers_come_from_the_metrics() {
+        let names = [
+            ("route.estimate.wirelength_um", 900.0),
+            ("route.estimate.grid_wirelength_um", 700.0),
+            ("route.estimate.vias", 40.0),
+            ("route.estimate.ripped", 3.0),
+            ("route.estimate.overflow_um", 2.5),
+            ("route.estimate.overflow_gcells", 2.0),
+            ("route.estimate.peak_utilisation", 1.2),
+            ("route.estimate.top_1", 0.9),
+        ];
+        let rows: Vec<crate::place::ispd::Row> = names
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), None, *v))
+            .collect();
+        let e = estimated_of(&rows).unwrap();
+        assert_eq!(
+            (
+                e.wirelength_um,
+                e.grid_wirelength_um,
+                e.vias,
+                e.ripped,
+                e.overflow_gcells
+            ),
+            (900.0, 700.0, 40, 3, 2)
+        );
+        assert_eq!(
+            (e.overflow_um, e.peak_utilisation, e.utilisation_top_1),
+            (2.5, 1.2, 0.9)
+        );
+        let err = estimated_of(&rows[1..]).unwrap_err().to_string();
+        assert!(err.contains("`route.estimate.wirelength_um`"), "{err}");
     }
 
     /// The routing numbers come from the metrics of the two steps; a missing one is named.
@@ -2365,6 +2674,9 @@ dont_use = []
             spearman: 0.5,
             threshold: CONGESTION_RHO_MIN,
             agrees: false,
+            overflow_spearman: None,
+            hotspots: 1,
+            hotspot_overlap: 0.0,
         });
         assert_eq!(disagreements(&r), ["ours: congestion_rank_correlation"]);
         let t = table(&r);

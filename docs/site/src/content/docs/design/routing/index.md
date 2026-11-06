@@ -3,7 +3,7 @@ title: Routing
 description: Global routing, pin access, detailed routing, repair and how they are verified.
 ---
 
-This group covers the routing design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other strategies possible. The tile grid and its capacity model are built ([grid and capacity](/design/routing/grid-and-capacity/), `place.congestion`); the routing engine is not. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
+This group covers the routing design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other strategies possible. The tile grid and its capacity model are built ([grid and capacity](/design/routing/grid-and-capacity/), `place.congestion`), and so is the routing estimate (`route.estimate` in `sc-route`, [routing estimate](/design/routing/estimate/)); the maze router, pin access and detailed routing are not. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
 
 Routing turns a legal placement into wires and vias. It has two jobs. As an estimator it gives placement and timing a congestion map and per-net layer lengths in seconds. As a router it produces routed, rule-clean wiring that an external checker accepts.
 
@@ -43,7 +43,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `sc-steiner` | L2 | The FLUTE port, Prim-Dijkstra trees and the Steiner oracle, shared by timing and routing |
 | `sc-grid` | L2 | The GCell (tile) grid, the routing capacity per tile and layer from tracks and blockages, coarsened views and overflow; shared by placement and routing |
 | `sc-drc` | L3 | The design-rule checks and the rule queries; usable without the router |
-| `sc-route` | L3 | Global routing, pin access, track assignment, detailed routing, repair, on the grid and capacity of `sc-grid`; depends on `sc-grid`, `sc-drc` and `sc-steiner`, not on `sc-timing` |
+| `sc-route` | L3 | The routing estimate today; global routing, pin access, track assignment, detailed routing and repair join it, on the grid and capacity of `sc-grid`; depends on `sc-grid` and `sc-steiner` (and `sc-drc` when that exists), not on `sc-timing` |
 
 `sc-route` reaches the timer through a criticality provider trait that `sc-app` implements, the same way placement does. It serves the timer the other way through the timer's `NetWireSource` trait, which `sc-app` implements over the router, and it reads the design through a `PlacedView` trait that `sc-app` implements for the committed design and for the trial placement overlay.
 

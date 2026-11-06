@@ -1,0 +1,22 @@
+[package]
+autotests = false
+name = "sc-route"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libm.workspace = true
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-grid = { path = "../sc-grid" }
+sc-kernel = { path = "../sc-kernel" }
+sc-steiner = { path = "../sc-steiner" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

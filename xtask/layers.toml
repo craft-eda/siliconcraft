@@ -30,6 +30,7 @@
 "sc-timing" = 3
 "sc-floorplan" = 3
 "sc-place" = 3
+"sc-route" = 3
 "sc-equiv" = 3
 "sc-equiv-aig" = 3
 "sc-equiv-rtl" = 3

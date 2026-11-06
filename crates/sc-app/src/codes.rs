@@ -1148,6 +1148,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_grid::CODES],
         },
         CrateCodes {
+            krate: "sc-route",
+            about: "The routing estimate (`RTE`).",
+            codes: &[sc_route::CODES],
+        },
+        CrateCodes {
             krate: "sc-opt",
             about: "The buffering stage (`OPT`).",
             codes: &[sc_opt::CODES],

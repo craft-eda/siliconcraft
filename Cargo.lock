@@ -3837,6 +3837,7 @@ dependencies = [
  "sc-opt",
  "sc-pins",
  "sc-place",
+ "sc-route",
  "sc-sat",
  "sc-steiner",
  "sc-synth",
@@ -4209,6 +4210,18 @@ dependencies = [
  "sc-core",
  "sc-view",
  "serde_json",
+]
+
+[[package]]
+name = "sc-route"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "sc-api",
+ "sc-core",
+ "sc-grid",
+ "sc-kernel",
+ "sc-steiner",
 ]
 
 [[package]]

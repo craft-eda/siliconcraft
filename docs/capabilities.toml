@@ -1206,8 +1206,9 @@ area = "Routing, DRC, antenna, filler"
 name = "Fast global route for congestion estimation"
 need = "Low-effort routing for maps"
 reference = "grt"
-status = "planned"
-issues = [73]
+status = "in-progress"
+issues = [73, 721]
+note = "`route.estimate` (sc-route): a Steiner tree per net, L patterns with layers by dynamic programming against the capacity, then a rip-up pass with L and Z patterns on the nets that cross an overflowed GCell; demand per GCell and layer, overflow, utilisation shares and per-layer wire length, the same at any thread count; exact incremental reroute in the engine. `bench place-eval` compares its map and wirelength with OpenROAD global_route. No via demand, no pin-access reserve, no RC per net and no timing hookup"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

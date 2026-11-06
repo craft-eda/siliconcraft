@@ -36,6 +36,7 @@ default-members = [
   "crates/sc-grid",
   "crates/sc-pins",
   "crates/sc-place",
+  "crates/sc-route",
   "crates/sc-sat",
   "crates/sc-slang",
   "crates/sc-steiner",

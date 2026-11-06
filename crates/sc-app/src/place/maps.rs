@@ -14,7 +14,7 @@ use serde::Serialize;
 ///
 /// # Errors
 /// `GRD0001` without a die.
-pub(super) fn die(d: &Design) -> Result<Rect, Diagnostic> {
+pub(crate) fn die(d: &Design) -> Result<Rect, Diagnostic> {
     d.die
         .ok_or_else(|| Diagnostic::new(NO_TILE_AREA, "the design has no die area"))
 }
@@ -23,7 +23,7 @@ pub(super) fn die(d: &Design) -> Result<Rect, Diagnostic> {
 ///
 /// # Errors
 /// `GRD0001` without a die, the errors of [`TileGrid::square_um`].
-pub(super) fn die_grid(d: &Design, tile_um: f64, dbu_per_um: u32) -> Result<TileGrid, Diagnostic> {
+pub(crate) fn die_grid(d: &Design, tile_um: f64, dbu_per_um: u32) -> Result<TileGrid, Diagnostic> {
     TileGrid::square_um(die(d)?, tile_um, dbu_per_um)
 }
 
@@ -41,7 +41,7 @@ pub struct PeakTile {
 }
 
 impl PeakTile {
-    pub(super) fn of(grid: &TileGrid, (i, j): (usize, usize), dbu_per_um: u32) -> PeakTile {
+    pub(crate) fn of(grid: &TileGrid, (i, j): (usize, usize), dbu_per_um: u32) -> PeakTile {
         let at = grid.tile(i, j).lo;
         let um = |v: i32| f64::from(v) / f64::from(dbu_per_um);
         PeakTile {
@@ -64,7 +64,7 @@ pub struct TopOut {
     pub mean: f64,
 }
 
-pub(super) fn top_out(top: &[TopShare]) -> Vec<TopOut> {
+pub(crate) fn top_out(top: &[TopShare]) -> Vec<TopOut> {
     top.iter()
         .map(|t| TopOut {
             percent: t.percent,
@@ -75,7 +75,7 @@ pub(super) fn top_out(top: &[TopShare]) -> Vec<TopOut> {
 }
 
 /// The metric name of a share: `<prefix>.top_0_5` for 0.5 percent.
-pub(super) fn top_metric(prefix: &str, per_mille: u32) -> String {
+pub(crate) fn top_metric(prefix: &str, per_mille: u32) -> String {
     let whole = per_mille / 10;
     match per_mille % 10 {
         0 => format!("{prefix}.top_{whole}"),
@@ -84,7 +84,7 @@ pub(super) fn top_metric(prefix: &str, per_mille: u32) -> String {
 }
 
 /// The metric names of the shares, in the order of [`TOP_PER_MILLE`].
-pub(super) fn top_metrics(prefix: &str) -> [String; 4] {
+pub(crate) fn top_metrics(prefix: &str) -> [String; 4] {
     TOP_PER_MILLE.map(|pm| top_metric(prefix, pm))
 }
 

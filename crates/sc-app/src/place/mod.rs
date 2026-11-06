@@ -8,7 +8,7 @@ mod congestion;
 mod detailed;
 mod global;
 mod legalize;
-mod maps;
+pub(crate) mod maps;
 mod rudy;
 mod timing_weights;
 pub mod trial;

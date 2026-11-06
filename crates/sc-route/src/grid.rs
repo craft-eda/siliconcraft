@@ -1,0 +1,290 @@
+//! The `GCell` grid of the router: a view over the capacity map of `sc-grid`, the legs of a
+//! route on it and the demand per `GCell` and layer.
+//!
+//! The grid is `sc_grid::TileGrid` (one edge array per axis, uniform, from edges or coarsened
+//! with `CapacityMap::coarsen`) and the capacity is `sc_grid::CapacityMap`; this module adds no
+//! second copy of either. A `GCell` column or row is a [`GIdx`].
+//!
+//! The resource is the `GCell` on a layer, as the capacity map counts it: its free track length.
+//! A wire on a layer runs along the layer's tracks and puts its length inside each `GCell` it
+//! crosses into that `GCell`'s demand, exact in DBU, so the demand of a route is its wirelength
+//! and compares with the free track length directly.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_grid::{CapacityMap, TileGrid};
+
+use crate::codes::{
+    DEMAND_RANGE, GRID_TOO_LARGE, NO_LAYER_PAIR, PIN_OUTSIDE_GRID, TOO_MANY_LAYERS,
+};
+
+/// A `GCell` column or row.
+pub type GIdx = u16;
+
+/// The most routing layers the layer assignment takes.
+pub const MAX_LAYERS: usize = 32;
+
+/// The routing grid: the capacity map and what the router reads of it.
+#[derive(Clone, Debug)]
+pub struct RouteGrid {
+    cap: CapacityMap,
+    horizontal: Vec<bool>,
+    /// The lowest horizontal and the lowest vertical layer.
+    lowest: [u8; 2],
+}
+
+impl RouteGrid {
+    /// The router's view of `cap`.
+    ///
+    /// # Errors
+    /// `RTE0001` above 65535 columns or rows, `RTE0002` without a horizontal or a vertical
+    /// layer, `RTE0003` above [`MAX_LAYERS`] layers.
+    pub fn new(cap: CapacityMap) -> Result<RouteGrid, Diagnostic> {
+        let g = cap.grid();
+        if g.nx() > usize::from(GIdx::MAX) || g.ny() > usize::from(GIdx::MAX) {
+            return Err(Diagnostic::new(
+                GRID_TOO_LARGE,
+                format!(
+                    "the GCell grid has {} columns and {} rows, more than {} in one of them",
+                    g.nx(),
+                    g.ny(),
+                    GIdx::MAX
+                ),
+            ));
+        }
+        let n = cap.layers().len();
+        if n > MAX_LAYERS {
+            return Err(Diagnostic::new(
+                TOO_MANY_LAYERS,
+                format!("{n} routing layers, more than {MAX_LAYERS}"),
+            ));
+        }
+        let horizontal: Vec<bool> = cap.layers().iter().map(|l| l.horizontal).collect();
+        let first = |h: bool| horizontal.iter().position(|&x| x == h);
+        let (Some(h), Some(v)) = (first(true), first(false)) else {
+            let missing = if first(true).is_none() {
+                "horizontal"
+            } else {
+                "vertical"
+            };
+            return Err(Diagnostic::new(
+                NO_LAYER_PAIR,
+                format!("the routing layers have no {missing} layer"),
+            ));
+        };
+        #[allow(clippy::cast_possible_truncation, reason = "at most MAX_LAYERS")]
+        let lowest = [h as u8, v as u8];
+        Ok(RouteGrid {
+            cap,
+            horizontal,
+            lowest,
+        })
+    }
+
+    /// The capacity map.
+    #[must_use]
+    pub fn cap(&self) -> &CapacityMap {
+        &self.cap
+    }
+
+    /// The tile grid.
+    #[must_use]
+    pub fn tiles(&self) -> &TileGrid {
+        self.cap.grid()
+    }
+
+    /// The number of layers.
+    #[must_use]
+    pub fn layers(&self) -> usize {
+        self.horizontal.len()
+    }
+
+    /// True when layer `l` has horizontal tracks.
+    #[must_use]
+    pub fn horizontal(&self, l: usize) -> bool {
+        self.horizontal[l]
+    }
+
+    /// The lowest horizontal layer and the lowest vertical layer: the layers of the wire of a
+    /// tree edge that stays inside one `GCell` (and the cross part inside a `GCell` of a
+    /// straight edge).
+    #[must_use]
+    pub fn lowest(&self) -> [u8; 2] {
+        self.lowest
+    }
+
+    /// The column and row of a point.
+    ///
+    /// # Errors
+    /// `RTE0004` for a point outside the grid; `net` names it in the message.
+    pub fn cell(&self, p: Point, net: usize) -> Result<(GIdx, GIdx), Diagnostic> {
+        let a = self.tiles().area();
+        if p.x < a.lo.x || p.x > a.hi.x || p.y < a.lo.y || p.y > a.hi.y {
+            return Err(Diagnostic::new(
+                PIN_OUTSIDE_GRID,
+                format!(
+                    "net {net} has a pin at ({}, {}), outside the grid ({}, {}) to ({}, {})",
+                    p.x, p.y, a.lo.x, a.lo.y, a.hi.x, a.hi.y
+                ),
+            ));
+        }
+        let [ax, ay] = self.tiles().axis();
+        // Below 65536 by `new`.
+        #[allow(clippy::cast_possible_truncation, reason = "checked in new")]
+        Ok((ax.at(i64::from(p.x)) as GIdx, ay.at(i64::from(p.y)) as GIdx))
+    }
+
+    /// The centre of column `c` along x.
+    #[must_use]
+    pub fn centre_x(&self, c: GIdx) -> i64 {
+        let ax = self.tiles().axis()[0];
+        ax.start(usize::from(c)) + ax.len(usize::from(c)) / 2
+    }
+
+    /// The centre of row `r` along y.
+    #[must_use]
+    pub fn centre_y(&self, r: GIdx) -> i64 {
+        let ay = self.tiles().axis()[1];
+        ay.start(usize::from(r)) + ay.len(usize::from(r)) / 2
+    }
+
+    /// Calls `f(tile, length)` for every `GCell` that `leg` crosses with a length above 0, in
+    /// order along the leg.
+    pub fn walk(&self, leg: &Leg, mut f: impl FnMut(usize, i64)) {
+        if leg.hi <= leg.lo {
+            return;
+        }
+        let g = self.tiles();
+        let [ax, ay] = g.axis();
+        let (along, line) = if self.horizontal[usize::from(leg.layer)] {
+            (ax, usize::from(leg.line))
+        } else {
+            (ay, usize::from(leg.line))
+        };
+        let first = along.at(leg.lo);
+        let last = along.at(leg.hi);
+        for c in first..=last {
+            let s = along.start(c);
+            let len = leg.hi.min(s + along.len(c)) - leg.lo.max(s);
+            if len > 0 {
+                let t = if self.horizontal[usize::from(leg.layer)] {
+                    g.index(c, line)
+                } else {
+                    g.index(line, c)
+                };
+                f(t, len);
+            }
+        }
+    }
+}
+
+/// A straight piece of a route on one layer: along the layer's direction from `lo` to `hi`
+/// (DBU, `lo <= hi`) in row `line` (a horizontal layer) or column `line` (a vertical one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Leg {
+    /// The layer.
+    pub layer: u8,
+    /// The row or column.
+    pub line: GIdx,
+    /// The lower end along the tracks.
+    pub lo: i64,
+    /// The upper end along the tracks.
+    pub hi: i64,
+}
+
+impl Leg {
+    /// A leg between two coordinates in either order.
+    #[must_use]
+    pub fn new(layer: u8, line: GIdx, a: i64, b: i64) -> Leg {
+        Leg {
+            layer,
+            line,
+            lo: a.min(b),
+            hi: a.max(b),
+        }
+    }
+}
+
+/// Wire demand per `GCell` and layer in DBU, layer by layer in tile order: 4 bytes per
+/// `GCell` and layer. Additions and subtractions are atomic integer operations, so the sum
+/// does not depend on their order or on the thread count.
+#[derive(Debug)]
+pub struct DemandMap {
+    tiles: usize,
+    v: Vec<AtomicU32>,
+    overflowed: AtomicBool,
+}
+
+impl DemandMap {
+    /// An empty map of `layers` layers of `tiles` tiles.
+    #[must_use]
+    pub fn new(layers: usize, tiles: usize) -> DemandMap {
+        DemandMap {
+            tiles,
+            v: (0..layers * tiles).map(|_| AtomicU32::new(0)).collect(),
+            overflowed: AtomicBool::new(false),
+        }
+    }
+
+    /// A copy. Serial: one pass over the map, small next to routing the nets.
+    #[must_use]
+    pub fn copy(&self) -> DemandMap {
+        DemandMap {
+            tiles: self.tiles,
+            v: self
+                .v
+                .iter()
+                .map(|a| AtomicU32::new(a.load(Ordering::Relaxed)))
+                .collect(),
+            overflowed: AtomicBool::new(self.overflowed.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// The demand of tile `t` on layer `l` in DBU.
+    #[must_use]
+    pub fn get(&self, l: usize, t: usize) -> u32 {
+        self.v[l * self.tiles + t].load(Ordering::Relaxed)
+    }
+
+    /// The demand of every tile on layer `l`, in tile order.
+    #[must_use]
+    pub fn layer(&self, l: usize) -> Vec<u32> {
+        self.v[l * self.tiles..(l + 1) * self.tiles]
+            .iter()
+            .map(|a| a.load(Ordering::Relaxed))
+            .collect()
+    }
+
+    /// Adds `len` DBU to tile `t` on layer `l`. A sum beyond 32 bits marks the map; see
+    /// [`DemandMap::check`].
+    pub fn add(&self, l: usize, t: usize, len: i64) {
+        let d = u32::try_from(len).unwrap_or(u32::MAX);
+        let before = self.v[l * self.tiles + t].fetch_add(d, Ordering::Relaxed);
+        if before.checked_add(d).is_none() || d == u32::MAX {
+            self.overflowed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes `len` DBU from tile `t` on layer `l`, which holds at least that much.
+    pub fn sub(&self, l: usize, t: usize, len: i64) {
+        let d = u32::try_from(len).unwrap_or(u32::MAX);
+        let before = self.v[l * self.tiles + t].fetch_sub(d, Ordering::Relaxed);
+        debug_assert!(before >= d, "demand below zero");
+    }
+
+    /// The error of a map that went beyond 32 bits in some tile.
+    ///
+    /// # Errors
+    /// `RTE0005` when an addition went beyond the range.
+    pub fn check(&self) -> Result<(), Diagnostic> {
+        if self.overflowed.load(Ordering::Relaxed) {
+            return Err(Diagnostic::new(
+                DEMAND_RANGE,
+                "the wire in one GCell on one layer is beyond 2^32 - 1 DBU",
+            ));
+        }
+        Ok(())
+    }
+}

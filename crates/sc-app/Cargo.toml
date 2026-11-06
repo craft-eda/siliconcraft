@@ -43,6 +43,7 @@ sc-ctree = { path = "../sc-ctree" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }
+sc-route = { path = "../sc-route" }
 sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }

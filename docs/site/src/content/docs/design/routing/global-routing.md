@@ -5,7 +5,7 @@ description: The GCell grid, the capacity model, 3D pattern routing, the maze, d
 
 ## Decision
 
-Global routing follows CUGR [@cugr20]: a 3D GCell grid with capacity counted from free tracks, 3D pattern routing with layer assignment by dynamic programming over a Steiner tree, then 3D maze rip-up and reroute under negotiated congestion [@pathfinder95]. Nothing of it is built yet; this page is the design the code follows. Every default named "measured" is measured on the pinned designs of the [verification](/design/routing/verification/) page, and the measurement is recorded here when it exists.
+Global routing follows CUGR [@cugr20]: a 3D GCell grid with capacity counted from free tracks, 3D pattern routing with layer assignment by dynamic programming over a Steiner tree, then 3D maze rip-up and reroute under negotiated congestion [@pathfinder95]. The estimate part is built in `sc-route` (topology, 3D pattern routing with layer assignment, one rip-up pass; see [routing estimate](/design/routing/estimate/)); the maze, the stored result and the guides are not, and for them this page is the design the code follows. Every default named "measured" is measured on the pinned designs of the [verification](/design/routing/verification/) page, and the measurement is recorded here when it exists.
 
 ```mermaid
 flowchart TD
@@ -40,7 +40,7 @@ Negotiated congestion is a Lagrangian relaxation of the capacity constraints wit
 
 **The grid comes from the DEF if it has one, else it is uniform.** The pitch is `route.gcell.tracks` times the pitch of the lowest routing layer above the pin layer (`met1`, 0.34 um on sky130). No published default exists for our floorplans. The default is to be measured on the pinned sky130 design (wirelength, overflow and runtime against size) and recorded here. Revisit when: that measurement gives a different default.
 
-The grid has one plane per routing layer. Resources are wire edges along each layer's preferred direction between neighbouring GCells, as in CUGR [@cugr20]. Wrong-way wires are not routed in global routing.
+The grid has one plane per routing layer. The resource is the GCell on a layer, its free track length as `CapacityMap` counts it; a wire puts its length inside each GCell it crosses into that GCell's demand, along the layer's preferred direction. The capacity is CUGR's tracks per GCell [@cugr20]; counting the demand per GCell rather than per edge between two GCells is our choice. Wrong-way wires are not routed in global routing. See [routing estimate](/design/routing/estimate/#the-resource-is-the-gcell-on-a-layer) for the decision.
 
 - **Capacity** per edge is the number of tracks of the layer that cross the edge, minus tracks fully blocked by routing blockages, cell obstructions, special wiring and fixed wires, with partial blockage counted by the free length fraction. `sc_grid::CapacityMap` builds it per GCell and layer from tracks, blockages, obstructions and special wiring; fixed regular wires and the reserve are not in it. A pin-access reserve per GCell on the two lowest routing layers, from pin counts, is subtracted. The reserve has the same aim as CUGR's detailed-routability-driven resource model [@cugr20]; its factor is a knob with a default to be measured on the pinned designs. Capacities are fixed point (`u32`, 1/256 track).
 - **Demand** per edge is wires plus via demand. A via uses a fraction of the wire capacity of the GCells it sits in on both layers (CUGR's via cost model [@cugr20]).

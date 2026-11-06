@@ -1,0 +1,448 @@
+//! `route.estimate`: Steiner trees, 3D pattern routing with layer assignment on the `grid cell`
+//! grid, and the congestion map and per-layer lengths it gives.
+
+use std::fmt::Write as _;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
+use sc_core::geom::{Orient, Point};
+use sc_db::library::model::LayerKind;
+use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
+use sc_grid::layers::{blockers, routing_layers};
+use sc_io::IO0002;
+use sc_kernel::{Ctx, try_map};
+use sc_place::PlaceModel;
+use sc_route::codes::PIN_LAYER;
+use sc_route::{
+    LogisticCost, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs, RouteGrid, RouterParts,
+    SteinerTopology,
+};
+use sc_steiner::SteinerKnobs;
+use sc_timing::TimingKnobs;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::place::maps::{PeakTile, TopOut, die, die_grid, top_metrics, top_out};
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(RouteEstimateCmd));
+}
+
+/// The parameters of `route.estimate`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RouteEstimateParams {
+    /// The side of a square grid cell in microns, rounded to whole database units. There is no
+    /// default.
+    pub tile_um: f64,
+    /// The lowest routing layer that carries wires, by its library name.
+    pub min_layer: String,
+    /// The highest routing layer that carries wires, by its library name.
+    pub max_layer: String,
+    /// A tab-separated file of every grid cell: column, row, lower-left corner, demand and
+    /// capacity summed over the layers, then the free tracks and the demand of each layer.
+    /// Nothing is written without it.
+    #[serde(default)]
+    pub map_out: Option<String>,
+}
+
+/// One routing layer of the estimate.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EstimateLayer {
+    /// The layer name.
+    pub name: String,
+    /// `horizontal` or `vertical`: the direction of its tracks and wires.
+    pub direction: String,
+    /// The wire length on the layer in um.
+    pub wirelength_um: f64,
+    /// The wire demand of the grid cells on the layer in um (the wire that crosses grid cells; local
+    /// wire inside one grid cell is not demand).
+    pub demand_um: f64,
+    /// The free track length of the layer in um.
+    pub capacity_um: f64,
+    /// The demand above the free track length, summed over the grid cells of the layer, in um.
+    pub overflow_um: f64,
+    /// The grid cells whose demand on the layer is above their free track length.
+    pub overflow_gcells: u64,
+}
+
+/// The output of `route.estimate`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RouteEstimated {
+    /// The grid cell side in database units, after `route.estimate.coarsen`.
+    pub gcell_dbu: i64,
+    /// The columns of the grid.
+    pub columns: u64,
+    /// The rows of the grid.
+    pub rows: u64,
+    /// The routing layers, lowest first.
+    pub layers: Vec<EstimateLayer>,
+    /// The nets with at least one tree edge.
+    pub nets_routed: u64,
+    /// The tree edges.
+    pub tree_edges: u64,
+    /// The nets that the rip-up pass routed again.
+    pub nets_ripped: u64,
+    /// The wire length of all layers in um.
+    pub wirelength_um: f64,
+    /// The wire length between the grid cell centres of the ends of every tree edge, in um:
+    /// the length on the grid, as a router that keeps grid cell coordinates only reports it.
+    pub grid_wirelength_um: f64,
+    /// The via levels: one per layer crossed at each bend and in each stack at a tree node.
+    pub vias: u64,
+    /// The demand of all grid cells and layers in um.
+    pub demand_um: f64,
+    /// The free track length of all grid cells and layers in um.
+    pub capacity_um: f64,
+    /// The demand above the free track length per grid cell and layer, summed, in um.
+    pub overflow_um: f64,
+    /// The grid cell and layer pairs whose demand is above their free track length.
+    pub overflow_gcell_layers: u64,
+    /// Summed over the layers: the demand above the free track length, summed over the
+    /// grid cells, in um.
+    pub overflow_2d_um: f64,
+    /// Summed over the layers: the grid cells whose demand is above their free track length.
+    pub overflow_2d_gcells: u64,
+    /// Summed over the layers: the largest demand over capacity of a grid cell with capacity.
+    pub peak_utilisation: f64,
+    /// Where it is, the first grid cell in row order on a tie.
+    pub peak_utilisation_tile: PeakTile,
+    /// Summed over the layers: the 0.5, 1, 2 and 5 percent of the grid cells with capacity with
+    /// the highest utilisation, their mean demand over capacity (the shares of ACE).
+    pub top: Vec<TopOut>,
+}
+
+/// The placed nets of the placement model: each pin at the centre of its shapes, rounded down
+/// to whole database units.
+struct ModelView<'a> {
+    m: &'a PlaceModel,
+    pos: &'a [Point],
+    orient: &'a [Orient],
+}
+
+impl PlacedView for ModelView<'_> {
+    fn net_count(&self) -> usize {
+        self.m.net_count()
+    }
+
+    fn pins(&self, net: usize, out: &mut Vec<Point>) {
+        out.clear();
+        for p in self.m.nets.row(net) {
+            let (obj, slot) = (p.obj as usize, p.slot as usize);
+            let off = self.m.pin_off2(obj, slot, self.orient[obj]);
+            let at = |v: i32, o: i64| {
+                // Twice the position, halved and rounded down: within the 32-bit die.
+                i32::try_from((2 * i64::from(v) + o).div_euclid(2)).unwrap_or(i32::MAX)
+            };
+            out.push(Point {
+                x: at(self.pos[obj].x, off[0]),
+                y: at(self.pos[obj].y, off[1]),
+            });
+        }
+    }
+}
+
+/// The rows of grid cells per task of the map file.
+const ROWS_PER_TASK: usize = 64;
+
+/// The map file: a header, then one line per grid cell in tile order.
+fn map_text(
+    cap: &CapacityMap,
+    names: &[String],
+    demand: &[Vec<u32>],
+    sum: &[i64],
+) -> Result<String, Diagnostic> {
+    let g = cap.grid();
+    let lengths = cap.lengths();
+    let mut head = format!(
+        "# demand: DBU of wire times 2^0; capacity: DBU of free track over all layers times 2^{TRACK_FRAC_BITS}; layers: free tracks times 2^{TRACK_FRAC_BITS}, then the demand in DBU; x, y: the lower-left corner in DBU\ncolumn\trow\tx\ty\tdemand\tcapacity"
+    );
+    for n in names {
+        let _ = write!(head, "\t{n}");
+    }
+    for n in names {
+        let _ = write!(head, "\t{n}.demand");
+    }
+    head.push('\n');
+    let chunks: Vec<usize> = (0..g.ny().div_ceil(ROWS_PER_TASK)).collect();
+    let parts = try_map(&chunks, |_, &c| {
+        let mut t = String::new();
+        for j in c * ROWS_PER_TASK..((c + 1) * ROWS_PER_TASK).min(g.ny()) {
+            for i in 0..g.nx() {
+                let k = g.index(i, j);
+                let at = g.tile(i, j).lo;
+                let _ = write!(
+                    t,
+                    "{i}\t{j}\t{}\t{}\t{}\t{}",
+                    at.x, at.y, sum[k], lengths[k]
+                );
+                for l in cap.layers() {
+                    let _ = write!(t, "\t{}", l.tracks[k]);
+                }
+                for d in demand {
+                    let _ = write!(t, "\t{}", d[k]);
+                }
+                t.push('\n');
+            }
+        }
+        Ok(t)
+    })?;
+    Ok(head + &parts.concat())
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+fn um(dbu: i128, frac_bits: u32, dbu_per_um: u32) -> f64 {
+    dbu as f64 / f64::from(1_u32 << frac_bits) / f64::from(dbu_per_um)
+}
+
+struct RouteEstimateCmd;
+
+impl Command<Ctx> for RouteEstimateCmd {
+    type Params = RouteEstimateParams;
+    type Output = RouteEstimated;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "route.estimate",
+            "Estimate routing: Steiner trees, pattern routes with layers, congestion map",
+            CommandKind::Query,
+            Stability::Experimental,
+            &["route.estimate", "timing"],
+            &[],
+        )
+        .with_outputs(&["map_out"])
+        .with_plain_strings(&["min_layer", "max_layer"])
+        .with_description(
+            "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_um` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
+            The first pass routes every net against the capacity alone. The nets that cross a GCell whose demand on a layer is then above its free track length are routed again, in order of their box size, against the demand of all the others, with Z shapes as well when `route.estimate.z` is on. Pins are taken on the lowest routing layer of the library (note `RTE0007`).\n\n\
+            The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between the GCell centres of the tree edges), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`.\n\n\
+            `map_out` writes every GCell to a tab-separated file. The result is the same at any thread count. It changes no design state.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "The routing estimate of a placed DEF on GCells of 6.9 um over met1 to met5",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "place"
+command = "io.read_placed_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+
+[[step]]
+path = "estimate"
+command = "route.estimate"
+params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["place.congestion", "place.rudy"])
+        .with_diagnostics(&[
+            "GRD0001", "GRD0002", "GRD0003", "GRD0004", "GRD0005", "GRD0006", "GRD0011",
+            "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "RTE0001", "RTE0002",
+            "RTE0003", "RTE0004", "RTE0005", "RTE0007", "PLC0001", "IO0002",
+        ])
+        .with_summary(&["route.estimate.wirelength_um", "route.estimate.overflow_um"])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed], &[], &[])
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the layers, the grid, the routes, the map and the output in order"
+    )]
+    fn run(&self, ctx: &mut Ctx, p: RouteEstimateParams) -> Result<RouteEstimated, Diagnostic> {
+        let knobs = RouteEstimateKnobs::from_values(&ctx.env.knobs)?;
+        let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let area = die(d)?;
+        let Some(libs) = d.libs.clone() else {
+            return Err(Diagnostic::new(
+                sc_grid::codes::NOT_A_ROUTING_LAYER,
+                format!(
+                    "no library is loaded, so `{}` is not a routing layer",
+                    p.min_layer
+                ),
+            ));
+        };
+        let (layers, layer_notes) = routing_layers(d, &libs, area, &p.min_layer, &p.max_layer)?;
+        // The pins: on the lowest routing layer of the library, as an index into the layers
+        // of the estimate (below 0 when it is under `min_layer`).
+        let all = libs.layers();
+        let routing: Vec<usize> = (0..all.len())
+            .filter(|&i| all[i].kind == LayerKind::Routing)
+            .collect();
+        let first = layers[0].id.index();
+        let below = routing.iter().take_while(|&&i| i < first).count();
+        let pin_layer = -i32::try_from(below).unwrap_or(i32::MAX);
+        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        let dbu = model.dbu_per_um;
+        let fine = die_grid(d, p.tile_um, dbu)?;
+        for n in notes.into_iter().chain(layer_notes) {
+            ctx.env.emit(n);
+        }
+        ctx.env.emit(Diagnostic::new(
+            PIN_LAYER,
+            format!(
+                "pins are taken on `{}`, the lowest routing layer of the library",
+                all[routing[0]].name
+            ),
+        ));
+        let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+        let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
+        for n in shape_notes {
+            ctx.env.emit(n);
+        }
+        ctx.env
+            .job
+            .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
+        let inputs: Vec<LayerInput<'_>> = layers
+            .iter()
+            .zip(&shapes)
+            .map(|(l, s)| LayerInput {
+                id: l.id,
+                tracks: &l.tracks,
+                shapes: s,
+            })
+            .collect();
+        let mut cap = CapacityMap::build(&fine, &inputs)?;
+        ctx.env.job.charge((fine.len() * layers.len()) as u64)?;
+        let factor = usize::try_from(knobs.coarsen).unwrap_or(1);
+        if factor > 1 {
+            cap = cap.coarsen(factor, factor);
+        }
+        let grid = RouteGrid::new(cap)?;
+        let via_dbu = (knobs.via_um * f64::from(dbu)).round_ties_even();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a knob of at most 10000 um"
+        )]
+        let via_dbu = via_dbu.max(0.0) as u64;
+        let mut router = PatternRouter::new(RouterParts {
+            grid,
+            cost: Box::new(LogisticCost::new(
+                knobs.congestion_weight,
+                knobs.slope,
+                via_dbu,
+            )),
+            topology: Box::new(SteinerTopology::new(SteinerKnobs::new(
+                usize::try_from(tk.pd_degree).unwrap_or(usize::MAX),
+                tk.pd_alpha,
+            ))?),
+            assign: Box::new(PatternDp),
+            pin_layer,
+            z: knobs.z,
+            window: sc_route::router::WINDOW,
+        });
+        let view = ModelView {
+            m: &model,
+            pos: &model.objs.at,
+            orient: &model.objs.orient,
+        };
+        router.estimate(&view, &ctx.env.job)?;
+        let totals = router.totals()?;
+        let grid = router.grid();
+        let cap = grid.cap();
+        let g = cap.grid();
+        let nl = grid.layers();
+        let demand: Vec<Vec<u32>> = (0..nl).map(|l| router.demand().layer(l)).collect();
+        let mut sum = vec![0_i64; g.len()];
+        let mut layers_out = Vec::with_capacity(nl);
+        let (mut over_all, mut over_cnt, mut dem_all) = (0_i128, 0_u64, 0_i128);
+        for (l, dl) in demand.iter().enumerate() {
+            let (mut over, mut cnt, mut dem) = (0_i128, 0_u64, 0_i128);
+            for (t, &v) in dl.iter().enumerate() {
+                sum[t] += i64::from(v);
+                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                let len = cap.length(l, t as sc_grid::Tile);
+                let o = (i128::from(v) << TRACK_FRAC_BITS) - i128::from(len);
+                if o > 0 {
+                    over += o;
+                    cnt += 1;
+                }
+                dem += i128::from(v);
+            }
+            over_all += over;
+            over_cnt += cnt;
+            dem_all += dem;
+            layers_out.push(EstimateLayer {
+                name: layers[l].name.clone(),
+                direction: if grid.horizontal(l) {
+                    "horizontal"
+                } else {
+                    "vertical"
+                }
+                .to_owned(),
+                wirelength_um: um(i128::from(totals.length[l]), 0, dbu),
+                demand_um: um(dem, 0, dbu),
+                capacity_um: um(cap.free_total(l), TRACK_FRAC_BITS, dbu),
+                overflow_um: um(over, TRACK_FRAC_BITS, dbu),
+                overflow_gcells: cnt,
+            });
+        }
+        let s = overflow_stats(
+            cap,
+            Demand {
+                values: &sum,
+                frac_bits: 0,
+            },
+            dbu,
+        );
+        if let Some(out) = &p.map_out {
+            let names: Vec<String> = layers.iter().map(|l| l.name.clone()).collect();
+            let text = map_text(cap, &names, &demand, &sum)?;
+            std::fs::write(out, text)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
+        }
+        let wirelength_um = um(i128::from(totals.length.iter().sum::<u64>()), 0, dbu);
+        let overflow_um = um(over_all, TRACK_FRAC_BITS, dbu);
+        let ripped = router.ripped().len() as u64;
+        let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
+        metric("route.estimate.wirelength_um", wirelength_um);
+        metric(
+            "route.estimate.grid_wirelength_um",
+            um(i128::from(totals.grid_length), 0, dbu),
+        );
+        #[allow(clippy::cast_precision_loss, reason = "counts")]
+        {
+            metric("route.estimate.vias", totals.vias as f64);
+            metric("route.estimate.ripped", ripped as f64);
+            metric("route.estimate.overflow_gcells", over_cnt as f64);
+        }
+        metric("route.estimate.overflow_um", overflow_um);
+        metric("route.estimate.peak_utilisation", s.peak_utilisation);
+        for (t, name) in s.top.iter().zip(top_metrics("route.estimate")) {
+            metric(&name, t.mean);
+        }
+        metric("route.estimate.demand_um", s.demand_um);
+        metric("route.estimate.capacity_um", s.capacity_um);
+        let (side, _) = g.pitch().unwrap_or_default();
+        Ok(RouteEstimated {
+            gcell_dbu: i64::from(side),
+            columns: g.nx() as u64,
+            rows: g.ny() as u64,
+            layers: layers_out,
+            nets_routed: totals.routed,
+            tree_edges: totals.edges,
+            nets_ripped: ripped,
+            wirelength_um,
+            grid_wirelength_um: um(i128::from(totals.grid_length), 0, dbu),
+            vias: totals.vias,
+            demand_um: um(dem_all, 0, dbu),
+            capacity_um: s.capacity_um,
+            overflow_um,
+            overflow_gcell_layers: over_cnt,
+            overflow_2d_um: s.overflow_um,
+            overflow_2d_gcells: s.overflow_tiles as u64,
+            peak_utilisation: s.peak_utilisation,
+            peak_utilisation_tile: PeakTile::of(g, s.peak_utilisation_tile, dbu),
+            top: top_out(&s.top),
+        })
+    }
+}

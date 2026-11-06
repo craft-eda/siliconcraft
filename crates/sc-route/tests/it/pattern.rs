@@ -1,0 +1,335 @@
+//! The pattern dynamic program: hand-computed costs, demand and lengths, and the minimum
+//! against brute force over every pattern and layer.
+
+use sc_core::geom::Rect;
+use sc_route::cost::LogisticCost;
+use sc_route::grid::{DemandMap, RouteGrid};
+use sc_route::pattern::{
+    DpCtx, EdgeRec, L_HV, L_VH, LOCAL, LayerAssign, PatternDp, STRAIGHT, Scratch, Z_HVH, Z_VHV,
+    add_lengths, for_demand, net_vias, route_cost,
+};
+
+use crate::common::{Owned, ctx, flat_cost, grid, pt};
+
+fn route(c: &DpCtx<'_>, net: &Owned) -> (u64, Vec<EdgeRec>) {
+    let mut out = Vec::new();
+    let cost = PatternDp.assign(c, &net.tree(), &mut Scratch::default(), &mut out);
+    (cost, out)
+}
+
+fn rec(kind: u8, layers: [u8; 3], bend: u16) -> EdgeRec {
+    EdgeRec { kind, layers, bend }
+}
+
+/// A two-pin net from GCell (0, 0) to (2, 2) on a 3 by 3 grid with met-like layers 0
+/// (horizontal) and 1 (vertical), pins one layer below layer 0.
+#[test]
+fn an_l_costs_its_length_one_via_per_bend_and_the_pin_stacks() {
+    let g = grid(3, 3, 2, &[]);
+    let cost = flat_cost(10);
+    let c = ctx(&g, &cost, -1, false);
+    let net = Owned::new(&g, vec![pt(50, 50), pt(250, 250)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &net);
+    // 400 DBU of wire, at 1 per DBU; vias: the stack at the driver from -1 to 0 (1), the bend
+    // from 0 to 1 (1), the stack at the sink from -1 to 1 (2): 4 vias of 10. In 1/256.
+    assert_eq!(total, 256 * (400 + 4 * 10));
+    // Both L shapes cost the same; the tie goes to horizontal first.
+    assert_eq!(recs, vec![rec(L_HV, [0, 1, 1], 0)]);
+    assert_eq!(route_cost(&c, &net.tree(), &recs), total);
+    assert_eq!(net_vias(&net.tree(), &recs, -1), 4);
+    // The demand: layer 0 along row 0 from x 50 to 250, layer 1 along column 2 from y 50 to
+    // 250, split at the GCell edges.
+    let mut d = Vec::new();
+    for_demand(&g, &net.tree(), &recs, |l, t, len| d.push((l, t, len)));
+    assert_eq!(
+        d,
+        vec![
+            (0, 0, 50),
+            (0, 1, 100),
+            (0, 2, 50),
+            (1, 2, 50),
+            (1, 5, 100),
+            (1, 8, 50)
+        ]
+    );
+}
+
+#[test]
+fn the_pin_stack_decides_the_layer_of_a_straight_edge() {
+    // Layers 0 H, 1 V, 2 H. A straight horizontal edge can go on 0 or 2; with pins below 0 the
+    // stacks make 2 cost 2 * 2 vias more.
+    let g = grid(3, 1, 3, &[]);
+    let cost = flat_cost(10);
+    let c = ctx(&g, &cost, -1, false);
+    let net = Owned::new(&g, vec![pt(50, 50), pt(250, 30)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &net);
+    assert_eq!(recs, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
+    assert_eq!(total, 256 * (200 + 2 * 10));
+    // The cross part inside the GCells goes to the lowest vertical layer.
+    let mut len = vec![0; 3];
+    add_lengths(
+        &g,
+        &recs[0],
+        (net.nodes[0], net.cells[0]),
+        (net.nodes[1], net.cells[1]),
+        &mut len,
+    );
+    assert_eq!(len, vec![200, 20, 0]);
+    // Blocking layer 0 over the middle GCell (no free track: 1 + 4 / 2 = 3 times the cost
+    // there) moves the edge to layer 2 when the extra vias cost less than 200 DBU.
+    let blocked = vec![vec![Rect::new(pt(100, 0), pt(200, 100))]];
+    let g = grid(3, 1, 3, &blocked);
+    let cost = LogisticCost::new(4.0, 8.0, 10);
+    let c = ctx(&g, &cost, -1, false);
+    let (_, recs) = route(&c, &net);
+    assert_eq!(recs, vec![rec(STRAIGHT, [2, 2, 2], 0)]);
+}
+
+#[test]
+fn a_local_edge_has_no_demand_and_its_wire_on_the_lowest_layers() {
+    let g = grid(2, 2, 2, &[]);
+    let cost = flat_cost(10);
+    let c = ctx(&g, &cost, 0, false);
+    let net = Owned::new(&g, vec![pt(10, 10), pt(60, 90)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &net);
+    assert_eq!(recs, vec![rec(LOCAL, [0, 0, 0], 0)]);
+    // Pins on layer 0, the edge on layer 0: no via, no grid wire.
+    assert_eq!(total, 0);
+    let mut d = 0;
+    for_demand(&g, &net.tree(), &recs, |_, _, _| d += 1);
+    assert_eq!(d, 0);
+    let mut len = vec![0; 2];
+    add_lengths(
+        &g,
+        &recs[0],
+        (net.nodes[0], net.cells[0]),
+        (net.nodes[1], net.cells[1]),
+        &mut len,
+    );
+    assert_eq!(len, vec![50, 80]);
+}
+
+#[test]
+fn an_l_turns_away_from_a_blocked_gcell() {
+    // Layer 0 (horizontal) blocked in GCell (1, 0): the horizontal-first L pays the
+    // congestion there, the vertical-first L does not.
+    let blocked = vec![vec![Rect::new(pt(100, 0), pt(200, 100))]];
+    let g = grid(3, 3, 2, &blocked);
+    let cost = LogisticCost::new(4.0, 8.0, 10);
+    let c = ctx(&g, &cost, -1, false);
+    let net = Owned::new(&g, vec![pt(50, 50), pt(250, 250)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &net);
+    assert_eq!(recs, vec![rec(L_VH, [1, 0, 0], 0)]);
+    assert_eq!(route_cost(&c, &net.tree(), &recs), total);
+}
+
+#[test]
+fn a_z_leaves_when_both_ls_are_blocked() {
+    // 4 by 3 GCells; layer 1 (vertical) blocked in columns 0 and 3, so both L shapes from
+    // (0, 0) to (3, 2) need a blocked vertical leg; a Z with its middle leg in column 1 or 2
+    // needs none. The tie goes to the lower column.
+    let blocked = vec![
+        vec![],
+        vec![
+            Rect::new(pt(0, 0), pt(100, 300)),
+            Rect::new(pt(300, 0), pt(400, 300)),
+        ],
+    ];
+    let g = grid(4, 3, 2, &blocked);
+    let cost = LogisticCost::new(4.0, 8.0, 10);
+    let net = Owned::new(&g, vec![pt(50, 50), pt(350, 250)], vec![[0, 1]], 2);
+    let (_, recs) = route(&ctx(&g, &cost, -1, false), &net);
+    assert!(matches!(recs[0].kind, L_HV | L_VH), "{recs:?}");
+    let c = ctx(&g, &cost, -1, true);
+    let (total, recs) = route(&c, &net);
+    assert_eq!(recs, vec![rec(Z_HVH, [0, 1, 0], 1)]);
+    // 300 + 200 DBU of wire, vias 1 + 1 + 1 + 1.
+    assert_eq!(total, 256 * (500 + 4 * 10));
+    assert_eq!(route_cost(&c, &net.tree(), &recs), total);
+    // The demand of the Z: row 0 from 50 to 150, column 1 from 50 to 250, row 2 from 150 to
+    // 350.
+    let mut d = Vec::new();
+    for_demand(&g, &net.tree(), &recs, |l, t, len| d.push((l, t, len)));
+    assert_eq!(
+        d,
+        vec![
+            (0, 0, 50),
+            (0, 1, 50),
+            (1, 1, 50),
+            (1, 5, 100),
+            (1, 9, 50),
+            (0, 9, 50),
+            (0, 10, 100),
+            (0, 11, 50)
+        ]
+    );
+}
+
+#[test]
+fn the_demand_raises_the_cost_the_rip_up_pass_sees() {
+    // A full row 0 on layer 0 (10 tracks of 100 DBU in each GCell) turns the L.
+    let g = grid(3, 3, 2, &[]);
+    let cost = LogisticCost::new(4.0, 8.0, 10);
+    let d = DemandMap::new(2, 9);
+    for t in 0..3 {
+        d.add(0, t, 1000);
+    }
+    let mut c = ctx(&g, &cost, -1, false);
+    c.demand = Some(&d);
+    let net = Owned::new(&g, vec![pt(50, 50), pt(250, 250)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &net);
+    assert_eq!(recs, vec![rec(L_VH, [1, 0, 0], 0)]);
+    assert_eq!(route_cost(&c, &net.tree(), &recs), total);
+}
+
+/// A small fixed-seed generator.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Every route of one tree edge on `g`: every pattern that fits the two GCells and every
+/// layer of the right direction for each leg.
+fn candidates(g: &RouteGrid, a: (u16, u16), b: (u16, u16), z: bool) -> Vec<EdgeRec> {
+    let nl = g.layers();
+    let dir = |h: bool| -> Vec<u8> {
+        (0..nl)
+            .filter(|&l| g.horizontal(l) == h)
+            .map(|l| u8::try_from(l).unwrap())
+            .collect()
+    };
+    let (hs, vs) = (dir(true), dir(false));
+    let mut out = Vec::new();
+    if a == b {
+        for l in 0..nl {
+            let l = u8::try_from(l).unwrap();
+            out.push(rec(LOCAL, [l; 3], 0));
+        }
+        return out;
+    }
+    if a.1 == b.1 || a.0 == b.0 {
+        for &l in if a.1 == b.1 { &hs } else { &vs } {
+            out.push(rec(STRAIGHT, [l; 3], 0));
+        }
+        return out;
+    }
+    for &h in &hs {
+        for &v in &vs {
+            out.push(rec(L_HV, [h, v, v], 0));
+            out.push(rec(L_VH, [v, h, h], 0));
+        }
+    }
+    if z {
+        for (kind, (lo, hi), first, mid) in [
+            (Z_HVH, (a.0.min(b.0), a.0.max(b.0)), &hs, &vs),
+            (Z_VHV, (a.1.min(b.1), a.1.max(b.1)), &vs, &hs),
+        ] {
+            for m in lo + 1..hi {
+                for &x in first {
+                    for &y in mid {
+                        for &w in first {
+                            out.push(rec(kind, [x, y, w], m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The least [`route_cost`] over every combination of edge routes.
+fn brute(c: &DpCtx<'_>, net: &Owned) -> u64 {
+    let cand: Vec<Vec<EdgeRec>> = net
+        .edges
+        .iter()
+        .map(|e| {
+            candidates(
+                c.grid,
+                net.cells[e[0] as usize],
+                net.cells[e[1] as usize],
+                c.z,
+            )
+        })
+        .collect();
+    let mut idx = vec![0; cand.len()];
+    let mut best = u64::MAX;
+    loop {
+        let recs: Vec<EdgeRec> = idx.iter().zip(&cand).map(|(&i, c)| c[i]).collect();
+        best = best.min(route_cost(c, &net.tree(), &recs));
+        let mut k = 0;
+        loop {
+            if k == idx.len() {
+                return best;
+            }
+            idx[k] += 1;
+            if idx[k] < cand[k].len() {
+                break;
+            }
+            idx[k] = 0;
+            k += 1;
+        }
+    }
+}
+
+#[test]
+fn the_program_finds_the_least_cost_of_every_pattern_and_layer() {
+    let mut rng = Rng(20_261_106);
+    for case in 0..120 {
+        let nl = 2 + usize::try_from(rng.below(3)).unwrap();
+        // Random blockages on random layers, and a random demand.
+        let mut blocked = vec![Vec::new(); nl];
+        for _ in 0..rng.below(4) {
+            let l = usize::try_from(rng.below(nl as u64)).unwrap();
+            let x = i32::try_from(rng.below(4)).unwrap() * 100;
+            let y = i32::try_from(rng.below(4)).unwrap() * 100;
+            blocked[l].push(Rect::new(pt(x, y), pt(x + 100, y + 100)));
+        }
+        let g = grid(4, 4, nl, &blocked);
+        let d = DemandMap::new(nl, 16);
+        for _ in 0..rng.below(6) {
+            let l = usize::try_from(rng.below(nl as u64)).unwrap();
+            let t = usize::try_from(rng.below(16)).unwrap();
+            d.add(l, t, i64::try_from(rng.below(1500)).unwrap());
+        }
+        let cost = LogisticCost::new(4.0, 1.0, rng.below(60));
+        let mut c = ctx(
+            &g,
+            &cost,
+            -1 + i32::try_from(rng.below(2)).unwrap(),
+            rng.below(2) == 1,
+        );
+        c.demand = Some(&d);
+        // A tree: a driver, a Steiner point and two sinks, or a two-pin net.
+        let mut p = || {
+            pt(
+                i32::try_from(rng.below(400)).unwrap(),
+                i32::try_from(rng.below(400)).unwrap(),
+            )
+        };
+        let net = if case % 3 == 0 {
+            Owned::new(&g, vec![p(), p()], vec![[0, 1]], 2)
+        } else {
+            Owned::new(
+                &g,
+                vec![p(), p(), p(), p()],
+                vec![[0, 3], [3, 1], [3, 2]],
+                3,
+            )
+        };
+        let (total, recs) = route(&c, &net);
+        assert_eq!(route_cost(&c, &net.tree(), &recs), total, "case {case}");
+        assert_eq!(total, brute(&c, &net), "case {case}: {recs:?}");
+    }
+}

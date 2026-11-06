@@ -29,6 +29,7 @@ pub mod policy;
 pub mod prepare;
 pub mod registry;
 pub mod resolve;
+pub(crate) mod route;
 pub mod run;
 pub mod rundir;
 pub mod sections;

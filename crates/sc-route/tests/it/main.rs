@@ -1,0 +1,13 @@
+//! The integration tests of `sc-route`: one binary, one module per area.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::doc_markdown,
+    clippy::many_single_char_names,
+    clippy::range_plus_one,
+    reason = "test code"
+)]
+
+mod common;
+mod pattern;
+mod router;
