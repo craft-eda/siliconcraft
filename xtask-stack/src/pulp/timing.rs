@@ -402,7 +402,8 @@ pub(crate) const SOURCE_CAP_PF: f64 = 0.001;
 
 /// The cells that replace the driver and the load of the corpus files on a kit that does not
 /// have their driving cell: a fanout-of-`fanout` load of a reference inverter, and that inverter
-/// as the driving cell (Sutherland, Sproull and Harris, Logical Effort, 1999).
+/// as the driving cell (Sutherland, Sproull and Harris, Logical Effort, 1999; Harris and others,
+/// The Fanout-of-4 Inverter Delay Metric, 1997).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reference {
     pub driving_cell: String,
@@ -453,23 +454,46 @@ const UNIT_COMMANDS: &[(&str, Quantity)] = &[
     ("set_max_time_borrow", Quantity::Time),
 ];
 
-/// The commands that carry a value in a library unit that is neither time nor capacitance, or a
-/// time that the converter does not read. The converter refuses them.
-const UNKNOWN_UNIT_COMMANDS: &[&str] = &[
-    "set_drive",
-    "set_resistance",
-    "set_max_area",
-    "set_max_dynamic_power",
-    "set_max_leakage_power",
-    "set_wire_load_min_block_size",
-    "set_clock_gating_check",
-    "set_data_check",
-    "set_timing_derate",
-    "set_ideal_latency",
-    "set_ideal_transition",
-    "set_annotated_delay",
-    "set_annotated_check",
+/// The commands that carry no value in a library unit, so the converter copies them as they are.
+/// A command that is neither here, in [`UNIT_COMMANDS`] nor `set_driving_cell` is refused: it may
+/// carry a unit (`set_units`, `set_min_pulse_width`, `set_voltage`, `set_max_area`, `set_drive`,
+/// `set_annotated_transition` and others), and a copy would leave its value in the wrong unit.
+const NO_UNIT_COMMANDS: &[&str] = &[
+    "set",
+    "if",
+    "create_clock",
+    "create_generated_clock",
+    "set_false_path",
+    "set_case_analysis",
+    "set_clock_groups",
+    "set_max_fanout",
+    "set_fanout_load",
+    "set_multicycle_path",
+    "set_disable_timing",
+    "set_dont_touch",
+    "set_dont_use",
+    "set_propagated_clock",
+    "set_clock_sense",
+    "set_logic_zero",
+    "set_logic_one",
+    "set_logic_dc",
+    "current_design",
 ];
+
+/// The names of the variables that a `-period` takes.
+fn period_variables(sdc: &str) -> Vec<String> {
+    let mut vars = Vec::new();
+    for l in commands(sdc) {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if let Some(i) = t.iter().position(|x| *x == "-period")
+            && let Some(v) = t.get(i + 1)
+            && number(v).is_none()
+        {
+            vars.push(v.strip_prefix('$').unwrap_or(v).to_owned());
+        }
+    }
+    vars
+}
 
 /// The constraint text for a kit. With a reference, the first number of every `set_load` is
 /// the load of the reference and `set_driving_cell` names the reference cell and pin. Every other
@@ -479,10 +503,12 @@ const UNKNOWN_UNIT_COMMANDS: &[&str] = &[
 /// are rewritten whole, so a port list over many lines stays intact.
 ///
 /// # Errors
-/// A command with a value in a library unit that is not converted here
-/// ([`UNKNOWN_UNIT_COMMANDS`]), a `-edge_shift`, a `-waveform`, a command of [`UNIT_COMMANDS`]
-/// without a numeric value, or a `set_driving_cell` that is not `-lib_cell` and `-pin` alone
-/// while a reference is set.
+/// A command that may carry a value in a library unit that is not converted here
+/// that is neither in [`NO_UNIT_COMMANDS`] nor in [`UNIT_COMMANDS`] (nor `set_driving_cell`), a
+/// `-edge_shift`, a `-waveform`, a command of [`UNIT_COMMANDS`] without a plain numeric value
+/// (a `[`, `$` or `expr` before it), a period variable used other than as a `-period` value, an
+/// `if` with a unit command in it, or a `set_driving_cell` that is not `-lib_cell` and `-pin`
+/// alone while a reference is set.
 pub(crate) fn with_kit_units(sdc: &str, units: &SdcUnits) -> Result<String> {
     let time = SOURCE_TIME_NS / units.time_ns;
     let cap = SOURCE_CAP_PF / units.cap_pf;
@@ -493,11 +519,39 @@ pub(crate) fn with_kit_units(sdc: &str, units: &SdcUnits) -> Result<String> {
     if time == 1.0 && cap == 1.0 && units.reference.is_none() {
         return Ok(sdc.to_owned());
     }
+    let vars = period_variables(sdc);
     let mut out = String::new();
     for l in &commands(&map_periods(sdc, |p| p * time)?) {
         let name = l.split_whitespace().next().unwrap_or("");
-        if UNKNOWN_UNIT_COMMANDS.contains(&name) {
-            bail!("{name} has a value in a library unit that the unit conversion does not know");
+        let known = name.is_empty()
+            || name.starts_with('#')
+            || name == "set_driving_cell"
+            || NO_UNIT_COMMANDS.contains(&name)
+            || UNIT_COMMANDS.iter().any(|(c, _)| *c == name);
+        if !known {
+            bail!(
+                "{name} may carry a value in a library unit that the unit conversion does not know"
+            );
+        }
+        if name == "if"
+            && l.split_whitespace().any(|w| {
+                let w = w.trim_matches(|c| "{}[];".contains(c));
+                w == "set_units"
+                    || w == "set_driving_cell"
+                    || UNIT_COMMANDS.iter().any(|(c, _)| *c == w)
+            })
+        {
+            bail!("an if with a command that has a library unit in it is not converted: {l}");
+        }
+        let words: Vec<&str> = l.split_whitespace().collect();
+        for (i, w) in words.iter().enumerate() {
+            let uses = vars
+                .iter()
+                .any(|v| w.contains(&format!("${v}")) || w.contains(&format!("${{{v}}}")));
+            let as_period = i > 0 && words[i - 1] == "-period" && w.starts_with('$');
+            if uses && !as_period {
+                bail!("the period variable is used other than as a -period value: {l}");
+            }
         }
         if name == "create_generated_clock" && l.contains("-edge_shift") {
             bail!("create_generated_clock -edge_shift has times that the conversion does not know");
@@ -513,16 +567,19 @@ pub(crate) fn with_kit_units(sdc: &str, units: &SdcUnits) -> Result<String> {
                 (Quantity::Capacitance, _, _) => (cap, None),
             };
             let mut done = false;
-            let parts: Vec<String> = l
-                .split(' ')
-                .map(|w| match number(w) {
+            let mut parts: Vec<String> = Vec::new();
+            for w in l.split(' ') {
+                if !done && (w.contains('[') || w.contains('$') || w.starts_with("expr")) {
+                    bail!("{name} has a value that is not a plain number: {l}");
+                }
+                match number(w) {
                     Some(x) if !done => {
                         done = true;
-                        fixed.unwrap_or(x * scale).to_string()
+                        parts.push(fixed.unwrap_or(x * scale).to_string());
                     }
-                    _ => w.to_owned(),
-                })
-                .collect();
+                    _ => parts.push(w.to_owned()),
+                }
+            }
             if !done {
                 bail!("{name} has no numeric value to convert: {l}");
             }
@@ -564,8 +621,8 @@ fn reference_driver(cmd: &str, r: &Reference) -> Result<String> {
 }
 
 /// The constraint text with the value of every `set_input_delay` and `set_output_delay` set to 0.
-/// The corpus files are written in ps and are read in the ns of the library, so their delays
-/// would dominate every path from or to a port.
+/// The column is the logic delay of the critical path, so a path from or to a port has no budget
+/// of its own, whatever unit the file is written in.
 pub(crate) fn with_zero_io_delays(sdc: &str) -> String {
     let mut out = String::new();
     for l in &commands(sdc) {
@@ -1245,6 +1302,9 @@ mod tests {
         );
         assert!(t.contains("set clk_period 1\n"), "{t}");
         assert!(t.contains("set_false_path -from a\n"), "{t}");
+        // A literal period is converted, not replaced.
+        let p = with_kit_units("create_clock -name c -period 8000 a\n", &units).unwrap();
+        assert_eq!(p, "create_clock -name c -period 8 a\n");
         // The units of the files and no reference: the text as it is.
         let same = SdcUnits {
             time_ns: 0.001,
@@ -1263,8 +1323,42 @@ mod tests {
         };
         let e = with_kit_units("set_max_area 10\n", &units).unwrap_err();
         assert!(format!("{e}").contains("set_max_area"), "{e}");
+        for cmd in [
+            "set_units -time ps -capacitance fF\n",
+            "set_min_pulse_width 5 [get_clocks c]\n",
+            "set_voltage 0.7 -object_list x\n",
+            "set_annotated_transition 3 x\n",
+        ] {
+            let e = with_kit_units(cmd, &units).unwrap_err();
+            assert!(format!("{e}").contains("may carry"), "{cmd}: {e}");
+        }
+        // The units of the files and no reference: nothing is read, so nothing is refused.
+        let same = SdcUnits {
+            time_ns: 0.001,
+            cap_pf: 0.001,
+            reference: None,
+        };
+        assert!(with_kit_units("set_units -time ps\n", &same).is_ok());
+        // A value that is computed is not a number to scale.
+        let e = with_kit_units("set_input_delay [expr 0.2 * 5] -clock c a\n", &units).unwrap_err();
+        assert!(format!("{e}").contains("not a plain number"), "{e}");
+        let e = with_kit_units(
+            "set clk_period 1000\ncreate_clock -period $clk_period a\nset_clock_uncertainty $x 3\n",
+            &units,
+        )
+        .unwrap_err();
+        assert!(format!("{e}").contains("not a plain number"), "{e}");
+        // A period variable used elsewhere would be scaled twice.
+        let e = with_kit_units(
+            "set clk_period 1000\ncreate_clock -period $clk_period a\nset_false_path -through $clk_period\n",
+            &units,
+        )
+        .unwrap_err();
+        assert!(format!("{e}").contains("period variable"), "{e}");
+        let e = with_kit_units("if {1} {\n set_units -time ps\n}\n", &units).unwrap_err();
+        assert!(format!("{e}").contains("if with"), "{e}");
         let e = with_kit_units("set_load $x q\n", &units).unwrap_err();
-        assert!(format!("{e}").contains("no numeric value"), "{e}");
+        assert!(format!("{e}").contains("not a plain number"), "{e}");
         assert!(with_kit_units("create_generated_clock -edge_shift 1 2 3\n", &units).is_err());
         let r = Reference {
             driving_cell: "c".into(),

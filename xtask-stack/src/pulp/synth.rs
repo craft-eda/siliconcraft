@@ -1472,10 +1472,10 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     }
     let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.libertys));
     // The design-rule steps build the timer, which refuses the driving cell of a kit that does
-    // not have it (`TIM0205`); the mapper ignores it. So with stage C the flow reads the
-    // constraint file with the driving cell and the load of the kit's reference cell and the
-    // other values in the units of the kit, as the timing steps do.
-    let sdc = if env.o.stage_c == StageC::Full && env.stage_c_kit.reference.is_some() {
+    // not have it (`TIM0205`). A kit with a reference cell reads the constraint file with the
+    // driving cell and the load of that cell and the other values in the units of the kit, as
+    // the timing steps do, in every stage C mode, so the baselines read the same constraints.
+    let sdc = if env.stage_c_kit.reference.is_some() {
         let copy = work.join("stage-c.sdc");
         let units = env.stage_c_kit.sdc_units(env.o.kit);
         std::fs::write(&copy, timing::with_kit_units(&read(&sdc)?, &units)?)?;

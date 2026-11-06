@@ -556,8 +556,8 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         bail!("no {}", sdc.display());
     }
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
-    // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads a copy of the
-    // constraint file without `set_driving_cell` when the kit cannot take it.
+    // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads the copy of the
+    // constraint file with the reference driving cell and load and the units of the kit.
     let text = timing::with_kit_units(&read(&sdc)?, &env.stage_c_kit.sdc_units(env.o.kit))?;
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;

@@ -71,7 +71,8 @@ io_layer = "met2"
 # input ports, and the output ports carry `fanout` times its input capacitance (pin A, read from
 # the Liberty file). A fanout of 4 is the load of the logical effort delay model, in which a
 # stage of a path is sized to drive four copies of itself (Sutherland, Sproull, Harris, Logical
-# Effort, 1999, `sutherland99`).
+# Effort, 1999, `sutherland99`; Harris, Ho, Wei, Horowitz, The Fanout-of-4 Inverter Delay Metric,
+# 1997, `fo4-97`).
 [library.sky130_hd.reference]
 cell = "sky130_fd_sc_hd__inv_1"
 input_pin = "A"

@@ -486,8 +486,8 @@ mod tests {
         assert_eq!(r.driving_cell, "sky130_fd_sc_hd__inv_1");
         assert_eq!((r.driving_pin.as_str(), r.input_pin.as_str()), ("Y", "A"));
         assert_eq!(r.fanout, 4);
-        // inv_1 pin A is about 2.3 fF, so four of them are about 0.009 pF.
-        assert!(r.load > 0.008 && r.load < 0.011, "{}", r.load);
+        // inv_1 pin A is 0.002302 pF in the Liberty file.
+        assert!((r.load - 4.0 * 0.002_302).abs() < 1e-12, "{}", r.load);
         // The same load in fF is 1000 times the number.
         let ff = reference(&file, lib, 0.001).unwrap();
         assert!((ff.load / r.load - 1000.0).abs() < 1e-6);
