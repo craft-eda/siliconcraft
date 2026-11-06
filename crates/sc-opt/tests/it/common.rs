@@ -67,14 +67,29 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
 
 /// A one-input cell `A` to `X` with the truth table `bits` over `A`.
 fn gate1(name: &str, area: f64, out: &str, bits: u64) -> Master {
-    master(
+    let mut m = master(
         name,
         area,
         vec![
             pin("A", PinDirection::Input, None),
             pin(out, PinDirection::Output, Some(table(&[0], bits))),
         ],
-    )
+    );
+    // The combinational arc of a buffer (positive) or an inverter (negative), as a library has.
+    m.arcs.push(sc_db::library::TimingArc {
+        from: 0,
+        to: 1,
+        kind: sc_db::library::ArcKind::Combinational,
+        sense: if bits & 0b11 == 0b10 {
+            sc_db::library::Sense::Positive
+        } else {
+            sc_db::library::Sense::Negative
+        },
+        when: None,
+        tables: Arc::default(),
+        fit: None,
+    });
+    m
 }
 
 /// The cells of the test library:
