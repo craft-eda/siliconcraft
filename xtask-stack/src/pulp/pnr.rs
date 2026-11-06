@@ -1228,6 +1228,7 @@ mod tests {
                 vertical: vec!["met2".into()],
             },
             &[],
+            &[],
         );
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap()).unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
@@ -1247,6 +1248,52 @@ mod tests {
         };
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &with).unwrap();
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
+    }
+
+    /// The flow of each kit gets the tap settings of `bench/reference/synth.toml`.
+    #[test]
+    fn the_flow_of_each_kit_has_its_reference_tap_settings() {
+        let cfg = std::fs::read_to_string(
+            crate::xtask_dir()
+                .join("..")
+                .join("bench/reference/synth.toml"),
+        )
+        .unwrap();
+        let fp = |site: &str| {
+            FloorplanRecord::new(
+                site,
+                &crate::pulp::kit::IoLayers {
+                    horizontal: vec!["h".into()],
+                    vertical: vec!["v".into()],
+                },
+                &[],
+                &[],
+            )
+        };
+        let step = |kit: Kit| {
+            let tap = crate::pulp::kit::tap_kit(&cfg, kit).unwrap();
+            let text = back_steps(Path::new("/x/s.sdc"), &fp("s"), &tap).unwrap();
+            text.split("[[step]]")
+                .find(|s| s.contains("floorplan.tapcells"))
+                .unwrap()
+                .to_owned()
+        };
+        let s = step(Kit::Sky130);
+        assert!(
+            s.contains(r#"tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1""#),
+            "{s}"
+        );
+        assert!(
+            s.contains("distance_um = 14.0") && !s.contains("endcap_master"),
+            "{s}"
+        );
+        let a = step(Kit::Asap7);
+        assert!(a.contains(r#"tap_master = "TAPCELL_ASAP7_75t_R""#), "{a}");
+        assert!(a.contains("distance_um = 25.0"), "{a}");
+        assert!(
+            a.contains(r#"endcap_master = "TAPCELL_ASAP7_75t_R""#),
+            "{a}"
+        );
     }
 
     #[test]
