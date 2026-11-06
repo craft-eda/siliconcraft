@@ -62,6 +62,18 @@ impl ClockModes {
     /// `set_propagated_clock`, `propagated` makes every clock propagated and `ideal` none.
     #[must_use]
     pub fn new(res: &Resolved, knob: &str) -> ClockModes {
+        let mut m = Self::by_knob(res, knob);
+        // A virtual clock (no source) has no network to propagate: it stays ideal, and the I/O
+        // delays that refer to it keep its latency.
+        for (x, c) in m.clock.iter_mut().zip(&res.clocks) {
+            if c.sources.is_empty() {
+                *x = false;
+            }
+        }
+        m
+    }
+
+    fn by_knob(res: &Resolved, knob: &str) -> ClockModes {
         let n = res.clocks.len();
         match knob {
             "propagated" => ClockModes {
@@ -118,12 +130,23 @@ impl ClockModes {
     /// The members of the network of the clocks the pre-pass computes: their nets get a wire
     /// model. One bit per vertex.
     #[must_use]
-    pub fn members(&self, clk: &ClockNet, n: usize) -> BitSet {
+    pub fn members(&self, clk: &ClockNet, res: &Resolved, n: usize) -> BitSet {
         let involved = self.involved(clk);
         let mut out = BitSet::new(n);
         for &(v, c, _) in &clk.reach {
             if involved.get(c.0 as usize).copied().unwrap_or(false) {
                 out.insert(v);
+            }
+        }
+        // The pins of a generated clock whose master the pre-pass times: the load on their
+        // nets moves the master's delay to them, the source latency of the generated clock.
+        for c in &res.clocks {
+            if let Some(m) = c.generated.as_ref().and_then(|g| g.master)
+                && involved.get(m.0 as usize).copied().unwrap_or(false)
+            {
+                for &v in &c.sources {
+                    out.insert(v);
+                }
             }
         }
         out
@@ -333,8 +356,8 @@ impl ClockView<'_> {
         (edge, t, 0.0)
     }
 
-    /// The slew `[el][rf]` of member `v`: the merge over its computed entries; `None` when the
-    /// pre-pass computed none (an ideal pin).
+    /// The slew `[el][rf]` of member `v`: the merge over its propagated entries; `None` when
+    /// it has none (an ideal pin).
     #[must_use]
     pub fn member_slew(&self, v: VertexId) -> Option<Arr> {
         if self.ct.lat.is_empty() {
@@ -347,7 +370,8 @@ impl ClockView<'_> {
         let mut any = false;
         for i in lo..hi {
             let x = &self.ct.slew[i];
-            if x.iter().flatten().any(|y| !y.is_nan()) {
+            // Only propagated entries: an ideal pin before a propagated pin keeps slew 0.
+            if self.ct.prop[i] && x.iter().flatten().any(|y| !y.is_nan()) {
                 any = true;
                 for el in El::ALL {
                     for rf in Rf::ALL {
@@ -435,9 +459,10 @@ impl Pass<'_> {
         any.then_some(s)
     }
 
-    /// The slew a clock has at its own source pin `v`: the input slew of a port (its driving
-    /// cell or input transition, without the delay of the driving cell, which an input delay
-    /// gets and a clock source does not), the slew a generated clock is seeded with, else 0.
+    /// The slew a clock has at its own source pin `v`: the slew a generated clock is seeded
+    /// with by its master, the input slew of a port (its driving cell or input transition,
+    /// without the delay of the driving cell, which an input delay gets and a clock source does
+    /// not), else 0 (`TIM0288`).
     fn source_slew(&self, v: u32, c: ClockId) -> Arr {
         if let Some(s) = self.seeds.get(&(c.0, v)) {
             return *s;
@@ -447,7 +472,9 @@ impl Pass<'_> {
             env.info[v as usize].kind,
             PinKind::InPort | PinKind::InOutPort
         ) {
-            let mut s = [[0.0; 2]; 2];
+            // Every input port has a slew from the constraints (0 with the note `TIM0209` when
+            // they give none); an edge whose driving cell has no arc gets none.
+            let mut s = NAN_ARR;
             for el in El::ALL {
                 for rf in Rf::ALL {
                     if let Some((_, slew, _, _)) = port_start(env, v as usize, el, rf) {
@@ -630,12 +657,16 @@ fn seed_generated(
     let clk = env.clk;
     let mut scratch = VOut::new();
     for (ci, c) in env.res.clocks.iter().enumerate() {
-        if gens[ci] != generation || !involved[ci] {
+        if gens[ci] != generation {
             continue;
         }
+        // A generated clock whose master the pass times, propagated or not itself.
         let Some(m) = c.generated.as_ref().and_then(|s| s.master) else {
             continue;
         };
+        if !involved[m.0 as usize] {
+            continue;
+        }
         let mut ins = NAN_ARR;
         let mut all_prop = true;
         let mut any = false;
@@ -709,7 +740,9 @@ fn seed_generated(
                 seeds.insert((u32::try_from(ci).unwrap_or(NONE), v.0), slew);
             }
         }
-        if any && all_prop && ins.iter().flatten().all(|x| x.is_finite()) {
+        // An edge with no arc keeps no value (NaN): it gets no arrival, as an arc without a
+        // table gives none.
+        if any && all_prop {
             ct.insertion[ci] = Some(ins);
         }
     }
@@ -764,16 +797,17 @@ pub fn pre_pass(
     work.sort_unstable();
     work.dedup();
     let mut seeds: BTreeMap<(u32, u32), Arr> = BTreeMap::new();
-    let mut seeded: Option<u32> = None;
+    // The generations seeded so far: a generation is seeded before its first vertex, and the
+    // ones with no vertex of their own (generated clocks that are ideal) at the end.
+    let mut seeded: u32 = 0;
+    let last_gen = gens.iter().copied().max().unwrap_or(0);
     let mut at = 0;
     while at < work.len() {
         let (generation, (level, _), _) = work[at];
         let end = at + work[at..].partition_point(|w| w.0 == generation && w.1.0 == level);
-        if seeded != Some(generation) {
-            if generation > 0 {
-                seed_generated(env, &involved, &gens, generation, &mut ct, &mut seeds);
-            }
-            seeded = Some(generation);
+        while seeded < generation {
+            seeded += 1;
+            seed_generated(env, &involved, &gens, seeded, &mut ct, &mut seeds);
         }
         let verts: Vec<u32> = work[at..end].iter().map(|w| w.2).collect();
         job.charge(verts.len() as u64)?;
@@ -814,66 +848,16 @@ pub fn pre_pass(
         }
         at = end;
     }
+    while seeded < last_gen {
+        seeded += 1;
+        seed_generated(env, &involved, &gens, seeded, &mut ct, &mut seeds);
+    }
     Ok(ct)
 }
 
-/// The SDC latencies the propagated clocks make void, for the notes: the network latencies on
-/// a propagated clock or on a pin that only propagated entries reach, and the source latencies
-/// of generated clocks whose master is propagated (the propagated delay takes their place).
-/// Each is `(clock name or pin, source)`, in the order of the commands.
-#[must_use]
-pub fn ignored_latencies(
-    res: &Resolved,
-    clk: &ClockNet,
-    modes: &ClockModes,
-) -> (Vec<(Target, Option<ClockId>)>, Vec<ClockId>) {
-    let involved = modes.involved(clk);
-    let mut net = Vec::new();
-    for l in &res.latency {
-        if l.source {
-            continue;
-        }
-        let hit = match l.target {
-            Target::Clock(c) => modes.clock.get(c.0 as usize) == Some(&true),
-            Target::Pin(v) => {
-                let r = range_at(&clk.reach, v);
-                !r.is_empty()
-                    && clk.reach[r].iter().all(|e| {
-                        l.clock.is_none_or(|k| k != e.1)
-                            || modes.clock.get(e.1.0 as usize) == Some(&true)
-                            || modes.at_pin(v)
-                    })
-                    && clk
-                        .reach_at(v)
-                        .iter()
-                        .any(|e| l.clock.is_none_or(|k| k == e.1) && involved[e.1.0 as usize])
-            }
-        };
-        if hit && !net.contains(&(l.target, l.clock)) {
-            net.push((l.target, l.clock));
-        }
-    }
-    let mut gen_src = Vec::new();
-    for (i, c) in res.clocks.iter().enumerate() {
-        let Some(m) = c.generated.as_ref().and_then(|g| g.master) else {
-            continue;
-        };
-        if modes.clock.get(m.0 as usize) != Some(&true) {
-            continue;
-        }
-        let id = ClockId(u32::try_from(i).unwrap_or(NONE));
-        if has_own_source_latency(res, id) {
-            gen_src.push(id);
-        }
-    }
-    (net, gen_src)
-}
-
-/// The notes of the clock modes at a build: `TIM0286` for the network latencies of the
-/// constraints that a propagated clock makes void, `TIM0287` for the source latencies of
-/// generated clocks whose master is propagated, and `TIM0288` for a propagated clock defined
-/// on a pin that is not a port (its slew there is 0, the slew of an ideal clock). In the order
-/// of the commands and of the clocks.
+/// The note of the clock modes at a build: `TIM0288` for a propagated clock defined on a pin
+/// that is not a port and not seeded by a master the pass times (its slew there is 0, the
+/// slew of an ideal clock), in clock order.
 #[must_use]
 pub fn mode_notes(
     res: &Resolved,
@@ -883,15 +867,79 @@ pub fn mode_notes(
     names: &dyn crate::source::Names,
     g: &crate::graph::Graph,
 ) -> Vec<Diagnostic> {
-    use crate::codes::{GEN_SOURCE_LATENCY_VOID, NETWORK_LATENCY_VOID, PROPAGATED_PIN_SOURCE};
+    use crate::codes::PROPAGATED_PIN_SOURCE;
+    let mut out = Vec::new();
+    let involved = modes.involved(clk);
+    for (i, c) in res.clocks.iter().enumerate() {
+        // A generated clock whose master the pass times is seeded with the master's slew.
+        let seeded = c
+            .generated
+            .as_ref()
+            .and_then(|g| g.master)
+            .is_some_and(|m| involved.get(m.0 as usize).copied().unwrap_or(false));
+        if !modes.clock.get(i).copied().unwrap_or(false) || seeded {
+            continue;
+        }
+        for &v in &c.sources {
+            if !matches!(kinds[v.0 as usize], PinKind::InPort | PinKind::InOutPort) {
+                out.push(Diagnostic::new(
+                    PROPAGATED_PIN_SOURCE,
+                    format!(
+                        "propagated clock `{}` is defined on pin `{}`, which is not a port: its \
+                         slew there is 0, the slew of an ideal clock, and its propagated delay \
+                         counts from there",
+                        c.name,
+                        names.pin(g.vertex_src[v.0 as usize])
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The notes of the latencies of the constraints that the values of the pre-pass `ct` make
+/// void, read from the values themselves so a note is raised exactly where a latency is not
+/// used: `TIM0286` for a network latency on a propagated clock, or on a pin whose every entry
+/// of the named clocks is propagated (behind a propagated pin too), and `TIM0287` for the
+/// source latency of a generated clock that takes the propagated delay of its master. In the
+/// order of the commands, then of the clocks.
+#[must_use]
+pub fn value_notes(
+    res: &Resolved,
+    clk: &ClockNet,
+    ct: &ClockTimes,
+    names: &dyn crate::source::Names,
+    g: &crate::graph::Graph,
+) -> Vec<Diagnostic> {
+    use crate::codes::{GEN_SOURCE_LATENCY_VOID, NETWORK_LATENCY_VOID};
     let mut out = Vec::new();
     let clock_name = |c: ClockId| res.clocks[c.0 as usize].name.clone();
     let pin_name = |v: VertexId| names.pin(g.vertex_src[v.0 as usize]);
-    let (net, gen_src) = ignored_latencies(res, clk, modes);
-    for (t, c) in net {
-        let what = match t {
+    let mut seen: Vec<(Target, Option<ClockId>)> = Vec::new();
+    for l in &res.latency {
+        if l.source || seen.contains(&(l.target, l.clock)) {
+            continue;
+        }
+        let void = match l.target {
+            Target::Clock(c) => ct.prop_clock.get(c.0 as usize) == Some(&true),
+            Target::Pin(v) => {
+                let r = range_at(&clk.reach, v);
+                let mut hits = clk.reach[r.clone()]
+                    .iter()
+                    .zip(r)
+                    .filter(|(e, _)| l.clock.is_none_or(|k| k == e.1))
+                    .peekable();
+                hits.peek().is_some() && !ct.prop.is_empty() && hits.all(|(_, i)| ct.prop[i])
+            }
+        };
+        if !void {
+            continue;
+        }
+        seen.push((l.target, l.clock));
+        let what = match l.target {
             Target::Clock(k) => format!("clock `{}`", clock_name(k)),
-            Target::Pin(v) => match c {
+            Target::Pin(v) => match l.clock {
                 Some(k) => format!("pin `{}` for clock `{}`", pin_name(v), clock_name(k)),
                 None => format!("pin `{}`", pin_name(v)),
             },
@@ -904,34 +952,18 @@ pub fn mode_notes(
             ),
         ));
     }
-    for c in gen_src {
-        out.push(Diagnostic::new(
-            GEN_SOURCE_LATENCY_VOID,
-            format!(
-                "the source latency of `set_clock_latency -source` on generated clock `{}` is \
-                 ignored: its master is propagated, and the propagated delay of the master to \
-                 the pins of the generated clock takes its place",
-                clock_name(c)
-            ),
-        ));
-    }
-    for (i, c) in res.clocks.iter().enumerate() {
-        if !modes.clock.get(i).copied().unwrap_or(false) || c.generated.is_some() {
-            continue;
-        }
-        for &v in &c.sources {
-            if !matches!(kinds[v.0 as usize], PinKind::InPort | PinKind::InOutPort) {
-                out.push(Diagnostic::new(
-                    PROPAGATED_PIN_SOURCE,
-                    format!(
-                        "propagated clock `{}` is defined on pin `{}`, which is not a port: its \
-                         slew there is 0, the slew of an ideal clock, and its propagated delay \
-                         counts from there",
-                        c.name,
-                        pin_name(v)
-                    ),
-                ));
-            }
+    for (i, ins) in ct.insertion.iter().enumerate() {
+        let id = ClockId(u32::try_from(i).unwrap_or(NONE));
+        if ins.is_some() && has_own_source_latency(res, id) {
+            out.push(Diagnostic::new(
+                GEN_SOURCE_LATENCY_VOID,
+                format!(
+                    "the source latency of `set_clock_latency -source` on generated clock `{}` \
+                     is ignored: its master is propagated, and the propagated delay of the \
+                     master to the pins of the generated clock takes its place",
+                    clock_name(id)
+                ),
+            ));
         }
     }
     out

@@ -209,7 +209,7 @@ fn adopt_report_user_data_and_remove() {
 
 /// With propagated clocks `cts.report` gives the latencies of `timing.clock_latency` and the
 /// global skew of `timing.clock_skew`; when the timer cannot be built it says so with
-/// `CTR0303` and the error of the timer.
+/// `CTR0305` and the error of the timer.
 #[test]
 fn the_report_gives_the_latency_of_the_timing_queries() {
     use sc_api::knob::KnobValue;
@@ -260,7 +260,7 @@ fn the_report_gives_the_latency_of_the_timing_queries() {
     let (d, _) = ctx.env.events.take_sorted();
     let n: Vec<_> = d
         .iter()
-        .filter(|(_, _, d)| d.code().as_str() == "CTR0303")
+        .filter(|(_, _, d)| d.code().as_str() == "CTR0305")
         .map(|(_, _, d)| d.message.clone())
         .collect();
     assert_eq!(n.len(), 1, "{n:?}");

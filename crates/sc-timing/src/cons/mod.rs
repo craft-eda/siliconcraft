@@ -862,7 +862,6 @@ impl Cx<'_> {
         Some(VertexId(v))
     }
 
-    /// The target of a latency or an uncertainty: a clock, or the vertex of a pin or port.
     /// `set_propagated_clock`: the clocks, ports and pins whose clocks are propagated.
     fn propagated_clock(&mut self, k: &Constraint, r: &mut Resolved, objects: &[ObjSpec]) {
         let Some(targets) = self.object_list(
@@ -880,6 +879,7 @@ impl Cx<'_> {
         }
     }
 
+    /// The target of a latency or an uncertainty: a clock, or the vertex of a pin or port.
     fn target_of(&mut self, o: Obj, k: &Constraint) -> Option<Target> {
         match o {
             Obj::Clock(c) => Some(Target::Clock(c)),

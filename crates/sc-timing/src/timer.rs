@@ -609,7 +609,7 @@ impl Timer {
         diags.extend(rn);
         // Which clocks are propagated; their members get wire models.
         let clock_modes = crate::prop::clock::ClockModes::new(&res, &knobs.clocks);
-        clk.propagated = clock_modes.members(&clk, nv);
+        clk.propagated = clock_modes.members(&clk, &res, nv);
         diags.extend(crate::prop::clock::mode_notes(
             &res,
             &clk,
@@ -1340,6 +1340,13 @@ impl Timer {
                 ),
             ));
         }
+        notes.extend(crate::prop::clock::value_notes(
+            &self.res,
+            &self.clk,
+            &self.ct,
+            names,
+            &self.graph,
+        ));
         self.notes = notes;
     }
 

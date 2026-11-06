@@ -361,7 +361,7 @@ impl Relations {
 /// source latency of the master, the source latency of the generated clock and its network
 /// latency).
 #[must_use]
-pub fn source_latency(res: &Resolved, clock: ClockId, edge: Rf, el: El) -> f64 {
+pub(crate) fn source_latency(res: &Resolved, clock: ClockId, edge: Rf, el: El) -> f64 {
     let c = &res.clocks[clock.0 as usize];
     let master = c
         .generated
@@ -407,7 +407,7 @@ pub fn has_own_source_latency(res: &Resolved, clock: ClockId) -> bool {
 /// later commands win over earlier ones. Without any the latency is 0, the value of an ideal
 /// clock.
 #[must_use]
-pub fn network_latency(
+pub(crate) fn network_latency(
     res: &Resolved,
     pin: Option<VertexId>,
     clock: ClockId,
@@ -442,30 +442,6 @@ fn edge_matches(sel: RiseFall, edge: Rf) -> bool {
 
 fn kind_matches(sel: SetupHold, want: SetupHold) -> bool {
     sel == SetupHold::Both || sel == want
-}
-
-/// The ideal arrival in ps of `clock` at `pin`, for the edge `pin_edge` at the pin and analysis
-/// kind `el`, when the polarity of the clock at the pin is `pol`. The first value is the edge
-/// at the clock source: the same edge for polarity `Rise`, the opposite for `Fall`. The time is
-/// the nominal edge time plus source and network latency.
-#[must_use]
-pub fn clock_arrival(
-    res: &Resolved,
-    pin: VertexId,
-    clock: ClockId,
-    pol: Rf,
-    pin_edge: Rf,
-    el: El,
-) -> (Rf, f64) {
-    let edge = if pol == Rf::Rise {
-        pin_edge
-    } else {
-        pin_edge.flip()
-    };
-    let t = first_edge(&res.clocks[clock.0 as usize], edge)
-        + source_latency(res, clock, edge, el)
-        + network_latency(res, Some(pin), clock, pin_edge, el);
-    (edge, t)
 }
 
 /// The clock uncertainty in ps for a check of kind `sh` (setup or hold) from `launch` edge

@@ -43,10 +43,12 @@ pub const ODD_INVERTERS: Code = Code::error("CTR0202");
 pub const UNKNOWN_PIN: Code = Code::error("CTR0301");
 /// A number of the user data is not finite.
 pub const BAD_NUMBER: Code = Code::error("CTR0302");
-/// The report has no latency or skew: the timer times ideal clocks only.
+/// The report has no latency or skew: the design has no constraints.
 pub const NO_LATENCY: Code = Code::note("CTR0303");
 /// A skew group name is empty or a group lists no pin.
 pub const BAD_GROUP: Code = Code::error("CTR0304");
+/// The report has no latency or skew: the timer cannot be built or updated.
+pub const NO_TIMER: Code = Code::note("CTR0305");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -142,8 +144,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: NO_LATENCY,
-        summary: "the report has no latency or skew",
-        explanation: "Latency and skew of a clock tree come from the timer. When the design has no constraints, or the timer cannot be built or updated (the message gives its error), `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
+        summary: "the report has no latency or skew: no constraints",
+        explanation: "Latency and skew of a clock tree come from the timer, which needs the clocks of the constraints. The design has none, so `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_TIMER,
+        summary: "the report has no latency or skew: no timer",
+        explanation: "Latency and skew of a clock tree come from the timer. The timer of the committed design cannot be built or updated with the `timing` and `wire` knobs (for example Steiner wires on a design that is not placed); the message gives its error. `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
     },
     CodeInfo {
         code: BAD_GROUP,

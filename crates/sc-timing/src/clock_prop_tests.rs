@@ -182,25 +182,19 @@ fn propagated_replaces_network_latency_and_keeps_source_latency() {
         clock_at(&mut t, "u_ff1/CK", Rf::Rise, El::Late),
         30.0 + lat[0],
     );
-    let n: Vec<&Diagnostic> = d
-        .iter()
-        .filter(|x| x.code().as_str() == "TIM0286")
-        .collect();
-    assert_eq!(n.len(), 1, "{d:?}");
-    assert!(
-        n[0].message.contains("on clock `clk` is ignored"),
-        "{}",
-        n[0].message
-    );
+    assert!(!codes(&d).contains(&"TIM0286"), "{d:?}");
+    let n = notes_of(&mut t, "TIM0286");
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].contains("on clock `clk` is ignored"), "{}", n[0]);
     // The ideal timer keeps both.
-    let (mut i, d) = timer(
+    let (mut i, _) = timer(
         &tree(),
         &format!(
             "{HEAD}{CLK_SLEW}set_clock_latency 100 [get_clocks clk]\n\
              set_clock_latency -source 30 [get_clocks clk]\n"
         ),
     );
-    assert!(!codes(&d).contains(&"TIM0286"), "{d:?}");
+    assert_eq!(notes_of(&mut i, "TIM0286"), Vec::<String>::new());
     close(clock_at(&mut i, "u_ff1/CK", Rf::Rise, El::Late), 130.0);
 }
 
@@ -298,10 +292,9 @@ fn the_gate_enable_reads_the_propagated_gate_arrival() {
         &format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"),
     );
     // `u_i1` drives `u_i2/A` (2 fF), `u_i2` drives `u_g/CLK` (1 fF).
-    let (s1f, s1r) = (inv_s(false, S0, 2.0), inv_s(true, S0, 2.0));
+    let s1f = inv_s(false, S0, 2.0);
     let lat = inv_d(false, S0, 2.0) + inv_d(true, s1f, 1.0);
     let cs = inv_s(true, s1f, 1.0);
-    let _ = s1r;
     close(clock_at(&mut t, "u_g/CLK", Rf::Rise, El::Late), lat);
     // `u_src/CK` is on the port net (slew 20, latency 0); its `Q` drives `GATE` (1.5 fF).
     let (ar, af) = (ckq_d(true, S0, 1.5), ckq_d(false, S0, 1.5));
@@ -358,8 +351,10 @@ fn a_generated_clock_through_a_divider_takes_the_master_delay() {
              set_propagated_clock [get_clocks {{clk div}}]\n"
         ),
     );
-    let n = crate::timer::tests::only(&d, "TIM0287");
-    assert!(n.message.contains("generated clock `div`"), "{}", n.message);
+    assert!(!codes(&d).contains(&"TIM0287"), "{d:?}");
+    let n = notes_of(&mut t, "TIM0287");
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].contains("generated clock `div`"), "{}", n[0]);
     // `u_i2` drives one clock pin (1 fF).
     let s1f = inv_s(false, S0, 2.0);
     let lat = inv_d(false, S0, 2.0) + inv_d(true, s1f, 1.0);
@@ -650,8 +645,313 @@ fn the_skew_of_an_ideal_clock_reads_the_constraints() {
     let job = sc_kernel::Job::new(None);
     let sk = t.clock_skew(&job).unwrap();
     close(sk[0].global[Rf::Rise.idx()].unwrap().skew(), 40.0);
-    // Both pairs have a skew of magnitude 40; the tie goes to the pair first by key.
-    close(sk[0].worst[El::Late.idx()].unwrap().skew.abs(), 40.0);
+    // Both pairs have a skew of magnitude 40; the tie goes to the pair first by key: the
+    // launch `u_ff2/CK`, on the port net, is at a lower level than `u_ff1/CK`.
+    let w = sk[0].worst[El::Late.idx()].unwrap();
+    let (ff1, ff2) = (at(&mut t, "u_ff1/CK"), at(&mut t, "u_ff2/CK"));
+    assert_eq!((w.launch.0, w.capture.0), (ff2, ff1));
+    close(w.skew, -40.0);
     let sinks = t.clock_latency(&job).unwrap();
     assert!(sinks.iter().all(|s| !s.propagated));
+}
+
+/// The notes of the timer after its update, by code.
+fn notes_of(t: &mut Timer, code: &str) -> Vec<String> {
+    t.notes()
+        .unwrap()
+        .iter()
+        .filter(|d| d.code().as_str() == code)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+/// [`placed_db`] for any design: every port placed at the left edge.
+fn placed_db_of(insts: Insts<'_>, ports: Ports<'_>) -> sc_db::Db {
+    use sc_core::geom::{Orient, Point, Rect};
+    let mut db = design_db(insts, ports);
+    let mut x = db.begin();
+    for k in 0..ports.len() {
+        let pin = x
+            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .unwrap();
+        x.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        )
+        .unwrap();
+        let at = Point {
+            x: 0,
+            y: 3_000 * i32::try_from(k).unwrap(),
+        };
+        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+            .unwrap();
+    }
+    let _ = x.commit("ports");
+    db
+}
+
+const DIV_INSTS: Insts<'static> = &[
+    ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+    ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+    (
+        "u_div",
+        "DFF",
+        &[("CK", "n2"), ("D", "n_din"), ("Q", "n_div")],
+    ),
+    (
+        "u_ff",
+        "DFF",
+        &[("CK", "n_div"), ("D", "n_din"), ("Q", "n_o")],
+    ),
+];
+
+const DIV_PORTS: Ports<'static> = &[
+    ("clk", PortDir::Input, "n_clk"),
+    ("din", PortDir::Input, "n_din"),
+    ("dout", PortDir::Output, "n_o"),
+];
+
+const DIV_SDC: &str = "create_generated_clock -name div -source [get_pins u_div/CK] \
+                       -divide_by 2 [get_pins u_div/Q]\n";
+
+/// A propagated master with an ideal generated clock: the source latency of the generated
+/// clock is the master's propagated delay to its pin (BC09 section 7.3, p. 200), its own
+/// `-source` latency is ignored (`TIM0287`), and the note follows the value.
+#[test]
+fn an_ideal_generated_clock_takes_the_delay_of_its_propagated_master() {
+    let (mut t, _) = timer(
+        &divider(),
+        &format!(
+            "{HEAD}{CLK_SLEW}{DIV_SDC}set_clock_latency -source 7 [get_clocks div]\n\
+             set_propagated_clock [get_clocks clk]\n"
+        ),
+    );
+    let s1f = inv_s(false, S0, 2.0);
+    let lat = inv_d(false, S0, 2.0) + inv_d(true, s1f, 1.0);
+    let slew = inv_s(true, s1f, 1.0);
+    // `div` is ideal: its network latency is 0, its clock pin has slew 0.
+    close(
+        clock_at(&mut t, "u_ff/CK", Rf::Rise, El::Late),
+        lat + ckq_d(true, slew, 1.0),
+    );
+    let v = at(&mut t, "u_ff/CK");
+    close2(t.slew(v, SC).unwrap()[El::Late.idx()], [0.0, 0.0]);
+    let n = notes_of(&mut t, "TIM0287");
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].contains("generated clock `div`"), "{}", n[0]);
+    // An ideal master: the `-source` latency stays and there is no note.
+    let (mut i, _) = timer(
+        &divider(),
+        &format!("{HEAD}{CLK_SLEW}{DIV_SDC}set_clock_latency -source 7 [get_clocks div]\n"),
+    );
+    close(clock_at(&mut i, "u_ff/CK", Rf::Rise, El::Late), 7.0);
+    assert_eq!(notes_of(&mut i, "TIM0287"), Vec::<String>::new());
+}
+
+/// A network latency on a pin behind a propagated pin is ignored with `TIM0286`, and one on
+/// a pin before it is kept without a note.
+#[test]
+fn a_network_latency_behind_a_propagated_pin_is_tim0286() {
+    let snap = design(
+        &[
+            ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+            ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+            ("u_ff1", "DFF", &[("CK", "n2"), ("D", "n_d"), ("Q", "n_q")]),
+            ("u_ffx", "DFFN", &[("CK", "n1"), ("D", "n_q"), ("Q", "n_o")]),
+        ],
+        PORTS,
+    );
+    let (mut t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}{CLK_SLEW}set_propagated_clock [get_pins u_i2/A]\n\
+             set_clock_latency 100 [get_pins u_ff1/CK]\n\
+             set_clock_latency 40 [get_pins u_ffx/CK]\n"
+        ),
+    );
+    // `u_i1` drives `u_i2/A` and `u_ffx/CK` (3 fF), `u_i2` drives `u_ff1/CK` (1 fF).
+    close(
+        clock_at(&mut t, "u_ff1/CK", Rf::Rise, El::Late),
+        inv_d(false, S0, 3.0) + inv_d(true, inv_s(false, S0, 3.0), 1.0),
+    );
+    let n = notes_of(&mut t, "TIM0286");
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].contains("pin `u_ff1/CK`"), "{}", n[0]);
+    // `u_ffx` is before the propagated pin: ideal, with the latency of the constraints and
+    // slew 0, also as `Timer::slew` reads it.
+    close(clock_at(&mut t, "u_ffx/CK", Rf::Fall, El::Late), 40.0);
+    let v = at(&mut t, "u_ffx/CK");
+    close2(t.slew(v, SC).unwrap()[El::Late.idx()], [0.0, 0.0]);
+    let job = sc_kernel::Job::new(None);
+    let sinks = t.clock_latency(&job).unwrap();
+    let x = sinks.iter().find(|s| s.pin == v).unwrap();
+    assert!(!x.propagated);
+    close(x.slew[El::Late.idx()][Rf::Fall.idx()], 0.0);
+}
+
+/// A propagated clock defined on a pin that is not a port: `TIM0288`, and slew 0 there.
+#[test]
+fn a_propagated_clock_on_a_pin_is_tim0288() {
+    let (mut t, d) = timer(
+        &tree(),
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name c -period 1000 -waveform {0 500} [get_pins u_i1/Y]\n\
+         set_propagated_clock [get_clocks c]\n",
+    );
+    let n: Vec<&Diagnostic> = d
+        .iter()
+        .filter(|x| x.code().as_str() == "TIM0288")
+        .collect();
+    assert_eq!(n.len(), 1, "{d:?}");
+    assert!(
+        n[0].message
+            .contains("clock `c` is defined on pin `u_i1/Y`"),
+        "{}",
+        n[0].message
+    );
+    // From slew 0 at `u_i1/Y`: a rising edge there falls at the clock pins through `u_i2`
+    // (two clock pins, 2 fF).
+    close(
+        clock_at(&mut t, "u_ff1/CK", Rf::Fall, El::Late),
+        inv_d(false, 0.0, 2.0),
+    );
+    // A port source has no note.
+    let (_, d) = timer(
+        &tree(),
+        &format!("{HEAD}set_propagated_clock [get_clocks clk]\n"),
+    );
+    assert!(!codes(&d).contains(&"TIM0288"), "{d:?}");
+}
+
+/// A virtual clock has no network: under `timing.clocks = propagated` the input delays that
+/// refer to it keep its latency.
+#[test]
+fn a_virtual_clock_keeps_its_latency_under_the_propagated_knob() {
+    let k = TimingKnobs {
+        clocks: "propagated".to_owned(),
+        ..knobs()
+    };
+    let (mut t, _) = timer_with(
+        &tree(),
+        &format!(
+            "{HEAD}create_clock -name v -period 1000 -waveform {{0 500}}\n\
+             set_clock_latency 50 [get_clocks v]\n\
+             set_input_delay 100 -clock v [get_ports din]\n"
+        ),
+        &k,
+    )
+    .unwrap();
+    close2(late(&mut t, "din"), [150.0, 150.0]);
+}
+
+/// Setup and hold slacks with different launch and capture latencies through the data pass:
+/// `u_ff1` behind two inverters launches into `u_ff2` on the port net.
+#[test]
+fn setup_and_hold_slacks_take_the_launch_and_capture_latencies() {
+    let (mut t, _) = timer(
+        &skewed(),
+        &format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"),
+    );
+    let s1f = inv_s(false, S0, 2.0);
+    let lat = inv_d(false, S0, 2.0) + inv_d(true, s1f, 1.0);
+    let ck1 = inv_s(true, s1f, 1.0);
+    // `u_ff1/Q` drives `u_ff2/D` (1.5 fF); `u_ff2/CK` sits on the port net: latency 0, slew 20.
+    let arr = [lat + ckq_d(true, ck1, 1.5), lat + ckq_d(false, ck1, 1.5)];
+    let ds = [ckq_s(true, 1.5), ckq_s(false, 1.5)];
+    let d2 = at(&mut t, "u_ff2/D");
+    let s = t.slack(d2, SC, El::Late).unwrap().unwrap();
+    close2(
+        s,
+        [
+            1000.0 - setup(true, ds[0], S0) - arr[0],
+            1000.0 - setup(false, ds[1], S0) - arr[1],
+        ],
+    );
+    let h = t.slack(d2, SC, El::Early).unwrap().unwrap();
+    close2(h, [arr[0] - hold(true, ds[0]), arr[1] - hold(false, ds[1])]);
+}
+
+/// The values of a propagated master and its generated clock are the same at 1, 8 and 16
+/// threads: the barrier of each generation and the seeds of the generated clock.
+#[test]
+fn a_generated_clock_is_bit_identical_at_1_8_16_threads() {
+    let k = TimingKnobs {
+        grain: 1,
+        ..knobs()
+    };
+    let sdc = format!("{HEAD}{CLK_SLEW}{DIV_SDC}set_propagated_clock [get_clocks {{clk div}}]\n");
+    let bits = |threads| {
+        sc_kernel::run_at(threads, || {
+            let (mut t, _) = timer_with(&divider(), &sdc, &k).unwrap();
+            let mut out = Vec::new();
+            for name in ["u_div/CK", "u_ff/CK", "u_ff/Q", "u_i2/Y"] {
+                let v = at(&mut t, name);
+                for (_, a) in t.arrival(v, SC).unwrap() {
+                    out.extend(a.iter().flatten().map(|x| x.to_bits()));
+                }
+                out.extend(t.slew(v, SC).unwrap().iter().flatten().map(|x| x.to_bits()));
+            }
+            out
+        })
+    };
+    let one = bits(1).unwrap();
+    assert_ne!(one.len(), 0);
+    assert_eq!(one, bits(8).unwrap());
+    assert_eq!(one, bits(16).unwrap());
+}
+
+/// A move of the register a generated clock drives changes the load of the generated
+/// clock's net, so its clock pin and the master's delay to it: the sync makes the values
+/// stale and `timing.check_full` agrees with a fresh timer.
+#[test]
+fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
+    use sc_core::geom::{Orient, Point};
+    let mut db = placed_db_of(DIV_INSTS, DIV_PORTS);
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        check_full: true,
+        ..knobs()
+    };
+    let mut cons = db.begin();
+    cons.add_constraints(
+        "t.sdc",
+        crate::timer::tests::parse(&format!(
+            "{HEAD}{CLK_SLEW}{DIV_SDC}set_propagated_clock [get_clocks {{clk div}}]\n"
+        ))
+        .cmds,
+    )
+    .unwrap();
+    let _ = cons.commit("sdc");
+    let job = sc_kernel::Job::new(None);
+    let (mut t, _) =
+        Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
+    t.update(&job).unwrap();
+    let before = clock_at(&mut t, "u_ff/CK", Rf::Rise, El::Late);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let ff = (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_ff")
+        .unwrap();
+    let mut x = db.begin();
+    x.place(
+        ff,
+        Point { x: 300_000, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+    t.sync_db(&db, &job).unwrap();
+    assert_eq!(t.incr_stats().rebuilds, 0);
+    assert_eq!(t.incr_stats().clock_updates, 1);
+    let after = clock_at(&mut t, "u_ff/CK", Rf::Rise, El::Late);
+    assert!(after > before, "{after} {before}");
+    let (mut f, _) =
+        Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
+    assert_eq!(
+        after.to_bits(),
+        clock_at(&mut f, "u_ff/CK", Rf::Rise, El::Late).to_bits()
+    );
 }

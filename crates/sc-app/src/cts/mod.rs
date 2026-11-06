@@ -287,7 +287,7 @@ pub struct TreeOut {
     /// The library area of the repeaters in um^2.
     pub repeater_area_um2: f64,
     /// The latency of each clock of the tree over the register sinks of the tree, from the
-    /// latencies of `timing.clock_latency`; empty when the timer is not available (`CTR0303`).
+    /// latencies of `timing.clock_latency`; empty when the timer is not available (`CTR0303`, `CTR0305`).
     pub latency: Vec<TreeLatency>,
 }
 
@@ -345,8 +345,8 @@ pub struct TreeLatency {
 }
 
 /// The latency of the clocks of each tree of `rec` over its sinks, by the timer of the
-/// committed design; `None`, with the note `CTR0303`, when the design has no constraints or
-/// the timer cannot be built.
+/// committed design; `None` when the design has no constraints (note `CTR0303`) or the timer
+/// cannot be built or updated (note `CTR0305`).
 fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLatency>>> {
     let snap = ctx.db.snapshot();
     if snap.design.constraints.cmds.is_empty() {
@@ -360,7 +360,7 @@ fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLate
         Ok(t) => t,
         Err(e) => {
             ctx.env.emit(Diagnostic::new(
-                sc_ctree::codes::NO_LATENCY,
+                sc_ctree::codes::NO_TIMER,
                 format!(
                     "the report gives no latency or skew: the timer cannot be built: {}: {}",
                     e.code().as_str(),
@@ -374,7 +374,7 @@ fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLate
         Ok(s) => s,
         Err(e) => {
             ctx.env.emit(Diagnostic::new(
-                sc_ctree::codes::NO_LATENCY,
+                sc_ctree::codes::NO_TIMER,
                 format!(
                     "the report gives no latency or skew: the timer cannot be updated: {}: {}",
                     e.code().as_str(),
@@ -447,11 +447,11 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. Without constraints, or when the timer cannot be built, the report has no latency and the note `CTR0303` says why. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
-        .with_diagnostics(&["CTR0201", "CTR0303"])
+        .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])

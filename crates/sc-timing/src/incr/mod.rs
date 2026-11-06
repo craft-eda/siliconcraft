@@ -1221,11 +1221,11 @@ impl Timer {
             // clock arrival whatever the net: nothing on it changes. A net of the network of a
             // propagated clock changes the clock arrivals behind it: the values are stale and
             // the next read runs a full update, the clock pre-pass included.
+            if driver != NONE && self.clk.is_propagated(VertexId(driver)) && !self.stale {
+                self.stale = true;
+                self.stats.clock_updates += 1;
+            }
             if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
-                if self.clk.is_propagated(VertexId(driver)) && !self.stale {
-                    self.stale = true;
-                    self.stats.clock_updates += 1;
-                }
                 continue;
             }
             if driver != NONE {
