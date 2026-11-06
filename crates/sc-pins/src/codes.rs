@@ -32,7 +32,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SLOTS,
         summary: "the edges hold fewer pin slots than there are ports",
-        explanation: "Each port needs its own slot. The message gives the number of ports, the layers and slots of the bottom and top edges and of the left and right edges, the spacing in tracks and the corner keep-out of each layer. Lower `io_min_spacing_tracks` or `io_corner_keepout_um`, or make the boundary larger. Severity: error.",
+        explanation: "Each port needs its own slot, and the step does not change the pin rules or the boundary to make room. The message gives the number of ports, the slots of the boundary and how many are missing, the slots of the bottom and top edges and of the left and right edges with the slots of each layer, the spacing in tracks and the corner keep-out of each layer, and the ways to make room: more layers in `io_layers_horizontal` or `io_layers_vertical`, a larger boundary (a lower utilisation or another aspect ratio), or a lower `io_min_spacing_tracks` or `io_corner_keepout_um`. Severity: error.",
     },
     CodeInfo {
         code: BAD_RULE,

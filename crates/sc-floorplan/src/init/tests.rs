@@ -515,7 +515,7 @@ fn too_few_slots_is_pin0004() {
     assert_eq!(c, "PIN0004");
     assert_eq!(
         m,
-        "17 ports need as many pin slots; the die edges hold 16 (bottom and top on met1: 4 each, left and right on met2: 4 each) at a spacing of 2 tracks and corner keep-outs of 150 DBU on met1, 150 DBU on met2"
+        "17 ports need as many pin slots; the die edges hold 16, 1 short: bottom and top 4 each (met1: 4), left and right 4 each (met2: 4); spacing 2 tracks; corner keep-out 150 DBU on met1, 150 DBU on met2. Add layers to io_layers_horizontal or io_layers_vertical, make the die larger (a lower utilisation or another aspect ratio), or lower io_min_spacing_tracks or io_corner_keepout_um"
     );
 }
 

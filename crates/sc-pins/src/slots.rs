@@ -194,6 +194,14 @@ impl SlotGrid {
         u64::try_from(n).unwrap_or(u64::MAX)
     }
 
+    /// The number of slots of `layer` on `edge`.
+    #[must_use]
+    pub fn count_on(&self, edge: Edge, layer: LayerId) -> u64 {
+        let v = if edge.along_x() { &self.x } else { &self.y };
+        let n = v.iter().filter(|s| s.1 == layer).count();
+        u64::try_from(n).unwrap_or(u64::MAX)
+    }
+
     /// The number of slots.
     #[must_use]
     pub fn len(&self) -> u64 {

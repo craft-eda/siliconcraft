@@ -1750,7 +1750,10 @@ mod tests {
                 lib.io_layers_horizontal.as_slice(),
                 lib.io_layers_vertical.as_slice()
             ),
-            (&["met3".to_owned()][..], &["met2".to_owned()][..])
+            (
+                &["met3".to_owned()][..],
+                &["met2".to_owned(), "met4".to_owned()][..]
+            )
         );
     }
 
@@ -1767,7 +1770,10 @@ mod tests {
                 e.io_layers_horizontal.as_slice(),
                 e.io_layers_vertical.as_slice()
             ),
-            (&["M4".to_owned()][..], &["M5".to_owned()][..])
+            (
+                &["M4".to_owned()][..],
+                &["M5".to_owned(), "M7".to_owned()][..]
+            )
         );
         assert_eq!(e.cell_lefs.len(), 1);
     }

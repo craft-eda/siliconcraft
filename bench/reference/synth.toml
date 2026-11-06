@@ -55,10 +55,25 @@ load_ff = 10.0
 # (`opt.buffers`: the plain buffer cells `buf_<n>`; no clock buffers, no delay cells), the row
 # site and the I/O pin layers of its trial placement (`synth.wire.site`,
 # `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), also the pin layers of
-# `floorplan.init` in `bench corpus pnr` and `bench ref-pnr`. The pin layers are those of the
-# reference platform: flow/platforms/sky130hd/config.mk of OpenROAD-flow-scripts at commit
-# d4559fcdd0b460bada482e3f91d36c3bbcf0587c, lines 96 and 97, `IO_PLACER_H ?= met3` and
-# `IO_PLACER_V ?= met2`.
+# `floorplan.init` in `bench corpus pnr` and `bench ref-pnr`.
+#
+# The pin layers are our choice for the corpus; the tools take them as given. The reference
+# platform puts the pins on one layer per direction (flow/platforms/sky130hd/config.mk of
+# OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c, lines 96 and 97,
+# `IO_PLACER_H ?= met3`, `IO_PLACER_V ?= met2`), which gives cva6.default (8446 ports) only 7966
+# slots on its trial die. Each list starts with that layer and adds the next layer of the same
+# direction that the power grid of the same platform (flow/platforms/sky130hd/pdn.tcl) leaves
+# free at the die edge, within its routing layers (`MIN_ROUTING_LAYER ?= met1`,
+# `MAX_ROUTING_LAYER ?= met5`, config.mk lines 117 and 119):
+# - vertical: met2, then met4. The grid has met4 straps (`add_pdn_stripe -layer {met4}`), but
+#   only over the core: `define_pdn_grid ... -pins {met5}` makes only the met5 straps reach the
+#   die boundary, so the die edge on met4 is free.
+# - horizontal: met3 only. The next horizontal layer above, met5, carries the straps that the
+#   grid extends to the die boundary as pins (`-pins {met5}`), on the left and right edges where
+#   these pins go; met5 also has a 3.4 um pitch, five times that of met3. met1 below is the
+#   layer of the cell rails and cell pins (`-followpins`), so it is no pin layer either.
+# With met4 (pitch 0.92 um) the bottom and top edges hold half as many slots again as on met2
+# alone (pitch 0.46 um): about 10300 slots for cva6.default.
 buffers = [
   "sky130_fd_sc_hd__buf_1",
   "sky130_fd_sc_hd__buf_2",
@@ -70,7 +85,7 @@ buffers = [
 ]
 site = "unithd"
 io_layers_horizontal = ["met3"]
-io_layers_vertical = ["met2"]
+io_layers_vertical = ["met2", "met4"]
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
@@ -140,10 +155,18 @@ buffers = [
   "BUFx24_ASAP7_75t_R",
 ]
 site = "asap7sc7p5t"
-# The pin layers of flow/platforms/asap7/config.mk of the same commit, lines 48 and 49,
-# `IO_PLACER_H ?= M4` and `IO_PLACER_V ?= M5`.
+# The pin layers, chosen as for sky130 above: the layer of the reference platform
+# (flow/platforms/asap7/config.mk of the same commit, lines 48 and 49, `IO_PLACER_H ?= M4`,
+# `IO_PLACER_V ?= M5`) and the next layer of the same direction that its power grid
+# (flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl, the `PDN_TCL` of a design
+# without blocks, config.mk line 41) leaves free at the die edge, within its routing layers
+# (`MIN_ROUTING_LAYER ?= M2`, `MAX_ROUTING_LAYER ?= M7`, lines 64 and 66):
+# - vertical: M5, then M7. The grid has M5 straps over the core only; M7 has no power shape.
+# - horizontal: M4 only. M6 carries the straps that the grid extends to the die boundary as pins
+#   (`define_pdn_grid ... -pins {M6}`); M2 is the layer of the cell rails (`-followpins`); M8 is
+#   above the routing layers.
 io_layers_horizontal = ["M4"]
-io_layers_vertical = ["M5"]
+io_layers_vertical = ["M5", "M7"]
 # The routing track rules of `floorplan.init` (`tracks`) in `bench corpus pnr`: the
 # `make_tracks` lines of flow/platforms/asap7/openRoad/make_tracks.tcl of
 # OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (the `MAKE_TRACKS`

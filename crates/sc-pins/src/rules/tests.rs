@@ -309,7 +309,34 @@ fn too_few_slots_is_pin0004() {
     assert_eq!(e.code().as_str(), "PIN0004");
     assert_eq!(
         e.message,
-        "13 ports need as many pin slots; the die edges hold 12 (bottom and top on met1: 3 each, left and right on met2: 3 each) at a spacing of 2 tracks and corner keep-outs of 150 DBU on met1, 150 DBU on met2"
+        "13 ports need as many pin slots; the die edges hold 12, 1 short: bottom and top 3 each (met1: 3), left and right 3 each (met2: 3); spacing 2 tracks; corner keep-out 150 DBU on met1, 150 DBU on met2. Add layers to io_layers_horizontal or io_layers_vertical, make the die larger (a lower utilisation or another aspect ratio), or lower io_min_spacing_tracks or io_corner_keepout_um"
+    );
+}
+
+#[test]
+fn pin0004_gives_the_slots_of_each_layer_of_each_edge() {
+    // 100 by 60, one track of spacing, no keep-out; met3 and met4 get a pitch of 30. Bottom
+    // and top: met1 on x = 10 to 90, 9 slots, and met3 on x = 30, 60 and 90, 3 slots. Left and
+    // right: met2 on y = 10 to 50, 5 slots, and met4 on y = 30, 1 slot. 36 in all.
+    let mut l = stack();
+    l[3].pitch = p(30, 30);
+    l[4].pitch = p(30, 30);
+    let req = PinRequest {
+        horizontal: names(&["met2", "met4"]),
+        vertical: names(&["met1", "met3"]),
+        ..given()
+    };
+    let r = resolve(&l, 1000, &req, &lef(&l)).unwrap();
+    let b = Rect {
+        lo: p(0, 0),
+        hi: p(100, 60),
+    };
+    assert_eq!(r.spread(b, 36).unwrap().len(), 36);
+    let e = r.spread(b, 40).unwrap_err();
+    assert_eq!(e.code().as_str(), "PIN0004");
+    assert_eq!(
+        e.message,
+        "40 ports need as many pin slots; the die edges hold 36, 4 short: bottom and top 12 each (met1: 9, met3: 3), left and right 6 each (met2: 5, met4: 1); spacing 1 tracks; corner keep-out 0 DBU on met1, 0 DBU on met3, 0 DBU on met2, 0 DBU on met4. Add layers to io_layers_horizontal or io_layers_vertical, make the die larger (a lower utilisation or another aspect ratio), or lower io_min_spacing_tracks or io_corner_keepout_um"
     );
 }
 

@@ -54,11 +54,10 @@ pub struct Library {
     #[serde(default)]
     pub site: Option<String>,
     /// The I/O pin layers of the left and right edges of that trial placement
-    /// (`synth.wire.io_layers_horizontal`), the `IO_PLACER_H` of the reference platform.
+    /// (`synth.wire.io_layers_horizontal`); the kit data says how they were chosen.
     #[serde(default)]
     pub io_layers_horizontal: Vec<String>,
-    /// The I/O pin layers of the bottom and top edges (`synth.wire.io_layers_vertical`), the
-    /// `IO_PLACER_V` of the reference platform.
+    /// The I/O pin layers of the bottom and top edges (`synth.wire.io_layers_vertical`).
     #[serde(default)]
     pub io_layers_vertical: Vec<String>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.

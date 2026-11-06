@@ -423,16 +423,31 @@ impl PinRules {
                 .chain(&self.slots.horizontal)
                 .map(|e| format!("{} DBU on {}", e.keepout, self.layer_name(e.layer)))
                 .collect();
+            let per_layer = |edge: Edge| {
+                self.slots
+                    .layers(edge)
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{}: {}",
+                            self.layer_name(e.layer),
+                            grid.count_on(edge, e.layer)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let b = self.boundary.name();
+            let have = grid.len();
+            let short = u64::try_from(n).unwrap_or(u64::MAX).saturating_sub(have);
             Diagnostic::new(
                 codes::SLOTS,
                 format!(
-                    "{n} ports need as many pin slots; the {} edges hold {} (bottom and top on {}: {} each, left and right on {}: {} each) at a spacing of {} tracks and corner keep-outs of {}",
-                    self.boundary.name(),
-                    grid.len(),
-                    self.layer_names(Edge::Bottom),
+                    "{n} ports need as many pin slots; the {b} edges hold {have}, {short} short: bottom and top {} each ({}), left and right {} each ({}); spacing {} tracks; corner keep-out {}. Add layers to io_layers_horizontal or io_layers_vertical, make the {b} larger (a lower utilisation or another aspect ratio), or lower io_min_spacing_tracks or io_corner_keepout_um",
                     grid.count(Edge::Bottom),
-                    self.layer_names(Edge::Left),
+                    per_layer(Edge::Bottom),
                     grid.count(Edge::Left),
+                    per_layer(Edge::Left),
                     self.slots.min_tracks,
                     keep.join(", "),
                 ),
