@@ -5,9 +5,10 @@ use sc_core::geom::{Point, Rect};
 use sc_kernel::{Job, run_at};
 use sc_route::cost::LogisticCost;
 use sc_route::grid::RouteGrid;
-use sc_route::pattern::PatternDp;
+use sc_route::pattern::{EdgeRec, PatternDp};
 use sc_route::router::{GlobalRouter, Mode, PatternRouter, PlacedView, RouterParts, WINDOW};
 use sc_route::topology::SteinerTopology;
+use sc_route::{Negotiation, RouteGlobalKnobs, RouteMazeKnobs};
 use sc_steiner::SteinerKnobs;
 
 use crate::common::{grid, pt};
@@ -35,7 +36,18 @@ fn router(g: &RouteGrid, window: usize) -> PatternRouter {
         pin_layer: -1,
         z: true,
         window,
+        negotiation: negotiation(),
     })
+}
+
+/// The default schedule over the cost of the router.
+fn negotiation() -> Negotiation {
+    Negotiation::from_knobs(
+        &RouteGlobalKnobs::default(),
+        &RouteMazeKnobs::default(),
+        LogisticCost::new(4.0, 1.0, 20),
+        20,
+    )
 }
 
 fn full(g: &RouteGrid, view: &Nets, window: usize) -> PatternRouter {
@@ -229,8 +241,6 @@ fn the_errors_name_their_cause() {
     let (g, view, _) = random_case(1, 10);
     let job = Job::new(None);
     let mut r = router(&g, WINDOW);
-    let e = r.reroute(&view, &[], Mode::Full, &job).unwrap_err();
-    assert_eq!(e.code().as_str(), "RTE0006");
     r.reroute(&view, &[], Mode::Estimate, &job).unwrap();
     let e = r.reroute(&view, &[10], Mode::Estimate, &job).unwrap_err();
     assert_eq!(e.code().as_str(), "RTE0008");
@@ -243,4 +253,321 @@ fn the_errors_name_their_cause() {
         "{}",
         e.message
     );
+}
+
+/// The router with `iterations` and `patience` of rip-up and reroute.
+fn router_with(g: &RouteGrid, window: usize, iterations: u32, patience: u32) -> PatternRouter {
+    let mut neg = negotiation();
+    neg.iterations = iterations;
+    neg.patience = patience;
+    PatternRouter::new(RouterParts {
+        grid: g.clone(),
+        cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
+        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(11, 0.45)).unwrap()),
+        assign: Box::new(PatternDp),
+        pin_layer: -1,
+        z: true,
+        window,
+        negotiation: neg,
+    })
+}
+
+fn routed(g: &RouteGrid, view: &Nets, window: usize) -> PatternRouter {
+    let mut r = router(g, window);
+    r.route(view, &Job::new(None)).unwrap();
+    r
+}
+
+/// Three rows of five GCells, one track per GCell on each of two layers, and two nets from
+/// GCell (0, 1) to (4, 1).
+fn one_row_case() -> (RouteGrid, Nets) {
+    let blocked: Vec<Vec<Rect>> = vec![
+        (0..3)
+            .map(|j| Rect::new(pt(0, 100 * j + 10), pt(500, 100 * j + 100)))
+            .collect(),
+        (0..5)
+            .map(|i| Rect::new(pt(100 * i + 10, 0), pt(100 * i + 100, 300)))
+            .collect(),
+    ];
+    let g = grid(5, 3, 2, &blocked);
+    let view = Nets(vec![
+        vec![pt(50, 150), pt(450, 150)],
+        vec![pt(50, 150), pt(450, 150)],
+    ]);
+    (g, view)
+}
+
+#[test]
+fn negotiation_resolves_two_nets_on_one_row() {
+    // The pattern routes are straight on row 1 and overflow it, and no L or Z stays inside
+    // their box. The maze moves the first net to row 0 or 2.
+    let (g, view) = one_row_case();
+    let r = routed(&g, &view, WINDOW);
+    let rep = r.negotiation().unwrap();
+    assert!(rep.iterations[0].overflowed > 0);
+    assert_eq!(rep.stop, sc_route::Stop::Clean);
+    assert_eq!(rep.runs(), 1);
+    assert_eq!(rep.kept().overflowed, 0);
+    assert_eq!(rep.diagnostics().len(), 0);
+    // Net 1 runs straight on row 1.
+    let (runs, vias) = wires_of(&r, 1);
+    assert_eq!(
+        runs,
+        vec![sc_route::GridRun {
+            layer: 0,
+            line: 1,
+            lo: 0,
+            hi: 4
+        }]
+    );
+    assert_eq!(vias, vec![]);
+    // Net 0 detours: a row on layer 0 and one GCell of column 0 and 4 on layer 1, with a via
+    // at each end of both columns.
+    let (runs, vias) = wires_of(&r, 0);
+    let rows: Vec<u16> = runs
+        .iter()
+        .filter(|x| x.layer == 0)
+        .map(|x| x.line)
+        .collect();
+    assert!(rows == vec![0] || rows == vec![2], "{runs:?}");
+    assert_eq!(runs.len(), 3);
+    assert_eq!(vias.len(), 4, "{vias:?}");
+    // Row 1 on layer 0 holds one net: 50 + 100 * 3 + 50 DBU.
+    let middle: u32 = (0..5)
+        .map(|i| r.demand().get(0, g.tiles().index(i, 1)))
+        .sum();
+    assert_eq!(middle, 400);
+    let t = r.totals().unwrap();
+    // Net 1: 400 between centres; net 0: 400 on its row and 2 * 100 on the columns.
+    assert_eq!(t.grid_length, 1000);
+}
+
+#[test]
+fn without_iterations_the_conflict_stays_with_a_warning() {
+    let (g, view) = one_row_case();
+    let mut r = router_with(&g, WINDOW, 0, 5);
+    r.route(&view, &Job::new(None)).unwrap();
+    let rep = r.negotiation().unwrap();
+    assert_eq!(rep.stop, sc_route::Stop::Bound);
+    let d = rep.diagnostics();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code().as_str(), "RTE0009");
+    assert!(
+        d[0].message.contains(
+            "in 3 GCell and layer pairs after 0 iterations (`route.global.iterations` reached)"
+        ),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn rip_up_and_reroute_lowers_overflow_on_a_tight_grid() {
+    let (g, view) = hotspot_case(5, 150);
+    let r = routed(&g, &view, WINDOW);
+    let rep = r.negotiation().unwrap();
+    let start = rep.iterations[0];
+    let kept = rep.kept();
+    assert!(start.overflow > 0);
+    assert!(kept.overflow < start.overflow / 2, "{start:?} {kept:?}");
+    assert_ne!(r.maze_nets().len(), 0);
+}
+
+/// The overflow, demand and vias of a router's current state, measured from outside.
+fn measured(r: &PatternRouter, g: &RouteGrid) -> (i128, u64, u64) {
+    let mut over = 0_i128;
+    let mut demand = 0_u64;
+    for l in 0..g.layers() {
+        for (t, d) in r.demand().layer(l).into_iter().enumerate() {
+            demand += u64::from(d);
+            let o = (i64::from(d) << 8) - g.cap().length(l, u32::try_from(t).unwrap());
+            over += i128::from(o.max(0));
+        }
+    }
+    (over, demand, r.totals().unwrap().vias)
+}
+
+#[test]
+fn the_best_state_seen_is_restored() {
+    // A small patience on a tight case: the run stops after iterations that are not better,
+    // so the last state is not the best one; the router holds the best.
+    let (g, view) = hotspot_case(5, 200);
+    let mut found = false;
+    for patience in [1, 2, 3] {
+        let mut r = router_with(&g, WINDOW, 30, patience);
+        r.route(&view, &Job::new(None)).unwrap();
+        let rep = r.negotiation().unwrap().clone();
+        let k = rep.kept();
+        assert_eq!(measured(&r, &g), (k.overflow, k.demand, k.vias));
+        let last = rep.iterations.last().unwrap();
+        found |= last.iteration != rep.best;
+    }
+    assert!(found, "the case must end on a state worse than the best");
+}
+
+#[test]
+fn maze_batches_route_as_one_net_at_a_time_does() {
+    let (g, view) = hotspot_case(3, 150);
+    let one = routed(&g, &view, 1);
+    let many = routed(&g, &view, WINDOW);
+    assert!(one.maze_nets().len() > 20, "{}", one.maze_nets().len());
+    assert_eq!(one.state(), many.state());
+}
+
+#[test]
+fn global_routing_is_the_same_at_one_two_and_eight_threads() {
+    let (g, view) = hotspot_case(7, 150);
+    let states: Vec<_> = [1, 2, 8]
+        .into_iter()
+        .map(|t| {
+            run_at(t, || {
+                let r = routed(&g, &view, WINDOW);
+                (r.state(), r.negotiation().unwrap().clone())
+            })
+            .unwrap()
+        })
+        .collect();
+    assert_ne!(states[0].0.maze.0.len(), 0);
+    assert_eq!(states[0], states[1]);
+    assert_eq!(states[0], states[2]);
+}
+
+#[test]
+fn a_full_reroute_equals_a_full_route_after_moves() {
+    let (g, mut view) = hotspot_case(13, 150);
+    let mut s = 99;
+    let job = Job::new(None);
+    let mut live = router(&g, WINDOW);
+    let all = live.reroute(&view, &[], Mode::Full, &job).unwrap();
+    assert_eq!(all.len(), 150);
+    for _ in 0..4 {
+        let mut dirty = Vec::new();
+        for _ in 0..1 + next(&mut s) % 8 {
+            let net = usize::try_from(next(&mut s) % 150).unwrap();
+            let k = usize::try_from(next(&mut s)).unwrap() % view.0[net].len();
+            view.0[net][k] = point(&mut s, 1600);
+            dirty.push(u32::try_from(net).unwrap());
+        }
+        let before: Vec<_> = (0..150).map(|n| route_of(&live, n)).collect();
+        let changed = live.reroute(&view, &dirty, Mode::Full, &job).unwrap();
+        let fresh = routed(&g, &view, WINDOW);
+        assert_eq!(live.state(), fresh.state());
+        // The changed nets are the dirty nets and exactly the nets whose route changed.
+        for n in 0..150_u32 {
+            let moved = before[n as usize] != route_of(&live, n as usize);
+            let listed = changed.binary_search(&n).is_ok();
+            if dirty.contains(&n) {
+                assert!(listed);
+            } else {
+                assert_eq!(moved, listed, "net {n}");
+            }
+        }
+        assert!(live.maze_nets().len() > 5);
+    }
+    // An estimate drops the maze routes again.
+    live.reroute(&view, &[], Mode::Estimate, &job).unwrap();
+    assert_eq!(live.maze_nets().len(), 0);
+    assert_eq!(live.state(), full(&g, &view, WINDOW).state());
+}
+
+/// The final route of a net: its maze wires, or its pattern records.
+fn route_of(
+    r: &PatternRouter,
+    net: usize,
+) -> (
+    bool,
+    Vec<sc_route::GridRun>,
+    Vec<sc_route::GVia>,
+    Vec<EdgeRec>,
+) {
+    let maze = r
+        .maze_nets()
+        .binary_search(&u32::try_from(net).unwrap())
+        .is_ok();
+    let (w, v) = wires_of(r, net);
+    let recs = if maze {
+        Vec::new()
+    } else {
+        r.with_route(net, |_, x| x.to_vec())
+    };
+    (maze, w, v, recs)
+}
+
+fn wires_of(r: &PatternRouter, net: usize) -> (Vec<sc_route::GridRun>, Vec<sc_route::GVia>) {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    r.wires(net, &mut a, &mut b);
+    (a, b)
+}
+
+/// A 16 by 16 grid of four layers with 3 tracks per GCell, and nets of 2 to 4 pins inside a
+/// window of 6 by 6 GCells, the windows drawn closer to the centre: congested in the middle,
+/// free at the rim.
+fn hotspot_case(seed: u64, nets: usize) -> (RouteGrid, Nets) {
+    let blocked: Vec<Vec<Rect>> = (0..4)
+        .map(|l| {
+            if l % 2 == 0 {
+                (0..16)
+                    .map(|j| Rect::new(pt(0, 100 * j + 30), pt(1600, 100 * j + 100)))
+                    .collect()
+            } else {
+                (0..16)
+                    .map(|i| Rect::new(pt(100 * i + 30, 0), pt(100 * i + 100, 1600)))
+                    .collect()
+            }
+        })
+        .collect();
+    let g = grid(16, 16, 4, &blocked);
+    let mut s = seed;
+    let view = Nets(
+        (0..nets)
+            .map(|_| {
+                let k = 2 + usize::try_from(next(&mut s) % 3).unwrap();
+                // Window corner: the mean of two draws, so nearer the centre.
+                let cx =
+                    i32::try_from(u64::midpoint(next(&mut s) % 1000, next(&mut s) % 1000)).unwrap();
+                let cy =
+                    i32::try_from(u64::midpoint(next(&mut s) % 1000, next(&mut s) % 1000)).unwrap();
+                (0..k)
+                    .map(|_| {
+                        pt(
+                            cx + i32::try_from(next(&mut s) % 600).unwrap(),
+                            cy + i32::try_from(next(&mut s) % 600).unwrap(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect(),
+    );
+    (g, view)
+}
+
+#[test]
+fn a_net_at_exactly_full_capacity_is_not_ripped_up() {
+    // The two nets of row 1 conflict; a third net fills row 0 to exactly one track. Only the
+    // two of row 1 are routed by maze, and the first moves to row 2.
+    let (g, mut view) = one_row_case();
+    view.0.push(vec![pt(50, 50), pt(450, 50)]);
+    let r = routed(&g, &view, WINDOW);
+    let rep = r.negotiation().unwrap();
+    assert_eq!(rep.iterations[1].rerouted, 2);
+    assert_eq!(r.maze_nets(), &[0, 1]);
+    assert_eq!(rep.kept().overflowed, 0);
+    let (runs, _) = wires_of(&r, 0);
+    let rows: Vec<u16> = runs
+        .iter()
+        .filter(|x| x.layer == 0)
+        .map(|x| x.line)
+        .collect();
+    assert_eq!(rows, vec![2]);
+}
+
+#[test]
+fn the_present_factor_follows_its_schedule() {
+    // Start 0.5 and growth 1.5 per iteration, in 1/256: 128, 192, 288, 432.
+    let (g, view) = hotspot_case(5, 200);
+    let r = routed(&g, &view, WINDOW);
+    let rep = r.negotiation().unwrap();
+    assert!(rep.runs() >= 4, "{}", rep.runs());
+    let present: Vec<u64> = rep.iterations[..5].iter().map(|s| s.present).collect();
+    assert_eq!(present, vec![0, 128, 192, 288, 432]);
 }

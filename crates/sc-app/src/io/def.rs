@@ -87,7 +87,7 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
             .with_facts(
                 &[Fact::Library],
                 &[Fact::Netlist, Fact::Floorplan, Fact::Placed],
-                &[Fact::Legal, Fact::Parasitics],
+                &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
             )
         } else {
             CommandMeta::new(
@@ -142,7 +142,7 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
             .with_facts(
                 &[Fact::Library],
                 &[Fact::Netlist, Fact::Floorplan],
-                &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+                &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
             )
         }
     }
@@ -441,7 +441,15 @@ mod tests {
         assert!(m.outputs.is_empty() && m.knobs.is_empty());
         assert_eq!(m.requires, [Fact::Library]);
         assert_eq!(m.provides, [Fact::Netlist, Fact::Floorplan]);
-        assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+        assert_eq!(
+            m.invalidates,
+            [
+                Fact::Placed,
+                Fact::Legal,
+                Fact::Parasitics,
+                Fact::GlobalRouted
+            ]
+        );
         assert!(m.undoable);
         assert_eq!(m.kind, CommandKind::Mutation);
         let m = reg.command("io.read_placed_def").unwrap().meta();
@@ -449,7 +457,10 @@ mod tests {
         assert!(m.outputs.is_empty() && m.knobs.is_empty());
         assert_eq!(m.requires, [Fact::Library]);
         assert_eq!(m.provides, [Fact::Netlist, Fact::Floorplan, Fact::Placed]);
-        assert_eq!(m.invalidates, [Fact::Legal, Fact::Parasitics]);
+        assert_eq!(
+            m.invalidates,
+            [Fact::Legal, Fact::Parasitics, Fact::GlobalRouted]
+        );
         assert!(m.undoable);
         assert_eq!(m.kind, CommandKind::Mutation);
         let m = reg.command("io.write_def").unwrap().meta();

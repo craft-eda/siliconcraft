@@ -212,6 +212,48 @@ pub enum Suite {
         #[arg(long, value_name = "GIB")]
         mem_cap_gib: Option<u64>,
     },
+    /// Our global router (`route.global`) against `OpenROAD`'s `global_route` on the same placed
+    /// DEFs: overflow, wirelength between `GCell` centres and in `OpenROAD`'s reported form, vias,
+    /// per-net length rank correlation, the congestion map, run time and peak memory, each side
+    /// also measured reading its inputs only. Writes one row per placement (needs
+    /// `nix develop .#ref` unless `--ours-only`).
+    RouteEval {
+        /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
+        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
+        defs: Vec<String>,
+        /// The SDC of the placements (read by `OpenROAD`).
+        #[arg(long, value_name = "FILE")]
+        sdc: PathBuf,
+        /// The technology kit of the placements.
+        #[arg(long, value_enum)]
+        kit: crate::pulp::kit::Kit,
+        /// The result file. Default: `target/bench/route-eval/<UTC time>-route-eval-<kit>.json`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// `run.threads` of `sc`. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// Wall time limit of each run, in seconds. Default 1800.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of each run, in GiB. Default 16.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+        /// A knob for `sc`, `NAME=VALUE`; repeatable.
+        #[arg(long, value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Run our router only.
+        #[arg(long)]
+        ours_only: bool,
+        /// The highest routing layer of both routers, instead of the kit's (fewer layers make
+        /// a congested case of the same placement).
+        #[arg(long, value_name = "LAYER")]
+        max_layer: Option<String>,
+        /// `OpenROAD`'s capacity adjustment of every routing layer (0 to 1) instead of the
+        /// platform's.
+        #[arg(long, value_name = "F")]
+        layer_adjustment: Option<f64>,
+    },
     /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `sc` runs
     /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
     /// buffers; `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
@@ -766,6 +808,37 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     threads: *threads,
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
+                },
+            )
+            .map(|_| ());
+        }
+        Suite::RouteEval {
+            defs,
+            sdc,
+            kit,
+            out,
+            threads,
+            timeout,
+            mem_cap_gib,
+            set,
+            ours_only,
+            max_layer,
+            layer_adjustment,
+        } => {
+            return crate::route_eval::run(
+                root,
+                &crate::route_eval::Options {
+                    defs: defs.clone(),
+                    sdc: sdc.clone(),
+                    kit: *kit,
+                    out: out.clone(),
+                    threads: *threads,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                    sets: set.clone(),
+                    ours_only: *ours_only,
+                    max_layer: max_layer.clone(),
+                    layer_adjustment: *layer_adjustment,
                 },
             )
             .map(|_| ());

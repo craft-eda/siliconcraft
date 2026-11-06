@@ -164,7 +164,7 @@ command = "design.uniquify"
         .with_facts(
             &[Fact::Netlist],
             &[],
-            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 
@@ -493,7 +493,15 @@ mod tests {
         assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(m.requires, [Fact::Netlist]);
         assert_eq!(m.provides, []);
-        assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+        assert_eq!(
+            m.invalidates,
+            [
+                Fact::Placed,
+                Fact::Legal,
+                Fact::Parasitics,
+                Fact::GlobalRouted
+            ]
+        );
     }
 
     #[test]

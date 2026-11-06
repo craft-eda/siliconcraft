@@ -551,7 +551,7 @@ impl Command<Ctx> for RemoveCmd {
         .with_diagnostics(&["CTR0201", "CTR0202"])
         .with_undoable(true)
         .with_summary(&["cts.remove.repeaters"])
-        .with_facts(&[Fact::Netlist], &[], &[Fact::ClockTree, Fact::Parasitics])
+        .with_facts(&[Fact::Netlist], &[], &[Fact::ClockTree, Fact::Parasitics, Fact::GlobalRouted])
     }
 
     fn run(&self, ctx: &mut Ctx, _: RemoveParams) -> Result<RemoveOut, Diagnostic> {

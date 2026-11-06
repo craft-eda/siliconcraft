@@ -5,7 +5,7 @@ description: The GCell grid, the capacity model, 3D pattern routing, the maze, d
 
 ## Decision
 
-Global routing follows CUGR [@cugr20]: a 3D GCell grid with capacity counted from free tracks, 3D pattern routing with layer assignment by dynamic programming over a Steiner tree, then 3D maze rip-up and reroute under negotiated congestion [@pathfinder95]. The estimate part is built in `sc-route` (topology, 3D pattern routing with layer assignment, one rip-up pass; see [routing estimate](/design/routing/estimate/)); the maze, the stored result and the guides are not, and for them this page is the design the code follows. Every default named "measured" is measured on the pinned designs of the [verification](/design/routing/verification/) page, and the measurement is recorded here when it exists.
+Global routing follows CUGR [@cugr20]: a 3D GCell grid with capacity counted from free tracks, 3D pattern routing with layer assignment by dynamic programming over a Steiner tree, then 3D maze rip-up and reroute under negotiated congestion [@pathfinder95]. All of it is built in `sc-route`: the estimate (topology, 3D pattern routing with layer assignment, one rip-up pass; see [routing estimate](/design/routing/estimate/)), the maze and the negotiation (`route.global`), the stored result (`groute`) and the guide file (`io.write_guides`). The multi-level maze, guide patching, the guide source with overrides and the timing hooks are not built; for them this page is the design the code follows. Every default named "measured" is measured on the pinned designs of the [verification](/design/routing/verification/) page, and the measurement is recorded here when it exists.
 
 ```mermaid
 flowchart TD
@@ -49,7 +49,12 @@ The grid has one plane per routing layer. The resource is the GCell on a layer, 
 
 ## The global route result
 
-The global route is a checkpointed extension, `groute`, with the grid (and the capacity model version) and, per net, a list of wires and vias in GCell coordinates. It names nets by row and compaction remaps it. A wire is a layer and two `u16` GCell points; a via is a layer and one point. A larger grid than 65535 GCells per axis is an error naming the axis. An optional `groute.patterns` section keeps the pattern record of nets that the maze did not reroute, so their RC keeps the DBU geometry of the estimate.
+`route.global` stores the global route as the extension `groute`, with two checkpoint sections, each a format byte and a canonical postcard encoding:
+
+- `groute.grid`: the GCell boundaries per axis in DBU, the routing layers (name and direction) and the pin layer as an index into them;
+- `groute.nets`: per routed net, by net row in ascending order, its wires (layer, row or column, first and last GCell, from GCell centre to GCell centre), its vias (lower layer, GCell) and the GCells of its pins, as offsets into three lists.
+
+A pattern-routed net is stored in the same form: its pattern legs between GCell centres, merged per layer and line, and one via per layer crossed at each bend and in each stack (between routing layers; the levels from the pin layer up to the lowest routing layer follow from the pin GCells). Compaction renumbers the nets and drops the route of a dropped net. The command provides the fact `global_routed`; every command that moves or resizes a cell or changes a net invalidates it, so a stale route is never read as current. The reader checks the format byte, the canonical form, the offsets and that every layer and GCell lies inside the grid. A wire takes 8 bytes, a via 6 and a pin GCell 4, plus 12 bytes of offsets per net. The optional `groute.patterns` section (the pattern record of nets that the maze did not reroute, so their RC keeps the DBU geometry of the estimate) is not built.
 
 **Decision: store the global route.** Evidence: resume between `route.global` and `route.detailed` needs no reroute, timing (`timing.wire = groute`) and the GUI read it, and it is the guide source; the size is bounded at about 128 bytes per net. Revisit when: at design A scale recomputing the global route costs less than holding and loading it.
 
@@ -66,35 +71,40 @@ Layer choice is one implementation of a `LayerAssign` stage trait. A second impl
 
 ## Cost model
 
-Edge costs come from a `CostModel` trait that returns integer costs. Nonlinear terms (CUGR's logistic resource cost, present-congestion growth) are integer lookup tables indexed by demand, capacity and iteration, so they stay exact and cheap. The model reports the largest cost one step can add (`max_step`), timing terms included. PathFinder, NTHU-Route 2.0 and CUGR schedules are implementations of the same trait, compared on the pinned designs.
+Costs come from the `CostModel` trait, which returns integer multipliers per DBU of wire from the capacity, the demand and the history of a GCell on a layer, and a via cost; it reports the largest step (`max_step`) and the largest multiplier (`max_unit`). Two implementations exist: `LogisticCost`, CUGR's logistic resource cost [@cugr20] of the estimate, and `NegotiatedCost` of rip-up and reroute.
 
-**Decision: edge cost is (base + history) times present.** This is the PathFinder form [@pathfinder95]. Base is the length cost (plus the via cost on via edges), history only grows by the edge's overflow each iteration, and present grows with the edge's overuse and with the iteration. CUGR's logistic resource cost [@cugr20] replaces the present term once overflow is near zero, so near-full edges are avoided before they overflow. NTHU-Route 2.0's history cost [@nthuroute2-10] is the alternative. Low layers get a higher base cost for long wires (per-layer shaping, a knob measured on the pinned designs). Constants are copied from the cited papers when implemented and recorded here; constants with no published source are measured. Revisit when: the cost schedule comparison on ISPD 2008 and ISPD 2018 favours another implementation.
+**Decision: the negotiated cost is (base + history) times present.** This is the PathFinder form [@pathfinder95]: one DBU of wire costs `(b + h) p`, where
+
+- `b` is the logistic cost of the estimate (`route.estimate.congestion_weight`, `slope`), which already rises as a GCell runs out of free tracks, so near-full GCells are avoided before they overflow;
+- `h` is the history of the GCell on the layer, which grows after every iteration by `route.global.history_step` times its overflow in tracks and never falls (capped at 4096 times the empty cost);
+- `p = 1 + present * o`, where `o` is the overuse in tracks the GCell would have with one more track of wire, and `present` is `route.global.present_start` times `route.global.present_growth` to the power of the iteration less one.
+
+All terms are exact integers (1/256 per DBU, 1/256 track); the product is held at 2^16 times the empty cost and the maze counts the steps held there (metric `route.global.saturated`, 0 on every run below). A via costs `route.estimate.via_um` of empty wire. The constants have no published source for our resource model: 0.5, 1.5 and 1 are our own (`proposed`); the runs below are their evidence. NTHU-Route 2.0's history cost [@nthuroute2-10] is the alternative implementation. Per-layer shaping of the base cost is not built. Revisit when: the cost schedule comparison on ISPD 2008 and ISPD 2018 favours another implementation, or a sweep of the three constants on the pinned designs gives less wire at equal overflow.
 
 ## The maze
 
-Nets that cross an overflowed edge are ripped up and rerouted by 3D A* maze routing [@astar68] inside a bounded box: the net's box grown by `route.maze.margin` GCells, grown again each time the net is rerouted (the bounded box of [@nthuroute2-10; @nctugr2-13]). A large box routes on a coarsened grid first (CUGR's multi-level maze [@cugr20]). Early iterations rip up whole nets, later ones only the overflowed two-pin connections (NCTU-GR's phased granularity [@nctugr12]).
+Nets that cross an overflowed GCell and layer are ripped up and rerouted by 3D A* search [@astar68] inside a box: the box of their pin GCells grown by `route.global.margin` (2) plus `route.global.margin_growth` (2) GCells per earlier maze route of the net, at most `route.global.margin_max` (10), the bounded box of NTHU-Route 2.0 and NCTU-GR 2.0 [@nthuroute2-10; @nctugr2-13]. A box above `route.maze.max_nodes` nodes (GCells times layers, 4 million) shrinks its margin; a net whose pin box alone is larger keeps its route (note `RTE0010`). The whole net is ripped up; rerouting only the overflowed two-pin connections [@nctugr12] and the multi-level maze on a coarsened grid [@cugr20] are not built.
 
-- **Integer costs and the bucket queue.** Costs are `u32` fixed point. The queue is a Dial bucket queue [@dial69] with `max_step + 1` buckets, so it is exact. Saturation at `u32::MAX` is a reported metric, never silent. The grid is implicit: neighbours are computed from the GCell index and no graph is built. The heuristic is the Manhattan distance to the nearest target box times the minimum unit cost, plus the minimum via cost to reach the target layer range. It is admissible, so A* stays optimal under the cost.
-- **Multi-source, multi-sink.** The search starts from the whole routed part of the net and stops at any unrouted pin GCell; the tree grows one pin at a time [@nthuroute2-10].
-- **Search state** lives in per-thread arrays of at most `route.maze.max_nodes` nodes, reset by an epoch counter. A net whose box exceeds the cap routes on the coarse grid only, or in a serial phase with one shared buffer.
-- **Tie rule on paths.** Among paths of equal cost the result is the one whose sequence of GCell indices from the target back to the source is lexicographically smallest. The CPU A* implements it by parent choice (on equal cost, keep the smaller parent index). A GPU sweep ([@gamer21] is a sweep, not A*) implements the same rule, so both give the same path, not only the same cost.
+- **Graph.** The nodes are the GCells of the box on every routing layer; neighbours come from the node index and no graph is built. A wire step goes from GCell centre to GCell centre along the layer's direction and costs the length it puts into each of the two GCells times their multiplier; a via goes one layer up or down. Maze costs are the pattern costs shifted right so that a step through an empty GCell costs about 16.
+- **Integer costs and the bucket queue.** A Dial bucket queue [@dial69]: a ring of buckets over the keys from the current one (a power of two above twice the largest step, at most 4096) and a heap for keys beyond the ring, so the order stays exact whatever the step. A reset clears only the buckets it used.
+- **Heuristic.** The distance to the aimed pin GCell as the sum of the cheapest step costs along each axis, from prefix sums over the GCell centres, never a constant pitch. Every step costs at least its cheapest form, so the heuristic is admissible and consistent; the tests check the cost of every two-pin route against an independent Dijkstra.
+- **Multi-source, multi-sink.** The tree grows one pin at a time [@nthuroute2-10]. The first search starts at the GCell of pin 0 on every layer at the cost of the via stack from the pin layer; each later search starts from the tree nodes whose heuristic is within 8 cheapest steps of the least, aims at the unconnected pin nearest to the pin connected last (above 1024 pins, at the first in column, row order), and stops at the first unconnected pin GCell it reaches, after the via stack down to the pin layer. A pin GCell a path crosses is connected. The stack of every pin from the lowest routing layer up to the route is stored as vias.
+- **Search state** lives in per-task arrays of the box, 24 bytes per node (cost, parent, two epochs, tree mark), reset by epoch counters, never cleared.
+- **Tie rule.** Among equal costs a node keeps the parent with the smaller node index, and the queue pops the last pushed node of a bucket first, so the route is a pure function of the net, the box and the costs.
 
-**Decision: an own A* with a bucket queue, not a graph crate.** Evidence: the grid is implicit and costs are small integers. `pathfinding` hashes visited states and allocates per search; `petgraph` needs an explicit graph, which costs gigabytes for 160 million edges; `radix-heap` is unmaintained; `priority-queue` fails the licence check. A bucket queue is about 50 lines, and `pathfinding::dijkstra` is the test oracle on small grids. Revisit when: measurement shows the queue limits speed.
+**Decision: an own A* with a bucket queue, not a graph crate.** Evidence: the grid is implicit and costs are small integers. Checked on crates.io on 2026-11-06: `bucket_queue` 2.0.0 was last released in 2018 and is generic over a `Vec` of queues, with no ring; `pathfinding` 4.16.0 (already in the workspace) hashes visited states and allocates per search; `petgraph` needs an explicit graph, which costs gigabytes for 160 million edges; `radix-heap` is unmaintained; `priority-queue` fails the licence check. The queue is about 80 lines. Revisit when: measurement shows the queue limits speed.
 
-**Stop and best state.** The stop is total overflow zero, `route.global.iterations` reached (a warning), or no improvement of (overflow, wirelength, vias) for `route.global.patience` iterations. The best state seen is kept and restored. "Best" is the lexicographic order of total overflow, maximum overflow, then wirelength plus a via weight times vias. This is an engineering choice with no published numbers; its constants are measured.
+**Stop and best state.** The iterations stop when no overflow is left, after `route.global.patience` (5) iterations in a row without a better state, or at `route.global.iterations` (30); overflow left is the warning `RTE0009`. The best state seen is kept: a copy of the demand and of the maze routes whenever an iteration improves on it, restored at the end. "Best" is the lexicographic order of total overflow, largest overflow of one GCell and layer, then demand plus `route.estimate.via_um` times the vias. The order and the constants are our own, with no published numbers; divergence detection beyond the patience is not built.
 
 ## Determinism and the scheduler
 
-The net order is a pure function of the data: criticality bucket descending, search box half-perimeter ascending, then net ID. The scheduler is a trait. The determinism contract is stated on the trait: any scheduler gives the batch-synchronous result at any thread count.
+The net order is a pure function of the data: search box half-perimeter (of the pin GCells) ascending, then net ID; the criticality bucket is not built. Batches of disjoint boxes are the scheduler of both the estimate's rip-up pass and the maze, behind one batcher; the scheduler trait is not built.
 
-The first implementation forms batches of nets with disjoint boxes, as in collision-aware routing [@nctugr2-13; @fastgr22].
+- Walk the order within a window of the next 512 pending nets. A net joins the batch if its box (in blocks of 8 by 8 GCells for the estimate, 2 by 2 for the maze) is disjoint from the box of every net already in the batch and of every earlier net still pending. The scan is O(window) per batch, and batch formation reads no thread count.
+- A net reads and writes the demand inside its box only (no via demand), so the nets of a batch routed in parallel see exactly the costs they would see one by one in order, and a batch equals one-by-one routing in the fixed order (tested with a window of 1). Demand is integer and added and taken with atomic operations; the history is read only during an iteration. The result is bit-identical at any thread count (tested at 1, 2 and 8 threads, and on the measured designs at 1 and 8).
+- Each iteration's scans (overflow and history, the nets to rip up) run in parallel over chunks; the new maze routes are merged into the store in net order after the iteration.
 
-- Walk the order within a lookahead window of the next `route.global.lookahead` unrouted nets. A net joins the current batch if its search box, grown by one GCell on every side, is disjoint from every grown box in the batch (tested on an occupancy bitmap of tiles of `route.global.tile` GCells). The batch closes at `route.global.batch` nets or at the end of the window. The scan is O(lookahead) per batch. Batch formation reads no thread count.
-- Nets of a batch route in parallel against the costs at the start of the batch. Because grown boxes are disjoint, no edge (via demand included) is read or written by two nets of one batch, so each net sees the costs it would see if the batch ran serially in net order. Demand updates commit in net order. The result is bit-identical at any thread count. A search that needs a bigger box fails inside the batch and is retried in a later batch with the grown box; the retry is part of the order.
-- The batch uses the kernel's `try_map`; the commit is a plain loop in net order.
-- Pattern routing has no interaction between nets in one pass: all nets are pattern-routed against the same start costs, demand is added in fixed point, then a second pass reroutes nets on overflowed edges in order. This is the GPU-friendly step [@fastgr22] and the core of the estimate.
-
-**Decision: batches of disjoint boxes, fixed net order, frozen costs per batch.** Evidence: NCTU-GR 2.0 and FastGR use collision-aware batching [@nctugr2-13; @fastgr22]; a batch formed from the fixed order alone makes the result independent of the thread count. Revisit when: the comparison of batches against overlapping partitions on ISPD 2024 scale designs favours partitions with the same contract.
+**Decision: batches of disjoint boxes, fixed net order, frozen costs per batch.** Evidence: NCTU-GR 2.0 and FastGR use collision-aware batching [@nctugr2-13; @fastgr22]; a batch formed from the fixed order alone makes the result independent of the thread count. Measured: on Ibex on `met1` to `met3` (below) the maze batches hold 1 to 2 nets on average, because the rerouted nets crowd the congested GCells and an earlier pending net blocks every later one it meets; the run takes the same time at 1 and 8 threads. A batch that lets a later net pass an earlier pending one (the batches then fix the order) gave larger batches but converged later on that design (zero overflow after 15 iterations against 13, with more wire) and no faster, so it is not used. Revisit when: the comparison of batches against overlapping partitions, or a measured scheduler that parallelises the late iterations, gives the same result at a lower time.
 
 ## Estimate mode and the reroute API
 
@@ -128,7 +138,7 @@ The threshold and the guard have no published source and are measured. Revisit w
 
 ## Guides
 
-Detailed routing reads route guides through a `GuideSource`. The default source derives them from `groute`: per net per layer, the GCell rectangles it uses, patched by CUGR's guide patching (pin regions, long single-layer runs, overflowed GCells get neighbours) [@cugr20]. An optional stored override table lets user or hotspot guides replace the derived ones for chosen nets. Derived guides are not stored. `io.write_guides` writes them in the ISPD 2018 guide format [@ispd18dr] so an external detailed router can use them.
+`io.write_guides` writes the stored route in the ISPD 2018 guide format [@ispd18dr], which detailed routers read: per routed net with two or more pins its name as the DEF writer writes it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in DBU, and `)`. A net's guides are the GCells each of its wires runs through on the wire's layer, the GCell of each via on both of its layers and the GCell of each pin on the lowest routing layer, sorted by layer and corner without repeats. The writer does not read its output back; a hand test fixes the text. Not built: CUGR's guide patching (pin regions, long single-layer runs, overflowed GCells get neighbours) [@cugr20], the `GuideSource` with a stored override, and a guide reader (the reader of a format needs its inventory and construct table).
 
 ## Clock-first routing
 
@@ -158,3 +168,58 @@ The grid is a struct of arrays with integer costs. A later GPU backend of the pa
 ## Budgets (targets)
 
 At 16 threads on design S: the estimate is O(P log P) for topologies plus O(E L^2) for pattern DP (E tree edges, L layers), with a target under 60 s and under 5 s for an incremental call touching 1 percent of nets. `route.global` has a target under 15 minutes to zero overflow on a design the pinned table shows routable. Work-unit budgets per phase count pattern-routed edges, maze node pops and rip-up iterations; cancellation is checked at batch boundaries and a cancelled command commits nothing. These are targets, not gates, until a budget measurement sets gates.
+
+## Evidence
+
+### Against OpenROAD's global router
+
+`cargo xtask bench route-eval` (`nix develop .#ref`) runs our `route.global` and OpenROAD's `global_route` on the same placed DEF, each under `measure` twice: reading its inputs only, and reading and routing, so the routing memory is the difference of the two peaks. Our side: `lib.load`, `io.read_placed_def`, `route.global` (GCells of 6.9 um, pins on `li1`, default knobs) and `io.write_guides`. OpenROAD's side: the platform LEF and Liberty files, the DEF, the SDC, then the platform setup [@orfs-sky130hd-fastroute] and `global_route -allow_congestion`. Wire length is between GCell centres and in OpenROAD's reported form (one GCell side added per straight run; see [the estimate](/design/routing/estimate/#wirelength-against-openroad)); rho is the per-net rank correlation of the length between GCell centres. Vias: ours count every via level, the stacks from the pin layer included; OpenROAD's are its final via count. Times are the wall time of the routing step (`live.jsonl`) and of `global_route` in the script; memory is the peak of the routing run less the reading run. 8 threads, load average 13 to 35 on a 28-core host.
+
+On `met1` to `met5` OpenROAD derates every layer by its platform adjustment (20 to 49 % of the tracks) and we do not, so the capacities differ; no placement overflows on either side.
+
+| Placement | Wire between centres, ours / OpenROAD | Reported form | Vias | rho | Iterations, maze nets | Time ms | Memory MiB |
+|---|---|---|---|---|---|---|---|
+| serial_link, our flow | 400 678 / 392 403 (+2.1 %) | 590 856 / 579 262 (+2.0 %) | 70 334 / 73 292 | 0.970 | 2, 284 | 193 / 1 048 | 13 / 173 |
+| serial_link, ORFS without repair | 301 240 / 290 414 (+3.7 %) | 483 842 / 470 359 (+2.9 %) | 67 442 / 70 905 | 0.966 | 1, 11 | 346 / 861 | 18 / 168 |
+| serial_link, ORFS with repair | 314 502 / 304 773 (+3.2 %) | 500 416 / 488 755 (+2.4 %) | 68 203 / 72 864 | 0.968 | 2, 26 | 97 / 560 | 17 / 168 |
+| serial_link, our flow at density 1.0 | 403 045 / 393 617 (+2.4 %) | 593 871 / 581 656 (+2.1 %) | 70 244 / 73 601 | 0.972 | 2, 272 | 124 / 926 | 13 / 173 |
+| Ibex, our flow | 547 764 / 574 073 (-4.6 %) | 819 872 / 856 994 (-4.3 %) | 100 566 / 117 656 | 0.975 | 5, 807 | 352 / 2 948 | 7 / 244 |
+| Ibex, ORFS with repair | 660 692 / 646 778 (+2.2 %) | 968 121 / 956 340 (+1.2 %) | 106 430 / 123 693 | 0.977 | 2, 124 | 318 / 2 093 | 9 / 251 |
+| Ibex, our flow at density 1.0 | 553 868 / 568 629 (-2.6 %) | 825 749 / 851 957 (-3.1 %) | 101 874 / 118 224 | 0.975 | 4, 596 | 229 / 3 764 | 7 / 253 |
+
+The congested cases route the same placements on fewer layers with OpenROAD's adjustment set to 0 (`--max-layer`, `--layer-adjustment 0`), so both routers see the full tracks. Overflow is in tracks summed over GCells and layers (ours: demand over the GCell side less the free tracks):
+
+| Placement, layers | Overflow, ours / OpenROAD | Wire between centres | Reported form | Vias | rho | Iterations | Time ms | Memory MiB |
+|---|---|---|---|---|---|---|---|---|
+| Ibex, our flow, `met1` to `met3` | 0 / 0 | 577 323 / 592 503 (-2.6 %) | 863 494 / 871 084 (-0.9 %) | 95 564 / 109 763 | 0.965 | 13 | 1 730 / 2 441 | 9 / 222 |
+| Ibex at density 1.0, `met1` to `met3` | 0 / 0 | 575 520 / 592 186 (-2.8 %) | 858 041 / 870 456 (-1.4 %) | 96 071 / 110 069 | 0.967 | 8 | 875 / 1 638 | 6 / 218 |
+| Ibex, our flow, `met1` and `met2` | 174 in 300 GCells / 1 732 in 913 GCells | 638 067 / 727 350 (-12.3 %) | 936 706 / 1 076 980 (-13.0 %) | 93 352 / 121 031 | 0.965 | 29 (kept 24) | 33 904 / 31 203 | 8 / 243 |
+| serial_link, our flow, `met1` and `met2` | 0 / 0 | 407 438 / 395 770 (+2.9 %) | 598 886 / 584 140 (+2.5 %) | 69 171 / 70 915 | 0.968 | 6 | 182 / 1 317 | 13 / 168 |
+
+On `met1` and `met2` Ibex cannot be routed without overflow by either router; ours leaves a tenth of OpenROAD's overflow with 12 % less wire. OpenROAD's `global_route` runs on several threads there (58.8 s CPU in 31.9 s); ours on one in effect (34.0 s CPU).
+
+**Decision: the margin stops growing at 10 GCells (`route.global.margin_max`).** Evidence: on Ibex on `met1` and `met2` without the cap the late iterations search ever larger boxes for the few nets that keep their overflow: 45.7 tracks of overflow in 142 GCells, 670 268 um between centres and 93 815 vias in 71.3 s; with the cap 174 tracks in 300 GCells and 638 067 um in 33.9 s. The cap halves the time on the hardest case and changes nothing on the others (their nets stop below it). Revisit when: a schedule that grows the box only for the nets on the remaining overflow keeps both.
+
+The length between GCell centres is within 4 % of OpenROAD's on every placement and the per-net rank correlation is 0.965 to 0.977; where OpenROAD's derated capacity makes it detour (Ibex, our placements) ours is shorter. The remaining difference on the uncongested placements is the tree rule of the estimate (see [the estimate](/design/routing/estimate/#the-tree-rule)). Ours uses 4 to 22 % fewer vias, is faster on every placement and adds 6 to 18 MiB to the reading run against OpenROAD's 168 to 253 MiB.
+
+### Threads
+
+The same results at 1 and 8 threads, with the time and peak memory of the routing run (`bench route-eval --ours-only`, load average 16 to 27):
+
+| Placement | Route ms at 1 / 8 threads | Peak MiB at 1 / 8 | Process CPU s at 1 / 8 |
+|---|---|---|---|
+| serial_link, our flow | 261 / 128 | 79 / 82 | 0.5 / 0.3 |
+| Ibex, our flow | 347 / 236 | 87 / 95 | 0.5 / 0.5 |
+| Ibex, our flow, `met1` to `met3` | 1 826 / 1 752 | 88 / 93 | 1.9 / 2.0 |
+
+The serial parts per iteration are the merge of the new maze routes into the store (linear in the maze routes) and the copy of the demand when a state improves (linear in the GCells and layers), both small next to the searches. The searches of the late iterations of a congested design run nearly one net per batch (see the scheduler above), so that design gains nothing from threads yet.
+
+### Memory bound
+
+Beyond the estimate (see [the estimate](/design/routing/estimate/#scale-and-hierarchy)): the history, 4 bytes per GCell and layer; the best state, one more demand map and maze store; 1 byte of reroute count per net; per maze-routed net 12 bytes of offsets, 8 per run and 6 per via; per task one search state of at most `route.maze.max_nodes` nodes at 24 bytes each plus the queue. The stored `groute` adds 8 bytes per wire, 6 per via, 4 per pin GCell and 12 per net.
+
+### Tests
+
+`sc-route` `tests/it/maze.rs`: the units of the grid; a two-pin net on the lowest horizontal layer, history moving a route to an upper layer, a three-pin tree grown from the nearest pin, all by hand (runs, vias, lengths, via counts); the cost of 200 random two-pin routes against an independent Dijkstra on random demand, history and via costs; 300 random multi-pin routes connected and reaching the lowest layer at every pin. `tests/it/router.rs`: the negotiation resolving two nets on one row by hand, the warning `RTE0009` without iterations, a net at exactly full capacity not ripped up, the present factor of each iteration, overflow halved on a congested case, the best state restored, maze batches against one net at a time, 1, 2 and 8 threads, and a `full` reroute after moves equal to a fresh route with exactly the changed nets reported. `cost.rs`: the negotiated multiplier by hand. `sc-app`: the `groute` record round trip and its rejections, compaction, the guide text of a hand route, and `route.global` with `io.write_guides` on the 20-cell sky130 DEF (iterations, metrics, undo, guide file, 1 and 8 threads).
+
+Mutations that fail them: no best-state restore, the history left out of the cost, a doubled (inadmissible) heuristic, pin stacks not stored as vias, the rip-up set at or above capacity, a merge that keeps the old maze route, a changed list that keeps unchanged maze nets, a present factor that never grows, a guide via on one layer, and a compaction that keeps the old net rows.

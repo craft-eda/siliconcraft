@@ -164,7 +164,7 @@ params = { init = "center" }
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],
             &[Fact::Placed],
-            &[Fact::Legal, Fact::Parasitics, Fact::ClockTree],
+            &[Fact::Legal, Fact::Parasitics, Fact::ClockTree, Fact::GlobalRouted],
         )
     }
 
@@ -384,7 +384,12 @@ mod tests {
         assert_eq!(m.provides, [Fact::Placed]);
         assert_eq!(
             m.invalidates,
-            [Fact::Legal, Fact::Parasitics, Fact::ClockTree]
+            [
+                Fact::Legal,
+                Fact::Parasitics,
+                Fact::ClockTree,
+                Fact::GlobalRouted
+            ]
         );
         assert_eq!(cmd.params_schema()["required"], json!(["init"]));
 

@@ -100,7 +100,10 @@ fn the_contracts_are_those_of_the_design_page() {
     assert_eq!(r.kind, CommandKind::Query);
     assert_eq!(r.requires, [Fact::Netlist, Fact::ClockTree]);
     let x = m("cts.remove");
-    assert_eq!(x.invalidates, [Fact::ClockTree, Fact::Parasitics]);
+    assert_eq!(
+        x.invalidates,
+        [Fact::ClockTree, Fact::Parasitics, Fact::GlobalRouted]
+    );
     for id in ["cts.group", "cts.balance_point", "cts.exclude"] {
         assert_eq!(m(id).requires, [Fact::Netlist, Fact::Constraints], "{id}");
         assert_eq!(m(id).provides.len(), 0);

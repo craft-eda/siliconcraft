@@ -90,7 +90,7 @@ params = { tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1", distance_um = 14.0 }
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],
             &[],
-            &[Fact::Legal, Fact::Parasitics],
+            &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 

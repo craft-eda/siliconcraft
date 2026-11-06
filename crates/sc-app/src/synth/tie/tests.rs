@@ -463,7 +463,15 @@ fn contract() {
     let m = reg.command("synth.insert_ties").unwrap().meta();
     assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
     assert_eq!(m.provides, []);
-    assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+    assert_eq!(
+        m.invalidates,
+        [
+            Fact::Placed,
+            Fact::Legal,
+            Fact::Parasitics,
+            Fact::GlobalRouted
+        ]
+    );
     assert_eq!(m.knobs, ["tie", "synth.dont_use"]);
     assert!(m.undoable);
 }

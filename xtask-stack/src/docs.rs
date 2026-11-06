@@ -1402,6 +1402,7 @@ mod tests {
         for (name, about) in [
             ("bit", "The Bit IR"),
             ("ctree", "The clock tree record"),
+            ("groute", "The global route of `route.global`"),
             ("hier", "The recorded hierarchy"),
             ("lit_nets", "The literal table of the mapping"),
             ("map_record", "The map record"),
@@ -1419,7 +1420,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 12);
+        assert_eq!(page.matches("### Extension `").count(), 13);
     }
 
     #[test]

@@ -9,5 +9,6 @@
 )]
 
 mod common;
+mod maze;
 mod pattern;
 mod router;

@@ -220,7 +220,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
         .with_facts(
             &[Fact::Library, Fact::Netlist],
             &[Fact::Floorplan],
-            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 

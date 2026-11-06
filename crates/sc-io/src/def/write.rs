@@ -184,6 +184,16 @@ fn escape(name: &str, what: &str, pos: Pos) -> R<String> {
     Ok(out)
 }
 
+/// The name of net `n` as the DEF writer writes it: escaped, with its bus bit. Other files
+/// that name nets for a reader of the DEF (route guides) use it.
+///
+/// # Errors
+/// The writer's error for a name or bit DEF cannot write.
+pub fn net_name(d: &Design, n: NetId) -> Result<String, Diagnostic> {
+    let t = &d.nets;
+    bit_name(d.name(*t.name.get(n.raw())), t.bit_of(n), "net", Pos::Net)
+}
+
 /// A name with an optional bus bit: `name[bit]`.
 fn bit_name(name: &str, bit: Option<i32>, what: &str, pos: Pos) -> R<String> {
     let mut s = escape(name, what, pos)?;

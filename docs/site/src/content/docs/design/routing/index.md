@@ -53,7 +53,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 |---|---|---|---|---|
 | `floorplan.tracks` | mutation | library, floorplan | tracks in the track table | global_routed, routed |
 | `route.estimate` | query, cancellable | library, netlist, floorplan, placed | | |
-| `route.global` | mutation, cancellable | library, netlist, floorplan, legal | global_routed | routed, parasitics |
+| `route.global` | mutation | library, netlist, floorplan, placed | global_routed | |
 | `route.pin_access` | query, cancellable | library, netlist, floorplan, legal | | |
 | `route.detailed` | mutation, cancellable | as `route.global`, plus global_routed | routed | parasitics |
 | `route.check` | query, cancellable | library, netlist, floorplan | | |
@@ -64,7 +64,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 
 The power grid is a floorplan step; its commands are on the [power grid](/design/floorplan/power-grid/) page of the Floorplan group. The routers treat its special wiring as fixed obstacles.
 
-- The facts `GlobalRouted` and `Routed` are new. Every command that moves or resizes a cell, or changes a net, invalidates both.
+- `route.global` provides the fact `global_routed` and stores the route in the `groute` extension; every command that moves or resizes a cell, changes a net or changes the tracks invalidates it. The fact `Routed` is not built.
 - `route.detailed` without `global_routed` is a contract error. There is no implicit global route.
 - A routing layer in range with no tracks is a coded error at the start of the route commands, naming the layer. Zero capacity would otherwise route nothing there without a word.
 - `route.global` and `route.detailed` accept a net subset, `nets`. With `nets=clock` they route the clock nets of the `ctree` extension first, with their routing rules, between CTS refinement and data optimisation; a later call without `nets` routes the rest around them. A subset call does not provide `global_routed` or `routed`. See [clock-first routing](/design/routing/global-routing/#clock-first-routing).

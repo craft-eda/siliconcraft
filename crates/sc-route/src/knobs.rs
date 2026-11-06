@@ -24,3 +24,45 @@ sc_api::knobs! {
         coarsen: i64 = 1, range(1, 64), proposed, experimental, semantic;
     }
 }
+
+sc_api::knobs! {
+    /// Knobs of `route.global`: rip-up and reroute by maze under negotiated congestion.
+    pub struct RouteGlobalKnobs in "route.global" {
+        /// The most rip-up and reroute iterations. Proposed: our own value, see the global
+        /// routing page.
+        iterations: i64 = 30, range(0, 1000), proposed, experimental, semantic;
+        /// The iterations in a row without a better state (less overflow, then less wire and
+        /// vias) after which rip-up and reroute stops. Proposed: our own value.
+        patience: i64 = 5, range(1, 1000), proposed, experimental, semantic;
+        /// The margin of the box of a maze route around the pins of its net, in GCells.
+        /// Proposed: our own value.
+        margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// The growth of that margin per earlier maze route of the net, in GCells. Proposed:
+        /// our own value.
+        margin_growth: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// The largest margin, in GCells: the growth stops there, so a net that keeps its
+        /// overflow does not search ever larger boxes. Proposed: our own value.
+        margin_max: i64 = 10, range(0, 1000), proposed, experimental, semantic;
+        /// The present congestion factor of the first iteration: one DBU of wire in a GCell
+        /// that one more track would overuse by `o` tracks costs `1 + present * o` times its
+        /// base and history cost (the present term of PathFinder). Proposed: our own value.
+        present_start: f64 = 0.5, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The factor the present congestion factor grows by per iteration. Proposed: our
+        /// own value.
+        present_growth: f64 = 1.5, range(1.0, 100.0), proposed, experimental, semantic;
+        /// The growth of the history cost of a GCell per track of its overflow after each
+        /// iteration, in units of the cost of wire in an empty GCell (the history term of
+        /// PathFinder). Proposed: our own value.
+        history_step: f64 = 1.0, range(0.0, 1000.0), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the maze search of `route.global`.
+    pub struct RouteMazeKnobs in "route.maze" {
+        /// The most nodes (GCells times layers) of the box of one maze search. A net whose
+        /// pins alone span more keeps its route (note `RTE0010`). It bounds the search memory
+        /// per task at 24 bytes per node. Proposed: our own value.
+        max_nodes: i64 = 4_000_000, range(1000, 1_000_000_000), proposed, experimental, semantic;
+    }
+}

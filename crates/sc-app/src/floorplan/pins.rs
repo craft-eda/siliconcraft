@@ -382,7 +382,7 @@ params = { port = "clk", layer = "met2", at_um = [10.35, 0.0] }
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],
             &[],
-            &[Fact::Parasitics],
+            &[Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 
@@ -559,7 +559,7 @@ params = { status = "placed" }
         .with_see_also(&["floorplan.place_pin", "floorplan.init"])
         .with_diagnostics(&[])
         .with_undoable(true)
-        .with_facts(&[Fact::Netlist], &[], &[Fact::Parasitics])
+        .with_facts(&[Fact::Netlist], &[], &[Fact::Parasitics, Fact::GlobalRouted])
     }
 
     fn run(&self, ctx: &mut Ctx, p: RemovePinsParams) -> Result<RemovePinsOut, Diagnostic> {

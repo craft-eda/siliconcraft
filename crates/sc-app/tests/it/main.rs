@@ -22,6 +22,7 @@ mod place_resume;
 mod place_sky130;
 mod query_steps;
 mod route_estimate;
+mod route_global;
 mod rtl_library_cell;
 mod runner;
 mod synth_check;

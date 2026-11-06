@@ -97,7 +97,7 @@ pub(crate) fn route_grid(kit: Kit) -> Option<RouteGrid> {
     }
 }
 /// The run folder of `sc`, in the working folder of a placement.
-const RUN_DIR: &str = "run";
+pub(crate) const RUN_DIR: &str = "run";
 
 /// The command line of `bench place-eval`.
 pub(crate) struct Options {
@@ -115,9 +115,9 @@ pub(crate) struct Options {
 
 /// A placement to score.
 #[derive(Debug, Clone, PartialEq)]
-struct Placement {
-    name: String,
-    def: PathBuf,
+pub(crate) struct Placement {
+    pub(crate) name: String,
+    pub(crate) def: PathBuf,
 }
 
 /// `NAME=FILE` or `FILE`. A name is letters, digits, `.`, `_` and `-`.
@@ -149,7 +149,7 @@ fn placement(arg: &str) -> Result<Placement> {
 }
 
 /// The placements of the command line; two with one name are refused.
-fn placements(args: &[String]) -> Result<Vec<Placement>> {
+pub(crate) fn placements(args: &[String]) -> Result<Vec<Placement>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for a in args {
@@ -519,15 +519,15 @@ fn openroad_script(
 
 /// The routing layers of the platform `config.mk` that its `fastroute.tcl` reads.
 #[derive(Debug, Clone, PartialEq)]
-struct PlatformLayers {
-    min: String,
-    min_clock: String,
-    max: String,
+pub(crate) struct PlatformLayers {
+    pub(crate) min: String,
+    pub(crate) min_clock: String,
+    pub(crate) max: String,
 }
 
 /// `MIN_ROUTING_LAYER`, `MIN_CLK_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of a platform
 /// `config.mk` (`export NAME ?= value` or `export NAME = value`).
-fn platform_layers(config_mk: &str) -> Result<PlatformLayers> {
+pub(crate) fn platform_layers(config_mk: &str) -> Result<PlatformLayers> {
     let get = |name: &str| -> Result<String> {
         config_mk
             .lines()
@@ -548,14 +548,14 @@ fn platform_layers(config_mk: &str) -> Result<PlatformLayers> {
 }
 
 /// What the global routing part of the `OpenROAD` script needs.
-struct OpenroadRoute {
-    platform: PathBuf,
-    layers: PlatformLayers,
-    out: PathBuf,
+pub(crate) struct OpenroadRoute {
+    pub(crate) platform: PathBuf,
+    pub(crate) layers: PlatformLayers,
+    pub(crate) out: PathBuf,
     /// The per-net global route wirelength file of `report_wire_length`.
-    wire: PathBuf,
+    pub(crate) wire: PathBuf,
     /// The per-net detour file of `report_net_detours`.
-    detour: PathBuf,
+    pub(crate) detour: PathBuf,
 }
 
 /// Global routing with the platform setup, the per-net length (`report_wire_length -net *`: per
@@ -564,7 +564,7 @@ struct OpenroadRoute {
 /// initial tree and of the final route between `GCell` centres (`report_net_detours`), then one
 /// line per `GCell`: its lower-left corner and the capacity, usage and overflow (usage above
 /// capacity per layer) summed over the routing layers of the platform.
-fn route_script(r: &OpenroadRoute) -> String {
+pub(crate) fn route_script(r: &OpenroadRoute) -> String {
     let p = r.platform.display();
     let l = &r.layers;
     format!(
@@ -574,7 +574,7 @@ fn route_script(r: &OpenroadRoute) -> String {
          set ::env(MAX_ROUTING_LAYER) {max}\n\
          source {{{p}/fastroute.tcl}}\n\
          set sc_t0 [clock milliseconds]\n\
-         global_route -allow_congestion\n\
+         global_route -allow_congestion -verbose\n\
          puts \"SC_GRT_MS [expr {{[clock milliseconds] - $sc_t0}}]\"\n\
          report_wire_length -net * -global_route -file {{{wire}}}\n\
          report_wire_length -global_route -summary\n\
@@ -613,17 +613,17 @@ fn route_script(r: &OpenroadRoute) -> String {
 
 /// A `GCell` of the `OpenROAD` map: its lower-left corner, capacity, usage and overflow.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct OrGcell {
-    x: i64,
-    y: i64,
-    capacity: f64,
-    usage: f64,
-    overflow: f64,
+pub(crate) struct OrGcell {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) capacity: f64,
+    pub(crate) usage: f64,
+    pub(crate) overflow: f64,
 }
 
 /// The time of `global_route` in the `OpenROAD` log: the last `SC_GRT_MS` line of
 /// [`route_script`].
-fn parse_grt_ms(log: &str) -> Option<f64> {
+pub(crate) fn parse_grt_ms(log: &str) -> Option<f64> {
     log.lines().rev().find_map(|l| {
         let at = l.find("SC_GRT_MS")? + "SC_GRT_MS".len();
         l[at..].split_whitespace().next()?.parse().ok()
@@ -632,7 +632,7 @@ fn parse_grt_ms(log: &str) -> Option<f64> {
 
 /// The total global route wirelength in um of the file of `report_wire_length -net *
 /// -global_route`: a header, then `grt: <net> <length um> <pins>` per net.
-fn parse_grt_wirelength(text: &str) -> Result<f64> {
+pub(crate) fn parse_grt_wirelength(text: &str) -> Result<f64> {
     let mut total = 0.0;
     for (n, l) in text.lines().enumerate().skip(1) {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -648,7 +648,7 @@ fn parse_grt_wirelength(text: &str) -> Result<f64> {
 
 /// The length per layer of `report_wire_length -global_route -summary` in the log: the rows
 /// `<layer> <length>um <percent>%` after the `GRT-0278` line, in um.
-fn parse_grt_layers(log: &str) -> Vec<(String, f64)> {
+pub(crate) fn parse_grt_layers(log: &str) -> Vec<(String, f64)> {
     let mut out = Vec::new();
     let Some(at) = log.find("GRT-0278") else {
         return out;
@@ -676,16 +676,16 @@ fn plain_name(n: &str) -> String {
 /// The `OpenROAD` length of a net: as `report_wire_length` reports it, and between `GCell`
 /// centres (`None` when the detour file does not list a net with a route).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct OrNet {
-    reported_um: f64,
-    grid_um: Option<f64>,
+pub(crate) struct OrNet {
+    pub(crate) reported_um: f64,
+    pub(crate) grid_um: Option<f64>,
 }
 
 /// The per-net files of [`route_script`], by plain net name: `grt: <net> <um> <pins>` lines
 /// after a header, and `grt_detour: <net> <initial um> <final um> <delta> <ratio>` lines. A net
 /// that the detour file leaves out (all its pins in one `GCell`) has no length between
 /// `GCell` centres when its reported length is 0.
-fn parse_openroad_nets(
+pub(crate) fn parse_openroad_nets(
     wire: &str,
     detour: &str,
 ) -> Result<std::collections::BTreeMap<String, OrNet>> {
@@ -728,16 +728,16 @@ fn parse_openroad_nets(
 /// Our length of a net, from the net file of `route.estimate`: between `GCell` centres, and
 /// that plus one `GCell` side per straight run (`OpenROAD`'s form), in um.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct OurNet {
-    grid_um: f64,
-    run_um: f64,
-    runs: u64,
+pub(crate) struct OurNet {
+    pub(crate) grid_um: f64,
+    pub(crate) run_um: f64,
+    pub(crate) runs: u64,
 }
 
 /// The net file of `route.estimate` (`nets_out`): the comment with the DBU per um and the
 /// `GCell` side, the column line, then `net pins edges length grid_length runs vias ...`.
 #[allow(clippy::type_complexity, reason = "the nets and the layer sums")]
-fn parse_our_nets(
+pub(crate) fn parse_our_nets(
     text: &str,
 ) -> Result<(
     std::collections::BTreeMap<String, OurNet>,
@@ -824,7 +824,7 @@ pub(crate) struct LengthAgreement {
     pub openroad_runs: u64,
 }
 
-fn compare_lengths(
+pub(crate) fn compare_lengths(
     ours: &std::collections::BTreeMap<String, OurNet>,
     or: &std::collections::BTreeMap<String, OrNet>,
     tile_um: f64,
@@ -885,7 +885,7 @@ fn compare_lengths(
 
 /// The `OpenROAD` `GCell` map written by [`route_script`].
 #[allow(clippy::many_single_char_names, reason = "the five columns of a line")]
-fn parse_openroad_map(text: &str) -> Result<Vec<OrGcell>> {
+pub(crate) fn parse_openroad_map(text: &str) -> Result<Vec<OrGcell>> {
     let mut out = Vec::new();
     for (n, l) in text.lines().enumerate().skip(1) {
         let w: Vec<&str> = l.split('\t').collect();
@@ -912,16 +912,16 @@ fn parse_openroad_map(text: &str) -> Result<Vec<OrGcell>> {
 
 /// A tile of our map: its lower-left corner, demand and free track length in DBU.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct OurTile {
-    x: i64,
-    y: i64,
-    demand_dbu: f64,
-    capacity_dbu: f64,
+pub(crate) struct OurTile {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) demand_dbu: f64,
+    pub(crate) capacity_dbu: f64,
 }
 
 /// Our tile map written by `place.congestion` (`map_out`): the fixed-point scales come from
 /// its header line.
-fn parse_our_map(text: &str) -> Result<Vec<OurTile>> {
+pub(crate) fn parse_our_map(text: &str) -> Result<Vec<OurTile>> {
     let mut lines = text.lines();
     let head = lines.next().context("the tile map is empty")?;
     let scale = |key: &str| -> Result<f64> {
@@ -991,7 +991,7 @@ pub(crate) struct CongestionAgreement {
     clippy::many_single_char_names,
     reason = "GCell, demand, capacity and the two columns"
 )]
-fn compare_congestion(ours: &[OurTile], or: &[OrGcell]) -> Result<CongestionAgreement> {
+pub(crate) fn compare_congestion(ours: &[OurTile], or: &[OrGcell]) -> Result<CongestionAgreement> {
     let mut xs: Vec<i64> = or.iter().map(|g| g.x).collect();
     let mut ys: Vec<i64> = or.iter().map(|g| g.y).collect();
     xs.sort_unstable();
@@ -1058,7 +1058,7 @@ fn congestion_agrees(rho: f64) -> bool {
 }
 
 /// The overflow and peak utilisation of the `OpenROAD` map.
-fn openroad_routing(or: &[OrGcell]) -> OpenroadRouting {
+pub(crate) fn openroad_routing(or: &[OrGcell]) -> OpenroadRouting {
     OpenroadRouting {
         route_ms: None,
         wirelength_um: None,
@@ -1444,7 +1444,7 @@ fn estimated_of(metrics: &[crate::place::ispd::Row]) -> Result<Estimated> {
 
 /// The wall time of each step of `live.jsonl`: the time from the end of the step before (or
 /// the start of the file) to its own end, in ms, in file order.
-fn step_times(live: &str) -> Vec<(String, f64)> {
+pub(crate) fn step_times(live: &str) -> Vec<(String, f64)> {
     let mut out = Vec::new();
     let mut last = 0.0;
     for line in live.lines() {
@@ -1520,7 +1520,7 @@ pub(crate) struct Results {
     pub rows: Vec<Row>,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::new(), |mut s, b| {
@@ -2839,7 +2839,7 @@ dont_use = []
             "set ::env(MAX_ROUTING_LAYER) met5\n",
             "source {/o/sky130hd/fastroute.tcl}\n",
             "set sc_t0 [clock milliseconds]\n",
-            "global_route -allow_congestion\n",
+            "global_route -allow_congestion -verbose\n",
             "puts \"SC_GRT_MS [expr {[clock milliseconds] - $sc_t0}]\"\n",
             "report_wire_length -net * -global_route -file {/w/wire.txt}\n",
             "report_wire_length -global_route -summary\n",

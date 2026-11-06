@@ -1212,6 +1212,7 @@ fn section_registry_has_rtl() {
         [
             "bit",
             "ctree",
+            "groute",
             "hier",
             "lit_nets",
             "map_record",

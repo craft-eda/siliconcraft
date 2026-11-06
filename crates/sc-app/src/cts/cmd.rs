@@ -296,7 +296,7 @@ impl Command<Ctx> for BuildCmd {
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Floorplan, Fact::Legal],
             &[Fact::ClockTree],
-            &[Fact::Parasitics],
+            &[Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 

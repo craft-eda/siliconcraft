@@ -98,7 +98,7 @@ command = "place.detailed"
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Legal],
             &[],
-            &[Fact::Parasitics, Fact::ClockTree],
+            &[Fact::Parasitics, Fact::ClockTree, Fact::GlobalRouted],
         )
     }
 
@@ -313,7 +313,10 @@ mod tests {
             [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Legal]
         );
         assert_eq!(m.provides, &[] as &[Fact]);
-        assert_eq!(m.invalidates, [Fact::Parasitics, Fact::ClockTree]);
+        assert_eq!(
+            m.invalidates,
+            [Fact::Parasitics, Fact::ClockTree, Fact::GlobalRouted]
+        );
         // No parameters, and an unknown one is refused.
         assert!(cmd.params_schema().get("required").is_none());
         let (mut ctx, _dir) = swap_design(&reg);

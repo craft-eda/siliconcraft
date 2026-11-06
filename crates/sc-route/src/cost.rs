@@ -32,8 +32,9 @@ const TRACK_FRAC: u32 = sc_grid::capacity::TRACK_FRAC_BITS;
 pub trait CostModel: Sync {
     /// The multiplier (in 1/[`UNIT`]) of one DBU of wire on `layer` in a `GCell` with
     /// `tracks` free tracks (1/256 track) of length `along` DBU that already holds `demand`
-    /// DBU of wire.
-    fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32) -> u32;
+    /// DBU of wire and has the history `history` (in 1/[`UNIT`] per DBU, 0 outside rip-up and
+    /// reroute).
+    fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, history: u32) -> u32;
 
     /// The cost of one via level, in DBU times [`UNIT`].
     fn via(&self) -> u64;
@@ -42,6 +43,10 @@ pub trait CostModel: Sync {
     /// at the highest multiplier, or one via level. A search with a bucket queue sizes its
     /// ring by it.
     fn max_step(&self, along: i64) -> u64;
+
+    /// The largest multiplier [`CostModel::wire_unit`] returns. A step at it is counted as
+    /// saturated.
+    fn max_unit(&self) -> u32;
 }
 
 /// The logistic cost of the module docs.
@@ -95,7 +100,7 @@ impl LogisticCost {
 }
 
 impl CostModel for LogisticCost {
-    fn wire_unit(&self, _layer: usize, tracks: u32, along: i64, demand: u32) -> u32 {
+    fn wire_unit(&self, _layer: usize, tracks: u32, along: i64, demand: u32, _history: u32) -> u32 {
         // Demand in 1/256 track: DBU of wire over the length of the GCell along the tracks.
         let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
         self.multiplier(i64::from(tracks) - used)
@@ -109,11 +114,105 @@ impl CostModel for LogisticCost {
         let top = self.table.iter().copied().max().unwrap_or(UNIT);
         (u64::from(top) * along.max(0).unsigned_abs()).max(self.via)
     }
+
+    fn max_unit(&self) -> u32 {
+        self.table.iter().copied().max().unwrap_or(UNIT)
+    }
+}
+
+/// The largest multiplier of [`NegotiatedCost`]: 2^16 times the cost of wire in an empty
+/// `GCell`. A higher product is held at it, and the search counts such steps.
+pub const NEGOTIATED_MAX_UNIT: u32 = 1 << 24;
+
+/// The largest history of a `GCell` on a layer, in 1/[`UNIT`] per DBU: 2^12 times the cost
+/// of wire in an empty `GCell`.
+pub const MAX_HISTORY: u32 = 1 << 20;
+
+/// The negotiated congestion cost of rip-up and reroute, in the form of `PathFinder` (L.
+/// `McMurchie`, C. Ebeling, "`PathFinder`: A Negotiation-Based Performance-Driven Router for
+/// FPGAs", FPGA 1995, doi 10.1145/201310.201328): one DBU of wire costs `(b + h) p`, with
+///
+/// - `b` the base cost: the logistic multiplier of [`LogisticCost`], which already rises as
+///   a `GCell` runs out of free tracks (the resource cost of CUGR);
+/// - `h` the history of the `GCell` on the layer, which grows by its overflow after every
+///   iteration and never falls;
+/// - `p` the present cost: `1 + present * over`, where `over` is the overuse in tracks the
+///   `GCell` would have with one more track of wire, and `present` grows with the iteration.
+///
+/// All integer: `p` is exact in 1/256 track, the product is held at
+/// [`NEGOTIATED_MAX_UNIT`]. The constants (`present` at the first iteration, its growth and
+/// the history step) are our own knobs (`route.global.*`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NegotiatedCost {
+    base: LogisticCost,
+    /// The present factor per track of overuse, in 1/[`UNIT`].
+    present: u64,
+}
+
+impl NegotiatedCost {
+    /// The present factor per track of overuse, in 1/[`UNIT`].
+    #[must_use]
+    pub fn present(&self) -> u64 {
+        self.present
+    }
+
+    /// The cost over `base` with `present` per track of overuse (rounded to 1/[`UNIT`]).
+    #[must_use]
+    pub fn new(base: LogisticCost, present: f64) -> NegotiatedCost {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to a small range first"
+        )]
+        let present = (present * f64::from(UNIT))
+            .round_ties_even()
+            .clamp(0.0, f64::from(NEGOTIATED_MAX_UNIT)) as u64;
+        NegotiatedCost { base, present }
+    }
+
+    /// The present factor of iteration `k` (from 1): `start * growth^(k - 1)`, by `libm`, so
+    /// it has the same bits on every host.
+    #[must_use]
+    pub fn present_at(start: f64, growth: f64, k: u32) -> f64 {
+        start * libm::pow(growth, f64::from(k.saturating_sub(1)))
+    }
+}
+
+impl CostModel for NegotiatedCost {
+    fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, history: u32) -> u32 {
+        let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
+        let b = u64::from(self.base.wire_unit(layer, tracks, along, demand, 0));
+        // The overuse with one more track of wire, in 1/256 track.
+        let over = (used + (1 << TRACK_FRAC) - i64::from(tracks))
+            .max(0)
+            .unsigned_abs();
+        let p = u64::from(UNIT).saturating_add(self.present.saturating_mul(over) >> TRACK_FRAC);
+        let h = u64::from(history.min(MAX_HISTORY));
+        let v = (b + h).saturating_mul(p) / u64::from(UNIT);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "held below NEGOTIATED_MAX_UNIT"
+        )]
+        let v = v.min(u64::from(NEGOTIATED_MAX_UNIT)) as u32;
+        v
+    }
+
+    fn via(&self) -> u64 {
+        self.base.via()
+    }
+
+    fn max_step(&self, along: i64) -> u64 {
+        (u64::from(NEGOTIATED_MAX_UNIT) * along.max(0).unsigned_abs()).max(self.base.via())
+    }
+
+    fn max_unit(&self) -> u32 {
+        NEGOTIATED_MAX_UNIT
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CostModel, LogisticCost, UNIT};
+    use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NegotiatedCost, UNIT};
 
     #[test]
     fn the_multiplier_falls_with_free_tracks() {
@@ -138,8 +237,33 @@ mod tests {
     fn the_unit_counts_demand_in_tracks() {
         let c = LogisticCost::new(4.0, 1.0, 7);
         // Four free tracks of a 100 DBU GCell, 400 DBU of wire in it: none left.
-        assert_eq!(c.wire_unit(0, 4 << 8, 100, 400), 3 * UNIT);
+        assert_eq!(c.wire_unit(0, 4 << 8, 100, 400, 0), 3 * UNIT);
         assert_eq!(c.via(), 7 * u64::from(UNIT));
         assert_eq!(c.max_step(100), 5 * u64::from(UNIT) * 100);
+    }
+
+    #[test]
+    fn the_negotiated_unit_is_base_plus_history_times_present() {
+        // No congestion term: base 1. Ten free tracks of a 100 DBU GCell.
+        let base = LogisticCost::new(0.0, 1.0, 5);
+        let c = NegotiatedCost::new(base, 0.5);
+        // Empty: one more track leaves 9 free, no overuse: (1 + 0) * 1.
+        assert_eq!(c.wire_unit(0, 10 << 8, 100, 0, 0), UNIT);
+        // History 1: (1 + 1) * 1.
+        assert_eq!(c.wire_unit(0, 10 << 8, 100, 0, UNIT), 2 * UNIT);
+        // Ten tracks used (1000 DBU): one more is 1 track over: p = 1 + 0.5.
+        assert_eq!(c.wire_unit(0, 10 << 8, 100, 1000, 0), UNIT + UNIT / 2);
+        // Twelve used: 3 over, history 1: (1 + 1) * 2.5 = 5.
+        assert_eq!(c.wire_unit(0, 10 << 8, 100, 1200, UNIT), 5 * UNIT);
+        // Far over: held at the cap.
+        assert_eq!(
+            c.wire_unit(0, 0, 100, u32::MAX, u32::MAX),
+            NEGOTIATED_MAX_UNIT
+        );
+        assert_eq!(c.via(), 5 * u64::from(UNIT));
+        assert_eq!(c.max_unit(), NEGOTIATED_MAX_UNIT);
+        // The schedule: start times growth^(k - 1).
+        assert!((NegotiatedCost::present_at(0.5, 2.0, 1) - 0.5).abs() < 1e-12);
+        assert!((NegotiatedCost::present_at(0.5, 2.0, 3) - 2.0).abs() < 1e-12);
     }
 }

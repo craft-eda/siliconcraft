@@ -45,25 +45,108 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_kernel::{Job, sort_by_key, try_map};
 
-use crate::codes::{FULL_MODE, NET_COUNT};
+use crate::codes::NET_COUNT;
 use crate::cost::CostModel;
 use crate::grid::{DemandMap, GIdx, RouteGrid};
+use crate::maze::{GVia, wire_lengths};
+use crate::negotiate::{MazeStore, Negotiation, NegotiationReport};
 use crate::pattern::{
-    DpCtx, EdgeRec, LayerAssign, LengthWork, NetLengths, NetTree, Scratch, for_demand, net_lengths,
+    DpCtx, EdgeRec, GridRun, LayerAssign, LengthWork, NetLengths, NetTree, Scratch, for_demand,
+    net_lengths, pattern_wires,
 };
 use crate::topology::TopologySource;
 
 /// The nets per chunk of the first pass. A data partition, not derived from the thread count.
 pub const NET_GRAIN: usize = 1024;
 
-/// The side of a block of the batch bitmap, in `GCell`s.
+/// The side of a block of the batch bitmap of the pattern rip-up pass, in `GCell`s.
 pub const BLOCK: usize = 8;
+
+/// The side of a block of the batch bitmap of the maze passes, in `GCell`s: finer, because a
+/// maze box is small and the nets it reroutes crowd the congested `GCell`s.
+pub const MAZE_BLOCK: usize = 2;
 
 /// The nets of `R` a batch is formed from, by default.
 pub const WINDOW: usize = 512;
 
 /// The nets per task inside a batch.
 const BATCH_GRAIN: usize = 16;
+
+/// Forms batches of positions `0..n` of a fixed order: a batch is a run of positions in order,
+/// within a window of the next `window` pending ones, whose boxes (in blocks of `block` by
+/// `block` `GCell`s) are disjoint from each other and from the box of every earlier pending
+/// position, so a batch equals routing its positions one by one in the order, at any window.
+/// Positions that do not fit stay pending, in order. Reads no thread count.
+pub(crate) struct Batcher {
+    block: usize,
+    bx: usize,
+    used: Vec<bool>,
+    marked: Vec<usize>,
+    pending: VecDeque<usize>,
+    deferred: Vec<usize>,
+}
+
+impl Batcher {
+    pub(crate) fn new(grid: &RouteGrid, n: usize, block: usize) -> Batcher {
+        let g = grid.tiles();
+        let block = block.max(1);
+        let (bx, by) = (g.nx().div_ceil(block), g.ny().div_ceil(block));
+        Batcher {
+            block,
+            bx,
+            used: vec![false; bx * by],
+            marked: Vec::new(),
+            pending: (0..n).collect(),
+            deferred: Vec::new(),
+        }
+    }
+
+    /// The next batch into `batch` (cleared first); false when no position is left.
+    /// `boxes(k)` gives the lowest and highest `GCell` of position `k`.
+    pub(crate) fn next(
+        &mut self,
+        boxes: impl Fn(usize) -> ((GIdx, GIdx), (GIdx, GIdx)),
+        window: usize,
+        batch: &mut Vec<usize>,
+    ) -> bool {
+        batch.clear();
+        self.deferred.clear();
+        if self.pending.is_empty() {
+            return false;
+        }
+        let (bx, block) = (self.bx, self.block);
+        for _ in 0..window.max(1) {
+            let Some(k) = self.pending.pop_front() else {
+                break;
+            };
+            let (lo, hi) = boxes(k);
+            let (i0, i1) = (usize::from(lo.0) / block, usize::from(hi.0) / block);
+            let (j0, j1) = (usize::from(lo.1) / block, usize::from(hi.1) / block);
+            let free = (j0..=j1).all(|j| (i0..=i1).all(|i| !self.used[j * bx + i]));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    if !self.used[j * bx + i] {
+                        self.used[j * bx + i] = true;
+                        self.marked.push(j * bx + i);
+                    }
+                }
+            }
+            if free {
+                batch.push(k);
+            } else {
+                self.deferred.push(k);
+            }
+        }
+        for &k in self.deferred.iter().rev() {
+            self.pending.push_front(k);
+        }
+        for &m in &self.marked {
+            self.used[m] = false;
+        }
+        self.marked.clear();
+        true
+    }
+}
 
 /// The placed nets the router reads: pin positions per net.
 ///
@@ -83,7 +166,8 @@ pub trait PlacedView: Sync {
 pub enum Mode {
     /// Pattern routing only, with the exact replay of the rip-up pass.
     Estimate,
-    /// Pattern routing plus maze rip-up and reroute of the dirty nets (not built).
+    /// The estimate, then rip-up and reroute by maze under negotiated congestion
+    /// ([`crate::negotiate`]) until no overflow is left or a bound is reached.
     Full,
 }
 
@@ -97,9 +181,8 @@ pub trait GlobalRouter {
     /// routes every net.
     ///
     /// # Errors
-    /// `RTE0006` for [`Mode::Full`]; `RTE0008` when a dirty net or the net count of the view
-    /// does not match the router's; the errors of routing (`RTE0004`, `RTE0005`), a spent
-    /// budget or a cancel.
+    /// `RTE0008` when a dirty net or the net count of the view does not match the router's;
+    /// the errors of routing (`RTE0004`, `RTE0005`), a spent budget or a cancel.
     fn reroute(
         &mut self,
         view: &dyn PlacedView,
@@ -192,8 +275,22 @@ pub struct Totals {
 }
 
 /// A fingerprint of a router: `D1`, the current demand, the nets of `R` in order, the
-/// first-pass and the second-pass records.
-pub type State = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<EdgeRec>, Vec<EdgeRec>);
+/// first-pass and the second-pass records, and the maze routes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    /// `D1`, layer by layer.
+    pub d1: Vec<u32>,
+    /// The current demand, layer by layer.
+    pub cur: Vec<u32>,
+    /// The nets of `R` in routing order.
+    pub ripped: Vec<u32>,
+    /// The first-pass records.
+    pub first: Vec<EdgeRec>,
+    /// The second-pass records.
+    pub second: Vec<EdgeRec>,
+    /// The maze-routed nets, ascending, their runs and their vias.
+    pub maze: (Vec<u32>, Vec<GridRun>, Vec<GVia>),
+}
 
 /// The settings of a [`PatternRouter`].
 pub struct RouterParts {
@@ -210,19 +307,26 @@ pub struct RouterParts {
     /// Whether the rip-up pass tries Z shapes.
     pub z: bool,
     /// The nets of `R` a batch of the rip-up pass is formed from ([`WINDOW`] by default). It
-    /// sets how much runs in parallel, never the result: 1 routes the nets one by one.
+    /// sets how much runs in parallel, never the result: 1 routes the nets one by one. The
+    /// maze passes form their batches the same way.
     pub window: usize,
+    /// The settings of rip-up and reroute by maze ([`Mode::Full`]).
+    pub negotiation: Negotiation,
 }
 
 /// The routing estimate of the module docs.
 pub struct PatternRouter {
-    p: RouterParts,
-    nets: usize,
+    pub(crate) p: RouterParts,
+    pub(crate) nets: usize,
     chunks: Vec<Chunk>,
     d1: DemandMap,
-    cur: DemandMap,
+    pub(crate) cur: DemandMap,
     pass2: Pass2,
     built: bool,
+    /// The maze routes of [`Mode::Full`], which replace the pattern routes of their nets.
+    pub(crate) maze: MazeStore,
+    /// The report of the last rip-up and reroute.
+    pub(crate) report: Option<NegotiationReport>,
 }
 
 /// A net of `R` with its order key and `GCell` box.
@@ -246,7 +350,79 @@ impl PatternRouter {
             cur: DemandMap::new(nl, nt),
             pass2: Pass2::default(),
             built: false,
+            maze: MazeStore::default(),
+            report: None,
         }
+    }
+
+    /// The report of the last rip-up and reroute by maze, if one ran since the last estimate.
+    #[must_use]
+    pub fn negotiation(&self) -> Option<&NegotiationReport> {
+        self.report.as_ref()
+    }
+
+    /// The nets routed by maze, ascending.
+    #[must_use]
+    pub fn maze_nets(&self) -> &[u32] {
+        self.maze.nets()
+    }
+
+    /// The `GCell`s of the pins of `net`, in pin order, into `out` (cleared first).
+    pub fn pin_cells(&self, net: usize, out: &mut Vec<(GIdx, GIdx)>) {
+        out.clear();
+        let ch = &self.chunks[net / NET_GRAIN];
+        let (n, _, _, p) = ch.net(net % NET_GRAIN);
+        out.extend(
+            n[..p.min(n.len())]
+                .iter()
+                .map(|&q| self.p.grid.cell(q, 0).unwrap_or((0, 0))),
+        );
+    }
+
+    /// The final route of `net` as `GCell` wires and vias (sorted, without repeats), the form of
+    /// a stored global route: the maze route, or the pattern route by [`pattern_wires`].
+    pub fn wires(&self, net: usize, runs: &mut Vec<GridRun>, vias: &mut Vec<GVia>) {
+        if let Some((r, v)) = self.maze.get(off32(net)) {
+            runs.clear();
+            runs.extend_from_slice(r);
+            vias.clear();
+            vias.extend_from_slice(v);
+            return;
+        }
+        self.with_route(net, |t, recs| {
+            pattern_wires(&self.p.grid, t, recs, self.p.pin_layer, runs, vias);
+        });
+    }
+
+    /// Routes every net: the estimate, then rip-up and reroute by maze ([`Mode::Full`]).
+    /// Returns the report of the rip-up and reroute.
+    ///
+    /// # Errors
+    /// As [`PatternRouter::estimate`].
+    pub fn route(
+        &mut self,
+        view: &dyn PlacedView,
+        job: &Job,
+    ) -> Result<NegotiationReport, Diagnostic> {
+        self.estimate(view, job)?;
+        self.negotiate(job)?;
+        Ok(self.report.clone().unwrap_or(NegotiationReport {
+            iterations: Vec::new(),
+            best: 0,
+            stop: crate::negotiate::Stop::Clean,
+        }))
+    }
+
+    /// The layer of the pins as an index into the routing layers.
+    #[must_use]
+    pub fn pin_layer(&self) -> i32 {
+        self.p.pin_layer
+    }
+
+    /// The settings of rip-up and reroute.
+    #[must_use]
+    pub fn negotiation_settings(&self) -> &Negotiation {
+        &self.p.negotiation
     }
 
     /// The grid.
@@ -311,6 +487,7 @@ impl PatternRouter {
             grid: &self.p.grid,
             cost: self.p.cost.as_ref(),
             demand: None,
+            history: None,
             pin_layer: self.p.pin_layer,
             z: false,
         };
@@ -370,7 +547,7 @@ impl PatternRouter {
     }
 
     /// Calls `f` with the tree and first-pass records of `net`.
-    fn with_first<R>(
+    pub(crate) fn with_first<R>(
         &self,
         net: usize,
         cells: &mut Vec<(GIdx, GIdx)>,
@@ -388,7 +565,8 @@ impl PatternRouter {
         f(&t, r)
     }
 
-    /// Calls `f` with the tree and final records of `net`.
+    /// Calls `f` with the tree and the final pattern records of `net` (a net routed by maze
+    /// gives the pattern route it had before; [`PatternRouter::wires`] gives its maze route).
     pub fn with_route<R>(&self, net: usize, f: impl FnOnce(&NetTree<'_>, &[EdgeRec]) -> R) -> R {
         let mut cells = Vec::new();
         let second = self.pass2.get(off32(net));
@@ -398,6 +576,12 @@ impl PatternRouter {
     /// The lengths of the final route of `net` into `out` ([`net_lengths`]); `work` is working
     /// memory.
     pub fn net_lengths(&self, net: usize, out: &mut NetLengths, work: &mut LengthWork) {
+        if let Some((runs, vias)) = self.maze.get(off32(net)) {
+            let mut pins = Vec::new();
+            self.pin_cells(net, &mut pins);
+            wire_lengths(&self.p.grid, runs, vias, &pins, self.p.pin_layer, out, work);
+            return;
+        }
         self.with_route(net, |tree, recs| {
             net_lengths(&self.p.grid, tree, recs, self.p.pin_layer, out, work);
         });
@@ -450,50 +634,22 @@ impl PatternRouter {
         Ok(all)
     }
 
-    /// The rip-up pass over `R` from `D1`.
+    /// The rip-up pass over `R` from `D1`. Drops the maze routes.
     fn second_pass(&mut self, job: &Job) -> Result<(), Diagnostic> {
         let ripped = self.find_ripped()?;
         self.cur = self.d1.copy();
+        self.maze = MazeStore::default();
+        self.report = None;
         let n = ripped.len();
         let mut recs_of: Vec<Option<(usize, usize)>> = vec![None; n];
         let mut flat: Vec<EdgeRec> = Vec::new();
-        let g = self.p.grid.tiles();
-        let (bx, by) = (g.nx().div_ceil(BLOCK), g.ny().div_ceil(BLOCK));
-        let mut used = vec![false; bx * by];
-        let mut marked: Vec<usize> = Vec::new();
-        let mut pending: VecDeque<usize> = (0..n).collect();
+        let mut batcher = Batcher::new(&self.p.grid, n, BLOCK);
         let mut batch: Vec<usize> = Vec::new();
-        let mut deferred: Vec<usize> = Vec::new();
-        while !pending.is_empty() {
-            batch.clear();
-            deferred.clear();
-            for _ in 0..self.p.window.max(1) {
-                let Some(k) = pending.pop_front() else { break };
-                let r = &ripped[k].1;
-                let (i0, i1) = (usize::from(r.lo.0) / BLOCK, usize::from(r.hi.0) / BLOCK);
-                let (j0, j1) = (usize::from(r.lo.1) / BLOCK, usize::from(r.hi.1) / BLOCK);
-                let free = (j0..=j1).all(|j| (i0..=i1).all(|i| !used[j * bx + i]));
-                for j in j0..=j1 {
-                    for i in i0..=i1 {
-                        if !used[j * bx + i] {
-                            used[j * bx + i] = true;
-                            marked.push(j * bx + i);
-                        }
-                    }
-                }
-                if free {
-                    batch.push(k);
-                } else {
-                    deferred.push(k);
-                }
-            }
-            for &k in deferred.iter().rev() {
-                pending.push_front(k);
-            }
-            for &m in &marked {
-                used[m] = false;
-            }
-            marked.clear();
+        while batcher.next(
+            |k| (ripped[k].1.lo, ripped[k].1.hi),
+            self.p.window,
+            &mut batch,
+        ) {
             let groups: Vec<&[usize]> = batch.chunks(BATCH_GRAIN).collect();
             let routed = try_map(&groups, |_, grp| Ok(self.reroute_group(&ripped, grp)))?;
             let mut edges = 0_u64;
@@ -535,6 +691,7 @@ impl PatternRouter {
             grid: &self.p.grid,
             cost: self.p.cost.as_ref(),
             demand: Some(&self.cur),
+            history: None,
             pin_layer: self.p.pin_layer,
             z: self.p.z,
         };
@@ -580,27 +737,22 @@ impl PatternRouter {
             let mut l = NetLengths::default();
             let mut work = LengthWork::default();
             for k in 0..self.chunks[c].pins.len() {
-                self.with_route(c * NET_GRAIN + k, |tree, recs| {
-                    if recs.is_empty() {
-                        return;
-                    }
-                    net_lengths(
-                        &self.p.grid,
-                        tree,
-                        recs,
-                        self.p.pin_layer,
-                        &mut l,
-                        &mut work,
-                    );
+                let net = c * NET_GRAIN + k;
+                let edges = self.with_route(net, |_, recs| recs.len());
+                if edges == 0 {
+                    continue;
+                }
+                {
+                    self.net_lengths(net, &mut l, &mut work);
                     for (a, b) in t.length.iter_mut().zip(&l.length) {
                         *a += b;
                     }
                     t.grid_length += l.grid_length();
                     t.runs += l.runs;
                     t.vias += l.vias;
-                    t.edges += recs.len() as u64;
+                    t.edges += edges as u64;
                     t.routed += 1;
-                });
+                }
             }
             Ok(t)
         })?;
@@ -633,13 +785,14 @@ impl PatternRouter {
         let d1: Vec<u32> = (0..nl).flat_map(|l| self.d1.layer(l)).collect();
         let cur: Vec<u32> = (0..nl).flat_map(|l| self.cur.layer(l)).collect();
         let rec1: Vec<EdgeRec> = self.chunks.iter().flat_map(|c| c.rec.clone()).collect();
-        (
+        State {
             d1,
             cur,
-            self.pass2.nets.clone(),
-            rec1,
-            self.pass2.rec.clone(),
-        )
+            ripped: self.pass2.nets.clone(),
+            first: rec1,
+            second: self.pass2.rec.clone(),
+            maze: self.maze.parts(),
+        }
     }
 }
 
@@ -651,14 +804,11 @@ impl GlobalRouter for PatternRouter {
         mode: Mode,
         job: &Job,
     ) -> Result<Vec<u32>, Diagnostic> {
-        if mode == Mode::Full {
-            return Err(Diagnostic::new(
-                FULL_MODE,
-                "the full reroute mode needs the maze router, which is not built",
-            ));
-        }
         if !self.built {
             self.estimate(view, job)?;
+            if mode == Mode::Full {
+                self.negotiate(job)?;
+            }
             return Ok((0..off32(self.nets)).collect());
         }
         let mut dirty: Vec<u32> = dirty.to_vec();
@@ -707,7 +857,11 @@ impl GlobalRouter for PatternRouter {
         }
         self.d1.check()?;
         let old = std::mem::take(&mut self.pass2);
+        let old_maze = std::mem::take(&mut self.maze);
         self.second_pass(job)?;
+        if mode == Mode::Full {
+            self.negotiate(job)?;
+        }
         // Changed: the dirty nets, and every net whose final route moved between the two
         // second passes.
         let mut changed = dirty.clone();
@@ -728,6 +882,32 @@ impl GlobalRouter for PatternRouter {
             }
         }
         changed.sort_unstable();
+        changed.dedup();
+        // A net routed by maze before or after: its final route is the maze route, if any.
+        let mut maze: Vec<u32> = old_maze
+            .nets()
+            .iter()
+            .chain(self.maze.nets())
+            .copied()
+            .collect();
+        maze.sort_unstable();
+        maze.dedup();
+        for net in maze {
+            if dirty.binary_search(&net).is_ok() {
+                continue;
+            }
+            let same = matches!(
+                (old_maze.get(net), self.maze.get(net)),
+                (Some(x), Some(y)) if x == y
+            );
+            match (same, changed.binary_search(&net)) {
+                (true, Ok(k)) => {
+                    changed.remove(k);
+                }
+                (false, Err(k)) => changed.insert(k, net),
+                _ => {}
+            }
+        }
         Ok(changed)
     }
 }

@@ -198,7 +198,7 @@ params = {}
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Constraints],
             &[],
-            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 

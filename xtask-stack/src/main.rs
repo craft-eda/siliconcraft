@@ -28,6 +28,7 @@ mod ref_designs;
 mod ref_pnr;
 mod ref_synth;
 mod reference;
+mod route_eval;
 mod sat_budget;
 mod sec;
 mod slang_settings;

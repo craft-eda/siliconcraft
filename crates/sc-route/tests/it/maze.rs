@@ -1,0 +1,458 @@
+//! The maze search: hand cases, least cost against an independent Dijkstra, and the lengths
+//! of a route in wires and vias.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use sc_route::cost::{LogisticCost, NegotiatedCost, UNIT};
+use sc_route::grid::{DemandMap, RouteGrid};
+use sc_route::maze::{GVia, MazeBox, MazeUnits, MazeWork, route_net, wire_lengths};
+use sc_route::pattern::{DpCtx, GridRun, LengthWork, NetLengths};
+
+use crate::common::grid;
+
+fn run(layer: u8, line: u16, lo: u16, hi: u16) -> GridRun {
+    GridRun {
+        layer,
+        line,
+        lo,
+        hi,
+    }
+}
+
+fn via(layer: u8, x: u16, y: u16) -> GVia {
+    GVia { layer, x, y }
+}
+
+/// The context of a maze search on `g` with `cost`, `demand` and `history`.
+fn ctx<'a>(
+    g: &'a RouteGrid,
+    cost: &'a NegotiatedCost,
+    demand: &'a DemandMap,
+    history: &'a [u32],
+) -> DpCtx<'a> {
+    DpCtx {
+        grid: g,
+        cost,
+        demand: Some(demand),
+        history: Some(history),
+        pin_layer: -1,
+        z: false,
+    }
+}
+
+/// No congestion term, a via worth 20 DBU, no present factor.
+fn flat() -> NegotiatedCost {
+    NegotiatedCost::new(LogisticCost::new(0.0, 1.0, 20), 0.0)
+}
+
+fn maze(
+    g: &RouteGrid,
+    cost: &NegotiatedCost,
+    history: &[u32],
+    pins: &[(u16, u16)],
+    margin: u16,
+) -> (Vec<GridRun>, Vec<GVia>) {
+    let demand = DemandMap::new(g.layers(), g.tiles().len());
+    let c = ctx(g, cost, &demand, history);
+    let units = MazeUnits::new(g, cost);
+    let bx = MazeBox::around(pins, margin, g);
+    let (mut runs, mut vias) = (Vec::new(), Vec::new());
+    route_net(
+        &c,
+        &units,
+        bx,
+        pins,
+        &mut MazeWork::default(),
+        &mut runs,
+        &mut vias,
+    );
+    (runs, vias)
+}
+
+fn lengths(g: &RouteGrid, runs: &[GridRun], vias: &[GVia], pins: &[(u16, u16)]) -> NetLengths {
+    let mut out = NetLengths::default();
+    wire_lengths(
+        g,
+        runs,
+        vias,
+        pins,
+        -1,
+        &mut out,
+        &mut LengthWork::default(),
+    );
+    out
+}
+
+#[test]
+fn the_units_make_an_empty_step_cost_about_sixteen() {
+    let g = grid(5, 1, 2, &[]);
+    let u = MazeUnits::new(&g, &flat());
+    // 100 DBU between centres at 256 per DBU: 25600, shifted by 10 bits: 25.
+    assert_eq!(u.shift(), 10);
+    // 20 DBU of via: 5120 >> 10 = 5.
+    assert_eq!(u.via(), 5);
+    assert!(u.ring().is_power_of_two());
+}
+
+#[test]
+fn a_two_pin_net_in_one_row_takes_the_lowest_horizontal_layer() {
+    let g = grid(5, 1, 2, &[]);
+    let h = vec![0; 2 * 5];
+    let pins = [(0, 0), (4, 0)];
+    let (runs, vias) = maze(&g, &flat(), &h, &pins, 0);
+    assert_eq!(runs, vec![run(0, 0, 0, 4)]);
+    assert_eq!(vias, vec![]);
+    let l = lengths(&g, &runs, &vias, &pins);
+    assert_eq!(l.grid, vec![400, 0]);
+    assert_eq!(l.length, vec![400, 0]);
+    // One via from the pin layer at each end.
+    assert_eq!((l.vias, l.runs), (2, 1));
+}
+
+#[test]
+fn history_moves_the_route_to_an_upper_layer() {
+    // Three layers, horizontal, vertical, horizontal; a full history on layer 0 in GCell
+    // (1, 0). Layer 0: 50 + 825 per step through it; layer 2: a stack of 3 at each end (15
+    // each) and 2 steps of 25: 80.
+    let g = grid(3, 2, 3, &[]);
+    let nt = g.tiles().len();
+    let mut h = vec![0; 3 * nt];
+    h[g.tiles().index(1, 0)] = 64 * UNIT;
+    let pins = [(0, 0), (2, 0)];
+    let (runs, vias) = maze(&g, &flat(), &h, &pins, 1);
+    assert_eq!(runs, vec![run(2, 0, 0, 2)]);
+    // The pin stacks between routing layers are vias of the route.
+    assert_eq!(
+        vias,
+        vec![via(0, 0, 0), via(0, 2, 0), via(1, 0, 0), via(1, 2, 0)]
+    );
+    let l = lengths(&g, &runs, &vias, &pins);
+    assert_eq!(l.grid, vec![0, 0, 200]);
+    // Stacks of 3 levels at both pins: 2 of them vias of the route.
+    assert_eq!(l.vias, 6);
+    // Without the history the route stays on layer 0.
+    let (runs, _) = maze(&g, &flat(), &vec![0; 3 * nt], &pins, 1);
+    assert_eq!(runs, vec![run(0, 0, 0, 2)]);
+}
+
+#[test]
+fn a_three_pin_net_grows_its_tree_from_the_nearest_pin() {
+    // Root (0, 0); (2, 0) costs 5 + 50 + 5 on layer 0, (0, 2) costs 10 + 50 + 10 on layer 1,
+    // so (2, 0) joins first. Then (0, 2) from the tree node (0, 0) on layer 0: a via (5), two
+    // steps on layer 1 (50) and the stack (10).
+    let g = grid(3, 3, 2, &[]);
+    let h = vec![0; 2 * 9];
+    let pins = [(0, 0), (2, 0), (0, 2)];
+    let (runs, vias) = maze(&g, &flat(), &h, &pins, 0);
+    assert_eq!(runs, vec![run(0, 0, 0, 2), run(1, 0, 0, 2)]);
+    assert_eq!(vias, vec![via(0, 0, 0), via(0, 0, 2)]);
+    let l = lengths(&g, &runs, &vias, &pins);
+    assert_eq!(l.grid, vec![200, 200]);
+    // The via, stacks of 1 at (0, 0) and (2, 0) and of 2 at (0, 2).
+    assert_eq!(l.vias, 5);
+    // The vertical run starts at the via: no split inside; two runs.
+    assert_eq!(l.runs, 2);
+}
+
+#[test]
+fn pins_in_one_gcell_need_no_route() {
+    let g = grid(3, 3, 2, &[]);
+    let (runs, vias) = maze(&g, &flat(), &[0; 18], &[(1, 1), (1, 1)], 2);
+    assert!(runs.is_empty() && vias.is_empty());
+}
+
+/// The cost of a two-pin route in maze units by the module docs, computed on its own: every
+/// step of every run, every via and the two pin stacks.
+fn route_cost(
+    c: &DpCtx<'_>,
+    u: &MazeUnits,
+    runs: &[GridRun],
+    vias: &[GVia],
+    ends: [(u16, u16); 2],
+) -> u64 {
+    let g = c.grid;
+    let t = g.tiles();
+    let mut sum = 0;
+    for r in runs {
+        let l = usize::from(r.layer);
+        for k in r.lo..r.hi {
+            let (a, b) = if g.horizontal(l) {
+                ((k, r.line), (k + 1, r.line))
+            } else {
+                ((r.line, k), (r.line, k + 1))
+            };
+            sum += step(c, u, l, a, b);
+        }
+        let _ = t;
+    }
+    // The vias hold the pin stacks above the lowest layer; one more level from the pin layer
+    // at each end.
+    sum += vias.len() as u64 * u.via();
+    for e in ends {
+        assert_eq!(lowest(g, runs, vias, e), 0);
+        sum += u.via();
+    }
+    sum
+}
+
+fn lowest(g: &RouteGrid, runs: &[GridRun], vias: &[GVia], (x, y): (u16, u16)) -> u8 {
+    let mut lo = u8::MAX;
+    for r in runs {
+        let (line, along) = if g.horizontal(usize::from(r.layer)) {
+            (y, x)
+        } else {
+            (x, y)
+        };
+        if r.line == line && r.lo <= along && along <= r.hi {
+            lo = lo.min(r.layer);
+        }
+    }
+    for v in vias {
+        if (v.x, v.y) == (x, y) {
+            lo = lo.min(v.layer);
+        }
+    }
+    lo
+}
+
+/// One wire step from GCell `a` to its neighbour `b` on layer `l`.
+fn step(c: &DpCtx<'_>, u: &MazeUnits, l: usize, a: (u16, u16), b: (u16, u16)) -> u64 {
+    let g = c.grid;
+    let t = g.tiles();
+    let (ta, tb) = (
+        t.index(usize::from(a.0), usize::from(a.1)),
+        t.index(usize::from(b.0), usize::from(b.1)),
+    );
+    let (ca, cb, ea) = if g.horizontal(l) {
+        let lo = a.0.min(b.0);
+        let edge = t.axis()[0].start(usize::from(lo) + 1);
+        (g.centre_x(a.0), g.centre_x(b.0), edge)
+    } else {
+        let lo = a.1.min(b.1);
+        let edge = t.axis()[1].start(usize::from(lo) + 1);
+        (g.centre_y(a.1), g.centre_y(b.1), edge)
+    };
+    let da = (ea - ca).unsigned_abs();
+    let db = (cb - ea).unsigned_abs();
+    (da * u64::from(c.unit(l, ta)) + db * u64::from(c.unit(l, tb))) >> u.shift()
+}
+
+/// The least cost from `s` to `d` by Dijkstra over the whole box, on its own.
+fn dijkstra(c: &DpCtx<'_>, u: &MazeUnits, bx: MazeBox, s: (u16, u16), d: (u16, u16)) -> u64 {
+    let g = c.grid;
+    let nl = g.layers();
+    let mut best = std::collections::BTreeMap::new();
+    let mut q = BinaryHeap::new();
+    for l in 0..nl {
+        q.push(Reverse(((l as u64 + 1) * u.via(), s.0, s.1, l)));
+    }
+    let mut out = u64::MAX;
+    while let Some(Reverse((cost, x, y, l))) = q.pop() {
+        if best.contains_key(&(x, y, l)) {
+            continue;
+        }
+        best.insert((x, y, l), cost);
+        if (x, y) == d {
+            out = out.min(cost + (l as u64 + 1) * u.via());
+        }
+        let mut next = Vec::new();
+        if g.horizontal(l) {
+            if x > bx.lo.0 {
+                next.push((x - 1, y, l, step(c, u, l, (x, y), (x - 1, y))));
+            }
+            if x < bx.hi.0 {
+                next.push((x + 1, y, l, step(c, u, l, (x, y), (x + 1, y))));
+            }
+        } else {
+            if y > bx.lo.1 {
+                next.push((x, y - 1, l, step(c, u, l, (x, y), (x, y - 1))));
+            }
+            if y < bx.hi.1 {
+                next.push((x, y + 1, l, step(c, u, l, (x, y), (x, y + 1))));
+            }
+        }
+        if l + 1 < nl {
+            next.push((x, y, l + 1, u.via()));
+        }
+        if l > 0 {
+            next.push((x, y, l - 1, u.via()));
+        }
+        for (nx, ny, nl2, w) in next {
+            if !best.contains_key(&(nx, ny, nl2)) {
+                q.push(Reverse((cost + w, nx, ny, nl2)));
+            }
+        }
+    }
+    out
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+#[test]
+fn the_maze_finds_the_least_cost_of_dijkstra_on_random_costs() {
+    let g = grid(7, 6, 3, &[]);
+    let nt = g.tiles().len();
+    let mut rng = Rng(42);
+    let mut detours = 0;
+    for case in 0..200 {
+        let demand = DemandMap::new(3, nt);
+        let mut history = vec![0; 3 * nt];
+        for l in 0..3 {
+            for t in 0..nt {
+                demand.add(l, t, i64::try_from(rng.below(1500)).unwrap());
+                history[l * nt + t] = u32::try_from(rng.below(u64::from(4 * UNIT))).unwrap();
+            }
+        }
+        let cost = NegotiatedCost::new(
+            LogisticCost::new(4.0, 1.0, 10 + rng.below(80)),
+            0.5 + f64::from(case % 4),
+        );
+        let c = ctx(&g, &cost, &demand, &history);
+        let u = MazeUnits::new(&g, &cost);
+        let p = |r: &mut Rng| {
+            (
+                u16::try_from(r.below(7)).unwrap(),
+                u16::try_from(r.below(6)).unwrap(),
+            )
+        };
+        let (a, b) = (p(&mut rng), p(&mut rng));
+        if a == b {
+            continue;
+        }
+        let margin = u16::try_from(rng.below(3)).unwrap();
+        let bx = MazeBox::around(&[a, b], margin, &g);
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        route_net(
+            &c,
+            &u,
+            bx,
+            &[a, b],
+            &mut MazeWork::default(),
+            &mut runs,
+            &mut vias,
+        );
+        let got = route_cost(&c, &u, &runs, &vias, [a, b]);
+        let want = dijkstra(&c, &u, bx, a, b);
+        assert_eq!(got, want, "case {case}: {a:?} to {b:?}, {runs:?} {vias:?}");
+        let manhattan = u64::from(a.0.abs_diff(b.0)) * 100 + u64::from(a.1.abs_diff(b.1)) * 100;
+        let l = lengths(&g, &runs, &vias, &[a, b]);
+        if l.grid.iter().sum::<u64>() > manhattan {
+            detours += 1;
+        }
+    }
+    assert!(detours > 5, "the costs must force detours: {detours}");
+}
+
+/// The root of `a` in the union-find `p`.
+fn find(p: &mut [usize], mut a: usize) -> usize {
+    while p[a] != a {
+        p[a] = p[p[a]];
+        a = p[a];
+    }
+    a
+}
+
+/// The 3D points `(layer, x, y)` of a route in wires and vias, and whether they form one
+/// connected piece that reaches layer 0 in every pin `GCell`.
+fn connects(g: &RouteGrid, runs: &[GridRun], vias: &[GVia], pins: &[(u16, u16)]) -> bool {
+    use std::collections::BTreeMap;
+    let mut id: BTreeMap<(u8, u16, u16), usize> = BTreeMap::new();
+    let mut parent: Vec<usize> = Vec::new();
+    let mut node = |k: (u8, u16, u16), parent: &mut Vec<usize>| {
+        *id.entry(k).or_insert_with(|| {
+            parent.push(parent.len());
+            parent.len() - 1
+        })
+    };
+    let join = |a: usize, b: usize, parent: &mut Vec<usize>| {
+        let (x, y) = (find(parent, a), find(parent, b));
+        parent[x] = y;
+    };
+    for r in runs {
+        let at = |k: u16| {
+            if g.horizontal(usize::from(r.layer)) {
+                (r.layer, k, r.line)
+            } else {
+                (r.layer, r.line, k)
+            }
+        };
+        for k in r.lo..r.hi {
+            let a = node(at(k), &mut parent);
+            let b = node(at(k + 1), &mut parent);
+            join(a, b, &mut parent);
+        }
+    }
+    for v in vias {
+        let a = node((v.layer, v.x, v.y), &mut parent);
+        let b = node((v.layer + 1, v.x, v.y), &mut parent);
+        join(a, b, &mut parent);
+    }
+    let mut roots = std::collections::BTreeSet::new();
+    for &(x, y) in pins {
+        let Some(&a) = id.get(&(0, x, y)) else {
+            return false;
+        };
+        roots.insert(find(&mut parent, a));
+    }
+    roots.len() == 1
+}
+
+#[test]
+fn every_multi_pin_route_connects_its_pins_on_the_lowest_layer() {
+    let g = grid(9, 8, 4, &[]);
+    let nt = g.tiles().len();
+    let mut rng = Rng(7);
+    let mut work = MazeWork::default();
+    for case in 0..300 {
+        let demand = DemandMap::new(4, nt);
+        let mut history = vec![0; 4 * nt];
+        for l in 0..4 {
+            for t in 0..nt {
+                demand.add(l, t, i64::try_from(rng.below(1200)).unwrap());
+                // Layer 0 often expensive, so routes cross pins on upper layers.
+                let h = if l == 0 { 16 * UNIT } else { UNIT };
+                history[l * nt + t] = u32::try_from(rng.below(u64::from(h))).unwrap();
+            }
+        }
+        let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 5 + rng.below(40)), 1.0);
+        let c = ctx(&g, &cost, &demand, &history);
+        let u = MazeUnits::new(&g, &cost);
+        let k = 3 + usize::try_from(rng.below(6)).unwrap();
+        let pins: Vec<(u16, u16)> = (0..k)
+            .map(|_| {
+                (
+                    u16::try_from(rng.below(9)).unwrap(),
+                    u16::try_from(rng.below(8)).unwrap(),
+                )
+            })
+            .collect();
+        let bx = MazeBox::around(&pins, 1, &g);
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        route_net(&c, &u, bx, &pins, &mut work, &mut runs, &mut vias);
+        let mut cells = pins.clone();
+        cells.sort_unstable();
+        cells.dedup();
+        if cells.len() < 2 {
+            continue;
+        }
+        assert!(
+            connects(&g, &runs, &vias, &cells),
+            "case {case}: {pins:?} {runs:?} {vias:?}"
+        );
+    }
+}

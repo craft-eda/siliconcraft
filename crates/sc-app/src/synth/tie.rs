@@ -114,7 +114,7 @@ command = "synth.insert_ties"
         .with_facts(
             &[Fact::Library, Fact::Netlist],
             &[],
-            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 

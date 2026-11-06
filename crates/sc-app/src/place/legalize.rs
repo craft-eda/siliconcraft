@@ -105,7 +105,7 @@ params = { scope = "all" }
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
             &[Fact::Legal],
-            &[Fact::Parasitics],
+            &[Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 
@@ -299,7 +299,7 @@ mod tests {
             [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed]
         );
         assert_eq!(m.provides, [Fact::Legal]);
-        assert_eq!(m.invalidates, [Fact::Parasitics]);
+        assert_eq!(m.invalidates, [Fact::Parasitics, Fact::GlobalRouted]);
         assert_eq!(cmd.params_schema()["required"], json!(["scope"]));
 
         let (mut ctx, _dir) = loaded(&reg);

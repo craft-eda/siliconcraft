@@ -171,7 +171,7 @@ params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_
         .with_diagnostics(&["FLP0009", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0049"])
         .with_undoable(true)
         .with_plain_strings(&["tracks[].layer"])
-        .with_facts(&[Fact::Library, Fact::Floorplan], &[], &[])
+        .with_facts(&[Fact::Library, Fact::Floorplan], &[], &[Fact::GlobalRouted])
     }
 
     fn run(&self, ctx: &mut Ctx, p: TracksParams) -> Result<TracksOut, Diagnostic> {

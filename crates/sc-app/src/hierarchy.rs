@@ -86,7 +86,7 @@ command = "design.flatten"
         .with_facts(
             &[Fact::Netlist],
             &[],
-            &[Fact::Placed, Fact::Legal, Fact::Parasitics],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
         )
     }
 

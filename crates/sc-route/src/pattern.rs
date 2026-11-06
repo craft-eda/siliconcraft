@@ -111,6 +111,9 @@ pub struct DpCtx<'a> {
     pub cost: &'a dyn CostModel,
     /// The demand the costs see; `None` for the start costs, which depend on capacity only.
     pub demand: Option<&'a DemandMap>,
+    /// The history per `GCell` and layer (layer by layer in tile order, as the demand), in
+    /// 1/[`crate::cost::UNIT`] per DBU; `None` outside rip-up and reroute.
+    pub history: Option<&'a [u32]>,
     /// The layer of the pins as an index into the routing layers (below 0 under the lowest).
     pub pin_layer: i32,
     /// Whether Z shapes are tried.
@@ -119,13 +122,17 @@ pub struct DpCtx<'a> {
 
 impl DpCtx<'_> {
     /// The multiplier of tile `t` on layer `l`.
-    fn unit(&self, l: usize, t: usize) -> u32 {
+    #[must_use]
+    pub fn unit(&self, l: usize, t: usize) -> u32 {
         #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
         let tile = t as sc_grid::Tile;
         let cap = self.grid.cap();
         let d = self.demand.map_or(0, |m| m.get(l, t));
+        let h = self
+            .history
+            .map_or(0, |h| h[l * self.grid.tiles().len() + t]);
         self.cost
-            .wire_unit(l, cap.tracks(l, tile), cap.along(l, tile), d)
+            .wire_unit(l, cap.tracks(l, tile), cap.along(l, tile), d, h)
     }
 
     /// The wire cost of a leg.
@@ -275,7 +282,7 @@ pub fn merged_legs(grid: &RouteGrid, net: &NetTree<'_>, recs: &[EdgeRec], out: &
 
 /// A straight piece of a route between `GCell` centres: on `layer`, in row `line` (a horizontal
 /// layer) or column `line` (a vertical one), from column (row) `lo` to `hi`, `lo < hi`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GridRun {
     /// The layer.
     pub layer: u8,
@@ -389,10 +396,10 @@ impl NetLengths {
 /// edge of the largest net it measured.
 #[derive(Clone, Debug, Default)]
 pub struct LengthWork {
-    legs: Vec<Leg>,
-    runs: Vec<GridRun>,
+    pub(crate) legs: Vec<Leg>,
+    pub(crate) runs: Vec<GridRun>,
     /// Where a via meets a layer: `(layer, row or column, column or row along the layer)`.
-    splits: Vec<(u8, GIdx, GIdx)>,
+    pub(crate) splits: Vec<(u8, GIdx, GIdx)>,
     lo: Vec<i32>,
     hi: Vec<i32>,
 }
@@ -428,17 +435,6 @@ pub fn net_lengths(
     }
     w.runs.clear();
     w.splits.clear();
-    let top = i32::try_from(nl).unwrap_or(i32::MAX) - 1;
-    let split = |s: &mut Vec<(u8, GIdx, GIdx)>, (c, r): (GIdx, GIdx), lo: i32, hi: i32| {
-        for l in lo.max(0)..=hi.min(top) {
-            let l8 = u8::try_from(l).unwrap_or(u8::MAX);
-            if grid.horizontal(usize::from(l8)) {
-                s.push((l8, r, c));
-            } else {
-                s.push((l8, c, r));
-            }
-        }
-    };
     for (e, r) in net.edges.iter().zip(recs) {
         let (p, q) = (e[0] as usize, e[1] as usize);
         let (ca, cb) = (net.cells[p], net.cells[q]);
@@ -462,22 +458,62 @@ pub fn net_lengths(
         };
         for k in 1..legs {
             let (a, b) = (i32::from(r.layers[k - 1]), i32::from(r.layers[k]));
-            split(&mut w.splits, bend_cell(*r, ca, cb, k), a.min(b), a.max(b));
+            push_splits(
+                grid,
+                &mut w.splits,
+                bend_cell(*r, ca, cb, k),
+                a.min(b),
+                a.max(b),
+            );
         }
     }
     for v in 0..n {
         if w.lo[v] < w.hi[v] {
-            split(&mut w.splits, net.cells[v], w.lo[v], w.hi[v]);
+            push_splits(grid, &mut w.splits, net.cells[v], w.lo[v], w.hi[v]);
         }
     }
-    w.splits.sort_unstable();
-    w.splits.dedup();
-    w.runs.sort_unstable();
+    out.runs = union_runs(grid, &mut w.runs, &mut w.splits, &mut out.grid);
+}
+
+/// Pushes to `s` the place where a via stack from layer `lo` to `hi` (clipped to the routing
+/// layers) in `GCell` `(c, r)` meets each layer: `(layer, row or column, column or row along
+/// the layer)`.
+pub fn push_splits(
+    grid: &RouteGrid,
+    s: &mut Vec<(u8, GIdx, GIdx)>,
+    (c, r): (GIdx, GIdx),
+    lo: i32,
+    hi: i32,
+) {
+    let top = i32::try_from(grid.layers()).unwrap_or(i32::MAX) - 1;
+    for l in lo.max(0)..=hi.min(top) {
+        let l8 = u8::try_from(l).unwrap_or(u8::MAX);
+        if grid.horizontal(usize::from(l8)) {
+            s.push((l8, r, c));
+        } else {
+            s.push((l8, c, r));
+        }
+    }
+}
+
+/// The union of `runs` per layer and row or column: adds its length between `GCell` centres
+/// per layer to `grid_len` and returns its straight runs, each maximal piece split at every
+/// place of `splits` strictly inside it. Sorts both lists.
+pub fn union_runs(
+    grid: &RouteGrid,
+    runs: &mut [GridRun],
+    splits: &mut Vec<(u8, GIdx, GIdx)>,
+    grid_len: &mut [u64],
+) -> u64 {
+    splits.sort_unstable();
+    splits.dedup();
+    runs.sort_unstable();
+    let mut count = 0;
     let mut k = 0;
-    while k < w.runs.len() {
-        let mut cur = w.runs[k];
+    while k < runs.len() {
+        let mut cur = runs[k];
         k += 1;
-        while let Some(r) = w.runs.get(k) {
+        while let Some(r) = runs.get(k) {
             if r.layer != cur.layer || r.line != cur.line || r.lo > cur.hi {
                 break;
             }
@@ -491,15 +527,91 @@ pub fn net_lengths(
                 grid.centre_y(c)
             }
         };
-        out.grid[usize::from(cur.layer)] += (along(cur.hi) - along(cur.lo)).unsigned_abs();
-        let first = w
-            .splits
-            .partition_point(|&s| s <= (cur.layer, cur.line, cur.lo));
-        let last = w
-            .splits
-            .partition_point(|&s| s < (cur.layer, cur.line, cur.hi));
-        out.runs += 1 + last.saturating_sub(first) as u64;
+        grid_len[usize::from(cur.layer)] += (along(cur.hi) - along(cur.lo)).unsigned_abs();
+        let first = splits.partition_point(|&s| s <= (cur.layer, cur.line, cur.lo));
+        let last = splits.partition_point(|&s| s < (cur.layer, cur.line, cur.hi));
+        count += 1 + last.saturating_sub(first) as u64;
     }
+    count
+}
+
+/// The route of a pattern-routed net as `GCell` wires and vias, the form of a maze route: the
+/// pieces of [`grid_runs`] merged per layer and row or column into `runs`, and into `vias` one
+/// via per layer crossed at each bend and in the stack at each tree node, between routing
+/// layers only (the levels from the pin layer up to the lowest routing layer are left out).
+/// Both sorted, without repeats.
+pub fn pattern_wires(
+    grid: &RouteGrid,
+    net: &NetTree<'_>,
+    recs: &[EdgeRec],
+    pin_layer: i32,
+    runs: &mut Vec<GridRun>,
+    vias: &mut Vec<crate::maze::GVia>,
+) {
+    runs.clear();
+    vias.clear();
+    let n = net.nodes.len();
+    let mut lo = vec![i32::MAX; n];
+    let mut hi = vec![i32::MIN; n];
+    for k in 0..net.pins.min(n) {
+        lo[k] = pin_layer;
+        hi[k] = pin_layer;
+    }
+    let stack = |vias: &mut Vec<crate::maze::GVia>, (x, y): (GIdx, GIdx), a: i32, b: i32| {
+        for l in a.max(0)..b {
+            vias.push(crate::maze::GVia {
+                layer: u8::try_from(l).unwrap_or(u8::MAX),
+                x,
+                y,
+            });
+        }
+    };
+    for (e, r) in net.edges.iter().zip(recs) {
+        let (p, q) = (e[0] as usize, e[1] as usize);
+        let (ca, cb) = (net.cells[p], net.cells[q]);
+        let (rs, m) = grid_runs(grid, r, ca, cb);
+        runs.extend_from_slice(&rs[..m]);
+        for (v, l) in [(p, r.first()), (q, r.last())] {
+            lo[v] = lo[v].min(i32::from(l));
+            hi[v] = hi[v].max(i32::from(l));
+        }
+        let legs = match r.kind {
+            L_HV | L_VH => 2,
+            Z_HVH | Z_VHV => 3,
+            _ => 1,
+        };
+        for k in 1..legs {
+            let (a, b) = (i32::from(r.layers[k - 1]), i32::from(r.layers[k]));
+            stack(vias, bend_cell(*r, ca, cb, k), a.min(b), a.max(b));
+        }
+    }
+    for v in 0..n {
+        if lo[v] < hi[v] {
+            stack(vias, net.cells[v], lo[v], hi[v]);
+        }
+    }
+    merge_runs(runs);
+    vias.sort_unstable();
+    vias.dedup();
+}
+
+/// Sorts `runs` and merges the pieces on one layer and row or column that overlap or touch.
+pub fn merge_runs(runs: &mut Vec<GridRun>) {
+    runs.sort_unstable();
+    let mut w = 0;
+    for k in 0..runs.len() {
+        let r = runs[k];
+        if w > 0 {
+            let last = &mut runs[w - 1];
+            if last.layer == r.layer && last.line == r.line && r.lo <= last.hi {
+                last.hi = last.hi.max(r.hi);
+                continue;
+            }
+        }
+        runs[w] = r;
+        w += 1;
+    }
+    runs.truncate(w);
 }
 
 /// The vias of a routed net: one per layer crossed at each bend, and at each node a stack from

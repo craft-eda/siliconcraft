@@ -620,7 +620,7 @@ params = {}
         .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
-        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics, Fact::GlobalRouted])
     }
 
     fn run(&self, ctx: &mut Ctx, p: PdnParams) -> Result<PdnOut, Diagnostic> {
@@ -931,7 +931,7 @@ params = { use = "stripe" }
         .with_diagnostics(&["FLP0025", "FLP0031", "FLP0039", "FLP0041"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
-        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics, Fact::GlobalRouted])
     }
 
     fn run(&self, ctx: &mut Ctx, p: PdnRemoveParams) -> Result<PdnRemoveOut, Diagnostic> {

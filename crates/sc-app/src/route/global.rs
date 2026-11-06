@@ -1,0 +1,248 @@
+//! `route.global`: the routing estimate, then 3D maze rip-up and reroute under negotiated
+//! congestion, stored as the `groute` extension.
+
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
+use sc_kernel::Ctx;
+use sc_route::{RouteGlobalKnobs, RouteMazeKnobs, Stop};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use super::estimate::{
+    Prepared, RouteEstimateParams, RouteEstimated, model_view, prepare, summarize,
+};
+use super::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(RouteGlobalCmd));
+}
+
+/// One iteration of rip-up and reroute (0: the estimate).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GlobalIteration {
+    /// The iteration.
+    pub iteration: u32,
+    /// The demand above the free track length, summed over the grid cells and layers, in um.
+    pub overflow_um: f64,
+    /// The grid cell and layer pairs with overflow.
+    pub overflow_gcell_layers: u64,
+    /// The demand of all grid cells and layers in um.
+    pub demand_um: f64,
+    /// The via levels.
+    pub vias: u64,
+    /// The nets routed by maze in the iteration.
+    pub rerouted: u64,
+    /// The nodes the maze searches took from their queues.
+    pub maze_pops: u64,
+}
+
+/// The output of `route.global`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RouteGlobalOut {
+    /// The final routes, in the form of `route.estimate`.
+    #[serde(flatten)]
+    pub routes: RouteEstimated,
+    /// `clean` (no overflow left), `patience` (no better state within
+    /// `route.global.patience` iterations) or `bound` (`route.global.iterations` reached).
+    pub stop: String,
+    /// The iteration whose state is kept (0: the estimate).
+    pub kept_iteration: u32,
+    /// The nets whose final route is a maze route.
+    pub nets_maze: u64,
+    /// The estimate and every iteration.
+    pub iterations: Vec<GlobalIteration>,
+}
+
+struct RouteGlobalCmd;
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "lengths and counts for reporting"
+)]
+fn um(v: f64, dbu: u32) -> f64 {
+    v / f64::from(dbu)
+}
+
+/// The stored route of every net of `prep` with at least two pins.
+fn stored(prep: &Prepared) -> Groute {
+    let r = &prep.router;
+    let g = r.grid();
+    let [ax, ay] = g.tiles().axis();
+    let mut out = Groute::new(GrouteGrid {
+        xs: ax.edges().to_vec(),
+        ys: ay.edges().to_vec(),
+        layers: prep
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(l, x)| GrouteLayer {
+                name: x.name.clone(),
+                horizontal: g.horizontal(l),
+            })
+            .collect(),
+        pin_layer: r.pin_layer(),
+    });
+    let (mut runs, mut vias, mut pins) = (Vec::new(), Vec::new(), Vec::new());
+    let mut wires: Vec<GWire> = Vec::new();
+    let mut vrows: Vec<GViaRow> = Vec::new();
+    for net in 0..r.net_count() {
+        r.pin_cells(net, &mut pins);
+        if pins.len() < 2 {
+            continue;
+        }
+        pins.sort_unstable();
+        pins.dedup();
+        r.wires(net, &mut runs, &mut vias);
+        wires.clear();
+        wires.extend(runs.iter().map(|w| (w.layer, w.line, w.lo, w.hi)));
+        vrows.clear();
+        vrows.extend(vias.iter().map(|v| (v.layer, v.x, v.y)));
+        out.push(
+            u32::try_from(net).unwrap_or(u32::MAX),
+            &wires,
+            &vrows,
+            &pins,
+        );
+    }
+    out
+}
+
+impl Command<Ctx> for RouteGlobalCmd {
+    type Params = RouteEstimateParams;
+    type Output = RouteGlobalOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "route.global",
+            "Global routing: the estimate, then maze rip-up and reroute under negotiated congestion",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["route.estimate", "route.global", "route.maze", "timing"],
+            &[],
+        )
+        .with_outputs(&["map_out", "nets_out"])
+        .with_plain_strings(&["min_layer", "max_layer"])
+        .with_description(
+            "Routes every net on the grid of `route.estimate` (square GCells of `tile_um` microns over the routing layers from `min_layer` to `max_layer`) and stores the result in the design. It starts from the routes of the estimate: Steiner trees, pattern routes with layers by dynamic programming and one pattern rip-up pass (see `route.estimate` and its knobs).\n\n\
+            Then each iteration rips up every net whose route crosses a GCell whose demand on a layer is above its free track length and routes it again by A* search over the GCells and layers of a box around its pins (`route.global.margin`, grown by `route.global.margin_growth` per earlier maze route of the net, at most `route.maze.max_nodes` nodes), one pin at a time from the tree built so far. A wire costs its base cost (the logistic cost of the estimate) plus the history of its GCell, times a present factor that grows with the overuse of the GCell: the negotiated congestion of PathFinder. After each iteration the history of every overflowed GCell grows by `route.global.history_step` per track of overflow, and the present factor of the next iteration is `route.global.present_start` times `route.global.present_growth` to the iteration count. Nets go in order of their box size in batches of nets whose boxes do not meet, so the result is the same at any thread count.\n\n\
+            It stops when no overflow is left, after `route.global.patience` iterations without a better state, or after `route.global.iterations`, and keeps the best state seen (least overflow, then least largest overflow, then least wire plus vias at the via cost of the estimate). Overflow left is the warning `RTE0009`; the schedule in use is the note `RTE0011`; nets too large for one search keep their pattern route (note `RTE0010`).\n\n\
+            The output has the fields of `route.estimate` for the final routes, the iteration kept and why it stopped, and per iteration the overflow, demand, vias and nets rerouted. Maze routes run from GCell centre to GCell centre, so their wire length per layer is their length between GCell centres. The metrics are those of `route.estimate` under `route.global.` and, per iteration, `route.global.iter.overflow_um`, `route.global.iter.demand_um`, `route.global.iter.vias` and `route.global.iter.rerouted`. The routes are stored as the `groute` extension and the command provides `global_routed`; `io.write_guides` writes them as route guides.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Global routing of a placed DEF on GCells of 6.9 um over met1 to met5",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "place"
+command = "io.read_placed_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+
+[[step]]
+path = "route"
+command = "route.global"
+params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
+"#,
+            ),
+        ]})
+        .with_see_also(&["route.estimate", "io.write_guides"])
+        .with_diagnostics(&[
+            "GRD0001", "GRD0002", "GRD0003", "GRD0004", "GRD0005", "GRD0006", "GRD0011",
+            "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "GRD0017", "RTE0001",
+            "RTE0002", "RTE0003", "RTE0004", "RTE0005", "RTE0007", "RTE0009", "RTE0010",
+            "RTE0011", "PLC0001", "IO0002",
+        ])
+        .with_undoable(true)
+        .with_summary(&["route.global.wirelength_um", "route.global.overflow_um"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
+            &[Fact::GlobalRouted],
+            &[],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: RouteEstimateParams) -> Result<RouteGlobalOut, Diagnostic> {
+        let gk = RouteGlobalKnobs::from_values(&ctx.env.knobs)?;
+        let mk = RouteMazeKnobs::from_values(&ctx.env.knobs)?;
+        let snap = ctx.db.snapshot();
+        let mut prep = prepare(ctx, &snap, &p, Some((gk, mk)))?;
+        let note = prep.router.negotiation_settings().note();
+        ctx.env.emit(note);
+        let rep = {
+            let view = model_view(&prep.model);
+            prep.router.route(&view, &ctx.env.job)?
+        };
+        let routes = summarize(ctx, "route.global", &prep, &snap.design, &p)?;
+        let dbu = prep.dbu;
+        for d in rep.diagnostics() {
+            ctx.env.emit(d);
+        }
+        let frac = f64::from(1_u32 << sc_grid::capacity::TRACK_FRAC_BITS);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "lengths and counts for reporting"
+        )]
+        let iterations: Vec<GlobalIteration> = rep
+            .iterations
+            .iter()
+            .map(|s| GlobalIteration {
+                iteration: s.iteration,
+                overflow_um: um(s.overflow as f64 / frac, dbu),
+                overflow_gcell_layers: s.overflowed,
+                demand_um: um(s.demand as f64, dbu),
+                vias: s.vias,
+                rerouted: s.rerouted,
+                maze_pops: s.maze.pops,
+            })
+            .collect();
+        for it in &iterations {
+            let k = Some(it.iteration);
+            let ev = &mut ctx.env.events;
+            ev.metric(k, "route.global.iter.overflow_um", it.overflow_um);
+            ev.metric(k, "route.global.iter.demand_um", it.demand_um);
+            #[allow(clippy::cast_precision_loss, reason = "counts")]
+            {
+                ev.metric(k, "route.global.iter.vias", it.vias as f64);
+                ev.metric(k, "route.global.iter.rerouted", it.rerouted as f64);
+            }
+        }
+        let nets_maze = prep.router.maze_nets().len() as u64;
+        #[allow(clippy::cast_precision_loss, reason = "counts")]
+        {
+            let ev = &mut ctx.env.events;
+            ev.metric(None, "route.global.iterations", f64::from(rep.runs()));
+            ev.metric(None, "route.global.kept_iteration", f64::from(rep.best));
+            ev.metric(None, "route.global.maze_nets", nets_maze as f64);
+            let saturated: u64 = rep.iterations.iter().map(|s| s.maze.saturated).sum();
+            ev.metric(None, "route.global.saturated", saturated as f64);
+        }
+        let value = stored(&prep);
+        debug_assert_eq!(value.validate(), Ok(()));
+        let mut t = ctx.db.begin();
+        if let Err(e) = t.set_extension(Arc::new(value)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("route.global");
+        Ok(RouteGlobalOut {
+            routes,
+            stop: match rep.stop {
+                Stop::Clean => "clean",
+                Stop::Patience => "patience",
+                Stop::Bound => "bound",
+            }
+            .to_owned(),
+            kept_iteration: rep.best,
+            nets_maze,
+            iterations,
+        })
+    }
+}

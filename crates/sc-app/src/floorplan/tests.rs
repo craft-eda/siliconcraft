@@ -88,7 +88,15 @@ fn floorplan_init_contract() {
     let m = reg.command("floorplan.init").unwrap().meta();
     assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
     assert_eq!(m.provides, [Fact::Floorplan]);
-    assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
+    assert_eq!(
+        m.invalidates,
+        [
+            Fact::Placed,
+            Fact::Legal,
+            Fact::Parasitics,
+            Fact::GlobalRouted
+        ]
+    );
     assert_eq!(
         m.plain_strings,
         [
