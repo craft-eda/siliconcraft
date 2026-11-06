@@ -182,12 +182,23 @@ pub struct Pin {
     pub use_: Option<NetUse>,
     /// `+ SPECIAL`.
     pub special: bool,
-    /// The one `LAYER` shape: layer and the two corners, relative to the placement point of the
-    /// pin. A DEF 6.0 pin writes an absolute shape and no point; the reader places such a pin
-    /// at the lower left corner of its shape with orientation `N` and makes the shape relative.
-    pub layer: Option<(Spanned<String>, Pt, Pt)>,
+    /// The ports, in file order. The shapes and status written before the first `+ PORT`, or
+    /// in a pin without `+ PORT`, are the first port. A pin without shapes and status has none.
+    pub ports: Vec<PinPort>,
+}
+
+/// One port of a pin in `PINS` (LEF/DEF 6.0 pp. 585 and 586): its shapes and its status.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PinPort {
+    /// The `LAYER` shapes in file order: layer and the two corners, relative to the placement
+    /// point of the port. A DEF 6.0 port writes absolute shapes and no point; the reader places
+    /// such a port at the lower left corner of the bounding box of its shapes with orientation
+    /// `N` and makes the shapes relative.
+    pub shapes: Vec<(Spanned<String>, Pt, Pt)>,
     /// `PLACED`, `FIXED` or `COVER`.
     pub place: Placement,
+    /// The `+ PORT` keyword, or the first clause of an implicit first port.
+    pub span: Span,
 }
 
 /// A connection of a net.

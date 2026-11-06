@@ -73,6 +73,13 @@ pub const SKY130_FLAT_V: &str = include_str!("../testdata/verilog/sky130_flat.v"
 /// tracks on `met1` and `met2`.
 pub const SKY130_FLAT_DEF: &str = include_str!("../testdata/def/sky130_flat.def");
 
+/// The pins of an OpenROAD-flow-scripts DEF in their written form: `VDD` and `VSS` with three
+/// `met5` shapes each in one `+ PORT`, two signal pins with one shape, two rows and two
+/// components. A trimmed excerpt, copied unchanged otherwise, of `3_2_place_iop.odb` of the
+/// design `serial_link` on the platform `sky130hd` of OpenROAD-flow-scripts, written by its
+/// `write_def` command; the comment at the top of the file records the same.
+pub const ORFS_PINS_DEF: &str = include_str!("../testdata/def/orfs_pins.def");
+
 /// A small LEF 6.0 library of sky130-like layers and one cell that uses the 6.0 additions:
 /// the `PORTOBS` and `SITE` property types, a site property, a layer manufacturing grid, shape
 /// and via properties, the `REAL`, `ABSTRACT` and `NOROUTE` obstruction kinds, `OBSSPACING`

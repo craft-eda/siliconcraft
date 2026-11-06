@@ -15,8 +15,8 @@ use sc_core::names::NameLookup;
 use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 
 use crate::codes::{
-    DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0209, DEF0210,
-    DEF0211, DEF0212, DEF0215, DEF0216, DEF0220, DEF0221,
+    DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0210, DEF0211,
+    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221,
 };
 use crate::def::{Version, constructs};
 
@@ -280,11 +280,14 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
 ///
 /// The round trip is: for a design that the loader built in build mode, writing it as 5.8,
 /// reading the text and loading it in build mode gives a design that is `content_eq` to the
-/// original. This holds for 6.0 too when every placed I/O pin has orientation `N` and a shape
-/// that starts at (0, 0), and every unplaced I/O pin has no shape. DEF 6.0 gives a pin by its
-/// absolute shape and has no point or orientation, so the reader places a pin at the lower
-/// left corner of its shape with orientation `N`; another pin keeps its absolute shape but not
-/// the split into point, orientation and relative shape.
+/// original. The I/O pins of a port are written as DEF ports (`+ PORT`) when there are
+/// several: a run of I/O pins with one status, point and orientation is one port with a
+/// `LAYER` shape per I/O pin, and the reader makes one I/O pin per shape again. This holds for
+/// 6.0 too when every placed run has orientation `N` and shapes whose lower left corner is
+/// (0, 0), and every unplaced I/O pin has no shape. DEF 6.0 gives a pin by its absolute shapes
+/// and has no point or orientation, so the reader places a port at the lower left corner of
+/// its shapes with orientation `N`; another port keeps its absolute shapes but not the split
+/// into point, orientation and relative shapes.
 ///
 /// What the text does not carry is reported as folded notes in [`Written::notes`], each code
 /// with a count: a constant net without connections (`DEF0211`), bus declarations
@@ -308,7 +311,7 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
 /// cannot be written, `DEF0205` for a pin or port on a constant net, `DEF0206` for content
 /// DEF cannot express, `DEF0207` for a design without a top module or library set (an empty library set has 0
 /// database units per micron), `DEF0208`
-/// for two objects of one kind with one name, `DEF0209` for several I/O pins on a port,
+/// for two objects of one kind with one name,
 /// `DEF0210` for tables that disagree, `DEF0217` for a regular wire whose width DEF 5.8
 /// cannot write, `DEF0218` for a route row with no form in the version and `DEF0219` for a
 /// path of zero length.
@@ -620,14 +623,12 @@ impl Writer<'_> {
             };
             let mut line = format!(" - {pname} + NET {} + DIRECTION {dir}", self.net_name(net)?);
             let ios = self.d.io_pins_of(port);
-            if ios.len() > 1 {
-                return fail(
-                    DEF0209,
-                    format!("port `{pname}` has {} I/O pins, DEF has one", ios.len()),
-                );
-            }
-            if let Some(&io) = ios.first() {
-                line.push_str(&self.io_pin(io, &pname)?);
+            let groups = self.pin_ports(&ios);
+            for group in &groups {
+                if groups.len() > 1 {
+                    line.push_str(" + PORT");
+                }
+                line.push_str(&self.io_pin(group, &pname)?);
             }
             line.push_str(" ;");
             out.push(line);
@@ -635,20 +636,52 @@ impl Writer<'_> {
         Ok(out)
     }
 
-    /// The `LAYER` and status of an I/O pin.
-    fn io_pin(&mut self, io: IoPinId, pname: &str) -> R<String> {
+    /// The I/O pins of a port split into DEF ports (LEF/DEF 6.0 p586): a run of I/O pins in ID
+    /// order with shapes and one status, point and orientation is one port with several
+    /// `LAYER` shapes; an I/O pin without a shape is a port of its own. The reader makes one
+    /// I/O pin per shape of each port, in this order.
+    fn pin_ports(&self, ios: &[IoPinId]) -> Vec<Vec<IoPinId>> {
+        let t = &self.d.io_pins;
+        let key = |io: IoPinId| {
+            let row = io.raw();
+            (*t.status.get(row), *t.at.get(row), *t.orient.get(row))
+        };
+        let mut groups: Vec<Vec<IoPinId>> = Vec::new();
+        for &io in ios {
+            let shaped = t.layer_of(io).is_some();
+            match groups.last_mut() {
+                Some(g)
+                    if shaped
+                        && g.last()
+                            .is_some_and(|&p| t.layer_of(p).is_some() && key(p) == key(io)) =>
+                {
+                    g.push(io);
+                }
+                _ => groups.push(vec![io]),
+            }
+        }
+        groups
+    }
+
+    /// The `LAYER` shapes and the status of one DEF port: I/O pins that share a status, point
+    /// and orientation, from [`Writer::pin_ports`].
+    fn io_pin(&mut self, ios: &[IoPinId], pname: &str) -> R<String> {
         let table = &self.d.io_pins;
-        let row = io.raw();
-        let (status, at, orientation, shape) = (
+        let Some(&first) = ios.first() else {
+            return Ok(String::new());
+        };
+        let row = first.raw();
+        let (status, at, orientation) = (
             *table.status.get(row),
             *table.at.get(row),
             *table.orient.get(row),
-            *table.shape.get(row),
         );
-        let layer = table.layer_of(io);
         let mut out = String::new();
         if status == PlaceStatus::Unplaced {
-            if let Some(l) = layer {
+            for &io in ios {
+                let Some(l) = table.layer_of(io) else {
+                    continue;
+                };
                 if self.six {
                     self.notes.add(
                         DEF0216,
@@ -657,62 +690,71 @@ impl Writer<'_> {
                     );
                 } else {
                     let name = self.layer_name(l.raw(), "an I/O pin", Pos::Plain)?;
+                    let shape = *table.shape.get(io.raw());
                     let _ = write!(out, " + LAYER {name} {}", rect_text(shape));
                 }
             }
             return Ok(out);
         }
-        let Some(l) = layer else {
-            return fail(
-                DEF0206,
-                format!(
-                    "pin `{pname}` is placed and has no layer shape; DEF gives the location of a pin with its shape (LEF/DEF 5.8 p591)"
-                ),
-            );
-        };
-        let name = self.layer_name(l.raw(), "an I/O pin", Pos::Plain)?;
         let word = if status == PlaceStatus::Fixed {
             "FIXED"
         } else {
             "PLACED"
         };
+        let mut lo: Option<Point> = None;
+        for &io in ios {
+            let Some(l) = table.layer_of(io) else {
+                return fail(
+                    DEF0206,
+                    format!(
+                        "pin `{pname}` is placed and has no layer shape; DEF gives the location of a pin with its shape (LEF/DEF 5.8 p591)"
+                    ),
+                );
+            };
+            let name = self.layer_name(l.raw(), "an I/O pin", Pos::Plain)?;
+            let shape = *table.shape.get(io.raw());
+            if !self.six {
+                let _ = write!(out, " + LAYER {name} {}", rect_text(shape));
+                continue;
+            }
+            lo = Some(lo.map_or(shape.lo, |p| Point {
+                x: p.x.min(shape.lo.x),
+                y: p.y.min(shape.lo.y),
+            }));
+            let abs = rotate(shape, orientation).and_then(|r| {
+                let add = |lhs: i32, rhs: i32| lhs.checked_add(rhs);
+                Some(Rect {
+                    lo: Point {
+                        x: add(r.lo.x, at.x)?,
+                        y: add(r.lo.y, at.y)?,
+                    },
+                    hi: Point {
+                        x: add(r.hi.x, at.x)?,
+                        y: add(r.hi.y, at.y)?,
+                    },
+                })
+            });
+            let Some(abs) = abs else {
+                return fail(
+                    DEF0206,
+                    format!("the shape of pin `{pname}` does not fit 32 bits"),
+                );
+            };
+            let _ = write!(out, " + LAYER {name} {}", rect_text(abs));
+        }
         if !self.six {
-            let _ = write!(
-                out,
-                " + LAYER {name} {} + {word} {} {}",
-                rect_text(shape),
-                corner(at),
-                orient(orientation)
-            );
+            let _ = write!(out, " + {word} {} {}", corner(at), orient(orientation));
             return Ok(out);
         }
-        if orientation != Orient::N || shape.lo != HOME.0 {
+        // The reader places a DEF 6.0 port at the lower left corner of its shapes.
+        if orientation != Orient::N || lo != Some(HOME.0) {
             self.notes.add(
                 DEF0215,
                 1,
                 "a DEF 6.0 pin keeps the absolute shape only, not the point, the orientation and the relative shape",
             );
         }
-        let abs = rotate(shape, orientation).and_then(|r| {
-            let add = |lhs: i32, rhs: i32| lhs.checked_add(rhs);
-            Some(Rect {
-                lo: Point {
-                    x: add(r.lo.x, at.x)?,
-                    y: add(r.lo.y, at.y)?,
-                },
-                hi: Point {
-                    x: add(r.hi.x, at.x)?,
-                    y: add(r.hi.y, at.y)?,
-                },
-            })
-        });
-        let Some(abs) = abs else {
-            return fail(
-                DEF0206,
-                format!("the shape of pin `{pname}` does not fit 32 bits"),
-            );
-        };
-        let _ = write!(out, " + LAYER {name} {} + {word}", rect_text(abs));
+        let _ = write!(out, " + {word}");
         Ok(out)
     }
 
@@ -961,12 +1003,15 @@ COMPONENTS 12 ;
  - o5 FILL + PLACED ( 0 600 ) FW ;
  - o6 FILL + FIXED ( 0 700 ) W ;
 END COMPONENTS
-PINS 5 ;
+PINS 6 ;
  - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;
  - y + NET n2 + DIRECTION OUTPUT + LAYER M2 ( 0 0 ) ( 100 100 ) + FIXED ( 900 9900 ) S ;
  - b[0] + NET d[0] + DIRECTION INOUT + LAYER M1 ( 0 0 ) ( 60 60 ) + COVER ( 100 100 ) E ;
  - c + NET n3 + DIRECTION INPUT ;
  - e + NET n4 + DIRECTION FEEDTHRU + LAYER M1 ( 0 0 ) ( 40 40 ) ;
+ - m + NET n3 + DIRECTION INPUT
+   + PORT + LAYER M1 ( -10 0 ) ( 10 10 ) + LAYER M2 ( 5 5 ) ( 20 20 ) + FIXED ( 300 300 ) N
+   + PORT + LAYER M1 ( 0 0 ) ( 10 10 ) + PLACED ( 600 600 ) S ;
 END PINS
 SPECIALNETS 1 ;
  - n5 + ROUTED M1 200 + SHAPE STRIPE ( 0 100 ) ( 2000 100 ) VGEN NEW M2 200 ( 2000 100 50 ) ( 2000 900 )
@@ -1012,14 +1057,15 @@ END DESIGN
     /// `RICH` with pins that DEF 6.0 keeps exactly: placed pins are upright with a shape that
     /// starts at the origin, and unplaced pins have no shape.
     fn upright() -> String {
-        let a = RICH.find("PINS 5 ;").unwrap();
+        let a = RICH.find("PINS 6 ;").unwrap();
         let b = RICH.find("END PINS\n").unwrap();
-        let pins = "PINS 5 ;
+        let pins = "PINS 6 ;
  - a + NET n1 + DIRECTION INPUT + LAYER M2 ( 0 0 ) ( 50 100 ) + PLACED ( 500 0 ) N ;
  - y + NET n2 + DIRECTION OUTPUT + LAYER M2 ( 0 0 ) ( 100 100 ) + FIXED ( 900 9900 ) N ;
  - b[0] + NET d[0] + DIRECTION INOUT + LAYER M1 ( 0 0 ) ( 60 60 ) + FIXED ( 100 100 ) N ;
  - c + NET n3 + DIRECTION INPUT ;
  - e + NET n4 + DIRECTION INOUT ;
+ - m + NET n3 + DIRECTION INPUT + PORT + LAYER M1 ( 0 10 ) ( 10 20 ) + LAYER M2 ( 5 0 ) ( 20 20 ) + FIXED ( 300 300 ) N + PORT + LAYER M1 ( 0 0 ) ( 10 10 ) + PLACED ( 600 600 ) N ;
 ";
         format!("{}{pins}{}", &RICH[..a], &RICH[b..])
     }
@@ -1121,7 +1167,8 @@ END DESIGN
         assert_eq!(d.blockages.len(), 6);
         assert_eq!(d.regions.len(), 3);
         assert_eq!(d.groups.len(), 4);
-        assert_eq!(d.io_pins.len(), 5);
+        // Pin `m` has two ports, with two shapes and one: one I/O pin per shape.
+        assert_eq!(d.io_pins.len(), 8);
         assert_eq!(output(&db, Version::V5_8).notes.len(), 0);
     }
 
@@ -1252,6 +1299,91 @@ END DESIGN
                 assert_eq!(abs(&a), abs(&b), "pin {i}");
             }
         }
+    }
+
+    /// The I/O pins of each port, in ID order: layer, shape, point, orientation and status.
+    #[allow(clippy::type_complexity, reason = "a test view of the table")]
+    fn io_pins_by_port(db: &Db) -> Vec<Vec<(Option<u32>, Rect, Point, Orient, PlaceStatus)>> {
+        let d = design(db);
+        (0..d.ports.len())
+            .map(|p| {
+                d.io_pins_of(PortId::new(p))
+                    .into_iter()
+                    .map(|io| {
+                        let r = io.raw();
+                        (
+                            d.io_pins.layer_of(io).map(sc_core::id::LayerId::raw),
+                            *d.io_pins.shape.get(r),
+                            *d.io_pins.at.get(r),
+                            *d.io_pins.orient.get(r),
+                            *d.io_pins.status.get(r),
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn several_io_pins_of_a_port_are_written_as_ports() {
+        let db = build(RICH);
+        let text = written(&db, Version::V5_8);
+        assert!(
+            text.contains(
+                " - m + NET n3 + DIRECTION INPUT + PORT + LAYER M1 ( -20 0 ) ( 20 20 ) + LAYER M2 ( 10 10 ) ( 40 40 ) + FIXED ( 600 600 ) N + PORT + LAYER M1 ( 0 0 ) ( 20 20 ) + PLACED ( 1200 1200 ) S ;"
+            ),
+            "{text}"
+        );
+        // A pin of one port is written without `+ PORT`.
+        assert!(
+            text.contains(" - a + NET n1 + DIRECTION INPUT + LAYER M2"),
+            "{text}"
+        );
+        // DEF 6.0: absolute shapes, the bare status after them.
+        let six = written(&build(&upright()), Version::V6_0);
+        assert!(
+            six.contains(
+                " - m + NET n3 + DIRECTION INPUT + PORT + LAYER M1 ( 600 620 ) ( 620 640 ) + LAYER M2 ( 610 600 ) ( 640 640 ) + FIXED + PORT + LAYER M1 ( 1200 1200 ) ( 1220 1220 ) + PLACED ;"
+            ),
+            "{six}"
+        );
+        // A second I/O pin without a shape, unplaced, is a port of its own: an empty one.
+        let mut db = build(RICH);
+        let mut txn = db.begin();
+        txn.add_io_pin(PortId::new(0)).unwrap();
+        let _ = txn.commit("edit");
+        let (text, db2) = round(&db, Version::V5_8);
+        assert!(
+            text.contains(
+                " - a + NET n1 + DIRECTION INPUT + PORT + LAYER M2 ( -100 0 ) ( 100 200 ) + PLACED ( 1000 0 ) N + PORT ;"
+            ),
+            "{text}"
+        );
+        // The I/O pin added last comes back in the order of its port, so the IDs differ.
+        assert_eq!(io_pins_by_port(&db), io_pins_by_port(&db2), "{text}");
+        assert_eq!(io_pins_by_port(&db)[0].len(), 2);
+        // Two I/O pins with shapes, one status and one point are one DEF port, and read back
+        // as the same two I/O pins.
+        let mut db = build(RICH);
+        let mut txn = db.begin();
+        let io = txn.add_io_pin(PortId::new(0)).unwrap();
+        let m1 = txn.design().libs.as_ref().unwrap().layer("M1").unwrap();
+        let r = Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 7, y: 7 },
+        };
+        txn.set_io_pin_shape(io, Some(m1), r).unwrap();
+        txn.place_io_pin(io, Point { x: 1000, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let _ = txn.commit("edit");
+        let (text, db2) = round(&db, Version::V5_8);
+        assert!(
+            text.contains(
+                " - a + NET n1 + DIRECTION INPUT + LAYER M2 ( -100 0 ) ( 100 200 ) + LAYER M1 ( 0 0 ) ( 7 7 ) + PLACED ( 1000 0 ) N ;"
+            ),
+            "{text}"
+        );
+        assert_eq!(io_pins_by_port(&db), io_pins_by_port(&db2), "{text}");
     }
 
     #[test]
@@ -1438,11 +1570,6 @@ END DESIGN
             t.add_region("empty", RegionKind::Fence);
         });
         assert_eq!(code(&d, Version::V5_8), DEF0206);
-        // A second I/O pin on a port.
-        let d = edit(&|t| {
-            t.add_io_pin(PortId::new(0)).unwrap();
-        });
-        assert_eq!(code(&d, Version::V5_8), DEF0209);
         // A placed pin without a shape has no DEF form, in either version.
         let d = edit(&|t| {
             t.place_io_pin(

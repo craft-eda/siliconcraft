@@ -237,8 +237,6 @@ pub const DEF0206: Code = Code::error("DEF0206");
 pub const DEF0207: Code = Code::error("DEF0207");
 /// Two objects of one kind that share a name (error).
 pub const DEF0208: Code = Code::error("DEF0208");
-/// Content that this writer does not write (error).
-pub const DEF0209: Code = Code::error("DEF0209");
 /// A design whose tables disagree with each other (error).
 pub const DEF0210: Code = Code::error("DEF0210");
 /// A constant net without connections is not written (note, folded).
@@ -704,7 +702,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "DEF construct not supported",
         explanation: "The DEF file uses a construct of the published references that the reader \
                       cannot represent without losing connectivity or placement, such as a polygon \
-                      die area, a pin with several ports or a blockage that moves with a \
+                      die area, a polygon pin shape or a blockage that moves with a \
                       component. The message names the construct and its context. Rewrite the \
                       construct in a supported form. Severity: error.",
     },
@@ -1069,11 +1067,6 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0208,
         summary: "two objects share a name",
         explanation: "Two objects of one kind (rows, components, ports, nets, regions or groups) have the same name, so the DEF reader would reject the text. The message names the kind and the name. Severity: error.",
-    },
-    CodeInfo {
-        code: DEF0209,
-        summary: "content this writer does not write",
-        explanation: "The design has a port with more than one I/O pin, which the DEF writer does not write. The message names the port. Severity: error.",
     },
     CodeInfo {
         code: DEF0210,
@@ -1839,6 +1832,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 200);
+        assert_eq!(CODES.len(), 199);
     }
 }

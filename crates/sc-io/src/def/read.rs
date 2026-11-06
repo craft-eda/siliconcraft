@@ -19,7 +19,7 @@ use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
 use crate::def::model::{
     Blockage, Component, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir,
-    Group, NameBit, Net, NetConn, NetUse, Pin, Placement, Pt, Region, Row, Tracks,
+    Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row, Tracks,
 };
 use crate::def::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, check_len, num};
@@ -385,10 +385,27 @@ struct PinParts {
     dir: Option<DefDir>,
     use_: Option<NetUse>,
     special: bool,
-    layer: Option<(Spanned<String>, Pt, Pt)>,
+    ports: Vec<PortParts>,
+}
+
+/// The parts of one port of a pin while its option groups are read.
+struct PortParts {
+    shapes: Vec<(Spanned<String>, Pt, Pt)>,
     place: Option<Placement>,
-    /// The placement status had no point (DEF 6.0): the shape is absolute.
+    /// The placement status had no point (DEF 6.0): the shapes are absolute.
     pointless: bool,
+    span: Span,
+}
+
+impl PortParts {
+    fn new(span: Span) -> Self {
+        Self {
+            shapes: Vec::new(),
+            place: None,
+            pointless: false,
+            span,
+        }
+    }
 }
 
 /// The parts of a blockage while its option groups are read.
@@ -1302,27 +1319,19 @@ impl<'a> Reader<'a> {
         let name = self.entry(name);
         let mut parts = PinParts::default();
         let mut failed = name.is_none();
-        let mut port_seen = false;
-        let mut extra_port = false;
         for g in &groups {
             let kw = self.kw(rest[g.start]);
             let gspan = group_span(rest, g);
             let ctx: &'static str = match kw.as_str() {
-                "PORT" if port_seen => {
-                    extra_port = true;
-                    "PINS PORT"
-                }
-                "PORT" => {
-                    port_seen = true;
-                    "PINS"
-                }
-                // The shapes of a rejected port are not read.
-                "LAYER" | "POLYGON" | "VIA" | "PLACED" | "FIXED" | "COVER" if extra_port => {
-                    continue;
-                }
-                "LAYER" | "POLYGON" | "VIA" | "PLACED" | "FIXED" | "COVER" => "PINS PORT",
+                // The first `PORT` is a clause of the pin, a later one follows the port before
+                // it (LEF/DEF 6.0 p586).
+                "PORT" if parts.ports.is_empty() => "PINS",
+                "PORT" | "LAYER" | "POLYGON" | "VIA" | "PLACED" | "FIXED" | "COVER" => "PINS PORT",
                 _ => "PINS",
             };
+            if kw == "PORT" || (ctx == "PINS PORT" && parts.ports.is_empty()) {
+                parts.ports.push(PortParts::new(gspan));
+            }
             match self.classify(ctx, &kw, gspan) {
                 Class::Error => failed = true,
                 Class::Supported => {
@@ -1341,62 +1350,71 @@ impl<'a> Reader<'a> {
             }
             return Ok(());
         };
-        if let (false, Some(name)) = (failed, name) {
-            let mut layer = parts.layer;
-            let mut place = parts.place.unwrap_or(Placement::Unplaced);
-            // In DEF 6.0 every pin shape is absolute, also that of a pin with no status.
-            let six_unplaced = !parts.pointless
-                && layer.is_some()
-                && matches!(place, Placement::Unplaced)
-                && self
-                    .checked
-                    .as_ref()
-                    .is_some_and(|v| v.value >= Version::V6_0);
+        let (false, Some(name)) = (failed, name) else {
+            return Ok(());
+        };
+        let six = self
+            .checked
+            .as_ref()
+            .is_some_and(|v| v.value >= Version::V6_0);
+        let mut kept = Vec::with_capacity(parts.ports.len());
+        for port in parts.ports {
+            let mut shapes = port.shapes;
+            let mut place = port.place.unwrap_or(Placement::Unplaced);
+            // In DEF 6.0 every pin shape is absolute, also that of a port with no status.
+            let six_unplaced = six
+                && !port.pointless
+                && !shapes.is_empty()
+                && matches!(place, Placement::Unplaced);
             if six_unplaced {
                 self.folds
-                    .add(DEF0014, "PINS PORT", "LAYER", span, || {
+                    .add(DEF0014, "PINS PORT", "LAYER", port.span, || {
                         "the shape of an unplaced DEF 6.0 pin is absolute, and the pin has no location, so only its size is kept"
                             .to_owned()
                     });
             }
-            let moved = if parts.pointless || six_unplaced {
-                Self::localize_pin(&mut layer, &mut place, span)
-            } else {
-                Ok(())
-            };
-            if let Err(b) = moved {
+            if (port.pointless || six_unplaced)
+                && let Err(b) = Self::localize_port(&mut shapes, &mut place, port.span)
+            {
                 self.report(b);
                 return Ok(());
             }
-            self.pins.push(Pin {
-                name,
-                net,
-                dir: parts.dir,
-                use_: parts.use_,
-                special: parts.special,
-                layer,
+            kept.push(PinPort {
+                shapes,
                 place,
+                span: port.span,
             });
         }
+        self.pins.push(Pin {
+            name,
+            net,
+            dir: parts.dir,
+            use_: parts.use_,
+            special: parts.special,
+            ports: kept,
+        });
         Ok(())
     }
 
-    /// Gives a DEF 6.0 pin (absolute shape, status without a point) a location: the lower left
-    /// corner of its shape, with the shape made relative to it.
-    fn localize_pin(
-        layer: &mut Option<(Spanned<String>, Pt, Pt)>,
+    /// Gives a DEF 6.0 port (absolute shapes, status without a point) a location: the lower
+    /// left corner of the bounding box of its shapes, with the shapes made relative to it.
+    fn localize_port(
+        shapes: &mut [(Spanned<String>, Pt, Pt)],
         place: &mut Placement,
         span: Span,
     ) -> Result<(), Bad> {
-        let Some((_, first, second)) = layer.as_mut() else {
+        let Some(origin) = shapes
+            .iter()
+            .flat_map(|(_, a, b)| [*a, *b])
+            .reduce(|m, p| Pt {
+                x: m.x.min(p.x),
+                y: m.y.min(p.y),
+            })
+        else {
             return Err(bad(
                 "a pin status without a point (DEF 6.0) needs a `LAYER` shape to place the pin",
                 span,
             ));
-        };
-        let origin = Pt {
-            x: first.x.min(second.x),
-            y: first.y.min(second.y),
         };
         let rel = |p: Pt| -> Result<Pt, Bad> {
             Ok(Pt {
@@ -1408,8 +1426,10 @@ impl<'a> Reader<'a> {
                     .ok_or_else(|| bad("the pin shape is too large for 32 bits", span))?,
             })
         };
-        let (a, b) = (rel(*first)?, rel(*second)?);
-        (*first, *second) = (a, b);
+        for (_, first, second) in shapes.iter_mut() {
+            let (a, b) = (rel(*first)?, rel(*second)?);
+            (*first, *second) = (a, b);
+        }
         *place = match *place {
             Placement::Placed(_, o) => Placement::Placed(origin, o),
             Placement::Fixed(_, o) => Placement::Fixed(origin, o),
@@ -1482,22 +1502,22 @@ impl<'a> Reader<'a> {
             "USE" => parts.use_ = Some(Self::use_value(gc, "PINS USE")?),
             "PORT" => gc.finish()?,
             "LAYER" => {
-                if parts.layer.is_some() {
-                    return Err(unsupported(
-                        "a pin with more than one `LAYER` is not supported",
-                        gspan,
-                    ));
+                let shape = self.pin_layer(gc)?;
+                // The caller opens a port before any shape or status.
+                if let Some(port) = parts.ports.last_mut() {
+                    port.shapes.push(shape);
                 }
-                parts.layer = Some(self.pin_layer(gc)?);
             }
             _ => {
-                if parts.place.is_some() {
-                    return Err(dup("a pin has one placement status", gspan));
+                if parts.ports.last().is_some_and(|p| p.place.is_some()) {
+                    return Err(dup("a pin port has one placement status", gspan));
                 }
                 let (p, has_point) = Self::placement(kw, gc, true)?;
                 self.pin_form(kw, has_point, gspan);
-                parts.place = Some(p);
-                parts.pointless = !has_point;
+                if let Some(port) = parts.ports.last_mut() {
+                    port.place = Some(p);
+                    port.pointless = !has_point;
+                }
             }
         }
         Ok(())
@@ -2086,7 +2106,12 @@ impl Reader<'_> {
         };
         let mut used: Vec<DefOrient> = self.rows.iter().map(|r| r.orient).collect();
         used.extend(self.components.iter().filter_map(|c| place(c.place)));
-        used.extend(self.pins.iter().filter_map(|p| place(p.place)));
+        used.extend(
+            self.pins
+                .iter()
+                .flat_map(|p| &p.ports)
+                .filter_map(|p| place(p.place)),
+        );
         for o in used {
             self.meet("ORIENT", name(o));
         }
@@ -2213,6 +2238,35 @@ mod tests {
         &src[a..b]
     }
 
+    /// The status of the first port of a pin, or `Unplaced` for a pin without ports.
+    fn place(p: &Pin) -> Placement {
+        p.ports.first().map_or(Placement::Unplaced, |q| q.place)
+    }
+
+    /// The first shape of the first port of a pin.
+    fn shape(p: &Pin) -> Option<(Spanned<String>, Pt, Pt)> {
+        p.ports.first().and_then(|q| q.shapes.first().cloned())
+    }
+
+    /// The shapes of every port of a pin as (layer, corners), and the status of each port.
+    #[allow(
+        clippy::type_complexity,
+        reason = "a test view of the model, one tuple per port"
+    )]
+    fn ports_of(p: &Pin) -> Vec<(Vec<(&str, (i32, i32), (i32, i32))>, Placement)> {
+        p.ports
+            .iter()
+            .map(|q| {
+                let shapes = q
+                    .shapes
+                    .iter()
+                    .map(|(l, a, b)| (l.value.as_str(), (a.x, a.y), (b.x, b.y)))
+                    .collect();
+                (shapes, q.place)
+            })
+            .collect()
+    }
+
     fn folded(d: &[Diagnostic], code: &Code, construct: &str) -> u64 {
         let rows: Vec<_> = d
             .iter()
@@ -2309,18 +2363,18 @@ END GROUPS
             (pin_a.dir, pin_a.use_.clone(), pin_a.special),
             (Some(DefDir::Input), Some(NetUse::Signal), false)
         );
-        let (layer, p0, p1) = pin_a.layer.clone().unwrap();
+        let (layer, p0, p1) = shape(pin_a).unwrap();
         assert_eq!(
             (layer.value.as_str(), p0, p1),
             ("met2", Pt { x: 0, y: 0 }, Pt { x: 100, y: 100 })
         );
         assert_eq!(
-            pin_a.place,
+            place(pin_a),
             Placement::Placed(Pt { x: 500, y: 0 }, DefOrient::N)
         );
         assert!(d.pins[1].special);
         assert_eq!(d.pins[1].use_, Some(NetUse::Power));
-        assert_eq!(d.pins[1].layer, None);
+        assert_eq!(shape(&d.pins[1]), None);
         assert!(
             diags.iter().all(|x| x.severity() != Severity::Error),
             "{diags:#?}"
@@ -2570,10 +2624,10 @@ END GROUPS
         // The point-less form gets the lower left corner as its location.
         let (parsed, _) = pin("6.0", "+ COVER");
         assert_eq!(
-            parsed.pins[0].place,
+            place(&parsed.pins[0]),
             Placement::Cover(Pt { x: 10, y: 20 }, DefOrient::N)
         );
-        let (_, p, q) = parsed.pins[0].layer.clone().unwrap();
+        let (_, p, q) = shape(&parsed.pins[0]).unwrap();
         assert_eq!((p, q), (Pt { x: 0, y: 0 }, Pt { x: 30, y: 70 }));
         // A component needs its point and orientation.
         let e = err(&def(
@@ -2704,10 +2758,6 @@ END NETS
                 "COMPONENTS 1 ;\n - u BUF + SOFTFIXED ( 0 0 ) N ;\nEND COMPONENTS\n",
                 "SOFTFIXED ( 0 0 ) N",
             ),
-            ("PINS PORT", "PORT") => (
-                "PINS 1 ;\n - p + NET n + PORT + LAYER m ( 0 0 ) ( 1 1 ) + PLACED ( 0 0 ) N + PORT ;\nEND PINS\n",
-                "PORT",
-            ),
             ("PINS PORT", "POLYGON") => (
                 "PINS 1 ;\n - p + NET n + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND PINS\n",
                 "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
@@ -2794,14 +2844,171 @@ END NETS
     }
 
     #[test]
-    fn pin_with_two_layers_rejected() {
+    fn pin_with_several_shapes_keeps_each_with_its_layer() {
         let src = def(
-            "PINS 1 ;\n - p + NET n + LAYER m1 ( 0 0 ) ( 1 1 ) + LAYER m2 ( 0 0 ) ( 1 1 ) ;\nEND PINS\n",
+            "PINS 1 ;\n - p + NET n + LAYER m1 ( 0 0 ) ( 1 1 ) + LAYER m2 ( 2 3 ) ( 4 5 ) + FIXED ( 7 8 ) S ;\nEND PINS\n",
+        );
+        let (d, diags) = ok(&src);
+        assert!(diags.is_empty(), "{diags:#?}");
+        assert_eq!(
+            ports_of(&d.pins[0]),
+            [(
+                vec![("m1", (0, 0), (1, 1)), ("m2", (2, 3), (4, 5))],
+                Placement::Fixed(Pt { x: 7, y: 8 }, DefOrient::S)
+            )]
+        );
+        // The implicit port starts at its first clause, each shape keeps the span of its layer.
+        let port = &d.pins[0].ports[0];
+        let at = |s: Span| &src[s.start as usize..s.end as usize];
+        assert_eq!(at(port.span), "LAYER m1 ( 0 0 ) ( 1 1 )");
+        assert_eq!(at(port.shapes[1].0.span), "m2");
+    }
+
+    #[test]
+    fn orfs_pins_read_with_every_shape() {
+        let (d, diags) = ok(crate::testdata::ORFS_PINS_DEF);
+        assert!(diags.is_empty(), "{diags:#?}");
+        let names: Vec<_> = d.pins.iter().map(|p| p.name.value.name.as_str()).collect();
+        assert_eq!(names, ["VDD", "VSS", "apb_req_i", "clk_i"]);
+        let met5 = |lo: i32, hi: i32| ("met5", (-243_340, lo), (243_340, hi));
+        let rails = vec![
+            met5(-800, 800),
+            met5(-28_000, -26_400),
+            met5(-55_200, -53_600),
+        ];
+        assert_eq!(
+            ports_of(&d.pins[0]),
+            [(
+                rails.clone(),
+                Placement::Fixed(
+                    Pt {
+                        x: 248_400,
+                        y: 467_840
+                    },
+                    DefOrient::N
+                )
+            )]
+        );
+        assert_eq!(
+            ports_of(&d.pins[1]),
+            [(
+                rails,
+                Placement::Fixed(
+                    Pt {
+                        x: 248_400,
+                        y: 481_440
+                    },
+                    DefOrient::N
+                )
+            )]
+        );
+        assert_eq!(
+            ports_of(&d.pins[3]),
+            [(
+                vec![("met2", (-70, -242), (70, 243))],
+                Placement::Placed(
+                    Pt {
+                        x: 123_510,
+                        y: 496_552
+                    },
+                    DefOrient::N
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn pin_with_several_ports() {
+        let src = def(concat!(
+            "PINS 1 ;\n - p + NET n + DIRECTION INOUT\n",
+            "   + PORT + LAYER m1 ( 0 0 ) ( 1 1 ) + LAYER m2 ( 0 0 ) ( 2 2 ) + FIXED ( 10 10 ) N\n",
+            "   + PORT + LAYER m3 ( -1 -1 ) ( 1 1 ) + PLACED ( 50 60 ) FS\n",
+            "   + PORT ;\nEND PINS\n",
+        ));
+        let (d, diags) = ok(&src);
+        assert!(diags.is_empty(), "{diags:#?}");
+        assert_eq!(
+            ports_of(&d.pins[0]),
+            [
+                (
+                    vec![("m1", (0, 0), (1, 1)), ("m2", (0, 0), (2, 2))],
+                    Placement::Fixed(Pt { x: 10, y: 10 }, DefOrient::N)
+                ),
+                (
+                    vec![("m3", (-1, -1), (1, 1))],
+                    Placement::Placed(Pt { x: 50, y: 60 }, DefOrient::Fs)
+                ),
+                // An empty port is kept: it has no shape and no status.
+                (vec![], Placement::Unplaced),
+            ]
+        );
+        // A pin without shapes and status has no port.
+        let (d, _) = ok(&def("PINS 1 ;\n - p + NET n ;\nEND PINS\n"));
+        assert_eq!(d.pins[0].ports, []);
+    }
+
+    #[test]
+    fn pin_port_has_one_status() {
+        let src = def(
+            "PINS 1 ;\n - p + NET n + PORT + LAYER m ( 0 0 ) ( 1 1 ) + FIXED ( 0 0 ) N + PLACED ( 1 1 ) N ;\nEND PINS\n",
         );
         let e = err(&src);
-        let hits = with_code(&e, &DEF0002);
+        let hits = with_code(&e, &DEF0012);
         assert_eq!(hits.len(), 1, "{e:#?}");
-        assert_eq!(text(&src, hits[0]), "LAYER m2 ( 0 0 ) ( 1 1 )");
+        assert_eq!(text(&src, hits[0]), "PLACED ( 1 1 ) N");
+        assert!(
+            hits[0]
+                .message
+                .contains("a pin port has one placement status"),
+            "{e:#?}"
+        );
+        // The status of a second port is not a second status.
+        let two = src.replace("+ PLACED", "+ PORT + LAYER m ( 0 0 ) ( 1 1 ) + PLACED");
+        let (d, _) = ok(&two);
+        assert_eq!(d.pins[0].ports.len(), 2);
+    }
+
+    #[test]
+    fn polygon_and_via_pin_shapes_state_the_reason() {
+        for (shape, why) in [
+            (
+                "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
+                "a polygon pin shape is not supported: an I/O pin holds rectangles",
+            ),
+            (
+                "VIA v ( 0 0 )",
+                "a via pin shape is not supported: an I/O pin holds rectangles on one layer",
+            ),
+        ] {
+            // Also in the second port of a pin.
+            let src = def(&format!(
+                "PINS 1 ;\n - p + NET n + PORT + LAYER m ( 0 0 ) ( 1 1 ) + FIXED ( 0 0 ) N + PORT + {shape} + FIXED ( 5 5 ) N ;\nEND PINS\n"
+            ));
+            let e = err(&src);
+            let hits = with_code(&e, &DEF0002);
+            assert_eq!(hits.len(), 1, "{e:#?}");
+            assert_eq!(text(&src, hits[0]), shape);
+            assert!(hits[0].message.contains(why), "{e:#?}");
+        }
+    }
+
+    #[test]
+    fn six_port_with_several_shapes_sits_at_their_lower_left_corner() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + PORT + LAYER m1 ( 100 300 ) ( 200 400 ) + LAYER m2 ( 150 250 ) ( 160 260 ) + FIXED + PORT + LAYER m1 ( 0 0 ) ( 5 5 ) + PLACED ;\nEND PINS\nEND DESIGN\n";
+        let (d, _) = ok(src);
+        assert_eq!(
+            ports_of(&d.pins[0]),
+            [
+                (
+                    vec![("m1", (0, 50), (100, 150)), ("m2", (50, 0), (60, 10))],
+                    Placement::Fixed(Pt { x: 100, y: 250 }, DefOrient::N)
+                ),
+                (
+                    vec![("m1", (0, 0), (5, 5))],
+                    Placement::Placed(Pt { x: 0, y: 0 }, DefOrient::N)
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -2849,14 +3056,14 @@ END NETS
         assert_eq!(constructs_of(&diags, &DEF0008), vec![]);
         // Absolute pin shapes: the pin sits at the low corner of its shape.
         assert_eq!(
-            d.pins[0].place,
+            place(&d.pins[0]),
             Placement::Fixed(Pt { x: 160, y: 0 }, DefOrient::N)
         );
         assert_eq!(
-            d.pins[1].place,
+            place(&d.pins[1]),
             Placement::Placed(Pt { x: 1080, y: 0 }, DefOrient::N)
         );
-        let (_, a, b) = d.pins[0].layer.clone().unwrap();
+        let (_, a, b) = shape(&d.pins[0]).unwrap();
         assert_eq!(((a.x, a.y), (b.x, b.y)), ((0, 0), (140, 140)));
         assert_eq!(d.components.len(), 3);
         assert_eq!(d.nets.as_ref().map(Vec::len), Some(3));
@@ -2934,7 +3141,7 @@ END NETS
         let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + LAYER m PROPERTY k \"a b ;\" ( 10 20 ) ( 30 40 ) + FIXED ;\nEND PINS\nEND DESIGN\n";
         let (d, diags) = ok(src);
         assert_eq!(
-            d.pins[0].place,
+            place(&d.pins[0]),
             Placement::Fixed(Pt { x: 10, y: 20 }, DefOrient::N)
         );
         assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 1);
@@ -2956,14 +3163,14 @@ END NETS
         let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 2 ;\n - p + NET n + PORT + LAYER m ( 1000 1000 ) ( 1030 1135 ) + FIXED ;\n - q + NET n + LAYER m PROPERTY a b ( 0 0 ) ( 1 1 ) + COVER ;\nEND PINS\nEND DESIGN\n";
         let (d, _) = ok(src);
         assert_eq!(
-            d.pins[0].place,
+            place(&d.pins[0]),
             Placement::Fixed(Pt { x: 1000, y: 1000 }, DefOrient::N)
         );
         assert_eq!(
-            d.pins[1].place,
+            place(&d.pins[1]),
             Placement::Cover(Pt::default(), DefOrient::N)
         );
-        let (_, p, q) = d.pins[0].layer.clone().unwrap();
+        let (_, p, q) = shape(&d.pins[0]).unwrap();
         assert_eq!((p, q), (Pt { x: 0, y: 0 }, Pt { x: 30, y: 135 }));
     }
 
@@ -2979,17 +3186,19 @@ END NETS
         let e = err(src);
         let d = with_code(&e, &DEF0005);
         assert_eq!(d.len(), 1, "{e:#?}");
-        assert!(text(src, d[0]).starts_with("- p"));
+        // The span is the port, here the implicit one that the status starts.
+        assert_eq!(text(src, d[0]), "FIXED");
+        assert!(d[0].message.contains("needs a `LAYER` shape"), "{e:#?}");
     }
 
     #[test]
     fn unplaced_6_0_pin_shape_is_absolute() {
         let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - a + NET n + DIRECTION INPUT + LAYER M1 ( 100 200 ) ( 150 260 ) ;\nEND PINS\nEND DESIGN\n";
         let (d, diags) = ok(src);
-        let (_, a, b) = d.pins[0].layer.clone().unwrap();
+        let (_, a, b) = shape(&d.pins[0]).unwrap();
         // The absolute points are not kept as points relative to a location.
         assert_eq!(((a.x, a.y), (b.x, b.y)), ((0, 0), (50, 60)));
-        assert_eq!(d.pins[0].place, Placement::Unplaced);
+        assert_eq!(place(&d.pins[0]), Placement::Unplaced);
         assert_eq!(
             diags
                 .iter()
@@ -2999,7 +3208,7 @@ END NETS
         );
         // DEF 5.8: the points are relative and stay as written.
         let (d, _) = ok(&src.replace("6.0", "5.8"));
-        let (_, a, _) = d.pins[0].layer.clone().unwrap();
+        let (_, a, _) = shape(&d.pins[0]).unwrap();
         assert_eq!((a.x, a.y), (100, 200));
     }
 

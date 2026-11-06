@@ -788,6 +788,37 @@ mod tests {
     }
 
     #[test]
+    fn annotate_gives_one_io_pin_per_pin_shape() {
+        let src = body(&NETLIST.replace(
+            "+ LAYER M2 ( -50 0 ) ( 50 100 ) + PLACED ( 500 0 ) N",
+            "+ PORT + LAYER M2 ( -50 0 ) ( 50 100 ) + LAYER M1 ( 0 0 ) ( 5 5 ) + PLACED ( 500 0 ) N + PORT + LAYER M1 ( 0 0 ) ( 5 5 ) + FIXED ( 700 0 ) E",
+        ));
+        let (db, _, _) = annotate_ok(&src);
+        let d = db.snapshot().design;
+        let a = d.io_pins_of(PortId::new(0));
+        let rows: Vec<_> = a
+            .iter()
+            .map(|&io| {
+                (
+                    d.io_pins.layer_of(io).map(sc_core::id::LayerId::raw),
+                    d.io_pins.at.get(io.raw()).x,
+                    *d.io_pins.status.get(io.raw()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Some(1), 1000, PlaceStatus::Placed),
+                (Some(0), 1000, PlaceStatus::Placed),
+                (Some(0), 1400, PlaceStatus::Fixed),
+            ]
+        );
+        // `y` has no shape: one unplaced I/O pin.
+        assert_eq!(d.io_pins_of(PortId::new(1)).len(), 1);
+    }
+
+    #[test]
     fn annotate_component_errors() {
         let rest = "COMPONENTS 3 ;\n - u1 INV ;\n - u2 INV ;\n - u9 BUF ;\nEND COMPONENTS\n";
         let e = annotate_err(&body(rest));

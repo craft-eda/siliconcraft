@@ -66,11 +66,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ANTENNAPINPARTIALMETALSIDEAREA", "ANTENNAPINPARTIALCUTAREA", "ANTENNAPINDIFFAREA",
         "ANTENNAMODEL", "ANTENNAPINGATEAREA", "ANTENNAPINMAXAREACAR", "ANTENNAPINMAXSIDEAREACAR",
         "ANTENNAPINMAXCUTCAR");
-    Supported("PINS PORT", "a pin has one LAYER shape"; "LAYER");
-    Supported("PINS PORT", ""; "PLACED", "FIXED", "COVER");
-    Error("PINS PORT", "a pin with more than one port is not supported"; "PORT");
-    Error("PINS PORT", "polygon pin shapes are not supported"; "POLYGON");
-    Error("PINS PORT", "via pin shapes are not supported"; "VIA");
+    Supported("PINS PORT", ""; "LAYER", "PLACED", "FIXED", "COVER", "PORT");
+    Error("PINS PORT", "a polygon pin shape is not supported: an I/O pin holds rectangles"; "POLYGON");
+    Error("PINS PORT", "a via pin shape is not supported: an I/O pin holds rectangles on one layer, and the reader does not expand a via into them"; "VIA");
     Ignored("PINS PORT", "pin shape data is lost"; "MASK", "SPACING", "DESIGNRULEWIDTH",
         "PROPERTY");
     Ignored("PINPROPERTIES", "pin properties are lost"; "PIN", "PROPERTY");
@@ -239,6 +237,8 @@ pub const WRITTEN: &[(&str, &str)] = &[
     ("COMPONENTS", "UNPLACED"),
     ("PINS", "NET"),
     ("PINS", "DIRECTION"),
+    ("PINS", "PORT"),
+    ("PINS PORT", "PORT"),
     ("PINS PORT", "LAYER"),
     ("PINS PORT", "PLACED"),
     ("PINS PORT", "FIXED"),

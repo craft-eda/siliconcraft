@@ -1,0 +1,45 @@
+# A trimmed excerpt of the DEF that OpenROAD-flow-scripts writes after its I/O placement
+# stage (3_2_place_iop) for the design serial_link, platform sky130hd: the header, two rows,
+# two track rows, two components, four pins and one net, copied unchanged except that VDD and
+# VSS keep 3 of their 17 and 18 met5 shapes. The pins have the form of that file: `+ PORT`,
+# then the `LAYER` shapes, then the status.
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN serial_link_synth ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 496795 496795 ) ;
+ROW ROW_0 unithd 5060 5440 N DO 1058 BY 1 STEP 460 0 ;
+ROW ROW_1 unithd 5060 8160 FS DO 1058 BY 1 STEP 460 0 ;
+TRACKS X 230 DO 1080 STEP 460 LAYER met2 ;
+TRACKS Y 340 DO 730 STEP 680 LAYER met3 ;
+COMPONENTS 2 ;
+    - i_slink/gen_reg_cdc.i_cdc_cfg/i_cdc_fifo_gray_req/i_src/g5 sky130_fd_sc_hd__mux2i_1 + PLACED ( 57384 352887 ) N ;
+    - i_slink/gen_reg_cdc.i_cdc_cfg/i_cdc_fifo_gray_req/i_src/g77 sky130_fd_sc_hd__mux2i_1 + PLACED ( 57483 352884 ) N ;
+END COMPONENTS
+PINS 4 ;
+    - VDD + NET VDD + SPECIAL + DIRECTION INOUT + USE POWER
+      + PORT
+        + LAYER met5 ( -243340 -800 ) ( 243340 800 )
+        + LAYER met5 ( -243340 -28000 ) ( 243340 -26400 )
+        + LAYER met5 ( -243340 -55200 ) ( 243340 -53600 )
+        + FIXED ( 248400 467840 ) N ;
+    - VSS + NET VSS + SPECIAL + DIRECTION INOUT + USE GROUND
+      + PORT
+        + LAYER met5 ( -243340 -800 ) ( 243340 800 )
+        + LAYER met5 ( -243340 -28000 ) ( 243340 -26400 )
+        + LAYER met5 ( -243340 -55200 ) ( 243340 -53600 )
+        + FIXED ( 248400 481440 ) N ;
+    - apb_req_i[0] + NET apb_req_i[0] + DIRECTION INPUT + USE SIGNAL
+      + PORT
+        + LAYER met3 ( -400 -150 ) ( 400 150 )
+        + PLACED ( 400 353940 ) N ;
+    - clk_i + NET clk_i + DIRECTION INPUT + USE SIGNAL
+      + PORT
+        + LAYER met2 ( -70 -242 ) ( 70 243 )
+        + PLACED ( 123510 496552 ) N ;
+END PINS
+NETS 1 ;
+    - apb_req_i[0] ( PIN apb_req_i[0] ) ( i_slink/gen_reg_cdc.i_cdc_cfg/i_cdc_fifo_gray_req/i_src/g77 A0 ) ( i_slink/gen_reg_cdc.i_cdc_cfg/i_cdc_fifo_gray_req/i_src/g5 A0 ) + USE SIGNAL ;
+END NETS
+END DESIGN

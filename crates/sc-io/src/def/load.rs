@@ -351,11 +351,13 @@ impl Loader<'_> {
                 );
                 bad = true;
             }
-            if let Some((l, a, b)) = &p.layer {
-                keep!(self.layer(&l.value, l.span));
-                keep!(self.rect(*a, *b, l.span));
+            for port in &p.ports {
+                for (l, a, b) in &port.shapes {
+                    keep!(self.layer(&l.value, l.span));
+                    keep!(self.rect(*a, *b, l.span));
+                }
+                keep!(self.at(port.place, "PINS", p.name.span, false));
             }
-            keep!(self.at(p.place, "PINS", p.name.span, false));
             plan.touch_net(&p.net.value);
         }
         if let (Some(nl), Some(a)) = (netlist, ann.as_mut()) {
@@ -961,8 +963,10 @@ impl Loader<'_> {
         Ok(())
     }
 
-    /// One I/O pin for every top port, in port order: from `PINS` when the file has the pin,
-    /// else unplaced with a note.
+    /// The I/O pins of every top port, in port order. A `PINS` entry gives one I/O pin per
+    /// shape of each of its ports, in file order, each at the location of its port, and one
+    /// I/O pin without a shape for a port without shapes. A top port without a `PINS` entry
+    /// (with a note), or an entry without ports, gets one unplaced I/O pin.
     pub(super) fn io_pins(
         &mut self,
         txn: &mut Txn<'_>,
@@ -971,9 +975,9 @@ impl Loader<'_> {
     ) -> Step<()> {
         let def = self.def;
         for (port, name) in ports {
-            let r = txn.add_io_pin(*port);
-            let pin = self.db(r, def.design.span)?;
             let Some(&pi) = pin_ix.get(name) else {
+                let r = txn.add_io_pin(*port);
+                self.db(r, def.design.span)?;
                 self.note(
                     DEF0112,
                     "PINS",
@@ -984,16 +988,31 @@ impl Loader<'_> {
                 continue;
             };
             let p = &def.pins[pi];
-            if let Some((l, a, b)) = &p.layer {
-                let layer = self.layer(&l.value, l.span)?;
-                let rect = self.rect(*a, *b, l.span)?;
-                let r = txn.set_io_pin_shape(pin, Some(layer), rect);
-                self.db(r, l.span)?;
-            }
-            let at = self.at(p.place, "PINS", p.name.span, true)?;
-            if at.status != PlaceStatus::Unplaced {
-                let r = txn.place_io_pin(pin, at.point, at.orient, at.status);
+            if p.ports.is_empty() {
+                let r = txn.add_io_pin(*port);
                 self.db(r, p.name.span)?;
+            }
+            for pp in &p.ports {
+                let at = self.at(pp.place, "PINS", p.name.span, true)?;
+                let shapes: Vec<Option<&_>> = if pp.shapes.is_empty() {
+                    vec![None]
+                } else {
+                    pp.shapes.iter().map(Some).collect()
+                };
+                for shape in shapes {
+                    let r = txn.add_io_pin(*port);
+                    let pin = self.db(r, p.name.span)?;
+                    if let Some((l, a, b)) = shape {
+                        let layer = self.layer(&l.value, l.span)?;
+                        let rect = self.rect(*a, *b, l.span)?;
+                        let r = txn.set_io_pin_shape(pin, Some(layer), rect);
+                        self.db(r, l.span)?;
+                    }
+                    if at.status != PlaceStatus::Unplaced {
+                        let r = txn.place_io_pin(pin, at.point, at.orient, at.status);
+                        self.db(r, p.name.span)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -1444,6 +1463,92 @@ pub(in crate::def) mod tests {
         );
         assert_eq!(*d.io_pins.status.get(1), PlaceStatus::Unplaced);
         assert_eq!(d.die.unwrap().hi, Point { x: 40000, y: 20000 });
+    }
+
+    #[test]
+    fn pin_ports_give_one_io_pin_per_shape() {
+        let (db, _, _) = load_ok(&body(
+            "PINS 2 ;\n - p + NET n + DIRECTION INOUT + PORT + LAYER M1 ( 0 0 ) ( 10 10 ) + LAYER M2 ( -5 -5 ) ( 5 5 ) + FIXED ( 100 200 ) N + PORT + LAYER M2 ( 0 0 ) ( 1 1 ) + COVER ( 300 400 ) S + PORT ;\n - q + NET n + DIRECTION INPUT ;\nEND PINS\n",
+        ));
+        let d = db.snapshot().design;
+        let r = |a: i32, b: i32, c: i32, e: i32| Rect {
+            lo: Point { x: a, y: b },
+            hi: Point { x: c, y: e },
+        };
+        let rows: Vec<_> = (0..d.io_pins.len())
+            .map(|i| {
+                (
+                    d.ports.name.get(d.io_pins.port.get(i).raw()).raw(),
+                    d.io_pins
+                        .layer_of(sc_core::id::IoPinId::new(i))
+                        .map(LayerId::raw),
+                    *d.io_pins.shape.get(i),
+                    *d.io_pins.at.get(i),
+                    *d.io_pins.orient.get(i),
+                    *d.io_pins.status.get(i),
+                )
+            })
+            .collect();
+        let p = *d.ports.name.get(0);
+        let q = *d.ports.name.get(1);
+        let (fixed, none) = (PlaceStatus::Fixed, PlaceStatus::Unplaced);
+        // DEF 1000 DBU is 2000 library units; `COVER` is read as fixed.
+        assert_eq!(
+            rows,
+            [
+                (
+                    p.raw(),
+                    Some(0),
+                    r(0, 0, 20, 20),
+                    Point { x: 200, y: 400 },
+                    Orient::N,
+                    fixed
+                ),
+                (
+                    p.raw(),
+                    Some(1),
+                    r(-10, -10, 10, 10),
+                    Point { x: 200, y: 400 },
+                    Orient::N,
+                    fixed
+                ),
+                (
+                    p.raw(),
+                    Some(1),
+                    r(0, 0, 2, 2),
+                    Point { x: 600, y: 800 },
+                    Orient::S,
+                    fixed
+                ),
+                // The empty port.
+                (
+                    p.raw(),
+                    None,
+                    r(0, 0, 0, 0),
+                    Point::default(),
+                    Orient::N,
+                    none
+                ),
+                // A pin without ports.
+                (
+                    q.raw(),
+                    None,
+                    r(0, 0, 0, 0),
+                    Point::default(),
+                    Orient::N,
+                    none
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_pin_shape_layer_is_checked() {
+        let e = load_err(&body(
+            "PINS 1 ;\n - p + NET n + DIRECTION INOUT + PORT + LAYER M1 ( 0 0 ) ( 1 1 ) + FIXED ( 0 0 ) N + PORT + LAYER M9 ( 0 0 ) ( 1 1 ) + FIXED ( 0 0 ) N ;\nEND PINS\n",
+        ));
+        assert_eq!(codes(&e), ["DEF0109"], "{e:#?}");
+        assert!(e[0].message.contains("layer `M9`"), "{e:#?}");
     }
 
     #[test]

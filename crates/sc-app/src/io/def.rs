@@ -531,6 +531,50 @@ mod tests {
     }
 
     #[test]
+    fn read_def_orfs_pins_build_and_round_trip() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = session(&reg, dir.path());
+        let def = write_file(dir.path(), "orfs.def", sc_io::testdata::ORFS_PINS_DEF);
+        let r = run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "build");
+        assert_eq!(r["components"], 2);
+        let _ = events(&mut a);
+        // One I/O pin per shape: three for each of VDD and VSS, one for each signal pin.
+        let d = a.db.snapshot().design;
+        let per_port: Vec<usize> = (0..d.ports.len())
+            .map(|p| d.io_pins_of(sc_core::id::PortId::new(p)).len())
+            .collect();
+        assert_eq!(per_port, [3, 3, 1, 1]);
+        let vdd = d.io_pins_of(sc_core::id::PortId::new(0));
+        let ys: Vec<i32> = vdd
+            .iter()
+            .map(|io| d.io_pins.shape.get(io.raw()).lo.y)
+            .collect();
+        assert_eq!(ys, [-800, -28_000, -55_200]);
+        // The writer gives them back as one port of three shapes; read again, equal.
+        let out = dir.path().join("out.def").display().to_string();
+        run(
+            &reg,
+            "io.write_def",
+            &mut a,
+            json!({"out": out, "def_version": "5.8"}),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            text.contains(
+                " - VDD + NET VDD + DIRECTION INOUT + LAYER met5 ( -243340 -800 ) ( 243340 800 ) + LAYER met5 ( -243340 -28000 ) ( 243340 -26400 ) + LAYER met5 ( -243340 -55200 ) ( 243340 -53600 ) + FIXED ( 248400 467840 ) N ;"
+            ),
+            "{text}"
+        );
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut b = session(&reg, dir2.path());
+        run(&reg, "io.read_def", &mut b, json!({"def": out})).unwrap();
+        assert!(a.db.snapshot().design.content_eq(&b.db.snapshot().design));
+    }
+
+    #[test]
     fn read_placed_def_sky130_build() {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
