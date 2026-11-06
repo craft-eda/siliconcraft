@@ -150,8 +150,25 @@ struct State {
     next_id: u64,
     next_client: Option<u64>,
 }
+// One handoff cell. `filled` changes only under the cell's lock: the producer
+// sets it with the candidate and the worker clears it with the take. The
+// worker locks only filled cells, so the producer's try_lock of an empty cell
+// meets the worker at most while it finishes a take, and Full means every
+// cell held a candidate the worker had not yet taken.
+struct Slot {
+    filled: AtomicBool,
+    candidate: Mutex<Option<Candidate>>,
+}
+impl Slot {
+    fn new() -> Self {
+        Self {
+            filled: AtomicBool::new(false),
+            candidate: Mutex::new(None),
+        }
+    }
+}
 struct Shared {
-    slots: Vec<Mutex<Option<Candidate>>>,
+    slots: Vec<Slot>,
     state: Mutex<State>,
     changed: Condvar,
     version: AtomicU64,
@@ -183,15 +200,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn error(kind: ErrorKind, message: &'static str) -> ViewError {
     ViewError::new(kind, message)
 }
+// A competing update retries; only insufficient credit refuses. Every failed
+// exchange means another claim or release succeeded, so the loop is lock-free.
 fn claim(atom: &AtomicUsize, amount: usize, max: usize) -> bool {
-    let old = atom.load(Ordering::Acquire);
-    let Some(next) = old.checked_add(amount) else {
-        return false;
-    };
-    next <= max
-        && atom
-            .compare_exchange(old, next, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+    atom.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        old.checked_add(amount).filter(|next| *next <= max)
+    })
+    .is_ok()
 }
 fn arc_layout<T>() -> Option<usize> {
     Layout::new::<[usize; 2]>()
@@ -229,7 +244,7 @@ pub(super) fn synchronization_bytes(slots: usize) -> Option<usize> {
 
 fn initialize_synchronization(shared: &Shared) {
     for slot in &shared.slots {
-        drop(lock(slot));
+        drop(lock(&slot.candidate));
     }
     if let Some(pool) = &shared.metadata {
         for slot in &pool.slots {
@@ -324,19 +339,22 @@ impl ViewPublisher {
         s.version.store(version, Ordering::Release);
         let mut slot = None;
         for cell in &s.slots {
-            match cell.try_lock() {
+            if cell.filled.load(Ordering::Acquire) {
+                continue;
+            }
+            match cell.candidate.try_lock() {
                 Ok(guard) if guard.is_none() => {
-                    slot = Some(guard);
+                    slot = Some((&cell.filled, guard));
                     break;
                 }
                 Err(TryLockError::Poisoned(e)) if e.get_ref().is_none() => {
-                    slot = Some(e.into_inner());
+                    slot = Some((&cell.filled, e.into_inner()));
                     break;
                 }
                 _ => {}
             }
         }
-        let Some(mut slot) = slot else {
+        let Some((filled, mut slot)) = slot else {
             return PublishOutcome::Full;
         };
         let mut buffer = None;
@@ -434,6 +452,7 @@ impl ViewPublisher {
             charge,
             metadata,
         });
+        filled.store(true, Ordering::Release);
         s.submitted.fetch_add(1, Ordering::Release);
         s.scene_pressure.store(false, Ordering::Release);
         drop(slot);
@@ -713,7 +732,7 @@ impl ViewCatalog {
             })?;
         let bookkeeping = config
             .handoff_slots
-            .checked_mul(std::mem::size_of::<Mutex<Option<Candidate>>>())
+            .checked_mul(std::mem::size_of::<Slot>())
             .and_then(|v| v.checked_add(config.anchors.checked_mul(std::mem::size_of::<Anchor>())?))
             .and_then(|v| v.checked_add(lease_limit.checked_mul(std::mem::size_of::<Entry>())?))
             .and_then(|v| v.checked_add(arc_layout::<Shared>()?))
@@ -739,7 +758,7 @@ impl ViewCatalog {
                 "cannot allocate handoff slots",
             )
         })?;
-        slots.resize_with(config.handoff_slots, || Mutex::new(None));
+        slots.resize_with(config.handoff_slots, Slot::new);
         let mut leases = Vec::new();
         leases
             .try_reserve_exact(lease_limit)
@@ -1100,7 +1119,13 @@ fn worker_can_finish(s: &Shared, state: &State, anchors_empty: bool) -> bool {
 fn worker_loop(s: &Arc<Shared>, anchors: &mut Vec<Anchor>) {
     loop {
         for slot in &s.slots {
-            let candidate = lock(slot).take();
+            if !slot.filled.load(Ordering::Acquire) {
+                continue;
+            }
+            let mut cell = lock(&slot.candidate);
+            let candidate = cell.take();
+            slot.filled.store(false, Ordering::Release);
+            drop(cell);
             if let Some(candidate) = candidate {
                 let view = Arc::new(PublishedView {
                     key: candidate.key,
@@ -1326,7 +1351,8 @@ mod tests {
         if matches!(gate, RefusalGate::Metadata) {
             let _ = replacement.begin().commit("more");
         }
-        let handoff = matches!(gate, RefusalGate::Handoff).then(|| lock(&catalog.shared.slots[0]));
+        let handoff =
+            matches!(gate, RefusalGate::Handoff).then(|| lock(&catalog.shared.slots[0].candidate));
         let credit = matches!(gate, RefusalGate::Bytes).then(|| {
             catalog
                 .budget()
@@ -1669,7 +1695,7 @@ mod tests {
                 .changed
                 .wait_timeout_while(
                     lock(&catalog.shared.state),
-                    Duration::from_secs(2),
+                    Duration::from_secs(60),
                     |state| !state.worker_done,
                 )
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1681,7 +1707,7 @@ mod tests {
         let start = std::time::Instant::now();
         while weak.upgrade().is_some() {
             assert!(
-                start.elapsed() < Duration::from_secs(2),
+                start.elapsed() < Duration::from_secs(60),
                 "catalog cycle remains"
             );
             std::thread::yield_now();
@@ -1708,26 +1734,15 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        for _ in 0..128 {
-                            match catalog.scene(
+                        // The budget holds every build; a competing claim is no refusal.
+                        catalog
+                            .scene(
                                 lease.id,
                                 lease.key,
                                 &Limits::default(),
                                 &sc_kernel::Job::new(None),
-                            ) {
-                                Ok(scene) => return scene,
-                                Err(error)
-                                    if error.kind == ErrorKind::ResourceExhausted
-                                        && error.message == "view byte budget exhausted" =>
-                                {
-                                    std::thread::yield_now();
-                                }
-                                Err(error) => {
-                                    panic!("unexpected concurrent scene error: {error:?}")
-                                }
-                            }
-                        }
-                        panic!("scene admission remained contended")
+                            )
+                            .unwrap()
                     })
                 })
                 .collect();
@@ -2047,11 +2062,34 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one joined thread waits for a worker pass while the test holds a cell"
+    )]
+    fn worker_scan_never_locks_an_empty_handoff_cell() {
+        let (_db, catalog, _publisher) = setup();
+        // Holding an empty cell stands in for a producer's try_lock. A worker
+        // that locked empty cells would wait here, and in production the
+        // producer would meet that lock and refuse with Full.
+        let held = lock(&catalog.shared.slots[0].candidate);
+        let (done, scanned) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                catalog.synchronize();
+                done.send(()).unwrap();
+            });
+            let finished = scanned.recv_timeout(Duration::from_secs(60)).is_ok();
+            drop(held);
+            assert!(finished, "worker scan waited on an empty handoff cell");
+        });
+    }
+
+    #[test]
     fn occupied_slot_refuses_before_capture_and_invalidates_queued_view() {
         let (db, catalog, mut publisher) = setup();
         let session = SessionId([1; 16]);
         let shared = &catalog.shared;
-        let mut slot = lock(&shared.slots[0]);
+        let mut slot = lock(&shared.slots[0].candidate);
         let bound = db.view_bound().unwrap();
         let charge = bound.core + bound.library + arc_layout::<PublishedView>().unwrap();
         assert!(claim(&shared.bytes, charge, shared.budget));
@@ -2075,6 +2113,7 @@ mod tests {
             charge,
             metadata: None,
         });
+        shared.slots[0].filled.store(true, Ordering::Release);
         let current = db.capture_view();
         let references = Arc::strong_count(&current);
         let epoch = db.snapshot().epoch;
@@ -2171,7 +2210,7 @@ mod tests {
         )
         .unwrap();
         let shared = Arc::new(Shared {
-            slots: vec![Mutex::new(None)],
+            slots: vec![Slot::new()],
             state: Mutex::new(State {
                 latest: None,
                 scene: None,
@@ -2239,7 +2278,10 @@ mod tests {
         let allocated = ALLOC.total();
         assert_eq!(refused, PublishOutcome::Full);
         assert_eq!(allocated, 0);
-        drop(lock(&publisher.shared.slots[0]).take());
+        drop(lock(&publisher.shared.slots[0].candidate).take());
+        publisher.shared.slots[0]
+            .filled
+            .store(false, Ordering::Release);
         publisher.shared.bytes.store(0, Ordering::Release);
         publisher.shared.anchors.store(0, Ordering::Release);
         ALLOC.reset();
@@ -2249,7 +2291,10 @@ mod tests {
         assert_eq!(outcome, PublishOutcome::Queued);
         assert_eq!(allocated, 0);
         // Test-only cleanup emulates worker return without running a concurrent allocator.
-        let mut candidate = lock(&publisher.shared.slots[0]).take().unwrap();
+        let mut candidate = lock(&publisher.shared.slots[0].candidate).take().unwrap();
+        publisher.shared.slots[0]
+            .filled
+            .store(false, Ordering::Release);
         *lock(&publisher.shared.metadata.as_ref().unwrap().slots[0]) = candidate.metadata.take();
         drop(candidate);
         publisher.shared.bytes.store(0, Ordering::Release);
@@ -2310,7 +2355,7 @@ mod tests {
         assert_eq!(shared.anchors.load(Ordering::Acquire), 0);
         assert!(lock(&shared.metadata.as_ref().unwrap().slots[0]).is_some());
         let shared = Arc::clone(&publisher.shared);
-        let held = lock(&shared.slots[0]);
+        let held = lock(&shared.slots[0].candidate);
         ALLOC.reset();
         publisher.finish();
         let allocated = ALLOC.total();

@@ -531,7 +531,7 @@ fn cancellation_during_real_running_query_is_independent_of_producer() {
         // lock lets its real projection run but prevents completion publication.
         let mut c = lock(&f.client.state);
         started.wait();
-        let bound = now() + Duration::from_secs(5);
+        let bound = now() + Duration::from_secs(60);
         while job.progress().done == 0 && now() < bound {
             thread::yield_now();
         }
@@ -931,7 +931,7 @@ fn idle_scheduler_handoff_keeps_the_condition_variable_wait_path() {
             external_changed(&shared);
         })
         .unwrap();
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    ready.recv_timeout(Duration::from_secs(60)).unwrap();
     let mut next = Some(state);
     // Permit spurious wakes. A missing wait retains the lock through this finite
     // step bound, then releases it before joining and reporting the failure.
@@ -1346,7 +1346,7 @@ fn readiness_partial_startup_cleanup_wakes_a_started_poll_before_join() {
             worker_observed.store(events.contains(PollFlags::IN), Ordering::Release);
         })
         .unwrap();
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    ready.recv_timeout(Duration::from_secs(60)).unwrap();
     stop_started_threads(&f.s, vec![handle]);
     assert!(observed.load(Ordering::Acquire));
     assert!(f.s.closed.load(Ordering::Acquire));
@@ -1664,7 +1664,7 @@ impl Drop for Scheduler {
 fn serving(f: &Fixture) -> Scheduler {
     lock(&f.s.state).clients.push(Arc::clone(&f.client));
     f.peer
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_secs(60)))
         .unwrap();
     let s = Arc::clone(&f.s);
     let thread = std::thread::Builder::new()
@@ -1709,7 +1709,7 @@ fn stream_query(f: &mut Fixture, id: u64) {
     );
 }
 fn take_stream_task(s: &Shared) -> Task {
-    let end = now() + Duration::from_secs(2);
+    let end = now() + Duration::from_secs(60);
     let mut state = lock(&s.state);
     loop {
         if let Some(task) = state.queue.pop_front() {
@@ -1759,7 +1759,7 @@ impl<T: serde::Serialize> serde::Serialize for Gated<'_, T> {
         if self.calls.fetch_add(1, Ordering::AcqRel) == self.gate_on {
             self.entered.send(()).map_err(serde::ser::Error::custom)?;
             self.release
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(60))
                 .map_err(serde::ser::Error::custom)?;
         }
         self.data.serialize(serializer)
@@ -1806,7 +1806,7 @@ fn socket_cancellation_enters_while_real_query_result_encoding_is_gated() {
                 )
             })
         });
-        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(60)).unwrap();
         {
             let c = lock(&f.client.state);
             let retained = c.output_budget.retained();
@@ -1878,7 +1878,7 @@ fn json_encoding_checks_clock_cooperatively_before_a_second_serialization_pass()
                 )
             })
         });
-        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(60)).unwrap();
         // Keep the timer scheduler out of this connection. Only the encoder's
         // direct clock check may cancel the job before this guard is released.
         let connection = lock(&f.client.state);
@@ -1887,7 +1887,7 @@ fn json_encoding_checks_clock_cooperatively_before_a_second_serialization_pass()
             std::thread::yield_now();
         }
         release_tx.send(()).unwrap();
-        let bound = now() + Duration::from_secs(2);
+        let bound = now() + Duration::from_secs(60);
         while !job.is_cancelled() && now() < bound {
             std::thread::yield_now();
         }

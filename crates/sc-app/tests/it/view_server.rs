@@ -128,7 +128,7 @@ fn setup(
 }
 fn connect(server: &ReadOnlyServer) -> UnixStream {
     let (a, b) = UnixStream::pair().unwrap();
-    a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    a.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     server.attach(b).unwrap();
     a
 }

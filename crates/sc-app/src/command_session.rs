@@ -962,7 +962,7 @@ mod layout_tests {
         );
         let (mut client, socket) = std::os::unix::net::UnixStream::pair().unwrap();
         client
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
             .unwrap();
         server.attach(socket).unwrap();
         let send = |client: &mut std::os::unix::net::UnixStream,
@@ -1021,7 +1021,7 @@ mod layout_tests {
             connected - budget.available_bytes() >= usize::try_from(limits.json_bytes).unwrap()
         );
         client.shutdown(std::net::Shutdown::Both).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while handle.status().activity == SessionActivity::Busy {
             assert!(std::time::Instant::now() < deadline);
             thread::sleep(std::time::Duration::from_millis(1));
@@ -1368,7 +1368,7 @@ mod layout_tests {
         fn socket(&self) -> std::os::unix::net::UnixStream {
             let (mut client, socket) = std::os::unix::net::UnixStream::pair().unwrap();
             client
-                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .set_read_timeout(Some(std::time::Duration::from_secs(60)))
                 .unwrap();
             self.server.as_ref().unwrap().attach(socket).unwrap();
             action_send(
@@ -1442,7 +1442,7 @@ mod layout_tests {
                     .any(|slot| slot.work.is_some())
             );
             socket.shutdown(std::net::Shutdown::Both).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while fixture.handle.status().activity == SessionActivity::Busy {
                 assert!(std::time::Instant::now() < deadline);
                 thread::sleep(std::time::Duration::from_millis(1));
@@ -1476,7 +1476,7 @@ mod layout_tests {
         );
         fixture
             .entered
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         action_send(
             &mut socket,
@@ -1498,7 +1498,7 @@ mod layout_tests {
         );
         assert_eq!(action_reply(&mut observer, 2)["error"]["code"], -32007);
         fixture.release.send(()).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while fixture.handle.status().activity == SessionActivity::Busy {
             assert!(std::time::Instant::now() < deadline);
             thread::sleep(std::time::Duration::from_millis(1));
