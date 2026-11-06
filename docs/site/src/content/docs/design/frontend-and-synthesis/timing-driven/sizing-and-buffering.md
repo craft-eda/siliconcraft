@@ -104,7 +104,7 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 | `opt.buffer.dp_step_um` | 20 | ours |
 | `opt.critical_slack` | 0 | mode `full` |
 | `opt.buffer.rounds` | 4 | ours, proposed |
-| `opt.buffer.limit_share` | 0.9 | ours, proposed |
+| `opt.buffer.limit_share` | 0.9 | ours, proposed; the margin covers the spread of the driver slew against SPICE and OpenSTA, not the spread of the tree before routing ([Delay calculation](/design/library-and-delay/delay-calculation/), "Measurement: design-rule agreement with OpenSTA after placement") |
 | `opt.buffer.punch` | true | ours, proposed |
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
 | `opt.size.gain_slack`, `.rounds`, `.patience`, `.recover_margin` | not built | [@fishburn85] |

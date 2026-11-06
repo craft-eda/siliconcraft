@@ -395,7 +395,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn critical_net_weight_above_one() {
     // `small.sdc` as it is: one path violates, from input c through x1 and x2 to the flop f2
-    // (setup slack -137.4232 ps in the timer; the same value is the worst slack of the design).
+    // (setup slack -137.4836 ps in the timer; the same value is the worst slack of the design).
     // The criticality of every net on it is slack / wns = 1, so after one update its weight is
     // exp(ln(1 + 1)) = 2; every other net has a positive slack, criticality 0, weight 1.
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -403,7 +403,7 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -137.423_241_775_811_56),
+        close(stats[0].wns, -137.483_570_370_328_27),
         "{}",
         stats[0].wns
     );
@@ -426,17 +426,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-164.8291 ps).
-    // The path of c has the ratio 137.4232 / 164.8291 = 0.8337, so the weight 1.8337; the nets
+    // Output delay 600 ps on y adds a second violating path, now the worst (-165.5786 ps).
+    // The path of c has the ratio 137.4836 / 165.5786 = 0.8303, so the weight 1.8303; the nets
     // on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -164.829_089_434_477_62),
+        close(stats[0].wns, -165.578_591_701_724_7),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 137.423_241_775_811_56 / 164.829_089_434_477_62;
+    let ratio = 137.483_570_370_328_27 / 165.578_591_701_724_7;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }

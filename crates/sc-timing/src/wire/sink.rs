@@ -48,9 +48,9 @@ pub fn sink_lumped(elmore: f64, drv_slew: f64, sink: &PinThr, rf: Rf) -> SinkOut
 }
 
 /// The sink of a `ceff` net: the driver delay is not needed (the wire delay is relative to it),
-/// the driver slew `drv_slew` is the table slew, `drv` the thresholds of the driver pin,
-/// `sink` those of the sink pin (with the library slew derate), `elmore` the Elmore delay of
-/// the sink and `rf` the edge at the sink.
+/// the driver slew `drv_slew` is that of the driver model (`CeffOut::drv_slew`), `drv` the
+/// thresholds of the driver pin, `sink` those of the sink pin (with the library slew derate),
+/// `elmore` the Elmore delay of the sink and `rf` the edge at the sink.
 #[must_use]
 pub fn sink_ceff(elmore: f64, drv_slew: f64, drv: &PinThr, sink: &PinThr, rf: Rf) -> SinkOut {
     let bypass = SinkOut {

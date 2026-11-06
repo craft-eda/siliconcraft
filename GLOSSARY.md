@@ -197,6 +197,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | DEF | Design Exchange Format: placed and routed design data. |
 | Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. |
 | DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. Bottom up, each merge keeps the merging region of all points that balance its two subtrees; top down, each region is reduced to its point nearest the parent. | `sc_cts::dme` |
+| Driving-point waveform | The voltage at the output pin of a gate that drives an RC load: in the Ceff model, the ramp of the Thevenin gate model behind its resistance into the pi model. The driver slew scales the table slew at `Ceff` by its slew over that of the same ramp on `Ceff`. | `sc_timing::wire::ceff` |
 | Elmore delay | The first moment of the impulse response of a node of an RC tree, `sum_k R_ki C_k`; the time constant of its one-pole approximation. | `sc_timing::wire::elmore` |
 | Endpoint | A timing path end: a register data pin or a primary output. |
 | FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). |

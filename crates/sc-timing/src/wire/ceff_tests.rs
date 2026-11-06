@@ -124,10 +124,220 @@ fn full_pi_shields_some_of_the_far_capacitance() {
     assert_eq!(o.case, Case::Pi);
     assert_eq!(o.fallback, None);
     assert!(o.c_eff > PI.c2 && o.c_eff < PI.total(), "{}", o.c_eff);
-    // The delay is the table at the effective capacitance.
+    // The delay is the table at the effective capacitance; the slew is the table at the
+    // effective capacitance scaled by the driving-point waveform of the pi, which the far
+    // capacitance behind the resistance slows down (the next tests pin its value).
     assert!(near(o.drv_delay, 10.0 + 2.0 * o.c_eff + 2.0), "{o:?}");
-    assert!(near(o.drv_slew, 8.0 + 4.0 * o.c_eff), "{o:?}");
+    assert!(o.drv_slew > 8.0 + 4.0 * o.c_eff, "{o:?}");
+    assert_eq!(o.slew_fallback, None);
     assert!(o.residual.abs() < 1e-3 * PI.total(), "{o:?}");
+}
+
+/// The node voltages of `Rd - C2 - R - C1` (`C2` at the driving point) driven by a saturated
+/// ramp of swing 1 from `t0` lasting `dt`, by explicit steps of `h`: the driving-point voltage at
+/// each step. With `pi.c2 = 0` the driving point is the node between `Rd` and `R`; with
+/// `pi.r = 0` the load is the capacitor `pi.c2`.
+fn integrate_pi(pi: Pi, rd: f64, t0: f64, dt: f64, h: f64, t_end: f64) -> Vec<(f64, f64)> {
+    let vs = |t: f64| ((t - t0) / dt).clamp(0.0, 1.0);
+    let (mut v2, mut v1) = (0.0, 0.0);
+    let mut out = Vec::new();
+    // The ramp may start before 0 (the table delay counts from the input), so start at it.
+    let mut t = t0.min(0.0);
+    while t < t0 + t_end {
+        let s = vs(t + 0.5 * h);
+        if pi.r == 0.0 {
+            // A plain capacitor C2 behind Rd.
+            v2 += h * (s - v2) / rd / pi.c2;
+        } else if pi.c2 > 0.0 {
+            let i_in = (s - v2) / rd;
+            let i_r = (v2 - v1) / pi.r;
+            v2 += h * (i_in - i_r) / pi.c2;
+            v1 += h * i_r / pi.c1;
+        } else {
+            // No capacitance at the driving point: the current through Rd + R charges C1, and
+            // the driving point divides the drop.
+            let i = (s - v1) / (rd + pi.r);
+            v1 += h * i / pi.c1;
+            v2 = s - rd * i;
+        }
+        t += h;
+        out.push((t, v2));
+    }
+    out
+}
+
+/// The first time a sampled waveform reaches `p`, interpolated between the samples.
+fn first_crossing(w: &[(f64, f64)], p: f64) -> f64 {
+    for k in 1..w.len() {
+        let ((ta, va), (tb, vb)) = (w[k - 1], w[k]);
+        if va < p && vb >= p {
+            return ta + (p - va) / (vb - va) * (tb - ta);
+        }
+    }
+    f64::NAN
+}
+
+#[test]
+fn the_driving_point_response_matches_a_numerical_integration() {
+    let (rd, t0, dt) = (2.0, 3.0, 30.0);
+    for pi in [
+        PI,
+        Pi {
+            c1: 10.0,
+            r: 0.3,
+            c2: 8.0,
+        },
+    ] {
+        let resp = Response::driving_point(pi, rd, false).unwrap();
+        let w = integrate_pi(pi, rd, t0, dt, 1e-4, 300.0);
+        for p in [0.1, 0.2, 0.5, 0.8, 0.95] {
+            let (num, closed) = (first_crossing(&w, p), resp.crossing(p, t0, dt));
+            assert!((num - closed).abs() < 1e-3, "{pi:?} {p}: {num} {closed}");
+        }
+    }
+    // The single-pole circuit: C1 behind Rd + R, the driving point between them.
+    let one = Pi {
+        c1: 20.0,
+        r: 2.0,
+        c2: 0.0,
+    };
+    let resp = Response::driving_point(one, rd, true).unwrap();
+    let w = integrate_pi(one, rd, t0, dt, 1e-4, 400.0);
+    for p in [0.2, 0.5, 0.8] {
+        let (num, closed) = (first_crossing(&w, p), resp.crossing(p, t0, dt));
+        assert!((num - closed).abs() < 1e-3, "{p}: {num} {closed}");
+    }
+}
+
+#[test]
+fn the_driving_point_response_of_a_pi_without_resistance_is_that_of_its_capacitance() {
+    let (rd, t0, dt) = (3.0, 2.0, 40.0);
+    let pi = Pi {
+        c1: 8.0,
+        r: 1e-7,
+        c2: 4.0,
+    };
+    let a = Response::driving_point(pi, rd, false).unwrap();
+    let b = Response::capacitor(rd, 12.0);
+    for t in [1.0, 5.0, 20.0, 41.0, 60.0, 120.0] {
+        let (x, y) = (a.at(t, t0, dt), b.at(t, t0, dt));
+        assert!((x - y).abs() < 1e-6, "{t}: {x} {y}");
+        // The capacitor is the response of the inner solve of the ramp (eq. 8 to 10).
+        let z = ramp_response(t, t0, dt, rd * 12.0);
+        assert!((y - z).abs() < 1e-12, "{t}: {y} {z}");
+    }
+}
+
+/// The driver slew of a resistive pi is the table slew at `Ceff` times the ratio of the
+/// slew-threshold spans of the model waveform on the pi and on `Ceff`, both from the ramp of
+/// eq. (11) at `Ceff`. The reference ratio comes from a numerical integration of the two
+/// circuits.
+#[test]
+fn the_driver_slew_is_the_table_slew_scaled_by_the_driving_point_waveform() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let dc = calc(DelayMode::Correlate);
+    for pi in [PI, Pi { r: 0.4, ..PI }] {
+        let o = ceff(&p, a, &thr, Rf::Rise, 20.0, pi, dc, 8).unwrap();
+        assert_eq!(
+            (o.case, o.fallback, o.slew_fallback),
+            (Case::Pi, None, None)
+        );
+        let fr = progress(&thr, Rf::Rise);
+        let at_total = dc.arc(&p, a, 20.0, pi.total(), Rf::Rise).unwrap();
+        let rd = driver_resistance(at_total, pi.total(), &fr, thr.derate);
+        let model = Model {
+            pi,
+            rd,
+            single: false,
+            fr,
+            derate: thr.derate,
+            inner_steps: INNER_STEPS,
+        };
+        let tab = dc.arc(&p, a, 20.0, o.c_eff, Rf::Rise).unwrap();
+        let (t0, dt) = model.ramp(o.c_eff, tab).unwrap();
+        let span = |w: &[(f64, f64)]| first_crossing(w, fr.hi) - first_crossing(w, fr.lo);
+        let on_pi = integrate_pi(pi, rd, t0, dt, 1e-4, 600.0);
+        let on_c = integrate_pi(Pi::lumped(o.c_eff), rd, t0, dt, 1e-4, 600.0);
+        let expect = tab.slew * span(&on_pi) / span(&on_c);
+        assert!(
+            (o.drv_slew - expect).abs() < 1e-4 * expect,
+            "{pi:?}: {} {expect} (table {})",
+            o.drv_slew,
+            tab.slew
+        );
+        assert!(o.drv_slew > tab.slew, "{o:?} {tab:?}");
+    }
+}
+
+/// At the edge of the capacitive case (`R = 1e-3 Rd`) the driver slew does not jump: the model
+/// ratio is 1 on a capacitor, so both sides give the table slew at nearly the total load.
+#[test]
+fn the_driver_slew_is_continuous_at_the_edge_of_the_capacitive_case() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let dc = calc(DelayMode::Correlate);
+    let total = PI.total();
+    let fr = progress(&thr, Rf::Rise);
+    let at_total = dc.arc(&p, a, 20.0, total, Rf::Rise).unwrap();
+    let rd = driver_resistance(at_total, total, &fr, thr.derate);
+    let at = |r: f64| ceff(&p, a, &thr, Rf::Rise, 20.0, Pi { r, ..PI }, dc, 8).unwrap();
+    let (cap, pi) = (at(0.999e-3 * rd), at(1.001e-3 * rd));
+    assert_eq!((cap.case, pi.case), (Case::Capacitive, Case::Pi));
+    assert!(
+        (pi.drv_slew - cap.drv_slew).abs() < 1e-4 * cap.drv_slew,
+        "{} {}",
+        pi.drv_slew,
+        cap.drv_slew
+    );
+}
+
+/// A driving-point waveform that cannot be measured (here a pi with a resistance that is not a
+/// number) keeps the table slew and says so with its own note.
+#[test]
+fn a_driving_point_waveform_that_cannot_be_measured_is_a_fallback_not_a_quiet_substitution() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let dc = calc(DelayMode::Correlate);
+    let tab = dc.arc(&p, a, 20.0, 15.0, Rf::Rise).unwrap();
+    let model = Model {
+        pi: Pi { r: f64::NAN, ..PI },
+        rd: 2.0,
+        single: false,
+        fr: progress(&thr, Rf::Rise),
+        derate: thr.derate,
+        inner_steps: INNER_STEPS,
+    };
+    assert_eq!(
+        model.driver_slew(15.0, tab, (0.0, 10.0)),
+        Err(Fallback::DriverWave)
+    );
+    // The solve keeps the table slew and records the reason, also when it has no ramp at its
+    // result.
+    assert_eq!(
+        model.slew_or_table(15.0, tab, Some((0.0, 10.0))),
+        (tab.slew, Some(Fallback::DriverWave))
+    );
+    let good = Model { pi: PI, ..model };
+    assert_eq!(
+        good.slew_or_table(15.0, tab, None),
+        (tab.slew, Some(Fallback::DriverWave))
+    );
+    let (slew, why) = good.slew_or_table(15.0, tab, Some((0.0, 10.0)));
+    assert_eq!(why, None);
+    assert!(slew.is_finite() && slew != tab.slew, "{slew} {tab:?}");
+    let mut log = crate::wire::FallbackLog::default();
+    log.record(Fallback::DriverWave, "n3");
+    let notes = log.notes();
+    assert_eq!(*notes[0].code(), crate::codes::DRIVER_WAVE);
+    assert_eq!(
+        notes[0].message,
+        "1 nets have a driving-point waveform that is not usable and keep the table slew at the \
+         effective capacitance; first: n3"
+    );
 }
 
 #[test]
@@ -420,4 +630,36 @@ fn the_clamped_flag_of_the_table_is_carried() {
     assert!(run_with(PI, 8, &f).clamped);
     assert!(run_with(Pi::lumped(5.0), 8, &f).clamped);
     assert!(!run(PI, 8).clamped);
+}
+
+/// The crossing search agrees with a long bisection of the same response, on the pi, the single
+/// pole and the capacitor, for thresholds before, at and after the end of the ramp.
+#[test]
+fn the_crossing_search_agrees_with_a_long_bisection() {
+    let (rd, t0, dt) = (2.0, -4.0, 30.0);
+    let one = Pi {
+        c1: 20.0,
+        r: 2.0,
+        c2: 0.0,
+    };
+    for resp in [
+        Response::driving_point(PI, rd, false).unwrap(),
+        Response::driving_point(one, rd, true).unwrap(),
+        Response::capacitor(rd, 25.0),
+        Response::capacitor(rd, 0.01),
+    ] {
+        for p in [0.05, 0.2, 0.5, 0.8, 0.99] {
+            let (mut lo, mut hi) = (t0, t0 + dt + 1e4);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if resp.at(mid, t0, dt) < p {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let found = resp.crossing(p, t0, dt);
+            assert!((found - lo).abs() < 1e-9, "{resp:?} {p}: {found} {lo}");
+        }
+    }
 }

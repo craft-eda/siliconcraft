@@ -98,3 +98,132 @@ fn a_load_with_a_root_converges_in_eight_steps() {
         "{o:?} {reference:?}"
     );
 }
+
+/// One stage simulated in ngspice 45 (nixpkgs of the flake): the transistor netlist of the cell
+/// (`skywater-pdk-libs-sky130_fd_sc_hd` 9cb2d7cb8ed4619094263614039a61b6b2d22a88,
+/// `cells/<cell>/<cell>.spice`) with the tt models of `nfet_01v8` and `pfet_01v8_hvt`
+/// (`skywater-pdk-libs-sky130_fd_pr` 29b55153fd9f4badef05a02667184b81789d1f61, `*__tt.pm3.spice`
+/// and `*__mismatch.corner.spice`, `models/parameters/lod.spice`, `mc_mm_switch = 0`), 1.8 V,
+/// 25 C, a linear input ramp of 0 to 100 percent in `in_slew / 0.6` (so `in_slew` between 20 and
+/// 80 percent), `.tran 0.2p`. Slews are 20 to 80 percent at the driver pin, in ps, on the pi
+/// (`C2` at the pin, `R`, `C1`) and on one capacitor of the total. The first four stages are
+/// drivers of `serial_link` after placement, the others usual loads.
+struct Spice {
+    cell: &'static str,
+    out: Rf,
+    in_slew: f64,
+    pi: Pi,
+    slew_pi: f64,
+    slew_total: f64,
+}
+
+const fn pi(c2: f64, r: f64, c1: f64) -> Pi {
+    Pi { c1, r, c2 }
+}
+
+const fn row(cell: &'static str, out: Rf, in_slew: f64, pi: Pi, slews: [f64; 2]) -> Spice {
+    Spice {
+        cell,
+        out,
+        in_slew,
+        pi,
+        slew_pi: slews[0],
+        slew_total: slews[1],
+    }
+}
+
+const CLKINV_2: &str = "sky130_fd_sc_hd__clkinv_2";
+const BUF_1: &str = "sky130_fd_sc_hd__buf_1";
+const BUF_4: &str = "sky130_fd_sc_hd__buf_4";
+const INV_1: &str = "sky130_fd_sc_hd__inv_1";
+
+const SPICE: [Spice; 10] = [
+    row(
+        CLKINV_2,
+        Rf::Fall,
+        1365.4,
+        pi(78.2, 0.0622, 415.6),
+        [1577.01, 1570.34],
+    ),
+    row(
+        CLKINV_2,
+        Rf::Rise,
+        626.5,
+        pi(79.2, 0.0621, 421.1),
+        [1560.32, 1547.58],
+    ),
+    row(
+        CLKINV_2,
+        Rf::Fall,
+        325.8,
+        pi(21.9, 0.2917, 195.2),
+        [704.00, 687.68],
+    ),
+    row(
+        CLKINV_2,
+        Rf::Rise,
+        347.0,
+        pi(22.4, 0.2924, 211.0),
+        [756.23, 724.13],
+    ),
+    row(BUF_1, Rf::Rise, 100.0, pi(5.0, 0.5, 20.0), [308.44, 303.46]),
+    row(BUF_1, Rf::Fall, 100.0, pi(5.0, 0.5, 20.0), [124.03, 121.73]),
+    row(
+        BUF_4,
+        Rf::Rise,
+        100.0,
+        pi(30.0, 1.0, 100.0),
+        [326.01, 307.71],
+    ),
+    row(
+        BUF_4,
+        Rf::Fall,
+        100.0,
+        pi(30.0, 1.0, 100.0),
+        [104.42, 129.75],
+    ),
+    row(INV_1, Rf::Fall, 50.0, pi(2.0, 0.2, 10.0), [47.33, 46.90]),
+    row(INV_1, Rf::Rise, 50.0, pi(2.0, 0.2, 10.0), [117.40, 116.43]),
+];
+
+/// The driver slew on a pi against SPICE. The transistor netlist has no layout parasitics, so
+/// its slews are not those of the Liberty tables; the measure is the ratio of the slew on the
+/// pi to the slew on one capacitor of the total load, which each side gives on its own scale.
+/// The model is within 4.5 percent of SPICE on every stage but one, and closer than the table
+/// at the effective capacitance on every stage; the stage it misses is `buf_4` falling behind
+/// 1 kOhm, where the driving point of SPICE is faster than on the capacitor (the far
+/// capacitance is shielded) and the model is 26 percent slow.
+#[test]
+fn the_driver_slew_on_a_pi_follows_spice() {
+    let set = set();
+    let (lib, _) = PackedLib::build(&set).unwrap();
+    let correlate = calc(DelayMode::Correlate);
+    for s in &SPICE {
+        let id = set.cell(s.cell).unwrap();
+        let arc = &lib.arcs_of(id)[0];
+        let thr = lib.pins_of(id)[usize::from(arc.to_pin)].thresholds;
+        let o = ceff(&lib, arc, &thr, s.out, s.in_slew, s.pi, correlate, 8).unwrap();
+        assert_eq!((o.fallback, o.slew_fallback), (None, None), "{}", s.cell);
+        let total = correlate
+            .arc(&lib, arc, s.in_slew, s.pi.total(), s.out)
+            .unwrap()
+            .slew;
+        let at_ceff = correlate
+            .arc(&lib, arc, s.in_slew, o.c_eff, s.out)
+            .unwrap()
+            .slew;
+        let spice = s.slew_pi / s.slew_total;
+        let err = |slew: f64| slew / total / spice - 1.0;
+        let (model, table) = (err(o.drv_slew), err(at_ceff));
+        let what = format!(
+            "{} {:?} {}: model {model:.4} table {table:.4}",
+            s.cell, s.out, s.in_slew
+        );
+        if s.cell == BUF_4 && s.out == Rf::Fall {
+            assert!(model > 0.2 && model < 0.3, "{what}");
+        } else {
+            assert!(model.abs() < 0.045, "{what}");
+            assert!(model.abs() < table.abs(), "{what}");
+        }
+    }
+}

@@ -21,8 +21,8 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 
 use crate::codes::{
-    CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, PI_FALLBACK, PIN_UNPLACED, SINK_FALLBACK,
-    WIRE_BOUND, WIRE_NOT_PLACED,
+    CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVER_WAVE, PI_FALLBACK, PIN_UNPLACED,
+    SINK_FALLBACK, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -46,16 +46,20 @@ pub enum Fallback {
     /// A high-fanout net has the strip bound of its wire instead of a Steiner tree
     /// (`TIM0419`, `para::bounded_wire`).
     Bound = 5,
+    /// The driving-point waveform of the effective-capacitance model could not be measured:
+    /// the driver slew is the table at the effective capacitance (`TIM0420`).
+    DriverWave = 6,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 6] = [
+    const ALL: [Fallback; 7] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
         Fallback::CeffNoConverge,
         Fallback::CeffNoTable,
         Fallback::Bound,
+        Fallback::DriverWave,
     ];
 
     fn idx(self) -> usize {
@@ -68,8 +72,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 6],
-    first: [Vec<String>; 6],
+    counts: [u64; 7],
+    first: [Vec<String>; 7],
 }
 
 /// How many net names a note carries.
@@ -101,7 +105,7 @@ impl FallbackLog {
     }
 
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
-    /// no table, strip bound.
+    /// no table, strip bound, driving-point waveform.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -128,6 +132,10 @@ impl FallbackLog {
                     Fallback::Bound => (
                         WIRE_BOUND,
                         "high-fanout nets have the strip bound of their wire instead of a Steiner tree",
+                    ),
+                    Fallback::DriverWave => (
+                        DRIVER_WAVE,
+                        "nets have a driving-point waveform that is not usable and keep the table slew at the effective capacitance",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

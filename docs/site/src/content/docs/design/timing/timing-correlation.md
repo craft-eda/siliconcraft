@@ -60,22 +60,22 @@ The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `s
 | correlation endpoints | 2481 (one clock gate enable not compared) | 108 (8 synchroniser flops not timed) |
 | before placement, `correlate`: max abs error, median | 0.0042, 0.0007 | 0.0008, 0.0000 |
 | before placement, `estimate`: rho, median abs error | 0.9963, 674.42 | 0.9966, 416.83 |
-| our SPEF, `correlate`: rho, median abs error, max | 0.9998, 185.77, 319.24 | 0.9991, 6.38, 13.12 |
-| our SPEF, worst slack `sc` / OpenSTA | -5746.71 / -6040.51 | -432.43 / -439.72 |
-| our SPEF, `correlate` with `lumped`: rho, median abs error | 0.9998, 354.83 | 0.9978, 19.52 |
-| our SPEF, `estimate`: rho, median abs error | 0.9873, 3594.87 | 0.9595, 607.07 |
-| OpenROAD trees against `sc`: rho, median abs error | 0.9997, 242.07 | 0.9668, 9.33 |
-| OpenROAD trees against OpenSTA on our SPEF: rho, median abs error | 0.9999, 61.54 | 0.9644, 3.63 |
+| our SPEF, `correlate`: rho, median abs error, max | 1.0000, 146.44, 310.42 | 0.9998, 0.93, 6.78 |
+| our SPEF, worst slack `sc` / OpenSTA | -5100.70 / -5377.32 | -450.94 / -451.37 |
+| our SPEF, `correlate` with `lumped`: rho, median abs error | 0.9999, 421.82 | 0.9990, 18.73 |
+| our SPEF, `estimate`: rho, median abs error | 0.9880, 3268.14 | 0.9479, 594.68 |
+| OpenROAD trees against `sc`: rho, median abs error | 0.9998, 245.09 | 0.9944, 5.08 |
+| OpenROAD trees against OpenSTA on our SPEF: rho, median abs error | 0.9998, 92.26 | 0.9939, 3.14 |
 | nets compared | 14173 (2 only in ours) | 318 |
-| wire capacitance, relative error: median, p99 | 0.0057, 0.1289 | 0.0109, 0.1109 |
-| largest Elmore delay, relative error: median, p99 | 0.0186, 2.0712 | 0.0292, 0.6797 |
+| wire capacitance, relative error: median, p99 | 0.0113, 0.1966 | 0.0102, 0.1165 |
+| largest Elmore delay, relative error: median, p99 | 0.0313, 3.0039 | 0.0237, 0.7949 |
 
 What the numbers show:
 
 - **Before placement `sc` and OpenSTA agree** at every correlation endpoint, within 0.0042 ps. The input ports have `set_driving_cell sky130_fd_sc_hd__buf_2`, and the arrival at a port gets the incremental delay of the driving cell due to the port load [@bc09, section 7.7.1, p. 213]. We read that as the cell's delay at the port load minus its delay at load 0 (our reading). Adding the whole delay made every input-to-register endpoint of the FIFO 82.87 ps pessimistic.
-- **After placement the rank correlation passes** with rho 0.9998 (Ibex) and 0.9991 (FIFO). The FIFO error is small (median 6.38 ps). On Ibex `sc` is optimistic at almost every endpoint, by a median of 186 ps: the delay calculation, not the wires, since OpenROAD's trees and ours, both timed by OpenSTA, differ by a median of 61.5 ps only. The netlist has long chains of `clkbuf_1` and `buf_1` cells that each drive about 50 fF; on such a net the driver slew of our `ceff` model (the table at the effective capacitance, see [Delay calculation](/design/library-and-delay/delay-calculation/)) is well below OpenSTA's (355 against 552 ps on the worst endpoint), and the smaller slew makes the next stage faster. With `lumped` load `sc` is pessimistic instead, by a median of 355 ps.
-- **The estimate is far off** on Ibex (median 674 ps before placement, 3.6 ns after) and on the FIFO (417 and 607 ps): the gain clamp of `estimate` on unbuffered nets of up to 84 sinks: estimate mode clamps the gain to the fit range, so a driver outside it (an unsized, overloaded gate) is optimistic; optimisation is what brings such drivers back in range (the numbers are on the delay calculation page).
-- **The wires agree with OpenROAD** in capacitance (median relative error 0.0057 on Ibex). The p99 of the Elmore error is large (2.07 on Ibex) only on very short nets: the 20 worst nets by relative error all have Elmore delays below 0.03 ps, where a small difference in pin position or in the split between the directions dominates. By absolute difference the worst nets are the reset net (35.4 against 37.2 ns on Ibex) and output port nets of about 55 fF, where the capacitance agrees and the trees do not (`data_addr_o[23]`: 49.7 against 138.7 ps), which the run lists. The Elmore delay is not the dominant error (that is the driver slew above), so no D2M model is added.
+- **After placement the rank correlation passes** with rho 1.0000 (Ibex) and 0.9998 (FIFO). The FIFO error is small (median 0.93 ps). On Ibex `sc` is optimistic at most endpoints, by a median of 146 ps: the delay calculation, not the wires, since OpenROAD's trees and ours, both timed by OpenSTA, differ by a median of 92.3 ps. The netlist has long chains of `clkbuf_1` and `buf_1` cells that each drive about 50 fF; the driver slew of our `ceff` model on such a net is the rule of [Delay calculation](/design/library-and-delay/delay-calculation/) (the table slew at the effective capacitance scaled by the driving-point waveform); with the table slew at the effective capacitance alone the median error is 263 ps on Ibex and 5.60 ps on the FIFO. With `lumped` load `sc` is pessimistic instead, by a median of 422 ps.
+- **The estimate is far off** on Ibex (median 674 ps before placement, 3.3 ns after) and on the FIFO (417 and 595 ps): the gain clamp of `estimate` on unbuffered nets of up to 84 sinks: estimate mode clamps the gain to the fit range, so a driver outside it (an unsized, overloaded gate) is optimistic; optimisation is what brings such drivers back in range (the numbers are on the delay calculation page).
+- **The wires agree with OpenROAD** in capacitance (median relative error 0.0113 on Ibex). The p99 of the Elmore error is large (3.00 on Ibex) only on very short nets: the 20 worst nets by relative error all have Elmore delays below 0.03 ps, where a small difference in pin position or in the split between the directions dominates. By absolute difference the worst nets are the reset net (39.0 against 42.2 ns on Ibex) and nets and output port nets of 20 to 65 fF, where the capacitance agrees and the trees do not (`data_addr_o[19]`: 107.4 against 37.7 ps), which the run lists. The Elmore delay is not the dominant error (that is the delay calculation above), so no D2M model is added.
 - No net of either placed design reports a wire model fallback (`TIM0405` to `TIM0407`, `TIM0410`) or an effective-capacitance solve that did not converge in the default 8 steps (`TIM0409`).
 - OpenSTA reads our SPEF with no warning and no partially annotated driver. The drivers without parasitics are the nets the timer gives no wire: the clock nets, which are ideal (FIFO: `src_clk_i`, `dst_clk_i`), and on Ibex also inputs with no sink (346 drivers in all). Two Ibex output port nets that are tied to a constant (`ram_cfg_icache_tag_o[1]`, `lockstep_cmp_en_o[3]`) are in our SPEF and not in OpenROAD's.
 
@@ -86,6 +86,6 @@ What the numbers show:
 
 ## Revisit when
 
-- The driver slew of `ceff` or the estimate model changes: the limits are then measured again.
+- The driver slew of `ceff` or the estimate model changes: the limits are then measured again (they were with the driver slew of the driving-point waveform).
 - Routing exists: extraction from routed geometry checks the wire model and `wire.signal_layer_range` itself, which these references cannot, since they get our unit RC.
 - A newer OpenSTA or OpenROAD is needed for a command the pinned one lacks, or nixpkgs packages either at a version we can use.

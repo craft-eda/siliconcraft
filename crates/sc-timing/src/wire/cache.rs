@@ -56,6 +56,7 @@ mod tests {
             drv_slew: 3.0,
             case: Case::Capacitive,
             fallback: None,
+            slew_fallback: None,
             steps: 0,
             residual: 0.0,
             clamped: false,

@@ -127,17 +127,21 @@ pub(super) fn eval_cell(
         in_slew,
         out_rf,
     );
-    if let Some(f) = fb {
+    for f in fb.into_iter().flatten() {
         out.fallbacks.push((f.0, n, f.1));
     }
     r
 }
 
+/// The fallbacks of one cell hop: that of the driver model, with its residual when the solve did
+/// not converge, and that of the driver slew.
+pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 2];
+
 /// The evaluation of a cell arc `rec` driving a net, for output edge `out_rf` and input slew
 /// `in_slew`: with `timing.net_model = ceff`, the pi model `pi` of the net and the output
 /// thresholds `thr` of the driver pin, the effective capacitance solve; otherwise the table
-/// at the total load `load` in fF. The second value is the fallback of the solve, with its
-/// residual when it did not converge.
+/// at the total load `load` in fF. The second value holds the fallback of the solve, with its
+/// residual when it did not converge, and the fallback of the driver slew.
 pub(crate) fn cell_hop(
     env: &Env<'_>,
     rec: &ArcRec,
@@ -146,13 +150,13 @@ pub(crate) fn cell_hop(
     load: f64,
     in_slew: f64,
     out_rf: Rf,
-) -> (Option<ArcOut>, Option<(Fallback, Option<f64>)>) {
+) -> (Option<ArcOut>, HopFallbacks) {
     if env.ceff
         && let Some(pi) = pi
         && let Some(thr) = thr
     {
         let Some(co) = ceff(env.lib, rec, thr, out_rf, in_slew, pi, env.calc, env.iters) else {
-            return (None, None);
+            return (None, [None, None]);
         };
         let fb = co.fallback.map(|f| {
             let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
@@ -165,10 +169,13 @@ pub(crate) fn cell_hop(
                 clamped: co.clamped,
                 gain_clamped: co.gain_clamped,
             }),
-            fb,
+            [fb, co.slew_fallback.map(|f| (f, None))],
         );
     }
-    (env.calc.arc(env.lib, rec, in_slew, load, out_rf), None)
+    (
+        env.calc.arc(env.lib, rec, in_slew, load, out_rf),
+        [None, None],
+    )
 }
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
