@@ -38,9 +38,17 @@ pub(crate) const CLOCK_PERIOD: f64 = 10_000.0;
 // Half a period stays above the longest critical path of the corpus (3.3 us).
 const _: () = assert!(CLOCK_PERIOD / 2.0 > 3300.0);
 
-/// What the delay of the critical path includes, recorded in every row of a sky130 sweep.
-pub(crate) const CONSTRAINTS: &str = "clock periods set to the recorded period, io delays 0, \
-set_driving_cell lines removed (the ASAP7 cells are not in the sky130 library)";
+/// What the delay of the critical path includes, recorded in every row of a sweep on a kit with
+/// a reference cell (sky130).
+pub(crate) fn constraints(r: &Reference) -> String {
+    format!(
+        "clock periods set to the recorded period, io delays 0, set_driving_cell uses {} pin {} \
+(the ASAP7 cell is not in the library), set_load is {} times the input capacitance of {} pin {} \
+({} in the capacitance unit of the library), the other times and capacitances converted from \
+the ps and fF of the file to the units of the library",
+        r.driving_cell, r.driving_pin, r.fanout, r.driving_cell, r.input_pin, r.load
+    )
+}
 
 /// What the delay of the critical path includes, recorded in every row of an ASAP7 sweep.
 pub(crate) const CONSTRAINTS_KEPT_DRIVERS: &str = "clock periods set to the recorded period, \
@@ -48,25 +56,19 @@ io delays 0, the rest of the constraint file as written (set_driving_cell and se
 ps and fF of the library)";
 
 /// The constraint text that both timers read: every clock period set to `period_ns`
-/// ([`CLOCK_PERIOD`] or the period of the variant; written in the time unit of the library,
-/// `unit_ns` ns), the io delays set to 0 for both
-/// kits (the column is the logic delay, so a port path has no budget of its own), and the
-/// `set_driving_cell` commands removed unless the kit has their cell.
+/// ([`CLOCK_PERIOD`] or the period of the variant; written in the time unit of the library),
+/// the other values converted to the units of the kit and the reference cells put in
+/// ([`with_kit_units`]), and the io delays set to 0 for both kits (the column is the logic delay,
+/// so a port path has no budget of its own).
 ///
 /// # Errors
 /// The errors of [`with_period`].
-pub(crate) fn timed_text(
-    sdc: &str,
-    period_ns: f64,
-    unit_ns: f64,
-    keep_drivers: bool,
-) -> Result<String> {
-    let t = with_zero_io_delays(&with_period(sdc, period_ns / unit_ns)?);
-    Ok(if keep_drivers {
-        t
-    } else {
-        without_driving_cells(&t)
-    })
+pub(crate) fn timed_text(sdc: &str, period_ns: f64, units: &SdcUnits) -> Result<String> {
+    let t = with_kit_units(sdc, units)?;
+    Ok(with_zero_io_delays(&with_period(
+        &t,
+        period_ns / units.time_ns,
+    )?))
 }
 
 /// The relative difference at or below which the two timers agree on a path delay (a proposal of
@@ -329,6 +331,12 @@ fn commands(sdc: &str) -> Vec<String> {
 /// A `-waveform` (its edges would no longer fit the period), or a period that is neither a
 /// number nor a variable set by `set`.
 pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
+    map_periods(sdc, |_| period)
+}
+
+/// The constraint text with every clock period replaced by `f(period)`; the forms and the
+/// errors are those of [`with_period`].
+fn map_periods(sdc: &str, f: impl Fn(f64) -> f64) -> Result<String> {
     if sdc.contains("-waveform") {
         bail!("the constraint file has a -waveform; the period cannot be replaced");
     }
@@ -348,11 +356,15 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
     for l in &cmds {
         let t: Vec<&str> = l.split_whitespace().collect();
         let mut line = l.clone();
-        if t.len() == 3 && t[0] == "set" && vars.contains(&t[1]) && number(t[2]).is_some() {
+        if t.len() == 3
+            && t[0] == "set"
+            && vars.contains(&t[1])
+            && let Some(old) = number(t[2])
+        {
             set.push(t[1]);
-            line = format!("set {} {period}", t[1]);
+            line = format!("set {} {}", t[1], f(old));
         } else if let Some(i) = t.iter().position(|x| *x == "-period")
-            && t.get(i + 1).is_some_and(|v| number(v).is_some())
+            && let Some(old) = t.get(i + 1).and_then(|v| number(v))
         {
             let mut parts: Vec<&str> = l.split(' ').collect();
             let k = parts
@@ -365,7 +377,7 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
                 .context("-period value")?
                 + k
                 + 1;
-            let new = period.to_string();
+            let new = f(old).to_string();
             parts[at] = &new;
             line = parts.join(" ");
         }
@@ -378,6 +390,177 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// The time unit of the corpus constraint files, in ns: they are written in ps, the unit of the
+/// ASAP7 Liberty files.
+pub(crate) const SOURCE_TIME_NS: f64 = 0.001;
+
+/// The capacitance unit of the corpus constraint files, in pF: they are written in fF, the unit
+/// of the ASAP7 Liberty files (`capacitive_load_unit (1,ff)`).
+pub(crate) const SOURCE_CAP_PF: f64 = 0.001;
+
+/// The cells that replace the driver and the load of the corpus files on a kit that does not
+/// have their driving cell: a fanout-of-`fanout` load of a reference inverter, and that inverter
+/// as the driving cell (Sutherland, Sproull and Harris, Logical Effort, 1999).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reference {
+    pub driving_cell: String,
+    /// The output pin of the driving cell (`set_driving_cell -pin`).
+    pub driving_pin: String,
+    /// The input pin whose capacitance the load is a multiple of.
+    pub input_pin: String,
+    pub fanout: u32,
+    /// `set_load`, in the capacitance unit of the kit: `fanout` times the capacitance of the
+    /// input pin.
+    pub load: f64,
+}
+
+/// The units of the constraint file as the flow of a kit reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SdcUnits<'a> {
+    /// The time unit of the library, in ns.
+    pub time_ns: f64,
+    /// The capacitance unit of the library, in pF.
+    pub cap_pf: f64,
+    /// The reference cells of the kit; none: the driving cells and the loads stay as written.
+    pub reference: Option<&'a Reference>,
+}
+
+/// What the value of a command of a constraint file is measured in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quantity {
+    Time,
+    Capacitance,
+}
+
+/// The commands whose first number is a value in a library unit, and that unit. The number is
+/// the first word that parses as one; options before it (`-rise`, `-max`) and the objects after
+/// it carry none.
+const UNIT_COMMANDS: &[(&str, Quantity)] = &[
+    ("set_load", Quantity::Capacitance),
+    ("set_max_capacitance", Quantity::Capacitance),
+    ("set_min_capacitance", Quantity::Capacitance),
+    ("set_input_delay", Quantity::Time),
+    ("set_output_delay", Quantity::Time),
+    ("set_input_transition", Quantity::Time),
+    ("set_max_transition", Quantity::Time),
+    ("set_clock_transition", Quantity::Time),
+    ("set_clock_uncertainty", Quantity::Time),
+    ("set_clock_latency", Quantity::Time),
+    ("set_max_delay", Quantity::Time),
+    ("set_min_delay", Quantity::Time),
+    ("set_max_time_borrow", Quantity::Time),
+];
+
+/// The commands that carry a value in a library unit that is neither time nor capacitance, or a
+/// time that the converter does not read. The converter refuses them.
+const UNKNOWN_UNIT_COMMANDS: &[&str] = &[
+    "set_drive",
+    "set_resistance",
+    "set_max_area",
+    "set_max_dynamic_power",
+    "set_max_leakage_power",
+    "set_wire_load_min_block_size",
+    "set_clock_gating_check",
+    "set_data_check",
+    "set_timing_derate",
+    "set_ideal_latency",
+    "set_ideal_transition",
+    "set_annotated_delay",
+    "set_annotated_check",
+];
+
+/// The constraint text for a kit. With a reference, the first number of every `set_load` is
+/// the load of the reference and `set_driving_cell` names the reference cell and pin. Every other
+/// time and capacitance value is converted from the units of the corpus files (ps, fF:
+/// [`SOURCE_TIME_NS`], [`SOURCE_CAP_PF`]) to the units of the kit, the clock periods included. A
+/// kit with the units of the files and no reference gets the text back as it is. The commands
+/// are rewritten whole, so a port list over many lines stays intact.
+///
+/// # Errors
+/// A command with a value in a library unit that is not converted here
+/// ([`UNKNOWN_UNIT_COMMANDS`]), a `-edge_shift`, a `-waveform`, a command of [`UNIT_COMMANDS`]
+/// without a numeric value, or a `set_driving_cell` that is not `-lib_cell` and `-pin` alone
+/// while a reference is set.
+pub(crate) fn with_kit_units(sdc: &str, units: &SdcUnits) -> Result<String> {
+    let time = SOURCE_TIME_NS / units.time_ns;
+    let cap = SOURCE_CAP_PF / units.cap_pf;
+    #[allow(
+        clippy::float_cmp,
+        reason = "the units are exact constants of the kits; equal means nothing to convert"
+    )]
+    if time == 1.0 && cap == 1.0 && units.reference.is_none() {
+        return Ok(sdc.to_owned());
+    }
+    let mut out = String::new();
+    for l in &commands(&map_periods(sdc, |p| p * time)?) {
+        let name = l.split_whitespace().next().unwrap_or("");
+        if UNKNOWN_UNIT_COMMANDS.contains(&name) {
+            bail!("{name} has a value in a library unit that the unit conversion does not know");
+        }
+        if name == "create_generated_clock" && l.contains("-edge_shift") {
+            bail!("create_generated_clock -edge_shift has times that the conversion does not know");
+        }
+        if name == "set_driving_cell"
+            && let Some(r) = units.reference
+        {
+            out += &reference_driver(l, r)?;
+        } else if let Some((_, q)) = UNIT_COMMANDS.iter().find(|(c, _)| *c == name) {
+            let (scale, fixed) = match (q, name, units.reference) {
+                (Quantity::Time, _, _) => (time, None),
+                (Quantity::Capacitance, "set_load", Some(r)) => (1.0, Some(r.load)),
+                (Quantity::Capacitance, _, _) => (cap, None),
+            };
+            let mut done = false;
+            let parts: Vec<String> = l
+                .split(' ')
+                .map(|w| match number(w) {
+                    Some(x) if !done => {
+                        done = true;
+                        fixed.unwrap_or(x * scale).to_string()
+                    }
+                    _ => w.to_owned(),
+                })
+                .collect();
+            if !done {
+                bail!("{name} has no numeric value to convert: {l}");
+            }
+            out += &parts.join(" ");
+        } else {
+            out += l;
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// A `set_driving_cell` command with the cell and the pin of the reference.
+fn reference_driver(cmd: &str, r: &Reference) -> Result<String> {
+    for bad in [
+        "-from_pin",
+        "-input_transition_rise",
+        "-input_transition_fall",
+    ] {
+        if cmd.contains(bad) {
+            bail!("set_driving_cell {bad} is not converted: {cmd}");
+        }
+    }
+    let mut parts: Vec<String> = cmd.split(' ').map(str::to_owned).collect();
+    for (opt, value) in [("-lib_cell", &r.driving_cell), ("-pin", &r.driving_pin)] {
+        let at = parts
+            .iter()
+            .position(|w| w == opt)
+            .with_context(|| format!("set_driving_cell without {opt}: {cmd}"))?;
+        let v = parts[at + 1..]
+            .iter()
+            .position(|w| !w.is_empty())
+            .with_context(|| format!("set_driving_cell {opt} without a value: {cmd}"))?
+            + at
+            + 1;
+        parts[v].clone_from(value);
+    }
+    Ok(parts.join(" "))
 }
 
 /// The constraint text with the value of every `set_input_delay` and `set_output_delay` set to 0.
@@ -404,21 +587,6 @@ pub(crate) fn with_zero_io_delays(sdc: &str) -> String {
         } else {
             out += l;
         }
-        out.push('\n');
-    }
-    out
-}
-
-/// The constraint text without its `set_driving_cell` lines. Both timers refuse a library
-/// cell that the library does not have (the ASAP7 cells of the corpus files are not in sky130:
-/// `TIM0205` for ours), so neither times a driving cell.
-pub(crate) fn without_driving_cells(sdc: &str) -> String {
-    let mut out = String::new();
-    for l in &commands(sdc) {
-        if l.trim_start().starts_with("set_driving_cell") {
-            continue;
-        }
-        out += l;
         out.push('\n');
     }
     out
@@ -956,10 +1124,6 @@ mod tests {
             ),
             "set_input_delay 0 -clock c d\nset_output_delay  0 -clock c [x]\nset_load 1.0 q\n"
         );
-        assert_eq!(
-            without_driving_cells("a\nset_driving_cell -lib_cell X \\\n  -pin Y d\nb\n"),
-            "a\nb\n"
-        );
         assert!(with_period("create_clock -period 3 -waveform {0 1} a", 5.0).is_err());
         assert!(with_period("create_clock -name c -period $p a", 5.0).is_err());
     }
@@ -987,8 +1151,7 @@ mod tests {
                    set_case_analysis 0 [get_ports {\n  a\n  b\n}]\n\
                    set_output_delay 100 -clock c \\\n  [get_ports z]\n";
         assert_eq!(commands(sdc).len(), 7);
-        let t = without_driving_cells(&with_zero_io_delays(&with_period(sdc, 1000.0).unwrap()));
-        assert!(!t.contains("set_driving_cell"), "{t}");
+        let t = with_zero_io_delays(&with_period(sdc, 1000.0).unwrap());
         assert!(
             t.contains("set_input_delay 0 -clock c [get_ports {\n  a\n  b\n}]"),
             "{t}"
@@ -1008,7 +1171,7 @@ mod tests {
             "{diags:?}"
         );
         let (all, _) = sc_io::sdc::read(sdc.as_bytes(), "o.sdc").unwrap();
-        assert_eq!(cs.len() + 1, all.len(), "{cs:?}");
+        assert_eq!(cs.len(), all.len(), "{cs:?}");
     }
 
     #[test]
@@ -1017,7 +1180,12 @@ mod tests {
                    set_input_delay 100 -clock c [get_ports a]\n\
                    set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports a]\n\
                    set_load 1.0 [all_outputs]\n";
-        let t = timed_text(sdc, CLOCK_PERIOD, 0.001, true).unwrap();
+        let asap7 = SdcUnits {
+            time_ns: 0.001,
+            cap_pf: 0.001,
+            reference: None,
+        };
+        let t = timed_text(sdc, CLOCK_PERIOD, &asap7).unwrap();
         assert!(t.contains("set clk_period 10000000\n"), "{t}");
         assert!(
             t.contains("set_driving_cell -lib_cell INVx1_ASAP7_75t_R"),
@@ -1025,9 +1193,96 @@ mod tests {
         );
         assert!(t.contains("set_input_delay 0 -clock c"), "{t}");
         assert!(t.contains("set_load 1.0 [all_outputs]"), "{t}");
-        let hd = timed_text(sdc, CLOCK_PERIOD, 1.0, false).unwrap();
+        let r = Reference {
+            driving_cell: "inv_1".into(),
+            driving_pin: "Y".into(),
+            input_pin: "A".into(),
+            fanout: 4,
+            load: 0.0071,
+        };
+        let hd_units = SdcUnits {
+            time_ns: 1.0,
+            cap_pf: 1.0,
+            reference: Some(&r),
+        };
+        let hd = timed_text(sdc, CLOCK_PERIOD, &hd_units).unwrap();
         assert!(hd.contains("set clk_period 10000\n"), "{hd}");
-        assert!(!hd.contains("set_driving_cell"), "{hd}");
+        assert!(
+            hd.contains("set_driving_cell -lib_cell inv_1 -pin Y [get_ports a]"),
+            "{hd}"
+        );
+        assert!(!hd.contains("INVx1_ASAP7_75t_R"), "{hd}");
+        assert!(hd.contains("set_load 0.0071 [all_outputs]"), "{hd}");
+        assert!(constraints(&r).contains("4 times the input capacitance of inv_1 pin A"));
+    }
+
+    #[test]
+    fn the_other_library_units_are_converted_for_a_kit_with_other_units() {
+        let sdc = "set clk_period 1000\ncreate_clock -name c -period $clk_period a\n\
+                   set_load 1.0 [all_outputs]\n\
+                   set_max_capacitance 20 [current_design]\n\
+                   set_input_transition -max 20 [get_ports {\n  a\n}]\n\
+                   set_clock_uncertainty 50 [get_clocks c]\n\
+                   set_false_path -from a\n";
+        let units = SdcUnits {
+            time_ns: 1.0,
+            cap_pf: 1.0,
+            reference: None,
+        };
+        let t = with_kit_units(sdc, &units).unwrap();
+        assert!(t.contains("set_load 0.001 [all_outputs]\n"), "{t}");
+        assert!(
+            t.contains("set_max_capacitance 0.02 [current_design]\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("set_input_transition -max 0.02 [get_ports {\n  a\n}]"),
+            "{t}"
+        );
+        assert!(
+            t.contains("set_clock_uncertainty 0.05 [get_clocks c]"),
+            "{t}"
+        );
+        assert!(t.contains("set clk_period 1\n"), "{t}");
+        assert!(t.contains("set_false_path -from a\n"), "{t}");
+        // The units of the files and no reference: the text as it is.
+        let same = SdcUnits {
+            time_ns: 0.001,
+            cap_pf: 0.001,
+            reference: None,
+        };
+        assert_eq!(with_kit_units(sdc, &same).unwrap(), sdc);
+    }
+
+    #[test]
+    fn a_command_with_an_unknown_unit_is_refused() {
+        let units = SdcUnits {
+            time_ns: 1.0,
+            cap_pf: 1.0,
+            reference: None,
+        };
+        let e = with_kit_units("set_max_area 10\n", &units).unwrap_err();
+        assert!(format!("{e}").contains("set_max_area"), "{e}");
+        let e = with_kit_units("set_load $x q\n", &units).unwrap_err();
+        assert!(format!("{e}").contains("no numeric value"), "{e}");
+        assert!(with_kit_units("create_generated_clock -edge_shift 1 2 3\n", &units).is_err());
+        let r = Reference {
+            driving_cell: "c".into(),
+            driving_pin: "Y".into(),
+            input_pin: "A".into(),
+            fanout: 4,
+            load: 0.1,
+        };
+        let with_ref = SdcUnits {
+            reference: Some(&r),
+            ..units
+        };
+        let e = with_kit_units(
+            "set_driving_cell -lib_cell X -from_pin A -pin Y d\n",
+            &with_ref,
+        )
+        .unwrap_err();
+        assert!(format!("{e}").contains("-from_pin"), "{e}");
     }
 
     #[test]

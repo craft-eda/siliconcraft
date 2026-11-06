@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use super::timing::{Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config};
 
 /// A technology kit of the corpus.
@@ -47,10 +48,13 @@ impl Kit {
         }
     }
 
-    /// True when the cell of the `set_driving_cell` commands of the corpus files
-    /// (`INVx1_ASAP7_75t_R`) is in the kit, so the timed copy keeps them.
-    pub(crate) fn keeps_driving_cells(self) -> bool {
-        self == Kit::Asap7
+    /// The capacitance unit of the Liberty files, in pF: the unit in which the constraint file is
+    /// read (`capacitive_load_unit`: 1 pF for sky130 HD, 1 fF for ASAP7).
+    pub(crate) fn cap_unit_pf(self) -> f64 {
+        match self {
+            Kit::Sky130 => 1.0,
+            Kit::Asap7 => 0.001,
+        }
     }
 }
 
@@ -132,7 +136,7 @@ struct KitTable {
 /// The knobs of stage C that depend on the kit: the buffers it may insert, the site and the
 /// I/O pin layer of its trial placement, and the routing layers of the wire estimate of signal
 /// nets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StageCKit {
     pub buffers: Vec<String>,
     pub site: String,
@@ -140,6 +144,9 @@ pub(crate) struct StageCKit {
     /// `wire.signal_layer_range`: none (every routing layer, the knob is not set) or the
     /// lowest and the highest layer.
     pub signal_layer_range: Vec<String>,
+    /// The driving cell and the load that replace those of the corpus constraint files; none:
+    /// the files are read as written (ASAP7).
+    pub reference: Option<Reference>,
 }
 
 impl StageCKit {
@@ -159,7 +166,17 @@ impl StageCKit {
             site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
             io_layer: io_layer.ok_or_else(|| miss("`io_layer`"))?.to_owned(),
             signal_layer_range: Vec::new(),
+            reference: None,
         })
+    }
+
+    /// The units of the constraint file as the flow of `kit` reads it.
+    pub(crate) fn sdc_units(&self, kit: Kit) -> SdcUnits<'_> {
+        SdcUnits {
+            time_ns: kit.time_unit_ns(),
+            cap_pf: kit.cap_unit_pf(),
+            reference: self.reference.as_ref(),
+        }
     }
 
     /// The `--set` arguments of the knobs; `wire.signal_layer_range` only when the kit names a
@@ -234,15 +251,18 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
             let liberty = hd.join(&lib.liberty);
             Ok(KitFiles {
                 library: stem(&liberty),
-                libertys: vec![liberty],
+                libertys: vec![liberty.clone()],
                 sclibs: vec![sclib],
                 dont_use: lib.dont_use.clone(),
-                stage_c: StageCKit::new(
-                    "sky130_hd",
-                    &lib.buffers,
-                    lib.site.as_deref(),
-                    lib.io_layer.as_deref(),
-                )?,
+                stage_c: StageCKit {
+                    reference: Some(reference(&liberty, lib, kit.cap_unit_pf())?),
+                    ..StageCKit::new(
+                        "sky130_hd",
+                        &lib.buffers,
+                        lib.site.as_deref(),
+                        lib.io_layer.as_deref(),
+                    )?
+                },
             })
         }
         Kit::Asap7 => {
@@ -284,6 +304,63 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
             })
         }
     }
+}
+
+/// The reference cells of a library entry, with the load read from its Liberty file: `fanout`
+/// times the capacitance of the input pin of the reference inverter, in the capacitance unit of
+/// the kit (`kit_cap_pf` pF). The unit of the file is read from its `capacitive_load_unit`.
+fn reference(
+    liberty: &Path,
+    lib: &crate::ref_synth::Library,
+    kit_cap_pf: f64,
+) -> Result<Reference> {
+    let r = lib
+        .reference
+        .as_ref()
+        .with_context(|| format!("{CONFIG}: library `sky130_hd` has no `reference`"))?;
+    let bytes = std::fs::read(liberty).with_context(|| liberty.display().to_string())?;
+    let (l, _) = sc_io::liberty::read(&bytes, &liberty.display().to_string())
+        .map_err(|d| anyhow::anyhow!("{}: {d:?}", liberty.display()))?;
+    let unit = l
+        .capacitive_load_unit
+        .as_ref()
+        .with_context(|| format!("{}: no capacitive_load_unit", liberty.display()))?;
+    let (n, name) = &unit.value;
+    let per_unit_pf = n.value
+        * match name.to_ascii_lowercase().as_str() {
+            "pf" => 1.0,
+            "ff" => 0.001,
+            other => bail!(
+                "{}: capacitive_load_unit {other} is not known",
+                liberty.display()
+            ),
+        };
+    let cell = l
+        .cells
+        .iter()
+        .find(|c| c.name == r.cell)
+        .with_context(|| format!("{}: no cell {}", liberty.display(), r.cell))?;
+    let cap = cell
+        .pins
+        .iter()
+        .find(|p| p.name == r.input_pin)
+        .and_then(|p| p.capacitance.as_ref())
+        .with_context(|| {
+            format!(
+                "{}: no capacitance of {} {}",
+                liberty.display(),
+                r.cell,
+                r.input_pin
+            )
+        })?
+        .value;
+    Ok(Reference {
+        driving_cell: r.cell.clone(),
+        driving_pin: r.output_pin.clone(),
+        input_pin: r.input_pin.clone(),
+        fanout: r.fanout,
+        load: f64::from(r.fanout) * cap * per_unit_pf / kit_cap_pf,
+    })
 }
 
 /// The routing layers of the tech LEF `path`, from the lowest, as the timer orders them.
@@ -395,7 +472,25 @@ mod tests {
         assert_eq!(Kit::Asap7.target(), "sc-synth-asap7");
         assert_eq!(Kit::Asap7.equiv_target(), "sc-synth-equiv-asap7");
         assert!((Kit::Asap7.time_unit_ns() - 0.001).abs() < 1e-15);
-        assert!(Kit::Asap7.keeps_driving_cells() && !Kit::Sky130.keeps_driving_cells());
+        assert!((Kit::Asap7.cap_unit_pf() - 0.001).abs() < 1e-15);
+        assert!((Kit::Sky130.cap_unit_pf() - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn the_sky130_reference_load_is_four_input_capacitances_of_the_inverter() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let cfg: Config = toml::from_str(&text).unwrap();
+        let lib = &cfg.library["sky130_hd"];
+        let file = sc_io::testdata::sky130_hd().join(&lib.liberty);
+        let r = reference(&file, lib, Kit::Sky130.cap_unit_pf()).unwrap();
+        assert_eq!(r.driving_cell, "sky130_fd_sc_hd__inv_1");
+        assert_eq!((r.driving_pin.as_str(), r.input_pin.as_str()), ("Y", "A"));
+        assert_eq!(r.fanout, 4);
+        // inv_1 pin A is about 2.3 fF, so four of them are about 0.009 pF.
+        assert!(r.load > 0.008 && r.load < 0.011, "{}", r.load);
+        // The same load in fF is 1000 times the number.
+        let ff = reference(&file, lib, 0.001).unwrap();
+        assert!((ff.load / r.load - 1000.0).abs() < 1e-6);
     }
 
     #[test]

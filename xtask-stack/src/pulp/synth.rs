@@ -1190,31 +1190,28 @@ fn run_timing(
     };
     let mut result = TimingRow {
         clock_period_ns: timing::CLOCK_PERIOD,
-        constraints: if env.o.kit.keeps_driving_cells() {
-            timing::CONSTRAINTS_KEPT_DRIVERS
-        } else {
-            timing::CONSTRAINTS
-        }
-        .to_owned(),
+        constraints: env.stage_c_kit.reference.as_ref().map_or_else(
+            || timing::CONSTRAINTS_KEPT_DRIVERS.to_owned(),
+            timing::constraints,
+        ),
         ..TimingRow::default()
     };
     // The period of the variant: its constraint file has it in ps, whatever the kit.
     let design_period_ns = v
         .asap7_period_ps
         .map(|ps| f64::from(u32::try_from(ps).unwrap_or(u32::MAX)) / 1000.0);
-    let unit_ns = env.o.kit.time_unit_ns();
+    let units = env.stage_c_kit.sdc_units(env.o.kit);
     let timed = std::fs::read_to_string(sdc)
         .map_err(anyhow::Error::from)
         .and_then(|t| {
-            let keep = env.o.kit.keeps_driving_cells();
             std::fs::write(
                 work.join("timing.sdc"),
-                timing::timed_text(&t, timing::CLOCK_PERIOD, unit_ns, keep)?,
+                timing::timed_text(&t, timing::CLOCK_PERIOD, &units)?,
             )?;
             if let Some(p) = design_period_ns {
                 std::fs::write(
                     work.join("timing-design.sdc"),
-                    timing::timed_text(&t, p, unit_ns, keep)?,
+                    timing::timed_text(&t, p, &units)?,
                 )?;
             }
             Ok(())
@@ -1380,23 +1377,30 @@ fn run_timing(
             codes.insert(name.clone(), c);
         }
         if status == Status::Ok {
-            let parsed = read_timing(work, job, &log, unit_ns, design_period_ns, &mut result)
-                .and_then(|()| match job {
-                    TimingJob::Design(m) if m == CROSS_MODE => {
-                        ours_endpoints = Some(read_ours_endpoints(work)?);
-                        Ok(())
+            let parsed = read_timing(
+                work,
+                job,
+                &log,
+                units.time_ns,
+                design_period_ns,
+                &mut result,
+            )
+            .and_then(|()| match job {
+                TimingJob::Design(m) if m == CROSS_MODE => {
+                    ours_endpoints = Some(read_ours_endpoints(work)?);
+                    Ok(())
+                }
+                TimingJob::Opensta => {
+                    if let (Some(ours), true) =
+                        (ours_endpoints.as_ref(), design_period_ns.is_some())
+                    {
+                        result.endpoint_compare =
+                            Some(compare_endpoints(work, ours, &log, units.time_ns)?);
                     }
-                    TimingJob::Opensta => {
-                        if let (Some(ours), true) =
-                            (ours_endpoints.as_ref(), design_period_ns.is_some())
-                        {
-                            result.endpoint_compare =
-                                Some(compare_endpoints(work, ours, &log, unit_ns)?);
-                        }
-                        Ok(())
-                    }
-                    _ => Ok(()),
-                });
+                    Ok(())
+                }
+                _ => Ok(()),
+            });
             if let Err(e) = parsed {
                 status = Status::Error;
                 why = Some(format!("{e:#}"));
@@ -1469,11 +1473,12 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.libertys));
     // The design-rule steps build the timer, which refuses the driving cell of a kit that does
     // not have it (`TIM0205`); the mapper ignores it. So with stage C the flow reads the
-    // constraint file without the `set_driving_cell` commands that the kit cannot take, as the
-    // timing steps do.
-    let sdc = if env.o.stage_c == StageC::Full && !env.o.kit.keeps_driving_cells() {
+    // constraint file with the driving cell and the load of the kit's reference cell and the
+    // other values in the units of the kit, as the timing steps do.
+    let sdc = if env.o.stage_c == StageC::Full && env.stage_c_kit.reference.is_some() {
         let copy = work.join("stage-c.sdc");
-        std::fs::write(&copy, timing::without_driving_cells(&read(&sdc)?))?;
+        let units = env.stage_c_kit.sdc_units(env.o.kit);
+        std::fs::write(&copy, timing::with_kit_units(&read(&sdc)?, &units)?)?;
         copy
     } else {
         sdc
@@ -2219,6 +2224,7 @@ mod tests {
                 site: String::new(),
                 io_layer: String::new(),
                 signal_layer_range: Vec::new(),
+                reference: None,
             },
             areas: &areas,
             o: &o,
@@ -2337,6 +2343,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 site: String::new(),
                 io_layer: String::new(),
                 signal_layer_range: Vec::new(),
+                reference: None,
             },
             areas: &areas,
             o: &o,
@@ -2524,6 +2531,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             site: "s".into(),
             io_layer: "l".into(),
             signal_layer_range: Vec::new(),
+            reference: None,
         };
         let sets = set_args(&broken_variant("a.b"), &[], None, Some(&kit)).unwrap();
         for k in [
@@ -2846,6 +2854,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 site: String::new(),
                 io_layer: String::new(),
                 signal_layer_range: Vec::new(),
+                reference: None,
             },
             areas: &areas,
             o: &o,

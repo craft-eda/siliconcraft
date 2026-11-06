@@ -66,6 +66,17 @@ buffers = [
 ]
 site = "unithd"
 io_layer = "met2"
+# The cells that stand in for the driver and the load of the ASAP7 constraint files of the
+# corpus (`set_driving_cell INVx1_ASAP7_75t_R`, `set_load 1.0`): the inverter `inv_1` drives the
+# input ports, and the output ports carry `fanout` times its input capacitance (pin A, read from
+# the Liberty file). A fanout of 4 is the load of the logical effort delay model, in which a
+# stage of a path is sized to drive four copies of itself (Sutherland, Sproull, Harris, Logical
+# Effort, 1999, `sutherland99`).
+[library.sky130_hd.reference]
+cell = "sky130_fd_sc_hd__inv_1"
+input_pin = "A"
+output_pin = "Y"
+fanout = 4
 
 # The sign-off equivalence check (`cargo xtask bench sec`, rIC3). Proposed values, not measured
 # defaults: a run longer than `timeout_s` is a failure, so the limit is a bound on the cost of a

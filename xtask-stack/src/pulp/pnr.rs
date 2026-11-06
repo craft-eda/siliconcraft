@@ -558,11 +558,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
     // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads a copy of the
     // constraint file without `set_driving_cell` when the kit cannot take it.
-    let text = if env.o.kit.keeps_driving_cells() {
-        read(&sdc)?
-    } else {
-        timing::without_driving_cells(&read(&sdc)?)
-    };
+    let text = timing::with_kit_units(&read(&sdc)?, &env.stage_c_kit.sdc_units(env.o.kit))?;
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;
     let fp = FloorplanRecord::new(

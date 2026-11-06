@@ -56,6 +56,20 @@ pub struct Library {
     /// The layer of the I/O pins of that trial placement (`synth.wire.io_layer`).
     #[serde(default)]
     pub io_layer: Option<String>,
+    /// The cells that stand in for the driver and the load of a corpus constraint file.
+    #[serde(default)]
+    pub reference: Option<ReferenceCells>,
+}
+
+/// The reference inverter of a library: the driving cell of the input ports and, with
+/// `fanout`, the load of the output ports (`fanout` times its input capacitance).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceCells {
+    pub cell: String,
+    pub input_pin: String,
+    pub output_pin: String,
+    pub fanout: u32,
 }
 
 /// The source of a design in a frontend corpus manifest (`bench/frontend/*.toml`).
