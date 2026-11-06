@@ -340,10 +340,18 @@ pub(crate) struct FloorplanRecord {
     pub io_layers_vertical: Vec<String>,
     /// The `--set` arguments of the run (`NAME=VALUE`), all knobs of the flow steps.
     pub extra_sets: Vec<String>,
+    /// The track rules of `floorplan.init` (`tracks`); none: the LEF pitch and offset.
+    #[serde(default)]
+    pub tracks: Vec<crate::pulp::kit::TrackRow>,
 }
 
 impl FloorplanRecord {
-    fn new(site: &str, io_layers: &crate::pulp::kit::IoLayers, extra_sets: &[String]) -> Self {
+    fn new(
+        site: &str,
+        io_layers: &crate::pulp::kit::IoLayers,
+        extra_sets: &[String],
+        tracks: &[crate::pulp::kit::TrackRow],
+    ) -> Self {
         FloorplanRecord {
             utilisation: FLOORPLAN_UTILISATION,
             aspect_ratio: FLOORPLAN_ASPECT_RATIO,
@@ -352,6 +360,7 @@ impl FloorplanRecord {
             io_layers_horizontal: io_layers.horizontal.clone(),
             io_layers_vertical: io_layers.vertical.clone(),
             extra_sets: extra_sets.to_vec(),
+            tracks: tracks.to_vec(),
         }
     }
 }
@@ -373,14 +382,20 @@ fn back_steps(sdc: &Path, fp: &FloorplanRecord) -> Result<String> {
     }
     for (path, command) in PLACE_STEPS {
         let params = match command {
-            "floorplan.init" => serde_json::json!({
-                "utilisation": fp.utilisation,
-                "aspect_ratio": fp.aspect_ratio,
-                "core_margin_um": fp.core_margin_um,
-                "site": fp.site,
-                "io_layers_horizontal": fp.io_layers_horizontal,
-                "io_layers_vertical": fp.io_layers_vertical,
-            }),
+            "floorplan.init" => {
+                let mut p = serde_json::json!({
+                    "utilisation": fp.utilisation,
+                    "aspect_ratio": fp.aspect_ratio,
+                    "core_margin_um": fp.core_margin_um,
+                    "site": fp.site,
+                    "io_layers_horizontal": fp.io_layers_horizontal,
+                    "io_layers_vertical": fp.io_layers_vertical,
+                });
+                if !fp.tracks.is_empty() {
+                    p["tracks"] = serde_json::to_value(&fp.tracks)?;
+                }
+                p
+            }
             "place.global" => serde_json::json!({"init": "center"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "place.check" => serde_json::json!({"require": "legal"}),
@@ -533,6 +548,7 @@ struct Env<'a> {
     logs: &'a Path,
     dont_use: &'a [String],
     stage_c_kit: &'a StageCKit,
+    tracks: &'a [crate::pulp::kit::TrackRow],
     areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
@@ -568,6 +584,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         &env.stage_c_kit.site,
         &env.stage_c_kit.io_layers,
         &env.o.extra_sets,
+        env.tracks,
     );
     std::fs::write(
         work.join(KEPT_FLOORPLAN),
@@ -1085,6 +1102,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let (commit, dirty) = source_state(|args| git(root, args));
     let plain_sc = crate::ref_designs::sc_binary(root)?;
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
+    let tracks = super::kit::track_rules(root, o.kit)?;
     let sc = plain_sc;
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
@@ -1109,6 +1127,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         logs: &logs,
         dont_use: &dont_use,
         stage_c_kit: &kit.stage_c,
+        tracks: &tracks,
         areas: &areas,
         o,
     };
@@ -1240,6 +1259,7 @@ mod tests {
                     horizontal: vec!["met3".into()],
                     vertical: vec!["met2".into()],
                 },
+                &[],
                 &[],
             ),
         )
@@ -1744,10 +1764,19 @@ mod tests {
                 vertical: vec!["met2".into()],
             },
             &["a=1".to_owned()],
+            &[crate::pulp::kit::TrackRow {
+                layer: "M2".into(),
+                x_offset_um: 0.009,
+                x_pitch_um: 0.036,
+                y_offset_um: 0.045,
+                y_pitch_um: 0.27,
+            }],
         );
         fp.utilisation = 0.7;
         let text = back_steps(Path::new("/x/s.sdc"), &fp).unwrap();
         assert!(text.contains("utilisation = 0.7"), "{text}");
+        assert!(text.contains("tracks = [{"), "{text}");
+        assert!(text.contains("y_offset_um = 0.045"), "{text}");
         let json = serde_json::to_string(&fp).unwrap();
         assert_eq!(serde_json::from_str::<FloorplanRecord>(&json).unwrap(), fp);
         assert!(

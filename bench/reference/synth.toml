@@ -144,6 +144,32 @@ site = "asap7sc7p5t"
 # `IO_PLACER_H ?= M4` and `IO_PLACER_V ?= M5`.
 io_layers_horizontal = ["M4"]
 io_layers_vertical = ["M5"]
+# The routing track rules of `floorplan.init` (`tracks`) in `bench corpus pnr`: the
+# `make_tracks` lines of flow/platforms/asap7/openRoad/make_tracks.tcl of
+# OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (the `MAKE_TRACKS`
+# of the platform `config.mk`, line 37), copied in file order: lines 1 to 8, the seven `M2`
+# lines 10 to 16 (one track every 270 nm row each) and line 18. They differ from the pitches
+# and offsets of the tech LEF (`M2` there has a negative offset). sky130 has no such list: its
+# `make_tracks.tcl` gives the LEF pitches and offsets, which `floorplan.init` takes without
+# rules.
+tracks = [
+  { layer = "Pad", x_offset_um = 0.116, x_pitch_um = 0.080, y_offset_um = 0.116, y_pitch_um = 0.080 },
+  { layer = "M9", x_offset_um = 0.116, x_pitch_um = 0.080, y_offset_um = 0.116, y_pitch_um = 0.080 },
+  { layer = "M8", x_offset_um = 0.116, x_pitch_um = 0.080, y_offset_um = 0.116, y_pitch_um = 0.080 },
+  { layer = "M7", x_offset_um = 0.016, x_pitch_um = 0.064, y_offset_um = 0.016, y_pitch_um = 0.064 },
+  { layer = "M6", x_offset_um = 0.012, x_pitch_um = 0.048, y_offset_um = 0.016, y_pitch_um = 0.064 },
+  { layer = "M5", x_offset_um = 0.012, x_pitch_um = 0.048, y_offset_um = 0.012, y_pitch_um = 0.048 },
+  { layer = "M4", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.012, y_pitch_um = 0.048 },
+  { layer = "M3", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.009, y_pitch_um = 0.036 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.045, y_pitch_um = 0.270 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.081, y_pitch_um = 0.270 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.117, y_pitch_um = 0.270 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.153, y_pitch_um = 0.270 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.189, y_pitch_um = 0.270 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.225, y_pitch_um = 0.270 },
+  { layer = "M2", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.270, y_pitch_um = 0.270 },
+  { layer = "M1", x_offset_um = 0.009, x_pitch_um = 0.036, y_offset_um = 0.009, y_pitch_um = 0.036 },
+]
 # The tech LEF of the kit has no layer RC, so `lib.build` gets it as parameters (`layer_rc`,
 # `via_rc`; kOhm per um, fF per um and kOhm, the Liberty units of the kit). Each row is a
 # `set_layer_rc` line of flow/platforms/asap7/setRC.tcl in

@@ -153,7 +153,7 @@ impl Command<Ctx> for PlaceCongestionCmd {
         .with_outputs(&["map_out"])
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
-            "Lays a grid of square tiles of `tile_um` microns over the die and counts the routing capacity of each tile on the routing layers from `min_layer` to `max_layer`: the tracks of each layer in its preferred direction, each by the part of its length in the tile that no shape blocks. The tracks are the design's track patterns (DEF `TRACKS`); a layer without them takes tracks from its LEF pitch and offset, with the note `GRD0014`. Routing blockages, the obstructions of placed instances and the special wiring (power stripes, rails and their vias) block a track where they come closer to it than the track pitch less half the wire width.\n\n\
+            "Lays a grid of square tiles of `tile_um` microns over the die and counts the routing capacity of each tile on the routing layers from `min_layer` to `max_layer`: the tracks of each layer in its preferred direction, each by the part of its length in the tile that no shape blocks. The tracks are the design's track patterns (DEF `TRACKS`, or those of `floorplan.init` and `floorplan.tracks`); a layer without them takes the tracks the floorplan rule makes from its LEF pitch and offset, with the note `GRD0014` (`GRD0017` when that rule makes none). Routing blockages, the obstructions of placed instances and the special wiring (power stripes, rails and their vias) block a track where they come closer to it than the track pitch less half the wire width.\n\n\
             The wire demand is RUDY, as `place.rudy` computes it. The overflow of a tile is its demand above its free track length summed over the layers, in um. The output gives the capacity per layer, the total and peak overflow, the overflowed tile count, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the tiles with the highest one. The metrics are `place.congestion.overflow_um`, `place.congestion.overflow_tiles`, `place.congestion.peak_overflow_um`, `place.congestion.peak_utilisation`, `place.congestion.top_0_5` to `place.congestion.top_5`, `place.congestion.capacity_um` and `place.congestion.demand_um`.\n\n\
             `map_out` writes every tile to a tab-separated file. Pins and regular wiring do not reduce the capacity. It changes no design state.",
         )
@@ -180,7 +180,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         .with_see_also(&["place.rudy", "place.check"])
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0003", "GRD0004", "GRD0005", "GRD0006", "GRD0011",
-            "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "PLC0904", "PLC0905",
+            "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "GRD0017", "PLC0904", "PLC0905",
             "PLC0001", "IO0002",
         ])
         .with_summary(&["place.congestion.overflow_um", "place.congestion.peak_utilisation"])

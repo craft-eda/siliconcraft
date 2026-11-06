@@ -1,4 +1,4 @@
-//! `floorplan.init`: die, rows and I/O pins from the cell area.
+//! `floorplan.init`: die, rows, routing tracks and I/O pins from the cell area.
 //!
 //! The planning is in `sc-floorplan`; this command checks nothing itself. It applies the plan
 //! in one transaction, after the whole plan exists, so a failed run opens none.
@@ -18,11 +18,15 @@ use crate::registry::Registry;
 
 pub mod pdn;
 pub mod tap;
+pub mod tracks;
+
+use tracks::TrackRuleParam;
 
 pub(crate) fn add(reg: &mut Registry) {
     reg.add(Box::new(InitCmd));
     pdn::add(reg);
     tap::add(reg);
+    tracks::add(reg);
 }
 
 /// The parameters of `floorplan.init`. Utilisation, aspect ratio and margin have no default: no
@@ -63,6 +67,10 @@ pub struct InitCmdParams {
     /// same, and they are placed and fixed along the bottom edge of the core.
     #[serde(default)]
     pub macros: Option<MacrosParam>,
+    /// The routing track rules (see `floorplan.tracks`), in order; several rules may name one
+    /// layer. Not given: every routing layer takes its LEF pitch and offset (note `FLP0045`).
+    #[serde(default)]
+    pub tracks: Option<Vec<TrackRuleParam>>,
 }
 
 /// The values of the `io_edge` parameter.
@@ -124,6 +132,8 @@ pub struct Floorplan {
     pub sites_per_row: u32,
     /// The number of I/O pins, one per top port.
     pub io_pins: u32,
+    /// The number of routing track patterns.
+    pub track_patterns: u32,
     /// The layers of the I/O pins on the left and right edges.
     pub io_layers_horizontal: Vec<String>,
     /// The layers of the I/O pins on the bottom and top edges.
@@ -150,16 +160,17 @@ impl Command<Ctx> for InitCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "floorplan.init",
-            "Make the die, placement rows and I/O pins",
+            "Make the die, placement rows, routing tracks and I/O pins",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &[],
         )
         .with_description(
-            "Makes the die, the placement rows and the I/O pins of a netlist.\n\n\
+            "Makes the die, the placement rows, the routing tracks and the I/O pins of a netlist.\n\n\
             The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
             There is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The left and right edges take the layers of `io_layers_horizontal`, each with a horizontal preferred direction, the bottom and top edges those of `io_layers_vertical`, each vertical. A pin slot is a track of one layer of the edge, at least `io_min_spacing_tracks` tracks from the next slot of that layer and `io_corner_keepout_um` from each corner; two layers may have a slot at one position; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). The site is the only `CORE` site of the library set, or `site`.\n\n\
+            The routing tracks follow the rules of `tracks` as `floorplan.tracks` makes them, or, without `tracks`, the LEF pitch and offset of every routing layer in both directions (note `FLP0045`); the pin slots are on these tracks.\n\n\
             Utilisation, aspect ratio, margin and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins, an instance of a block, pad, cover or ring master or of a module, or more rows than the cap is an error. A failed check changes nothing.",
         )
         .with_examples(const { &[
@@ -182,10 +193,10 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
 "#,
             ),
         ]})
-        .with_see_also(&["place.global", "io.read_verilog"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PIN0005", "PIN0006"])
+        .with_see_also(&["place.global", "io.read_verilog", "floorplan.tracks"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007"])
         .with_undoable(true)
-        .with_plain_strings(&["site", "io_layers_horizontal", "io_layers_vertical"])
+        .with_plain_strings(&["site", "io_layers_horizontal", "io_layers_vertical", "tracks[].layer"])
         .with_facts(
             &[Fact::Library, Fact::Netlist],
             &[Fact::Floorplan],
@@ -214,6 +225,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
                 MacrosParam::Movable => MacroMode::Movable,
                 MacrosParam::Fixed => MacroMode::Fixed,
             }),
+            tracks: tracks::to_rules(p.tracks.as_deref()),
         };
         let plan = init(&snap, &params)?;
         let mut t = ctx.db.begin();
@@ -222,6 +234,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             for r in &plan.rows {
                 t.add_row(&r.name, &r.site, r.origin, r.orient, r.count, r.step);
             }
+            tracks::add_tracks(&mut t, &plan.tracks)?;
             for io in &plan.io {
                 let pin = t.add_io_pin(io.port)?;
                 t.set_io_pin_shape(pin, Some(io.layer), io.shape)?;
@@ -273,6 +286,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             rows: u32::try_from(plan.rows.len()).unwrap_or(u32::MAX),
             sites_per_row: plan.rows.first().map_or(0, |r| r.count),
             io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
+            track_patterns: u32::try_from(plan.tracks.len()).unwrap_or(u32::MAX),
             io_layers_horizontal: p.io_layers_horizontal,
             io_layers_vertical: p.io_layers_vertical,
             cell_area_um2: cell_dbu2 / per_um2,

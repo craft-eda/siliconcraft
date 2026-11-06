@@ -8,11 +8,13 @@ use sc_db::library::{
     DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, Site,
     SiteClass, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
+use sc_db::tracks::TrackPattern;
+use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, TrackDir};
 
 use sc_pins::{PinBoundary, PinRequest};
 
 use super::{InitParams, MacroMode, Plan, init};
+use crate::tracks::TrackRuleUm;
 
 fn p(x: i32, y: i32) -> Point {
     Point { x, y }
@@ -31,7 +33,12 @@ fn site_sized(name: &str, class: SiteClass, width: i32, height: i32) -> Site {
     }
 }
 
-fn layer(name: &str, kind: LayerKind, direction: Option<Direction>, pitch: i32) -> Layer {
+pub(crate) fn layer(
+    name: &str,
+    kind: LayerKind,
+    direction: Option<Direction>,
+    pitch: i32,
+) -> Layer {
     Layer {
         name: name.into(),
         kind,
@@ -70,7 +77,7 @@ fn master(name: &str, class: MasterClass, size: Point) -> Master {
 
 /// Site `unit` (10 by 10 DBU), layers `met1` (vertical, pitch 10), `met2` (horizontal, pitch
 /// 10), both 4 DBU wide, `via1` (a cut layer), cells `c4` (40 by 10 DBU) and `blk` (a block).
-fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
+pub(crate) fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
     let mut masters = vec![
         master("c4", MasterClass::Core, p(40, 10)),
         master("blk", MasterClass::Block, p(100, 100)),
@@ -104,12 +111,16 @@ fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
 }
 
 fn libset(sites: Vec<Site>, extra: Vec<Master>) -> LibSet {
+    libset_of(library(sites, extra))
+}
+
+pub(crate) fn libset_of(library: Library) -> LibSet {
     LibSet::from_libraries(
         "tt",
         vec![LoadedLib {
             path: "built.sclib".into(),
             digest: [0; 32],
-            library: Arc::new(library(sites, extra)),
+            library: Arc::new(library),
         }],
     )
     .unwrap()
@@ -129,8 +140,12 @@ fn design_with(
     cells: usize,
     ports: usize,
 ) -> Db {
+    design_of(libset(sites, extra), master, cells, ports)
+}
+
+/// A design with the library set `libs`, as [`design`].
+fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) -> Db {
     let mut db = Db::new();
-    let libs = libset(sites, extra);
     let cell = libs.cell(master).unwrap();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
@@ -148,7 +163,7 @@ fn design_with(
     db
 }
 
-pub(super) fn unit() -> Vec<Site> {
+pub(crate) fn unit() -> Vec<Site> {
     vec![site("unit", SiteClass::Core)]
 }
 
@@ -166,6 +181,18 @@ pub(super) fn params() -> InitParams {
             corner_keepout_um: Some(0.0),
         },
         macros: None,
+        tracks: Some(vec![lef_rule("met1"), lef_rule("met2")]),
+    }
+}
+
+/// The rule of a test layer as its LEF gives it: offset 0 (one pitch), pitch 10 DBU.
+pub(super) fn lef_rule(layer: &str) -> TrackRuleUm {
+    TrackRuleUm {
+        layer: layer.into(),
+        x_offset_um: 0.0,
+        x_pitch_um: 0.01,
+        y_offset_um: 0.0,
+        y_pitch_um: 0.01,
     }
 }
 
@@ -263,7 +290,7 @@ fn rows_alternate_orientation() {
 }
 
 /// A design on `lib` with `cells` instances of `c4` and `ports` input ports.
-fn design_on(lib: Library, cells: usize, ports: usize) -> Db {
+pub(crate) fn design_on(lib: Library, cells: usize, ports: usize) -> Db {
     let libs = LibSet::from_libraries(
         "tt",
         vec![LoadedLib {
@@ -434,26 +461,27 @@ fn defaults() -> InitParams {
 
 #[test]
 fn the_pin_rule_defaults_are_two_tracks_and_15_tracks_of_keep_out() {
-    // Two tracks: a step of 20 DBU. Keep-out 15 tracks = 150 DBU (below 1 micron), 8 slots of
-    // 20 at each end: x from 180 to 220 on each edge, 3 slots. 12 ports take all of them.
+    // Two tracks: a step of 20 DBU from the first track at 10 (offset 0 is one pitch). Keep-out
+    // 15 tracks = 150 DBU (below 1 micron), 8 slots of 20 at each end: 170 to 230 on each edge
+    // (the last track is 390), 4 slots. 12 ports take slots floor((2i + 1) * 16 / 24).
     let db = design(unit(), "c4", 4, 12);
     let plan = plan(&db, &defaults()).unwrap();
     assert_eq!(plan.die.hi, p(400, 400));
     assert_eq!(
         points(&plan),
         [
-            p(180, 0),
-            p(200, 0),
-            p(220, 0),
-            p(400, 180),
-            p(400, 200),
-            p(400, 220),
-            p(220, 400),
-            p(200, 400),
-            p(180, 400),
-            p(0, 220),
-            p(0, 200),
-            p(0, 180),
+            p(170, 0),
+            p(210, 0),
+            p(230, 0),
+            p(400, 170),
+            p(400, 210),
+            p(400, 230),
+            p(230, 400),
+            p(190, 400),
+            p(170, 400),
+            p(0, 230),
+            p(0, 190),
+            p(0, 170),
         ]
     );
     let notes: Vec<(&str, &str)> = plan
@@ -482,12 +510,12 @@ fn the_pin_rule_defaults_are_two_tracks_and_15_tracks_of_keep_out() {
 
 #[test]
 fn too_few_slots_is_pin0004() {
-    let db = design(unit(), "c4", 4, 13);
+    let db = design(unit(), "c4", 4, 17);
     let (c, m) = code(plan(&db, &defaults()));
     assert_eq!(c, "PIN0004");
     assert_eq!(
         m,
-        "13 ports need as many pin slots; the die edges hold 12 (bottom and top on met1: 3 each, left and right on met2: 3 each) at a spacing of 2 tracks and corner keep-outs of 150 DBU on met1, 150 DBU on met2"
+        "17 ports need as many pin slots; the die edges hold 16 (bottom and top on met1: 4 each, left and right on met2: 4 each) at a spacing of 2 tracks and corner keep-outs of 150 DBU on met1, 150 DBU on met2"
     );
 }
 
@@ -529,16 +557,17 @@ fn the_layer_lists_choose_the_layers_of_the_edges() {
 
 #[test]
 fn pins_of_two_layers_may_share_a_corner_point() {
-    // Width 0 and no keep-out: the bottom edge (met1) has a slot at x = 40 and the right edge
-    // (met2) one at y = 0, both (40, 0). 5 + 9 + 5 + 9 = 28 slots and 28 ports: port i takes
-    // slot i, so ports 4 and 5 share the point on two layers, which is allowed.
+    // Width 0 and no keep-out: the tracks start one pitch in (offset 0) and reach the far edges,
+    // x 10 to 40 on met1 and y 10 to 80 on met2. The right edge (met2) ends at y = 80 and the
+    // top edge (met1) starts at x = 40, both (40, 80). 4 + 8 + 4 + 8 = 24 slots and 24 ports:
+    // port i takes slot i, so ports 11 and 12 share the point on two layers, which is allowed.
     let mut lib = library(unit(), Vec::new());
     lib.layers[0].width = 0;
     lib.layers[1].width = 0;
-    let db = design_on(lib, 4, 28);
+    let db = design_on(lib, 4, 24);
     let plan = plan(&db, &params()).unwrap();
     let at = |i: usize| (plan.io[i].at, plan.io[i].layer.raw());
-    assert_eq!((at(4), at(5)), ((p(40, 0), 0), (p(40, 0), 1)));
+    assert_eq!((at(11), at(12)), ((p(40, 80), 1), (p(40, 80), 0)));
 }
 
 #[test]
@@ -787,21 +816,23 @@ fn missing_library_or_top_is_reported() {
 /// A library with the site `unit1` (1 by 1 DBU) and one cell `wide` of `t` by 1 DBU, and the
 /// aspect ratio that makes the core `t - 0.5` DBU wide before rounding up to `t` sites. The
 /// core is two rows high (the height is 1 DBU and a bit).
+///
+/// The routing layers have pitch 1 and width 0, so the tracks fit the two rows.
 fn wide(t: i32) -> (Db, InitParams) {
     let w = master("wide", MasterClass::Core, p(t, 1));
-    let db = design_with(
-        vec![site_sized("unit1", SiteClass::Core, 1, 1)],
-        vec![w],
-        "wide",
-        1,
-        0,
-    );
+    let mut lib = library(vec![site_sized("unit1", SiteClass::Core, 1, 1)], vec![w]);
+    for l in &mut lib.layers {
+        l.pitch = p(1, 1);
+        l.width = 0;
+    }
+    let db = design_of(libset_of(lib), "wide", 1, 0);
     let half = f64::from(t) - 0.5;
     let params = InitParams {
         utilisation: 1.0,
         aspect_ratio: f64::from(t) / (half * half),
         core_margin_um: 0.0,
         site: None,
+        tracks: None,
         ..params()
     };
     (db, params)
@@ -1103,6 +1134,15 @@ fn an_edge_spreads_its_pins_over_every_layer_of_its_list() {
             vertical: vec!["met1".into(), "met3".into()],
             ..params().pins
         },
+        tracks: Some(vec![
+            lef_rule("met1"),
+            lef_rule("met2"),
+            TrackRuleUm {
+                x_offset_um: 0.005,
+                y_offset_um: 0.005,
+                ..lef_rule("met3")
+            },
+        ]),
         ..params()
     };
     let plan = plan(&db, &two).unwrap();
@@ -1119,4 +1159,70 @@ fn an_edge_spreads_its_pins_over_every_layer_of_its_list() {
             (p(0, 20), 1),
         ]
     );
+}
+
+#[test]
+fn the_plan_has_the_tracks_of_the_rules_and_the_pins_sit_on_them() {
+    // Core and die 40 by 80. met1 vertical tracks from 5 every 10 (5 to 35), met2 horizontal
+    // tracks from 10. The bottom pins take x on 5 to 35, no longer 10 to 30.
+    let db = design(unit(), "c4", 4, 2);
+    let shifted = InitParams {
+        tracks: Some(vec![
+            TrackRuleUm {
+                x_offset_um: 0.005,
+                ..lef_rule("met1")
+            },
+            lef_rule("met2"),
+        ]),
+        ..params()
+    };
+    let plan = plan(&db, &shifted).unwrap();
+    let got: Vec<(u32, TrackDir, TrackPattern)> = plan
+        .tracks
+        .iter()
+        .map(|t| (t.layer.raw(), t.dir, t.pattern))
+        .collect();
+    let pat = |start, count, step| TrackPattern { start, count, step };
+    assert_eq!(
+        got,
+        [
+            (0, TrackDir::X, pat(5, 4, 10)),
+            (0, TrackDir::Y, pat(10, 7, 10)),
+            (1, TrackDir::X, pat(10, 3, 10)),
+            (1, TrackDir::Y, pat(10, 7, 10)),
+        ]
+    );
+    // Slots: bottom 5 to 35 (4), right 10 to 70 (7): 22; two pins take slots 5 and 16.
+    assert_eq!(points(&plan), [p(40, 20), p(0, 60)]);
+    assert!(plan.notes.is_empty(), "every rule is given");
+}
+
+#[test]
+fn without_rules_every_routing_layer_takes_its_lef_tracks_with_a_note() {
+    let db = design(unit(), "c4", 4, 0);
+    let plan = plan(
+        &db,
+        &InitParams {
+            tracks: None,
+            ..params()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.tracks.len(), 4);
+    let codes: Vec<&str> = plan.notes.iter().map(|n| n.code().as_str()).collect();
+    assert_eq!(codes, ["FLP0045"]);
+}
+
+#[test]
+fn a_bad_track_rule_fails_before_the_instances_are_read() {
+    // The design has a block and no `macros` (FLP0005), but the rule is checked first.
+    let db = design(unit(), "blk", 1, 0);
+    let (c, _) = code(plan(
+        &db,
+        &InitParams {
+            tracks: Some(Vec::new()),
+            ..params()
+        },
+    ));
+    assert_eq!(c, "FLP0047");
 }

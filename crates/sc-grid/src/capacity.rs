@@ -60,16 +60,8 @@ const GRAIN: usize = 4096;
 /// The tiles per task of the row passes, rounded to whole rows.
 const TILE_GRAIN: usize = 1 << 14;
 
-/// A track pattern: `count` tracks, `step` apart from `start` across the tracks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TrackPattern {
-    /// The position of the first track across the tracks.
-    pub start: Dbu,
-    /// The number of tracks.
-    pub count: u32,
-    /// The distance between tracks; at least 1 when `count` is above 1.
-    pub step: Dbu,
-}
+/// A track pattern, the type of `sc_db::tracks`.
+pub use sc_db::tracks::TrackPattern;
 
 /// The tracks of one routing layer in its preferred direction.
 #[derive(Clone, Debug, PartialEq, Eq)]

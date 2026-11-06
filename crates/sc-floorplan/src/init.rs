@@ -15,7 +15,8 @@
 //! the even spread of the I/O pins over their slots (see `sc_pins`), pin orientation
 //! `N`, a square pin shape of the layer width and the status `Placed`. The pin slots (edge,
 //! layer per edge direction, spacing in tracks, corner keep-out) and their defaults follow the
-//! reference pin placer, see `sc_pins`.
+//! reference pin placer, see `sc_pins`. The routing tracks follow the reference floorplanner,
+//! see [`crate::tracks`]; the pins take their slots on the tracks the plan makes.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
@@ -26,6 +27,7 @@ use sc_db::library::{MasterClass, Site, SiteClass};
 use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlacementOverlay, Snapshot};
 
 use crate::codes;
+use crate::tracks::{self, PlannedTracks, TrackRuleUm};
 use sc_pins::{PinBoundary, PinRequest};
 
 /// The parameters of [`init`]. Utilisation, aspect ratio and margin have no default: no
@@ -49,6 +51,9 @@ pub struct InitParams {
     /// What to do with instances of a block master. `None`: the design must have none
     /// (`FLP0005`).
     pub macros: Option<MacroMode>,
+    /// The track rules (see [`crate::tracks`]). `None`: the LEF pitch and offset of every
+    /// routing layer (note `FLP0045`).
+    pub tracks: Option<Vec<TrackRuleUm>>,
 }
 
 /// How `init` treats the instances of block masters (macros).
@@ -125,6 +130,9 @@ pub struct Plan {
     pub estimated_masters: Vec<String>,
     /// The macros placed and fixed, for [`MacroMode::Fixed`]; empty otherwise.
     pub macros: Vec<MacroPlacement>,
+    /// The routing tracks over the die; a trial plan ([`init_flat`]) has those of the pin
+    /// layers only.
+    pub tracks: Vec<PlannedTracks>,
     /// Notes for the caller to report.
     pub notes: Vec<Diagnostic>,
 }
@@ -132,9 +140,9 @@ pub struct Plan {
 /// Plans the floorplan of the top module. Nothing changes the design.
 ///
 /// # Errors
-/// `FLP0001` to `FLP0014` and the pin rule codes `PIN0002` to `PIN0006` of `sc_pins`. The checks
-/// run in the order of the codes' causes: parameters, library, top module, existing floorplan,
-/// site, pin rules, instances, size, pins.
+/// `FLP0001` to `FLP0014`, the track rule codes `FLP0046` and `FLP0047` and the pin rule codes
+/// `PIN0002` to `PIN0007` of `sc_pins`. The checks run in this order: parameters, library, top
+/// module, existing floorplan, site, track rules, instances, size, pin rules, pins.
 pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     plan_scope(snap, p, Scope::Committed)
 }
@@ -144,7 +152,8 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
 /// (not `FLP0006`, not `FLP0018`), and an existing die, rows or I/O pins do not matter
 /// (no `FLP0004`): the plan goes to an overlay ([`Plan::overlay`]), never into the design. The
 /// hierarchy must be a tree, as `design.uniquify` makes it. The I/O pins are those of the top
-/// module. Nothing changes the design.
+/// module, on the tracks of the default rule (the LEF pitch and offset) of their layers; the
+/// plan has the tracks of the pin layers only and no track note. Nothing changes the design.
 ///
 /// # Errors
 /// As [`init`], except `FLP0004`, `FLP0006` and `FLP0018`; `FLP0044` for a module that is
@@ -180,7 +189,10 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         check_empty(d)?;
     }
     let (site_name, site) = choose_site(libs.sites(), p.site.as_deref())?;
-    let rules = sc_pins::resolve(libs.layers(), libs.dbu_per_micron(), &p.pins)?;
+    let track_rules = match scope {
+        Scope::Committed => tracks::rules(libs, p.tracks.as_deref())?,
+        Scope::Flat => tracks::pin_layer_defaults(libs, &p.pins),
+    };
     let areas = cell_area(d, libs, top, p.macros, scope)?;
     let area = areas.cells + areas.macros;
 
@@ -190,8 +202,19 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
     } else {
         Vec::new()
     };
+    let (planned, track_notes) = tracks::plan(libs, geo.die, &track_rules.rules);
+    let rules = sc_pins::resolve(
+        libs.layers(),
+        libs.dbu_per_micron(),
+        &p.pins,
+        &|layer, dir| tracks::of_layer(&planned, layer, dir),
+    )?;
     let ports = top_ports(d, top);
     let mut notes = rules.notes.clone();
+    if scope == Scope::Committed {
+        notes.extend(track_rules.notes);
+        notes.extend(track_notes);
+    }
     let boundary = match rules.boundary {
         PinBoundary::Die => geo.die,
         PinBoundary::Core => geo.core,
@@ -228,6 +251,7 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         macro_count: u32::try_from(areas.blocks.len()).unwrap_or(u32::MAX),
         estimated_masters: areas.estimated,
         macros: placed,
+        tracks: planned,
         notes,
     })
 }
@@ -712,4 +736,4 @@ impl Plan {
 #[cfg(test)]
 mod flat_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

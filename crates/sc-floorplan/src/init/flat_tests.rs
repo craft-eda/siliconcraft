@@ -118,3 +118,27 @@ fn the_plan_becomes_an_overlay_without_positions() {
     assert_eq!((ov.slots(), ov.generation()), (4, 7));
     assert_eq!(ov.placed(), 0);
 }
+
+#[test]
+fn a_trial_plan_has_the_tracks_of_the_pin_layers_and_no_track_note() {
+    // Rules given or not, a trial takes the LEF rule of the pin layers only, without FLP0045.
+    let mut lib = super::tests::library(unit(), Vec::new());
+    lib.layers.push(super::tests::layer(
+        "met3",
+        sc_db::library::LayerKind::Routing,
+        Some(sc_db::library::Direction::Vertical),
+        10,
+    ));
+    let db = super::tests::design_on(lib, 4, 3);
+    let plan = flat_plan(
+        &db,
+        &InitParams {
+            tracks: None,
+            ..params()
+        },
+    )
+    .unwrap();
+    let layers: Vec<u32> = plan.tracks.iter().map(|t| t.layer.raw()).collect();
+    assert_eq!(layers, [0, 0, 1, 1]);
+    assert!(plan.notes.iter().all(|n| n.code().as_str() != "FLP0045"));
+}

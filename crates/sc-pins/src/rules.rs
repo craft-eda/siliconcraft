@@ -8,12 +8,19 @@
 //! `IOPlacer::findLayerSlots`) gives the corner keep-out of 15 tracks of the layer, at most 1
 //! micron. The layer lists have no default: the step states them. Each default taken is the
 //! note `PIN0001`.
+//!
+//! The slots of a layer are on its tracks along the edges: the caller gives the track patterns
+//! of each layer (`sc_db::tracks::tracks_of`, or the tracks a floorplan step is making), and
+//! each pattern gives the layer one slot grid, as the reference makes one per track pattern
+//! (`IOPlacer::initCore`, `IOPlacer::findLayerSlots`).
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Rect;
 use sc_core::id::LayerId;
 use sc_core::units::DbuPerMicron;
+use sc_db::TrackDir;
 use sc_db::library::{Direction, Layer, LayerKind};
+use sc_db::tracks::TrackPattern;
 
 use crate::codes;
 use crate::slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, pin_shape};
@@ -188,17 +195,19 @@ pub struct PinRules {
     pub notes: Vec<Diagnostic>,
 }
 
-/// The pin rules of `req` on `layers`.
+/// The pin rules of `req` on `layers`, with `tracks(layer, dir)` the track patterns of a layer
+/// in a direction: `X` (vertical tracks) for the layers of the bottom and top edges, `Y` for
+/// those of the left and right edges.
 ///
 /// # Errors
 /// `PIN0005` (see [`PinRequest::check`]) and a keep-out past the coordinate range; `PIN0006`
 /// for a name that is not a routing layer; `PIN0002` for a layer whose preferred direction is
-/// not that of its list; `PIN0003` for a layer without a track pitch above 0 along its edges
-/// (x for the vertical layers, y for the horizontal ones).
+/// not that of its list; `PIN0007` for a layer without tracks along its edges.
 pub fn resolve(
     layers: &[Layer],
     dbu_per_micron: u32,
     req: &PinRequest,
+    tracks: &dyn Fn(LayerId, TrackDir) -> Vec<TrackPattern>,
 ) -> Result<PinRules, Diagnostic> {
     req.check()?;
     let mut vertical = Vec::with_capacity(req.vertical.len());
@@ -221,7 +230,8 @@ pub fn resolve(
             out.push(find_layer(layers, param, name, want)?);
         }
     }
-    check_pitches(&vertical, &horizontal)?;
+    let vertical = with_tracks(vertical, TrackDir::X, tracks)?;
+    let horizontal = with_tracks(horizontal, TrackDir::Y, tracks)?;
     let mut notes = Vec::new();
     let boundary = req.boundary.unwrap_or_else(|| {
         notes.push(Diagnostic::new(
@@ -230,7 +240,7 @@ pub fn resolve(
         ));
         PinBoundary::Die
     });
-    let tracks = req.min_spacing_tracks.unwrap_or_else(|| {
+    let min_tracks = req.min_spacing_tracks.unwrap_or_else(|| {
         notes.push(Diagnostic::new(
             codes::DEFAULT,
             format!(
@@ -257,36 +267,33 @@ pub fn resolve(
         None => None,
     };
     let cap = DEFAULT_CORNER_KEEPOUT_MAX_UM * i64::from(dbu_per_micron);
-    let edge_layer = |id: LayerId, l: &Layer, along_x: bool| {
-        let (pitch, offset) = if along_x {
-            (l.pitch.x, l.offset.x)
-        } else {
-            (l.pitch.y, l.offset.y)
-        };
-        let pitch = i64::from(pitch);
-        EdgeLayer {
-            layer: id,
-            pitch,
-            offset: i64::from(offset),
-            width: i64::from(l.width.max(0)),
-            keepout: given.unwrap_or_else(|| (DEFAULT_CORNER_KEEPOUT_TRACKS * pitch).min(cap)),
-        }
+    let edge_layers = |list: &[LayerTracks<'_>]| -> Vec<EdgeLayer> {
+        list.iter()
+            .flat_map(|(id, l, pats)| {
+                pats.iter().map(move |t| {
+                    let pitch = i64::from(t.step);
+                    EdgeLayer {
+                        layer: *id,
+                        pitch,
+                        offset: i64::from(t.start),
+                        count: i64::from(t.count),
+                        width: i64::from(l.width.max(0)),
+                        keepout: given
+                            .unwrap_or_else(|| (DEFAULT_CORNER_KEEPOUT_TRACKS * pitch).min(cap)),
+                    }
+                })
+            })
+            .collect()
     };
     let slots = SlotRules {
-        vertical: vertical
-            .iter()
-            .map(|&(id, l)| edge_layer(id, l, true))
-            .collect(),
-        horizontal: horizontal
-            .iter()
-            .map(|&(id, l)| edge_layer(id, l, false))
-            .collect(),
-        min_tracks: i64::from(tracks),
+        vertical: edge_layers(&vertical),
+        horizontal: edge_layers(&horizontal),
+        min_tracks: i64::from(min_tracks),
     };
     let names: Vec<(LayerId, String)> = vertical
         .iter()
         .chain(&horizontal)
-        .map(|&(id, l)| (id, l.name.clone()))
+        .map(|(id, l, _)| (*id, l.name.clone()))
         .collect();
     if given.is_none() {
         notes.push(keepout_note(&slots, &names));
@@ -299,27 +306,38 @@ pub fn resolve(
     })
 }
 
-/// Each vertical layer needs a track pitch above 0 along x, each horizontal one along y
-/// (`PIN0003`).
-fn check_pitches(
-    vertical: &[(LayerId, &Layer)],
-    horizontal: &[(LayerId, &Layer)],
-) -> Result<(), Diagnostic> {
-    for (along, list) in [("x", vertical), ("y", horizontal)] {
-        for (_, l) in list {
-            let pitch = if along == "x" { l.pitch.x } else { l.pitch.y };
-            if pitch <= 0 {
+/// A layer of a list with its track patterns along its edges.
+type LayerTracks<'a> = (LayerId, &'a Layer, Vec<TrackPattern>);
+
+/// The layers of a list with their track patterns along their edges, in direction `dir`;
+/// patterns of 0 tracks or a step of 0 or less are left out (`PIN0007` when none is left).
+fn with_tracks<'a>(
+    list: Vec<(LayerId, &'a Layer)>,
+    dir: TrackDir,
+    tracks: &dyn Fn(LayerId, TrackDir) -> Vec<TrackPattern>,
+) -> Result<Vec<LayerTracks<'a>>, Diagnostic> {
+    list.into_iter()
+        .map(|(id, l)| {
+            let pats: Vec<TrackPattern> = tracks(id, dir)
+                .into_iter()
+                .filter(|t| t.count > 0 && t.step > 0)
+                .collect();
+            if pats.is_empty() {
+                let (axis, kind) = match dir {
+                    TrackDir::X => ("x", "vertical"),
+                    TrackDir::Y => ("y", "horizontal"),
+                };
                 return Err(Diagnostic::new(
-                    codes::PITCH,
+                    codes::NO_TRACKS,
                     format!(
-                        "I/O pin layer {} has the track pitch {pitch} DBU along {along}, the direction of its edges; pin slots need a pitch above 0",
+                        "I/O pin layer {} has no {kind} tracks (positions along {axis}, the direction of its edges); pin slots are tracks",
                         l.name
                     ),
                 ));
             }
-        }
-    }
-    Ok(())
+            Ok((id, l, pats))
+        })
+        .collect()
 }
 
 /// The note `PIN0001` of the default corner keep-out, with the value of each layer.
@@ -391,8 +409,11 @@ impl PinRules {
     /// [`SlotGrid::spread`]).
     ///
     /// # Errors
-    /// `PIN0004` when the grid has fewer slots than `n`.
+    /// `PIN0004` when the grid has fewer slots than `n`. No grid is built for `n` = 0.
     pub fn spread(&self, boundary: Rect, n: usize) -> Result<Vec<Slot>, Diagnostic> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         let grid = self.grid(boundary);
         grid.spread(n).ok_or_else(|| {
             let keep: Vec<String> = self

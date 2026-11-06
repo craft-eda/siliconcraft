@@ -93,6 +93,38 @@ pub(crate) struct KitEntry {
     /// The clock estimate of a timing flow on the kit (`wire.clock_*` knobs).
     #[serde(default)]
     pub wire_clock: Option<WireRcRow>,
+    /// The routing track rules of `floorplan.init` (`tracks`), those of the reference platform.
+    #[serde(default)]
+    pub tracks: Vec<TrackRow>,
+}
+
+/// A track rule of `bench/reference/synth.toml`: the `tracks` parameter of `floorplan.init`.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TrackRow {
+    pub layer: String,
+    pub x_offset_um: f64,
+    pub x_pitch_um: f64,
+    pub y_offset_um: f64,
+    pub y_pitch_um: f64,
+}
+
+/// The track rules of `floorplan.init` for `kit`. sky130 has none: its platform rules are the
+/// LEF pitches and offsets, which `floorplan.init` takes without rules (note `FLP0045`); ASAP7
+/// has the rules of `kit.asap7` (its platform rules differ from the LEF).
+pub(crate) fn track_rules(root: &Path, kit: Kit) -> Result<Vec<TrackRow>> {
+    match kit {
+        Kit::Sky130 => Ok(Vec::new()),
+        Kit::Asap7 => {
+            let text =
+                std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
+            let e = entry(&text, "asap7")?;
+            if e.tracks.is_empty() {
+                bail!("{CONFIG}: kit `asap7` has no `tracks`");
+            }
+            Ok(e.tracks)
+        }
+    }
 }
 
 /// A wire estimate of `bench/reference/synth.toml`: kOhm and fF per um.
@@ -577,6 +609,23 @@ mod tests {
             format!("{err}").contains("no `io_layers_vertical`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_track_rules_are_those_of_the_platform_scripts() {
+        let root = crate::xtask_dir().join("..");
+        assert_eq!(track_rules(&root, Kit::Sky130).unwrap().len(), 0);
+        let t = track_rules(&root, Kit::Asap7).unwrap();
+        // make_tracks.tcl of the asap7 platform: 16 lines, seven of them for `M2`.
+        assert_eq!(t.len(), 16);
+        assert_eq!(t.iter().filter(|r| r.layer == "M2").count(), 7);
+        let m4 = t.iter().find(|r| r.layer == "M4").unwrap();
+        assert_eq!(
+            (m4.x_offset_um, m4.x_pitch_um, m4.y_offset_um, m4.y_pitch_um),
+            (0.009, 0.036, 0.012, 0.048)
+        );
+        assert_eq!(t[0].layer, "Pad");
+        assert_eq!(t[15].layer, "M1");
     }
 
     #[test]

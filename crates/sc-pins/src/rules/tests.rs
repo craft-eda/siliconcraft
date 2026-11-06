@@ -2,7 +2,9 @@
 
 use sc_core::geom::{Point, Rect};
 use sc_core::id::LayerId;
+use sc_db::TrackDir;
 use sc_db::library::{Direction, Layer, LayerKind};
+use sc_db::tracks::TrackPattern;
 
 use super::*;
 use crate::slots::Edge;
@@ -37,6 +39,27 @@ fn stack() -> Vec<Layer> {
     ]
 }
 
+/// One track pattern per layer and direction from the layer's pitch and offset on that axis,
+/// none for a pitch of 0.
+fn lef(layers: &[Layer]) -> impl Fn(LayerId, TrackDir) -> Vec<TrackPattern> + '_ {
+    |id, dir| {
+        let l = &layers[id.index()];
+        let (pitch, offset) = match dir {
+            TrackDir::X => (l.pitch.x, l.offset.x),
+            TrackDir::Y => (l.pitch.y, l.offset.y),
+        };
+        if pitch > 0 {
+            vec![TrackPattern {
+                start: offset,
+                count: 1_000_000,
+                step: pitch,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 fn names(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -67,7 +90,7 @@ fn each_list_gives_the_layers_of_its_edges_in_order() {
         vertical: names(&["met1", "met3"]),
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req).unwrap();
+    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
     assert_eq!(ids(&r.slots.vertical), [0, 3]);
     assert_eq!(ids(&r.slots.horizontal), [4, 2]);
     assert_eq!(r.layer_names(Edge::Top), "met1, met3");
@@ -84,7 +107,7 @@ fn each_layer_reads_the_pitch_and_offset_along_its_edges() {
     l[0].offset = p(3, 5);
     l[2].pitch = p(20, 30);
     l[2].offset = p(7, 9);
-    let r = resolve(&l, 1000, &given()).unwrap();
+    let r = resolve(&l, 1000, &given(), &lef(&l)).unwrap();
     let (v, h) = (r.slots.vertical[0], r.slots.horizontal[0]);
     assert_eq!((v.pitch, v.offset), (10, 3));
     assert_eq!((h.pitch, h.offset), (30, 9));
@@ -98,7 +121,7 @@ fn the_defaults_are_the_die_two_tracks_and_15_tracks_of_keep_out() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req).unwrap();
+    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
     assert_eq!(r.boundary, PinBoundary::Die);
     assert_eq!(r.slots.min_tracks, 2);
     assert_eq!(
@@ -138,7 +161,7 @@ fn the_default_keep_out_is_per_layer_and_at_most_one_micron() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&l, 1000, &req).unwrap();
+    let r = resolve(&l, 1000, &req, &lef(&l)).unwrap();
     // met1: 15 * 100 = 1500, capped at 1000; met3 and met2: 150.
     assert_eq!(
         r.slots
@@ -164,7 +187,7 @@ fn a_given_keep_out_rounds_up_to_whole_dbu() {
         corner_keepout_um: Some(0.0105),
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req).unwrap();
+    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
     assert_eq!(
         (r.slots.vertical[0].keepout, r.slots.horizontal[0].keepout),
         (11, 11)
@@ -177,7 +200,7 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
         horizontal: names(&["met2", "met3"]),
         ..given()
     };
-    let (c, m) = err(resolve(&stack(), 1000, &req));
+    let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
     assert_eq!(c, "PIN0002");
     assert_eq!(
         m,
@@ -187,7 +210,7 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
         vertical: names(&["met2"]),
         ..given()
     };
-    let (c, m) = err(resolve(&stack(), 1000, &req));
+    let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
     assert_eq!(c, "PIN0002");
     assert_eq!(
         m,
@@ -195,29 +218,77 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
     );
     let mut l = stack();
     l[0].direction = None;
-    let (c, m) = err(resolve(&l, 1000, &given()));
+    let (c, m) = err(resolve(&l, 1000, &given(), &lef(&l)));
     assert_eq!(c, "PIN0002");
     assert!(m.contains("whose preferred direction is none"), "{m}");
 }
 
 #[test]
-fn a_layer_without_a_pitch_along_its_edges_is_pin0003() {
+fn a_layer_without_tracks_along_its_edges_is_pin0007() {
     let mut l = stack();
     l[0].pitch = p(0, 10);
-    let (c, m) = err(resolve(&l, 1000, &given()));
-    assert_eq!(c, "PIN0003");
+    let (c, m) = err(resolve(&l, 1000, &given(), &lef(&l)));
+    assert_eq!(c, "PIN0007");
     assert_eq!(
         m,
-        "I/O pin layer met1 has the track pitch 0 DBU along x, the direction of its edges; pin slots need a pitch above 0"
+        "I/O pin layer met1 has no vertical tracks (positions along x, the direction of its edges); pin slots are tracks"
     );
     let mut l = stack();
     l[2].pitch = p(10, 0);
-    let (c, m) = err(resolve(&l, 1000, &given()));
-    assert_eq!(c, "PIN0003");
+    let (c, m) = err(resolve(&l, 1000, &given(), &lef(&l)));
+    assert_eq!(c, "PIN0007");
     assert!(
-        m.starts_with("I/O pin layer met2 has the track pitch 0 DBU along y"),
+        m.starts_with("I/O pin layer met2 has no horizontal tracks (positions along y"),
         "{m}"
     );
+    // A pattern of no tracks counts as none.
+    let l = stack();
+    let empty = |id: LayerId, dir: TrackDir| {
+        let mut v = lef(&l)(id, dir);
+        if id.raw() == 0 {
+            v[0].count = 0;
+        }
+        v
+    };
+    let (c, _) = err(resolve(&l, 1000, &given(), &empty));
+    assert_eq!(c, "PIN0007");
+}
+
+#[test]
+fn each_track_pattern_of_a_layer_gives_its_own_slots() {
+    let l = stack();
+    let two = |id: LayerId, dir: TrackDir| {
+        if id.raw() == 0 && dir == TrackDir::X {
+            vec![
+                TrackPattern {
+                    start: 5,
+                    count: 3,
+                    step: 10,
+                },
+                TrackPattern {
+                    start: 40,
+                    count: 2,
+                    step: 20,
+                },
+            ]
+        } else {
+            lef(&l)(id, dir)
+        }
+    };
+    let req = PinRequest {
+        corner_keepout_um: None,
+        ..given()
+    };
+    let r = resolve(&l, 1000, &req, &two).unwrap();
+    let v: Vec<(i64, i64, i64, i64)> = r
+        .slots
+        .vertical
+        .iter()
+        .map(|e| (e.offset, e.pitch, e.count, e.keepout))
+        .collect();
+    // The default keep-out is 15 tracks of each pattern's own step.
+    assert_eq!(v, [(5, 10, 3, 150), (40, 20, 2, 300)]);
+    assert_eq!(ids(&r.slots.vertical), [0, 0]);
 }
 
 #[test]
@@ -228,7 +299,7 @@ fn too_few_slots_is_pin0004() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req).unwrap();
+    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
     let b = Rect {
         lo: p(0, 0),
         hi: p(400, 400),
@@ -282,7 +353,7 @@ fn bad_rule_values_are_pin0005() {
         ),
     ];
     for (req, want) in cases {
-        let (c, m) = err(resolve(&stack(), 1000, &req));
+        let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
         assert_eq!((c.as_str(), m.as_str()), ("PIN0005", want));
     }
     for k in [-0.001, f64::NAN, f64::INFINITY] {
@@ -290,7 +361,7 @@ fn bad_rule_values_are_pin0005() {
             corner_keepout_um: Some(k),
             ..given()
         };
-        let (c, m) = err(resolve(&stack(), 1000, &req));
+        let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
         assert_eq!(c, "PIN0005", "{k}");
         assert_eq!(
             m,
@@ -306,7 +377,7 @@ fn a_name_that_is_not_a_routing_layer_is_pin0006() {
             vertical: names(&["met1", bad]),
             ..given()
         };
-        let (c, m) = err(resolve(&stack(), 1000, &req));
+        let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
         assert_eq!(c, "PIN0006", "{bad}");
         assert_eq!(
             m,
@@ -325,7 +396,7 @@ fn pin_shapes_follow_the_layer_of_the_slot() {
         vertical: names(&["met1", "met3"]),
         ..given()
     };
-    let r = resolve(&l, 1000, &req).unwrap();
+    let r = resolve(&l, 1000, &req, &lef(&l)).unwrap();
     let b = Rect {
         lo: p(0, 0),
         hi: p(60, 80),

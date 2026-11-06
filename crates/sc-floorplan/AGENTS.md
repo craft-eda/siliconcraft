@@ -2,16 +2,17 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a snapshot with a netlist and a library set into a `Plan` of die, rows and I/O pin positions, and places the I/O pins with the rules and slot grid of `sc-pins`. `pdn/` is the power grid: `supply.rs` (supply nets and the PG pin rule), `plan.rs` (patterns and strategies), `build.rs` (rails, straps, generated stacked vias), `check.rs` (connectivity), `remove.rs` (by tag or use), `geom.rs` (rectangles, blockers, the overlap index) and `data.rs` (the `pdn` extension, `PDN`). `tap.rs` places tap cells and end caps. The crate has the codes (`codes.rs`, prefix `FLP`). It never changes a design: the commands in `sc-app` (`floorplan.init`, `floorplan.supply_nets`, `floorplan.pdn_plan`, `floorplan.pdn`, `floorplan.pdn_check`, `floorplan.pdn_remove`, `floorplan.tapcells`) apply each plan in one transaction.
+Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a snapshot with a netlist and a library set into a `Plan` of die, rows and I/O pin positions, and places the I/O pins with the rules and slot grid of `sc-pins`. `pdn/` is the power grid: `supply.rs` (supply nets and the PG pin rule), `plan.rs` (patterns and strategies), `build.rs` (rails, straps, generated stacked vias), `check.rs` (connectivity), `remove.rs` (by tag or use), `geom.rs` (rectangles, blockers, the overlap index) and `data.rs` (the `pdn` extension, `PDN`). `tap.rs` places tap cells and end caps. `tracks.rs` turns the track rules of a step (or the default: the LEF pitch and offset of every routing layer, note `FLP0045`) into track patterns over a die with `sc_db::tracks::make_tracks`, and the change of `floorplan.tracks` (`replace`). The crate has the codes (`codes.rs`, prefix `FLP`). It never changes a design: the commands in `sc-app` (`floorplan.init`, `floorplan.tracks`, `floorplan.supply_nets`, `floorplan.pdn_plan`, `floorplan.pdn`, `floorplan.pdn_check`, `floorplan.pdn_remove`, `floorplan.tapcells`) apply each plan in one transaction.
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `sc-pins`, and `serde` and `postcard` for the `pdn` record.
-- Design pages: `design/floorplan/floorplan-init.md`, `design/floorplan/power-grid.md`.
+- Design pages: `design/floorplan/floorplan-init.md`, `design/floorplan/routing-tracks.md`, `design/floorplan/power-grid.md`.
 - Test: `nix develop -c cargo nextest run -p sc-floorplan`.
 
 ## Invariants
 
 - `init` reads a snapshot and returns a plan or one diagnostic. Every check runs before a plan exists, so a failure leaves nothing to undo.
 - Utilisation, aspect ratio and margin have no default: no published default exists, so the caller states them. The pin layer lists have no default either; the other pin rules (`io_edge`, `io_min_spacing_tracks`, `io_corner_keepout_um`) take the defaults of `sc-pins`, each reported as the note `PIN0001`; `init` computes no slot, layer or keep-out itself.
+- `init` plans the tracks of its rules over the die and resolves the pin rules on them, so the pins sit on the tracks it writes; `init_flat` takes the default rule of the pin layers only, with no track note. `FLP0045` to `FLP0049` are the track codes.
 - Area is exact integer arithmetic on master sizes in DBU squared; only the core size goes through `f64`.
 - Row orientation alternates `N`, `FS` from the bottom row. I/O pins take the slots of `sc_pins::PinRules::spread` on the die (or the core), evenly in port ID order.
 - `macros: Option<MacroMode>` has no default: `None` makes a block instance `FLP0005`. `Movable` adds the block area to the core area; `Fixed` also packs the blocks in shelves along the bottom edge (`FLP0016` when one does not fit). `FLP0017` is the note for abstract estimated block views. `FLP0018` is an instance of a module whose definition is kept (`design.keep`); `FLP0006` is any other module instance, and the answer is `design.flatten`.

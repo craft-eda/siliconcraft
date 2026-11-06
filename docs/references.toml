@@ -1514,6 +1514,12 @@ title = "OpenROAD-flow-scripts: track script of the sky130hd platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/make_tracks.tcl"
 note = "flow/platforms/sky130hd/make_tracks.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: make_tracks for li1 and met1 to met5 with the offsets and pitches of the technology LEF (met1 0.17 and 0.34 um, met2 0.23 and 0.46 um, met3 0.34 and 0.68 um, met4 0.46 and 0.92 um, met5 1.70 and 3.40 um)."
 
+[orfs-asap7-tracks]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: track script of the asap7 platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/asap7/openRoad/make_tracks.tcl"
+note = "flow/platforms/asap7/openRoad/make_tracks.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (the MAKE_TRACKS of flow/platforms/asap7/config.mk, line 37): make_tracks for Pad, M9 and M8 (offset 0.116, pitch 0.080 um), M7 (0.016, 0.064), M6 (x 0.012 and 0.048, y 0.016 and 0.064), M5 (0.012, 0.048), M4 (x 0.009 and 0.036, y 0.012 and 0.048), M3 (0.009, 0.036), seven lines for M2 (x 0.009 and 0.036; y offsets 0.045, 0.081, 0.117, 0.153, 0.189, 0.225 and 0.270 with a y pitch of 0.270) and M1 (0.009, 0.036)."
+
 [orfs-report-metrics]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: metrics report script"
@@ -1573,6 +1579,12 @@ authors = ["The OpenROAD Project"]
 title = "OpenROAD: initial floorplanning, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ifp/README.md"
 note = "src/ifp/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): initialize_floorplan takes -utilization (percentage, double in (0, 100]), -aspect_ratio (default 1.0, floats [0, 1.0]), -core_space and -site; make_tracks with no layer argument makes tracks for every layer, from the LEF technology pitch and offset unless overridden."
+
+[openroad-ifp-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: initial floorplanning, src/ifp/src/InitFloorplan.cc and InitFloorplan.tcl"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ifp/src/InitFloorplan.cc"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. InitFloorplan::makeTracks() makes tracks for every routing layer from its LEF offset and pitch (getOffsetX, getPitchX, getOffsetY, getPitchY), a layer with a pitch of 0 gets none (warning IFP 56). InitFloorplan::makeTracks(layer, x_offset, x_pitch, y_offset, y_pitch): offsets must be 0 or more and pitches above 0 (IFP 39 to 42); an offset of 0 becomes one pitch; an offset past the die width or height skips the layer (IFP 21, 22); per axis the count is (die side - offset) / pitch + 1, the origin is the die's lower edge plus the offset, the origin moves one pitch in (one track less) when origin - min width / 2 is below the die, and the last track is dropped when last + min width / 2 is past the die; each call adds one X and one Y pattern to the layer's track grid. InitFloorplan.tcl, make_tracks: without a layer it calls makeTracks() for every layer; with a layer, -x_offset, -x_pitch, -y_offset and -y_pitch default to the LEF values and are converted from microns to the manufacturing grid."
 
 [openroad-ppl]
 authors = ["The OpenROAD Project"]

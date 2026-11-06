@@ -6,14 +6,16 @@ use sc_api::diag::{Code, CodeInfo};
 pub const DEFAULT: Code = Code::note("PIN0001");
 /// A pin layer has the wrong preferred direction for its list.
 pub const DIRECTION: Code = Code::error("PIN0002");
-/// A pin layer has no track pitch along the edges it serves.
-pub const PITCH: Code = Code::error("PIN0003");
+// `PIN0003` (a pin layer has no track pitch along its edges) is retired and never reused: the
+// slots are the layer's tracks, and a layer without tracks along its edges is `PIN0007`.
 /// The edges hold fewer pin slots than there are pins.
 pub const SLOTS: Code = Code::error("PIN0004");
 /// A pin rule value is out of range.
 pub const BAD_RULE: Code = Code::error("PIN0005");
 /// A pin layer name is not a routing layer of the library set.
 pub const UNKNOWN_LAYER: Code = Code::error("PIN0006");
+/// A pin layer has no tracks along the edges it serves.
+pub const NO_TRACKS: Code = Code::error("PIN0007");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -26,11 +28,6 @@ pub const CODES: &[CodeInfo] = &[
         code: DIRECTION,
         summary: "a pin layer has the wrong preferred direction for its list",
         explanation: "The pins of the left and right edges are on the layers of `io_layers_horizontal`, which must each have a horizontal preferred direction; those of the bottom and top edges on the layers of `io_layers_vertical`, which must each be vertical. The message names the list, the layer, its direction and the direction the list needs. Severity: error.",
-    },
-    CodeInfo {
-        code: PITCH,
-        summary: "a pin layer has no track pitch along its edges",
-        explanation: "Pin slots are tracks of the edge layer, so the layer needs a track pitch above 0 along the edge: along x for the layer of the bottom and top edges, along y for the layer of the left and right edges. The message names the layer and its pitch. Severity: error.",
     },
     CodeInfo {
         code: SLOTS,
@@ -46,6 +43,11 @@ pub const CODES: &[CodeInfo] = &[
         code: UNKNOWN_LAYER,
         summary: "a pin layer name is not a routing layer",
         explanation: "Each name of `io_layers_horizontal` and `io_layers_vertical` must be a routing layer of the loaded library set. The message names the list, the name and the routing layers. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_TRACKS,
+        summary: "a pin layer has no tracks along its edges",
+        explanation: "Pin slots are tracks of the edge layer: vertical tracks (positions along x) for the layers of the bottom and top edges, horizontal tracks (positions along y) for the layers of the left and right edges. The layer has no track pattern in that direction: the design has none and its track rule makes none, or the floorplan step makes none for it. The message names the layer and the direction. Severity: error.",
     },
 ];
 

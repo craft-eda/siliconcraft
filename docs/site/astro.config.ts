@@ -163,6 +163,7 @@ export default defineConfig({
               items: [
                 "design/floorplan",
                 "design/floorplan/floorplan-init",
+                "design/floorplan/routing-tracks",
                 "design/floorplan/power-grid",
               ],
             },

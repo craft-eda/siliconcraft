@@ -30,6 +30,7 @@ pub mod tables;
 mod tag;
 #[cfg(test)]
 mod test_ops;
+pub mod tracks;
 pub mod txn;
 pub mod uniquify;
 pub mod view;

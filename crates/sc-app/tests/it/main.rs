@@ -7,6 +7,7 @@ mod cts_build;
 mod execute;
 mod flatten_sky130;
 mod flatten_writeback;
+mod floorplan_tracks;
 mod frontend_commands;
 mod interactive_session;
 mod live;

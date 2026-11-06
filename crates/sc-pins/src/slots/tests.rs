@@ -21,6 +21,7 @@ fn plain(pitch: i64, keepout: i64) -> EdgeLayer {
         layer: LayerId::new(0),
         pitch,
         offset: 0,
+        count: 1_000_000,
         width: 4,
         keepout,
     }
@@ -137,6 +138,7 @@ fn the_sky130_die_gives_the_reference_end_slots() {
             layer: LayerId::new(0),
             pitch: 460,
             offset: 230,
+            count: 1080,
             width: 140,
             keepout: 1000,
         }],
@@ -144,6 +146,7 @@ fn the_sky130_die_gives_the_reference_end_slots() {
             layer: LayerId::new(1),
             pitch: 680,
             offset: 340,
+            count: 730,
             width: 300,
             keepout: 1000,
         }],
@@ -200,6 +203,7 @@ fn an_odd_width_rounds_the_half_width_up() {
             layer: LayerId::new(0),
             pitch: 10,
             offset: 0,
+            count: 1_000_000,
             width: 21,
             keepout: 0,
         }],
@@ -228,6 +232,7 @@ fn on(layer: u32, pitch: i64, offset: i64) -> EdgeLayer {
         layer: LayerId::new(layer),
         pitch,
         offset,
+        count: 1_000_000,
         width: 4,
         keepout: 0,
     }
@@ -319,4 +324,28 @@ fn each_layer_has_its_own_keep_out() {
         bottom,
         [(5, 3), (15, 3), (25, 3), (30, 1), (35, 3), (45, 3), (55, 3)]
     );
+}
+
+#[test]
+fn the_last_slot_is_on_a_track_of_the_pattern() {
+    // Pitch 10 from 0, five tracks (0 to 40), on an edge to 100: with one track of spacing the
+    // slots stop at 40, with two at 40 (k = 2), with three at 30 (k = 1, 3 * 2 > 4).
+    let r = |min_tracks| SlotRules {
+        vertical: vec![EdgeLayer {
+            count: 5,
+            ..plain(10, 0)
+        }],
+        horizontal: vec![plain(20, 0)],
+        min_tracks,
+    };
+    let bottom = |min_tracks| -> Vec<Point> {
+        all(rect(0, 0, 100, 100), &r(min_tracks))
+            .into_iter()
+            .filter(|s| s.1 == Edge::Bottom)
+            .map(|s| s.0)
+            .collect()
+    };
+    assert_eq!(bottom(1), [p(10, 0), p(20, 0), p(30, 0), p(40, 0)]);
+    assert_eq!(bottom(2), [p(20, 0), p(40, 0)]);
+    assert_eq!(bottom(3), [p(30, 0)]);
 }

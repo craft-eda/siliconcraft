@@ -91,7 +91,12 @@ fn floorplan_init_contract() {
     assert_eq!(m.invalidates, [Fact::Placed, Fact::Legal, Fact::Parasitics]);
     assert_eq!(
         m.plain_strings,
-        ["site", "io_layers_horizontal", "io_layers_vertical"]
+        [
+            "site",
+            "io_layers_horizontal",
+            "io_layers_vertical",
+            "tracks[].layer"
+        ]
     );
     assert!(m.undoable);
     assert_eq!(m.knobs, [] as [&str; 0]);

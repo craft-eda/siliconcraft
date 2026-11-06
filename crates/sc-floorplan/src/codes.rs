@@ -93,6 +93,16 @@ pub const VIA_SKIPPED: Code = Code::note("FLP0042");
 pub const STRATEGY_DROPPED: Code = Code::warning("FLP0043");
 /// A trial floorplan met a module that is instantiated twice.
 pub const SHARED_MODULE: Code = Code::error("FLP0044");
+/// The tracks take the default rule: the LEF pitch and offset of every routing layer (note).
+pub const DEFAULT_TRACKS: Code = Code::note("FLP0045");
+/// A track rule names a layer that is not a routing layer of the library set.
+pub const TRACK_LAYER: Code = Code::error("FLP0046");
+/// A track rule value is out of range.
+pub const BAD_TRACK_RULE: Code = Code::error("FLP0047");
+/// A track rule leaves a layer, or one axis of it, without tracks.
+pub const NO_LAYER_TRACKS: Code = Code::warning("FLP0048");
+/// Tracks need a die.
+pub const NO_DIE: Code = Code::error("FLP0049");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -299,5 +309,30 @@ pub const CODES: &[CodeInfo] = &[
         code: SHARED_MODULE,
         summary: "a trial floorplan met a module instantiated twice",
         explanation: "The floorplan of a trial placement sums the cells of every module below the top module and needs a hierarchy in which each module has one instance. The message names the first instance that reaches a module for the second time, the module and the number of such instances. Run `design.uniquify` first. Severity: error.",
+    },
+    CodeInfo {
+        code: DEFAULT_TRACKS,
+        summary: "the tracks take the LEF pitch and offset of every routing layer",
+        explanation: "`floorplan.init` or `floorplan.tracks` was not given `tracks`, so every routing layer gets tracks from its pitch and offset of the technology LEF, in both directions, by the rule of the reference floorplanner (`make_tracks` without arguments). The message lists the layers with their offsets and pitches. Severity: note.",
+    },
+    CodeInfo {
+        code: TRACK_LAYER,
+        summary: "a track rule names a layer that is not a routing layer",
+        explanation: "Each rule of `tracks` names a routing layer of the loaded library set. The message names the rule, the name and the routing layers. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_TRACK_RULE,
+        summary: "a track rule value is out of range",
+        explanation: "`tracks` must hold at least one rule, and each offset must be a finite number, 0 or more, and each pitch above 0, each a whole number of DBU in the coordinate range. A layer without a rule takes its LEF pitch and offset when `tracks` is not given, and those must meet the same ranges (a negative LEF offset needs a rule). The message names the layer, the value and where it comes from. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_LAYER_TRACKS,
+        summary: "a track rule leaves a layer without tracks",
+        explanation: "A rule makes no tracks on a layer, or on one axis of it: the offset of an axis is past the die side (the layer then gets no tracks, as in the reference), the die leaves no room for a track whose half width stays inside, or, for the default rule, the layer has no LEF pitch. The message names the layer, the axis and the cause. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_DIE,
+        summary: "tracks need a die",
+        explanation: "Tracks run over the die, so `floorplan.tracks` needs a design with a die: run `floorplan.init` or read a DEF with a `DIEAREA` first. Severity: error.",
     },
 ];

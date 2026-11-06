@@ -116,6 +116,7 @@ pub fn trial_placement(
             ..PinRequest::default()
         },
         macros: Some(MacroMode::Movable),
+        tracks: None,
     };
     let _trial = env.live.phase("trial");
     let plan = init_flat(snap, &params)?;
@@ -246,7 +247,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.global", "floorplan.init"])
-        .with_diagnostics(&["FLP0002", "FLP0044", "PIN0001", "PIN0002", "PIN0003", "PIN0004", "PIN0005", "PIN0006", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["FLP0002", "FLP0044", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])
         .with_optional_phases(&["density", "global", "mlg", "filler", "cgp"])
         .with_progress(&[

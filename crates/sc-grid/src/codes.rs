@@ -27,6 +27,9 @@ pub const TRACKS_FROM_PITCH: Code = Code::note("GRD0014");
 pub const NO_TRACKS: Code = Code::error("GRD0015");
 /// Some special vias have no shapes to block with.
 pub const VIA_WITHOUT_SHAPES: Code = Code::note("GRD0016");
+/// A routing layer has no tracks in its preferred direction and its LEF pitch and offset make
+/// none over the area.
+pub const NO_DEFAULT_TRACKS: Code = Code::error("GRD0017");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -78,7 +81,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TRACKS_FROM_PITCH,
         summary: "tracks from the layer pitch",
-        explanation: "The design has no track pattern on a routing layer in the layer's preferred direction (DEF `TRACKS`), so its tracks are taken from the layer's `PITCH` and `OFFSET` of the technology LEF, over the die. The message names the layer, the pitch and the offset. Severity: note.",
+        explanation: "The design has no track pattern on a routing layer in the layer's preferred direction (DEF `TRACKS`), so its tracks are taken from the layer's `PITCH` and `OFFSET` of the technology LEF over the die, by the track rule of the floorplan (the rule of `floorplan.tracks` without `tracks`). The message names the layer, the pitch and the offset. Severity: note.",
     },
     CodeInfo {
         code: NO_TRACKS,
@@ -89,6 +92,11 @@ pub const CODES: &[CodeInfo] = &[
         code: VIA_WITHOUT_SHAPES,
         summary: "special vias without shapes",
         explanation: "A via of the special wiring blocks the tracks under its metal shapes, and some vias have a definition without rectangles (a cut pattern, or an odd cut array whose centre is off the grid), so they block nothing. The message gives the count and the first via definition. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_DEFAULT_TRACKS,
+        summary: "a routing layer has no tracks and its LEF pitch and offset make none",
+        explanation: "The design has no track pattern on a routing layer in its preferred direction, and the track rule of the floorplan on the layer's `PITCH` and `OFFSET` makes none over the die: the offset is negative, past the die side, or no track whose half width stays inside fits. The message names the layer and the cause. Give the layer tracks with `floorplan.tracks`. Severity: error.",
     },
 ];
 

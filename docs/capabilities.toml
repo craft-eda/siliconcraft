@@ -610,8 +610,8 @@ name = "Track generation"
 need = "Routing tracks from the technology"
 reference = "ifp make_tracks"
 status = "done"
-issues = [183]
-note = "Track snapping in floorplan.init; track table in sc-db"
+issues = [183, 715]
+note = "`floorplan.init` makes the tracks of every routing layer and `floorplan.tracks` sets or replaces them per layer, by the rule of the reference floorplanner from the LEF pitch and offset or from the platform's rules; the pin slots, the routing capacity and the DEF writer read them"
 
 [[capability]]
 area = "Floorplanning"
@@ -774,7 +774,7 @@ need = "Capacity per tile and layer from tracks and blockages, so demand over ca
 reference = "grt resource analysis"
 status = "done"
 issues = [992]
-note = "`place.congestion`: free tracks per tile and layer from DEF tracks (LEF pitch otherwise, with a note) minus routing blockages, obstructions and special wiring, on the tile grid of `sc-grid` with coarsened views; RUDY overflow, peak and top-share utilisation; no pin-access reserve"
+note = "`place.congestion`: free tracks per tile and layer from the design's tracks (DEF or the floorplan; the floorplan rule on the LEF pitch otherwise, with a note) minus routing blockages, obstructions and special wiring, on the tile grid of `sc-grid` with coarsened views; RUDY overflow, peak and top-share utilisation; no pin-access reserve"
 
 [[capability]]
 area = "Placement"

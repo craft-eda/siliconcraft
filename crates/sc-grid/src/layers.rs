@@ -1,8 +1,9 @@
 //! The routing layers of a design with their tracks, and the shapes that block them.
 //!
-//! The tracks of a layer are the design's track patterns (DEF `TRACKS`) on that layer in its
-//! preferred direction. A layer without one takes tracks every `PITCH` from its `OFFSET` (the
-//! technology LEF) over the area, with the note `GRD0014`.
+//! The tracks of a layer are those of `sc_db::tracks::tracks_of` in its preferred direction:
+//! the design's track patterns (DEF `TRACKS`, or those of `floorplan.init` and
+//! `floorplan.tracks`), else the track rule of the floorplan on the layer's LEF `PITCH` and
+//! `OFFSET` over the area, with the note `GRD0014`.
 //!
 //! A track of pitch `p` holds wires of the layer's default width `w`, so a wire on a track
 //! keeps `p - w` from a wire on the next track; a wire on a track keeps that distance from a
@@ -25,16 +26,17 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
 use sc_core::id::LayerId;
 use sc_db::library::{Direction, LayerKind, Shape, ViaParams};
+use sc_db::tracks::{Made, Tracks, tracks_of};
 use sc_db::{
     BlockageKind, Design, LibSet, MasterRef, PlaceStatus, RouteKind, Seg, TrackDir, ViaRef,
     seg_rect,
 };
 use sc_kernel::{for_chunks_mut, sort_by, try_map};
 
-use crate::capacity::{TrackLayer, TrackPattern};
+use crate::capacity::TrackLayer;
 use crate::codes::{
-    EMPTY_LAYER_RANGE, NO_LAYER_DIRECTION, NO_TRACKS, NOT_A_ROUTING_LAYER, TRACKS_FROM_PITCH,
-    VIA_WITHOUT_SHAPES,
+    EMPTY_LAYER_RANGE, NO_DEFAULT_TRACKS, NO_LAYER_DIRECTION, NO_TRACKS, NOT_A_ROUTING_LAYER,
+    TRACKS_FROM_PITCH, VIA_WITHOUT_SHAPES,
 };
 
 /// The rows per task of the table passes.
@@ -59,7 +61,8 @@ pub struct RoutingLayer {
 /// # Errors
 /// `GRD0011` when a name is not a routing layer, `GRD0012` when `min` comes after `max`,
 /// `GRD0013` for a layer without a horizontal or vertical direction, `GRD0015` for a layer
-/// with neither tracks nor pitch.
+/// with neither tracks nor pitch, `GRD0017` for a layer without tracks whose LEF pitch and
+/// offset make none over the area.
 #[allow(
     clippy::too_many_lines,
     reason = "the checks and the tracks of one layer in order"
@@ -116,49 +119,52 @@ pub fn routing_layers(
         };
         let id = LayerId::new(u32::try_from(i).unwrap_or(u32::MAX));
         let want = if horizontal { TrackDir::Y } else { TrackDir::X };
-        let t = &d.tracks;
-        // The track table holds a few patterns per layer.
-        let mut patterns: Vec<TrackPattern> = (0..t.len())
-            .filter(|&r| t.is_alive(sc_core::id::TrackId::new(r)))
-            .filter(|&r| *t.layer.get(r) == id && *t.dir.get(r) == want)
-            .map(|r| TrackPattern {
-                start: *t.start.get(r),
-                count: *t.count.get(r),
-                step: *t.step.get(r),
-            })
-            .collect();
         let (pitch, offset) = if horizontal {
             (l.pitch.y, l.offset.y)
         } else {
             (l.pitch.x, l.offset.x)
         };
-        let from_pitch = patterns.is_empty();
-        if from_pitch {
-            if pitch < 1 {
+        let kind = if horizontal { "horizontal" } else { "vertical" };
+        let (patterns, from_pitch) = match tracks_of(d, id, l, want, area) {
+            Tracks::Design(p) => (p, false),
+            Tracks::Default(p) if !p.is_empty() => {
+                notes.push(Diagnostic::new(
+                    TRACKS_FROM_PITCH,
+                    format!(
+                        "routing layer `{}` has no {kind} tracks; they are taken every {pitch} DBU from {offset} DBU (the layer pitch and offset) by the track rule of the floorplan",
+                        l.name
+                    ),
+                ));
+                (p, true)
+            }
+            Tracks::NoDefault(Made::Bad(b)) if b.name.ends_with("pitch") => {
                 return Err(Diagnostic::new(
                     NO_TRACKS,
                     format!(
-                        "routing layer `{}` has no {} tracks and no pitch",
-                        l.name,
-                        if horizontal { "horizontal" } else { "vertical" }
+                        "routing layer `{}` has no {kind} tracks and no pitch ({} is {} DBU)",
+                        l.name, b.name, b.value
                     ),
                 ));
             }
-            let (alo, ahi) = if horizontal {
-                (area.lo.y, area.hi.y)
-            } else {
-                (area.lo.x, area.hi.x)
-            };
-            patterns.push(pitch_pattern(alo, ahi, pitch, offset));
-            notes.push(Diagnostic::new(
-                TRACKS_FROM_PITCH,
-                format!(
-                    "routing layer `{}` has no {} tracks; they are taken every {pitch} DBU from {offset} DBU (the layer pitch and offset)",
-                    l.name,
-                    if horizontal { "horizontal" } else { "vertical" }
-                ),
-            ));
-        }
+            other => {
+                let why = match other {
+                    Tracks::NoDefault(Made::Bad(b)) => {
+                        format!("{} is {} DBU, below 0", b.name, b.value)
+                    }
+                    Tracks::NoDefault(Made::OffsetPastDie { name, offset, side }) => {
+                        format!("{name} is {offset} DBU, past the side of {side} DBU")
+                    }
+                    _ => "no track whose half width stays inside fits".to_owned(),
+                };
+                return Err(Diagnostic::new(
+                    NO_DEFAULT_TRACKS,
+                    format!(
+                        "routing layer `{}` has no {kind} tracks, and its LEF pitch and offset make none over the area: {why}; add tracks with `floorplan.tracks`",
+                        l.name
+                    ),
+                ));
+            }
+        };
         let step = patterns
             .iter()
             .filter(|p| p.count > 1)
@@ -178,25 +184,6 @@ pub fn routing_layers(
         });
     }
     Ok((out, notes))
-}
-
-/// The tracks every `pitch` from `offset` (and its multiples) that lie in `[lo, hi]`.
-#[must_use]
-pub fn pitch_pattern(lo: Dbu, hi: Dbu, pitch: Dbu, offset: Dbu) -> TrackPattern {
-    let (lo, hi, p, o) = (
-        i64::from(lo),
-        i64::from(hi),
-        i64::from(pitch.max(1)),
-        i64::from(offset),
-    );
-    let first = o + (lo - o).div_euclid(p) * p;
-    let first = if first < lo { first + p } else { first };
-    let count = if first > hi { 0 } else { (hi - first) / p + 1 };
-    TrackPattern {
-        start: Dbu::try_from(first).unwrap_or(Dbu::MAX),
-        count: u32::try_from(count).unwrap_or(u32::MAX),
-        step: pitch.max(1),
-    }
 }
 
 /// An empty rectangle, the fill of new arrays.

@@ -5,11 +5,17 @@
 //! run horizontally; an edge may have several layers. A slot is a track position of one layer
 //! along the edge:
 //!
-//! - the slots of a layer are `offset + k * step`, with `step` the minimum spacing in tracks
-//!   times the track pitch of the layer along the edge and `offset` its first track;
+//! - the slots of a track pattern of a layer are `offset + k * step`, `k` from 0, with `step`
+//!   the minimum spacing in tracks times the step of the pattern and `offset` its first track;
 //! - the first slot index is the first whose pin shape (half the layer width, rounded up, to
 //!   each side) starts at or after the edge start, plus `ceil(keepout / step)` slots of corner
-//!   keep-out; the last slot is found the same way from the edge end.
+//!   keep-out; the last slot is found the same way from the edge end, and is at most the last
+//!   track of the pattern (`k * min_tracks <= count - 1`; the reference compares the slot index
+//!   with `count - 1` itself, which for a pattern that ends before the edge would put slots past
+//!   its last track: our correction).
+//!
+//! A layer with several patterns along the edge has the slots of each (one [`EdgeLayer`] per
+//! pattern), as the reference makes slots per pattern.
 //!
 //! This is the slot grid of the reference pin placer at its default spacing (`OpenROAD`
 //! `IOPlacer::findLayerSlots` at commit `6556255d`). The reference makes the slots of each
@@ -50,7 +56,7 @@ impl Edge {
     }
 }
 
-/// The track grid of one pin layer of an edge, along the edge.
+/// One track pattern of a pin layer of an edge, along the edge.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EdgeLayer {
     /// The layer.
@@ -59,6 +65,8 @@ pub struct EdgeLayer {
     pub pitch: i64,
     /// Position of the first track along the edge in DBU.
     pub offset: i64,
+    /// The number of tracks of the pattern, above 0.
+    pub count: i64,
     /// The pin width in DBU (the layer width), 0 or more.
     pub width: i64,
     /// Corner keep-out in DBU, 0 or more.
@@ -118,7 +126,8 @@ fn layer_positions(
     let half = (l.width + 1) / 2;
     let corner = div_ceil(l.keepout, step);
     let lo = div_ceil(start + half - l.offset, step).max(0) + corner;
-    let hi = (end - half - l.offset).div_euclid(step) - corner;
+    let last = (l.count - 1).div_euclid(min_tracks);
+    let hi = (end - half - l.offset).div_euclid(step).min(last) - corner;
     let offset = l.offset;
     (lo..=hi).map(move |k| offset + k * step)
 }
