@@ -8,7 +8,7 @@ sidebar:
 import BenchTarget from "../../../components/BenchTarget.astro";
 import { findTarget } from "../../../lib/benchmarks.ts";
 
-The [benchmark corpus](/benchmarks/corpus-method/) floorplanned and placed on sky130 by `sc-pnr-sky130` (see [the method](/benchmarks/corpus-pnr-method/)): cells, half-perimeter wirelength, density overflow, wall and CPU time and peak memory per design, at the thread count of the run. The same corpus on ASAP7 (`--kit asap7`) has no page yet.
+The [benchmark corpus](/benchmarks/corpus-method/) floorplanned and placed on sky130 by `sc-pnr-sky130` (see [the method](/benchmarks/corpus-pnr-method/)): per design: cells, half-perimeter wirelength after detailed placement and after the clock tree, the clock tree (skew, smallest and largest latency, clock buffers, their area and the Steiner clock wire, from propagated clocks), the status with the failed step and its code, and wall and CPU time and peak memory, at the thread count of the run. A design that fails shows the step and the diagnostic code; the figures of the steps it did not reach are blank. The same corpus on ASAP7 is on [its own page](/benchmarks/corpus-pnr-asap7/).
 
 {findTarget("corpus/pulp", "sc-pnr-sky130") ? (
   <BenchTarget suite="corpus/pulp" target="sc-pnr-sky130" />

@@ -28,6 +28,8 @@ const t = getTarget(suite, target);
 const th = loadBenchmarks().thresholds;
 const latest = latestRun(t);
 const synth = t.kind === "synth";
+const pnr = t.kind === "pnr";
+const steps = synth || pnr;
 const rows = [...latest.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
 const byId = new Map<string, Run>(t.runs.map((r) => [r.id, r]));
 const runText = (id?: string): string => {
@@ -72,9 +74,21 @@ const data = trendData(t);
         <tr>
           <th scope="col">Design</th>
           <th scope="col">Status</th>
-          {synth ? <th scope="col">Failed step</th> : null}
+          {steps ? <th scope="col">Failed step</th> : null}
           <th scope="col">Error</th>
-          {synth ? (
+          {pnr ? (
+            <>
+              <th scope="col" class="num">Cells</th>
+              <th scope="col" class="num">HPWL after detailed placement (dbu)</th>
+              <th scope="col" class="num">HPWL after clock tree (dbu)</th>
+              <th scope="col" class="num">Clock skew (ps)</th>
+              <th scope="col" class="num">Clock latency, min (ps)</th>
+              <th scope="col" class="num">Clock latency, max (ps)</th>
+              <th scope="col" class="num">Clock buffers</th>
+              <th scope="col" class="num">Clock buffer area (um^2)</th>
+              <th scope="col" class="num">Clock wire (dbu)</th>
+            </>
+          ) : synth ? (
             <>
               <th scope="col" class="num">Cells</th>
               <th scope="col" class="num">Flip-flops</th>
@@ -91,7 +105,7 @@ const data = trendData(t);
             </>
           )}
           <th scope="col" class="num">Wall (s)</th>
-          {synth ? <th scope="col" class="num">CPU (s)</th> : null}
+          {steps ? <th scope="col" class="num">CPU (s)</th> : null}
           <th scope="col" class="num">Peak (MiB)</th>
           {synth ? <th scope="col">Equivalence</th> : null}
         </tr>
@@ -104,9 +118,21 @@ const data = trendData(t);
               {r.status}
               {r.marks.includes("timing_failed") ? <span class="bench-bad"> &#9670; timing failed</span> : null}
             </td>
-            {synth ? <td>{r.failed_step ?? ""}</td> : null}
+            {steps ? <td>{r.failed_step ?? ""}</td> : null}
             <td>{r.error_code ? <code>{r.error_code}</code> : ""}</td>
-            {synth ? (
+            {pnr ? (
+              <>
+                <td class="num">{num(r.cells)}</td>
+                <td class="num">{num(r.hpwl_dbu)}</td>
+                <td class="num">{num(r.hpwl_after_cts_dbu)}</td>
+                <td class="num">{num(r.cts_skew_ps, 1)}</td>
+                <td class="num">{num(r.cts_latency_min_ps, 1)}</td>
+                <td class="num">{num(r.cts_latency_max_ps, 1)}</td>
+                <td class="num">{num(r.cts_buffers)}</td>
+                <td class="num">{num(r.cts_buffer_area_um2, 1)}</td>
+                <td class="num">{num(r.cts_wire_dbu)}</td>
+              </>
+            ) : synth ? (
               <>
                 <td class="num">{num(r.cells)}</td>
                 <td class="num">{num(r.flops)}</td>
@@ -123,7 +149,7 @@ const data = trendData(t);
               </>
             )}
             <td class="num">{num(r.wall_s, 1)}</td>
-            {synth ? <td class="num">{num(r.cpu_s, 1)}</td> : null}
+            {steps ? <td class="num">{num(r.cpu_s, 1)}</td> : null}
             <td class="num">{num(r.max_rss_mib)}</td>
             {synth ? (
               <td>

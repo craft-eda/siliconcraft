@@ -13,6 +13,15 @@ export interface Row {
   cells?: number;
   flops?: number;
   area_um2?: number;
+  // The placement and clock tree columns of a pnr row.
+  hpwl_dbu?: number;
+  hpwl_after_cts_dbu?: number;
+  cts_skew_ps?: number;
+  cts_latency_min_ps?: number;
+  cts_latency_max_ps?: number;
+  cts_buffers?: number;
+  cts_buffer_area_um2?: number;
+  cts_wire_dbu?: number;
   // The delay of the worst setup path (no wires, harness period) by timer; `async` is the worst
   // recovery or removal path of OpenSTA.
   setup_path_delay_estimate_ns?: number;
@@ -68,7 +77,7 @@ export interface Change {
 }
 
 export interface Target {
-  kind: "elaborate" | "synth";
+  kind: "elaborate" | "synth" | "pnr";
   host_id: string;
   runs: Run[];
   changed: { from?: string; to?: string; items: Change[] };
@@ -130,6 +139,10 @@ export interface Metric {
     | "cells"
     | "flops"
     | "area_um2"
+    | "hpwl_dbu"
+    | "hpwl_after_cts_dbu"
+    | "cts_skew_ps"
+    | "cts_buffers"
     | "setup_path_delay_estimate_ns"
     | "setup_path_delay_correlate_ns"
     | "setup_path_delay_opensta_ns"
@@ -149,13 +162,26 @@ const M = {
   setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path delay, correlate", unit: "ns" },
   setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path delay, OpenSTA", unit: "ns" },
   asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery or removal path delay, OpenSTA", unit: "ns" },
+  hpwl: { key: "hpwl_dbu", label: "Wirelength after detailed placement", unit: "dbu" },
+  hpwlCts: { key: "hpwl_after_cts_dbu", label: "Wirelength after the clock tree", unit: "dbu" },
+  skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps" },
+  clockBuffers: { key: "cts_buffers", label: "Clock buffers", unit: "" },
   wall: { key: "wall_s", label: "Wall time", unit: "s" },
   cpu: { key: "cpu_s", label: "CPU time", unit: "s" },
   rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB" },
 } satisfies Record<string, Metric>;
 
 export const metricsOf = (kind: Target["kind"]): Metric[] =>
-  kind === "elaborate" ? [M.ops, M.wall, M.rss] : [
+  kind === "elaborate" ? [M.ops, M.wall, M.rss] : kind === "pnr" ? [
+        M.cells,
+        M.hpwl,
+        M.hpwlCts,
+        M.skew,
+        M.clockBuffers,
+        M.wall,
+        M.cpu,
+        M.rss,
+      ] : [
         M.cells,
         M.area,
         M.setupEstimate,

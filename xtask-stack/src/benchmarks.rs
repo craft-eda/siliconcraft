@@ -17,7 +17,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::pulp::{results, synth, timing};
+use crate::pulp::{pnr, results, synth, timing};
 
 /// The directory of the recorded runs, relative to the workspace root.
 pub(crate) const RESULTS_ROOT: &str = "bench/results";
@@ -79,7 +79,7 @@ struct Suite {
 
 #[derive(Debug, Serialize)]
 struct Target {
-    /// `elaborate` or `synth`.
+    /// `elaborate`, `synth` or `pnr`.
     kind: &'static str,
     /// The host of the latest run: the one the trends and the changed list follow.
     host_id: String,
@@ -367,6 +367,9 @@ pub(crate) struct Row {
     /// The stage C columns of a synthesis row; absent when stage C was not in the flow.
     #[serde(flatten)]
     stage_c: StageCColumns,
+    /// The placement and clock tree columns of a pnr row.
+    #[serde(flatten)]
+    pnr: PnrColumns,
     #[serde(skip_serializing_if = "Option::is_none")]
     ops: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -432,6 +435,58 @@ fn elaborate_row(r: &results::Row) -> Row {
         registers: r.outcome.word.as_ref().map(|w| w.registers),
         wall_s: norm(r.wall_s),
         max_rss_mib: r.max_rss_mib,
+        ..Row::default()
+    }
+}
+
+/// The placement and clock tree columns of a pnr row (`pulp/pnr.rs`); each is absent when its
+/// step did not finish or the flow has no clock tree steps.
+#[derive(Debug, Serialize, Clone, PartialEq, Default)]
+struct PnrColumns {
+    /// The wirelength after detailed placement, in database units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hpwl_dbu: Option<f64>,
+    /// The wirelength of the final check, after the clock tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hpwl_after_cts_dbu: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cts_skew_ps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cts_latency_min_ps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cts_latency_max_ps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cts_buffers: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cts_buffer_area_um2: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cts_wire_dbu: Option<i64>,
+}
+
+/// The row of a pnr sweep: the time and memory are those of its last run (the one at
+/// `--threads`).
+fn pnr_row(r: &pnr::Row) -> Row {
+    let last = r.runs.last();
+    let c = r.cts.as_ref();
+    Row {
+        design_id: r.design_id.clone(),
+        status: r.status.as_str().to_owned(),
+        failed_step: r.failed_step.clone(),
+        error_code: r.error_code.clone(),
+        cells: r.cells,
+        pnr: PnrColumns {
+            hpwl_dbu: r.hpwl_dbu.map(norm),
+            hpwl_after_cts_dbu: r.hpwl_after_cts_dbu.map(norm),
+            cts_skew_ps: c.map(|c| norm(c.skew_ps)),
+            cts_latency_min_ps: c.map(|c| norm(c.latency_min_ps)),
+            cts_latency_max_ps: c.map(|c| norm(c.latency_max_ps)),
+            cts_buffers: c.map(|c| c.buffers),
+            cts_buffer_area_um2: c.map(|c| norm(c.buffer_area_um2)),
+            cts_wire_dbu: c.map(|c| c.wire_dbu),
+        },
+        wall_s: norm(last.map_or(0.0, |x| x.wall_s)),
+        cpu_s: last.map(|x| norm(x.cpu_s)),
+        max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
         ..Row::default()
     }
 }
@@ -508,7 +563,21 @@ fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
         bail!("the file name is not <stamp>-{target}.json");
     }
     let value: serde_json::Value = serde_json::from_str(text).context("not JSON")?;
-    let (kind, h, rows) = if value.get("cpu_limit_s").is_some() {
+    // The pnr sweeps have their own type, chosen by the target: they carry `cpu_limit_s` too.
+    let (kind, h, rows) = if target.starts_with("sc-pnr-") {
+        let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
+        let h = Header {
+            id: s.id,
+            target: s.target_id,
+            commit: s.siliconcraft_commit,
+            dirty: s.siliconcraft_dirty,
+            version: s.schema_version,
+            current: pnr::SCHEMA_VERSION,
+            machine: s.machine,
+            load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
+        };
+        ("pnr", h, s.rows.iter().map(pnr_row).collect::<Vec<_>>())
+    } else if value.get("cpu_limit_s").is_some() {
         let s: synth::Sweep =
             serde_json::from_value(value).context("not a synth sweep (it has cpu_limit_s)")?;
         let h = Header {
@@ -1124,6 +1193,104 @@ mod tests {
             changed.iter().all(|c| c["kind"] != "newly_failing"),
             "{changed:?}"
         );
+    }
+
+    fn pnr_row_json(id: &str, failed: Option<(&str, &str)>) -> Value {
+        let run = json!({"threads": 4, "steps": [], "wall_s": 79.8, "cpu_s": 46.5,
+            "max_rss_mib": 152, "sampled_peak_mib": 160});
+        let cts = json!({"trees": 2, "sinks": 2050, "levels": 13, "latency_min_ps": 997.5,
+            "latency_max_ps": 1508.25, "skew_ps": 446.5, "buffers": 230,
+            "buffer_area_um2": 3512.0, "wire_dbu": 26_639_338});
+        json!({
+            "design_id": id, "cells_estimate": 20_000,
+            "status": if failed.is_some() { "error" } else { "ok" },
+            "failed_step": failed.map(|f| f.0), "first_error": failed.map(|f| f.1),
+            "error_code": failed.map(|_| "CTR0202"),
+            "cells": if failed.is_some() { Value::Null } else { json!(17_375) },
+            "hpwl_dbu": 449_145_300.0, "overflow": 0.099,
+            "hpwl_after_cts_dbu": if failed.is_some() { Value::Null } else { json!(510_831_120.0) },
+            "cts": if failed.is_some() { Value::Null } else { cts },
+            "runs": [run], "kept_step": "detailed",
+            "loadavg_start": "0.5 0.5 0.5", "loadavg_end": "0.5 0.5 0.5", "log_dir": "out/x"
+        })
+    }
+
+    fn pnr_file(stamp: &str, rows: &[Value]) -> String {
+        let target = "sc-pnr-sky130";
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1, "sweep_id": format!("{stamp}-{target}"), "target_id": target,
+            "corpus_version": "v", "corpus_commit": "c", "corpus_path": "/p",
+            "siliconcraft_commit": "main", "siliconcraft_dirty": false,
+            "flake_lock_sha256": "f", "tool_version": "w", "library": "l", "dont_use": [],
+            "cpu_limit_s": 2200, "wall_limit_s": 8800, "mem_cap_mib": 1024, "threads": 4,
+            "machine": machine("hostA"), "rows": rows, "skipped": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pnr_sweep_is_read_with_its_own_type_and_columns() {
+        let f = (
+            path("sc-pnr-sky130", "20261106T000000Z"),
+            pnr_file(
+                "20261106T000000Z",
+                &[
+                    pnr_row_json("pulp/ibex.minimal", None),
+                    pnr_row_json("pulp/serial_link.default", Some(("cts", "clock inverted"))),
+                ],
+            ),
+        );
+        let v = render(&[f]);
+        let t = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"];
+        assert_eq!(t["kind"], "pnr");
+        let rows = &t["runs"][0]["rows"];
+        let r = &rows[0];
+        assert_eq!(r["status"], "ok");
+        assert_eq!(r["cells"], 17_375);
+        assert_eq!(r["hpwl_dbu"], 449_145_300.0);
+        assert_eq!(r["hpwl_after_cts_dbu"], 510_831_120.0);
+        assert_eq!(r["cts_skew_ps"], 446.5);
+        assert_eq!(r["cts_latency_min_ps"], 997.5);
+        assert_eq!(r["cts_latency_max_ps"], 1508.25);
+        assert_eq!(r["cts_buffers"], 230);
+        assert_eq!(r["cts_buffer_area_um2"], 3512.0);
+        assert_eq!(r["cts_wire_dbu"], 26_639_338);
+        assert_eq!(r["wall_s"], 79.8);
+        assert_eq!(r["cpu_s"], 46.5);
+        assert_eq!(r["max_rss_mib"], 152);
+        // A design that failed at the clock tree keeps what it measured and shows the step and
+        // the code; the CTS columns are absent, not zero.
+        let f = &rows[1];
+        assert_eq!(f["status"], "error");
+        assert_eq!(f["failed_step"], "cts");
+        assert_eq!(f["error_code"], "CTR0202");
+        assert_eq!(f["hpwl_dbu"], 449_145_300.0);
+        for k in [
+            "cells",
+            "hpwl_after_cts_dbu",
+            "cts_skew_ps",
+            "cts_buffers",
+            "cts_wire_dbu",
+        ] {
+            assert!(f.get(k).is_none(), "{k}");
+        }
+    }
+
+    #[test]
+    fn a_pnr_file_is_not_read_as_a_synth_sweep_and_the_reverse() {
+        // Both carry `cpu_limit_s`; the target decides.
+        let (p, text) = (
+            path("sc-pnr-sky130", "20261106T000000Z"),
+            pnr_file("20261106T000000Z", &[pnr_row_json("pulp/a", None)]),
+        );
+        assert_eq!(parse_file(&p, &text).unwrap().kind, "pnr");
+        let (p, text) = synth_at("20261106T000000Z", "main", false, 1.0);
+        assert_eq!(parse_file(&p, &text).unwrap().kind, "synth");
+        // A pnr file under another target name is a synth file that does not parse.
+        let wrong = path("sc-synth-sky130", "20261106T000000Z");
+        let text = pnr_file("20261106T000000Z", &[pnr_row_json("pulp/a", None)])
+            .replace("sc-pnr-sky130", "sc-synth-sky130");
+        assert!(parse_file(&wrong, &text).is_err());
     }
 
     #[test]

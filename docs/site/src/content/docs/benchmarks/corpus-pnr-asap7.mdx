@@ -1,0 +1,17 @@
+---
+title: Corpus floorplan and placement, ASAP7
+description: Floorplan and placement results of the PULP benchmark corpus on ASAP7 per run.
+sidebar:
+  order: 4.7
+---
+
+import BenchTarget from "../../../components/BenchTarget.astro";
+import { findTarget } from "../../../lib/benchmarks.ts";
+
+The [benchmark corpus](/benchmarks/corpus-method/) floorplanned and placed on ASAP7 by `sc-pnr-asap7` (`cargo xtask bench corpus pnr --kit asap7`): the same flow and columns as [the sky130 target](/benchmarks/corpus-pnr/), without the clock tree steps, because the kit has no clock tree data (see [the method](/benchmarks/corpus-pnr-method/)). The clock tree columns are blank.
+
+{findTarget("corpus/pulp", "sc-pnr-asap7") ? (
+  <BenchTarget suite="corpus/pulp" target="sc-pnr-asap7" />
+) : (
+  <p>No run of this target is recorded yet. The first <code>--record</code> run fills this page.</p>
+)}
