@@ -135,11 +135,11 @@ pub enum Suite {
         #[arg(long)]
         update_fixture: bool,
     },
-    /// The `OpenROAD` reference place-and-route flow: floorplan, global placement,
-    /// legalisation and detailed placement of a netlist and SDC, with no power grid, no
-    /// routing and no repair step. Prints the tool version, the settings used and the endpoint
-    /// slack in the form `bench timing-correlate` reads. Needs `SC_OPENROAD` (run inside
-    /// `nix develop .#ref`).
+    /// The reference placement: OpenROAD-flow-scripts (`SC_ORFS`) with `OpenROAD`
+    /// (`SC_OPENROAD`) from a netlist and SDC through floorplan, global placement,
+    /// `repair_design` and detailed placement, one measured `make` per stage. Prints the tool
+    /// versions, every setting with its source, a row per stage and the wirelength of the two
+    /// placed DEFs (with and without `repair_design`). Needs `nix develop .#ref`.
     RefPnr {
         /// A pinned design of `bench/designs.toml` (sky130 only); its netlist comes from
         /// `bench ref-synth --design NAME`.
@@ -166,16 +166,20 @@ pub enum Suite {
         /// The technology kit of an explicit netlist; every pinned design is sky130.
         #[arg(long, value_enum, default_value = "sky130")]
         kit: crate::ref_pnr::Kit,
-        /// Fraction of the core area `initialize_floorplan -utilization` fills, 0 to 1.
-        /// Default 0.5, printed as such when not given (no silent default).
+        /// Fraction of the core area the cells fill (`CORE_UTILIZATION`), 0 to 1. Default
+        /// 0.5, printed as such when not given (no silent default).
         #[arg(long, value_name = "FRACTION")]
         utilisation: Option<f64>,
-        /// Wall time limit of the `OpenROAD` run, in seconds. Default 1800.
+        /// Wall time limit of each stage, in seconds. Default 1800.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
-        /// Memory cap of the `OpenROAD` run, in GiB. Default 8.
+        /// Memory cap of each stage, in GiB. Default 8.
         #[arg(long, value_name = "GIB")]
         mem_cap_gib: Option<u64>,
+        /// Threads of every `OpenROAD` process (`NUM_CORES`). Default: the physical cores of
+        /// the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
     },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
@@ -689,6 +693,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             utilisation,
             timeout,
             mem_cap_gib,
+            threads,
         } => {
             return crate::ref_pnr::run(
                 root,
@@ -703,6 +708,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     utilisation: *utilisation,
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
+                    threads: *threads,
                 },
             );
         }

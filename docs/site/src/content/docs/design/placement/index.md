@@ -24,3 +24,4 @@ flowchart TD
 4. [Detailed placement](/design/placement/detailed-placement/): swaps and re-ordering on a legal placement.
 5. [Placement quality](/design/placement/placement-quality/): the ISPD 2005 gate and the sweeps behind the `place.dp` defaults.
 6. [Timing-driven placement](/design/placement/timing-driven-placement/): net weights from timing criticality and how they are bounded.
+7. [Comparison with the reference flow](/design/placement/reference-comparison/): our placement against OpenROAD-flow-scripts on the same netlist, with and without `repair_design`.

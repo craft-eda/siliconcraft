@@ -280,7 +280,7 @@ pub(super) fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
 }
 
-pub(super) fn load_average() -> String {
+pub(crate) fn load_average() -> String {
     let text = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     text.split_whitespace()
         .take(3)
@@ -311,7 +311,7 @@ pub(super) fn git(root: &Path, args: &[&str]) -> String {
 
 /// The number of physical cores: the distinct (package, core) pairs of the CPU topology in
 /// `/sys/devices/system/cpu`; the logical processor count when that cannot be read.
-pub(super) fn physical_cores() -> u32 {
+pub(crate) fn physical_cores() -> u32 {
     let mut seen = std::collections::BTreeSet::new();
     if let Ok(dir) = std::fs::read_dir("/sys/devices/system/cpu") {
         for e in dir.flatten() {

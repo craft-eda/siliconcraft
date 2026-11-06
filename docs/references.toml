@@ -1463,6 +1463,54 @@ title = "OpenROAD-flow-scripts: wire RC script of the asap7 platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/64939f3717ad7c694199ba04cb98924b98022868/flow/platforms/asap7/setRC.tcl"
 note = "flow/platforms/asap7/setRC.tcl at commit 64939f3717ad7c694199ba04cb98924b98022868: set_layer_rc for M1 to M9 (lines 1 to 9), set_wire_rc -signal and -clock (lines 11 and 12), set_layer_rc -via for V1 to V9 (lines 14 to 22)."
 
+[orfs-makefile]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: flow Makefile"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/Makefile"
+note = "flow/Makefile at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: the place stage is the steps 3_1_place_gp_skip_io, 3_2_place_iop, 3_3_place_gp, 3_4_place_resized (resizing and buffering) and 3_5_place_dp; each do-step runs flow.sh with one stage script; do-floorplan, do-place and the do- substeps execute a stage without checking for dependencies."
+
+[orfs-variables]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: flow variables"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/variables.yaml"
+note = "flow/scripts/variables.yaml at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: SYNTH_NETLIST_FILES skips synthesis and uses the supplied netlist files; GPL_KEEP_OVERFLOW is passed as -keep_resize_below_overflow to global_placement, only used when GPL_TIMING_DRIVEN is enabled; GPL_TIMING_DRIVEN and GPL_ROUTABILITY_DRIVEN default 1; SKIP_FLOORPLAN_REPAIR_TIMING, SKIP_REPAIR_TIE_FANOUT and DONT_BUFFER_PORTS default 0; CORE_MARGIN default 1.0, CORE_ASPECT_RATIO default 1.0."
+
+[orfs-synth-preamble]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: synthesis preamble"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/synth_preamble.tcl"
+note = "flow/scripts/synth_preamble.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: with SYNTH_NETLIST_FILES set to one file, the file is copied to 1_2_yosys.v with its time stamp and the Yosys script exits."
+
+[orfs-floorplan]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: floorplan script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/floorplan.tcl"
+note = "flow/scripts/floorplan.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: initialize_floorplan -utilization CORE_UTILIZATION -aspect_ratio CORE_ASPECT_RATIO -core_space CORE_MARGIN -site PLACE_SITE; the tracks of MAKE_TRACKS or the platform make_tracks.tcl; repair_tie_fanout for the tie low and tie high cells unless SKIP_REPAIR_TIE_FANOUT; repair_timing -setup -skip_last_gasp -sequence unbuffer,sizeup,swap,vt_swap unless SKIP_FLOORPLAN_REPAIR_TIMING."
+
+[orfs-global-place]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: global placement script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/global_place.tcl"
+note = "flow/scripts/global_place.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: remove_buffers when GPL_TIMING_DRIVEN; buffer_ports unless DONT_BUFFER_PORTS; global_placement with -density, -routability_driven, -timing_driven and -keep_resize_below_overflow GPL_KEEP_OVERFLOW when set, -force_center_initial_place, -min_phi_coef and -max_phi_coef."
+
+[orfs-resize]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: placement resize script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/resize.tcl"
+note = "flow/scripts/resize.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: estimate_parasitics -placement, set_dont_use DONT_USE_CELLS, repair_design (through repair_design_helper of util.tcl), repair_timing only when ENABLE_PLACE_REPAIR_TIMING."
+
+[orfs-detail-place]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: detailed placement script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/detail_place.tcl"
+note = "flow/scripts/detail_place.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: loads 3_4_place_resized.odb and 2_floorplan.sdc, runs detailed_placement, improve_placement when ENABLE_DPO, optimize_mirroring and check_placement, and writes 3_5_place_dp.odb."
+
+[orfs-asap7-config]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: asap7 platform configuration"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/asap7/config.mk"
+note = "flow/platforms/asap7/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: CORNER ?= BC (BC best case, WC worst case, TC typical case); LIB_FILES are the files of the corner; the TC files are the RVT TT NLDM files of the AO, INVBUF, OA, SEQ and SIMPLE libraries."
+
 [openroad-ifp]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: initial floorplanning, user guide"
@@ -1485,7 +1533,7 @@ note = "src/grt/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e, Se
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: global placement, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/gpl/README.md"
-note = "src/gpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: global_placement -skip_io ignores the IO ports when computing wirelength during placement, default false; -density default 0.7."
+note = "src/gpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: global_placement -skip_io ignores the IO ports when computing wirelength during placement, default false; -density default 0.7. With -timing_driven, gpl runs repair_design at overflow thresholds to weight nets with low slack; -keep_resize_below_overflow: when the overflow is below the value, timing-driven iterations retain (non-virtual) the resizer changes instead of reverting them (virtual); the default 1.0 makes all timing-driven iterations non-virtual; allowed values are floats [0, 1]."
 
 [openroad-dpl]
 authors = ["The OpenROAD Project"]

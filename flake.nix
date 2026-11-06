@@ -41,6 +41,9 @@
         # `ref` shell uses them, as processes run by `cargo xtask bench`.
         opensta = pkgs.callPackage ./nix/opensta.nix { };
         openroad = pkgs.callPackage ./nix/openroad.nix { };
+        # OpenROAD-flow-scripts, the reference flow `cargo xtask bench ref-pnr` runs with that
+        # OpenROAD. Only the `ref` shell uses it.
+        orfs = pkgs.callPackage ./nix/orfs.nix { };
         # The reference synthesis tools (ISC Yosys, Apache-2.0 kepler-formal), also only
         # processes run by `cargo xtask bench`. Yosys 0.70 is the nixpkgs package; it has the
         # SystemVerilog frontend built in and its own copy of ABC.
@@ -127,7 +130,10 @@
         # The default shell plus the external references OpenSTA, OpenROAD, Yosys and
         # kepler-formal (a long build), which `cargo xtask bench ref-tools` and `ref-synth` run
         # as processes. Linux only.
-        ref = default.overrideAttrs (_: {
+        ref = default.overrideAttrs (old: {
+          # The Python that the ORFS Makefile and its stage scripts run (`PYTHON_EXE`).
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
+          SC_ORFS = self.packages.${pkgs.stdenv.hostPlatform.system}.orfs;
           SC_OPENSTA = self.packages.${pkgs.stdenv.hostPlatform.system}.opensta;
           SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;

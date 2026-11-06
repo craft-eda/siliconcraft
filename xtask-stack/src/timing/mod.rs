@@ -313,7 +313,7 @@ fn metric(work: &Path, name: &str) -> Result<f64> {
 }
 
 /// The tech LEF and the LEF of every cell the netlist uses. Shared with `ref_pnr`, which reads
-/// the same sky130 cells for its own `OpenROAD` floorplan and placement run.
+/// the same sky130 cells to measure the placement of a corpus run.
 pub(crate) fn lefs(hd: &Path, netlist: &str) -> Vec<String> {
     let cells: BTreeSet<&str> = netlist
         .split_whitespace()

@@ -177,6 +177,7 @@ export default defineConfig({
                 "design/placement/detailed-placement",
                 "design/placement/placement-quality",
                 "design/placement/timing-driven-placement",
+                "design/placement/reference-comparison",
               ],
             },
             {

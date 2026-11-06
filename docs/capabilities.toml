@@ -1018,11 +1018,11 @@ note = "bench timing-correlate: OpenSTA before placement and on our SPEF, OpenRO
 [[capability]]
 area = "Timing"
 name = "External place-and-route reference flow"
-need = "Floorplan, place and report the endpoint slack of a reference tool, for the wire-model correlation gate"
-reference = "OpenROAD initialize_floorplan, global_placement, detailed_placement"
+need = "Place a netlist and SDC with the open reference flow, with and without repair, for the comparison with our placement"
+reference = "OpenROAD-flow-scripts with OpenROAD, floorplan through detailed placement"
 status = "done"
-issues = [877]
-note = "bench ref-pnr: OpenROAD floorplans, globally places, legalises and detailed-places a netlist and SDC (sky130 or ASAP7) and prints the endpoint slack in the form bench timing-correlate reads. No power grid, no routing, no repair step."
+issues = [877, 971]
+note = "bench ref-pnr runs the pinned OpenROAD-flow-scripts Makefile on our netlist and SDC (sky130hd or asap7) from floorplan through repair_design and detailed placement, one measured process per stage, prints every setting with its source and writes the placed DEF with and without repair_design."
 
 [[capability]]
 area = "Timing"

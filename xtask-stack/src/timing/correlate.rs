@@ -188,10 +188,9 @@ pub struct Script<'a> {
 }
 
 /// `UNITS <time scale> <capacitance scale>`, then an `EP <pin> <slack>` line per endpoint
-/// (`sta::endpoints`, the late slack, worst of rise and fall). Shared by [`script`] and
-/// `ref_pnr`'s own script, which runs the same tail after `OpenROAD` places a design, so the
-/// one print loop that `parse_tool` reads is written once.
-pub(crate) fn endpoint_report_tail() -> &'static str {
+/// (`sta::endpoints`, the late slack, worst of rise and fall): the print loop that
+/// `parse_tool` reads, at the end of [`script`].
+fn endpoint_report_tail() -> &'static str {
     "puts \"UNITS [sta::unit_scale time] [sta::unit_scale capacitance]\"\n\
      foreach p [sta::endpoints] {\n  \
      puts \"EP [get_full_name $p] [get_property $p slack_max]\"\n}\n"
@@ -303,8 +302,7 @@ mod tests {
         assert!(parse_tool("EP a 1\n").is_err());
     }
 
-    /// `ref_pnr` builds its own script by concatenating its placement commands with this tail;
-    /// `script` must use the exact same text, so `parse_tool` reads both outputs the same way.
+    /// `script` ends with the exact print loop that `parse_tool` reads.
     #[test]
     fn endpoint_tail_is_the_one_script_uses() {
         let tail = endpoint_report_tail();
