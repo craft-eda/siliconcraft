@@ -61,7 +61,7 @@ pub use sc_core::id::Epoch;
 pub use tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,
     IoPinTable, MasterRef, ModuleTable, NetTable, PinTable, PlaceStatus, PortDir, PortTable,
-    RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
+    InstOrigin, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
 };
 pub use txn::Txn;
 pub use uniquify::uniquify;

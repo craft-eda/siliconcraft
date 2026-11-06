@@ -298,6 +298,9 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         new.insts
             .dp_region
             .set(id.raw(), t.dp_region_of(InstId::new(i)));
+        new.insts
+            .origin
+            .set(id.raw(), t.origin_of(InstId::new(i)));
         if let Some(g) = t.group_of(InstId::new(i)) {
             let g = live(&gm, g.raw(), GroupId::new, ObjRef::Group(g))?;
             new.insts.group.set(id.raw(), g.raw());
@@ -831,5 +834,22 @@ mod tests {
         assert_eq!(db.high_water().dp_regions, 3);
         let mut t = db.begin();
         assert_eq!(t.add_dp_region("next"), DpRegionId::new(3));
+    }
+
+    #[test]
+    fn compaction_keeps_origins() {
+        use crate::InstOrigin;
+        let mut db = Db::new();
+        let [first, second, third] = three(&mut db);
+        let mut t = db.begin();
+        t.set_inst_origin(third, InstOrigin::Repair).unwrap();
+        t.delete_inst(second).unwrap();
+        let _ = t.commit("mark");
+        let remap = db.compact().unwrap();
+        let after = db.snapshot().design;
+        let n1 = remap.insts[first.index()].unwrap();
+        let n3 = remap.insts[third.index()].unwrap();
+        assert_eq!(after.insts.origin_of(n1), InstOrigin::Netlist);
+        assert_eq!(after.insts.origin_of(n3), InstOrigin::Repair);
     }
 }

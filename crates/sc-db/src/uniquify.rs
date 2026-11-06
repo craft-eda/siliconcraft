@@ -235,6 +235,7 @@ impl State {
         for &i in self.index.insts.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.insts.name.get(i.raw())).to_owned();
             let copy = txn.add_inst(&nm, new, *d.insts.master.get(i.raw()))?;
+            txn.set_inst_origin(copy, d.insts.origin_of(i))?;
             let status = *d.insts.status.get(i.raw());
             if status != crate::tables::PlaceStatus::Unplaced {
                 let at = sc_core::geom::Point {
@@ -360,6 +361,30 @@ mod tests {
                     && *d.insts.master.get(i) == MasterRef::Module(ModuleId::new(m))
             })
             .count()
+    }
+
+    #[test]
+    fn uniquify_copies_keep_the_origin() {
+        let mut db = Db::new();
+        build(&mut db);
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        t.set_inst_origin(g, crate::InstOrigin::Repair).unwrap();
+        let _ = t.commit("mark");
+        let mut t = db.begin();
+        assert_eq!(uniquify(&mut t).unwrap(), 4);
+        let _ = t.commit("u");
+        let d = db.snapshot().design;
+        let gs: Vec<_> = (0..d.insts.len())
+            .map(InstId::new)
+            .filter(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "g")
+            .map(|i| d.insts.origin_of(i))
+            .collect();
+        assert_eq!(gs, [crate::InstOrigin::Repair; 4]);
     }
 
     #[test]

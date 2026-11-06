@@ -1911,6 +1911,49 @@ mod tests {
         });
     }
 
+    /// `u0` from the netlist, `u1` inserted by a repair.
+    fn origin_db() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        t.set_inst_origin(u1, crate::InstOrigin::Repair).unwrap();
+        let _ = t.commit("origin");
+        db
+    }
+
+    #[test]
+    fn origin_section_round_trips() {
+        let db = origin_db();
+        let snap = db.snapshot();
+        let secs = design_sections(&snap.design, db.names_column()).unwrap();
+        let chunk = |name: &str| (secs.iter().find(|s| s.name == name).unwrap().chunk)(0);
+        assert_eq!(chunk("insts.origin"), [0, 1]);
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let d = &loaded.snapshot().design;
+        assert!(snap.design.content_eq(d));
+        assert_eq!(
+            d.insts.origin_of(sc_core::id::InstId::new(1)),
+            crate::InstOrigin::Repair
+        );
+    }
+
+    #[test]
+    fn crafted_origin_rejected() {
+        let db = origin_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![(
+            "insts.origin",
+            "has a value that is not allowed",
+            mutated(base(), "insts.origin", bytes_at(0, vec![2])),
+        )];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
     #[test]
     fn crafted_constraints_rejected() {
         use crate::constraints::{Cmd, Constraint, Constraints, SrcSpan};

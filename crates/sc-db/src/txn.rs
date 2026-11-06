@@ -25,7 +25,7 @@ use crate::journal::{Bulk, Op};
 use crate::libset::LibSet;
 use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
 use crate::tables::{
-    BlockageKind, BusKind, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
+    BlockageKind, BusKind, InstOrigin, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
     TrackDir, canonical_place, canonical_step, is_normalised,
 };
 
@@ -1220,6 +1220,21 @@ impl<'a> Txn<'a> {
         }
         self.design.groups.kill(group);
         self.ops.push(Op::DeleteGroup { group, members });
+        Ok(())
+    }
+
+    /// Sets where an instance comes from. Setting the value it has logs nothing.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst` is not live.
+    pub fn set_inst_origin(&mut self, inst: InstId, origin: InstOrigin) -> Result<(), DbError> {
+        self.check_inst(inst)?;
+        let prev = self.design.insts.origin_of(inst);
+        if prev == origin {
+            return Ok(());
+        }
+        self.design.insts.origin.set(inst.raw(), origin);
+        self.ops.push(Op::SetInstOrigin { inst, origin, prev });
         Ok(())
     }
 
@@ -3450,6 +3465,46 @@ mod tests {
             let redone = db.snapshot().design;
             assert!(after.content_eq(&redone));
             assert!(redone.libs.is_some());
+        }
+    }
+
+    mod origins {
+        use super::*;
+        use crate::InstOrigin;
+
+        #[test]
+        fn set_inst_origin_logs_a_change_only_and_undo_restores_it() {
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let u0 = t.add_inst("u0", top, M(top)).unwrap();
+            let _ = t.commit("insts");
+            let mut t = db.begin();
+            t.set_inst_origin(u0, InstOrigin::Netlist).unwrap();
+            assert!(t.ops().is_some_and(<[Op]>::is_empty));
+            t.set_inst_origin(u0, InstOrigin::Repair).unwrap();
+            assert!(matches!(
+                t.ops(),
+                Some([Op::SetInstOrigin {
+                    inst,
+                    origin: InstOrigin::Repair,
+                    prev: InstOrigin::Netlist
+                }]) if *inst == u0
+            ));
+            let e = t.set_inst_origin(InstId::new(9), InstOrigin::Repair);
+            assert!(e.is_err());
+            let ch = t.commit("mark");
+            assert_eq!(ch.dirty.insts, vec![u0]);
+            assert!(!ch.dirty.topology);
+            assert_eq!(
+                db.snapshot().design.insts.origin_of(u0),
+                InstOrigin::Repair
+            );
+            db.undo().unwrap();
+            assert_eq!(
+                db.snapshot().design.insts.origin_of(u0),
+                InstOrigin::Netlist
+            );
         }
     }
 

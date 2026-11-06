@@ -80,6 +80,8 @@ pub(crate) enum Op {
     SetLibs(u32),
     /// `delete_nets` of the picked nets; most have a pin, a port or routing and are refused.
     DeleteNets(Vec<u32>),
+    /// `set_inst_origin`: an instance and whether it becomes `Repair`.
+    SetInstOrigin(u32, bool),
 }
 
 /// A rectangle as `(x, y, width, height)`. A negative size gives an inverted rectangle.
@@ -181,6 +183,7 @@ fn arb_route_ops() -> impl Strategy<Value = Op> {
         (any::<bool>(), -9..9, 0..4u32, -1..9).prop_map(|(a, s, c, st)| Op::Gcell(a, s, c, st)),
         any::<u32>().prop_map(Op::DeleteGcell),
         proptest::collection::vec(any::<u32>(), 1..3).prop_map(Op::DeleteNets),
+        (any::<u32>(), any::<bool>()).prop_map(|(a, r)| Op::SetInstOrigin(a, r)),
     ]
 }
 
@@ -651,6 +654,17 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
             if let Some(g) = pick(k, txn.design().gcell_grid.len()) {
                 let res = txn.delete_gcell_grid(sc_core::id::GcellGridId::new(g));
                 log.push(line(res.map(|()| "delete_gcell_grid")));
+            }
+        }
+        Op::SetInstOrigin(k, repair) => {
+            if let Some(i) = pick(k, insts) {
+                let o = if repair {
+                    crate::InstOrigin::Repair
+                } else {
+                    crate::InstOrigin::Netlist
+                };
+                let res = txn.set_inst_origin(InstId::new(i), o);
+                log.push(line(res.map(|()| "set_origin")));
             }
         }
         Op::SetLibs(k) => match LibSet::load("tt", &[lib_path(k)]) {

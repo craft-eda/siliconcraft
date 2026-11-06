@@ -681,6 +681,7 @@ impl Design {
         self.insts.last_pin.account_retained(&mut a)?;
         self.insts.group.account_retained(&mut a)?;
         self.insts.dp_region.account_retained(&mut a)?;
+        self.insts.origin.account_retained(&mut a)?;
         self.nets.name.account_retained(&mut a)?;
         self.nets.parent.account_retained(&mut a)?;
         self.nets.alive.account_retained(&mut a)?;
@@ -896,6 +897,7 @@ impl Design {
         a.add(self.insts.last_pin.cached_retained_size()?)?;
         a.add(self.insts.group.cached_retained_size()?)?;
         a.add(self.insts.dp_region.cached_retained_size()?)?;
+        a.add(self.insts.origin.cached_retained_size()?)?;
         a.add(self.nets.name.cached_retained_size()?)?;
         a.add(self.nets.parent.cached_retained_size()?)?;
         a.add(self.nets.alive.cached_retained_size()?)?;

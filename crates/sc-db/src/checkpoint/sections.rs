@@ -18,7 +18,7 @@ use crate::design::Design;
 use crate::ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
 use crate::libset::{LibSet, finish_lib, open_lib};
 use crate::tables::{
-    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,
+    BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstOrigin, InstTable,
     IoPinTable, MasterRef, ModuleTable, NO_LAYER, NetTable, PinTable, PlaceStatus, PortDir,
     PortTable, RegionKind, RegionRectTable, RegionTable, RowTable, SegTable, TrackDir, TrackTable,
     is_normalised,
@@ -198,6 +198,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "insts.orient",
         ElemKind::U8,
         "The orientation of each instance: 0 N, 1 S, 2 E, 3 W, 4 FN, 5 FS, 6 FE, 7 FW. N for an unplaced instance; the reader rejects another value (DB0106).",
+    ),
+    sd(
+        "insts.origin",
+        ElemKind::U8,
+        "Where each instance comes from: 0 the netlist, 1 inserted by a design-rule repair step.",
     ),
     sd(
         "insts.parent",
@@ -807,6 +812,25 @@ pub(crate) fn blockage_kind_from_code(c: u8) -> Option<BlockageKind> {
     })
 }
 
+/// The code of an instance origin.
+#[must_use]
+pub(crate) fn inst_origin_code(o: InstOrigin) -> u8 {
+    match o {
+        InstOrigin::Netlist => 0,
+        InstOrigin::Repair => 1,
+    }
+}
+
+/// The instance origin with this code, if any.
+#[must_use]
+pub(crate) fn inst_origin_from_code(c: u8) -> Option<InstOrigin> {
+    Some(match c {
+        0 => InstOrigin::Netlist,
+        1 => InstOrigin::Repair,
+        _ => return None,
+    })
+}
+
 /// The code of a region kind.
 #[must_use]
 pub(crate) fn region_kind_code(k: RegionKind) -> u8 {
@@ -1128,6 +1152,9 @@ pub(crate) fn design_sections<'a>(
         col("insts.name", U32, &insts.name, id),
         col("insts.orient", U8, &insts.orient, |c| {
             mapped(c, |o| orient_code(*o))
+        }),
+        col("insts.origin", U8, &insts.origin, |c| {
+            mapped(c, |o| inst_origin_code(*o))
         }),
         col("insts.parent", U32, &insts.parent, |c| {
             mapped(c, |x| x.raw())
@@ -1644,6 +1671,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
             u32::MAX => Some(None),
             v => Some(Some(DpRegionId::new(v))),
         })?,
+        origin: load(r, "insts.origin", inst_origin_from_code)?,
     };
     let len = table_len(&[
         ("insts.name", insts.name.len()),
@@ -1656,6 +1684,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         ("insts.status", insts.status.len()),
         ("insts.group", insts.group.len()),
         ("insts.dp_region", insts.dp_region.len()),
+        ("insts.origin", insts.origin.len()),
     ])?;
     check_unplaced_insts(&insts)?;
     Ok((insts, len))
@@ -2343,6 +2372,11 @@ mod tests {
             assert_eq!(region_kind_from_code(c), Some(k));
         }
         assert_eq!(region_kind_from_code(4), None);
+        for (o, c) in [(InstOrigin::Netlist, 0), (InstOrigin::Repair, 1)] {
+            assert_eq!(inst_origin_code(o), c);
+            assert_eq!(inst_origin_from_code(c), Some(o));
+        }
+        assert_eq!(inst_origin_from_code(2), None);
     }
 
     #[test]

@@ -687,6 +687,7 @@ mod tests {
         design.insts.group.set(u0.raw(), group.raw());
         let dp = design.dp_regions.push(NameId::new(1));
         design.insts.dp_region.set(u0.raw(), Some(dp));
+        design.insts.origin.set(u0.raw(), crate::InstOrigin::Repair);
         design.segs.push(&crate::Seg::wire(
             n,
             LayerId::new(1),
@@ -784,7 +785,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "839cc3414c6c7dfc5159fedb1ff9ba768261de9267a182484d8904a5a5fcfd9b";
+    const GOLDEN: &str = "7087c848131677a956ec066d5184a859361e7b1086a7463787011c73800f6863";
 
     #[test]
     fn golden_file_bytes() {

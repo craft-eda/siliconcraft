@@ -34,6 +34,18 @@ pub enum PlaceStatus {
     Fixed,
 }
 
+/// Where an instance comes from. Stored as a code in the checkpoint (`Netlist` 0, `Repair` 1);
+/// a new variant gets the next code and codes are never renumbered.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Default)]
+pub enum InstOrigin {
+    /// Part of the netlist as read or synthesised.
+    #[default]
+    Netlist,
+    /// Inserted by a design-rule repair step (`opt.buffer`, `opt.repair_design`), which may take
+    /// it out again.
+    Repair,
+}
+
 /// The direction of a module port.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum PortDir {
@@ -198,6 +210,8 @@ pub struct InstTable {
     /// The datapath region the instance was made from, or `None`. Set once; only a
     /// dissolve or a merge of the region changes it. See [`InstTable::dp_region_of`].
     pub dp_region: Column<Option<DpRegionId>>,
+    /// Where the instance comes from. See [`InstTable::origin_of`].
+    pub origin: Column<InstOrigin>,
 }
 
 impl InstTable {
@@ -226,7 +240,14 @@ impl InstTable {
         self.last_pin.push(NO_PIN);
         self.group.push(NO_GROUP);
         self.dp_region.push(None);
+        self.origin.push(InstOrigin::Netlist);
         id
+    }
+
+    /// Where the instance comes from.
+    #[must_use]
+    pub fn origin_of(&self, id: InstId) -> InstOrigin {
+        *self.origin.get(id.raw())
     }
 
     /// The datapath region of the instance, if it has one.

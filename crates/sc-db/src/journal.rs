@@ -12,7 +12,9 @@ use crate::column::Column;
 use crate::design::Design;
 use crate::ext::Extension;
 use crate::libset::LibSet;
-use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
+use crate::tables::{
+    BlockageKind, BusKind, InstOrigin, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
+};
 
 /// One successful [`Txn`](crate::Txn) call with its arguments and results.
 ///
@@ -448,6 +450,15 @@ pub enum Op {
         /// The nets, ascending.
         nets: Vec<NetId>,
     },
+    /// `set_inst_origin`.
+    SetInstOrigin {
+        /// The instance.
+        inst: InstId,
+        /// The origin it has now.
+        origin: InstOrigin,
+        /// The origin it had before.
+        prev: InstOrigin,
+    },
 }
 
 /// The netlist calls that a bulk transaction counted instead of logging one by one.
@@ -674,7 +685,8 @@ impl Group {
                 | Op::Place { inst, .. }
                 | Op::SetInstGroup { inst, .. }
                 | Op::SetMaster { inst, .. }
-                | Op::SetInstDpRegion { inst, .. } => d.insts.push(*inst),
+                | Op::SetInstDpRegion { inst, .. }
+                | Op::SetInstOrigin { inst, .. } => d.insts.push(*inst),
                 Op::Connect {
                     inst, net, prev, ..
                 } => {
@@ -1104,6 +1116,14 @@ pub(crate) mod invalidation_tests {
                     prev: None,
                 },
                 d!(topology: true, insts: vec![i]),
+            ),
+            (
+                Op::SetInstOrigin {
+                    inst: i,
+                    origin: InstOrigin::Repair,
+                    prev: InstOrigin::Netlist,
+                },
+                d!(insts: vec![i]),
             ),
             (
                 Op::DeleteGroup {

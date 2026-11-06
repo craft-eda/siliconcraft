@@ -789,6 +789,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         if let Some(r) = d.insts.dp_region_of(i) {
             txn.set_inst_dp_region(cell, Some(r))?;
         }
+        txn.set_inst_origin(cell, d.insts.origin_of(i))?;
         if let Some(g) = d.insts.group_of(i) {
             txn.set_inst_group(cell, Some(g))?;
         }
@@ -1663,6 +1664,32 @@ mod tests {
         let r = flatten(&mut t)?;
         let _ = t.commit("flatten");
         Ok(r)
+    }
+
+    /// The flat copies of a cell that a repair inserted are marked as inserted too; the
+    /// others stay netlist cells.
+    #[test]
+    fn flatten_keeps_the_origin_of_each_cell() {
+        let mut db = build();
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        t.set_inst_origin(g, crate::InstOrigin::Repair).unwrap();
+        let _ = t.commit("mark");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let mut marked = Vec::new();
+        for i in 0..d.insts.len() {
+            let id = InstId::new(i);
+            if d.insts.is_alive(id) && d.insts.origin_of(id) == crate::InstOrigin::Repair {
+                marked.push(d.name(*d.insts.name.get(i)).to_owned());
+            }
+        }
+        marked.sort();
+        assert_eq!(marked, ["m0/l0/g", "m1/l0/g"]);
     }
 
     /// A flatten is a bulk transaction: one counted operation for its netlist calls, the
