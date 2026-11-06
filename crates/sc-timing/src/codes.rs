@@ -283,6 +283,10 @@ pub const DRC_NO_SLEW: Code = Code::note("TIM0716");
 pub const DRC_CAP_ON: Code = Code::error("TIM0717");
 /// Reported paths pass pins that estimate mode computed with a clamped query.
 pub const CLAMPED_PATHS: Code = Code::warning("TIM0718");
+/// Pins checked for transition with a slew that a source no launch reaches gives.
+pub const DRC_UNTIMED_SLEW: Code = Code::note("TIM0719");
+/// The untimed slews of the design-rule check did not settle within their sweep limit.
+pub const DRC_UNSETTLED: Code = Code::warning("TIM0720");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1253,10 +1257,14 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DRC_NO_SLEW,
         summary: "pins without a slew are not checked for transition",
-        explanation: "A pin has a transition limit but no slew, because no launch reaches it: \
-                      an input port without an input delay, a register without a clock, and the \
-                      pins they drive. The timer computes no slew there, so the transition is \
-                      not checked. The message gives the number of pins. Severity: note.",
+        explanation: "A pin has a transition limit but no slew from any source, so its \
+                      transition is not checked. The check takes a slew from every source, \
+                      whether or not a launch reaches it (`TIM0719`); what is left is the \
+                      output of a cell whose inputs are on nets with no driver or behind an \
+                      arc the timer disables (a constant of `set_case_analysis`, a broken \
+                      loop), or that has no arc for the slews at its inputs, an input port \
+                      whose driving cell has no arc for an edge, and the pins they drive. The \
+                      message gives the number of pins. Severity: note.",
     },
     CodeInfo {
         code: DRC_CAP_ON,
@@ -1265,6 +1273,31 @@ pub const CODES: &[CodeInfo] = &[
                       `timing.hfn.mode = cap` times a high-fanout net with a capped load and no \
                       wire model, so its slews are not the real ones. Build the timer with the \
                       mode `off`; `timing.drc` does. Severity: error.",
+    },
+    CodeInfo {
+        code: DRC_UNTIMED_SLEW,
+        summary: "pins checked with a slew that no launch reaches",
+        explanation: "The design-rule check takes the slew of a pin from every source, whether \
+                      or not a launch reaches it: an input port without an input delay (its \
+                      driving cell at the port load or its input transition), a register or \
+                      latch whose clock or data pin has such a slew, and the pins they drive. \
+                      Where such a slew meets the slew of the timer the larger one is checked. \
+                      The arrivals of the timer do not use these slews, so its timing is the \
+                      same. The message gives the number of pins checked with such a slew. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: DRC_UNSETTLED,
+        summary: "the untimed slews of the design-rule check did not settle",
+        explanation: "The slews of the design-rule check from sources no launch reaches (`TIM0719`) \
+                      pass the clock-to-output and data-to-output arcs of registers and latches \
+                      in sweeps, one more for each register or latch whose input slew changed. \
+                      The sweeps stop after the number of such arcs plus two; a loop of latches \
+                      whose slews keep growing can reach that limit. The slews only grow from \
+                      sweep to sweep, so the pins still changing, and the pins they drive, may \
+                      have a slew below the settled one and a transition violation can be \
+                      missed. The message gives the number of pins still to recompute. \
+                      Severity: warning.",
     },
     CodeInfo {
         code: CLAMPED_PATHS,
@@ -1442,7 +1475,7 @@ mod tests {
                 "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0701",
                 "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
                 "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
-                "TIM0716", "TIM0717", "TIM0718"
+                "TIM0716", "TIM0717", "TIM0718", "TIM0719", "TIM0720"
             ]
         );
     }

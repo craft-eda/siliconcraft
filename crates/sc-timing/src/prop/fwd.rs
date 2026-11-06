@@ -104,7 +104,7 @@ fn total_load(env: &Env<'_>, v: usize, el: El, rf: Rf) -> f64 {
 /// One evaluation of a cell arc into vertex `v`, for output edge `out_rf` and input slew
 /// `in_slew`. With a wire model and the Ceff driver model the driver sees the effective
 /// capacitance of the pi model of its net.
-fn eval_cell(
+pub(super) fn eval_cell(
     env: &Env<'_>,
     rec: &ArcRec,
     v: usize,
@@ -173,7 +173,7 @@ pub(crate) fn cell_hop(
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
 /// for edge `rf`, when the driver slew is `drv_slew`.
-fn net_eval(
+pub(super) fn net_eval(
     env: &Env<'_>,
     n: u32,
     sink: usize,
@@ -286,7 +286,7 @@ fn entry(out: &mut VOut, tag: Tag) -> &mut Arr {
 
 /// Whether the arc from `u` to `v` is inside an ideal data network: both ends are in it. Such
 /// an arc has delay 0 and slew 0.
-fn ideal_arc(env: &Env<'_>, u: usize, v: usize) -> bool {
+pub(super) fn ideal_arc(env: &Env<'_>, u: usize, v: usize) -> bool {
     let id = |x: usize| VertexId(u32::try_from(x).unwrap_or(NONE));
     env.clk.in_ideal_net(id(u)) && env.clk.in_ideal_net(id(v))
 }

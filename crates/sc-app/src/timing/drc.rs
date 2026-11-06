@@ -66,8 +66,9 @@ pub struct ViolationOut {
     pub value: f64,
     /// The limit in the same unit.
     pub limit: f64,
-    /// Where the limit comes from: `sdc_pin`, `sdc_clock`, `sdc_design`, `liberty_pin` or
-    /// `liberty_default`.
+    /// Where the limit comes from: `sdc_pin`, `sdc_clock`, `sdc_design`, `liberty_pin`,
+    /// `liberty_default`, `fallback`, or for an input port the output pin of its driving cell,
+    /// `driving_cell_pin` or `driving_cell_default`.
     pub source: String,
 }
 
@@ -90,8 +91,10 @@ pub struct DrcOut {
     pub constant_nets: u64,
     /// The nets of the ideal clock network that were not checked (`nets = all`).
     pub clock_nets: u64,
-    /// The pins with a transition limit and no slew, which were not checked.
+    /// The pins with a transition limit and no slew from any source, which were not checked.
     pub no_slew: u64,
+    /// The pins checked with a slew that a source no launch reaches gives or raises.
+    pub untimed_slew: u64,
     /// The sink terminals of checked fanouts that counted 1 for lack of a `fanout_load`.
     pub assumed_fanout_loads: u64,
     /// The violations, in net order, the driver first, then the sinks.
@@ -141,7 +144,7 @@ impl Command<Ctx> for DrcCmd {
         )
         .with_description(
             "Checks the slew of every pin, the load of every driver and the fanout of every driver against their limits and returns the pins that break one. The limit of a pin is the tighter of the SDC limits that apply to it (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`; a pin or port, a clock with `-clock_path` or `-data_path`, or the design) and the Liberty limit of the pin (`max_transition`, `max_capacitance`, `max_fanout`, else the `default_*` of the library). Each violation names the net, the pin, the class, the edge for a transition, the value, the limit and where the limit comes from.\n\n\
-            The transition is the late slew in ps at the driver and at each sink of a net. The capacitance is the load in fF that a driver sees, the larger edge. The fanout is the sum of the `fanout_load` of the sinks. A driver with no fanout limit is not checked for fanout (`TIM0711`). The check ignores `timing.hfn.mode`: a net above the high-fanout threshold is checked with its real load. Nets of ideal networks (`set_ideal_network`) are skipped and counted (`TIM0712`), and so are constant nets (`TIM0713`) and, with `nets = all`, the nets of the ideal clock network (`TIM0714`: a clock pin has the slew 0 and the load of an ideal clock net is not checked); `nets = clock` checks those nets and only those, with their real loads.\n\n\
+            The transition is the late slew in ps at the driver and at each sink of a net. A slew needs no arrival: the check takes it from every source, also where no launch reaches (an input port without an input delay, through its driving cell or its input transition, and a register or latch behind one; `TIM0719`), and where such a slew meets the slew of the timer the larger one is checked; the timing of the design does not change. A pin with no slew from any source is not checked (`TIM0716`). An input port with `set_driving_cell` is checked against the limits of the output pin of that cell, and the warning names the cell. The capacitance is the load in fF that a driver sees, the larger edge. The fanout is the sum of the `fanout_load` of the sinks. A driver with no fanout limit is not checked for fanout (`TIM0711`). The check ignores `timing.hfn.mode`: a net above the high-fanout threshold is checked with its real load. Nets of ideal networks (`set_ideal_network`) are skipped and counted (`TIM0712`), and so are constant nets (`TIM0713`) and, with `nets = all`, the nets of the ideal clock network (`TIM0714`: a clock pin has the slew 0 and the load of an ideal clock net is not checked); `nets = clock` checks those nets and only those, with their real loads.\n\n\
             Violations are in net order. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
@@ -176,7 +179,7 @@ params = {}
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&[
-            "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0404",
+            "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0303", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410", "TIM0419", "TIM0404",
         ])
         .with_phases(&["build", "update"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -210,6 +213,7 @@ params = {}
             constant_nets: rep.constant_nets,
             clock_nets: rep.clock_nets,
             no_slew: rep.no_slew,
+            untimed_slew: rep.untimed_slew,
             assumed_fanout_loads: rep.assumed_fanout_loads,
             violations: rep.records.iter().map(|r| out_of(&t, r)).collect(),
         })

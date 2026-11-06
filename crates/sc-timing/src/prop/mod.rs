@@ -6,6 +6,7 @@
 //! - `delays`: the delays of all arcs, stored compactly.
 //! - `bwd`: the backward pass, which finds required times from the endpoint checks.
 //! - `wire`: the per-net wire model of `timing.wire = steiner`.
+//! - `untimed`: the slews of the design-rule check from sources no launch reaches.
 //!
 //! Both passes go a level at a time (the timer's own formulation): all vertices of
 //! a level read only lower levels (forward) or only higher levels (backward), so a level is
@@ -28,6 +29,7 @@ pub mod delays;
 pub mod exc;
 pub mod fwd;
 pub mod tags;
+pub mod untimed;
 pub mod wire;
 
 /// Values by analysis kind and edge: `[el][rf]`. NaN where there is no value.

@@ -555,31 +555,34 @@ fn the_report_is_bit_identical_at_1_8_16_threads() {
     let snap = fanout(libs_edit(|_| {}), 40);
     let sdc = "set_max_transition 1 [current_design]\nset_max_capacitance 20 [current_design]\n\
                set_max_fanout 8 [current_design]\n";
-    let run = |threads: usize, grain: i64| {
-        let k = crate::knobs::TimingKnobs { grain, ..knobs() };
-        sc_kernel::run_at(threads, || {
-            let mut t = Timer::with_source(
-                Box::new(NetlistSource::new(&snap).unwrap()),
-                &sc_db::DesignPlacement::new(&snap),
-                &mut crate::para::Estimator::new(),
-                snap.design.libs.as_deref().unwrap(),
-                &parse(&format!("{HEAD}{IO}{sdc}")),
-                &k,
-                &WireKnobs::default(),
-                &off(),
-                &Job::new(None),
-            )
+    // With an input delay on `din`, and without one (the slews of the check's own sweep).
+    for io in [IO, DRIVE] {
+        let run = |threads: usize, grain: i64| {
+            let k = crate::knobs::TimingKnobs { grain, ..knobs() };
+            sc_kernel::run_at(threads, || {
+                let mut t = Timer::with_source(
+                    Box::new(NetlistSource::new(&snap).unwrap()),
+                    &sc_db::DesignPlacement::new(&snap),
+                    &mut crate::para::Estimator::new(),
+                    snap.design.libs.as_deref().unwrap(),
+                    &parse(&format!("{HEAD}{io}{sdc}")),
+                    &k,
+                    &WireKnobs::default(),
+                    &off(),
+                    &Job::new(None),
+                )
+                .unwrap()
+                .0;
+                t.design_rules(DrcNets::All).unwrap()
+            })
             .unwrap()
-            .0;
-            t.design_rules(DrcNets::All).unwrap()
-        })
-        .unwrap()
-    };
-    let one = run(1, 1);
-    assert!(one.records.len() > 40, "{}", one.records.len());
-    for threads in [8, 16] {
-        assert_eq!(run(threads, 1), one, "{threads} threads");
-        assert_eq!(run(threads, 1024), one, "{threads} threads, wide grain");
+        };
+        let one = run(1, 1);
+        assert!(one.records.len() > 40, "{}", one.records.len());
+        for threads in [8, 16] {
+            assert_eq!(run(threads, 1), one, "{threads} threads");
+            assert_eq!(run(threads, 1024), one, "{threads} threads, wide grain");
+        }
     }
 }
 
@@ -646,8 +649,9 @@ fn sinks_without_a_fanout_load_count_one_and_are_noted() {
 }
 
 #[test]
-fn a_pin_no_launch_reaches_has_no_slew_and_is_counted() {
-    // `din` has no input delay: nothing starts a slew there or behind it.
+fn a_pin_no_launch_reaches_is_checked_with_the_slew_of_its_source() {
+    // `din` has no input delay: no launch starts there, but its input transition (0, the
+    // default of `TIM0209`) is a slew source for the check.
     let snap = fanout(libs_edit(|_| {}), 2);
     let mut t = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
@@ -663,13 +667,18 @@ fn a_pin_no_launch_reaches_has_no_slew_and_is_counted() {
     .unwrap()
     .0;
     let r = t.design_rules(DrcNets::All).unwrap();
-    assert!(of(&r, DrcClass::Transition).is_empty());
-    assert_eq!(r.checked[0], 0);
-    assert!(r.no_slew >= 6, "{}", r.no_slew);
+    // din, g0/A, g0/Y, s0/A, s1/A, s0/Y and s1/Y.
+    assert_eq!(r.checked[0], 7);
+    assert_eq!(r.no_slew, 0);
+    assert_eq!(r.untimed_slew, 7);
     let d = t.drc_diagnostics(&r);
-    let m = diag(&d, &crate::codes::DRC_NO_SLEW).message;
     assert!(
-        m.starts_with(&format!("{} pins with a transition limit", r.no_slew)),
+        d.iter()
+            .all(|x| x.code().as_str() != crate::codes::DRC_NO_SLEW.as_str())
+    );
+    let m = diag(&d, &crate::codes::DRC_UNTIMED_SLEW).message;
+    assert!(
+        m.starts_with("7 pins are checked with a slew that a source no launch reaches"),
         "{m}"
     );
 }
@@ -734,5 +743,508 @@ fn net_limits_are_the_limits_design_rules_reports() {
             s.transition[x.edge.unwrap().idx()],
             Some((x.limit, x.source))
         );
+    }
+}
+
+/// A timer on `snap` with the SDC `HEAD` plus `sdc` (no input delay on `din`).
+fn timer_raw(snap: &Snapshot, sdc: &str) -> Timer {
+    Timer::with_source(
+        Box::new(NetlistSource::new(snap).unwrap()),
+        &sc_db::DesignPlacement::new(snap),
+        &mut crate::para::Estimator::new(),
+        snap.design.libs.as_deref().unwrap(),
+        &parse(&format!("{HEAD}{sdc}")),
+        &knobs(),
+        &WireKnobs::default(),
+        &off(),
+        &Job::new(None),
+    )
+    .unwrap()
+    .0
+}
+
+const DRIVE: &str = "set_driving_cell -lib_cell INV -input_transition_rise 20 \
+                     -input_transition_fall 30 [get_ports din]\n";
+
+#[test]
+fn a_port_without_an_input_delay_is_a_slew_source_for_the_check() {
+    // `din` has a driving cell and no input delay: no launch reaches the fanout, but the
+    // driving cell gives `din` a slew and the nets and cells behind it pass it on.
+    let snap = fanout(libs_edit(|_| {}), 3);
+    let lim = "set_max_transition 1 [current_design]\n";
+    let mut t = timer_raw(&snap, &format!("{DRIVE}{lim}"));
+    let r = t.design_rules(DrcNets::All).unwrap();
+    assert_eq!(r.no_slew, 0);
+    let tr = of(&r, DrcClass::Transition);
+    let pins = [
+        "din", "g0/A", "g0/Y", "s0/A", "s1/A", "s2/A", "s0/Y", "s1/Y", "s2/Y",
+    ];
+    let mut got = names(&t, &tr);
+    got.sort();
+    let mut want: Vec<String> = pins.iter().map(|p| (*p).to_owned()).collect();
+    want.sort();
+    assert_eq!(got, want);
+    // The values are the slews the same design has with an input delay on `din`.
+    let mut timed = timer_raw(
+        &snap,
+        &format!("set_input_delay 100 -clock clk [get_ports din]\n{DRIVE}{lim}"),
+    );
+    for x in &tr {
+        let pin = t.name(x.vertex);
+        let s = slew_of(&mut timed, &pin, x.edge.unwrap());
+        assert!(s.is_finite(), "{pin}");
+        assert_eq!(x.value.to_bits(), s.to_bits(), "{pin}");
+    }
+    // The timer itself still has no slew there: the check computes it beside the timer.
+    assert!(slew_of(&mut t, "g0/Y", Rf::Rise).is_nan());
+}
+
+/// A timed input (`din`, input delay) and an untimed one (`rst`, a slow driving cell, no input
+/// delay) meet at an `AND2`. The check gives `rst` and `u_and/B` their slew, but the timer's
+/// values (arrivals, required times, slews, arc delays) stay those of a timer that never ran
+/// the check, and the output of the gate keeps the slew of its timed input.
+#[test]
+fn the_check_leaves_the_timing_of_the_design_unchanged() {
+    let snap = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("u_and", "AND2", &[("A", "n0"), ("B", "nr"), ("Y", "n1")]),
+            ("u_inv", "INV", &[("A", "n1"), ("Y", "n2")]),
+            ("u_ff", "DFF", &[("D", "n2"), ("CK", "n_clk"), ("Q", "nq")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("rst", PortDir::Input, "nr"),
+            ("dout", PortDir::Output, "nq"),
+        ],
+    )
+    .snapshot();
+    let sdc = "set_input_delay 100 -clock clk [get_ports din]\n\
+               set_input_transition 20 [get_ports din]\n\
+               set_driving_cell -lib_cell INV -input_transition_rise 400 \
+               -input_transition_fall 400 [get_ports rst]\n\
+               set_output_delay 50 -clock clk [get_ports dout]\n\
+               set_max_transition 0.5 [current_design]\n";
+    let mut t = timer_raw(&snap, sdc);
+    let mut f = timer_raw(&snap, sdc);
+    let r = t.design_rules(DrcNets::All).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    f.update(&Job::new(None)).unwrap();
+    let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&t.vals.arrival), bits(&f.vals.arrival));
+    assert_eq!(bits(&t.vals.required), bits(&f.vals.required));
+    assert_eq!(bits(&t.vals.slew), bits(&f.vals.slew));
+    let delays = |x: &Timer| {
+        x.arc_delay
+            .iter()
+            .flat_map(|d| d.into_iter().flatten().flatten())
+            .map(f64::to_bits)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(delays(&t), delays(&f));
+    assert_eq!(
+        t.wns_tns(SC, crate::types::El::Late).unwrap(),
+        f.wns_tns(SC, crate::types::El::Late).unwrap()
+    );
+    // The untimed pins are checked; the gate output with the timed slew of `u_and/A`.
+    let tr = of(&r, DrcClass::Transition);
+    let at = |p: &str| {
+        tr.iter()
+            .find(|x| t.name(x.vertex) == p)
+            .copied()
+            .unwrap_or_else(|| panic!("no record at {p}"))
+    };
+    assert!(at("rst").value > 0.0);
+    assert!(at("u_and/B").value > 0.0);
+    // At the gate output the slow untimed input sets the slew the check reads, above the
+    // timer's own slew there, which the timed input alone sets.
+    let y = at("u_and/Y");
+    let timed_y = slew_of(&mut f, "u_and/Y", y.edge.unwrap());
+    assert!(timed_y.is_finite());
+    assert!(y.value > timed_y, "{} against {timed_y}", y.value);
+    assert!(slew_of(&mut f, "u_and/B", Rf::Rise).is_nan());
+    assert_eq!(r.no_slew, 0);
+}
+
+#[test]
+fn a_pin_with_no_slew_source_is_still_counted() {
+    // `u0/A` is on a net with no driver: `u0` and what it drives have no slew source.
+    let snap = snap_of(
+        libs_edit(|_| {}),
+        &[
+            inv("u0", "nx", "ny"),
+            inv("u1", "ny", "nz"),
+            inv("g0", "n0", "n1"),
+        ],
+    );
+    let mut t = timer_raw(&snap, "set_max_transition 1 [current_design]\n");
+    let r = t.design_rules(DrcNets::All).unwrap();
+    // u0/Y, u1/A and u1/Y; `nx` has no driver and is not checked.
+    assert_eq!(r.no_slew, 3);
+    let d = t.drc_diagnostics(&r);
+    let m = diag(&d, &crate::codes::DRC_NO_SLEW).message;
+    assert!(
+        m.starts_with("3 pins with a transition limit have no slew (no source reaches them"),
+        "{m}"
+    );
+    // The fanout of `din` is checked: din, g0/A and g0/Y; only g0/Y is above 1 ps.
+    assert_eq!(r.checked[0], 3);
+    let tr = of(&r, DrcClass::Transition);
+    assert_eq!(names(&t, &tr), ["g0/Y"]);
+}
+
+/// `din` drives three inverters (6 fF) through the driving cell `INV`, whose `Y` allows 5 fF
+/// and a slew of 1 ps. The port net is checked against the driving cell's pin.
+#[test]
+fn an_input_port_is_checked_against_the_limits_of_its_driving_cell() {
+    let libs = limit_pins(|l| {
+        inv_pin(l, "Y").max_cap_ff = Some(5.0);
+        inv_pin(l, "Y").max_transition_ps = Some(1.0);
+    });
+    let snap = snap_of(
+        libs,
+        &[
+            inv("s0", "n0", "o0"),
+            inv("s1", "n0", "o1"),
+            inv("s2", "n0", "o2"),
+        ],
+    );
+    let mut t = timer_raw(&snap, DRIVE);
+    let r = t.design_rules(DrcNets::All).unwrap();
+    let c = of(&r, DrcClass::Capacitance);
+    assert_eq!(names(&t, &c), ["din"]);
+    assert_eq!(
+        (c[0].value, c[0].limit, c[0].source),
+        (6.0, 5.0, LimitSource::DrivingCellPin(Rf::Rise))
+    );
+    let tr: Vec<_> = of(&r, DrcClass::Transition)
+        .into_iter()
+        .filter(|x| t.name(x.vertex) == "din")
+        .collect();
+    assert_eq!(tr.len(), 1);
+    assert_eq!(
+        (tr[0].limit, tr[0].source),
+        (1.0, LimitSource::DrivingCellPin(tr[0].edge.unwrap()))
+    );
+    let d = t.drc_diagnostics(&r);
+    let m = diag(&d, &DRC_CAPACITANCE).message;
+    assert!(
+        m.contains("worst: `din` value 6 fF, limit 5 fF (driving_cell_pin, driving cell `INV`)"),
+        "{m}"
+    );
+    // Without a driving cell the port has no limit of a cell.
+    let mut t = timer_raw(&snap, "set_input_transition 20 [get_ports din]\n");
+    let r = t.design_rules(DrcNets::All).unwrap();
+    assert!(of(&r, DrcClass::Capacitance).is_empty());
+    assert!(
+        of(&r, DrcClass::Transition)
+            .iter()
+            .all(|x| t.name(x.vertex) != "din")
+    );
+    // A tighter SDC limit on the port wins over the driving cell.
+    let mut t = timer_raw(
+        &snap,
+        &format!("{DRIVE}set_max_capacitance 4 [get_ports din]\n"),
+    );
+    let r = t.design_rules(DrcNets::All).unwrap();
+    let c = of(&r, DrcClass::Capacitance);
+    assert_eq!((c[0].limit, c[0].source), (4.0, LimitSource::SdcPin));
+}
+
+/// A register whose clock pin no clock reaches: `tck` has no `create_clock`, and an inverter
+/// puts the clock pin above the output in the levels, so the output takes its slew from the
+/// clock-to-output arc in a second sweep.
+#[test]
+fn a_register_without_a_clock_is_a_slew_source_for_the_check() {
+    let snap = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("u_b", "INV", &[("A", "nt"), ("Y", "nt2")]),
+            ("u_ff", "DFF", &[("D", "n0"), ("CK", "nt2"), ("Q", "nq")]),
+            ("u_q", "INV", &[("A", "nq"), ("Y", "nq2")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("tck", PortDir::Input, "nt"),
+            ("dout", PortDir::Output, "nq2"),
+        ],
+    )
+    .snapshot();
+    let mut t = timer_raw(
+        &snap,
+        "set_input_transition 20 [get_ports tck]\nset_max_transition 0.5 [current_design]\n",
+    );
+    let r = t.design_rules(DrcNets::All).unwrap();
+    assert_eq!(r.no_slew, 0);
+    let tr = of(&r, DrcClass::Transition);
+    for p in ["u_ff/Q", "u_q/A", "u_q/Y", "dout"] {
+        let x = tr
+            .iter()
+            .find(|x| t.name(x.vertex) == p)
+            .unwrap_or_else(|| panic!("no record at {p}"));
+        assert!(x.value.is_finite() && x.value > 0.5, "{p}: {}", x.value);
+    }
+    // The timer gives the register output no slew.
+    assert!(slew_of(&mut t, "u_ff/Q", Rf::Rise).is_nan());
+}
+
+/// One edge of `din` has an input delay and the other not: the check takes the timed edge
+/// from the timer and the other from the driving cell, and both equal the slews of a timer
+/// with an input delay on both edges. With the Steiner wire model the nets give their sink
+/// slews, which the check takes from the same wire.
+#[test]
+fn an_edge_without_an_input_delay_and_a_wire_give_the_slews_of_the_timer() {
+    // `din -> g0 -> s0..s2`, the cells 10 um apart and the pin of `din` 10 um left of `g0`.
+    let mut db = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("g0", "INV", &[("A", "n0"), ("Y", "n1")]),
+            ("s0", "INV", &[("A", "n1"), ("Y", "o0")]),
+            ("s1", "INV", &[("A", "n1"), ("Y", "o1")]),
+            ("s2", "INV", &[("A", "n1"), ("Y", "o2")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+        ],
+    );
+    {
+        use sc_core::geom::{Orient, Point, Rect};
+        let mut t = db.begin();
+        // `din` is the second port made.
+        let pin = t.add_io_pin(sc_core::id::PortId::new(1)).unwrap();
+        let o = Point { x: 0, y: 0 };
+        t.set_io_pin_shape(pin, None, Rect::new(o, o)).unwrap();
+        t.place_io_pin(
+            pin,
+            Point { x: -10_000, y: 0 },
+            Orient::N,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = t.commit("io pin");
+    }
+    let snap = db.snapshot();
+    let lim = "set_max_transition 1 [current_design]\n";
+    for wire in ["none", "steiner"] {
+        let k = crate::knobs::TimingKnobs {
+            wire: wire.to_owned(),
+            ..knobs()
+        };
+        let make = |sdc: &str| {
+            Timer::with_source(
+                Box::new(NetlistSource::new(&snap).unwrap()),
+                &sc_db::DesignPlacement::new(&snap),
+                &mut crate::para::Estimator::new(),
+                snap.design.libs.as_deref().unwrap(),
+                &parse(&format!("{HEAD}{DRIVE}{lim}{sdc}")),
+                &k,
+                &WireKnobs::default(),
+                &off(),
+                &Job::new(None),
+            )
+            .unwrap()
+            .0
+        };
+        let mut t = make("set_input_delay 100 -rise -clock clk [get_ports din]\n");
+        let mut both = make("set_input_delay 100 -clock clk [get_ports din]\n");
+        let r = t.design_rules(DrcNets::All).unwrap();
+        assert_eq!(r.no_slew, 0, "{wire}");
+        assert_eq!(r.checked[0], 9, "{wire}");
+        let tr = of(&r, DrcClass::Transition);
+        assert_eq!(tr.len(), 9, "{wire}");
+        for x in &tr {
+            let pin = t.name(x.vertex);
+            let s = slew_of(&mut both, &pin, x.edge.unwrap());
+            assert_eq!(x.value.to_bits(), s.to_bits(), "{wire} {pin}");
+        }
+        // The timer has the rise edge at `din` and not the fall edge.
+        assert!(slew_of(&mut t, "din", Rf::Rise).is_finite());
+        assert!(slew_of(&mut t, "din", Rf::Fall).is_nan());
+    }
+}
+
+/// Registers with a clock pin that has a slew in the timer but no clock: a port with an input
+/// delay and no `create_clock`, and a ripple chain where the output of a clocked register
+/// drives the clock pin of the next one (no generated clock). The timer starts no launch at
+/// them, so their outputs have no slew there; the check takes the clock-to-output arc.
+#[test]
+fn a_clock_pin_with_a_data_slew_is_a_slew_source_for_the_check() {
+    let snap = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("u_a", "DFF", &[("D", "n0"), ("CK", "nt"), ("Q", "qa")]),
+            ("u_r1", "DFF", &[("D", "n0"), ("CK", "n_clk"), ("Q", "q1")]),
+            ("u_r2", "DFF", &[("D", "n0"), ("CK", "q1"), ("Q", "q2")]),
+            ("u_r3", "DFF", &[("D", "n0"), ("CK", "q2"), ("Q", "q3")]),
+            ("u_o", "INV", &[("A", "q3"), ("Y", "no")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("tck", PortDir::Input, "nt"),
+            ("dout", PortDir::Output, "no"),
+            ("aout", PortDir::Output, "qa"),
+        ],
+    )
+    .snapshot();
+    let mut t = timer_raw(
+        &snap,
+        "set_input_delay 100 -clock clk [get_ports {din tck}]\n\
+         set_input_transition 20 [get_ports {din tck}]\n\
+         set_max_transition 0.5 [current_design]\n",
+    );
+    let r = t.design_rules(DrcNets::All).unwrap();
+    assert_eq!(r.no_slew, 0);
+    let tr = of(&r, DrcClass::Transition);
+    for p in ["u_a/Q", "u_r2/Q", "u_r3/CK", "u_r3/Q", "u_o/Y"] {
+        assert!(tr.iter().any(|x| t.name(x.vertex) == p), "no record at {p}");
+    }
+    assert!(slew_of(&mut t, "u_a/Q", Rf::Rise).is_nan());
+    assert!(slew_of(&mut t, "u_r3/Q", Rf::Rise).is_nan());
+    assert!(slew_of(&mut t, "u_r2/CK", Rf::Rise).is_finite());
+}
+
+/// A ring of two latches through inverters, enabled from a port with no clock: the data-to-output
+/// arcs carry the slews of the check around the ring, sweep after sweep.
+fn latch_ring() -> Snapshot {
+    design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("l1", "LAT", &[("D", "d1"), ("G", "ne"), ("Q", "q1")]),
+            ("i1", "INV", &[("A", "q1"), ("Y", "d2")]),
+            ("l2", "LAT", &[("D", "d2"), ("G", "ne"), ("Q", "q2")]),
+            ("i2", "INV", &[("A", "q2"), ("Y", "d1")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("en", PortDir::Input, "ne"),
+        ],
+    )
+    .snapshot()
+}
+
+#[test]
+fn a_ring_of_latches_without_a_clock_settles() {
+    let snap = latch_ring();
+    let mut t = timer_raw(
+        &snap,
+        "set_input_transition 50 [get_ports en]\nset_max_transition 0.5 [current_design]\n",
+    );
+    let r = t.design_rules(DrcNets::All).unwrap();
+    assert_eq!((r.no_slew, r.untimed_unsettled), (0, 0));
+    let tr = of(&r, DrcClass::Transition);
+    let at = |p: &str| tr.iter().find(|x| t.name(x.vertex) == p).unwrap().value;
+    // Both latches see the same enable and the same ring.
+    assert_eq!(at("l1/Q").to_bits(), at("l2/Q").to_bits());
+    assert_eq!(at("l1/D").to_bits(), at("l2/D").to_bits());
+    assert!(slew_of(&mut t, "l1/Q", Rf::Rise).is_nan());
+}
+
+/// The sweeps stop at their limit: with one sweep the register output behind an inverter on
+/// its clock (it needs a second sweep) is still to compute, and the check says so (`TIM0720`).
+#[test]
+fn sweeps_that_stop_at_their_limit_are_reported() {
+    let snap = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("u_b", "INV", &[("A", "nt"), ("Y", "nt2")]),
+            ("u_ff", "DFF", &[("D", "n0"), ("CK", "nt2"), ("Q", "nq")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("tck", PortDir::Input, "nt"),
+        ],
+    )
+    .snapshot();
+    let mut t = timer_raw(&snap, "set_input_transition 20 [get_ports tck]\n");
+    t.forward_ready(&Job::new(None)).unwrap();
+    let q = t.vertex("u_ff/Q").unwrap().0 as usize;
+    let one = crate::prop::untimed::untimed_slews_within(&t.env(), &t.vals, 1, 1);
+    assert_eq!(one.unsettled, 1);
+    assert!(one.slew[q][0].is_nan());
+    let all = crate::prop::untimed::untimed_slews(&t.env(), &t.vals, 1);
+    assert_eq!(all.unsettled, 0);
+    assert!(all.slew[q][0].is_finite());
+    let rep = DrcReport {
+        untimed_unsettled: 1,
+        ..DrcReport::default()
+    };
+    let m = diag(&t.drc_diagnostics(&rep), &crate::codes::DRC_UNSETTLED).message;
+    assert!(
+        m.starts_with("the slews of the design-rule check did not settle: 1 pins"),
+        "{m}"
+    );
+}
+
+/// The sweeps over cut arcs (a ripple chain of registers and a ring of latches without a clock)
+/// give the same report at 1, 8 and 16 threads and two grains.
+#[test]
+fn the_untimed_sweeps_are_bit_identical_at_1_8_16_threads() {
+    let mut insts: Vec<Inst> = Vec::new();
+    let pins = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+        p.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    };
+    // A ripple chain of 12 registers clocked from `din` (no clock), each output also driving 3
+    // inverters, and the latch ring of `latch_ring` enabled by the last output.
+    let mut ck = "n0".to_owned();
+    for i in 0..12 {
+        let q = format!("q{i}");
+        insts.push((
+            format!("r{i}"),
+            "DFF",
+            pins(&[("D", "n0"), ("CK", &ck), ("Q", &q)]),
+        ));
+        for k in 0..3 {
+            insts.push((
+                format!("s{i}_{k}"),
+                "INV",
+                pins(&[("A", &q), ("Y", &format!("o{i}_{k}"))]),
+            ));
+        }
+        ck = q;
+    }
+    for (l, d, q, i, y) in [
+        ("l1", "d1", "p1", "i1", "d2"),
+        ("l2", "d2", "p2", "i2", "d1"),
+    ] {
+        insts.push((l.to_owned(), "LAT", pins(&[("D", d), ("G", &ck), ("Q", q)])));
+        insts.push((i.to_owned(), "INV", pins(&[("A", q), ("Y", y)])));
+    }
+    let snap = snap_of(libs_edit(|_| {}), &insts);
+    let run = |threads: usize, grain: i64| {
+        let k = crate::knobs::TimingKnobs { grain, ..knobs() };
+        sc_kernel::run_at(threads, || {
+            let mut t = Timer::with_source(
+                Box::new(NetlistSource::new(&snap).unwrap()),
+                &sc_db::DesignPlacement::new(&snap),
+                &mut crate::para::Estimator::new(),
+                snap.design.libs.as_deref().unwrap(),
+                &parse(&format!(
+                    "{HEAD}set_input_transition 20 [get_ports din]\n\
+                     set_max_transition 0.5 [current_design]\n"
+                )),
+                &k,
+                &WireKnobs::default(),
+                &off(),
+                &Job::new(None),
+            )
+            .unwrap()
+            .0;
+            t.design_rules(DrcNets::All).unwrap()
+        })
+        .unwrap()
+    };
+    let one = run(1, 1);
+    assert_eq!((one.no_slew, one.untimed_unsettled), (0, 0));
+    assert!(one.untimed_slew > 50, "{}", one.untimed_slew);
+    for threads in [8, 16] {
+        assert_eq!(run(threads, 1), one, "{threads} threads");
+        assert_eq!(run(threads, 1024), one, "{threads} threads, wide grain");
     }
 }

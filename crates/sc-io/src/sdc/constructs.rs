@@ -165,7 +165,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-lib_cell", "-rise", "-fall", "-min", "-max", "-library", "-pin", "-from_pin",
         "-input_transition_rise", "-input_transition_fall");
     Error("set_driving_cell", "disabling scaling is not supported"; "-dont_scale");
-    Ignored("set_driving_cell", "design rule checks are not done"; "-no_design_rule");
+    Ignored("set_driving_cell", "the port is still checked against the design-rule limits of the driving cell"; "-no_design_rule");
     Error("set_driving_cell", "a clock for the driving cell is not supported";
         "-clock", "-clock_fall");
     Ignored("set_driving_cell", "comments are dropped"; "-comment");

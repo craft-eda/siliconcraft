@@ -19,7 +19,7 @@
 //! The work is one pass over the nets: the cost per net is its number of pins and the number
 //! of limits on the pins of the net, and the working set is the index of the limits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::PathClass;
@@ -27,12 +27,15 @@ use sc_kernel::Job;
 
 use crate::codes::{
     DRC_ASSUMED_FANOUT_LOAD, DRC_CAP_ON, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED, DRC_CONSTANT_SKIPPED,
-    DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT, DRC_NO_SLEW, DRC_TRANSITION,
+    DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT, DRC_NO_SLEW, DRC_TRANSITION, DRC_UNSETTLED,
+    DRC_UNTIMED_SLEW, OUT_OF_FIT_RANGE,
 };
 use crate::cons::{DrcClass, DrcLimit, DrcScope};
 use crate::graph::NONE;
+use crate::prop::untimed::{Untimed, untimed_slews};
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, VertexId};
+use crate::wire::{Fallback, FallbackLog};
 use sc_core::id::LibCellId;
 
 /// Where a limit comes from.
@@ -51,6 +54,11 @@ pub enum LimitSource {
     /// The fallback fanout limit of the caller ([`Timer::set_fanout_fallback`]), used where no
     /// other limit applies.
     Fallback,
+    /// The attribute of the output pin of the driving cell of an input port
+    /// (`set_driving_cell`) for that edge.
+    DrivingCellPin(Rf),
+    /// The `default_max_*` of the library of the driving cell of an input port for that edge.
+    DrivingCellDefault(Rf),
 }
 
 impl LimitSource {
@@ -64,6 +72,8 @@ impl LimitSource {
             LimitSource::LibertyPin => "liberty_pin",
             LimitSource::LibertyDefault => "liberty_default",
             LimitSource::Fallback => "fallback",
+            LimitSource::DrivingCellPin(_) => "driving_cell_pin",
+            LimitSource::DrivingCellDefault(_) => "driving_cell_default",
         }
     }
 }
@@ -251,9 +261,18 @@ pub struct DrcReport {
     pub constant_nets: u64,
     /// The nets of the ideal clock network that were skipped (`DrcNets::All`).
     pub clock_nets: u64,
-    /// The pins with a transition limit and no slew, which no launch reaches (an input port
-    /// without an input delay, a register without a clock and what they drive): not checked.
+    /// The pins with a transition limit and no slew from any source: not checked.
     pub no_slew: u64,
+    /// The pins checked with a slew that is not the timer's: a source no launch reaches gave
+    /// it, or a larger one than the timer's (`prop::untimed`).
+    pub untimed_slew: u64,
+    /// The fallbacks of the wire model found by the slews of `untimed_slew` and not by the
+    /// timer, one per reason and net, in net order.
+    pub untimed_fallbacks: Vec<(Fallback, u32, Option<f64>)>,
+    /// The estimate queries outside the fit range found by those slews (`TIM0303`).
+    pub untimed_clamped: u64,
+    /// The pins whose untimed slew was still changing when its sweeps stopped at their limit.
+    pub untimed_unsettled: u64,
     /// The sink terminals of checked fanouts that had no `fanout_load` and counted 1.
     pub assumed_fanout_loads: u64,
 }
@@ -442,6 +461,38 @@ impl Timer {
                     },
                 );
             }
+        } else if i.cell.is_none() {
+            // An input port with a driving cell drives its net through that cell: the limits of
+            // the cell's output pin hold. A transition is per edge; a load or a fanout takes the
+            // tighter of the cells of the two edges (rise first on a tie).
+            let edges: &[Rf] = if class == DrcClass::Transition {
+                std::slice::from_ref(&rf)
+            } else {
+                &Rf::ALL
+            };
+            for &e in edges {
+                let Some((cell, to_pin)) = self.driving_cell(v, e) else {
+                    continue;
+                };
+                let Some(p) = self.lib.pins_of(cell).get(usize::from(to_pin)) else {
+                    continue;
+                };
+                let lim = match class {
+                    DrcClass::Transition => p.limits.max_transition,
+                    DrcClass::Capacitance => p.limits.max_cap,
+                    DrcClass::Fanout => p.limits.max_fanout,
+                };
+                if let Some(l) = lim {
+                    best.offer(
+                        l.value,
+                        if l.default {
+                            LimitSource::DrivingCellDefault(e)
+                        } else {
+                            LimitSource::DrivingCellPin(e)
+                        },
+                    );
+                }
+            }
         }
         if class == DrcClass::Fanout
             && best.0.is_none()
@@ -450,6 +501,20 @@ impl Timer {
             best.offer(f, LimitSource::Fallback);
         }
         best.0
+    }
+
+    /// The driving cell of input port `v` for the late analysis and edge `rf` at the port
+    /// (`set_driving_cell`) and the index of its output pin, if it has one.
+    #[must_use]
+    pub fn driving_cell(&self, v: VertexId, rf: Rf) -> Option<(LibCellId, u16)> {
+        let key = (v, rf, El::Late);
+        let i = self
+            .res
+            .port_drive
+            .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
+            .ok()?;
+        let pd = &self.res.port_drive[i];
+        Some((pd.cell, pd.to_pin))
     }
 
     /// Sets the fanout limit that a driver gets when neither the constraints nor the library
@@ -731,14 +796,26 @@ impl Timer {
 
     /// The transition check of pin `p` of net `net` against its limits `lim`: its worse edge,
     /// if above its limit, and the counts.
-    fn check_transition(&self, lim: [Lim; 2], net: u32, p: u32, rep: &mut DrcReport) {
+    fn check_transition(
+        &self,
+        slews: &Untimed,
+        lim: [Lim; 2],
+        net: u32,
+        p: u32,
+        rep: &mut DrcReport,
+    ) {
         let v = VertexId(p);
-        let slew = &self.vals.slew;
         let mut worst: Option<DrcRecord> = None;
         let mut seen = false;
+        let mut untimed = false;
         let mut unslewed = 0;
+        let ideal = self.clk.is_ideal(v);
         for rf in Rf::ALL {
-            let value = slew[crate::graph::Values::slew_ix(p as usize, El::Late, rf)];
+            let mut value = slews.slew[p as usize][rf.idx()];
+            // A pin of the ideal clock network has the ideal slew 0.
+            if ideal && value.is_nan() {
+                value = 0.0;
+            }
             if !value.is_finite() {
                 unslewed += 1;
                 continue;
@@ -747,6 +824,7 @@ impl Timer {
                 continue;
             };
             seen = true;
+            untimed |= !ideal && slews.differs(&self.vals, p as usize, rf);
             let rec = DrcRecord {
                 net,
                 vertex: v,
@@ -761,11 +839,12 @@ impl Timer {
             }
         }
         if unslewed == 2 && lim[Rf::Rise.idx()].is_some() {
-            // No launch reaches the pin, so it has no slew and cannot be checked.
+            // No source reaches the pin, so it has no slew and cannot be checked.
             rep.no_slew += 1;
         }
         if seen {
             rep.checked[class_ix(DrcClass::Transition)] += 1;
+            rep.untimed_slew += u64::from(untimed);
         }
         rep.records.extend(worst);
     }
@@ -786,8 +865,14 @@ impl Timer {
             ));
         }
         self.forward_ready(&Job::new(None))?;
+        let slews = untimed_slews(&self.env(), &self.vals, self.grain);
         let ix = self.drc_index();
-        let mut rep = DrcReport::default();
+        let mut rep = DrcReport {
+            untimed_fallbacks: self.new_fallbacks(&slews),
+            untimed_clamped: slews.clamped,
+            untimed_unsettled: slews.unsettled,
+            ..DrcReport::default()
+        };
         for n in 0..self.graph.nets.driver.len() {
             let net = u32::try_from(n).unwrap_or(NONE);
             match self.net_kind(net) {
@@ -812,9 +897,9 @@ impl Timer {
             };
             let dv = nl.driver;
             // Transition, at the driver and at every sink.
-            self.check_transition(nl.driver_transition, net, dv.0, &mut rep);
+            self.check_transition(&slews, nl.driver_transition, net, dv.0, &mut rep);
             for s in &nl.sinks {
-                self.check_transition(s.transition, net, s.vertex.0, &mut rep);
+                self.check_transition(&slews, s.transition, net, s.vertex.0, &mut rep);
             }
             // Capacitance and fanout, at the driver.
             if let Some((limit, source)) = nl.cap {
@@ -855,17 +940,78 @@ impl Timer {
         Ok(rep)
     }
 
+    /// The fallbacks of the slews of the check that the timer did not find itself: one per
+    /// reason and net, in net order.
+    fn new_fallbacks(&self, slews: &Untimed) -> Vec<(Fallback, u32, Option<f64>)> {
+        let mut known: BTreeSet<(usize, u32)> = BTreeSet::new();
+        for fbs in self.v_fallbacks.values() {
+            known.extend(fbs.iter().map(|&(f, n, _)| (f as usize, n)));
+        }
+        if let Some(w) = &self.wire {
+            known.extend(w.fallbacks.iter().map(|&(n, f)| (f as usize, n)));
+        }
+        let mut out: BTreeMap<(u32, usize), (Fallback, Option<f64>)> = BTreeMap::new();
+        for &(f, n, r) in &slews.fallbacks {
+            if !known.contains(&(f as usize, n)) {
+                out.entry((n, f as usize)).or_insert((f, r));
+            }
+        }
+        out.into_iter().map(|((n, _), (f, r))| (f, n, r)).collect()
+    }
+
     /// The notes on what the check skipped or assumed.
-    fn drc_skip_notes(rep: &DrcReport) -> Vec<Diagnostic> {
+    fn drc_skip_notes(&self, rep: &DrcReport) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if rep.no_slew > 0 {
             out.push(Diagnostic::new(
                 DRC_NO_SLEW,
                 format!(
-                    "{} pins with a transition limit have no slew (no launch reaches them: an \
-                     input port without an input delay, a register without a clock, and what \
-                     they drive); they are not checked",
+                    "{} pins with a transition limit have no slew (no source reaches them: the \
+                     output of a cell whose inputs are on nets with no driver or behind an arc \
+                     the timer disables, or that has no arc for the slews at its inputs, an \
+                     input port whose driving cell has no arc for an edge, and what they \
+                     drive); they are not checked",
                     rep.no_slew
+                ),
+            ));
+        }
+        if rep.untimed_slew > 0 {
+            out.push(Diagnostic::new(
+                DRC_UNTIMED_SLEW,
+                format!(
+                    "{} pins are checked with a slew that a source no launch reaches gives or \
+                     raises (an input port without an input delay, a register or latch behind \
+                     one, and what they drive); the arrivals of the timer do not use these slews",
+                    rep.untimed_slew
+                ),
+            ));
+        }
+        let names = self.src.names();
+        let mut log = FallbackLog::default();
+        for &(f, n, r) in &rep.untimed_fallbacks {
+            let name = names.net(self.graph.nets.name_id[n as usize]);
+            let detail = r.map(|r| format!("residual {r} fF"));
+            log.record_with(f, &name, detail.as_deref());
+        }
+        out.extend(log.notes());
+        if rep.untimed_clamped > 0 {
+            out.push(Diagnostic::new(
+                OUT_OF_FIT_RANGE,
+                format!(
+                    "{} delay queries of the design-rule slews (`TIM0719`) lay outside the fit \
+                     range of their arc: the gain was clamped and the slew clipped to the range",
+                    rep.untimed_clamped
+                ),
+            ));
+        }
+        if rep.untimed_unsettled > 0 {
+            out.push(Diagnostic::new(
+                DRC_UNSETTLED,
+                format!(
+                    "the slews of the design-rule check did not settle: {} pins behind \
+                     registers or latches were still changing when the sweeps stopped at their \
+                     limit, so their slews and those of the pins they drive may be too low",
+                    rep.untimed_unsettled
                 ),
             ));
         }
@@ -926,12 +1072,20 @@ impl Timer {
             let edge = worst.edge.map_or(String::new(), |e| {
                 format!(" ({} edge)", if e == Rf::Rise { "rise" } else { "fall" })
             });
+            let cell = match worst.source {
+                LimitSource::DrivingCellPin(e) | LimitSource::DrivingCellDefault(e) => self
+                    .driving_cell(worst.vertex, e)
+                    .map_or(String::new(), |(c, _)| {
+                        format!(", driving cell `{}`", self.lib_cell_name(c))
+                    }),
+                _ => String::new(),
+            };
             let sep = if unit.is_empty() { "" } else { " " };
             out.push(Diagnostic::new(
                 code,
                 format!(
                     "{} {what} above their {} limit; worst: `{}`{edge} value {}{sep}{unit}, \
-                     limit {}{sep}{unit} ({})",
+                     limit {}{sep}{unit} ({}{cell})",
                     all.len(),
                     match class {
                         DrcClass::Transition => "transition",
@@ -965,7 +1119,7 @@ impl Timer {
                 ),
             ));
         }
-        out.extend(Self::drc_skip_notes(rep));
+        out.extend(self.drc_skip_notes(rep));
         out
     }
 }

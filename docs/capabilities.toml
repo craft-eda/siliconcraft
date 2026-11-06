@@ -862,7 +862,7 @@ need = "Per-net violations against SDC and Liberty limits"
 reference = "OpenSTA report_check_types (max slew, max capacitance, max fanout)"
 status = "done"
 issues = [738]
-note = "`timing.drc`: per pin or driver the class, value, limit and source of the limit; the limit is the tighter of `set_max_transition` (with `-clock_path`, `-data_path`, `-rise`, `-fall`), `set_max_capacitance`, `set_max_fanout` and the Liberty pin limit or `default_max_*`; real loads, ideal, constant and ideal-clock nets skipped, fanout needs a limit; agrees with OpenSTA on the pin sets of the pinned designs but for a few pins listed on the timing engine page"
+note = "`timing.drc`: per pin or driver the class, value, limit and source of the limit; the limit is the tighter of `set_max_transition` (with `-clock_path`, `-data_path`, `-rise`, `-fall`), `set_max_capacitance`, `set_max_fanout` and the Liberty pin limit or `default_max_*`; real loads, ideal, constant and ideal-clock nets skipped, fanout needs a limit; slews from every source, also where no launch reaches (input ports without an input delay, registers behind them), without changing the timing; input ports checked against the limits of their driving cell; agrees with OpenSTA on the pin sets of the pinned designs but for a few pins listed on the timing engine page"
 
 [[capability]]
 area = "Timing"
