@@ -8,6 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::{Orient, Point};
+use sc_core::names::NameLookup as _;
 use sc_db::library::model::LayerKind;
 use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
 use sc_grid::layers::{blockers, routing_layers};
@@ -47,6 +48,12 @@ pub struct RouteEstimateParams {
     /// Nothing is written without it.
     #[serde(default)]
     pub map_out: Option<String>,
+    /// A tab-separated file of every net with a tree edge, in net order: name, pins, tree
+    /// edges, the wire length, the length between grid cell centres, the straight runs on the
+    /// grid, the vias, then the length between grid cell centres of each layer. Lengths in DBU.
+    /// Nothing is written without it.
+    #[serde(default)]
+    pub nets_out: Option<String>,
 }
 
 /// One routing layer of the estimate.
@@ -88,9 +95,16 @@ pub struct RouteEstimated {
     pub nets_ripped: u64,
     /// The wire length of all layers in um.
     pub wirelength_um: f64,
-    /// The wire length between the grid cell centres of the ends of every tree edge, in um:
-    /// the length on the grid, as a router that keeps grid cell coordinates only reports it.
+    /// The wire length between grid cell centres in um: the pieces of the routes from grid
+    /// cell centre to grid cell centre, a piece that two tree edges of a net share counted
+    /// once. The length a router that keeps grid cell coordinates only measures.
     pub grid_wirelength_um: f64,
+    /// The straight runs of the routes on the grid: maximal pieces on one layer and row or
+    /// column, split where a via of the net meets the layer.
+    pub runs: u64,
+    /// The length between grid cell centres plus one grid cell side per straight run, in um:
+    /// the length of a global router that counts half a grid cell at both ends of every run.
+    pub run_wirelength_um: f64,
     /// The via levels: one per layer crossed at each bend and in each stack at a tree node.
     pub vias: u64,
     /// The demand of all grid cells and layers in um.
@@ -193,6 +207,61 @@ fn map_text(
     Ok(head + &parts.concat())
 }
 
+/// The nets per task of the net file.
+const NETS_PER_TASK: usize = 1024;
+
+/// The net file: a comment with the units, a header, then one line per net with a tree edge,
+/// in net order.
+fn nets_text(
+    router: &PatternRouter,
+    model: &PlaceModel,
+    d: &sc_db::Design,
+    names: &[String],
+    (dbu, side): (u32, i64),
+) -> Result<String, Diagnostic> {
+    let mut head = format!(
+        "# lengths in DBU at {dbu} per um; grid cell side {side} DBU\nnet\tpins\tedges\tlength\tgrid_length\truns\tvias"
+    );
+    for n in names {
+        let _ = write!(head, "\t{n}");
+    }
+    head.push('\n');
+    let n = router.net_count();
+    let chunks: Vec<usize> = (0..n.div_ceil(NETS_PER_TASK)).collect();
+    let parts = try_map(&chunks, |_, &c| {
+        let mut t = String::new();
+        let mut l = sc_route::pattern::NetLengths::default();
+        let mut work = sc_route::pattern::LengthWork::default();
+        for net in c * NETS_PER_TASK..((c + 1) * NETS_PER_TASK).min(n) {
+            let edges = router.with_route(net, |_, r| r.len());
+            if edges == 0 {
+                continue;
+            }
+            router.net_lengths(net, &mut l, &mut work);
+            let id = sc_core::id::NetId::new(u32::try_from(net).unwrap_or(u32::MAX));
+            let _ = write!(t, "{}", d.name(*d.nets.name.get(id.raw())));
+            if let Some(b) = d.nets.bit_of(id) {
+                let _ = write!(t, "[{b}]");
+            }
+            let _ = write!(
+                t,
+                "\t{}\t{edges}\t{}\t{}\t{}\t{}",
+                model.nets.row(net).len(),
+                l.length.iter().sum::<u64>(),
+                l.grid_length(),
+                l.runs,
+                l.vias
+            );
+            for v in &l.grid {
+                let _ = write!(t, "\t{v}");
+            }
+            t.push('\n');
+        }
+        Ok(t)
+    })?;
+    Ok(head + &parts.concat())
+}
+
 #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
 fn um(dbu: i128, frac_bits: u32, dbu_per_um: u32) -> f64 {
     dbu as f64 / f64::from(1_u32 << frac_bits) / f64::from(dbu_per_um)
@@ -213,13 +282,13 @@ impl Command<Ctx> for RouteEstimateCmd {
             &["route.estimate", "timing"],
             &[],
         )
-        .with_outputs(&["map_out"])
+        .with_outputs(&["map_out", "nets_out"])
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
             "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_um` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
             The first pass routes every net against the capacity alone. The nets that cross a GCell whose demand on a layer is then above its free track length are routed again, in order of their box size, against the demand of all the others, with Z shapes as well when `route.estimate.z` is on. Pins are taken on the lowest routing layer of the library (note `RTE0007`).\n\n\
-            The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between the GCell centres of the tree edges), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`.\n\n\
-            `map_out` writes every GCell to a tab-separated file. The result is the same at any thread count. It changes no design state.",
+            The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between GCell centres, a piece two tree edges of a net share counted once), `route.estimate.runs` (the straight runs on the grid, split where a via meets the layer), `route.estimate.run_wirelength_um` (the length between GCell centres plus one GCell side per run, the length a global router reports when it counts half a GCell at both ends of every run), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`.\n\n\
+            `map_out` writes every GCell to a tab-separated file and `nets_out` every net with its lengths, runs and vias. The result is the same at any thread count. It changes no design state.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -401,7 +470,20 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             std::fs::write(out, text)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
         }
+        if let Some(out) = &p.nets_out {
+            let names: Vec<String> = layers.iter().map(|l| l.name.clone()).collect();
+            let (side, _) = g.pitch().unwrap_or_default();
+            let text = nets_text(&router, &model, d, &names, (dbu, i64::from(side)))?;
+            std::fs::write(out, text)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
+        }
         let wirelength_um = um(i128::from(totals.length.iter().sum::<u64>()), 0, dbu);
+        let (side, _) = g.pitch().unwrap_or_default();
+        let run_wirelength_um = um(
+            i128::from(totals.grid_length) + i128::from(totals.runs) * i128::from(side),
+            0,
+            dbu,
+        );
         let overflow_um = um(over_all, TRACK_FRAC_BITS, dbu);
         let ripped = router.ripped().len() as u64;
         let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
@@ -422,8 +504,10 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             metric(&name, t.mean);
         }
         metric("route.estimate.demand_um", s.demand_um);
+        #[allow(clippy::cast_precision_loss, reason = "a count")]
+        metric("route.estimate.runs", totals.runs as f64);
+        metric("route.estimate.run_wirelength_um", run_wirelength_um);
         metric("route.estimate.capacity_um", s.capacity_um);
-        let (side, _) = g.pitch().unwrap_or_default();
         Ok(RouteEstimated {
             gcell_dbu: i64::from(side),
             columns: g.nx() as u64,
@@ -434,6 +518,8 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             nets_ripped: ripped,
             wirelength_um,
             grid_wirelength_um: um(i128::from(totals.grid_length), 0, dbu),
+            runs: totals.runs,
+            run_wirelength_um,
             vias: totals.vias,
             demand_um: um(dem_all, 0, dbu),
             capacity_um: s.capacity_um,

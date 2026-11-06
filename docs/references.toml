@@ -1610,6 +1610,18 @@ title = "OpenROAD: global routing, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/grt/README.md"
 note = "src/grt/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e, Set Routing Layers: set_routing_layers sets the minimum and maximum routing layers for signal and clock nets; -signal and -clock each take the min and max routing layer names in the format %s-%s. Example: set_routing_layers -signal Metal2-Metal10 -clock Metal6-Metal9."
 
+[openroad-grt-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: global routing, src/grt/src/GlobalRouter.cpp, src/grt/src/GlobalRouter.tcl and src/grt/src/fastroute/src"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/grt/src/GlobalRouter.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. FastRouteCore::getRoutes (fastroute/src/FastRoute.cpp) emits per tree edge one segment per GCell step between GCell centres (tile_size * (grid + 0.5) + corner), added once per net. GlobalRouter::mergeSegments joins two consecutive segments of one layer (not vias, at or above the min routing layer) in one row or column when their shared point has exactly two segment ends; pins count at their connection layer. GlobalRouter::computeNetWirelength sums over the segments of length above 0 their length plus grid_->getTileSize(); report_wire_length -net with -global_route writes it per net (reportNetWireLength) and computeWirelength prints the same sum as the total. reportLayerWireLengths (-summary) sums seg.length() per layer without the tile. computeNetPlanarWirelength is the length between GCell centres without the tile; report_net_detours writes it with computeNetInitialSteinerWirelength, the first tree on the GCell centres of the pins. addGuidesForLocalNets gives a net with all pins in one GCell vias only. computePinPositionOnGrid takes the on-grid position that most of the pin's shapes vote for. FastRouteCore::assignEdge (fastroute/src/utility.cpp) costs a GCell step 1 plus the wire cost and a via level 3 (2 at the edge ends), and takes a layer only where the edge's capacity less usage is at least the net's edge cost."
+
+[openroad-stt-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: Steiner tree builder, src/stt/src/SteinerTreeBuilder.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/stt/src/SteinerTreeBuilder.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: the constructor sets alpha_ to 0.3; makeSteinerTree(net, x, y, driver) takes the net's alpha (a per-net map, a min-fanout or min-HPWL rule, else alpha_), and with alpha above 0 builds pdr::primDijkstra and falls back to FLUTE (accuracy 3) only when that tree fails its check. FastRouteCore::gen_brk_RSMT (src/grt/src/fastroute/src/RSMT.cpp) calls it for every net whose alpha is above 0, else its own FLUTE."
+
 [openroad-gpl]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: global placement, user guide"

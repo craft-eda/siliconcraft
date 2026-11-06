@@ -142,7 +142,7 @@ fn layer_names_are_checked() {
     assert!(e.message.contains("no horizontal layer"), "{}", e.message);
 }
 
-/// The output and the map have the same bytes at 1 and 8 threads.
+/// The output, the map and the net file have the same bytes at 1 and 8 threads.
 #[test]
 fn the_estimate_does_not_depend_on_the_thread_count() {
     let dir = tempfile::tempdir().unwrap();
@@ -150,10 +150,70 @@ fn the_estimate_does_not_depend_on_the_thread_count() {
     for threads in [1, 8] {
         let mut ctx = placed(dir.path());
         let map = dir.path().join(format!("map{threads}.tsv"));
+        let nets = dir.path().join(format!("nets{threads}.tsv"));
         let p = json!({"tile_um": 1.0, "min_layer": "met1", "max_layer": "met5",
-                       "map_out": map.display().to_string()});
+                       "map_out": map.display().to_string(),
+                       "nets_out": nets.display().to_string()});
         let out = sc_kernel::run_at(threads, || estimate(&mut ctx, p.clone())).unwrap();
-        texts.push((out.unwrap(), std::fs::read_to_string(&map).unwrap()));
+        texts.push((
+            out.unwrap(),
+            std::fs::read_to_string(&map).unwrap(),
+            std::fs::read_to_string(&nets).unwrap(),
+        ));
     }
     assert_eq!(texts[0], texts[1]);
+}
+
+/// The net file has one line per net with a tree edge, its columns sum to the totals of the
+/// output, and the run length is the grid length plus one grid cell side per run.
+#[test]
+fn the_net_file_lists_every_routed_net_and_sums_to_the_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let nets = dir.path().join("nets.tsv");
+    let out = estimate(
+        &mut ctx,
+        json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3",
+               "nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&nets).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        "# lengths in DBU at 1000 per um; grid cell side 2000 DBU"
+    );
+    assert_eq!(
+        lines[1],
+        "net\tpins\tedges\tlength\tgrid_length\truns\tvias\tmet1\tmet2\tmet3"
+    );
+    let rows = &lines[2..];
+    assert_eq!(rows.len() as u64, out["nets_routed"].as_u64().unwrap());
+    let mut sums = [0_u64; 9];
+    for l in rows {
+        let w: Vec<&str> = l.split('\t').collect();
+        assert_eq!(w.len(), 10, "{l}");
+        let v: Vec<u64> = w[1..].iter().map(|x| x.parse().unwrap()).collect();
+        // The layers of the grid length sum to it.
+        assert_eq!(v[3], v[6] + v[7] + v[8], "{l}");
+        for (s, x) in sums.iter_mut().zip(&v) {
+            *s += x;
+        }
+    }
+    let clk = rows.iter().find(|l| l.starts_with("clk\t")).unwrap();
+    assert!(clk.starts_with("clk\t5\t"), "{clk}");
+    #[allow(clippy::cast_precision_loss, reason = "lengths in DBU")]
+    let um = |v: u64| v as f64 / 1000.0;
+    assert_eq!(sums[1], out["tree_edges"].as_u64().unwrap());
+    assert!((um(sums[2]) - out["wirelength_um"].as_f64().unwrap()).abs() < 1e-9);
+    assert!((um(sums[3]) - out["grid_wirelength_um"].as_f64().unwrap()).abs() < 1e-9);
+    assert_eq!(sums[4], out["runs"].as_u64().unwrap());
+    assert!(sums[4] > 0);
+    assert_eq!(sums[5], out["vias"].as_u64().unwrap());
+    let run = out["run_wirelength_um"].as_f64().unwrap();
+    assert!((run - um(sums[3] + 2000 * sums[4])).abs() < 1e-9, "{run}");
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let get = |n: &str| metrics.iter().find(|m| m.name == n).unwrap().value;
+    assert_eq!(get("route.estimate.runs"), out["runs"].as_f64().unwrap());
+    assert_eq!(get("route.estimate.run_wirelength_um"), run);
 }

@@ -202,8 +202,7 @@ pub fn legs(
 }
 
 /// Adds the DBU length of the route `r` of one tree edge to `len` per layer: the legs, and the
-/// parts inside a `GCell` that no leg carries (a local edge, the cross part of a straight edge)
-/// on the lowest layer of their direction.
+/// parts inside a `GCell` that no leg carries ([`add_cross_lengths`]).
 pub fn add_lengths(
     grid: &RouteGrid,
     r: &EdgeRec,
@@ -215,6 +214,19 @@ pub fn add_lengths(
     for leg in &ls[..n] {
         len[usize::from(leg.layer)] += (leg.hi - leg.lo).unsigned_abs();
     }
+    add_cross_lengths(grid, r, a, b, len);
+}
+
+/// Adds to `len` the parts of the route `r` of one tree edge that stay inside a `GCell` and no
+/// leg carries: a local edge, and the cross part of a straight edge, on the lowest layer of
+/// their direction.
+pub fn add_cross_lengths(
+    grid: &RouteGrid,
+    r: &EdgeRec,
+    a: (Point, (GIdx, GIdx)),
+    b: (Point, (GIdx, GIdx)),
+    len: &mut [u64],
+) {
     let dx = u64::from(a.0.x.abs_diff(b.0.x));
     let dy = u64::from(a.0.y.abs_diff(b.0.y));
     let [h, v] = grid.lowest();
@@ -226,6 +238,267 @@ pub fn add_lengths(
         STRAIGHT if grid.horizontal(usize::from(r.layers[0])) => len[usize::from(v)] += dy,
         STRAIGHT => len[usize::from(h)] += dx,
         _ => {}
+    }
+}
+
+/// The legs of the routed net into `out` (cleared first), merged: legs on one layer and one
+/// row or column that overlap or touch become one leg, so wire that two tree edges share is
+/// counted once. In the order (layer, line, lower end).
+pub fn merged_legs(grid: &RouteGrid, net: &NetTree<'_>, recs: &[EdgeRec], out: &mut Vec<Leg>) {
+    out.clear();
+    for (e, r) in net.edges.iter().zip(recs) {
+        let (p, q) = (e[0] as usize, e[1] as usize);
+        let (ls, n) = legs(
+            grid,
+            r,
+            (net.nodes[p], net.cells[p]),
+            (net.nodes[q], net.cells[q]),
+        );
+        out.extend(ls[..n].iter().filter(|l| l.lo < l.hi));
+    }
+    out.sort_unstable();
+    let mut w = 0;
+    for k in 0..out.len() {
+        let l = out[k];
+        if w > 0 {
+            let last = &mut out[w - 1];
+            if last.layer == l.layer && last.line == l.line && l.lo <= last.hi {
+                last.hi = last.hi.max(l.hi);
+                continue;
+            }
+        }
+        out[w] = l;
+        w += 1;
+    }
+    out.truncate(w);
+}
+
+/// A straight piece of a route between `GCell` centres: on `layer`, in row `line` (a horizontal
+/// layer) or column `line` (a vertical one), from column (row) `lo` to `hi`, `lo < hi`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GridRun {
+    /// The layer.
+    pub layer: u8,
+    /// The row or column.
+    pub line: GIdx,
+    /// The lower end.
+    pub lo: GIdx,
+    /// The upper end.
+    pub hi: GIdx,
+}
+
+/// The pieces of the route `r` of a tree edge from `GCell` `ca` to `cb` between `GCell`
+/// centres, and their count; a piece that stays in one `GCell` is left out.
+#[must_use]
+pub fn grid_runs(
+    grid: &RouteGrid,
+    r: &EdgeRec,
+    ca: (GIdx, GIdx),
+    cb: (GIdx, GIdx),
+) -> ([GridRun; 3], usize) {
+    let run = |layer: u8, line: GIdx, a: GIdx, b: GIdx| GridRun {
+        layer,
+        line,
+        lo: a.min(b),
+        hi: a.max(b),
+    };
+    let [l0, l1, l2] = r.layers;
+    let none = run(0, 0, 0, 0);
+    let (all, n) = match r.kind {
+        STRAIGHT if grid.horizontal(usize::from(l0)) => {
+            ([run(l0, ca.1, ca.0, cb.0), none, none], 1)
+        }
+        STRAIGHT => ([run(l0, ca.0, ca.1, cb.1), none, none], 1),
+        L_HV => (
+            [run(l0, ca.1, ca.0, cb.0), run(l1, cb.0, ca.1, cb.1), none],
+            2,
+        ),
+        L_VH => (
+            [run(l0, ca.0, ca.1, cb.1), run(l1, cb.1, ca.0, cb.0), none],
+            2,
+        ),
+        Z_HVH => (
+            [
+                run(l0, ca.1, ca.0, r.bend),
+                run(l1, r.bend, ca.1, cb.1),
+                run(l2, cb.1, r.bend, cb.0),
+            ],
+            3,
+        ),
+        Z_VHV => (
+            [
+                run(l0, ca.0, ca.1, r.bend),
+                run(l1, r.bend, ca.0, cb.0),
+                run(l2, cb.0, r.bend, cb.1),
+            ],
+            3,
+        ),
+        _ => ([none; 3], 0),
+    };
+    let mut out = [none; 3];
+    let mut k = 0;
+    for p in &all[..n] {
+        if p.lo < p.hi {
+            out[k] = *p;
+            k += 1;
+        }
+    }
+    (out, k)
+}
+
+/// The `GCell` of the bend after leg `w - 1` of the route `r` from `ca` to `cb` (`w` is 1 or
+/// 2).
+fn bend_cell(r: EdgeRec, ca: (GIdx, GIdx), cb: (GIdx, GIdx), w: usize) -> (GIdx, GIdx) {
+    match (r.kind, w) {
+        (L_HV, _) => (cb.0, ca.1),
+        (L_VH, _) => (ca.0, cb.1),
+        (Z_HVH, 1) => (r.bend, ca.1),
+        (Z_HVH, _) => (r.bend, cb.1),
+        (Z_VHV, 1) => (ca.0, r.bend),
+        (Z_VHV, _) => (cb.0, r.bend),
+        _ => ca,
+    }
+}
+
+/// The lengths and counts of one routed net.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetLengths {
+    /// The DBU wire length per layer: the merged legs ([`merged_legs`]) and the parts inside a
+    /// `GCell` ([`add_cross_lengths`]).
+    pub length: Vec<u64>,
+    /// The length between `GCell` centres per layer, in DBU: the union of the pieces of
+    /// [`grid_runs`] per layer and row or column, so a piece two tree edges share counts once.
+    pub grid: Vec<u64>,
+    /// The straight runs of that union: maximal pieces on one layer and row or column, split
+    /// at every `GCell` strictly inside the piece where a via of the net (a stack at a tree
+    /// node, pin layer included, or a bend) meets the layer.
+    pub runs: u64,
+    /// The via levels ([`net_vias`]).
+    pub vias: u64,
+}
+
+impl NetLengths {
+    /// The length between `GCell` centres summed over the layers.
+    #[must_use]
+    pub fn grid_length(&self) -> u64 {
+        self.grid.iter().sum()
+    }
+}
+
+/// The working memory of [`net_lengths`]: grows to 3 legs, 3 pieces and the via levels per tree
+/// edge of the largest net it measured.
+#[derive(Clone, Debug, Default)]
+pub struct LengthWork {
+    legs: Vec<Leg>,
+    runs: Vec<GridRun>,
+    /// Where a via meets a layer: `(layer, row or column, column or row along the layer)`.
+    splits: Vec<(u8, GIdx, GIdx)>,
+    lo: Vec<i32>,
+    hi: Vec<i32>,
+}
+
+/// The lengths, runs and vias of the routed net `net` with records `recs` into `out`.
+pub fn net_lengths(
+    grid: &RouteGrid,
+    net: &NetTree<'_>,
+    recs: &[EdgeRec],
+    pin_layer: i32,
+    out: &mut NetLengths,
+    w: &mut LengthWork,
+) {
+    let nl = grid.layers();
+    out.length.clear();
+    out.length.resize(nl, 0);
+    out.grid.clear();
+    out.grid.resize(nl, 0);
+    out.runs = 0;
+    out.vias = net_vias(net, recs, pin_layer);
+    merged_legs(grid, net, recs, &mut w.legs);
+    for leg in &w.legs {
+        out.length[usize::from(leg.layer)] += (leg.hi - leg.lo).unsigned_abs();
+    }
+    let n = net.nodes.len();
+    w.lo.clear();
+    w.lo.resize(n, i32::MAX);
+    w.hi.clear();
+    w.hi.resize(n, i32::MIN);
+    for k in 0..net.pins.min(n) {
+        w.lo[k] = pin_layer;
+        w.hi[k] = pin_layer;
+    }
+    w.runs.clear();
+    w.splits.clear();
+    let top = i32::try_from(nl).unwrap_or(i32::MAX) - 1;
+    let split = |s: &mut Vec<(u8, GIdx, GIdx)>, (c, r): (GIdx, GIdx), lo: i32, hi: i32| {
+        for l in lo.max(0)..=hi.min(top) {
+            let l8 = u8::try_from(l).unwrap_or(u8::MAX);
+            if grid.horizontal(usize::from(l8)) {
+                s.push((l8, r, c));
+            } else {
+                s.push((l8, c, r));
+            }
+        }
+    };
+    for (e, r) in net.edges.iter().zip(recs) {
+        let (p, q) = (e[0] as usize, e[1] as usize);
+        let (ca, cb) = (net.cells[p], net.cells[q]);
+        add_cross_lengths(
+            grid,
+            r,
+            (net.nodes[p], ca),
+            (net.nodes[q], cb),
+            &mut out.length,
+        );
+        let (rs, m) = grid_runs(grid, r, ca, cb);
+        w.runs.extend_from_slice(&rs[..m]);
+        for (v, l) in [(p, r.first()), (q, r.last())] {
+            w.lo[v] = w.lo[v].min(i32::from(l));
+            w.hi[v] = w.hi[v].max(i32::from(l));
+        }
+        let legs = match r.kind {
+            L_HV | L_VH => 2,
+            Z_HVH | Z_VHV => 3,
+            _ => 1,
+        };
+        for k in 1..legs {
+            let (a, b) = (i32::from(r.layers[k - 1]), i32::from(r.layers[k]));
+            split(&mut w.splits, bend_cell(*r, ca, cb, k), a.min(b), a.max(b));
+        }
+    }
+    for v in 0..n {
+        if w.lo[v] < w.hi[v] {
+            split(&mut w.splits, net.cells[v], w.lo[v], w.hi[v]);
+        }
+    }
+    w.splits.sort_unstable();
+    w.splits.dedup();
+    w.runs.sort_unstable();
+    let mut k = 0;
+    while k < w.runs.len() {
+        let mut cur = w.runs[k];
+        k += 1;
+        while let Some(r) = w.runs.get(k) {
+            if r.layer != cur.layer || r.line != cur.line || r.lo > cur.hi {
+                break;
+            }
+            cur.hi = cur.hi.max(r.hi);
+            k += 1;
+        }
+        let along = |c: GIdx| {
+            if grid.horizontal(usize::from(cur.layer)) {
+                grid.centre_x(c)
+            } else {
+                grid.centre_y(c)
+            }
+        };
+        out.grid[usize::from(cur.layer)] += (along(cur.hi) - along(cur.lo)).unsigned_abs();
+        let first = w
+            .splits
+            .partition_point(|&s| s <= (cur.layer, cur.line, cur.lo));
+        let last = w
+            .splits
+            .partition_point(|&s| s < (cur.layer, cur.line, cur.hi));
+        out.runs += 1 + last.saturating_sub(first) as u64;
     }
 }
 
@@ -277,24 +550,19 @@ pub fn route_cost(ctx: &DpCtx<'_>, net: &NetTree<'_>, recs: &[EdgeRec]) -> u64 {
     c
 }
 
-/// Calls `f(layer, tile, length)` for every piece of the demand of a routed net.
+/// Calls `f(layer, tile, length)` for every piece of the demand of a routed net: the
+/// [`merged_legs`], so wire that two tree edges of the net share is demand once. `legs` is
+/// working memory.
 pub fn for_demand(
     grid: &RouteGrid,
     net: &NetTree<'_>,
     recs: &[EdgeRec],
+    legs: &mut Vec<Leg>,
     mut f: impl FnMut(usize, usize, i64),
 ) {
-    for (e, r) in net.edges.iter().zip(recs) {
-        let (p, q) = (e[0] as usize, e[1] as usize);
-        let (ls, n) = legs(
-            grid,
-            r,
-            (net.nodes[p], net.cells[p]),
-            (net.nodes[q], net.cells[q]),
-        );
-        for leg in &ls[..n] {
-            grid.walk(leg, |t, len| f(usize::from(leg.layer), t, len));
-        }
+    merged_legs(grid, net, recs, legs);
+    for leg in legs.iter() {
+        grid.walk(leg, |t, len| f(usize::from(leg.layer), t, len));
     }
 }
 

@@ -54,10 +54,15 @@ const SCORED_DEF: &str = "out/scored.def";
 const CONGESTION_MAP: &str = "out/congestion.tsv";
 /// The `GCell` map of `route.estimate`, in the working folder of a placement.
 const ESTIMATE_MAP: &str = "out/estimate.tsv";
+/// The per-net lengths of `route.estimate`, in the working folder of a placement.
+const ESTIMATE_NETS: &str = "out/estimate-nets.tsv";
 /// The share of the compared `GCell`s that are hotspots: the highest utilisation on each side.
 const HOTSPOT_SHARE: f64 = 0.05;
 /// The per-net global route wirelength that `OpenROAD` writes, in the working folder.
 const OPENROAD_WIRE: &str = "openroad-wire.txt";
+/// The per-net detour file that `OpenROAD` writes (`report_net_detours`): the length of the
+/// initial tree and of the final route between `GCell` centres.
+const OPENROAD_DETOUR: &str = "openroad-detour.txt";
 /// The `GCell` map that `OpenROAD` writes, in the working folder of a placement.
 const OPENROAD_MAP: &str = "openroad-congestion.tsv";
 
@@ -264,7 +269,7 @@ fn flow_text(
             "estimate",
             "route.estimate",
             json!({"tile_um": r.tile_um, "min_layer": r.min_layer, "max_layer": r.max_layer,
-                   "map_out": ESTIMATE_MAP}),
+                   "map_out": ESTIMATE_MAP, "nets_out": ESTIMATE_NETS}),
             false,
         ));
     }
@@ -438,7 +443,7 @@ fn def_cells(def: &str, lib: &LibCells, buffers: &BTreeSet<String>) -> Result<Ce
 
 /// What `OpenROAD` `global_route` gave, over its `GCell`s: the overflow (usage above capacity, per
 /// layer, in tracks) and the largest usage over capacity of a `GCell`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OpenroadRouting {
     pub gcells: u64,
     pub overflow_tracks: f64,
@@ -450,10 +455,13 @@ pub(crate) struct OpenroadRouting {
     /// The total wirelength that `global_route` reports, in um.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wirelength_um: Option<f64>,
+    /// The length between `GCell` centres per layer (`report_wire_length -summary`), in um.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_um: Vec<(String, f64)>,
 }
 
 /// What `OpenROAD` measured on a placement.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OpenroadScore {
     pub hpwl_dbu: f64,
     pub cells: u64,
@@ -546,11 +554,16 @@ struct OpenroadRoute {
     out: PathBuf,
     /// The per-net global route wirelength file of `report_wire_length`.
     wire: PathBuf,
+    /// The per-net detour file of `report_net_detours`.
+    detour: PathBuf,
 }
 
-/// Global routing with the platform setup, then one line per `GCell`: its lower-left corner and
-/// the capacity, usage and overflow (usage above capacity per layer) summed over the routing
-/// layers of the platform.
+/// Global routing with the platform setup, the per-net length (`report_wire_length -net *`: per
+/// straight run of the route, its length between `GCell` centres plus one `GCell` side), the
+/// length per layer between `GCell` centres (`-summary`, in the log), the per-net length of the
+/// initial tree and of the final route between `GCell` centres (`report_net_detours`), then one
+/// line per `GCell`: its lower-left corner and the capacity, usage and overflow (usage above
+/// capacity per layer) summed over the routing layers of the platform.
 fn route_script(r: &OpenroadRoute) -> String {
     let p = r.platform.display();
     let l = &r.layers;
@@ -564,6 +577,8 @@ fn route_script(r: &OpenroadRoute) -> String {
          global_route -allow_congestion\n\
          puts \"SC_GRT_MS [expr {{[clock milliseconds] - $sc_t0}}]\"\n\
          report_wire_length -net * -global_route -file {{{wire}}}\n\
+         report_wire_length -global_route -summary\n\
+         report_net_detours -net * -file {{{detour}}}\n\
          set sc_g [[ord::get_db_block] getGCellGrid]\n\
          set sc_xs [$sc_g getGridX]\n\
          set sc_ys [$sc_g getGridY]\n\
@@ -592,6 +607,7 @@ fn route_script(r: &OpenroadRoute) -> String {
         max = l.max,
         out = r.out.display(),
         wire = r.wire.display(),
+        detour = r.detour.display(),
     )
 }
 
@@ -628,6 +644,243 @@ fn parse_grt_wirelength(text: &str) -> Result<f64> {
             .with_context(|| format!("line {}: {len}", n + 1))?;
     }
     Ok(total)
+}
+
+/// The length per layer of `report_wire_length -global_route -summary` in the log: the rows
+/// `<layer> <length>um <percent>%` after the `GRT-0278` line, in um.
+fn parse_grt_layers(log: &str) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    let Some(at) = log.find("GRT-0278") else {
+        return out;
+    };
+    for l in log[at..].lines().skip(1) {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.as_slice() {
+            [name, len, pct] if pct.ends_with('%') => {
+                if let Some(v) = len.strip_suffix("um").and_then(|v| v.parse::<f64>().ok()) {
+                    out.push(((*name).to_owned(), v));
+                }
+            }
+            [first, ..] if first.starts_with("Layer") || first.starts_with('-') => {}
+            _ => break,
+        }
+    }
+    out
+}
+
+/// A net name without the escapes of the DEF and Tcl forms, so both sides match.
+fn plain_name(n: &str) -> String {
+    n.replace('\\', "")
+}
+
+/// The `OpenROAD` length of a net: as `report_wire_length` reports it, and between `GCell`
+/// centres (`None` when the detour file does not list a net with a route).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrNet {
+    reported_um: f64,
+    grid_um: Option<f64>,
+}
+
+/// The per-net files of [`route_script`], by plain net name: `grt: <net> <um> <pins>` lines
+/// after a header, and `grt_detour: <net> <initial um> <final um> <delta> <ratio>` lines. A net
+/// that the detour file leaves out (all its pins in one `GCell`) has no length between
+/// `GCell` centres when its reported length is 0.
+fn parse_openroad_nets(
+    wire: &str,
+    detour: &str,
+) -> Result<std::collections::BTreeMap<String, OrNet>> {
+    let mut grid = std::collections::BTreeMap::new();
+    for (n, l) in detour.lines().enumerate() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let ["grt_detour:", net, _, fin, _, _] = w.as_slice() else {
+            bail!("detour line {}: not six columns: {l}", n + 1);
+        };
+        let v: f64 = fin
+            .parse()
+            .with_context(|| format!("detour line {}: {fin}", n + 1))?;
+        grid.insert(plain_name(net), v);
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (n, l) in wire.lines().enumerate().skip(1) {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let ["grt:", net, len, _] = w.as_slice() else {
+            bail!("line {}: not four columns: {l}", n + 1);
+        };
+        let reported_um: f64 = len
+            .parse()
+            .with_context(|| format!("line {}: {len}", n + 1))?;
+        let name = plain_name(net);
+        let grid_um = grid
+            .get(&name)
+            .copied()
+            .or((reported_um == 0.0).then_some(0.0));
+        out.insert(
+            name,
+            OrNet {
+                reported_um,
+                grid_um,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Our length of a net, from the net file of `route.estimate`: between `GCell` centres, and
+/// that plus one `GCell` side per straight run (`OpenROAD`'s form), in um.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OurNet {
+    grid_um: f64,
+    run_um: f64,
+    runs: u64,
+}
+
+/// The net file of `route.estimate` (`nets_out`): the comment with the DBU per um and the
+/// `GCell` side, the column line, then `net pins edges length grid_length runs vias ...`.
+#[allow(clippy::type_complexity, reason = "the nets and the layer sums")]
+fn parse_our_nets(
+    text: &str,
+) -> Result<(
+    std::collections::BTreeMap<String, OurNet>,
+    Vec<(String, f64)>,
+)> {
+    let mut lines = text.lines();
+    let head = lines.next().context("the net file is empty")?;
+    let number = |after: &str| -> Result<f64> {
+        let at = head
+            .find(after)
+            .with_context(|| format!("the net file header has no `{after}`"))?;
+        let v: String = head[at + after.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        Ok(v.parse::<f64>()?)
+    };
+    let (dbu, side) = (number("DBU at ")?, number("grid cell side ")?);
+    let cols = lines.next().context("the net file has no column line")?;
+    if !cols.starts_with("net\tpins\tedges\tlength\tgrid_length\truns\tvias") {
+        bail!("the net file columns are `{cols}`");
+    }
+    let names: Vec<&str> = cols.split('\t').skip(7).collect();
+    let mut layers = vec![0_u64; names.len()];
+    let mut out = std::collections::BTreeMap::new();
+    for (n, l) in lines.enumerate() {
+        let w: Vec<&str> = l.split('\t').collect();
+        if w.len() != 7 + names.len() {
+            bail!("line {}: not {} columns: {l}", n + 3, 7 + names.len());
+        }
+        let int = |v: &str| {
+            v.parse::<u64>()
+                .with_context(|| format!("line {}: {v}", n + 3))
+        };
+        let (grid, runs) = (int(w[4])?, int(w[5])?);
+        for (s, v) in layers.iter_mut().zip(&w[7..]) {
+            *s += int(v)?;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+        let grid_um = grid as f64 / dbu;
+        #[allow(clippy::cast_precision_loss, reason = "a run count")]
+        let run_um = grid_um + runs as f64 * side / dbu;
+        out.insert(
+            plain_name(w[0]),
+            OurNet {
+                grid_um,
+                run_um,
+                runs,
+            },
+        );
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+    let layers = names
+        .iter()
+        .zip(layers)
+        .map(|(n, v)| ((*n).to_owned(), v as f64 / dbu))
+        .collect();
+    Ok((out, layers))
+}
+
+/// Our per-net lengths against `OpenROAD`'s global route (metric L): the rank correlation over
+/// the nets of both files and the totals, between `GCell` centres and in `OpenROAD`'s reported
+/// form (one `GCell` side added per straight run).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LengthAgreement {
+    /// The nets in both files.
+    pub nets: u64,
+    /// Nets with a route in one file only.
+    pub ours_only: u64,
+    pub openroad_only: u64,
+    /// Over the nets in both files with an `OpenROAD` length between `GCell` centres.
+    pub grid_nets: u64,
+    pub grid_spearman: f64,
+    pub ours_grid_um: f64,
+    pub openroad_grid_um: f64,
+    /// Over the nets in both files: ours plus one `GCell` side per run against `OpenROAD`'s
+    /// reported length.
+    pub run_spearman: f64,
+    pub ours_run_um: f64,
+    pub openroad_um: f64,
+    /// The straight runs: ours, and `OpenROAD`'s (reported less between `GCell` centres, over
+    /// the `GCell` side).
+    pub ours_runs: u64,
+    pub openroad_runs: u64,
+}
+
+fn compare_lengths(
+    ours: &std::collections::BTreeMap<String, OurNet>,
+    or: &std::collections::BTreeMap<String, OrNet>,
+    tile_um: f64,
+) -> Result<LengthAgreement> {
+    let (mut gx, mut gy, mut rx, mut ry) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut a = LengthAgreement {
+        nets: 0,
+        ours_only: 0,
+        openroad_only: 0,
+        grid_nets: 0,
+        grid_spearman: 0.0,
+        ours_grid_um: 0.0,
+        openroad_grid_um: 0.0,
+        run_spearman: 0.0,
+        ours_run_um: 0.0,
+        openroad_um: 0.0,
+        ours_runs: 0,
+        openroad_runs: 0,
+    };
+    for (name, o) in or {
+        let Some(u) = ours.get(name) else {
+            if o.reported_um > 0.0 {
+                a.openroad_only += 1;
+            }
+            continue;
+        };
+        a.nets += 1;
+        rx.push(u.run_um);
+        ry.push(o.reported_um);
+        a.ours_run_um += u.run_um;
+        a.openroad_um += o.reported_um;
+        a.ours_runs += u.runs;
+        if let Some(g) = o.grid_um {
+            gx.push(u.grid_um);
+            gy.push(g);
+            a.ours_grid_um += u.grid_um;
+            a.openroad_grid_um += g;
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a run count"
+            )]
+            let runs = ((o.reported_um - g) / tile_um).round().max(0.0) as u64;
+            a.openroad_runs += runs;
+        }
+    }
+    a.ours_only = ours
+        .iter()
+        .filter(|(n, u)| u.grid_um > 0.0 && !or.contains_key(*n))
+        .count() as u64;
+    a.grid_nets = gx.len() as u64;
+    a.grid_spearman = crate::timing::stats::spearman(&gx, &gy)
+        .context("too few nets for a length correlation")?;
+    a.run_spearman = crate::timing::stats::spearman(&rx, &ry)
+        .context("too few nets for a length correlation")?;
+    Ok(a)
 }
 
 /// The `OpenROAD` `GCell` map written by [`route_script`].
@@ -809,6 +1062,7 @@ fn openroad_routing(or: &[OrGcell]) -> OpenroadRouting {
     OpenroadRouting {
         route_ms: None,
         wirelength_um: None,
+        layer_um: Vec::new(),
         gcells: or.len() as u64,
         overflow_tracks: or.iter().map(|g| g.overflow).sum(),
         overflow_gcells: or.iter().filter(|g| g.overflow > 0.0).count() as u64,
@@ -1127,7 +1381,7 @@ fn routing_of(metrics: &[crate::place::ispd::Row], tile_um: f64) -> Result<Routi
 
 /// What `route.estimate` gave, from its metrics, and the wall time of the three routing steps
 /// from `live.jsonl` (step ends, in ms; times are not results and move with the load).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Estimated {
     pub wirelength_um: f64,
     /// The wirelength between `GCell` centres, the measure of `OpenROAD`'s global route.
@@ -1138,6 +1392,15 @@ pub(crate) struct Estimated {
     pub overflow_gcells: u64,
     pub peak_utilisation: f64,
     pub utilisation_top_1: f64,
+    /// The straight runs on the grid, and the length between `GCell` centres plus one `GCell`
+    /// side per run (`OpenROAD`'s reported form).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_wirelength_um: Option<f64>,
+    /// The length between `GCell` centres per layer, in um, from the net file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_grid_um: Vec<(String, f64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rudy_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,6 +1433,9 @@ fn estimated_of(metrics: &[crate::place::ispd::Row]) -> Result<Estimated> {
         overflow_gcells: get("route.estimate.overflow_gcells")? as u64,
         peak_utilisation: get("route.estimate.peak_utilisation")?,
         utilisation_top_1: get("route.estimate.top_1")?,
+        runs: Some(get("route.estimate.runs")? as u64),
+        run_wirelength_um: Some(get("route.estimate.run_wirelength_um")?),
+        layer_grid_um: Vec::new(),
         rudy_ms: None,
         congestion_ms: None,
         estimate_ms: None,
@@ -1196,7 +1462,7 @@ fn step_times(live: &str) -> Vec<(String, f64)> {
 }
 
 /// What `sc` measured on a placement.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Score {
     pub hpwl_dbu: f64,
     pub cells: CellCounts,
@@ -1229,6 +1495,9 @@ pub(crate) struct Row {
     /// The map of `route.estimate` against `OpenROAD`'s, as `congestion` does for RUDY.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_congestion: Option<CongestionAgreement>,
+    /// The per-net lengths of `route.estimate` against `OpenROAD`'s global route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_lengths: Option<LengthAgreement>,
 }
 
 /// The result file.
@@ -1358,7 +1627,16 @@ fn table(r: &Results) -> String {
                 ms(e.congestion_ms)
             );
         }
-        if let Some(o) = row.openroad.as_ref().and_then(|o| o.routing) {
+        if let Some(e) = &row.score.estimate
+            && let (Some(runs), Some(run_um)) = (e.runs, e.run_wirelength_um)
+        {
+            let _ = writeln!(
+                t,
+                "  route.estimate: {runs} straight runs, {run_um:.0} um with one GCell side per run; between GCell centres per layer {}",
+                layer_text(&e.layer_grid_um)
+            );
+        }
+        if let Some(o) = row.openroad.as_ref().and_then(|o| o.routing.as_ref()) {
             let _ = writeln!(
                 t,
                 "  OpenROAD global_route: {} GCells, overflow {:.1} tracks in {} GCells, \
@@ -1370,6 +1648,31 @@ fn table(r: &Results) -> String {
                 o.wirelength_um
                     .map_or("-".to_owned(), |v| format!("{v:.0}")),
                 o.route_ms.map_or("-".to_owned(), |v| format!("{v:.0}"))
+            );
+            if !o.layer_um.is_empty() {
+                let _ = writeln!(
+                    t,
+                    "  OpenROAD global_route between GCell centres per layer {}",
+                    layer_text(&o.layer_um)
+                );
+            }
+        }
+        if let Some(l) = &row.estimate_lengths {
+            let _ = writeln!(
+                t,
+                "  net lengths over {} nets ({} ours only, {} OpenROAD only): between GCell centres rank correlation {:.3} over {} nets, ours {:.0} um OpenROAD {:.0} um; with one GCell side per run rank correlation {:.3}, ours {:.0} um OpenROAD {:.0} um; runs ours {} OpenROAD {}",
+                l.nets,
+                l.ours_only,
+                l.openroad_only,
+                l.grid_spearman,
+                l.grid_nets,
+                l.ours_grid_um,
+                l.openroad_grid_um,
+                l.run_spearman,
+                l.ours_run_um,
+                l.openroad_um,
+                l.ours_runs,
+                l.openroad_runs
             );
         }
         for (what, c) in [
@@ -1411,6 +1714,14 @@ fn table(r: &Results) -> String {
         }
     }
     t
+}
+
+/// `name length` pairs in um, space separated.
+fn layer_text(v: &[(String, f64)]) -> String {
+    v.iter()
+        .map(|(n, l)| format!("{n} {l:.0}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The differing gated numbers of every row, one line each; empty when they all agree.
@@ -1563,6 +1874,7 @@ fn score_openroad(
         layers: layers.clone(),
         out: work.join(OPENROAD_MAP),
         wire: work.join(OPENROAD_WIRE),
+        detour: work.join(OPENROAD_DETOUR),
     });
     std::fs::write(&tcl, openroad_script(&env.files, def, sdc, route.as_ref()))?;
     let argv = [
@@ -1592,7 +1904,9 @@ fn score_openroad(
                 .with_context(|| format!("OpenROAD wrote no {}", r.out.display()))?;
             let map = parse_openroad_map(&text).with_context(|| r.out.display().to_string())?;
             let mut routing = openroad_routing(&map);
-            routing.route_ms = parse_grt_ms(&std::fs::read_to_string(&log).unwrap_or_default());
+            let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+            routing.route_ms = parse_grt_ms(&log_text);
+            routing.layer_um = parse_grt_layers(&log_text);
             let wire = std::fs::read_to_string(&r.wire)
                 .with_context(|| format!("OpenROAD wrote no {}", r.wire.display()))?;
             routing.wirelength_um =
@@ -1770,6 +2084,34 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         };
         let congestion = against(CONGESTION_MAP, "place.congestion")?;
         let estimate_congestion = against(ESTIMATE_MAP, "route.estimate")?;
+        let mut score = score;
+        let estimate_lengths = match (&route, &mut score.estimate) {
+            (Some(r), Some(e)) => {
+                let path = work.join(ESTIMATE_NETS);
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("route.estimate wrote no {}", path.display()))?;
+                let (ours, layers) =
+                    parse_our_nets(&text).with_context(|| path.display().to_string())?;
+                e.layer_grid_um = layers;
+                if or_map.is_some() {
+                    let read = |f: &str| {
+                        let path = work.join(f);
+                        std::fs::read_to_string(&path)
+                            .with_context(|| format!("OpenROAD wrote no {}", path.display()))
+                    };
+                    let or_nets =
+                        parse_openroad_nets(&read(OPENROAD_WIRE)?, &read(OPENROAD_DETOUR)?)
+                            .with_context(|| p.name.clone())?;
+                    Some(
+                        compare_lengths(&ours, &or_nets, r.tile_um)
+                            .with_context(|| p.name.clone())?,
+                    )
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         rows.push(Row {
             name: p.name.clone(),
             def: def.display().to_string(),
@@ -1783,6 +2125,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             agreement,
             congestion,
             estimate_congestion,
+            estimate_lengths,
         });
     }
     let results = Results {
@@ -2327,6 +2670,7 @@ dont_use = []
                 agreement,
                 congestion: None,
                 estimate_congestion: None,
+                estimate_lengths: None,
             }],
         }
     }
@@ -2475,6 +2819,7 @@ dont_use = []
             },
             out: "/w/or.tsv".into(),
             wire: "/w/wire.txt".into(),
+            detour: "/w/detour.txt".into(),
         };
         let t = openroad_script(
             &files,
@@ -2497,6 +2842,8 @@ dont_use = []
             "global_route -allow_congestion\n",
             "puts \"SC_GRT_MS [expr {[clock milliseconds] - $sc_t0}]\"\n",
             "report_wire_length -net * -global_route -file {/w/wire.txt}\n",
+            "report_wire_length -global_route -summary\n",
+            "report_net_detours -net * -file {/w/detour.txt}\n",
             "findLayer met1] getRoutingLevel",
             "findLayer met5] getRoutingLevel",
             "set sc_f [open {/w/or.tsv} w]",
@@ -2602,6 +2949,8 @@ dont_use = []
             ("route.estimate.overflow_gcells", 2.0),
             ("route.estimate.peak_utilisation", 1.2),
             ("route.estimate.top_1", 0.9),
+            ("route.estimate.runs", 12.0),
+            ("route.estimate.run_wirelength_um", 782.8),
         ];
         let rows: Vec<crate::place::ispd::Row> = names
             .iter()
@@ -2622,8 +2971,91 @@ dont_use = []
             (e.overflow_um, e.peak_utilisation, e.utilisation_top_1),
             (2.5, 1.2, 0.9)
         );
+        assert_eq!((e.runs, e.run_wirelength_um), (Some(12), Some(782.8)));
         let err = estimated_of(&rows[1..]).unwrap_err().to_string();
         assert!(err.contains("`route.estimate.wirelength_um`"), "{err}");
+    }
+
+    /// The length per layer comes from the summary table in the log; the table ends at the
+    /// first line that is not a row.
+    #[test]
+    fn the_layer_lengths_come_from_the_summary_table() {
+        let log = "x\n[INFO GRT-0278] Global route wire length by layer:\n\
+            Layer    Wire length  Percentage\n\
+            --------------------------------\n\
+            met1    174466.50um    44%\n\
+            met2      100.00um     0%\n\
+            --------------------------------\n\
+            [INFO GRT-0237] Net a global route wire length: 6.90um\n\
+            met9 1.00um 5%\n";
+        assert_eq!(
+            parse_grt_layers(log),
+            vec![("met1".to_owned(), 174_466.5), ("met2".to_owned(), 100.0)]
+        );
+        assert_eq!(parse_grt_layers("nothing\n"), Vec::new());
+    }
+
+    /// The per-net files of both sides are matched by the name without escapes: a net only
+    /// one side routes is counted, a net without a detour line and with a length has no
+    /// length between `GCell` centres, and the `OpenROAD` runs are the reported length less
+    /// that, over the `GCell` side.
+    #[test]
+    fn net_lengths_are_matched_by_name_and_compared() {
+        let wire = "tool net total_wl #pins \n\
+            grt: a\\[0\\] 27.6 2\ngrt: b 0 2\ngrt: c 20.7 3\ngrt: d 6.9 2\n";
+        let detour = "grt_detour: a\\[0\\] 13.8 13.8 0 1\ngrt_detour: c 6.9 6.9 0 1\n";
+        let or = parse_openroad_nets(wire, detour).unwrap();
+        assert_eq!(
+            or["a[0]"],
+            OrNet {
+                reported_um: 27.6,
+                grid_um: Some(13.8)
+            }
+        );
+        assert_eq!((or["b"].grid_um, or["d"].grid_um), (Some(0.0), None));
+        let ours = "# lengths in DBU at 1000 per um; grid cell side 6900 DBU\n\
+            net\tpins\tedges\tlength\tgrid_length\truns\tvias\tmet1\tmet2\n\
+            a[0]\t2\t1\t14000\t13800\t2\t3\t6900\t6900\n\
+            c\t3\t2\t8000\t6900\t1\t2\t6900\t0\n\
+            e\t2\t1\t7000\t6900\t1\t1\t6900\t0\n";
+        let (nets, layers) = parse_our_nets(ours).unwrap();
+        assert_eq!(
+            layers,
+            vec![("met1".to_owned(), 20.7), ("met2".to_owned(), 6.9)]
+        );
+        assert_eq!(
+            nets["a[0]"],
+            OurNet {
+                grid_um: 13.8,
+                run_um: 27.6,
+                runs: 2
+            }
+        );
+        let l = compare_lengths(&nets, &or, 6.9).unwrap();
+        assert_eq!(
+            (l.nets, l.ours_only, l.openroad_only, l.grid_nets),
+            (2, 1, 1, 2)
+        );
+        assert_eq!((l.ours_runs, l.openroad_runs), (3, 4));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(
+            near(l.ours_grid_um, 20.7) && near(l.openroad_grid_um, 20.7),
+            "{l:?}"
+        );
+        assert!(
+            near(l.ours_run_um, 41.4) && near(l.openroad_um, 48.3),
+            "{l:?}"
+        );
+        assert!(
+            near(l.grid_spearman, 1.0) && near(l.run_spearman, 1.0),
+            "{l:?}"
+        );
+        // A short line, a bad number and a file without its header are errors.
+        assert!(parse_openroad_nets("h\ngrt: a 1\n", "").is_err());
+        assert!(parse_openroad_nets("h\n", "grt_detour: a 1 x 0 1\n").is_err());
+        assert!(parse_our_nets("net\tpins\n").is_err());
+        let short = ours.replace("\t6900\t0\ne", "\ne");
+        assert!(parse_our_nets(&short).is_err());
     }
 
     /// The routing numbers come from the metrics of the two steps; a missing one is named.

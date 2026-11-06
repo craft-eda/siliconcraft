@@ -82,6 +82,8 @@ fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
     assert_eq!(t.length, vec![400, 400]);
     // GCell centres (50, 50) to (250, 250): 400 per net.
     assert_eq!(t.grid_length, 800);
+    // Two runs per L.
+    assert_eq!(t.runs, 4);
     assert_eq!((t.vias, t.edges, t.routed), (8, 2, 2));
     // One net alone fills the one track exactly: no overflow, nothing to rip up.
     let one = full(&g, &Nets(vec![view.0[0].clone()]), WINDOW);

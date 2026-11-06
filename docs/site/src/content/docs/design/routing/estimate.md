@@ -15,7 +15,7 @@ What is built (`sc-route`, the command `route.estimate` in `sc-app`) and what is
 | Topology | Built: `TopologySource` with the trees of `sc-steiner` (FLUTE up to `timing.pd_degree` pins, Prim-Dijkstra above, the timer's trees). Not built: the criticality split and `given` |
 | Pattern routing and layers | Built: `LayerAssign` with the dynamic program over L, straight and local edges in the first pass and L and Z in the rip-up pass, via stacks at nodes and pins, `CostModel` with an integer table |
 | Engine | Built: `PlacedView`, `GlobalRouter::reroute(view, dirty, mode)` with the exact replay in `estimate` mode, batches of disjoint boxes |
-| Outputs | Built: demand per GCell and layer, overflow, utilisation and its highest shares, wire length per layer, the length between GCell centres, vias, the map file. Not built: ACE over 3D edges, RC statistics, the RUDY map inside the command (it is `place.rudy`), the feature dump |
+| Outputs | Built: demand per GCell and layer, overflow, utilisation and its highest shares, wire length per layer, the length between GCell centres, the straight runs and the length with one GCell side per run, vias, the map file and the net file. Not built: ACE over 3D edges, RC statistics, the RUDY map inside the command (it is `place.rudy`), the feature dump |
 | Timing and synthesis | Not built: `RcModel`, `NetWireSource` `groute`, `WireModel` `route`, `CriticalityProvider`, `CongestionEstimator` |
 
 ```mermaid
@@ -72,7 +72,7 @@ Trees come from a `TopologySource` trait with three implementations: FLUTE [@flu
 - a tree edge whose two ends map to one GCell is a local edge: it puts no demand on wire edges, takes the local layer rule (see RC below), and its via stack to the neighbouring legs is counted in the DP at that node;
 - pins in one GCell share that GCell for demand, but each keeps its own node and stub in the RC tree.
 
-The topology is a pure function of the pin positions, the topology kind and the knobs. Today every net takes the trees of the timer's `steiner` wire model with the knobs `timing.pd_degree` and `timing.pd_alpha`, and the router keeps the tree (see [engine API](#engine-api-and-incremental-update)). Evidence: the timer already builds Prim-Dijkstra trees on placed Ibex with measured `pd_degree` and `pd_alpha`; one code path in `sc-steiner` serves both. Revisit when: trees on snapped GCell points (CUGR's form [@cugr20]) give better congestion correlation; congestion then uses snapped trees and RC keeps the DBU tree, at the cost of two trees per net. Revisit the Prim-Dijkstra threshold when: Prim-Dijkstra on critical nets does not improve slack correlation against OpenROAD's routed timing.
+The topology is a pure function of the pin positions, the topology kind and the knobs. Today every net takes the trees of the timer's `steiner` wire model with the knobs `timing.pd_degree` and `timing.pd_alpha`, and the router keeps the tree (see [engine API](#engine-api-and-incremental-update)). Evidence: the timer already builds Prim-Dijkstra trees on placed Ibex with measured `pd_degree` and `pd_alpha`; one code path in `sc-steiner` serves both. Against OpenROAD's global route the tree rule is the largest part of the length difference that remains (see [tree rule](#the-tree-rule)): the timer's Prim-Dijkstra trees above 11 pins make nets of 31 pins and more 7 to 9 % longer than OpenROAD's, and the total 1.0 to 3.7 %; the shortest trees and OpenROAD's own rule change the congestion map by at most 0.01 in rank correlation, so the timer's trees stay. Revisit when: trees on snapped GCell points (CUGR's form [@cugr20]) give better congestion correlation; congestion then uses snapped trees and RC keeps the DBU tree, at the cost of two trees per net. Revisit the Prim-Dijkstra threshold when: Prim-Dijkstra on critical nets does not improve slack correlation against OpenROAD's routed timing.
 
 ## Layer assignment
 
@@ -165,11 +165,11 @@ The `route` wire model of the synthesis provider is: the trial placement overlay
 
 ## Outputs and the congestion map
 
-`Estimate` and the result of `route.estimate` are to hold the list below; today `route.estimate` gives per layer the wire length, the demand, the free track length and the overflow, and on the layers summed the overflow, the peak utilisation and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one, the total wire length, the length between GCell centres and the vias, and the map file (`map_out`):
+`Estimate` and the result of `route.estimate` are to hold the list below; today `route.estimate` gives per layer the wire length, the demand, the free track length and the overflow, and on the layers summed the overflow, the peak utilisation and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one, the total wire length, the length between GCell centres, the straight runs, the length with one GCell side per run and the vias, the map file (`map_out`) and the net file (`nets_out`: per net the pins, tree edges, wire length, length between GCell centres, runs, vias and the length between GCell centres per layer):
 
 - per layer and GCell, demand and capacity (fixed point), and their 2D sum;
 - total and maximum overflow, the overflowed edge count, and ACE(0.5, 1, 2, 5) [@glare12];
-- per net, layer lengths (DBU) and the via count, derived from the route records;
+- per net, layer lengths (DBU), the length between GCell centres, the straight runs and the via count, derived from the route records;
 - on request, per-layer and per-length-bin R and C statistics, the RUDY map, and a feature dump (`route.estimate --features`: per GCell RUDY, pin density, pattern demand and blockage; per net features) as training input for learned estimators.
 
 The command keeps all of this in memory; `route.global` stores its result in `groute`. Placement reads the demand and capacity grid aligned to the GCell grid, plus RUDY.
@@ -209,7 +209,7 @@ Work is O(P log P) for topology plus O(E L^2) for the DP (P pins, E tree edges, 
 
 ## The resource is the GCell on a layer
 
-The capacity is the free track length of a GCell on a layer, as `CapacityMap` counts it ([grid and capacity](/design/routing/grid-and-capacity/)): CUGR's tracks per GCell [@cugr20]. A wire on a layer runs along the layer's tracks and puts its length inside each GCell it crosses into that GCell's demand, exact in DBU, so the demand of a route is its wire length and compares with the free track length directly, and the 2D sum compares with OpenROAD's usage per GCell without a conversion. Demand is a 32-bit count of DBU per GCell and layer (`RTE0005` beyond it).
+The capacity is the free track length of a GCell on a layer, as `CapacityMap` counts it ([grid and capacity](/design/routing/grid-and-capacity/)): CUGR's tracks per GCell [@cugr20]. A wire on a layer runs along the layer's tracks and puts its length inside each GCell it crosses into that GCell's demand, exact in DBU, so the demand of a route is its wire length and compares with the free track length directly, and the 2D sum compares with OpenROAD's usage per GCell without a conversion. The legs of a net are merged per layer and row or column before they become demand: wire that two tree edges of one net share (two L shapes from one node that leave along one row) is one wire and is demand once, as a router lays it once and as OpenROAD's route keeps each GCell step of a net once [@openroad-grt-code]. Demand is a 32-bit count of DBU per GCell and layer (`RTE0005` beyond it).
 
 **Decision: demand per GCell, not per edge between two GCells.** Our own choice. Evidence: one map serves the overflow of `place.congestion`, the estimate and the comparison with OpenROAD per GCell; an edge resource would need a second capacity model. Revisit when: the maze of the global router needs edge costs that a GCell resource cannot give (the edge between two GCells half in each is the form to compare).
 
@@ -227,7 +227,7 @@ The cost model is the `CostModel` trait; its first implementation has the logist
 | `route.estimate.z` | on | the rip-up pass needs a third choice per tree edge |
 | `route.estimate.coarsen` | 1 | the coarsening experiment |
 
-Pins sit on the lowest routing layer of the library (`li1` on sky130), with the note `RTE0007`: the pin layer of each master pin is not read. The stack from there to the first wire is in the cost and in the via count.
+Pins sit on the lowest routing layer of the library (`li1` on sky130), with the note `RTE0007`: the pin layer of each master pin is not read. The stack from there to the first wire is in the cost and in the via count. On sky130 hd the cell pins are on `li1`, and OpenROAD connects them there too (a pin below the lowest routing layer keeps its layer, and its stack up to `met1` is in its via count), so the rule moves no wire; the I/O pins of the DEF on `met2` get one or two vias too many and no length.
 
 ## Crates
 
@@ -235,47 +235,130 @@ No crate was taken. Checked on crates.io on 2026-11-06: `libreda-pnr` 0.0.4 hold
 
 ## Evidence
 
-**Against OpenROAD's global route.** `cargo xtask bench place-eval --check-openroad` on the three serial_link sky130 placements of [placement scoring](/benchmarks/place-eval-method/): our flow (`placed.def` of `bench corpus pnr`), and the reference flow without and with repair (`bench ref-pnr`). GCells of 6.9 um over `met1` to `met5` on both sides; OpenROAD runs `global_route` with the platform setup [@orfs-sky130hd-fastroute], which derates every layer by 0.2 (not set to 0 here, recorded). Rank correlation is Spearman's over the GCells of the utilisation (ours: demand over free track length, summed over the layers; OpenROAD: usage over capacity); hotspots are the 5 % of the GCells with the highest utilisation on each side, and the share is the part of OpenROAD's that are ours (precision and recall at equal count). No placement overflows in OpenROAD, so the rank correlation of the overflow is not defined. Lengths in um; ours between GCell centres is the measure of a router that keeps GCell coordinates only. Times are the wall time of the step (`live.jsonl`) and of `global_route` in the OpenROAD script, at 8 threads, load average 41 to 44 on a 28-core host (other jobs).
+### Congestion map against OpenROAD
 
-| Placement | RUDY rho | Estimate rho | RUDY hotspots | Estimate hotspots | Our wire length | Ours between GCell centres | OpenROAD wire length | Nets ripped up | Estimate time | `place.congestion` time | OpenROAD `global_route` time |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Our flow | 0.810 | 0.817 | 0.403 | 0.396 | 399 651 | 399 660 | 579 262 | 753 | 44 ms | 7 ms | 636 ms |
-| ORFS without repair | 0.617 | 0.706 | 0.269 | 0.350 | 307 022 | 303 455 | 470 359 | 203 | 43 ms | 9 ms | 773 ms |
-| ORFS with repair | 0.647 | 0.730 | 0.262 | 0.404 | 320 499 | 316 565 | 488 755 | 252 | 39 ms | 11 ms | 488 ms |
+`cargo xtask bench place-eval --check-openroad` on the three serial_link sky130 placements of [placement scoring](/benchmarks/place-eval-method/): our flow (`placed.def` of `bench corpus pnr`), and the reference flow without and with repair (`bench ref-pnr`). GCells of 6.9 um over `met1` to `met5` on both sides; OpenROAD runs `global_route` with the platform setup [@orfs-sky130hd-fastroute], which derates every layer by 0.2 (not set to 0 here, recorded). Rank correlation is Spearman's over the GCells of the utilisation (ours: demand over free track length, summed over the layers; OpenROAD: usage over capacity); hotspots are the 5 % of the GCells with the highest utilisation on each side, and the share is the part of OpenROAD's that are ours (precision and recall at equal count). No placement overflows in OpenROAD, so the rank correlation of the overflow is not defined. Times are the wall time of the step (`live.jsonl`) and of `global_route` in the OpenROAD script, at 8 threads, load average 70 to 83 on a 28-core host (other jobs), so they are an upper bound.
 
-The estimate ranks the GCells closer to OpenROAD's global route than RUDY on the two reference placements (0.706 and 0.730 against 0.617 and 0.647) and shares more of its hotspots (0.350 and 0.404 against 0.269 and 0.262); on our own placement both are at 0.81 to 0.82. It takes 39 to 44 ms where `global_route` takes 488 to 773 ms. OpenROAD's per-net global route length (`report_wire_length -net * -global_route`) is 1.45 to 1.55 times ours between GCell centres; the reason is not established (our trees are the timer's Steiner trees and our routes have no detour beyond a Z), so the totals are recorded, not gated. Our own overflow is in GCells on `met1` and `met2`, where the via cost keeps most wire (on our placement 161 000 um on `met1`, 155 000 um on `met2`, 25 000 um above them), and on `met4` GCells that the power straps block; OpenROAD spreads over the layers.
+| Placement | RUDY rho | Estimate rho | RUDY hotspots | Estimate hotspots | Nets ripped up | Estimate time | `place.congestion` time | OpenROAD `global_route` time |
+|---|---|---|---|---|---|---|---|---|
+| Our flow | 0.810 | 0.817 | 0.403 | 0.388 | 752 | 152 ms | 67 ms | 1 488 ms |
+| ORFS without repair | 0.617 | 0.705 | 0.269 | 0.350 | 202 | 248 ms | 66 ms | 1 462 ms |
+| ORFS with repair | 0.647 | 0.729 | 0.262 | 0.404 | 244 | 53 ms | 13 ms | 1 069 ms |
 
-**Knob sweep** (the same three placements, `bench place-eval` inputs, `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` with one knob changed, rank correlation and hotspot share against the OpenROAD maps above):
+The estimate ranks the GCells closer to OpenROAD's global route than RUDY on the two reference placements (0.705 and 0.729 against 0.617 and 0.647) and shares more of its hotspots (0.350 and 0.404 against 0.269 and 0.262); on our own placement both are at 0.81 to 0.82.
+
+### Wirelength against OpenROAD
+
+**What OpenROAD's length counts.** From the source of the pinned commit [@openroad-grt-code]: the route of a net is one segment per GCell step between GCell centres, each step kept once per net. Consecutive segments of one layer and one row or column join into a straight run where no third segment, via or pin meets their shared point. `report_wire_length -net * -global_route` reports per net the sum over its runs of the run's length between GCell centres plus one GCell side (6.9 um); vias add nothing, and a net with all its pins in one GCell has length 0. The total that `global_route` prints is the same sum. `report_wire_length -global_route -summary` sums the length between GCell centres per layer without the side, and `report_net_detours` gives per net the length between GCell centres of its first tree and of its final route. The harness runs all three.
+
+**Decision: report both lengths, compare like with like.** The length between GCell centres is the router's own geometry and the measure of the estimate: `route.estimate.grid_wirelength_um`, per net in the net file, against OpenROAD's length between GCell centres. One GCell side per run is OpenROAD's reporting convention, a guide's half GCell at both ends of every run; `route.estimate.runs` and `route.estimate.run_wirelength_um` give it, so OpenROAD's reported total is matched too. The wire length in DBU (`route.estimate.wirelength_um`, Rule P) is a third measure, from pin to pin. Evidence: the table below; one GCell side per run is 32 to 38 % of OpenROAD's reported length. Revisit when: our own global router reports its length; it then reports between GCell centres, and the run count if a comparison needs it.
+
+The decomposition, in um, on the placements above (OpenROAD's numbers from the files the harness writes):
+
+| | Our flow | ORFS without repair | ORFS with repair |
+|---|---|---|---|
+| OpenROAD, reported | 579 262 | 470 359 | 488 755 |
+| its straight runs | 27 081 | 26 079 | 26 664 |
+| one GCell side per run | 186 859 | 179 945 | 183 982 |
+| OpenROAD, between GCell centres | 392 403 | 290 414 | 304 773 |
+| its first trees, between GCell centres | 390 354 | 291 014 | 305 456 |
+| its detours (final route less first tree) | +2 049 | -600 | -683 |
+| ours, summed over tree edges between GCell centres | 399 660 | 303 455 | 316 565 |
+| wire that two tree edges of a net share, counted once | -3 290 | -2 318 | -2 325 |
+| ours, between GCell centres | 396 370 | 301 137 | 314 240 |
+| ours against OpenROAD, between GCell centres | +1.0 % | +3.7 % | +3.1 % |
+| our straight runs | 27 157 | 26 453 | 26 918 |
+| ours with one GCell side per run | 583 753 | 483 662 | 499 974 |
+| ours against OpenROAD, reported | +0.8 % | +2.8 % | +2.3 % |
+| per-net rank correlation, between GCell centres (nets) | 0.970 (12 912) | 0.966 (12 241) | 0.968 (12 428) |
+| per-net rank correlation, reported | 0.969 | 0.965 | 0.967 |
+
+OpenROAD's reported length is 1.46 to 1.54 times our DBU wire length (398 036, 305 847 and 319 258 um), two conventions: most of the difference is the GCell side per run (186 859 um of OpenROAD's 579 262 um on our flow).
+
+**Decision: the length between GCell centres agrees with OpenROAD's global route within 5 % per design and the per-net rank correlation is at least 0.95.** Measured: +1.0 to +3.7 % and 0.966 to 0.970 on the three placements. The part that remains is in the tree rule and the pin's GCell, by pin count (ours over OpenROAD between GCell centres, and the per-net rank correlation):
+
+| Pins | Our flow nets | Our flow | ORFS without repair | ORFS with repair |
+|---|---|---|---|---|
+| 2 | 8 850 | 0.980, 0.945 | 0.983, 0.939 | 0.983, 0.939 |
+| 3 | 2 053 | 1.016, 0.980 | 0.994, 0.988 | 0.997, 0.987 |
+| 4 to 5 | 1 277 | 1.005, 0.981 | 1.000, 0.982 | 1.001, 0.981 |
+| 6 to 10 | 251 | 0.933, 0.992 | 0.986, 0.998 | 0.992, 0.998 |
+| 11 to 30 | 313 | 1.049, 0.980 | 1.029, 0.987 | 1.032, 0.986 |
+| 31 and more | 168 | 1.092, 0.976 | 1.086, 0.983 | 1.074, 0.988 |
+
+- **Two-pin nets**, 1.7 to 2 % shorter, rank correlation 0.94: OpenROAD's detours (its two-pin routes are 2.5 % longer than its first trees on our flow: 120 598 against 117 659 um; ours 118 160) and the GCell of a pin: we take the GCell of the pin's point (the centre of its shapes), OpenROAD the GCell that most of the pin's shapes fall in [@openroad-grt-code]. 182 nets are local for us and routed for OpenROAD, 217 the other way round (our flow).
+- **Six to ten pins on our flow**, 6.7 % shorter: OpenROAD builds every tree with Prim-Dijkstra at a radius weight of 0.3, its default, and falls back to FLUTE only when that fails [@openroad-stt-code; @pd18]. On nets that end in several I/O pins at the die edge the radius term makes long trees: `axi_in_rsp_o[58]` (6 pins) is 772.8 um for us and 1 041.9 um in OpenROAD's first tree.
+- **31 pins and more**, 7 to 9 % longer: the timer's trees, Prim-Dijkstra at 0.45 above 11 pins on the DBU points, against OpenROAD's 0.3 on GCell centres, where the pins of one GCell are one point.
+
+#### The tree rule
+
+The same placements with other tree rules (length between GCell centres in um, ours over OpenROAD on nets of 31 pins and more, the map's rank correlation and hotspot share as above):
+
+| Rule | Between GCell centres | 31 pins and more | Map rho | Hotspots |
+|---|---|---|---|---|
+| The timer's trees: FLUTE up to 11 pins, Prim-Dijkstra at 0.45 above | 396 370, 301 137, 314 240 | 1.092, 1.086, 1.074 | 0.817, 0.705, 0.729 | 0.388, 0.350, 0.404 |
+| FLUTE for every net | 386 432, 288 751, 301 689 | 1.009, 1.002, 0.991 | 0.814, 0.695, 0.723 | 0.378, 0.346, 0.388 |
+| FLUTE up to 11 pins, Prim-Dijkstra at 0 above | 386 343, 287 896, 301 385 | 1.003, 0.995, 0.988 | 0.808, 0.708, 0.722 | 0.349, 0.369, 0.423 |
+| Prim-Dijkstra at 0.3 for every net (OpenROAD's rule) | 397 274, 296 058, 308 554 | 1.057, 1.049, 1.035 | 0.820, 0.703, 0.733 | 0.381, 0.365, 0.404 |
+
+The per-net rank correlation is 0.970, 0.966 and 0.968 under every rule. FLUTE for every net costs 0.14 s more CPU on our flow (the process 0.49 against 0.35 s; its net breaking on the nets of 1 308 and 1 856 pins). **Decision: the estimate keeps the timer's trees.** Evidence: every rule is within the 5 % margin (the shorter rules 0.3 to 1.5 % under OpenROAD, its own rule 1.2 to 1.9 % over, the timer's trees 1.0 to 3.7 % over), and the map moves by at most 0.01 in rank correlation and 0.039 in hotspot share, both ways; one tree per net serves the timer's `steiner` model and the estimate, so the two differ in layers and detours only. Revisit when: the criticality split is built (non-critical nets take the shortest trees then), or a design's length between GCell centres differs from OpenROAD's by more than 5 %.
+
+#### Layers
+
+Length between GCell centres per layer (`met1`, `met2`, `met3`, `met4`, `met5`; the share above `met2`):
+
+| Placement | OpenROAD, platform setup (0.2) | OpenROAD, no layer adjustment | Ours |
+|---|---|---|---|
+| Our flow | 174 260, 166 366, 39 185, 12 592, 0 (13.2 %) | 190 150, 171 431, 23 702, 4 989, 0 (7.3 %) | 190 000, 181 408, 12 824, 10 964, 1 173 (6.3 %) |
+| ORFS without repair | 141 153, 138 690, 3 988, 6 583, 0 (3.6 %) | 142 402, 143 009, 2 139, 2 305, 0 (1.5 %) | 141 050, 157 486, 738, 1 863, 0 (0.9 %) |
+| ORFS with repair | 144 900, 144 113, 5 720, 10 040, 0 (5.2 %) | 147 653, 151 269, 3 036, 2 739, 0 (1.9 %) | 146 515, 164 979, 821, 1 925, 0 (0.9 %) |
+
+The column without layer adjustment is the harness's OpenROAD script with `set_global_routing_layer_adjustment met1-met5 0` after the platform setup (reported totals 575 218, 468 275 and 486 967 um). OpenROAD's layer assignment costs a GCell step 1 and a via level 3 (2 at the ends of an edge) and takes a layer only where its edge between two GCells has capacity left [@openroad-grt-code], so it leaves `met1` and `met2` only where they are full; the 0.2 derating fills them earlier and doubles the share above `met2` on our flow. Without it OpenROAD keeps 93 % on `met1` and `met2` on our flow and 98 % on the reference placements; we keep 94 % and 99 %. Our cost knobs move little: `route.estimate.via_um = 0.5` gives 7.4 % above `met2` on our flow, `congestion_weight = 16` 7.2 %.
+
+Capacity per layer in um, OpenROAD's resource before derating (its edge tracks times the GCell side, from its routing resources report on the DEF alone) and ours (free track length):
+
+| Placement | `met1` | `met2` | `met3` | `met4` | `met5` |
+|---|---|---|---|---|---|
+| Our flow, OpenROAD | 631 930 | 573 404 | 384 827 | 286 447 | 77 066 |
+| Our flow, ours | 735 230 | 583 421 | 394 667 | 291 451 | 79 037 |
+| ORFS without repair, OpenROAD | 520 784 | 459 016 | 340 598 | 227 562 | 50 460 |
+| ORFS without repair, ours | 502 358 | 516 765 | 346 102 | 213 178 | 38 102 |
+
+The power straps on `met4` and `met5` take as much capacity on both sides (within 7 % on `met4`), so they do not explain the split. Our flow's DEF has no `TRACKS`; its tracks come from the floorplan's track rule on the LEF pitch and offset (`GRD0014`), and OpenROAD makes its own with the platform's `make_tracks.tcl`. The reference placements carry their own tracks. Vias on our flow: 71 485 levels against OpenROAD's 73 285. **Decision: the layer split is compared with OpenROAD at the platform setup and the derating is recorded, not copied into our cost.** Evidence: the table; with the derating removed the shares agree within 1 percentage point. Revisit when: the pin-access reserve or a capacity reduction per layer is measured (`route.access.reserve`), or the RC experiment shows that the layer of the wire changes the slack ranking.
+
+### Knob sweep
+
+The same three placements, `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` with one knob changed, rank correlation and hotspot share against the OpenROAD maps above:
 
 | Setting | Our flow | ORFS without repair | ORFS with repair |
 |---|---|---|---|
-| defaults | 0.817, 0.396 | 0.706, 0.350 | 0.730, 0.404 |
-| `via_um = 1` | 0.817, 0.385 | 0.706, 0.354 | 0.729, 0.412 |
-| `via_um = 0.5` | 0.818, 0.378 | 0.705, 0.350 | 0.731, 0.415 |
-| `congestion_weight = 16` | 0.820, 0.385 | 0.704, 0.358 | 0.729, 0.415 |
-| `z = false` | 0.823, 0.396 | 0.704, 0.350 | 0.731, 0.415 |
-| `slope = 0.25` | 0.824, 0.396 | 0.670, 0.350 | 0.692, 0.377 |
+| defaults | 0.817, 0.388 | 0.705, 0.350 | 0.729, 0.404 |
+| `via_um = 1` | 0.817, 0.385 | 0.706, 0.354 | 0.728, 0.415 |
+| `via_um = 0.5` | 0.818, 0.378 | 0.704, 0.354 | 0.730, 0.415 |
+| `congestion_weight = 16` | 0.819, 0.378 | 0.704, 0.358 | 0.728, 0.415 |
+| `z = false` | 0.823, 0.392 | 0.704, 0.350 | 0.730, 0.412 |
+| `slope = 0.25` | 0.823, 0.399 | 0.669, 0.350 | 0.691, 0.373 |
 
 No setting moves the 2D correlation by more than 0.01 except the lower slope, which costs 0.04 on the reference placements; the defaults stay `proposed`.
 
-**Cost at 1 and 8 threads.** One `sc run` of `lib.load`, `io.read_placed_def` and the step, five runs each interleaved, median, at a load average of 28 to 41 on the 28-core host. serial_link is our flow's placement (12 554 cells, 13 159 nets, 75 by 76 GCells), Ibex is `ibex.minimal` of `bench corpus pnr` (17 229 cells, 17 792 nets; 17 232 routed, 61 830 tree edges, 4 198 ripped up). `place.congestion` (RUDY and the capacity) is the step the estimate is compared with; the peak resident set is that of the whole process.
+### Cost at 1 and 8 threads
 
-| Design | Step | Threads | Step time | CPU (process) | Peak RSS |
-|---|---|---|---|---|---|
-| serial_link | `place.congestion` | 1 | 13 ms | 0.13 s | 68.1 MiB |
-| serial_link | `place.congestion` | 8 | 9 ms | 0.14 s | 68.0 MiB |
-| serial_link | `route.estimate` | 1 | 81 ms | 0.20 s | 73.4 MiB |
-| serial_link | `route.estimate` | 8 | 48 ms | 0.22 s | 75.3 MiB |
-| Ibex | `place.congestion` | 1 | 17 ms | 0.18 s | 83.6 MiB |
-| Ibex | `place.congestion` | 8 | 12 ms | 0.18 s | 83.9 MiB |
-| Ibex | `route.estimate` | 1 | 116 ms | 0.28 s | 84.1 MiB |
-| Ibex | `route.estimate` | 8 | 66 ms | 0.29 s | 84.0 MiB |
+One `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` on our flow's placement (12 554 cells, 13 159 nets, 75 by 76 GCells), seven runs each, interleaved with the build before shared pieces were counted once, median CPU time of the process, at a load average of 157 to 186 on the 28-core host (other jobs; the wall times are not comparable and are left out). The peak resident set is that of the whole process; it varies between two levels at 8 threads with the allocator, on both builds.
 
-The map files have the same bytes at 1 and 8 threads on the three placements. The speedup at 8 threads is 1.7 on these small designs: the step also builds the placement model and the capacity, and the rip-up pass of Ibex routes 4 198 nets in batches whose boxes overlap in the dense core. The serial parts are the batch formation (a scan of the window per batch) and the copy of `D1` into the current demand (one pass over the GCells and layers), both small next to routing the nets.
+| Build | Threads | CPU (process) | Peak RSS |
+|---|---|---|---|
+| shared pieces counted per tree edge | 1 | 0.35 s | 73.7 to 75.0 MiB |
+| shared pieces counted per tree edge | 8 | 0.36 s | 76.5 to 92.9 MiB |
+| this page | 1 | 0.35 s | 73.7 to 74.9 MiB |
+| this page | 8 | 0.38 s | 76.6 to 93.6 MiB |
 
-**Tests.** `sc-route` `tests/it/`: an L by hand (cost, record, demand per GCell, vias with the pin stacks, `an_l_costs_its_length_one_via_per_bend_and_the_pin_stacks`), the pin stack choosing the layer of a straight edge and the cross part on the lowest vertical layer, a local edge with no demand and its lengths, an L turning from a blocked GCell, a Z leaving when both L shapes are blocked (bend column, cost, demand by hand), the demand raising the cost of the rip-up pass, the program against brute force over every pattern and layer on 120 random cases (`the_program_finds_the_least_cost_of_every_pattern_and_layer`), the rip-up pass on two nets over one track by hand (and none at exactly full capacity), incremental reroutes against a full estimate after every move on 300 random nets, two move orders to one placement, batches against one net at a time, the estimate at 1, 2 and 8 threads, and the codes `RTE0004`, `RTE0006`, `RTE0008`. `sc-app` `tests/it/route_estimate.rs`: the 20-cell sky130 DEF (the note `RTE0007`, wire length against the half-perimeter, the map file and its sums, coarsening, `GRD0011` and `RTE0002`, the output and map at 1 and 8 threads).
+The map and net files have the same bytes at 1 and 8 threads on the three placements. Merging the legs of a net sorts its legs (at most 3 per tree edge), in the working memory of the task, so the cost is the net's own size. The serial parts are the batch formation (a scan of the window per batch) and the copy of `D1` into the current demand (one pass over the GCells and layers), both small next to routing the nets.
 
-Mutations that fail them: no pin stack in the program, no via at a bend, the whole GCell for every leg, the Z bend at an end column, the rip-up set from demand at or above capacity, an incremental call that keeps the old first-pass demand of a dirty net, an incremental call without the second-pass replay, and deferred nets that do not block later nets of a batch.
+### Tests
+
+`sc-route` `tests/it/`: an L by hand (cost, record, demand per GCell, vias with the pin stacks, `an_l_costs_its_length_one_via_per_bend_and_the_pin_stacks`), the pin stack choosing the layer of a straight edge and the cross part on the lowest vertical layer, a local edge with no demand and its lengths, an L turning from a blocked GCell, a Z leaving when both L shapes are blocked (bend column, cost, demand by hand), the demand raising the cost of the rip-up pass, the program against brute force over every pattern and layer on 120 random cases (`the_program_finds_the_least_cost_of_every_pattern_and_layer`), wire that two tree edges share counted once in the demand, the length and the length between GCell centres (`a_piece_two_tree_edges_share_counts_once`), runs split where a via of the net meets their layer and not at a Steiner point (`a_run_is_split_where_a_via_of_the_net_meets_its_layer`), the rip-up pass on two nets over one track by hand (and none at exactly full capacity, two runs per L), incremental reroutes against a full estimate after every move on 300 random nets, two move orders to one placement, batches against one net at a time, the estimate at 1, 2 and 8 threads, and the codes `RTE0004`, `RTE0006`, `RTE0008`. `sc-app` `tests/it/route_estimate.rs`: the 20-cell sky130 DEF (the note `RTE0007`, wire length against the half-perimeter, the map file and its sums, the net file and its sums against the output and the metrics, coarsening, `GRD0011` and `RTE0002`, the output, map and net file at 1 and 8 threads). `xtask-stack` `place_eval`: the per-layer summary of OpenROAD's log, the per-net files of both sides matched by name and compared by hand.
+
+Mutations that fail them: no pin stack in the program, no via at a bend, the whole GCell for every leg, the Z bend at an end column, the rip-up set from demand at or above capacity, an incremental call that keeps the old first-pass demand of a dirty net, an incremental call without the second-pass replay, deferred nets that do not block later nets of a batch, legs that are never merged, pieces between GCell centres that are never merged, runs that are never split, and OpenROAD runs counted from the reported length alone.
 
 ## Open defaults and the experiments that set them
 

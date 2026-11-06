@@ -5,8 +5,8 @@ use sc_core::geom::Rect;
 use sc_route::cost::LogisticCost;
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::pattern::{
-    DpCtx, EdgeRec, L_HV, L_VH, LOCAL, LayerAssign, PatternDp, STRAIGHT, Scratch, Z_HVH, Z_VHV,
-    add_lengths, for_demand, net_vias, route_cost,
+    DpCtx, EdgeRec, L_HV, L_VH, LOCAL, LayerAssign, LengthWork, NetLengths, PatternDp, STRAIGHT,
+    Scratch, Z_HVH, Z_VHV, add_lengths, for_demand, net_lengths, net_vias, route_cost,
 };
 
 use crate::common::{Owned, ctx, flat_cost, grid, pt};
@@ -40,7 +40,9 @@ fn an_l_costs_its_length_one_via_per_bend_and_the_pin_stacks() {
     // The demand: layer 0 along row 0 from x 50 to 250, layer 1 along column 2 from y 50 to
     // 250, split at the GCell edges.
     let mut d = Vec::new();
-    for_demand(&g, &net.tree(), &recs, |l, t, len| d.push((l, t, len)));
+    for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |l, t, len| {
+        d.push((l, t, len));
+    });
     assert_eq!(
         d,
         vec![
@@ -96,7 +98,7 @@ fn a_local_edge_has_no_demand_and_its_wire_on_the_lowest_layers() {
     // Pins on layer 0, the edge on layer 0: no via, no grid wire.
     assert_eq!(total, 0);
     let mut d = 0;
-    for_demand(&g, &net.tree(), &recs, |_, _, _| d += 1);
+    for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |_, _, _| d += 1);
     assert_eq!(d, 0);
     let mut len = vec![0; 2];
     add_lengths(
@@ -146,21 +148,23 @@ fn a_z_leaves_when_both_ls_are_blocked() {
     // 300 + 200 DBU of wire, vias 1 + 1 + 1 + 1.
     assert_eq!(total, 256 * (500 + 4 * 10));
     assert_eq!(route_cost(&c, &net.tree(), &recs), total);
-    // The demand of the Z: row 0 from 50 to 150, column 1 from 50 to 250, row 2 from 150 to
-    // 350.
+    // The demand of the Z, by layer and line: row 0 from 50 to 150, row 2 from 150 to 350,
+    // column 1 from 50 to 250.
     let mut d = Vec::new();
-    for_demand(&g, &net.tree(), &recs, |l, t, len| d.push((l, t, len)));
+    for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |l, t, len| {
+        d.push((l, t, len));
+    });
     assert_eq!(
         d,
         vec![
             (0, 0, 50),
             (0, 1, 50),
-            (1, 1, 50),
-            (1, 5, 100),
-            (1, 9, 50),
             (0, 9, 50),
             (0, 10, 100),
-            (0, 11, 50)
+            (0, 11, 50),
+            (1, 1, 50),
+            (1, 5, 100),
+            (1, 9, 50)
         ]
     );
 }
@@ -332,4 +336,102 @@ fn the_program_finds_the_least_cost_of_every_pattern_and_layer() {
         assert_eq!(route_cost(&c, &net.tree(), &recs), total, "case {case}");
         assert_eq!(total, brute(&c, &net), "case {case}: {recs:?}");
     }
+}
+
+/// The lengths of a net with records `recs`.
+fn lengths(g: &RouteGrid, net: &Owned, recs: &[EdgeRec], pin_layer: i32) -> NetLengths {
+    let mut l = NetLengths::default();
+    net_lengths(
+        g,
+        &net.tree(),
+        recs,
+        pin_layer,
+        &mut l,
+        &mut LengthWork::default(),
+    );
+    l
+}
+
+/// Two tree edges from (50, 50): an L to (250, 250) along row 0 then up column 2, and a
+/// straight edge to (250, 30) along row 0. Both run on layer 0 over row 0 from x 50 to 250:
+/// that wire is one wire, in the demand, the length and the length between `GCell` centres.
+#[test]
+fn a_piece_two_tree_edges_share_counts_once() {
+    let g = grid(3, 3, 2, &[]);
+    let net = Owned::new(
+        &g,
+        vec![pt(50, 50), pt(250, 250), pt(250, 30)],
+        vec![[0, 1], [0, 2]],
+        3,
+    );
+    let recs = vec![rec(L_HV, [0, 1, 1], 0), rec(STRAIGHT, [0, 0, 0], 0)];
+    let mut d = Vec::new();
+    for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |l, t, len| {
+        d.push((l, t, len));
+    });
+    assert_eq!(
+        d,
+        vec![
+            (0, 0, 50),
+            (0, 1, 100),
+            (0, 2, 50),
+            (1, 2, 50),
+            (1, 5, 100),
+            (1, 8, 50)
+        ]
+    );
+    let l = lengths(&g, &net, &recs, -1);
+    // Layer 0: row 0 once (200); the cross part of the straight edge inside GCell (2, 0), 20
+    // on the lowest vertical layer, with the column (200).
+    assert_eq!(l.length, vec![200, 220]);
+    // Between GCell centres: row 0 from column 0 to 2, column 2 from row 0 to 2.
+    assert_eq!(l.grid, vec![200, 200]);
+    assert_eq!(l.grid_length(), 400);
+    // Row 0 ends at the bend and at the pin of node 2: no via inside it. One run per layer.
+    assert_eq!(l.runs, 2);
+    // Stacks: node 0 from -1 to 0 (1), node 1 from -1 to 1 (2), node 2 from -1 to 0 (1); the
+    // bend 1.
+    assert_eq!(l.vias, 5);
+    // The tree edges one by one count row 0 twice.
+    let mut sum = vec![0; 2];
+    for (e, r) in net.edges.iter().zip(&recs) {
+        let (p, q) = (e[0] as usize, e[1] as usize);
+        add_lengths(
+            &g,
+            r,
+            (net.nodes[p], net.cells[p]),
+            (net.nodes[q], net.cells[q]),
+            &mut sum,
+        );
+    }
+    assert_eq!(sum, vec![400, 220]);
+}
+
+/// A chain from column 0 to column 4 on layer 0 through a middle node in column 2. With a pin
+/// there, its stack meets layer 0 inside the run and splits it; through a Steiner point no
+/// via meets the layer and the run is one.
+#[test]
+fn a_run_is_split_where_a_via_of_the_net_meets_its_layer() {
+    let g = grid(5, 1, 2, &[]);
+    let recs = vec![rec(STRAIGHT, [0, 0, 0], 0), rec(STRAIGHT, [0, 0, 0], 0)];
+    let nodes = vec![pt(50, 50), pt(450, 50), pt(250, 50)];
+    let pin_in_middle = Owned::new(&g, nodes.clone(), vec![[0, 2], [2, 1]], 3);
+    let l = lengths(&g, &pin_in_middle, &recs, -1);
+    assert_eq!((l.grid_length(), l.runs, l.vias), (400, 2, 3));
+    let steiner = Owned::new(&g, nodes, vec![[0, 2], [2, 1]], 2);
+    let l = lengths(&g, &steiner, &recs, -1);
+    assert_eq!((l.grid_length(), l.runs, l.vias), (400, 1, 2));
+    // A Z from (50, 50) to (450, 250) on a 5 by 3 grid with its middle in column 2: three
+    // runs, and the bend vias do not split them (they sit at the ends).
+    let g = grid(5, 3, 2, &[]);
+    let z = Owned::new(&g, vec![pt(50, 50), pt(450, 250)], vec![[0, 1]], 2);
+    let l = lengths(&g, &z, &[rec(Z_HVH, [0, 1, 0], 2)], -1);
+    assert_eq!(l.grid, vec![400, 200]);
+    assert_eq!(l.runs, 3);
+    // A pin stack that reaches a layer above a run does not split a run on another layer:
+    // pins on layer 0 and an L on layers 0 and 1, the stack at node 0 is empty.
+    let g = grid(3, 3, 2, &[]);
+    let net = Owned::new(&g, vec![pt(50, 50), pt(250, 250)], vec![[0, 1]], 2);
+    let l = lengths(&g, &net, &[rec(L_HV, [0, 1, 1], 0)], 0);
+    assert_eq!((l.runs, l.vias), (2, 2));
 }

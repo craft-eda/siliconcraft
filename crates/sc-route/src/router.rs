@@ -49,7 +49,7 @@ use crate::codes::{FULL_MODE, NET_COUNT};
 use crate::cost::CostModel;
 use crate::grid::{DemandMap, GIdx, RouteGrid};
 use crate::pattern::{
-    DpCtx, EdgeRec, LayerAssign, NetTree, Scratch, add_lengths, for_demand, net_vias,
+    DpCtx, EdgeRec, LayerAssign, LengthWork, NetLengths, NetTree, Scratch, for_demand, net_lengths,
 };
 use crate::topology::TopologySource;
 
@@ -176,12 +176,13 @@ impl Pass2 {
 /// The per-layer totals of the final routes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Totals {
-    /// Wire length per layer in DBU.
+    /// Wire length per layer in DBU ([`NetLengths::length`]).
     pub length: Vec<u64>,
-    /// The length between the `GCell` centres of the ends of every tree edge that leaves its
-    /// `GCell`, in DBU: the length of the routes measured on the grid, as a global router that
-    /// keeps `GCell` coordinates only reports it.
+    /// The length of the routes between `GCell` centres in DBU ([`NetLengths::grid`]): the
+    /// length a global router that keeps `GCell` coordinates only measures.
     pub grid_length: u64,
+    /// The straight runs of the routes on the grid ([`NetLengths::runs`]).
+    pub runs: u64,
     /// Via levels.
     pub vias: u64,
     /// Tree edges.
@@ -320,6 +321,7 @@ impl PatternRouter {
         let mut edges = Vec::new();
         let mut recs = Vec::new();
         let mut scratch = Scratch::default();
+        let mut legs = Vec::new();
         let lo = c * NET_GRAIN;
         for net in lo..((c + 1) * NET_GRAIN).min(self.nets) {
             if let Some(d) = dirty
@@ -348,7 +350,7 @@ impl PatternRouter {
                 pins: pins.len(),
             };
             self.p.assign.assign(&ctx, &t, &mut scratch, &mut recs);
-            for_demand(&self.p.grid, &t, &recs, |l, tile, len| {
+            for_demand(&self.p.grid, &t, &recs, &mut legs, |l, tile, len| {
                 self.d1.add(l, tile, len);
             });
             out.push(&tree.nodes, &edges, &recs, pins.len());
@@ -393,6 +395,14 @@ impl PatternRouter {
         self.with_first(net, &mut cells, |t, r1| f(t, second.unwrap_or(r1)))
     }
 
+    /// The lengths of the final route of `net` into `out` ([`net_lengths`]); `work` is working
+    /// memory.
+    pub fn net_lengths(&self, net: usize, out: &mut NetLengths, work: &mut LengthWork) {
+        self.with_route(net, |tree, recs| {
+            net_lengths(&self.p.grid, tree, recs, self.p.pin_layer, out, work);
+        });
+    }
+
     /// The nets of `R` with their keys, in routing order.
     fn find_ripped(&self) -> Result<Vec<(u32, Ripped)>, Diagnostic> {
         let cap = self.p.grid.cap();
@@ -406,11 +416,14 @@ impl PatternRouter {
         let parts = try_map(&ids, |_, &c| {
             let mut out = Vec::new();
             let mut cells = Vec::new();
+            let mut legs = Vec::new();
             for k in 0..self.chunks[c].pins.len() {
                 let net = c * NET_GRAIN + k;
                 self.with_first(net, &mut cells, |t, r| {
                     let mut hit = false;
-                    for_demand(&self.p.grid, t, r, |l, tile, _| hit |= over(l, tile));
+                    for_demand(&self.p.grid, t, r, &mut legs, |l, tile, _| {
+                        hit |= over(l, tile);
+                    });
                     if hit {
                         let mut lo = (GIdx::MAX, GIdx::MAX);
                         let mut hi = (0, 0);
@@ -526,6 +539,7 @@ impl PatternRouter {
             z: self.p.z,
         };
         let mut scratch = Scratch::default();
+        let mut legs = Vec::new();
         let mut cells = Vec::new();
         let mut recs = Vec::new();
         let mut all = Vec::new();
@@ -533,11 +547,11 @@ impl PatternRouter {
         for &k in grp {
             let net = ripped[k].0 as usize;
             self.with_first(net, &mut cells, |t, r1| {
-                for_demand(&self.p.grid, t, r1, |l, tile, len| {
+                for_demand(&self.p.grid, t, r1, &mut legs, |l, tile, len| {
                     self.cur.sub(l, tile, len);
                 });
                 self.p.assign.assign(&ctx, t, &mut scratch, &mut recs);
-                for_demand(&self.p.grid, t, &recs, |l, tile, len| {
+                for_demand(&self.p.grid, t, &recs, &mut legs, |l, tile, len| {
                     self.cur.add(l, tile, len);
                 });
             });
@@ -558,31 +572,34 @@ impl PatternRouter {
             let mut t = Totals {
                 length: vec![0; nl],
                 grid_length: 0,
+                runs: 0,
                 vias: 0,
                 edges: 0,
                 routed: 0,
             };
+            let mut l = NetLengths::default();
+            let mut work = LengthWork::default();
             for k in 0..self.chunks[c].pins.len() {
                 self.with_route(c * NET_GRAIN + k, |tree, recs| {
-                    for (e, r) in tree.edges.iter().zip(recs) {
-                        let (p, q) = (e[0] as usize, e[1] as usize);
-                        add_lengths(
-                            &self.p.grid,
-                            r,
-                            (tree.nodes[p], tree.cells[p]),
-                            (tree.nodes[q], tree.cells[q]),
-                            &mut t.length,
-                        );
-                        let (a, b) = (tree.cells[p], tree.cells[q]);
-                        let g = &self.p.grid;
-                        t.grid_length += (g.centre_x(a.0) - g.centre_x(b.0)).unsigned_abs()
-                            + (g.centre_y(a.1) - g.centre_y(b.1)).unsigned_abs();
+                    if recs.is_empty() {
+                        return;
                     }
-                    if !recs.is_empty() {
-                        t.vias += net_vias(tree, recs, self.p.pin_layer);
-                        t.edges += recs.len() as u64;
-                        t.routed += 1;
+                    net_lengths(
+                        &self.p.grid,
+                        tree,
+                        recs,
+                        self.p.pin_layer,
+                        &mut l,
+                        &mut work,
+                    );
+                    for (a, b) in t.length.iter_mut().zip(&l.length) {
+                        *a += b;
                     }
+                    t.grid_length += l.grid_length();
+                    t.runs += l.runs;
+                    t.vias += l.vias;
+                    t.edges += recs.len() as u64;
+                    t.routed += 1;
                 });
             }
             Ok(t)
@@ -590,6 +607,7 @@ impl PatternRouter {
         let mut out = Totals {
             length: vec![0; nl],
             grid_length: 0,
+            runs: 0,
             vias: 0,
             edges: 0,
             routed: 0,
@@ -599,6 +617,7 @@ impl PatternRouter {
                 *a += b;
             }
             out.grid_length += t.grid_length;
+            out.runs += t.runs;
             out.vias += t.vias;
             out.edges += t.edges;
             out.routed += t.routed;
@@ -663,9 +682,12 @@ impl GlobalRouter for PatternRouter {
             .collect();
         try_map(&groups, |_, grp| {
             let mut cells = Vec::new();
+            let mut legs = Vec::new();
             for &net in *grp {
                 self.with_first(net as usize, &mut cells, |t, r| {
-                    for_demand(&self.p.grid, t, r, |l, tile, len| self.d1.sub(l, tile, len));
+                    for_demand(&self.p.grid, t, r, &mut legs, |l, tile, len| {
+                        self.d1.sub(l, tile, len);
+                    });
                 });
             }
             Ok(())

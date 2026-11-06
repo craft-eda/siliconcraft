@@ -182,7 +182,7 @@ impl RouteGrid {
 
 /// A straight piece of a route on one layer: along the layer's direction from `lo` to `hi`
 /// (DBU, `lo <= hi`) in row `line` (a horizontal layer) or column `line` (a vertical one).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Leg {
     /// The layer.
     pub layer: u8,
