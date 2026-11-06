@@ -6,7 +6,9 @@
 //! 1. The movable terminals are its leaf sinks and the pins of child instances that the signal
 //!    goes down into. A child segment (done earlier, post-order) has exposed the load of its
 //!    port-bound net; that load is one terminal at the child pin, or, behind a port of this
-//!    segment, a fixed load.
+//!    segment, a fixed load. It carries the pins it stands for at their own places, and every
+//!    stage estimate uses those places, so the wire to each pin is counted as the check counts
+//!    it. A segment with nothing on its input net exposes nothing.
 //! 2. Levels run while the terminals do not fit the input side of the segment: the driver for
 //!    the root (its own capacitance and fanout limits), one stage of the largest allowed buffer
 //!    for any other segment. Each level must strictly reduce the number of terminals, else
@@ -20,17 +22,25 @@
 //!    punched (`try_punch`). Else, when their pin load and fanout fit one stage and only the
 //!    wire from the input side does not, a buffer at their centroid drives them (`drive_far`)
 //!    and its input joins the terminals, which the levels and the repeaters bring to the input
-//!    side. Else the net is given up (`OPT0024`, with the test that failed).
+//!    side; when that fails, or the fixed loads exceed one stage by pin load or fanout, the
+//!    loads behind them that can move are brought to the input side (`pull`). A segment
+//!    entered through a port (`through_port`) instead brings the loads behind
+//!    its fixed ports to its entry (`pull`), or moves its entry to them when one stage there
+//!    fits them (below the top), whichever lies nearer the driver of the flat net first. Else
+//!    the net is given up (`OPT0024`, with the test that failed).
 //! 4. The load left on the input side of the segment is exposed to the segment on the other
 //!    side of that boundary.
 //!
 //! A sink whose pin capacitance alone is above the capacitance limit of every allowed buffer
 //! is put alone behind the largest buffer (`OPT0016`).
 //!
-//! Memory: the terminals of one segment (about 56 B each) plus the order, one cluster list and
-//! the plan of the net, twice while a punch runs (its roll-back copy); the caller runs nets in
-//! parallel, so the peak is the number of threads
-//! times the arrays of the largest net.
+//! Memory: the terminals of one segment (about 64 B each) plus the order, one cluster list and
+//! the plan of the net, twice while a punch or a pull runs (its roll-back copy); the exposed
+//! pins of every segment (24 B each), a pin listed once per segment between it and the root,
+//! shared by the terminals that stand for it. The caller runs nets in parallel, so the peak is
+//! the number of threads times the arrays of the largest net times its depth of segments.
+
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
@@ -46,7 +56,7 @@ use crate::tree::{NetBuild, NetInput, Q_FREE, Src, StageSink, Term};
 use crate::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
 
 /// A fixed load on the port-bound net of a segment.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Fixed {
     /// The index of the port in `Segment::ports`, `usize::MAX` for none.
     port: usize,
@@ -56,15 +66,44 @@ struct Fixed {
     cap: f64,
     fanout: f64,
     max_trans: f64,
+    /// The pins of the load at their places, `None` for one at `at` (see `Term::pts`).
+    pts: Option<Arc<[StageSink]>>,
 }
 
-/// The load a segment exposes at its input boundary.
-#[derive(Clone, Copy)]
+impl Fixed {
+    /// Appends its pins at their places.
+    fn sinks_into(&self, out: &mut Vec<StageSink>) {
+        match &self.pts {
+            Some(p) => out.extend_from_slice(p),
+            None => out.push(StageSink {
+                at: self.at,
+                cap_ff: self.cap,
+            }),
+        }
+    }
+}
+
+/// The sinks of a stage over `terms` and `fixed`: every pin at its place.
+fn stage_sinks<'t>(terms: impl IntoIterator<Item = &'t Term>, fixed: &[Fixed]) -> Vec<StageSink> {
+    let mut out = Vec::new();
+    for t in terms {
+        t.sinks_into(&mut out);
+    }
+    for f in fixed {
+        f.sinks_into(&mut out);
+    }
+    out
+}
+
+/// The load a segment exposes at its input boundary: `at` stands for it in orders and
+/// centroids, `pts` are the pins it leaves on its input net, at their places.
+#[derive(Clone)]
 struct Expo {
     at: Point,
     cap: f64,
     fanout: f64,
     max_trans: f64,
+    pts: Arc<[StageSink]>,
 }
 
 /// The first limit that a stage breaks, as `(value, limit)`.
@@ -181,6 +220,10 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
     })
 }
 
+fn manhattan(a: Point, b: Point) -> i64 {
+    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
+}
+
 fn min_trans<'t>(it: impl IntoIterator<Item = &'t f64>) -> f64 {
     it.into_iter().copied().fold(f64::INFINITY, f64::min)
 }
@@ -239,17 +282,7 @@ impl Builder<'_> {
         if terms.is_empty() && fixed.is_empty() {
             return Ok(None);
         }
-        let sinks: Vec<StageSink> = terms
-            .iter()
-            .map(|t| StageSink {
-                at: t.at,
-                cap_ff: t.cap_ff,
-            })
-            .chain(fixed.iter().map(|f| StageSink {
-                at: f.at,
-                cap_ff: f.cap,
-            }))
-            .collect();
+        let sinks = stage_sinks(terms, fixed);
         let mt = min_trans(
             terms
                 .iter()
@@ -350,13 +383,7 @@ impl Builder<'_> {
         forced: Option<usize>,
     ) -> Result<Term, Diagnostic> {
         let at = centroid(members.iter().map(|t| t.at));
-        let sinks: Vec<StageSink> = members
-            .iter()
-            .map(|t| StageSink {
-                at: t.at,
-                cap_ff: t.cap_ff,
-            })
-            .collect();
+        let sinks = stage_sinks(members.iter().copied(), &[]);
         let fanout: f64 = members.iter().map(|t| t.fanout).sum();
         let mt = min_trans(members.iter().map(|t| &t.max_trans));
         let bi = if let Some(i) = forced {
@@ -393,6 +420,7 @@ impl Builder<'_> {
             } else {
                 0.0
             },
+            pts: None,
         })
     }
 
@@ -433,6 +461,7 @@ impl Builder<'_> {
                         fanout: cell.in_fanout,
                         max_trans: cell.in_max_trans,
                         q_ps: q,
+                        pts: None,
                     };
                     match dest {
                         None => top.push(t),
@@ -509,13 +538,7 @@ impl Builder<'_> {
             Top::Stage => Source::Stage,
         };
         let extra = Extra {
-            sinks: fixed
-                .iter()
-                .map(|f| StageSink {
-                    at: f.at,
-                    cap_ff: f.cap,
-                })
-                .collect(),
+            sinks: stage_sinks([], fixed),
             fanout: fixed.iter().map(|f| f.fanout).sum(),
             mt: min_trans(fixed.iter().map(|f| &f.max_trans)),
         };
@@ -551,13 +574,7 @@ impl Builder<'_> {
                 "at their centroid one stage does not fit them either: {over}"
             )));
         }
-        let sinks: Vec<StageSink> = fixed
-            .iter()
-            .map(|f| StageSink {
-                at: f.at,
-                cap_ff: f.cap,
-            })
-            .collect();
+        let sinks = stage_sinks([], fixed);
         let st = Stage {
             at,
             sinks: &sinks,
@@ -580,6 +597,7 @@ impl Builder<'_> {
             fanout: cell.in_fanout,
             max_trans: cell.in_max_trans,
             q_ps: Q_FREE,
+            pts: None,
         }))
     }
 
@@ -679,6 +697,7 @@ impl Builder<'_> {
             fanout: group.iter().map(|t| t.fanout).sum(),
             max_trans: min_trans(group.iter().map(|t| &t.max_trans)),
             q_ps: Q_FREE,
+            pts: Some(stage_sinks(&group, &[]).into()),
         };
         let buf = self.buffer_for(seg.module, &[&member], None)?;
         let NetRef::New(net) = self.plan.buffers[self.plan.buffers.len() - 1].output else {
@@ -715,6 +734,172 @@ impl Builder<'_> {
         Ok(Ok(()))
     }
 
+    /// Far fixed loads of segment `s`, which is entered through a port: nothing can go between
+    /// the entry port and the fixed ports, so the port-bound net must be made compact. Two
+    /// moves, each tried once (`tried`: pull, push): the loads behind the fixed ports are
+    /// brought to the entry (`pull`), or the entry of a segment below the top moves to the
+    /// centroid of the fixed loads when one stage there fits them, and the levels and repeaters
+    /// of the segment then bring its own terminals there (push). The one tried first is the one
+    /// whose place is nearer the driver of the flat net, so the signal does not go out to the
+    /// far loads and back. Ours. `Err` gives why neither was done.
+    fn through_port(
+        &mut self,
+        s: usize,
+        entry_at: &mut Point,
+        fixed: &mut [Fixed],
+        tried: &mut (bool, bool),
+    ) -> Result<Result<(), String>, Diagnostic> {
+        let seg = &self.input.segs.segs[s];
+        let f_at = centroid(fixed.iter().map(|f| f.at));
+        let d_at = self.input.segments[0].entry_at;
+        let pull_first = manhattan(d_at, *entry_at) <= manhattan(d_at, f_at);
+        let mut why: Vec<String> = Vec::new();
+        for pull in if pull_first {
+            [true, false]
+        } else {
+            [false, true]
+        } {
+            if pull && !tried.0 {
+                tried.0 = true;
+                match self.pull(*entry_at, fixed)? {
+                    Ok(()) => return Ok(Ok(())),
+                    Err(w) => why.push(w),
+                }
+            } else if !pull && !tried.1 {
+                tried.1 = true;
+                if !matches!(seg.entry, Entry::Port(_)) {
+                    why.push(
+                        "the entry is an input port of the top module, which stays".to_owned(),
+                    );
+                } else if let Some(over) = self.check(&[], fixed, Top::Stage, f_at)? {
+                    why.push(format!(
+                        "at their centroid one stage does not fit them either: {over}"
+                    ));
+                } else {
+                    *entry_at = f_at;
+                    return Ok(Ok(()));
+                }
+            }
+        }
+        if why.is_empty() {
+            why.push("they were moved once and still do not fit".to_owned());
+        }
+        Ok(Err(why.join("; ")))
+    }
+
+    /// The pull of `through_port`: the final terminals of every segment behind a fixed load
+    /// that can move (entered by a pin, see `roots`) get levels and repeaters in their own
+    /// module from `entry` until they fit one stage there, and a buffer at `entry` on their net
+    /// drives them; the fixed load is then its input. All or nothing. `Err` gives why it was
+    /// not done.
+    fn pull(
+        &mut self,
+        entry: Point,
+        fixed: &mut [Fixed],
+    ) -> Result<Result<(), String>, Diagnostic> {
+        let idx: Vec<usize> = (0..fixed.len())
+            .filter(|&i| {
+                fixed[i].child.is_some_and(|c| {
+                    self.roots[c as usize]
+                        .as_ref()
+                        .is_some_and(|r| !r.is_empty())
+                })
+            })
+            .collect();
+        if idx.is_empty() {
+            return Ok(Err(
+                "no load behind the fixed ports can move to the entry".to_owned()
+            ));
+        }
+        let saved_plan = self.plan.clone();
+        let saved_roots: Vec<(usize, Option<Vec<Term>>)> = idx
+            .iter()
+            .map(|&i| {
+                let c = fixed[i].child.map_or(0, |c| c as usize);
+                (c, self.roots[c].clone())
+            })
+            .collect();
+        let mut done: Vec<(usize, Vec<Term>)> = Vec::with_capacity(idx.len());
+        let mut deepest_group = 0_u32;
+        for &i in &idx {
+            let c = fixed[i].child.map_or(0, |c| c as usize);
+            let module = self.input.segs.segs[c].module;
+            let mut group = self.roots[c].take().unwrap_or_default();
+            let mut repeated = false;
+            let mut depth = 0_u32;
+            let failed = loop {
+                if self.fits(&group, &[], Top::Stage, entry)? {
+                    break None;
+                }
+                if let Some(next) = self.level(module, entry, &group)? {
+                    group = next;
+                    depth += 1;
+                    continue;
+                }
+                if repeated {
+                    break Some(
+                        "the repeaters were built and the loads still do not fit".to_owned(),
+                    );
+                }
+                repeated = true;
+                match self.repeaters(module, entry, &group, &[], Top::Stage)? {
+                    Ok((next, deepest)) => {
+                        group = next;
+                        depth += deepest;
+                    }
+                    Err(w) => break Some(w),
+                }
+            };
+            if let Some(w) = failed {
+                self.plan = saved_plan;
+                for (c, r) in saved_roots {
+                    self.roots[c] = r;
+                }
+                return Ok(Err(format!(
+                    "the loads behind a fixed port cannot be brought to the entry: {w}"
+                )));
+            }
+            deepest_group = deepest_group.max(depth);
+            done.push((i, group));
+        }
+        // The buffer at the entry is one more level.
+        self.levels = self.levels.max(deepest_group + 1);
+        // A buffer at the entry drives each group, so the port-bound net only reaches the
+        // entry: the group alone fits one stage from there, the groups and the terminals of the
+        // segment together need not.
+        for (i, group) in done {
+            let c = fixed[i].child.map_or(0, |c| c as usize);
+            let (module, net) = (self.input.segs.segs[c].module, self.input.segs.segs[c].net);
+            let sinks = stage_sinks(&group, &[]);
+            let st = Stage {
+                at: entry,
+                sinks: &sinks,
+                fanout: group.iter().map(|t| t.fanout).sum(),
+                min_trans: min_trans(group.iter().map(|t| &t.max_trans)),
+            };
+            let bi = pick(&self.cx, &self.input.buffers, &self.order, self.big, &st)?;
+            let cell = self.input.buffers[bi].clone();
+            let out = self.new_net(module);
+            for t in &group {
+                self.attach(t, NetRef::New(out));
+            }
+            self.plan.buffers.push(NewBuffer {
+                module,
+                cell: cell.cell,
+                at: entry,
+                input: NetRef::Existing(net),
+                output: NetRef::New(out),
+            });
+            let f = &mut fixed[i];
+            f.at = entry;
+            f.cap = cell.in_cap_ff;
+            f.fanout = cell.in_fanout;
+            f.max_trans = cell.in_max_trans;
+            f.pts = None;
+        }
+        Ok(Ok(()))
+    }
+
     /// Processes segment `s`. `false` gives the net up.
     #[allow(
         clippy::too_many_lines,
@@ -724,9 +909,19 @@ impl Builder<'_> {
         let input = self.input;
         let seg = &input.segs.segs[s];
         let inp = &input.segments[s];
+        // The place of the load of open port `i`, when it has one.
+        let open_at = |i: usize| {
+            let (cap, fanout) = inp.port_loads.get(i).copied().unwrap_or((0.0, 0.0));
+            if cap > 0.0 || fanout > 0.0 {
+                inp.port_at.get(i).copied().flatten()
+            } else {
+                None
+            }
+        };
         // A segment entered through a pin or a port with no leaf sink of its own has no
-        // place for its entry; the centroid of what it leads to stands in.
-        let entry_at =
+        // place for its entry; the centroid of what it leads to stands in: the loads of its
+        // child segments and of its open ports.
+        let mut entry_at =
             if inp.sinks.is_empty() && !matches!(seg.entry, Entry::Driver(_) | Entry::TopPort(_)) {
                 let kids = seg
                     .pins
@@ -734,9 +929,14 @@ impl Builder<'_> {
                     .map(|e| e.link)
                     .chain(seg.ports.iter().map(|e| e.link))
                     .filter_map(|l| match l {
-                        Link::Child(c) => self.expo[c as usize].map(|e| e.at),
+                        Link::Child(c) => self.expo[c as usize].as_ref().map(|e| e.at),
                         _ => None,
-                    });
+                    })
+                    .chain(
+                        (0..seg.ports.len())
+                            .filter(|&i| seg.ports[i].link == Link::Open)
+                            .filter_map(open_at),
+                    );
                 let mut v: Vec<Point> = kids.collect();
                 if v.is_empty() {
                     v.push(inp.entry_at);
@@ -753,7 +953,7 @@ impl Builder<'_> {
         }
         for pe in &seg.pins {
             if let Link::Child(c) = pe.link
-                && let Some(e) = self.expo[c as usize]
+                && let Some(e) = &self.expo[c as usize]
             {
                 terms.push(Term {
                     src: Src::Pin(pe.pin),
@@ -762,6 +962,7 @@ impl Builder<'_> {
                     fanout: e.fanout,
                     max_trans: e.max_trans,
                     q_ps: Q_FREE,
+                    pts: Some(e.pts.clone()),
                 });
             }
         }
@@ -769,7 +970,7 @@ impl Builder<'_> {
         for (i, pe) in seg.ports.iter().enumerate() {
             match pe.link {
                 Link::Child(c) => {
-                    if let Some(e) = self.expo[c as usize] {
+                    if let Some(e) = &self.expo[c as usize] {
                         fixed.push(Fixed {
                             port: i,
                             child: Some(c),
@@ -777,6 +978,7 @@ impl Builder<'_> {
                             cap: e.cap,
                             fanout: e.fanout,
                             max_trans: e.max_trans,
+                            pts: Some(e.pts.clone()),
                         });
                     }
                 }
@@ -786,10 +988,11 @@ impl Builder<'_> {
                         fixed.push(Fixed {
                             port: i,
                             child: None,
-                            at: entry_at,
+                            at: open_at(i).unwrap_or(entry_at),
                             cap,
                             fanout,
                             max_trans: f64::INFINITY,
+                            pts: None,
                         });
                     }
                 }
@@ -846,6 +1049,9 @@ impl Builder<'_> {
         let mut depth = 0_u32;
         let mut repeated = false;
         let mut punched_here = false;
+        // A segment entered through a port: whether its far fixed loads were pulled to the
+        // entry, and whether the entry was pushed to them (`through_port`).
+        let mut tried = (false, false);
         // The whole net by the dynamic program: one plain segment with its driver.
         let mut done = false;
         let plain = input.knobs.vg
@@ -910,22 +1116,34 @@ impl Builder<'_> {
                         // Far fixed loads within one stage at their own place: a buffer there
                         // drives them, and its input joins the terminals, so the levels and the
                         // repeaters bridge the wire from the entry to it.
-                        let why = if matches!(over, Over::PinCap(..) | Over::Fanout(..)) {
-                            None
-                        } else if !can_move_input {
-                            Some(
-                                "the net enters the module through a port, so nothing can go in \
-                                 front of the fixed ports"
-                                    .to_owned(),
-                            )
-                        } else {
-                            match self.drive_far(seg.module, seg.net, &fixed)? {
-                                Ok(t) => {
-                                    terms.push(t);
-                                    fixed.clear();
-                                    far_drive = true;
-                                    continue;
+                        let why = if can_move_input {
+                            let mut why: Vec<String> = Vec::new();
+                            if !matches!(over, Over::PinCap(..) | Over::Fanout(..)) {
+                                match self.drive_far(seg.module, seg.net, &fixed)? {
+                                    Ok(t) => {
+                                        terms.push(t);
+                                        fixed.clear();
+                                        far_drive = true;
+                                        continue;
+                                    }
+                                    Err(w) => why.push(w),
                                 }
+                            }
+                            // Fixed loads too far apart or too large for one stage: each group
+                            // behind them is brought to the entry on its own.
+                            if !tried.0 {
+                                tried.0 = true;
+                                match self.pull(entry_at, &mut fixed)? {
+                                    Ok(()) => continue,
+                                    Err(w) => why.push(w),
+                                }
+                            }
+                            (!why.is_empty()).then(|| why.join("; "))
+                        } else {
+                            // Nothing can go between the entry port and the fixed ports: bring
+                            // the far loads to the entry, or the entry to them.
+                            match self.through_port(s, &mut entry_at, &mut fixed, &mut tried)? {
+                                Ok(()) => continue,
                                 Err(why) => Some(why),
                             }
                         };
@@ -961,13 +1179,7 @@ impl Builder<'_> {
                         let bi = if let Some(i) = drive_buf {
                             i
                         } else {
-                            let sinks: Vec<StageSink> = fixed
-                                .iter()
-                                .map(|f| StageSink {
-                                    at: f.at,
-                                    cap_ff: f.cap,
-                                })
-                                .collect();
+                            let sinks = stage_sinks([], &fixed);
                             let st = Stage {
                                 at: entry_at,
                                 sinks: &sinks,
@@ -987,6 +1199,7 @@ impl Builder<'_> {
                             fanout: bc.in_fanout,
                             max_trans: bc.in_max_trans,
                             q_ps: Q_FREE,
+                            pts: None,
                         });
                         if self.fits(&probe, &[], top, entry_at)? {
                             mode_b = true;
@@ -1046,7 +1259,7 @@ impl Builder<'_> {
             for t in &terms {
                 self.attach(t, NetRef::New(n_new));
             }
-            Expo {
+            Some(Expo {
                 at: if terms.is_empty() {
                     entry_at
                 } else {
@@ -1055,7 +1268,8 @@ impl Builder<'_> {
                 cap: cap_t,
                 fanout: fo_t,
                 max_trans: mt,
-            }
+                pts: stage_sinks(&terms, &[]).into(),
+            })
         } else if mode_b {
             let n_new = self.new_net(seg.module);
             // Where the stage was checked.
@@ -1079,12 +1293,18 @@ impl Builder<'_> {
             for t in &terms {
                 self.attach(t, NetRef::New(n_new));
             }
-            Expo {
+            let mut pts = stage_sinks(&terms, &[]);
+            pts.push(StageSink {
+                at,
+                cap_ff: cell.in_cap_ff,
+            });
+            Some(Expo {
                 at,
                 cap: cap_t + cell.in_cap_ff,
                 fanout: fo_t + cell.in_fanout,
                 max_trans: mt.min(cell.in_max_trans),
-            }
+                pts: pts.into(),
+            })
         } else {
             for t in &terms {
                 // A pin that no level moved is on the net already.
@@ -1092,7 +1312,10 @@ impl Builder<'_> {
                     self.attach(t, NetRef::Existing(seg.net));
                 }
             }
-            Expo {
+            // A segment that leaves nothing on its input net has no load to expose: its pin
+            // in the parent is no terminal, and its entry, without a place of its own, does not
+            // pull a centroid.
+            (!terms.is_empty() || !fixed.is_empty()).then(|| Expo {
                 at: if terms.is_empty() {
                     entry_at
                 } else {
@@ -1101,10 +1324,11 @@ impl Builder<'_> {
                 cap: cap_t + fixed.iter().map(|f| f.cap).sum::<f64>(),
                 fanout: fo_t + fixed.iter().map(|f| f.fanout).sum::<f64>(),
                 max_trans: mt.min(min_trans(fixed.iter().map(|f| &f.max_trans))),
-            }
+                pts: stage_sinks(&terms, &fixed).into(),
+            })
         };
         if s == 0 {
-            self.root_load = expo.cap;
+            self.root_load = expo.as_ref().map_or(0.0, |e| e.cap);
         }
         if matches!(seg.entry, Entry::Pin(_))
             && seg.ports.is_empty()
@@ -1114,7 +1338,7 @@ impl Builder<'_> {
         {
             self.roots[s] = Some(terms);
         }
-        self.expo[s] = Some(expo);
+        self.expo[s] = expo;
         Ok(true)
     }
 }

@@ -657,10 +657,11 @@ impl Vg<'_> {
                     pins: t.cap_ff,
                     fanout: t.fanout,
                     mt: t.max_trans,
-                    open: vec![StageSink {
-                        at: t.at,
-                        cap_ff: t.cap_ff,
-                    }],
+                    open: {
+                        let mut o = Vec::with_capacity(t.pts.as_ref().map_or(1, |p| p.len()));
+                        t.sinks_into(&mut o);
+                        o
+                    },
                     trace: u32::try_from(run.arena.len() - 1).unwrap_or(NONE),
                 }]);
             }

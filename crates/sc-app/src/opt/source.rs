@@ -291,17 +291,25 @@ impl Source<'_> {
                         .slacks
                         .get(pin.vertex as usize)
                         .map_or(sc_opt::Q_FREE, |s| s.min(sc_opt::Q_FREE)),
+                    pts: None,
                 });
             }
             let mut port_loads = Vec::with_capacity(seg.ports.len());
+            let mut port_at = Vec::with_capacity(seg.ports.len());
             for pe in &seg.ports {
                 let open_out = pe.link == Link::Open
                     && d.top == Some(seg.module)
                     && *d.ports.dir.get(pe.port.raw()) == PortDir::Output;
-                port_loads.push(match t.top_port(pe.port, self.at) {
-                    Some((_, cap)) if open_out => (cap, 1.0),
-                    _ => (0.0, 0.0),
-                });
+                match t.top_port(pe.port, self.at) {
+                    Some((at, cap)) if open_out => {
+                        port_loads.push((cap, 1.0));
+                        port_at.push(if self.logical { None } else { at });
+                    }
+                    _ => {
+                        port_loads.push((0.0, 0.0));
+                        port_at.push(None);
+                    }
+                }
             }
             let entry_at = match seg.entry {
                 Entry::Driver(p) => {
@@ -316,6 +324,7 @@ impl Source<'_> {
                 module_name: d.name(*d.modules.name.get(seg.module.raw())).to_owned(),
                 sinks,
                 port_loads,
+                port_at,
                 entry_at,
                 parent_inst: self.hier.parent_inst(seg.module),
                 port_out: seg

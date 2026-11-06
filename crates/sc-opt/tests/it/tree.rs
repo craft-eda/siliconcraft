@@ -72,7 +72,7 @@ impl StageModel for Mock {
     }
 }
 
-fn buffers(w: &World) -> Vec<BufferCell> {
+pub(crate) fn buffers(w: &World) -> Vec<BufferCell> {
     let b = |name: &str, area: f64, max_cap: f64| BufferCell {
         cell: cell(&w.libs, name),
         name: name.to_owned(),
@@ -150,9 +150,11 @@ pub(crate) fn input_of<'a>(
                     fanout: 1.0,
                     max_trans: f64::INFINITY,
                     q_ps: 0.0,
+                    pts: None,
                 })
                 .collect(),
             port_loads: vec![(0.0, 0.0); s.ports.len()],
+            port_at: vec![None; s.ports.len()],
             parent_inst: None,
             port_out: vec![true; s.ports.len()],
             // The driver is at the origin; any other entry is among its sinks.
@@ -200,7 +202,7 @@ pub(crate) fn driver(max_cap: f64) -> DriverIn {
     }
 }
 
-const DRIVER_CAP: f64 = 3.0;
+pub(crate) const DRIVER_CAP: f64 = 3.0;
 
 #[test]
 fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
@@ -536,7 +538,8 @@ pub(crate) fn two_ports(sinks: usize) -> TwoPorts {
 fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     // `m1` drives `n1`, bound to two output ports; each leads to a net with five 1 fF sinks.
     // Each segment exposes 5 fF, one stage drives 8 fF, the two ports together put 10 fF on
-    // `n1`, and the driver drives 4 fF.
+    // `n1`, and the driver drives 4 fF. Both nets also leave the design through a port of `top`
+    // (no load), so their sinks cannot be pulled to the driver.
     let mut w = World::new();
     let mut t = w.db.begin();
     let top = t.add_module("top");
@@ -553,6 +556,8 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
         inst(&w.libs, &mut t, top, &format!("t{i}"), "INV1", &[("A", b2)]);
     }
     sub(&mut t, top, "c1", m1, &[("q1", a), ("q2", b2)]);
+    port(&mut t, top, "oa", PortDir::Output, a);
+    port(&mut t, top, "ob", PortDir::Output, b2);
     let _ = t.commit("two ports");
     let snap = w.db.snapshot();
     let hier = Hier::new(&snap.design, &w.libs).unwrap();
@@ -573,7 +578,8 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     for want in [
         "the 2 fixed port boundaries put 10 fF of pin load",
         "do not fit one stage of `BUF2`: the pin load 10 fF is above the limit 8 fF",
-        "no new port: the module is the top",
+        "no new port: the module is the top; no load behind the fixed ports can move to the \
+         entry",
     ] {
         assert!(msg.contains(want), "{want}: {msg}");
     }
@@ -1158,6 +1164,7 @@ fn a_level_above_curve_terms_is_ordered_along_the_curve() {
         fanout: 1.0,
         max_trans: f64::INFINITY,
         q_ps: 0.0,
+        pts: None,
     };
     // A 2 by 2 grid given in the order lower right, upper right, lower left, upper left, and a
     // second terminal on the lower left place.
@@ -1223,6 +1230,7 @@ fn measure_order() {
                 fanout: 1.0,
                 max_trans: f64::INFINITY,
                 q_ps: 0.0,
+                pts: None,
             })
             .collect();
         let time = |curve: usize| {

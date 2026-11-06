@@ -237,7 +237,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FIXED_PORTS,
         summary: "fixed port boundaries exceed one stage",
-        explanation: "The ports of a module on one net are fixed, and the load they put on it is above what one stage of the largest allowed buffer drives. A buffer cannot split it without a new port, and no port could be punched: `opt.buffer.punch` is off, the module is the top, fewer than two of the ports lead to segments that can move to a new net, or the remaining ports still exceed one stage. The net is left as it is. The message names the net, the module, the number of ports and the load. Severity: warning.",
+        explanation: "The ports of a module on one net are fixed, and the load they put on it, with the wire from the input side, is above what one stage of the largest allowed buffer drives. A buffer cannot split it without a new port, and none of the ways around it worked: no port could be punched (`opt.buffer.punch` is off, the module is the top, fewer than two of the ports lead to segments that can move to a new net, or the remaining ports still exceed one stage), one buffer at the centroid of the fixed loads does not fit them, the loads behind the ports could not be brought to the input side, and, for a module entered through a port, its entry could not move to them. The net is left as it is. The message names the net, the module, the number of ports, the load, the distance to the farthest fixed load, the first test of the stage that fails and why each way was not taken. Severity: warning.",
     },
     CodeInfo {
         code: PUNCHED,

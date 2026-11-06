@@ -17,6 +17,7 @@ use sc_opt::{
 };
 
 use crate::common::{World, cell, inst, pin_of, port, sub};
+use crate::expose::{applies, input_at, seg_of};
 use crate::tree::{Mock, TwoPorts, count, driver, input_of, knobs, two_ports};
 
 fn inst_named(d: &Design, name: &str) -> InstId {
@@ -124,13 +125,28 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
     assert_eq!(leaf_loads(d, u.n1), 1);
 }
 
+/// Without the knob no port is made: the loads behind each port are pulled to the driver, a
+/// buffer in `top` next to it driving each net, and the driver serves the two buffer inputs.
 #[test]
-fn without_the_knob_the_net_is_given_up() {
+fn without_the_knob_each_port_gets_a_buffer_at_the_driver() {
     let mut u = two_ports(5);
     let b = run_builder(&mut u, false, 4.0);
-    assert!(b.given_up);
-    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 0);
+    let mut reads: Vec<NetId> = b
+        .plan
+        .buffers
+        .iter()
+        .filter(|x| x.module == u.top)
+        .filter_map(|x| match x.input {
+            NetRef::Existing(n) => Some(n),
+            NetRef::New(_) => None,
+        })
+        .collect();
+    reads.sort_unstable();
+    assert_eq!(reads, vec![u.a, u.b], "{:?}", b.plan.buffers);
+    assert_eq!(b.root_load_ff, 2.0);
 }
 
 #[test]
@@ -147,8 +163,23 @@ fn the_top_cannot_get_a_port() {
     };
     let input = input_of(&u.w, &segs, &at, 1.0, Some(driver(4.0)), knobs(), &m);
     let b = build_net(&input).unwrap();
-    assert!(b.given_up);
-    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    // No port; the loads are pulled to the driver instead: a buffer in `top` on each net.
+    assert_eq!(b.plan.punches.len(), 0);
+    let mut reads: Vec<NetId> = b
+        .plan
+        .buffers
+        .iter()
+        .filter(|x| x.module == u.top)
+        .filter_map(|x| match x.input {
+            NetRef::Existing(n) => Some(n),
+            NetRef::New(_) => None,
+        })
+        .collect();
+    reads.sort_unstable();
+    assert_eq!(reads, vec![u.a, u.b], "{:?}", b.plan.buffers);
+    assert_eq!(count("OPT0032", &b), 0, "{:?}", b.notes);
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(b.root_load_ff, 2.0);
 }
 
 /// Hand-made punch edits on `two_ports(5)`, with a way to spoil each.
@@ -347,46 +378,89 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
 }
 
 /// A punch that fails after its levels changed the plan leaves no trace when the net goes on.
-/// The 0.5 fF sinks behind `q1` and `q2` sit at (0, 0) and (0, 64,000), 0.0001 fF per unit:
-/// each segment fits one stage at its centroid, but the four loads do not; the first level
-/// pairs them by place, and the two buffers are too far apart for one stage, so no port is
-/// made (`OPT0018`). The fixed loads (1 fF each at (0, 32,000)) fit one stage there, so a
-/// buffer drives them from there. The plan must then hold no buffer of the failed punch: it
-/// applies and passes the self-check.
+/// `top` drives `a` (driver `g0` at the origin) into the input port `i` of `c1` (module `m1`,
+/// one sink `s0` at the origin); `n` leaves `m1` through `q1` and `q2` to `a1` and `a2` of
+/// `top`, each with two sinks next to each other, at x = 100,000 and x = -100,000. The first
+/// level of the punch pairs each two, the two buffers are too far apart for one stage, so no
+/// port is made (`OPT0018`). The loads are then pulled to the entry of `m1` one by one, from
+/// the roots the punch gave back: the plan applies, passes the self-check, and every stage
+/// meets its limit.
 #[test]
 fn a_failed_punch_leaves_the_plan_as_it_was() {
-    let mut u = two_ports(2);
-    let snap = u.w.db.snapshot();
-    let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
-    let segs = hier.segments(u.n1).unwrap();
-    let at = |i: usize| Point {
-        x: 0,
-        y: if i == 0 { 0 } else { 64_000 },
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let i0 = t.add_net("in", top).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    let (a1, a2) = (t.add_net("a1", top).unwrap(), t.add_net("a2", top).unwrap());
+    let n = t.add_net("n", m1).unwrap();
+    port(&mut t, m1, "i", PortDir::Input, n);
+    port(&mut t, m1, "q1", PortDir::Output, n);
+    port(&mut t, m1, "q2", PortDir::Output, n);
+    inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
+    inst(&w.libs, &mut t, m1, "s0", "INV1", &[("A", n)]);
+    for i in 0..2 {
+        inst(&w.libs, &mut t, top, &format!("r{i}"), "INV1", &[("A", a1)]);
+        inst(&w.libs, &mut t, top, &format!("l{i}"), "INV1", &[("A", a2)]);
+    }
+    let c1 = sub(&mut t, top, "c1", m1, &[("i", a), ("q1", a1), ("q2", a2)]);
+    let _ = t.commit("punch then pull");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(a).unwrap();
+    let (k1, k2, kn) = (seg_of(&segs, a1), seg_of(&segs, a2), seg_of(&segs, n));
+    let at = move |k: usize, i: usize| {
+        let x = 10 * i32::try_from(i).unwrap();
+        if k == k1 {
+            Point {
+                x: 100_000 + x,
+                y: 0,
+            }
+        } else if k == k2 {
+            Point {
+                x: -100_000 - x,
+                y: 0,
+            }
+        } else {
+            Point { x: 0, y: 0 }
+        }
     };
     let m = Mock {
         wire: 0.0001,
         slew_per_ff: 0.0,
     };
-    let mut input = input_of(&u.w, &segs, &at, 0.5, Some(driver(4.0)), knobs(), &m);
-    input.segments[0].parent_inst = hier.parent_inst(u.m1);
+    let mut kn_ = knobs();
+    kn_.step_dbu = 20_000;
+    let mut input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn_, &m);
+    input.segments[kn].parent_inst = Some(c1);
     let b = build_net(&input).unwrap();
     assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert!(
-        b.notes[0].message.contains("so the new port was not made"),
+        b.notes[0]
+            .message
+            .contains("the 4 loads behind the fixed ports are too far apart for one stage of `BUF2`, so the new port was not made"),
         "{:?}",
         b.notes
     );
-    // Only the buffer at the fixed loads and the chain to it: no buffer in `top`.
+    // Every buffer is in `top`: per side a pair buffer, one repeater and a buffer at the entry
+    // of `m1`; none of the punch.
+    assert_eq!(b.plan.buffers.len(), 6, "{:?}", b.plan.buffers);
     assert!(
-        b.plan.buffers.iter().all(|x| x.module == u.m1),
+        b.plan.buffers.iter().all(|x| x.module == top),
         "{:?}",
         b.plan.buffers
     );
-    let libs = u.w.libs.clone();
-    let mut names = Names::scan(&snap.design, &[u.top, u.m1]);
-    let mut t = u.w.db.begin();
-    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
-    verify(&hier, &t).unwrap();
+    let places = [
+        ("s0", Point { x: 0, y: 0 }),
+        ("r0", Point { x: 100_000, y: 0 }),
+        ("r1", Point { x: 100_010, y: 0 }),
+        ("l0", Point { x: -100_000, y: 0 }),
+        ("l1", Point { x: -100_010, y: 0 }),
+    ];
+    applies(&mut w, &b, &[top, m1], Point { x: 0, y: 0 }, &places);
 }

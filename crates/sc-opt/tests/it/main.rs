@@ -3,6 +3,7 @@
 mod buffers;
 mod common;
 mod edit;
+mod expose;
 mod punch;
 mod segment;
 mod sizes;

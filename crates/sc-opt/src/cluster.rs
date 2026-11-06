@@ -183,13 +183,10 @@ impl Cx<'_> {
     /// Whether `members` fit one stage of the largest buffer at their centroid.
     fn fits(&self, terms: &[Term], members: &[usize]) -> Result<bool, Diagnostic> {
         let at = centroid(members.iter().map(|&i| terms[i].at));
-        let sinks: Vec<StageSink> = members
-            .iter()
-            .map(|&i| StageSink {
-                at: terms[i].at,
-                cap_ff: terms[i].cap_ff,
-            })
-            .collect();
+        let mut sinks: Vec<StageSink> = Vec::with_capacity(members.len());
+        for &i in members {
+            terms[i].sinks_into(&mut sinks);
+        }
         let est = self
             .model
             .estimate(self.bmax.cell, at, &sinks, self.in_slew(self.bmax))?;

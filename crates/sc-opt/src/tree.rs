@@ -1,6 +1,8 @@
 //! The types of a buffer tree builder: terminals, buffer cells, the stage model and the input
 //! and result of one flat net. Plain data and one trait; the timer side is in `sc-app`.
 
+use std::sync::Arc;
+
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, PinId};
@@ -116,6 +118,24 @@ pub struct Term {
     /// mode `full`, else 0 (and `opt.buffer.mode` other than `full` ignores it). A pin with
     /// no constrained path has [`Q_FREE`].
     pub q_ps: f64,
+    /// The pins the terminal stands for, at their own places, when it is the pin of a child
+    /// segment: what that segment leaves on its input net. `None` for a pin or a buffer input,
+    /// which is itself at `at`. The stage estimates use these places; ordering and centroids
+    /// use `at`. Shared, so a copy of the terminal does not copy the pins.
+    pub pts: Option<Arc<[StageSink]>>,
+}
+
+impl Term {
+    /// Appends the sinks this terminal puts on a stage: its pins at their places.
+    pub fn sinks_into(&self, out: &mut Vec<StageSink>) {
+        match &self.pts {
+            Some(p) => out.extend_from_slice(p),
+            None => out.push(StageSink {
+                at: self.at,
+                cap_ff: self.cap_ff,
+            }),
+        }
+    }
 }
 
 /// The required time of a pin with no constrained path, in ps.
@@ -132,6 +152,10 @@ pub struct SegInput {
     /// leads nowhere in the design: `(cap_ff, fanout)`. Ports that lead to a segment are
     /// ignored.
     pub port_loads: Vec<(f64, f64)>,
+    /// The place of each port of the segment that has a load in `port_loads` (a top-level
+    /// output port), parallel to `Segment::ports`; `None` when it has none. Such a load is
+    /// estimated at the entry of the segment when its place is not known.
+    pub port_at: Vec<Option<Point>>,
     /// Where the signal enters the segment: the driver pin, the entry pin or the port.
     pub entry_at: Point,
     /// The one instance of the module, `None` for the top. A port can be punched on a module
