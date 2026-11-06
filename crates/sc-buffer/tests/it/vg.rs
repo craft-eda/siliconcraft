@@ -14,7 +14,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::vg::{Extra, Shape, Solution, Source, Vg};
-use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageEst, StageModel, StageSink, Term};
+use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs};
@@ -27,34 +27,31 @@ struct Lin {
 }
 
 impl StageModel for Lin {
-    fn estimate(
+    fn stage_detail(
         &self,
         cell: LibCellId,
         _at: Point,
         sinks: &[StageSink],
         _in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
+    ) -> Result<StageDetail, Diagnostic> {
         let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
-        Ok(StageEst {
-            load_ff: load,
-            delay_ps: self.d0[cell.raw() as usize] + 0.1 * load,
-            worst_slew_ps: 0.5 * load,
-        })
+        Ok(StageDetail::uniform(
+            load,
+            self.d0[cell.raw() as usize] + 0.1 * load,
+            0.5 * load,
+            sinks.len(),
+        ))
     }
 
-    fn estimate_driver(
+    fn driver_stage_detail(
         &self,
         _cell: LibCellId,
         _out_pin: u16,
         _at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
+    ) -> Result<StageDetail, Diagnostic> {
         let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
-        Ok(StageEst {
-            load_ff: load,
-            delay_ps: 0.0,
-            worst_slew_ps: 0.5 * load,
-        })
+        Ok(StageDetail::uniform(load, 0.0, 0.5 * load, sinks.len()))
     }
 
     fn wire_rc(&self) -> (f64, f64) {
@@ -591,28 +588,29 @@ impl StarWire {
 }
 
 impl StageModel for StarWire {
-    fn estimate(
+    fn stage_detail(
         &self,
         _cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         _in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(StageEst {
-            load_ff: self.load(at, sinks),
-            delay_ps: 0.0,
-            worst_slew_ps: 0.0,
-        })
+    ) -> Result<StageDetail, Diagnostic> {
+        Ok(StageDetail::uniform(
+            self.load(at, sinks),
+            0.0,
+            0.0,
+            sinks.len(),
+        ))
     }
 
-    fn estimate_driver(
+    fn driver_stage_detail(
         &self,
         cell: LibCellId,
         _out_pin: u16,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        self.estimate(cell, at, sinks, 0.0)
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail(cell, at, sinks, 0.0)
     }
 
     fn wire_rc(&self) -> (f64, f64) {
@@ -678,33 +676,27 @@ struct Recorder {
 }
 
 impl StageModel for Recorder {
-    fn estimate(
+    fn stage_detail(
         &self,
         _cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         _in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
+    ) -> Result<StageDetail, Diagnostic> {
         self.calls.lock().unwrap().push((at, sinks.to_vec()));
-        Ok(StageEst {
-            load_ff: sinks.iter().map(|s| s.cap_ff).sum(),
-            delay_ps: 1.0,
-            worst_slew_ps: 0.0,
-        })
+        let load = sinks.iter().map(|s| s.cap_ff).sum();
+        Ok(StageDetail::uniform(load, 1.0, 0.0, sinks.len()))
     }
 
-    fn estimate_driver(
+    fn driver_stage_detail(
         &self,
         _cell: LibCellId,
         _out_pin: u16,
         _at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(StageEst {
-            load_ff: sinks.iter().map(|s| s.cap_ff).sum(),
-            delay_ps: 0.0,
-            worst_slew_ps: 0.0,
-        })
+    ) -> Result<StageDetail, Diagnostic> {
+        let load = sinks.iter().map(|s| s.cap_ff).sum();
+        Ok(StageDetail::uniform(load, 0.0, 0.0, sinks.len()))
     }
 
     fn wire_rc(&self) -> (f64, f64) {

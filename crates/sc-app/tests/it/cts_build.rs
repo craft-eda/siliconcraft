@@ -385,7 +385,7 @@ fn refine_of_a_dropped_record_changes_nothing() {
     clippy::too_many_lines,
     reason = "short names of the design, timer and nodes; exact slews and lumped wires; one flow"
 )]
-fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
+fn the_stage_detail_has_the_wire_of_each_sink() {
     let dir = tempfile::tempdir().unwrap();
     let (s, ok, sink) = run(&flow_text(
         dir.path(),
@@ -462,10 +462,23 @@ fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
             }
         })
         .collect();
-    let mut per = Vec::new();
-    let e = t
-        .stage_sinks(cell, out, &sinks, 80.0, StageWire::Signal, &mut per)
-        .unwrap();
+    // The estimate and the worst wire delay and slew of each sink over the edges.
+    let stage = |wire: StageWire| {
+        let d = t
+            .stage_calc(wire)
+            .unwrap()
+            .stage_detail(cell, out, &sinks, 80.0)
+            .unwrap();
+        let mut w = Vec::new();
+        d.worst_sinks(&mut w);
+        (
+            d.est(),
+            w.iter()
+                .map(|x| (x.delay_ps, x.slew_ps))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (e, per) = stage(StageWire::Signal);
     assert_eq!(e, t.stage_estimate(cell, out, &sinks, 80.0, false).unwrap());
     assert_eq!(per.len(), sinks.len());
     let dist = |k: usize| {
@@ -481,35 +494,36 @@ fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
     let max = per.iter().map(|x| x.1).fold(0.0, f64::max);
     assert_eq!(max, e.worst_slew_ps, "{per:?}");
     // The lumped stage: no wire delay, and every sink has the output slew, the worst.
-    let mut lumped = Vec::new();
-    let l = t
-        .stage_sinks(cell, out, &sinks, 80.0, StageWire::Lumped, &mut lumped)
-        .unwrap();
+    let (l, lumped) = stage(StageWire::Lumped);
     assert!(
         lumped.iter().all(|x| x.0 == 0.0 && x.1 == l.worst_slew_ps),
         "{lumped:?}"
     );
     // The clock wire is the one of the clock nets: more delay at every sink and more load,
     // and the unit RC per database unit of the knobs.
-    let mut clock = Vec::new();
-    let c = t
-        .stage_sinks(cell, out, &sinks, 80.0, StageWire::Clock, &mut clock)
-        .unwrap();
+    let (c, clock) = stage(StageWire::Clock);
     assert!(c.load_ff > e.load_ff, "{c:?} {e:?}");
     assert!(clock.iter().zip(&per).all(|(a, b)| a.0 > b.0), "{clock:?}");
     let dbu = t.dbu_per_um().unwrap();
-    let (r, cap) = t.wire_rc_of(StageWire::Clock).unwrap().unwrap();
+    let rc = |w: StageWire| t.stage_calc(w).unwrap().wire_rc_per_dbu();
+    let (r, cap) = rc(StageWire::Clock).unwrap();
     assert!((r * dbu - 0.01).abs() < 1e-12 && (cap * dbu - 0.4).abs() < 1e-12);
-    let (r, cap) = t.wire_rc_of(StageWire::Signal).unwrap().unwrap();
+    let (r, cap) = rc(StageWire::Signal).unwrap();
     assert!((r * dbu - 0.001).abs() < 1e-12 && (cap * dbu - 0.2).abs() < 1e-12);
-    assert_eq!(t.wire_rc_of(StageWire::Lumped).unwrap(), None);
+    assert_eq!(rc(StageWire::Lumped), None);
     // The stage of the cell as a driver has the same wire.
-    let mut drv = Vec::new();
     let out_pin = t.buffer_timing(cell).unwrap().out_pin;
-    let de = t
-        .driver_stage_sinks(cell, out_pin, out, &sinks, StageWire::Clock, &mut drv)
+    let dd = t
+        .stage_calc(StageWire::Clock)
+        .unwrap()
+        .driver_stage_detail(cell, out_pin, out, &sinks)
         .unwrap();
-    assert_eq!(de.load_ff, c.load_ff);
+    let mut drv = Vec::new();
+    dd.worst_sinks(&mut drv);
+    assert_eq!(dd.est().load_ff, c.load_ff);
     assert_eq!(drv.len(), sinks.len());
-    assert!(drv.iter().zip(&clock).all(|(a, b)| a.0 == b.0), "{drv:?}");
+    assert!(
+        drv.iter().zip(&clock).all(|(a, b)| a.delay_ps == b.0),
+        "{drv:?}"
+    );
 }

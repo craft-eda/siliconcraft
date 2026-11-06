@@ -21,7 +21,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
-use sc_buffer::{BufferCell, BuildKnobs, SinkEst, StageEst, StageModel, StageSink};
+use sc_buffer::{BufferCell, BuildKnobs};
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, LibCellId, NetId};
 use sc_ctree::{ClockTreeRecord, NodeData, Obj, Role, Tree};
@@ -42,129 +42,6 @@ use serde::{Deserialize, Serialize};
 
 use super::build::{Cells, master_pin, setup};
 use super::cmd::cts_flow;
-
-/// The stage model on the timer: its tables and its wire model of the clock nets.
-struct Stages<'a> {
-    timer: &'a Timer,
-    /// The unit RC of the clock nets per database unit, (0, 0) without a wire model.
-    rc: (f64, f64),
-}
-
-fn sinks_of(sinks: &[StageSink]) -> Vec<sc_timing::stage::StageSink> {
-    sinks
-        .iter()
-        .map(|k| sc_timing::stage::StageSink {
-            at: k.at,
-            cap_ff: k.cap_ff,
-        })
-        .collect()
-}
-
-fn est(e: &sc_timing::stage::StageEst) -> StageEst {
-    StageEst {
-        load_ff: e.load_ff,
-        delay_ps: e.delay_ps,
-        worst_slew_ps: e.worst_slew_ps,
-    }
-}
-
-impl Stages<'_> {
-    fn per_sink(v: Vec<(f64, f64)>, out: &mut Vec<SinkEst>) {
-        out.clear();
-        out.extend(v.into_iter().map(|(w, s)| SinkEst {
-            wire_ps: w,
-            slew_ps: s,
-        }));
-    }
-}
-
-/// Every stage of a clock tree is on the unit RC of the clock nets, as the timer times the
-/// nets driven from the clock network.
-impl StageModel for Stages<'_> {
-    fn estimate(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
-        let mut v = Vec::new();
-        let e = self.timer.stage_sinks(
-            cell,
-            at,
-            &sinks_of(sinks),
-            in_slew_ps,
-            StageWire::Clock,
-            &mut v,
-        )?;
-        Ok(est(&e))
-    }
-
-    fn estimate_driver(
-        &self,
-        cell: LibCellId,
-        out_pin: u16,
-        at: Point,
-        sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        let mut v = Vec::new();
-        let e = self.timer.driver_stage_sinks(
-            cell,
-            out_pin,
-            at,
-            &sinks_of(sinks),
-            StageWire::Clock,
-            &mut v,
-        )?;
-        Ok(est(&e))
-    }
-
-    fn wire_rc(&self) -> (f64, f64) {
-        self.rc
-    }
-
-    fn estimate_sinks(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-        out: &mut Vec<SinkEst>,
-    ) -> Result<StageEst, Diagnostic> {
-        let mut v = Vec::new();
-        let e = self.timer.stage_sinks(
-            cell,
-            at,
-            &sinks_of(sinks),
-            in_slew_ps,
-            StageWire::Clock,
-            &mut v,
-        )?;
-        Self::per_sink(v, out);
-        Ok(est(&e))
-    }
-
-    fn estimate_driver_sinks(
-        &self,
-        cell: LibCellId,
-        out_pin: u16,
-        at: Point,
-        sinks: &[StageSink],
-        out: &mut Vec<SinkEst>,
-    ) -> Result<StageEst, Diagnostic> {
-        let mut v = Vec::new();
-        let e = self.timer.driver_stage_sinks(
-            cell,
-            out_pin,
-            at,
-            &sinks_of(sinks),
-            StageWire::Clock,
-            &mut v,
-        )?;
-        Self::per_sink(v, out);
-        Ok(est(&e))
-    }
-}
 
 /// One tree of the refinement and what it stands for in the design.
 #[derive(Clone)]
@@ -626,10 +503,9 @@ impl Moves {
 /// The moves of pass `p` (the repeaters for `None`) over every tree, and for a sizing or
 /// relocation pass the figures the model predicts for them.
 fn propose(r: &Run, s: &State, p: Option<Pass>) -> Result<(Moves, Option<Figures>), Diagnostic> {
-    let model = Stages {
-        timer: &r.timer,
-        rc: r.timer.wire_rc_of(StageWire::Clock)?.unwrap_or((0.0, 0.0)),
-    };
+    // Every stage of a clock tree is on the unit RC of the clock nets, as the timer times the
+    // nets driven from the clock network.
+    let model = r.timer.stage_calc(StageWire::Clock)?;
     let lut = sc_steiner::Lut::load()?;
     let mut sets = Vec::new();
     let mut splits = Vec::new();

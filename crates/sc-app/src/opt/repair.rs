@@ -40,7 +40,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers};
-use super::source::{Buf, NetJob, Source, TimerModel};
+use super::source::{Buf, NetJob, Source};
+use sc_timing::stage::{StageCalc, StageWire};
 
 /// What drives a flat net, for the rule that a driver gets a tree once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -227,7 +228,7 @@ const CLASS_NAMES: [&str; 3] = ["capacitance", "transition", "fanout"];
 struct Env<'a> {
     tm: Ready<'a>,
     source: &'a Source<'a>,
-    model: &'a TimerModel<'a>,
+    model: &'a StageCalc<'a>,
     bufs: &'a [Buf],
     sizes: &'a Sizes,
     knobs: BuildKnobs,
@@ -759,10 +760,9 @@ pub(super) fn repair(
                 ctx.env.emit(n);
             }
         }
-        let model = TimerModel {
-            timer: tm,
-            lumped: inp.logical || !tm.has_wire_model(),
-        };
+        let model = tm
+            .timer()
+            .stage_calc(StageWire::of(inp.logical || !tm.has_wire_model()))?;
         let mut bknobs = inp.bknobs;
         bknobs.step_dbu = super::buffer::step_dbu(inp.dp_step_um, tm.dbu_per_um());
         let env = Env {

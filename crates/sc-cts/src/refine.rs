@@ -59,7 +59,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::vg::{Extra, Node as VgNode, Shape, Source, Vg};
-use sc_buffer::{BufferCell, BuildKnobs, DriverIn, SinkEst, Src, StageModel, StageSink, Term};
+use sc_buffer::{BufferCell, BuildKnobs, DriverIn, SinkWire, Src, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_steiner::Lut;
@@ -330,7 +330,7 @@ struct Stage {
     delay: f64,
     load: f64,
     worst_slew: f64,
-    sinks: Vec<SinkEst>,
+    sinks: Vec<SinkWire>,
 }
 
 /// What one pass reads.
@@ -479,12 +479,10 @@ impl Cx<'_> {
             .map(|(j, &c)| self.sink(c, kid(j)))
             .collect();
         let mut st = Stage::default();
-        let mut per = Vec::new();
-        let mut drv = |cell: LibCellId, pin: u16, at: Point| {
-            self.model
-                .estimate_driver_sinks(cell, pin, at, &sinks, &mut per)
+        let drv = |cell: LibCellId, pin: u16, at: Point| {
+            self.model.driver_stage_detail(cell, pin, at, &sinks)
         };
-        let est = match &v.kind {
+        let detail = match &v.kind {
             Kind::Root(None) | Kind::Leaf { .. } => return Ok(None),
             Kind::Root(Some((cell, pin))) => drv(*cell, *pin, v.at)?,
             Kind::Fixed {
@@ -497,12 +495,11 @@ impl Cx<'_> {
                 });
                 let b = &self.cells[usize::from(c.cell)].buf;
                 self.model
-                    .estimate_sinks(b.cell, b.out_at(c.at), &sinks, in_slew, &mut st.sinks)?
+                    .stage_detail(b.cell, b.out_at(c.at), &sinks, in_slew)?
             }
         };
-        if st.sinks.is_empty() {
-            st.sinks = per;
-        }
+        let est = detail.est();
+        detail.worst_sinks(&mut st.sinks);
         if st.sinks.len() != sinks.len() {
             return Err(Diagnostic::new(
                 INTERNAL,
@@ -594,7 +591,7 @@ impl NetCx<'_, '_> {
             // Slews are the measured or predicted ones plus the change the model gives.
             let (dw, new_slew) = match (&nd, &base.d) {
                 (Some(n), Some(b)) => (
-                    n.sinks[j].wire_ps - b.sinks[j].wire_ps,
+                    n.sinks[j].delay_ps - b.sinks[j].delay_ps,
                     self.in_slew(c) + n.sinks[j].slew_ps - b.sinks[j].slew_ps,
                 ),
                 _ => (0.0, self.in_slew(c)),
@@ -617,7 +614,7 @@ impl NetCx<'_, '_> {
                     let mut m = [f64::NEG_INFINITY; 2];
                     let mut l = f64::INFINITY;
                     for (k, &g) in cx.tree.kids(c).iter().enumerate() {
-                        let dg = common + dc + nk.sinks[k].wire_ps - bk.sinks[k].wire_ps;
+                        let dg = common + dc + nk.sinks[k].delay_ps - bk.sinks[k].delay_ps;
                         gs.push((
                             dg,
                             self.base_in_slew(g) + nk.sinks[k].slew_ps - bk.sinks[k].slew_ps,

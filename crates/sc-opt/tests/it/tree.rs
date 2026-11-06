@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageEst, StageModel, StageSink, Term};
+use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
@@ -38,37 +38,41 @@ impl StageModel for Mock {
         (0.0, self.wire)
     }
 
-    fn estimate_driver(
+    fn driver_stage_detail(
         &self,
         cell: LibCellId,
         _out_pin: u16,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
+    ) -> Result<StageDetail, Diagnostic> {
         // The slew of the driver is `slew_per_ff` ps for each fF of load.
-        let e = self.estimate(cell, at, sinks, 0.0)?;
-        Ok(StageEst {
-            worst_slew_ps: e.load_ff * self.slew_per_ff,
-            ..e
-        })
+        let d = self.stage_detail(cell, at, sinks, 0.0)?;
+        let load = d.load_ff[0];
+        Ok(StageDetail::uniform(
+            load,
+            0.0,
+            load * self.slew_per_ff,
+            sinks.len(),
+        ))
     }
 
-    fn estimate(
+    fn stage_detail(
         &self,
         _cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         _in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
+    ) -> Result<StageDetail, Diagnostic> {
         let wire: f64 = sinks
             .iter()
             .map(|s| f64::from((s.at.x - at.x).abs() + (s.at.y - at.y).abs()) * self.wire)
             .sum();
-        Ok(StageEst {
-            load_ff: sinks.iter().map(|s| s.cap_ff).sum::<f64>() + wire,
-            delay_ps: 0.0,
-            worst_slew_ps: 0.0,
-        })
+        Ok(StageDetail::uniform(
+            sinks.iter().map(|s| s.cap_ff).sum::<f64>() + wire,
+            0.0,
+            0.0,
+            sinks.len(),
+        ))
     }
 }
 
@@ -783,27 +787,26 @@ fn generated_nets_are_served_by_stages_within_their_limits() {
 struct Slow(Mock);
 
 impl StageModel for Slow {
-    fn estimate_driver(
+    fn driver_stage_detail(
         &self,
         cell: LibCellId,
         out_pin: u16,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        self.0.estimate_driver(cell, out_pin, at, sinks)
+    ) -> Result<StageDetail, Diagnostic> {
+        self.0.driver_stage_detail(cell, out_pin, at, sinks)
     }
 
-    fn estimate(
+    fn stage_detail(
         &self,
         cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(StageEst {
-            delay_ps: 1.0,
-            ..self.0.estimate(cell, at, sinks, in_slew_ps)?
-        })
+    ) -> Result<StageDetail, Diagnostic> {
+        let mut d = self.0.stage_detail(cell, at, sinks, in_slew_ps)?;
+        d.delay_ps = [1.0; 2];
+        Ok(d)
     }
 
     fn wire_rc(&self) -> (f64, f64) {

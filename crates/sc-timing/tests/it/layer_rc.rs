@@ -82,7 +82,7 @@ fn libs(rc: &TechRc) -> LibSet {
     LibSet::from_libraries("tt", vec![lib]).unwrap()
 }
 
-fn with_rc() -> &'static LibSet {
+pub(crate) fn with_rc() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| libs(&tech_rc()))
 }
@@ -204,8 +204,18 @@ fn timer_with(
     generated: bool,
     w: &WireKnobs,
 ) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
+    timer_knobs(libs, generated, &knobs(), w)
+}
+
+/// [`timer_with`] with the timing knobs `k`.
+pub(crate) fn timer_knobs(
+    libs: &LibSet,
+    generated: bool,
+    k: &TimingKnobs,
+    w: &WireKnobs,
+) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
     let d = toggle(libs, generated);
-    let (mut t, _) = crate::from_db(&d.db, &knobs(), w, &Job::new(None))?;
+    let (mut t, _) = crate::from_db(&d.db, k, w, &Job::new(None))?;
     t.update(&Job::new(None)).unwrap();
     Ok((t, d.db.snapshot()))
 }
@@ -423,11 +433,11 @@ fn the_clock_range_changes_the_clock_nets_only() {
     assert_ne!(late(&mut split, v), late(&mut same, w));
 }
 
-const SIGNAL: (f64, f64) = (2.65684E-02, 1.65790E-01);
-const CLOCK: (f64, f64) = (2.14161E-02, 1.45426E-01);
+pub(crate) const SIGNAL: (f64, f64) = (2.65684E-02, 1.65790E-01);
+pub(crate) const CLOCK: (f64, f64) = (2.14161E-02, 1.45426E-01);
 
 /// The explicit RC of `setRC.tcl` (`set_wire_rc -signal` and `-clock`).
-fn explicit() -> WireKnobs {
+pub(crate) fn explicit() -> WireKnobs {
     WireKnobs {
         signal_r_kohm_per_um: SIGNAL.0,
         signal_c_ff_per_um: SIGNAL.1,

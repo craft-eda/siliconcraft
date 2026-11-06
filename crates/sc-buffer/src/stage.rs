@@ -1,5 +1,6 @@
 //! The plain data of a buffer tree builder: terminals, buffer cells, the knobs, the limits of a
-//! driver and the stage model. Plain data and one trait; the timer side is in `sc-app`.
+//! driver and the stage model. Plain data and one trait; the timer side is `StageCalc` in
+//! `sc-timing`.
 
 use std::sync::Arc;
 
@@ -17,124 +18,164 @@ pub struct StageSink {
     pub cap_ff: f64,
 }
 
-/// The estimate of one stage.
+/// The estimate of one stage: the maxima of its [`StageDetail`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StageEst {
-    /// The load on the buffer output in fF: sink pins and wire.
+    /// The load on the buffer output in fF, the larger edge: sink pins and wire.
     pub load_ff: f64,
-    /// The delay of the buffer in ps.
+    /// The delay of the buffer in ps, the larger edge and the worst arc.
     pub delay_ps: f64,
-    /// The largest slew in ps at the buffer output and at the sinks.
+    /// The largest slew in ps at the buffer output and at the sinks, over both edges.
     pub worst_slew_ps: f64,
 }
 
+/// One sink of a stage: the wire delay from the output of the stage to the sink and the slew
+/// at the sink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SinkWire {
+    /// The wire delay in ps.
+    pub delay_ps: f64,
+    /// The slew at the sink in ps.
+    pub slew_ps: f64,
+}
+
+/// The detail of one stage, per edge of the output (index 0 rise, 1 fall). A value of an edge
+/// that no arc of the cell has a table for is NaN. Each value is the worst over the arcs of
+/// the cell to the output (one for a buffer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageDetail {
+    /// The load on the output in fF: sink pins and wire.
+    pub load_ff: [f64; 2],
+    /// The delay of the cell in ps at the load.
+    pub delay_ps: [f64; 2],
+    /// The slew at the output in ps.
+    pub out_slew_ps: [f64; 2],
+    /// Per edge, per sink in the order of the sinks of the stage: the wire delay and the slew
+    /// at the sink.
+    pub sink: [Vec<SinkWire>; 2],
+}
+
+impl StageDetail {
+    /// A stage with the same values on both edges and no wire: the load `load_ff`, the delay
+    /// `delay_ps`, and the slew `slew_ps` at the output and at each of `sinks` sinks. For a
+    /// model that has neither edges nor a wire.
+    #[must_use]
+    pub fn uniform(load_ff: f64, delay_ps: f64, slew_ps: f64, sinks: usize) -> StageDetail {
+        let s = vec![
+            SinkWire {
+                delay_ps: 0.0,
+                slew_ps,
+            };
+            sinks
+        ];
+        StageDetail {
+            load_ff: [load_ff; 2],
+            delay_ps: [delay_ps; 2],
+            out_slew_ps: [slew_ps; 2],
+            sink: [s.clone(), s],
+        }
+    }
+
+    /// The estimate: the larger load of the two edges, the largest delay, and the largest slew
+    /// at the output and at the sinks. A NaN value counts for nothing (`f64::max` keeps the
+    /// other operand), so a stage without any arc gives a delay and a slew of 0.
+    #[must_use]
+    pub fn est(&self) -> StageEst {
+        let mut e = StageEst {
+            load_ff: 0.0,
+            delay_ps: 0.0,
+            worst_slew_ps: 0.0,
+        };
+        for i in 0..2 {
+            e.load_ff = e.load_ff.max(self.load_ff[i]);
+            e.delay_ps = e.delay_ps.max(self.delay_ps[i]);
+            e.worst_slew_ps = e.worst_slew_ps.max(self.out_slew_ps[i]);
+            for s in &self.sink[i] {
+                e.worst_slew_ps = e.worst_slew_ps.max(s.slew_ps);
+            }
+        }
+        e
+    }
+
+    /// Per sink, in `out`: the larger wire delay and the larger slew of the two edges (0 for a
+    /// sink with no value on either edge).
+    pub fn worst_sinks(&self, out: &mut Vec<SinkWire>) {
+        out.clear();
+        out.extend(
+            self.sink[0]
+                .iter()
+                .zip(&self.sink[1])
+                .map(|(r, f)| SinkWire {
+                    delay_ps: 0.0_f64.max(r.delay_ps).max(f.delay_ps),
+                    slew_ps: 0.0_f64.max(r.slew_ps).max(f.slew_ps),
+                }),
+        );
+    }
+}
+
 /// The model of one stage: a buffer `cell` at `at` driving `sinks`, with an input slew of
-/// `in_slew_ps`. `sc-app` implements it with the wire model of the timer.
+/// `in_slew_ps`. `sc-timing` implements it with the delay calculation and the wire model of
+/// the timer (`StageCalc`). The estimates are the maxima of the detail
+/// ([`StageDetail::est`]); a model implements the detail only.
 pub trait StageModel: Sync {
-    /// The estimate.
+    /// The detail of the stage.
     ///
     /// # Errors
     /// What the timer reports (a pin without a location).
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic>;
+
+    /// The detail of the stage of the driver of the net: the cell `cell` (any cell) driving
+    /// `sinks` from its output pin `out_pin` at `at`. The input slew is the model's own
+    /// assumption.
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic>;
+
+    /// The wire as `(kOhm, fF)` per database unit, for the Elmore delays of the dynamic
+    /// program; `(0, 0)` for a lumped model.
+    fn wire_rc(&self) -> (f64, f64);
+
+    /// The estimate: [`StageDetail::est`] of [`StageModel::stage_detail`].
+    ///
+    /// # Errors
+    /// As [`StageModel::stage_detail`].
     fn estimate(
         &self,
         cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic>;
+    ) -> Result<StageEst, Diagnostic> {
+        Ok(self.stage_detail(cell, at, sinks, in_slew_ps)?.est())
+    }
 
-    /// The estimate of the stage of the driver of the net: the cell `cell` (any cell) driving
-    /// `sinks` from its output pin `out_pin` at `at`. The input slew is the model's own
-    /// assumption. A cell with no arc to the pin gives a slew of 0.
+    /// The estimate of the stage of the driver: [`StageDetail::est`] of
+    /// [`StageModel::driver_stage_detail`].
     ///
     /// # Errors
-    /// What the timer reports (a pin without a location).
+    /// As [`StageModel::driver_stage_detail`].
     fn estimate_driver(
         &self,
         cell: LibCellId,
         out_pin: u16,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic>;
-
-    /// The wire as `(kOhm, fF)` per database unit, for the Elmore delays of the dynamic
-    /// program; `(0, 0)` for a lumped model.
-    fn wire_rc(&self) -> (f64, f64);
-
-    /// [`StageModel::estimate`] that also gives, in `out`, the wire delay from the buffer
-    /// output and the slew at each sink, in the order of `sinks`. The default is
-    /// [`straight_sinks`]: the Elmore delay of a straight wire of [`StageModel::wire_rc`] to
-    /// each sink and the worst slew of the stage, a bound; a model with a wire of its own gives
-    /// its own.
-    ///
-    /// # Errors
-    /// As [`StageModel::estimate`].
-    fn estimate_sinks(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-        out: &mut Vec<SinkEst>,
     ) -> Result<StageEst, Diagnostic> {
-        let e = self.estimate(cell, at, sinks, in_slew_ps)?;
-        straight_sinks(self.wire_rc(), at, sinks, e.worst_slew_ps, out);
-        Ok(e)
+        Ok(self.driver_stage_detail(cell, out_pin, at, sinks)?.est())
     }
-
-    /// [`StageModel::estimate_driver`] with the wire delay and slew at each sink, as
-    /// [`StageModel::estimate_sinks`] (the same default).
-    ///
-    /// # Errors
-    /// As [`StageModel::estimate_driver`].
-    fn estimate_driver_sinks(
-        &self,
-        cell: LibCellId,
-        out_pin: u16,
-        at: Point,
-        sinks: &[StageSink],
-        out: &mut Vec<SinkEst>,
-    ) -> Result<StageEst, Diagnostic> {
-        let e = self.estimate_driver(cell, out_pin, at, sinks)?;
-        straight_sinks(self.wire_rc(), at, sinks, e.worst_slew_ps, out);
-        Ok(e)
-    }
-}
-
-/// The default per-sink estimate of a stage at `at`: per sink the Elmore delay
-/// `r l (c l / 2 + C)` of a straight wire of the unit RC `rc` (kOhm and fF per database unit)
-/// over the rectilinear distance `l` into the sink's capacitance `C` \[@elmore48\], and the
-/// slew `worst_slew_ps` of the stage. With `rc` (0, 0), a lumped model, every wire delay is 0.
-pub fn straight_sinks(
-    rc: (f64, f64),
-    at: Point,
-    sinks: &[StageSink],
-    worst_slew_ps: f64,
-    out: &mut Vec<SinkEst>,
-) {
-    let (r, c) = rc;
-    out.clear();
-    out.extend(sinks.iter().map(|s| {
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a distance in DBU is far below 2^52"
-        )]
-        let l = ((i64::from(s.at.x) - i64::from(at.x)).abs()
-            + (i64::from(s.at.y) - i64::from(at.y)).abs()) as f64;
-        SinkEst {
-            wire_ps: r * l * (c * l / 2.0 + s.cap_ff),
-            slew_ps: worst_slew_ps,
-        }
-    }));
-}
-
-/// One sink of a stage as [`StageModel::estimate_sinks`] gives it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SinkEst {
-    /// The wire delay from the buffer output to the sink in ps.
-    pub wire_ps: f64,
-    /// The slew at the sink in ps.
-    pub slew_ps: f64,
 }
 
 /// A buffer the builder may insert, with the limits of its pins resolved for the net (the

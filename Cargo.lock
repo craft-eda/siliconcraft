@@ -4321,6 +4321,7 @@ dependencies = [
  "proptest",
  "sc-alloc-probe",
  "sc-api",
+ "sc-buffer",
  "sc-core",
  "sc-db",
  "sc-io",

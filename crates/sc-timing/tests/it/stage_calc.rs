@@ -1,0 +1,384 @@
+//! The stage calculation of a buffering pass: the bits of the estimates are pinned, a
+//! `StageCalc` without a design gives the bits of the timer's, and the detail per edge and per
+//! sink is the one the estimates are the maxima of (needs `SC_ASAP7`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "test code"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_buffer::StageModel;
+use sc_core::geom::Point;
+use sc_core::id::LibCellId;
+use sc_timing::delay::{DelayMode, PackedLib};
+use sc_timing::para::WireCtx;
+use sc_timing::stage::{StageCalc, StageDetail, StageEst, StageSink, StageWire};
+use sc_timing::wire::unit_rc::UnitRc;
+use sc_timing::{Timer, TimingKnobs};
+
+use crate::layer_rc::{CLOCK, SIGNAL, explicit, timer_knobs, with_rc};
+
+/// The timing knobs of mode `mode` with the Steiner wire model.
+fn knobs(mode: &str) -> TimingKnobs {
+    TimingKnobs {
+        delay_calc: mode.to_owned(),
+        wire: "steiner".to_owned(),
+        net_model: "lumped".to_owned(),
+        ..TimingKnobs::default()
+    }
+}
+
+fn timer(mode: &str) -> Timer {
+    let (t, _) = timer_knobs(with_rc(), false, &knobs(mode), &explicit()).unwrap();
+    assert!(t.has_wire_model());
+    t
+}
+
+/// The buffer cells of the library set, in ID order.
+fn buffers(t: &Timer) -> Vec<LibCellId> {
+    (0..with_rc().cell_count())
+        .map(LibCellId::new)
+        .filter(|&c| t.buffer_timing(c).is_some())
+        .collect()
+}
+
+fn dbu(um: f64) -> i32 {
+    (um * f64::from(with_rc().dbu_per_micron())).round() as i32
+}
+
+fn sink(x: f64, y: f64, cap_ff: f64) -> StageSink {
+    StageSink {
+        at: Point {
+            x: dbu(x),
+            y: dbu(y),
+        },
+        cap_ff,
+    }
+}
+
+/// Sink sets of one, three and eight sinks around the origin of the stage.
+fn sink_sets() -> Vec<Vec<StageSink>> {
+    vec![
+        vec![sink(12.0, 0.0, 0.6)],
+        vec![
+            sink(5.0, 3.0, 0.5),
+            sink(-20.0, 4.0, 1.2),
+            sink(40.0, -15.0, 2.0),
+        ],
+        (0..8)
+            .map(|k| {
+                let k = f64::from(k);
+                sink(7.0 * k - 20.0, 3.0 * k * k - 30.0, 0.4 + 0.3 * k)
+            })
+            .collect(),
+    ]
+}
+
+/// One query of a stage.
+enum Query {
+    /// A buffer, its sinks and its input slew.
+    Buffer(LibCellId, Vec<StageSink>, f64),
+    /// A driver cell, its output pin and its sinks.
+    Driver(LibCellId, u16, Vec<StageSink>),
+}
+
+/// Each buffer with each sink set at three input slews, then the driver stage of the inverter
+/// and of the register output with each sink set.
+fn queries(t: &Timer) -> Vec<Query> {
+    let mut q = Vec::new();
+    for b in buffers(t) {
+        for sinks in sink_sets() {
+            for slew in [0.0, 20.0, 80.0] {
+                q.push(Query::Buffer(b, sinks.clone(), slew));
+            }
+        }
+    }
+    for (cell, pin) in [("INVx1_ASAP7_75t_R", "Y"), ("DFFHQNx1_ASAP7_75t_R", "QN")] {
+        let c = with_rc().cell(cell).unwrap();
+        let p = with_rc()
+            .master(c)
+            .pins
+            .iter()
+            .position(|q| q.name == pin)
+            .unwrap() as u16;
+        for sinks in sink_sets() {
+            q.push(Query::Driver(c, p, sinks));
+        }
+    }
+    q
+}
+
+fn est_bits(e: StageEst) -> [u64; 3] {
+    [
+        e.load_ff.to_bits(),
+        e.delay_ps.to_bits(),
+        e.worst_slew_ps.to_bits(),
+    ]
+}
+
+/// Every number of a detail as bits, in a fixed order (NaN compares by its bits too).
+fn detail_bits(d: &StageDetail) -> Vec<u64> {
+    let mut v = Vec::new();
+    for i in 0..2 {
+        v.extend([
+            d.load_ff[i].to_bits(),
+            d.delay_ps[i].to_bits(),
+            d.out_slew_ps[i].to_bits(),
+        ]);
+        for s in &d.sink[i] {
+            v.extend([s.delay_ps.to_bits(), s.slew_ps.to_bits()]);
+        }
+    }
+    v
+}
+
+/// The bits of the estimates of the timer for every query, with the wire model and lumped.
+fn estimate_bits(t: &Timer) -> Vec<u64> {
+    let at = Point { x: 0, y: 0 };
+    let mut out = Vec::new();
+    for lumped in [false, true] {
+        for q in queries(t) {
+            let e = match &q {
+                Query::Buffer(b, sinks, slew) => t.stage_estimate(*b, at, sinks, *slew, lumped),
+                Query::Driver(c, p, sinks) => t.driver_stage_estimate(*c, *p, at, sinks, lumped),
+            };
+            out.extend(est_bits(e.unwrap()));
+        }
+    }
+    out
+}
+
+/// The details of `calc` for every query.
+fn details(t: &Timer, calc: &StageCalc<'_>) -> Vec<StageDetail> {
+    let at = Point { x: 0, y: 0 };
+    queries(t)
+        .iter()
+        .map(|q| match q {
+            Query::Buffer(b, sinks, slew) => calc.stage_detail(*b, at, sinks, *slew),
+            Query::Driver(c, p, sinks) => calc.driver_stage_detail(*c, *p, at, sinks),
+        })
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The hash of `bits` in hex.
+fn digest(bits: &[u64]) -> String {
+    let mut h = blake3::Hasher::new();
+    for b in bits {
+        h.update(&b.to_le_bytes());
+    }
+    h.finalize().to_hex().to_string()
+}
+
+#[test]
+fn stage_estimates_keep_their_bits() {
+    // Pinned on the commit before `StageCalc` was taken out of the timer: the extraction and
+    // `StageDetail` change no bit of an estimate.
+    let want = [
+        (
+            "estimate",
+            "c296df29930876560a3b055b138a93860745837befd91eae2a4831657c9e6d85",
+        ),
+        (
+            "correlate",
+            "2364a27f905e6a530a013a6dc93f9cf5c4cac650c7d4fde6e11f8a15be773f6a",
+        ),
+        (
+            "gain",
+            "0f61b7fdd885f86b13550a9fe105718c193f3b8bd471c78103cfb90514f720ef",
+        ),
+    ];
+    let mut got = Vec::new();
+    for (mode, _) in want {
+        let bits = estimate_bits(&timer(mode));
+        assert!(bits.len() > 300, "{}", bits.len());
+        got.push((mode, digest(&bits)));
+    }
+    assert_eq!(
+        got,
+        want.iter()
+            .map(|&(m, d)| (m, d.to_owned()))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The bits of the estimate and of the worse edge of each sink (wire delay and slew) for every
+/// query on the signal wire and on the clock wire.
+fn sink_bits(t: &Timer) -> Vec<u64> {
+    let mut out = Vec::new();
+    for wire in [StageWire::Signal, StageWire::Clock] {
+        let calc = t.stage_calc(wire).unwrap();
+        for d in details(t, &calc) {
+            out.extend(est_bits(d.est()));
+            let mut w = Vec::new();
+            d.worst_sinks(&mut w);
+            for s in w {
+                out.extend([s.delay_ps.to_bits(), s.slew_ps.to_bits()]);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_worst_sinks_on_each_wire_keep_their_bits() {
+    // Pinned with the per-sink queries of the timer that `stage_detail` replaced (the
+    // estimate and the larger edge of each sink, on the signal and the clock wire).
+    let want = [
+        (
+            "estimate",
+            "1e64c9cbb3e717b2bf0bb237a52f58fc9024b753aeff25749635e90f24705755",
+        ),
+        (
+            "correlate",
+            "85a6775a60f0ef15f96a5adf6b2574d18a6c8cb05d6d69024a47a3768a8349b4",
+        ),
+    ];
+    let got: Vec<(&str, String)> = want
+        .iter()
+        .map(|&(m, _)| (m, digest(&sink_bits(&timer(m)))))
+        .collect();
+    assert_eq!(
+        got,
+        want.iter()
+            .map(|&(m, d)| (m, d.to_owned()))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A wire context made from the library and the explicit RC, as the timer makes its own.
+fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
+    WireCtx {
+        unit: UnitRc {
+            h: SIGNAL,
+            v: SIGNAL,
+        },
+        clock_unit,
+        dbu_per_um: f64::from(with_rc().dbu_per_micron()),
+        knobs: sc_timing::wire::steiner_knobs(&knobs("estimate")),
+    }
+}
+
+#[test]
+fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
+    let (lib, _) = PackedLib::build(with_rc()).unwrap();
+    let c = ctx(Ok(UnitRc { h: CLOCK, v: CLOCK }));
+    for (mode, m) in [
+        ("estimate", DelayMode::Estimate),
+        ("correlate", DelayMode::Correlate),
+    ] {
+        let t = timer(mode);
+        for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
+            let ours = StageCalc::new(&lib, Some(&c), wire, m).unwrap();
+            let theirs = t.stage_calc(wire).unwrap();
+            let a: Vec<Vec<u64>> = details(&t, &ours).iter().map(detail_bits).collect();
+            let b: Vec<Vec<u64>> = details(&t, &theirs).iter().map(detail_bits).collect();
+            assert_eq!(a, b, "{mode} {wire:?}");
+            assert_eq!(
+                StageModel::wire_rc(&ours),
+                StageModel::wire_rc(&theirs),
+                "{wire:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_estimates_are_the_maxima_of_the_detail() {
+    let t = timer("correlate");
+    let at = Point { x: 0, y: 0 };
+    for lumped in [false, true] {
+        let calc = t.stage_calc(StageWire::of(lumped)).unwrap();
+        for (q, d) in queries(&t).iter().zip(details(&t, &calc)) {
+            let e = match q {
+                Query::Buffer(b, sinks, slew) => t.stage_estimate(*b, at, sinks, *slew, lumped),
+                Query::Driver(c, p, sinks) => t.driver_stage_estimate(*c, *p, at, sinks, lumped),
+            }
+            .unwrap();
+            assert_eq!(est_bits(e), est_bits(d.est()));
+            // The trait's estimates are the same.
+            let m = match q {
+                Query::Buffer(b, sinks, slew) => StageModel::estimate(&calc, *b, at, sinks, *slew),
+                Query::Driver(c, p, sinks) => StageModel::estimate_driver(&calc, *c, *p, at, sinks),
+            }
+            .unwrap();
+            assert_eq!(est_bits(e), est_bits(m));
+        }
+    }
+}
+
+/// The first buffer of the library driving `sinks` from the origin at an input slew of 20 ps.
+fn one(calc: &StageCalc<'_>, t: &Timer, sinks: &[StageSink]) -> StageDetail {
+    calc.stage_detail(buffers(t)[0], Point { x: 0, y: 0 }, sinks, 20.0)
+        .unwrap()
+}
+
+#[test]
+fn the_detail_has_each_edge_and_the_wire_to_each_sink() {
+    let t = timer("correlate");
+    let signal = t.stage_calc(StageWire::Signal).unwrap();
+    let lumped = t.stage_calc(StageWire::Lumped).unwrap();
+    let near = [sink(10.0, 0.0, 1.0)];
+    let far = [sink(150.0, 0.0, 1.0)];
+    let (dn, df) = (one(&signal, &t, &near), one(&signal, &t, &far));
+    // The edges are kept apart: a buffer rises and falls with different delays.
+    assert_ne!(df.delay_ps[0], df.delay_ps[1]);
+    for i in 0..2 {
+        // The wire adds load, delay to the sink and slew at the sink, more for a longer wire.
+        assert!(df.load_ff[i] > dn.load_ff[i] && dn.load_ff[i] > 1.0);
+        assert!(df.delay_ps[i] > dn.delay_ps[i]);
+        assert!(dn.sink[i][0].delay_ps > 0.0);
+        assert!(df.sink[i][0].delay_ps > dn.sink[i][0].delay_ps);
+        assert!(df.sink[i][0].slew_ps > df.out_slew_ps[i]);
+    }
+    // Lumped: the load is the pin, no wire delay, the sink has the output slew.
+    let dl = one(&lumped, &t, &far);
+    for i in 0..2 {
+        assert_eq!(dl.load_ff[i], 1.0);
+        assert_eq!(dl.sink[i][0].delay_ps, 0.0);
+        assert_eq!(dl.sink[i][0].slew_ps, dl.out_slew_ps[i]);
+    }
+    // The clock wire has its own unit RC.
+    let clock = t.stage_calc(StageWire::Clock).unwrap();
+    let dc = one(&clock, &t, &far);
+    assert_ne!(dc.sink[0][0].delay_ps, df.sink[0][0].delay_ps);
+    let per_dbu = |u: (f64, f64)| {
+        let d = f64::from(with_rc().dbu_per_micron());
+        (u.0 / d, u.1 / d)
+    };
+    assert_eq!(StageModel::wire_rc(&clock), per_dbu(CLOCK));
+    assert_eq!(StageModel::wire_rc(&signal), per_dbu(SIGNAL));
+    assert_eq!(StageModel::wire_rc(&lumped), (0.0, 0.0));
+    // Per sink in the order of the sinks: the far sink of a pair is slower.
+    let pair = one(&signal, &t, &[far[0], near[0]]);
+    let mut w = Vec::new();
+    pair.worst_sinks(&mut w);
+    assert!(w[0].delay_ps > w[1].delay_ps, "{w:?}");
+}
+
+#[test]
+fn a_clock_wire_without_a_clock_unit_rc_is_its_error() {
+    let (lib, _) = PackedLib::build(with_rc()).unwrap();
+    let e = Diagnostic::new(sc_timing::codes::LAYER_NO_RC, "no RC".to_owned());
+    let c = ctx(Err(e));
+    let err = StageCalc::new(&lib, Some(&c), StageWire::Clock, DelayMode::Estimate).unwrap_err();
+    assert_eq!(err.code().as_str(), "TIM0403");
+    assert_eq!(err.message, "no RC");
+    // The other wires do not need it.
+    assert!(StageCalc::new(&lib, Some(&c), StageWire::Signal, DelayMode::Estimate).is_ok());
+}
+
+#[test]
+fn a_stage_of_a_cell_that_is_not_a_buffer_is_tim0606() {
+    let t = timer("estimate");
+    let inv = with_rc().cell("INVx1_ASAP7_75t_R").unwrap();
+    let err = t
+        .stage_calc(StageWire::Signal)
+        .unwrap()
+        .stage_detail(inv, Point { x: 0, y: 0 }, &[sink(5.0, 0.0, 1.0)], 0.0)
+        .unwrap_err();
+    assert_eq!(err.code().as_str(), "TIM0606");
+}

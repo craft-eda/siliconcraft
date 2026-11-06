@@ -254,6 +254,11 @@ impl<'a> Ready<'a> {
         tm.forward_ready(job)?;
         Ok(Ready(tm))
     }
+
+    /// The timer, for as long as it is lent.
+    pub(super) fn timer(self) -> &'a Timer {
+        self.0
+    }
 }
 
 impl Deref for Ready<'_> {

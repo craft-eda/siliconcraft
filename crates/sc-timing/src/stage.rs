@@ -1,8 +1,9 @@
-//! What a buffering pass asks the timer: the estimate of one buffer stage, the pins of a
-//! buffer cell, and the place, capacitance and fanout load of a pin of the design.
+//! What a buffering pass asks the timer: the detail and the estimate of one stage
+//! ([`StageCalc`], the `sc_buffer::StageModel` of the timer), the pins of a buffer cell, and
+//! the place, capacitance and fanout load of a pin of the design.
 //!
-//! The estimate goes through the same wire model as the timed nets (`prop::wire::hypothetical_net`:
-//! the Steiner tree of the pins, the unit RC of `wire.*`, the pi model and the Elmore delays), so
+//! A stage goes through the same wire model as the timed nets (`para::hypothetical_net_of`: the
+//! Steiner tree of the pins, the unit RC of `wire.*`, the pi model and the Elmore delays), so
 //! the wire resistance of a stage is the one `timing.drc` sees. Without a wire model, or on
 //! request, the load is lumped: the sum of the pin capacitances. The functions take `&self` and
 //! read the packed library and the unit RC only, so they can run in parallel.
@@ -13,19 +14,18 @@ use sc_core::id::{LibCellId, PinId, PortId};
 use sc_db::library::{ArcKind as LibArcKind, Sense};
 use sc_steiner::Lut;
 
-use crate::delay::calc;
-use crate::para::{HypoPin, Placed, hypothetical_net_of};
+pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
+
+use crate::delay::{ArcRec, DelayMode, PackedLib, PinThr, calc};
+use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
 use crate::prop::fwd::sink_hop;
 use crate::source::SrcPin;
 use crate::timer::Timer;
 use crate::types::{El, Rf, VertexId};
+use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
-/// The arcs of a driver to its output pin, each with its input slew, and the thresholds of the
-/// pin.
-type DriverArcs<'a> = (Vec<(&'a crate::delay::ArcRec, f64)>, crate::delay::PinThr);
-
-/// The wire of a stage estimate.
+/// The wire of a stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageWire {
     /// No wire: the load is the sum of the pin capacitances.
@@ -47,26 +47,6 @@ impl StageWire {
             StageWire::Signal
         }
     }
-}
-
-/// A sink of a stage.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StageSink {
-    /// Where the pin is.
-    pub at: Point,
-    /// Its input capacitance in fF, for both edges.
-    pub cap_ff: f64,
-}
-
-/// The estimate of one stage: a buffer driving some sinks.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StageEst {
-    /// The load on the buffer output in fF, the larger edge: sink pins and wire.
-    pub load_ff: f64,
-    /// The delay of the buffer in ps, the larger edge, at the load.
-    pub delay_ps: f64,
-    /// The largest slew in ps at the buffer output and at the sinks, over both edges.
-    pub worst_slew_ps: f64,
 }
 
 /// Where pin `pin` of `master` is for an instance placed at `at` in orientation `orient`: the
@@ -210,34 +190,11 @@ impl Timer {
     }
 
     /// The pins of `cell` when it is a buffer for the timer: one input, one output and one
-    /// positive unate combinational arc. `None` for any other cell.
+    /// positive unate combinational arc. `None` for any other cell. See
+    /// [`StageCalc::buffer_timing`].
     #[must_use]
     pub fn buffer_timing(&self, cell: LibCellId) -> Option<BufferTiming> {
-        if cell.raw() as usize >= self.lib.cells.len() {
-            return None;
-        }
-        let arcs = self.lib.arcs_of(cell);
-        let [rec] = arcs else {
-            return None;
-        };
-        if rec.kind != LibArcKind::Combinational || rec.sense != Sense::Positive {
-            return None;
-        }
-        let in_cap_ff = Rf::ALL
-            .iter()
-            .map(|&rf| self.lib.pin_cap_ff(cell, rec.from_pin, rf))
-            .fold(0.0, f64::max);
-        Some(BufferTiming {
-            in_pin: rec.from_pin,
-            out_pin: rec.to_pin,
-            in_cap_ff,
-            in_fanout_load: self
-                .lib
-                .pins_of(cell)
-                .get(usize::from(rec.from_pin))
-                .and_then(|p| p.limits.fanout_load)
-                .map(|l| l.value),
-        })
+        StageCalc::lumped(&self.lib, self.mode).buffer_timing(cell)
     }
 
     /// The location (at the positions of `placement`), input capacitance and fanout load of the
@@ -265,35 +222,7 @@ impl Timer {
     #[must_use]
     pub fn wire_rc_per_dbu(&self) -> Option<(f64, f64)> {
         let ctx = self.wire_ctx.as_ref()?;
-        let u = ctx.unit;
-        let d = ctx.dbu_per_um;
-        Some((
-            f64::midpoint(u.h.0, u.v.0) / d,
-            f64::midpoint(u.h.1, u.v.1) / d,
-        ))
-    }
-
-    /// The resistance in kOhm and the capacitance in fF of one database unit of the wire `wire`,
-    /// the mean of the two directions; `None` for [`StageWire::Lumped`] or without a wire
-    /// model.
-    ///
-    /// # Errors
-    /// `TIM0403` or `TIM0408` when the clock wire is asked for and its layers cannot give a
-    /// unit RC.
-    pub fn wire_rc_of(&self, wire: StageWire) -> Result<Option<(f64, f64)>, Diagnostic> {
-        let Some(ctx) = self.wire_ctx.as_ref() else {
-            return Ok(None);
-        };
-        let u = match wire {
-            StageWire::Lumped => return Ok(None),
-            StageWire::Signal => &ctx.unit,
-            StageWire::Clock => ctx.clock_unit.as_ref().map_err(Clone::clone)?,
-        };
-        let d = ctx.dbu_per_um;
-        Ok(Some((
-            f64::midpoint(u.h.0, u.v.0) / d,
-            f64::midpoint(u.h.1, u.v.1) / d,
-        )))
+        Some(per_dbu(&ctx.unit, ctx.dbu_per_um))
     }
 
     /// Database units per micron of the wire model, `None` without one.
@@ -333,15 +262,22 @@ impl Timer {
         Some((self.src.location(s, &Placed::of(placement)), load))
     }
 
-    /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
-    /// input slew of `in_slew_ps`. The load is the pi model of the Steiner tree of the stage
-    /// (wire and pins); with `lumped`, or without a wire model, the sum of the pin capacitances.
-    /// The delay and the slews are the table lookup of the buffer at that load and the Elmore
-    /// slew degradation to each sink, as the timed nets have them.
+    /// The stage calculation of the timer on the wire `wire`: its packed library, its delay
+    /// mode and its wire context. Without a wire model every wire is lumped.
     ///
     /// # Errors
-    /// `TIM0401` for a pin without a location (cannot happen here: every pin has one), and the
-    /// error of the FLUTE tables.
+    /// `TIM0403` or `TIM0408` for [`StageWire::Clock`] when the layers of the clock nets cannot
+    /// give a unit RC.
+    pub fn stage_calc(&self, wire: StageWire) -> Result<StageCalc<'_>, Diagnostic> {
+        StageCalc::new(&self.lib, self.wire_ctx.as_ref(), wire, self.mode)
+    }
+
+    /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
+    /// input slew of `in_slew_ps` ([`StageCalc::stage_estimate`]) on the signal wire, or lumped
+    /// with `lumped`.
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
     pub fn stage_estimate(
         &self,
         cell: LibCellId,
@@ -350,73 +286,15 @@ impl Timer {
         in_slew_ps: f64,
         lumped: bool,
     ) -> Result<StageEst, Diagnostic> {
-        let bad = |m: &str| Diagnostic::new(crate::codes::MOVE_UNUSABLE, m.to_owned());
-        let b = self
-            .buffer_timing(cell)
-            .ok_or_else(|| bad("a stage estimate needs a buffer cell"))?;
-        let rec = &self.lib.arcs_of(cell)[0];
-        let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
-        self.stage_core(
-            &[(rec, in_slew_ps)],
-            thr,
-            at,
-            sinks,
-            StageWire::of(lumped),
-            None,
-        )
+        self.stage_calc(StageWire::of(lumped))?
+            .stage_estimate(cell, at, sinks, in_slew_ps)
     }
 
-    /// [`Timer::stage_estimate`] on the wire `wire` that also gives, per sink in the order of
-    /// `sinks`, the wire delay from the buffer output and the slew at the sink, each the larger
-    /// of the two edges (`(0, output slew)` without a wire model or for [`StageWire::Lumped`]).
+    /// The estimate of the stage of a driver that is any cell
+    /// ([`StageCalc::driver_stage_estimate`]); `lumped` as in [`Timer::stage_estimate`].
     ///
     /// # Errors
-    /// As [`Timer::stage_estimate`]; `TIM0403` or `TIM0408` when the clock wire is asked for
-    /// and its layers cannot give a unit RC.
-    pub fn stage_sinks(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-        wire: StageWire,
-        per_sink: &mut Vec<(f64, f64)>,
-    ) -> Result<StageEst, Diagnostic> {
-        let bad = |m: &str| Diagnostic::new(crate::codes::MOVE_UNUSABLE, m.to_owned());
-        let b = self
-            .buffer_timing(cell)
-            .ok_or_else(|| bad("a stage estimate needs a buffer cell"))?;
-        let rec = &self.lib.arcs_of(cell)[0];
-        let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
-        self.stage_core(&[(rec, in_slew_ps)], thr, at, sinks, wire, Some(per_sink))
-    }
-
-    /// [`Timer::driver_stage_estimate`] on the wire `wire` with the wire delay and slew of each
-    /// sink, as [`Timer::stage_sinks`].
-    ///
-    /// # Errors
-    /// As [`Timer::stage_sinks`].
-    pub fn driver_stage_sinks(
-        &self,
-        cell: LibCellId,
-        out_pin: u16,
-        at: Point,
-        sinks: &[StageSink],
-        wire: StageWire,
-        per_sink: &mut Vec<(f64, f64)>,
-    ) -> Result<StageEst, Diagnostic> {
-        let (arcs, thr) = self.driver_arcs(cell, out_pin)?;
-        self.stage_core(&arcs, thr, at, sinks, wire, Some(per_sink))
-    }
-
-    /// The estimate of the stage of a driver that is any cell: `cell` driving `sinks` from its
-    /// output pin `out_pin` at `at`. Every arc to the pin counts, each with the input slew of
-    /// the transition limit of its input pin (else of the output pin, else 0), and the result
-    /// is the worst over the arcs and both edges. A cell with no arc to the pin gives a load
-    /// and a slew of 0. See [`Timer::stage_estimate`] for the load.
-    ///
-    /// # Errors
-    /// As [`Timer::stage_estimate`].
+    /// As [`StageCalc::driver_stage_detail`].
     pub fn driver_stage_estimate(
         &self,
         cell: LibCellId,
@@ -425,20 +303,189 @@ impl Timer {
         sinks: &[StageSink],
         lumped: bool,
     ) -> Result<StageEst, Diagnostic> {
-        let (arcs, thr) = self.driver_arcs(cell, out_pin)?;
-        self.stage_core(&arcs, thr, at, sinks, StageWire::of(lumped), None)
+        self.stage_calc(StageWire::of(lumped))?
+            .driver_stage_estimate(cell, out_pin, at, sinks)
+    }
+}
+
+/// The resistance in kOhm and the capacitance in fF of one database unit of `u` at `dbu_per_um`
+/// units per micron, the mean of the two directions.
+fn per_dbu(u: &UnitRc, dbu_per_um: f64) -> (f64, f64) {
+    (
+        f64::midpoint(u.h.0, u.v.0) / dbu_per_um,
+        f64::midpoint(u.h.1, u.v.1) / dbu_per_um,
+    )
+}
+
+/// The stage calculation of a buffering pass, without a design: a packed library, a wire and a
+/// delay mode. It evaluates the arcs of the cell with the delay calculation of the timer and
+/// the net to the sinks with the wire model of the timed nets (`hypothetical_net_of`: the
+/// Steiner tree of the pins, the unit RC of the wire, the pi model and the Elmore delays;
+/// `sink_hop` to each sink), so its numbers are those `timing.drc` sees. A lumped stage has the
+/// sum of the pin capacitances as its load, and each sink has no wire delay and the slew of the
+/// output. It reads only what it borrows, so it can run in parallel. It is the
+/// `sc_buffer::StageModel` of the timer; [`Timer::stage_calc`] gives the one of a timer.
+#[derive(Clone, Copy, Debug)]
+pub struct StageCalc<'a> {
+    lib: &'a PackedLib,
+    /// The wire context, the unit RC of the wire and whether it is the clock wire; `None` for
+    /// a lumped stage.
+    net: Option<(&'a WireCtx, &'a UnitRc, bool)>,
+    mode: DelayMode,
+}
+
+impl<'a> StageCalc<'a> {
+    /// The calculation on the library `lib` with the wire `wire` of the context `ctx` (`None`:
+    /// every wire is lumped) in the delay mode `mode`. Gain mode reads the reference buffer of
+    /// the library (`PackedLib::gain`, set by `Timer::with_source`).
+    ///
+    /// # Errors
+    /// `TIM0403` or `TIM0408` for [`StageWire::Clock`] when the clock unit RC of `ctx` could not
+    /// be made.
+    pub fn new(
+        lib: &'a PackedLib,
+        ctx: Option<&'a WireCtx>,
+        wire: StageWire,
+        mode: DelayMode,
+    ) -> Result<Self, Diagnostic> {
+        let net = match (ctx, wire) {
+            (None, _) | (_, StageWire::Lumped) => None,
+            (Some(c), StageWire::Signal) => Some((c, &c.unit, false)),
+            (Some(c), StageWire::Clock) => {
+                Some((c, c.clock_unit.as_ref().map_err(Clone::clone)?, true))
+            }
+        };
+        Ok(StageCalc { lib, net, mode })
     }
 
-    /// The arcs of `cell` to `out_pin`, each with the input slew of the transition limit of
-    /// its input pin (else of the output pin, else 0), and the thresholds of the pin.
-    fn driver_arcs(&self, cell: LibCellId, out_pin: u16) -> Result<DriverArcs<'_>, Diagnostic> {
+    /// The lumped calculation on `lib` in mode `mode`.
+    #[must_use]
+    pub fn lumped(lib: &'a PackedLib, mode: DelayMode) -> Self {
+        StageCalc {
+            lib,
+            net: None,
+            mode,
+        }
+    }
+
+    /// The pins of `cell` when it is a buffer for the timer: one input, one output and one
+    /// positive unate combinational arc. `None` for any other cell.
+    #[must_use]
+    pub fn buffer_timing(&self, cell: LibCellId) -> Option<BufferTiming> {
+        if cell.raw() as usize >= self.lib.cells.len() {
+            return None;
+        }
+        let arcs = self.lib.arcs_of(cell);
+        let [rec] = arcs else {
+            return None;
+        };
+        if rec.kind != LibArcKind::Combinational || rec.sense != Sense::Positive {
+            return None;
+        }
+        let in_cap_ff = Rf::ALL
+            .iter()
+            .map(|&rf| self.lib.pin_cap_ff(cell, rec.from_pin, rf))
+            .fold(0.0, f64::max);
+        Some(BufferTiming {
+            in_pin: rec.from_pin,
+            out_pin: rec.to_pin,
+            in_cap_ff,
+            in_fanout_load: self
+                .lib
+                .pins_of(cell)
+                .get(usize::from(rec.from_pin))
+                .and_then(|p| p.limits.fanout_load)
+                .map(|l| l.value),
+        })
+    }
+
+    /// The resistance in kOhm and the capacitance in fF of one database unit of the wire, the
+    /// mean of the two directions. `None` for a lumped stage.
+    #[must_use]
+    pub fn wire_rc_per_dbu(&self) -> Option<(f64, f64)> {
+        self.net.map(|(ctx, u, _)| per_dbu(u, ctx.dbu_per_um))
+    }
+
+    /// The estimate of one stage: [`StageDetail::est`] of [`StageCalc::stage_detail`].
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
+    pub fn stage_estimate(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic> {
+        Ok(self.stage_detail(cell, at, sinks, in_slew_ps)?.est())
+    }
+
+    /// The detail of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an input
+    /// slew of `in_slew_ps`. Per edge of the output: the load (the pi model of the Steiner tree
+    /// of the stage, wire and pins; lumped without a wire), the delay and output slew of the
+    /// buffer at that load (the delay calculation of the mode), and per sink the wire delay and
+    /// the slew at the sink (the Elmore delay and slew degradation of the timed nets).
+    ///
+    /// # Errors
+    /// `TIM0606` when `cell` is not a buffer ([`StageCalc::buffer_timing`]), `TIM0401` for a
+    /// pin without a location (cannot happen here: every pin has one), and the error of the
+    /// FLUTE tables.
+    pub fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        let b = self.buffer_timing(cell).ok_or_else(|| {
+            Diagnostic::new(
+                crate::codes::MOVE_UNUSABLE,
+                "a stage estimate needs a buffer cell".to_owned(),
+            )
+        })?;
+        let rec = &self.lib.arcs_of(cell)[0];
+        let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
+        self.detail(&[(rec, in_slew_ps)], thr, at, sinks)
+    }
+
+    /// The estimate of the stage of a driver that is any cell: [`StageDetail::est`] of
+    /// [`StageCalc::driver_stage_detail`], the worst over the arcs and both edges.
+    ///
+    /// # Errors
+    /// As [`StageCalc::driver_stage_detail`].
+    pub fn driver_stage_estimate(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        Ok(self.driver_stage_detail(cell, out_pin, at, sinks)?.est())
+    }
+
+    /// The detail of the stage of a driver that is any cell: `cell` driving `sinks` from its
+    /// output pin `out_pin` at `at`. Every arc to the pin counts, each with the input slew of
+    /// the transition limit of its input pin (else of the output pin, else 0); each value is
+    /// the worst over the arcs. A cell with no arc to the pin has no delay and no slew (NaN).
+    /// See [`StageCalc::stage_detail`] for the load.
+    ///
+    /// # Errors
+    /// `TIM0606` for an output pin the cell does not have; else as
+    /// [`StageCalc::stage_detail`].
+    pub fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
         let pins = self.lib.pins_of(cell);
         let limit = |p: u16| {
             pins.get(usize::from(p))
                 .and_then(|r| r.limits.max_transition)
                 .map(|l| l.value)
         };
-        let arcs: Vec<(&crate::delay::ArcRec, f64)> = self
+        let arcs: Vec<(&ArcRec, f64)> = self
             .lib
             .arcs_of(cell)
             .iter()
@@ -459,26 +506,20 @@ impl Timer {
                     "the driver has no such pin".to_owned(),
                 )
             })?;
-        Ok((arcs, thr))
+        self.detail(&arcs, thr, at, sinks)
     }
 
-    /// The load and the worst delay and slew of a stage over `arcs` (each with its input slew);
-    /// with `per_sink`, also the wire delay and slew of each sink, the larger of the edges.
-    fn stage_core(
+    /// The detail of a stage over `arcs` (each with its input slew): each value the worst over
+    /// the arcs that have a table for the edge, NaN where none has.
+    fn detail(
         &self,
-        arcs: &[(&crate::delay::ArcRec, f64)],
-        thr: crate::delay::PinThr,
+        arcs: &[(&ArcRec, f64)],
+        thr: PinThr,
         at: Point,
         sinks: &[StageSink],
-        wire: StageWire,
-        mut per_sink: Option<&mut Vec<(f64, f64)>>,
-    ) -> Result<StageEst, Diagnostic> {
-        if let Some(v) = per_sink.as_deref_mut() {
-            v.clear();
-            v.resize(sinks.len(), (0.0, 0.0));
-        }
-        let wire = match (&self.wire_ctx, wire) {
-            (Some(ctx), StageWire::Signal | StageWire::Clock) => {
+    ) -> Result<StageDetail, Diagnostic> {
+        let wire = match self.net {
+            Some((ctx, _, clock)) => {
                 let lut = Lut::load()?;
                 let env = ctx.env(lut);
                 let drv = HypoPin {
@@ -497,46 +538,76 @@ impl Timer {
                         cap: [s.cap_ff; 2],
                     })
                     .collect();
-                let clock = wire == StageWire::Clock;
                 Some(hypothetical_net_of(&env, clock, "the stage", &drv, &pins)?.0)
             }
-            _ => None,
+            None => None,
         };
         let lumped_load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
-        let mut est = StageEst {
-            load_ff: 0.0,
-            delay_ps: 0.0,
-            worst_slew_ps: 0.0,
+        let none = SinkWire {
+            delay_ps: f64::NAN,
+            slew_ps: f64::NAN,
+        };
+        let mut d = StageDetail {
+            load_ff: [0.0; 2],
+            delay_ps: [f64::NAN; 2],
+            out_slew_ps: [f64::NAN; 2],
+            sink: [vec![none; sinks.len()], vec![none; sinks.len()]],
         };
         let calc = calc(self.mode);
         for rf in Rf::ALL {
-            let load = wire
-                .as_ref()
-                .map_or(lumped_load, |nw| nw.pi[rf.idx()].total());
-            est.load_ff = est.load_ff.max(load);
+            let i = rf.idx();
+            let load = wire.as_ref().map_or(lumped_load, |nw| nw.pi[i].total());
+            d.load_ff[i] = load;
             for &(rec, in_slew_ps) in arcs {
-                let Some(out) = calc.arc(&self.lib, rec, in_slew_ps, load, rf) else {
+                let Some(out) = calc.arc(self.lib, rec, in_slew_ps, load, rf) else {
                     continue;
                 };
-                est.delay_ps = est.delay_ps.max(out.delay);
-                est.worst_slew_ps = est.worst_slew_ps.max(out.slew);
-                if let Some(nw) = wire.as_ref() {
-                    for k in 0..sinks.len() {
-                        let (delay, slew, _) =
-                            sink_hop(false, Some(nw), k, Some(&thr), Some(&thr), rf, out.slew);
-                        est.worst_slew_ps = est.worst_slew_ps.max(slew);
-                        if let Some(v) = per_sink.as_deref_mut() {
-                            v[k].0 = v[k].0.max(delay);
-                            v[k].1 = v[k].1.max(slew);
-                        }
-                    }
-                } else if let Some(v) = per_sink.as_deref_mut() {
-                    for x in v.iter_mut() {
-                        x.1 = x.1.max(out.slew);
-                    }
+                // `f64::max` returns the other operand of a NaN: the first arc sets the value.
+                d.delay_ps[i] = d.delay_ps[i].max(out.delay);
+                d.out_slew_ps[i] = d.out_slew_ps[i].max(out.slew);
+                for (k, s) in d.sink[i].iter_mut().enumerate() {
+                    let (delay, slew, _) = sink_hop(
+                        false,
+                        wire.as_ref(),
+                        k,
+                        Some(&thr),
+                        Some(&thr),
+                        rf,
+                        out.slew,
+                    );
+                    s.delay_ps = s.delay_ps.max(delay);
+                    s.slew_ps = s.slew_ps.max(slew);
                 }
             }
         }
-        Ok(est)
+        Ok(d)
+    }
+}
+
+/// The stage model of the timer: the detail of [`StageCalc`], and its wire RC ((0, 0) for a
+/// lumped stage).
+impl sc_buffer::StageModel for StageCalc<'_> {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        StageCalc::stage_detail(self, cell, at, sinks, in_slew_ps)
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        StageCalc::driver_stage_detail(self, cell, out_pin, at, sinks)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
     }
 }

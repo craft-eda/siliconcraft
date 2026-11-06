@@ -2,7 +2,7 @@
 //! cell, place and predicted latency is computed here from the model.
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{BufferCell, BuildKnobs, SinkEst, StageEst, StageModel, StageSink};
+use sc_buffer::{BufferCell, BuildKnobs, SinkWire, StageDetail, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_cts::refine::{
@@ -50,45 +50,42 @@ impl Model {
 }
 
 impl StageModel for Model {
-    fn estimate(
+    fn stage_detail(
         &self,
         cell: LibCellId,
         at: Point,
         sinks: &[StageSink],
         in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(self.est(cell, at, sinks, in_slew_ps))
+    ) -> Result<StageDetail, Diagnostic> {
+        let e = self.est(cell, at, sinks, in_slew_ps);
+        let mut d = StageDetail::uniform(e.load_ff, e.delay_ps, e.worst_slew_ps, sinks.len());
+        for edge in &mut d.sink {
+            for (w, s) in edge.iter_mut().zip(sinks) {
+                w.delay_ps = self.wire * dist(at, s.at);
+            }
+        }
+        Ok(d)
     }
 
-    fn estimate_driver(
+    /// No wire delay to the sinks of the driver.
+    fn driver_stage_detail(
         &self,
         cell: LibCellId,
         _out_pin: u16,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(self.est(cell, at, sinks, 0.0))
+    ) -> Result<StageDetail, Diagnostic> {
+        let e = self.est(cell, at, sinks, 0.0);
+        Ok(StageDetail::uniform(
+            e.load_ff,
+            e.delay_ps,
+            e.worst_slew_ps,
+            sinks.len(),
+        ))
     }
 
     fn wire_rc(&self) -> (f64, f64) {
         (0.0, self.cw)
-    }
-
-    fn estimate_sinks(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-        out: &mut Vec<SinkEst>,
-    ) -> Result<StageEst, Diagnostic> {
-        let e = self.est(cell, at, sinks, in_slew_ps);
-        out.clear();
-        out.extend(sinks.iter().map(|s| SinkEst {
-            wire_ps: self.wire * dist(at, s.at),
-            slew_ps: e.worst_slew_ps,
-        }));
-        Ok(e)
     }
 }
 
@@ -184,16 +181,18 @@ fn exact(t: &RTree, cells: &[RCell], m: &Model) -> Meas {
         let (d, ws) = match v.kind {
             Kind::Buffer { cell } => {
                 let b = &cells[usize::from(cell)].buf;
-                let e = m
-                    .estimate_sinks(b.cell, b.out_at(v.at), &sinks, slew[i][0], &mut out)
+                let det = m
+                    .stage_detail(b.cell, b.out_at(v.at), &sinks, slew[i][0])
                     .unwrap();
+                det.worst_sinks(&mut out);
+                let e = det.est();
                 (e.delay_ps, e.worst_slew_ps)
             }
             Kind::Root(None) => {
                 out = sinks
                     .iter()
-                    .map(|_| SinkEst {
-                        wire_ps: 0.0,
+                    .map(|_| SinkWire {
+                        delay_ps: 0.0,
                         slew_ps: 0.0,
                     })
                     .collect();
@@ -202,7 +201,7 @@ fn exact(t: &RTree, cells: &[RCell], m: &Model) -> Meas {
             _ => unreachable!(),
         };
         for (j, &c) in kids.iter().enumerate() {
-            let a = arr[i][0] + d + out[j].wire_ps;
+            let a = arr[i][0] + d + out[j].delay_ps;
             arr[c as usize] = [a; 2];
             slew[c as usize] = [ws; 2];
         }

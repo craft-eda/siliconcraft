@@ -1,98 +1,139 @@
-//! The per-sink estimates a stage model gives by default: the Elmore delay of a straight wire
-//! of the unit RC of the model from the output to each sink, and the worst slew of the stage.
+//! The detail of a stage and what is made of it: the estimate (the maxima) and the worst
+//! value of each sink over the edges; the estimates of a model are those of its detail.
+#![allow(clippy::float_cmp, reason = "exact hand values")]
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{SinkEst, StageEst, StageModel, StageSink};
+use sc_buffer::{SinkWire, StageDetail, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 
-/// A model with only the defaults of the per-sink estimates: the delay and slew of a stage
-/// do not matter here, its unit RC does.
-struct Rc(f64, f64);
+fn w(delay_ps: f64, slew_ps: f64) -> SinkWire {
+    SinkWire { delay_ps, slew_ps }
+}
 
-impl StageModel for Rc {
-    fn estimate(
+/// Two sinks; the fall edge has the larger load and delay, the rise edge the larger output
+/// slew, and the largest slew of all is at the second sink on the fall edge.
+fn detail() -> StageDetail {
+    StageDetail {
+        load_ff: [3.0, 3.5],
+        delay_ps: [20.0, 25.0],
+        out_slew_ps: [40.0, 30.0],
+        sink: [
+            vec![w(2.0, 41.0), w(5.0, 38.0)],
+            vec![w(1.5, 31.0), w(6.0, 45.0)],
+        ],
+    }
+}
+
+#[test]
+fn the_estimate_is_the_maximum_of_the_detail() {
+    assert_eq!(
+        detail().est(),
+        StageEst {
+            load_ff: 3.5,
+            delay_ps: 25.0,
+            worst_slew_ps: 45.0,
+        }
+    );
+    // The output slew counts when no sink is slower.
+    let mut d = detail();
+    d.out_slew_ps[0] = 50.0;
+    assert_eq!(d.est().worst_slew_ps, 50.0);
+}
+
+#[test]
+fn an_edge_without_an_arc_counts_for_nothing() {
+    let mut d = detail();
+    d.delay_ps[1] = f64::NAN;
+    d.out_slew_ps[1] = f64::NAN;
+    d.sink[1] = vec![w(f64::NAN, f64::NAN); 2];
+    assert_eq!(
+        d.est(),
+        StageEst {
+            load_ff: 3.5,
+            delay_ps: 20.0,
+            worst_slew_ps: 41.0,
+        }
+    );
+    let mut out = vec![w(9.0, 9.0)];
+    d.worst_sinks(&mut out);
+    assert_eq!(out, [w(2.0, 41.0), w(5.0, 38.0)]);
+}
+
+#[test]
+fn the_worst_sink_takes_each_value_from_its_worse_edge() {
+    let mut out = Vec::new();
+    detail().worst_sinks(&mut out);
+    assert_eq!(out, [w(2.0, 41.0), w(6.0, 45.0)]);
+}
+
+#[test]
+fn a_uniform_stage_has_its_values_on_both_edges_and_no_wire() {
+    let d = StageDetail::uniform(2.0, 7.0, 11.0, 3);
+    assert_eq!(d.load_ff, [2.0; 2]);
+    assert_eq!(d.delay_ps, [7.0; 2]);
+    assert_eq!(d.out_slew_ps, [11.0; 2]);
+    assert_eq!(d.sink, [vec![w(0.0, 11.0); 3], vec![w(0.0, 11.0); 3]]);
+}
+
+/// A model whose detail depends on the input slew and the driver pin.
+struct M;
+
+impl StageModel for M {
+    fn stage_detail(
         &self,
         _cell: LibCellId,
         _at: Point,
         sinks: &[StageSink],
         in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(StageEst {
-            load_ff: sinks.iter().map(|s| s.cap_ff).sum(),
-            delay_ps: 10.0 + in_slew_ps,
-            worst_slew_ps: 33.0,
-        })
+    ) -> Result<StageDetail, Diagnostic> {
+        let mut d = detail();
+        d.delay_ps[0] += in_slew_ps;
+        d.sink = [
+            vec![w(1.0, 2.0); sinks.len()],
+            vec![w(1.0, 2.0); sinks.len()],
+        ];
+        Ok(d)
     }
 
-    fn estimate_driver(
+    fn driver_stage_detail(
         &self,
         _cell: LibCellId,
-        _out_pin: u16,
+        out_pin: u16,
         _at: Point,
         sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        Ok(StageEst {
-            load_ff: sinks.iter().map(|s| s.cap_ff).sum(),
-            delay_ps: 20.0,
-            worst_slew_ps: 44.0,
-        })
+    ) -> Result<StageDetail, Diagnostic> {
+        Ok(StageDetail::uniform(
+            1.0,
+            f64::from(out_pin),
+            4.0,
+            sinks.len(),
+        ))
     }
 
     fn wire_rc(&self) -> (f64, f64) {
-        (self.0, self.1)
+        (0.0, 0.0)
     }
 }
 
-fn sinks() -> [StageSink; 2] {
-    [
-        StageSink {
-            at: Point { x: 1_000, y: 0 },
-            cap_ff: 2.0,
-        },
-        StageSink {
-            at: Point { x: 0, y: -3_000 },
-            cap_ff: 5.0,
-        },
-    ]
-}
-
-/// `r l (c l / 2 + C)` per sink, `l` the rectilinear distance from the output: 1000 DBU into
-/// 2 fF and 3000 DBU into 5 fF on 0.001 kOhm and 0.2 fF per DBU; the slew is the stage's.
 #[test]
-fn the_default_per_sink_estimate_is_the_elmore_delay_of_a_straight_wire() {
-    let m = Rc(0.001, 0.2);
+fn the_estimates_of_a_model_are_those_of_its_detail() {
     let at = Point { x: 0, y: 0 };
-    let mut out = Vec::new();
-    let e = m
-        .estimate_sinks(LibCellId::new(0), at, &sinks(), 7.0, &mut out)
-        .unwrap();
-    assert_eq!(e.delay_ps, 17.0);
-    let elmore = |l: f64, cap: f64| 0.001 * l * (0.2 * l / 2.0 + cap);
+    let sinks = [StageSink { at, cap_ff: 1.0 }];
+    let c = LibCellId::new(0);
+    for slew in [0.0, 10.0] {
+        assert_eq!(
+            M.estimate(c, at, &sinks, slew).unwrap(),
+            M.stage_detail(c, at, &sinks, slew).unwrap().est()
+        );
+    }
+    assert_eq!(M.estimate(c, at, &sinks, 10.0).unwrap().delay_ps, 30.0);
     assert_eq!(
-        out,
-        [
-            SinkEst {
-                wire_ps: elmore(1_000.0, 2.0),
-                slew_ps: 33.0
-            },
-            SinkEst {
-                wire_ps: elmore(3_000.0, 5.0),
-                slew_ps: 33.0
-            },
-        ]
+        M.estimate_driver(c, 3, at, &sinks).unwrap(),
+        StageEst {
+            load_ff: 1.0,
+            delay_ps: 3.0,
+            worst_slew_ps: 4.0,
+        }
     );
-    let mut drv = Vec::new();
-    let d = m
-        .estimate_driver_sinks(LibCellId::new(0), 1, at, &sinks(), &mut drv)
-        .unwrap();
-    assert_eq!(d.delay_ps, 20.0);
-    assert_eq!(drv[1].wire_ps, elmore(3_000.0, 5.0));
-    assert_eq!(drv[0].slew_ps, 44.0);
-    // A lumped model has no wire.
-    let mut lumped = Vec::new();
-    Rc(0.0, 0.0)
-        .estimate_sinks(LibCellId::new(0), at, &sinks(), 7.0, &mut lumped)
-        .unwrap();
-    assert!(lumped.iter().all(|s| s.wire_ps == 0.0), "{lumped:?}");
 }

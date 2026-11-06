@@ -5,9 +5,7 @@
 use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{
-    BufferCell, BuildKnobs, DriverIn, SinkEst, Src, StageEst, StageModel, StageSink, Term,
-};
+use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageModel, Term};
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, NetId};
 use sc_core::names::NameLookup;
@@ -17,7 +15,6 @@ use sc_opt::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
 use sc_timing::codes::PIN_UNPLACED;
 use sc_timing::drc::{NetKind, NetLimits};
 use sc_timing::stage::BufferTiming;
-use sc_timing::stage::StageWire;
 
 use super::drc_view::Ready;
 
@@ -101,146 +98,6 @@ pub(super) fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
         }
     }
     (bufs, notes)
-}
-
-/// The stage model on the timer.
-pub(super) struct TimerModel<'a> {
-    pub timer: Ready<'a>,
-    pub lumped: bool,
-}
-
-impl StageModel for TimerModel<'_> {
-    fn estimate(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-    ) -> Result<StageEst, Diagnostic> {
-        let s: Vec<sc_timing::stage::StageSink> = sinks
-            .iter()
-            .map(|k| sc_timing::stage::StageSink {
-                at: k.at,
-                cap_ff: k.cap_ff,
-            })
-            .collect();
-        let e = self
-            .timer
-            .stage_estimate(cell, at, &s, in_slew_ps, self.lumped)?;
-        Ok(StageEst {
-            load_ff: e.load_ff,
-            delay_ps: e.delay_ps,
-            worst_slew_ps: e.worst_slew_ps,
-        })
-    }
-
-    fn estimate_driver(
-        &self,
-        cell: LibCellId,
-        out_pin: u16,
-        at: Point,
-        sinks: &[StageSink],
-    ) -> Result<StageEst, Diagnostic> {
-        let s: Vec<sc_timing::stage::StageSink> = sinks
-            .iter()
-            .map(|k| sc_timing::stage::StageSink {
-                at: k.at,
-                cap_ff: k.cap_ff,
-            })
-            .collect();
-        let e = self
-            .timer
-            .driver_stage_estimate(cell, out_pin, at, &s, self.lumped)?;
-        Ok(StageEst {
-            load_ff: e.load_ff,
-            delay_ps: e.delay_ps,
-            worst_slew_ps: e.worst_slew_ps,
-        })
-    }
-
-    fn wire_rc(&self) -> (f64, f64) {
-        self.rc()
-    }
-
-    fn estimate_sinks(
-        &self,
-        cell: LibCellId,
-        at: Point,
-        sinks: &[StageSink],
-        in_slew_ps: f64,
-        out: &mut Vec<SinkEst>,
-    ) -> Result<StageEst, Diagnostic> {
-        let mut v = Vec::new();
-        let e = self.timer.stage_sinks(
-            cell,
-            at,
-            &timer_sinks(sinks),
-            in_slew_ps,
-            StageWire::of(self.lumped),
-            &mut v,
-        )?;
-        per_sink(v, out);
-        Ok(StageEst {
-            load_ff: e.load_ff,
-            delay_ps: e.delay_ps,
-            worst_slew_ps: e.worst_slew_ps,
-        })
-    }
-
-    fn estimate_driver_sinks(
-        &self,
-        cell: LibCellId,
-        out_pin: u16,
-        at: Point,
-        sinks: &[StageSink],
-        out: &mut Vec<SinkEst>,
-    ) -> Result<StageEst, Diagnostic> {
-        let mut v = Vec::new();
-        let e = self.timer.driver_stage_sinks(
-            cell,
-            out_pin,
-            at,
-            &timer_sinks(sinks),
-            StageWire::of(self.lumped),
-            &mut v,
-        )?;
-        per_sink(v, out);
-        Ok(StageEst {
-            load_ff: e.load_ff,
-            delay_ps: e.delay_ps,
-            worst_slew_ps: e.worst_slew_ps,
-        })
-    }
-}
-
-/// The sinks of a stage as the timer takes them.
-fn timer_sinks(sinks: &[StageSink]) -> Vec<sc_timing::stage::StageSink> {
-    sinks
-        .iter()
-        .map(|k| sc_timing::stage::StageSink {
-            at: k.at,
-            cap_ff: k.cap_ff,
-        })
-        .collect()
-}
-
-/// The wire delay and slew per sink of the timer as the stage model gives them.
-fn per_sink(v: Vec<(f64, f64)>, out: &mut Vec<SinkEst>) {
-    out.clear();
-    out.extend(v.into_iter().map(|(w, s)| SinkEst {
-        wire_ps: w,
-        slew_ps: s,
-    }));
-}
-
-impl TimerModel<'_> {
-    fn rc(&self) -> (f64, f64) {
-        if self.lumped {
-            (0.0, 0.0)
-        } else {
-            self.timer.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
-        }
-    }
 }
 
 /// What a net is read from.

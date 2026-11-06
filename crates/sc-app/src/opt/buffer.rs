@@ -35,10 +35,11 @@ use serde::{Deserialize, Serialize};
 
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers, knobs as timer_knobs};
 use super::repair::{Drv, RepairIn, RepairOut, RepairState, buffer_list, no_tree_why, repair};
-use super::source::{NetJob, Skip, Source, TimerModel};
+use super::source::{NetJob, Skip, Source};
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
 use crate::registry::Registry;
+use sc_timing::stage::StageWire;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(BufferCmd));
@@ -528,10 +529,9 @@ fn trees(
     drop(ix);
     jobs.sort_by_key(|j| j.root);
     drop(classify);
-    let model = TimerModel {
-        timer: tm,
-        lumped: logical || !tm.has_wire_model(),
-    };
+    let model = tm
+        .timer()
+        .stage_calc(StageWire::of(logical || !tm.has_wire_model()))?;
     let bknobs = t.knobs(tm.dbu_per_um(), true);
     let trees_phase = ctx.env.live.phase("trees");
     let ticks = Ticks::new(&ctx.env.live, jobs.len());
