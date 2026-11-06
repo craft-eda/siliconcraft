@@ -19,6 +19,14 @@ Issues for this repo live in the private GitHub repo `zarubaf/siliconcraft`. Use
 - **Milestones** are delivery slices, such as `M1a: headless slice` (the first half of milestone 1 in the platform spec). Every issue that is planned belongs to exactly one milestone.
 - **Epics** are issues labelled `C-tracking-issue`. Their tickets are GitHub sub-issues, and ordering between tickets uses native "blocked by" dependencies (see **Blocking** below). An epic body lists its goal and links to the spec section; the sub-issue list is the plan.
 
+## Polish lists
+
+- Each area has one open polish list: an issue labelled `C-tracking-issue` and `C-cleanup`, titled `polish: <area>` (timing, opt, placement, routing, cts, io, floorplan, db, synth, equiv, view, bench). Its body is a task list.
+- A polish finding (naming, a doc comment, a missing small test, dead code, a message wording, a small cost that does not grow with the design) is one task item: `- [ ] path:line: what to change`, with the source issue or commit in brackets. It is not its own issue.
+- A finding gets its own issue when it is a wrong result, a silent default, a scale problem, needs its own measurement or review, or needs a design decision.
+- An agent working in an area takes the open items for the files it touches and ticks them in the same change. When a list grows long, one agent clears it in a single pass.
+- Add an item: edit the list body (`gh issue view <n> --json body`, append, `gh issue edit <n> --body-file`), never a comment, so the list stays one checklist.
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.

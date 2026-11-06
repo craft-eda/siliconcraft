@@ -21,7 +21,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Tools come from `nix develop`. CI runs `cargo xtask ci`. Agent worktrees start from a clone of the donor build (git config `sc.targetDonor`; needs a copy-on-write filesystem; `cargo xtask worktree`, `cargo xtask donor`; see Contributing).
 - Gate: `cargo xtask ci` (changed crates, their dependents and the cheap checks) passes on the exact commit before merge; `cargo xtask ci --full` runs nightly and for workspace-wide changes (Cargo.toml/lock, xtask, CI, toolchain, nix). Agents run the affected mode, not repeated full runs.
 - Land agent branches with `cargo xtask merge <branch>...` (one CI run for the batch, `[skip ci]` push when `origin/main` did not move and the batch changes no docs input).
-- Reviews: one review round per change; a second only when the first finds a soundness problem; polish findings become issues.
+- Reviews: one review round per change; a second only when the first finds a soundness problem; polish findings become items on the area's polish list (see `docs/agents/issue-tracker.md`), not issues. A finding gets its own issue only when it is a wrong result, needs its own measurement or review, or needs a design decision.
 - Focus: follow-up and clean-up issues wait for a later iteration; work stays on the milestones.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
 - Agent process (details in `docs/agents/workflow.md`): name the absolute worktree in every dispatch; never `pkill` by pattern, stop only your own PIDs; delete `target/` of finished worktrees; keep three or more independent issues in flight; file issues for a plan only after it is approved; measure on an uncommitted tree, merge in batches.
