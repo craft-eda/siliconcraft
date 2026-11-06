@@ -345,3 +345,48 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     assert!(b.given_up, "{:?}", b.notes);
 }
+
+/// A punch that fails after its levels changed the plan leaves no trace when the net goes on.
+/// The 0.5 fF sinks behind `q1` and `q2` sit at (0, 0) and (0, 64,000), 0.0001 fF per unit:
+/// each segment fits one stage at its centroid, but the four loads do not; the first level
+/// pairs them by place, and the two buffers are too far apart for one stage, so no port is
+/// made (`OPT0018`). The fixed loads (1 fF each at (0, 32,000)) fit one stage there, so a
+/// buffer drives them from there. The plan must then hold no buffer of the failed punch: it
+/// applies and passes the self-check.
+#[test]
+fn a_failed_punch_leaves_the_plan_as_it_was() {
+    let mut u = two_ports(2);
+    let snap = u.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
+    let segs = hier.segments(u.n1).unwrap();
+    let at = |i: usize| Point {
+        x: 0,
+        y: if i == 0 { 0 } else { 64_000 },
+    };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut input = input_of(&u.w, &segs, &at, 0.5, Some(driver(4.0)), knobs(), &m);
+    input.segments[0].parent_inst = hier.parent_inst(u.m1);
+    let b = build_net(&input).unwrap();
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
+    assert!(
+        b.notes[0].message.contains("so the new port was not made"),
+        "{:?}",
+        b.notes
+    );
+    // Only the buffer at the fixed loads and the chain to it: no buffer in `top`.
+    assert!(
+        b.plan.buffers.iter().all(|x| x.module == u.m1),
+        "{:?}",
+        b.plan.buffers
+    );
+    let libs = u.w.libs.clone();
+    let mut names = Names::scan(&snap.design, &[u.top, u.m1]);
+    let mut t = u.w.db.begin();
+    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    verify(&hier, &t).unwrap();
+}

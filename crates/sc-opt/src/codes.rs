@@ -66,6 +66,8 @@ pub const SKIP_SHAPE: Code = Code::note("OPT0028");
 pub const PUNCHED: Code = Code::note("OPT0032");
 /// Drivers are left with a load above the gain range of their fit.
 pub const LEFT_GAIN: Code = Code::warning("OPT0033");
+/// A net left with a violation has no move left in the repair.
+pub const LEFT_NO_MOVE: Code = Code::note("OPT0034");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -248,6 +250,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "After the repair the total load of these drivers of data nets (the pin capacitances and the wire, the larger edge, as the design-rule check reads it; on a net with the strip bound of its wire, `TIM0419`, that upper bound), divided by the input capacitance of one of their cell arcs, lies above the largest gain the delay fit of that arc was sampled at. Estimate mode clamps a query above that gain, so the delay and slew of the arc, and the transition the design-rule check reads, are below what the tables give. With `timing.net_model = ceff` the fit is queried at the effective capacitance, which is at most the total, so estimate mode does not clamp every driver counted here. The message gives the count of such drivers (also the metric `opt.buffer.repair.total.gain_overloads`) and names the ten with the largest gain over the top of the range (net order on a tie): driver, cell, net, arc input pin, load, input capacitance, gain and top of the range. Severity: warning.",
     },
     CodeInfo {
+        code: LEFT_NO_MOVE,
+        summary: "violating net with no move left",
+        explanation: "A net violates a design rule when the repair stops, and the repair has no move left for it. The message names the net, its driver, the violating classes and why: the timer gives the net no driver stage; or the driver is a port or has no cell, the cell has no larger one, or none of the strictly larger cells of its family meets the first violating limit by the stage estimate (the count of cells tried, and for the last the test it failed with its value and limit); and the net gets no tree because no buffer is allowed, the tree builder needs no buffer by its own stage estimate (the load left on the driver), the driver got a tree before, or the driver is a buffer of this stage. A net whose tree attempt gave up or built nothing with notes (`OPT0018`, `OPT0024` and the others of the trees) is named there, not here; a net with a move still to make at the round limit is covered by `OPT0009`; a net the repair does not take (a clock, ideal, constant or three-state net, a net with a fixed driver or several drivers, in a guarded module or without a usable shape) has only `OPT0006` to `OPT0008`. Severity: note.",
+    },
+    CodeInfo {
         code: SKIP_SHAPE,
         summary: "net skipped: no usable shape",
         explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
@@ -289,6 +296,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 33);
+        assert_eq!(CODES.len(), 34);
     }
 }

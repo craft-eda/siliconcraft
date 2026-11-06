@@ -194,6 +194,19 @@ fn a_case_that_cannot_be_fixed_stops_when_no_move_is_left_not_at_the_limit() {
     let ds = emitted(&mut c);
     assert_eq!(diag(&ds, "OPT0019").len(), 1);
     assert_eq!(diag(&ds, "OPT0009").len(), 0);
+    // The capacitance net is behind a buffer of this stage at its largest allowed size: no
+    // move is left, and `OPT0034` says why. The other two nets have the notes of their trees.
+    let why = diag(&ds, "OPT0034");
+    assert_eq!(why.len(), 1, "{why:?}");
+    for want in [
+        "net `sc_hfn0`, driver `g0/X`: no move is left for its capacitance violation: ",
+        "none of the 1 larger cells of `sky130_fd_sc_hd__buf_16` meets the capacitance limit by \
+         the stage estimate (for the last, `sky130_fd_sc_hd__bufbuf_16`, the pin load alone is \
+         above the capacitance limit: ",
+        " fF against 0.1 fF); the driver is a buffer of this stage, which gets no tree",
+    ] {
+        assert!(why[0].contains(want), "{want}: {}", why[0]);
+    }
 }
 
 #[test]
@@ -234,6 +247,15 @@ fn a_round_limit_of_one_gives_opt0009_and_the_violations_that_are_left() {
             && m.contains("above the limit 1 ps")
             && m.contains("(sdc_pin)")),
         "{tr:?}"
+    );
+    // At the round limit the dry proposals name the net that has no move left.
+    let why = diag(&ds, "OPT0034");
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(
+        why[0].contains("net `sc_hfn0`, driver `g0/X`: no move is left")
+            && why[0].contains("the driver is a buffer of this stage, which gets no tree"),
+        "{}",
+        why[0]
     );
 }
 

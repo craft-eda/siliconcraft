@@ -27,7 +27,8 @@ use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
 use sc_db::{LibSet, PlacementOverlay};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
 use sc_opt::codes::{
-    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_TRANSITION, NO_MOVE, ROUND_LIMIT,
+    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
+    ROUND_LIMIT,
 };
 use sc_opt::{
     BufferPlan, BuildKnobs, Entry, Hier, Names, ResizePlan, Sizes, apply, build_net, verify,
@@ -135,6 +136,10 @@ pub(super) struct RepairState {
     pub timers: Timers,
     /// The drivers that got a tree or were tried.
     pub buffered: BTreeSet<Drv>,
+    /// The drivers whose tree attempt gave notes, which name why the net is left.
+    pub noted: BTreeSet<Drv>,
+    /// The drivers whose tree attempt needed no buffer and gave no note, with why.
+    pub tree_why: BTreeMap<Drv, String>,
     /// The buffers made by this stage.
     pub created: BTreeSet<InstId>,
     /// The commits made by the repair.
@@ -201,7 +206,23 @@ struct Prop {
     notes: Vec<Diagnostic>,
     mv: Move,
     inst: Option<InstId>,
+    /// With `Move::Nothing`: why no move is left (`OPT0034`); `None` when a tree is still to
+    /// be tried (a dry proposal).
+    why: Option<String>,
+    /// When the tree builder was asked and needed no buffer: why, for later rounds.
+    tree_why: Option<String>,
 }
+
+/// Why a tree gave no buffer although the net violates.
+pub(super) fn no_tree_why(root_load_ff: f64) -> String {
+    format!(
+        "the tree builder needs no buffer: by its stage estimate the net fits the driver with \
+         {root_load_ff} fF left on it"
+    )
+}
+
+/// The names of the classes in repair order, for messages.
+const CLASS_NAMES: [&str; 3] = ["capacitance", "transition", "fanout"];
 
 /// What `propose` reads.
 struct Env<'a> {
@@ -215,10 +236,14 @@ struct Env<'a> {
     logical: bool,
     buffered: &'a BTreeSet<Drv>,
     created: &'a BTreeSet<InstId>,
+    tree_why: &'a BTreeMap<Drv, String>,
     ids: &'a [LibCellId],
 }
 
-fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic> {
+/// The move for net `v`. A `dry` proposal builds no tree: where one would be tried it gives
+/// nothing and no reason, so it only names why the nets without a move have none.
+#[allow(clippy::too_many_lines, reason = "the moves of a net in their order")]
+fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, Diagnostic> {
     let tm = env.tm;
     let d = env.source.design;
     let mut p = Prop {
@@ -228,8 +253,11 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
         notes: Vec::new(),
         mv: Move::Nothing,
         inst: None,
+        why: None,
+        tree_why: None,
     };
     let Some(ns) = tm.net_stage(v.net, env.source.at) else {
+        p.why = Some("the timer gives the net no driver stage".to_owned());
         return Ok(p);
     };
     let lumped = env.logical || !tm.has_wire_model();
@@ -240,7 +268,12 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
     let mut all = None;
     let mut one = None;
     let mut driver_inst = None;
+    // Why no larger cell is taken: the cells tried and the last estimate of the first class.
+    let mut sizing = "the driver is a port or has no cell to resize".to_owned();
     if let Some((pin, cell, out_pin)) = ns.driver {
+        let mut tried_cells = 0_u32;
+        // The last cell tried: its name, the test it failed and its value and limit.
+        let mut last: Option<(String, &str, f64, f64, &str)> = None;
         let inst = *d.pins.inst.get(pin.raw());
         driver_inst = Some(inst);
         let sink_trans = job
@@ -261,7 +294,16 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
             let ok_fo = fo_lim.is_none_or(|m| ns.fanout_load <= m);
             // The wire only adds to the pin capacitance: a cell that cannot carry the pins
             // cannot carry the net.
-            if lim.max_cap.is_some_and(|m| pin_cap_sum > m) {
+            tried_cells += 1;
+            if let Some(m) = lim.max_cap.filter(|&m| pin_cap_sum > m) {
+                let test = "the pin load alone is above the capacitance limit";
+                last = Some((
+                    tm.lib_cell_name(cand).to_owned(),
+                    test,
+                    pin_cap_sum,
+                    m,
+                    " fF",
+                ));
                 continue;
             }
             let est = tm.driver_stage_estimate(cand, out_pin, at, &ns.sinks, lumped)?;
@@ -269,6 +311,27 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
             let tmax = lim.max_transition.unwrap_or(f64::INFINITY).min(sink_trans);
             let ok_tr = est.worst_slew_ps <= tmax;
             let ok = [ok_cap, ok_tr, ok_fo];
+            let (test, val, lim_v, unit) = match first {
+                0 => (
+                    "the load is above the capacitance limit",
+                    est.load_ff,
+                    lim.max_cap.unwrap_or(f64::INFINITY),
+                    " fF",
+                ),
+                1 => (
+                    "the slew is above the transition limit",
+                    est.worst_slew_ps,
+                    tmax,
+                    " ps",
+                ),
+                _ => (
+                    "the fanout load is above the fanout limit",
+                    ns.fanout_load,
+                    fo_lim.unwrap_or(f64::INFINITY),
+                    "",
+                ),
+            };
+            last = Some((tm.lib_cell_name(cand).to_owned(), test, val, lim_v, unit));
             if (0..3).all(|c| !v.classes[c] || ok[c]) {
                 all = Some(ResizePlan {
                     inst,
@@ -285,15 +348,32 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
                 });
             }
         }
+        sizing = match last {
+            None => format!("`{}` has no larger cell to go to", tm.lib_cell_name(cell)),
+            Some((name, test, val, lim_v, unit)) => format!(
+                "none of the {tried_cells} larger cells of `{}` meets the {} limit by the stage \
+                 estimate (for the last, `{name}`, {test}: {val}{unit} against {lim_v}{unit})",
+                tm.lib_cell_name(cell),
+                CLASS_NAMES[first]
+            ),
+        };
     }
     p.inst = driver_inst;
     if let Some(r) = all {
         p.mv = Move::Resize(r);
         return Ok(p);
     }
-    let fresh = p.drv.is_some_and(|k| !env.buffered.contains(&k))
-        && !driver_inst.is_some_and(|i| env.created.contains(&i));
-    if fresh && !env.bufs.is_empty() {
+    let buffered = p.drv.is_some_and(|k| env.buffered.contains(&k));
+    let ours = driver_inst.is_some_and(|i| env.created.contains(&i));
+    let fresh = p.drv.is_some() && !buffered && !ours;
+    let tree = if fresh && !env.bufs.is_empty() {
+        if dry {
+            // A tree is still to be tried: no reason to give.
+            if let Some(r) = one {
+                p.mv = Move::Resize(r);
+            }
+            return Ok(p);
+        }
         p.tried = true;
         let input = env.source.input(job, env.bufs, env.model, env.knobs)?;
         let b = build_net(&input)?;
@@ -309,9 +389,25 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob) -> Result<Prop, Diagnostic>
             };
             return Ok(p);
         }
-    }
+        let why = no_tree_why(b.root_load_ff);
+        if !b.given_up && p.notes.is_empty() {
+            p.tree_why = Some(why.clone());
+        }
+        why
+    } else if env.bufs.is_empty() {
+        "no buffer is allowed".to_owned()
+    } else if ours {
+        "the driver is a buffer of this stage, which gets no tree".to_owned()
+    } else if let Some(why) = p.drv.and_then(|k| env.tree_why.get(&k)) {
+        why.clone()
+    } else {
+        // `buffered`: the root of a net is always a driver pin or an input port.
+        "the driver got a tree before".to_owned()
+    };
     if let Some(r) = one {
         p.mv = Move::Resize(r);
+    } else {
+        p.why = Some(format!("{sizing}; {tree}"));
     }
     Ok(p)
 }
@@ -413,6 +509,41 @@ fn left_notes(tm: &Timer, rep: &DrcReport) -> Vec<Diagnostic> {
                     r.source.name()
                 ),
             )
+        })
+        .collect()
+}
+
+/// One `OPT0034` per violating net with no move left, in the order of `work`: not for a net
+/// whose tree attempt gave notes (they name the cause), nor for one with a move or a tree still
+/// to try.
+fn why_notes(
+    tm: &Timer,
+    work: &[(NetViol, NetJob)],
+    props: &[Prop],
+    noted: &BTreeSet<Drv>,
+) -> Vec<Diagnostic> {
+    work.iter()
+        .zip(props)
+        .filter(|(_, p)| {
+            matches!(p.mv, Move::Nothing)
+                && p.notes.is_empty()
+                && !p.drv.is_some_and(|k| noted.contains(&k))
+        })
+        .filter_map(|((v, _), p)| {
+            let why = p.why.as_ref()?;
+            let classes: Vec<&str> = (0..3)
+                .filter(|&c| v.classes[c])
+                .map(|c| CLASS_NAMES[c])
+                .collect();
+            Some(Diagnostic::new(
+                LEFT_NO_MOVE,
+                format!(
+                    "net `{}`, driver `{}`: no move is left for its {} violation: {why}",
+                    tm.net_name(v.net),
+                    tm.net_driver(v.net).map(|d| tm.name(d)).unwrap_or_default(),
+                    classes.join(" and ")
+                ),
+            ))
         })
         .collect()
 }
@@ -586,29 +717,7 @@ pub(super) fn repair(
             }
             break;
         }
-        if round > inp.rounds {
-            out.stop = Stop::RoundLimit;
-            ctx.env.emit(Diagnostic::new(
-                ROUND_LIMIT,
-                format!(
-                    "the repair stopped at `opt.buffer.rounds` = {}; left: {}",
-                    inp.rounds,
-                    counts_text(counts)
-                ),
-            ));
-            for n in left_notes(&tm, &rep) {
-                ctx.env.emit(n);
-            }
-            if let Some(n) = no_fanout_limit_note(&tm, &rep) {
-                ctx.env.emit(n);
-            }
-            let (n, d) = gain_notes(&tm);
-            out.gain_overloads = n;
-            if let Some(d) = d {
-                ctx.env.emit(d);
-            }
-            break;
-        }
+        let at_limit = round > inp.rounds;
         // The moves.
         let viols = group(&rep);
         let hier = Hier::new(design, libs)?;
@@ -650,11 +759,41 @@ pub(super) fn repair(
             logical: inp.logical,
             buffered: &st.buffered,
             created: &st.created,
+            tree_why: &st.tree_why,
             ids: inp.ids,
         };
         let propose_phase = ctx.env.live.phase("propose");
-        let props = try_map(&work, |_, (v, job)| propose(&env, v, job))?;
+        // At the round limit the proposals are dry: they only name the nets with no move.
+        let props = try_map(&work, |_, (v, job)| propose(&env, v, job, at_limit))?;
         drop(propose_phase);
+        if at_limit {
+            out.stop = Stop::RoundLimit;
+            ctx.env.emit(Diagnostic::new(
+                ROUND_LIMIT,
+                format!(
+                    "the repair stopped at `opt.buffer.rounds` = {}; left: {}",
+                    inp.rounds,
+                    counts_text(counts)
+                ),
+            ));
+            for n in left_notes(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            for n in why_notes(&tm, &work, &props, &st.noted) {
+                ctx.env.emit(n);
+            }
+            if let Some(n) = no_fanout_limit_note(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            let (n, d) = gain_notes(&tm);
+            out.gain_overloads = n;
+            if let Some(d) = d {
+                ctx.env.emit(d);
+            }
+            break;
+        }
+        // The nets with no move, for `OPT0034` when the round commits nothing.
+        let whys = why_notes(&tm, &work, &props, &st.noted);
         // A tree that gave nothing is not asked for again, and its notes come once.
         let n_nets = u64::from(design.nets.len());
         let mut live: Vec<(CommitKey, Prop, Claims)> = Vec::new();
@@ -665,6 +804,11 @@ pub(super) fn repair(
                 && let Some(k) = p.drv
             {
                 tried.push(k);
+                if !p.notes.is_empty() {
+                    st.noted.insert(k);
+                } else if let Some(w) = &p.tree_why {
+                    st.tree_why.insert(k, w.clone());
+                }
                 for n in &p.notes {
                     ctx.env.emit(n.clone());
                 }
@@ -716,6 +860,9 @@ pub(super) fn repair(
                 ),
             ));
             for n in left_notes(&tm, &rep) {
+                ctx.env.emit(n);
+            }
+            for n in whys {
                 ctx.env.emit(n);
             }
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {

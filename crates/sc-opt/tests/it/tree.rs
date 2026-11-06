@@ -569,10 +569,14 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     assert!(b.plan.buffers.is_empty());
     let msg = &b.notes[0].message;
-    assert!(
-        msg.contains("2 fixed port boundaries") && msg.contains("10 fF"),
-        "{msg}"
-    );
+    // The message names the test that failed, with its numbers, and why no port was punched.
+    for want in [
+        "the 2 fixed port boundaries put 10 fF of pin load",
+        "do not fit one stage of `BUF2`: the pin load 10 fF is above the limit 8 fF",
+        "no new port: the module is the top",
+    ] {
+        assert!(msg.contains(want), "{want}: {msg}");
+    }
 }
 
 /// The driver is in a grandchild and the middle module has no sink of its own: its entry has no
@@ -943,6 +947,91 @@ fn a_long_two_point_net_gets_a_repeater_chain_meeting_the_limits() {
     let mut t = w.db.begin();
     apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
     verify(&hier, &t).unwrap();
+}
+
+/// The driver `y` of `m1` drives the output port `q`, which leads to three 1 fF sinks of `top`
+/// 100,000 units away, 0.0001 fF per unit; no port can be punched. The fixed load (3 fF at the
+/// sinks) fits one stage of `BUF2` (8 fF) at its own place, but not with the 10 fF of wire from
+/// the driver. A buffer at the sinks drives the port net and repeaters reach it from the driver,
+/// each stage within its limit; the net is not given up.
+#[test]
+fn a_long_wire_to_a_small_fixed_port_gets_repeaters() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    let n1 = t.add_net("n1", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    port(&mut t, m1, "q", PortDir::Output, n1);
+    inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
+    for i in 0..3 {
+        inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
+    }
+    sub(&mut t, top, "c1", m1, &[("q", a)]);
+    let _ = t.commit("far port");
+    let snap = w.db.snapshot();
+    let libs = w.libs.clone();
+    let hier = Hier::new(&snap.design, &libs).unwrap();
+    let segs = hier.segments(n1).unwrap();
+    assert_eq!(segs.segs.len(), 2);
+    let at = |_| Point { x: 100_000, y: 0 };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 20_000;
+    kn.punch = false;
+    let input = input_of(&w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    // The buffer at the sinks drives the port net; the others are the chain to it.
+    let far: Vec<_> = b
+        .plan
+        .buffers
+        .iter()
+        .filter(|x| x.output == NetRef::Existing(n1))
+        .collect();
+    assert_eq!(far.len(), 1, "{:?}", b.plan.buffers);
+    assert_eq!(far[0].at, Point { x: 100_000, y: 0 });
+    assert!(b.plan.buffers.len() >= 3, "{:?}", b.plan.buffers);
+    // Every stage meets its limit: the driver to the first buffer, each buffer to the next and
+    // the far one to the three sinks at its own place.
+    let mut chain: Vec<(i32, f64)> = b
+        .plan
+        .buffers
+        .iter()
+        .map(|x| {
+            let lim = if x.cell == cell(&w.libs, "BUF1") {
+                4.0
+            } else {
+                8.0
+            };
+            (x.at.x, lim)
+        })
+        .collect();
+    chain.sort_by_key(|c| c.0);
+    let load = |from: i32, to: i32| 1.0 + 0.0001 * f64::from(to - from);
+    assert!(load(0, chain[0].0) <= DRIVER_CAP + 1e-9, "{chain:?}");
+    for c in chain.windows(2) {
+        assert!(load(c[0].0, c[1].0) <= c[0].1 + 1e-9, "{chain:?}");
+    }
+    // The edit passes the self-check; no port is added.
+    let mut names = Names::scan(&snap.design, &[top, m1]);
+    let mut t = w.db.begin();
+    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    verify(&hier, &t).unwrap();
+    assert!(
+        !t.ops()
+            .unwrap()
+            .iter()
+            .any(|o: &Op| matches!(o, Op::ConnectPort { .. })),
+        "a port was bound"
+    );
 }
 
 /// What still cannot be met keeps `OPT0018`, with the reason: here the candidate step is

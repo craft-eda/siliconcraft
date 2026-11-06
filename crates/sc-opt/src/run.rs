@@ -17,7 +17,10 @@
 //!    rule). The input side is the driver pin or the entry pin; an entry through a port or a
 //!    driver that is a port cannot move, so nothing is inserted there. If the fixed loads alone
 //!    exceed one stage, the output ports that lead to movable segments of the parent module are
-//!    punched (`try_punch`), else the net is given up (`OPT0024`).
+//!    punched (`try_punch`). Else, when their pin load and fanout fit one stage and only the
+//!    wire from the input side does not, a buffer at their centroid drives them (`drive_far`)
+//!    and its input joins the terminals, which the levels and the repeaters bring to the input
+//!    side. Else the net is given up (`OPT0024`, with the test that failed).
 //! 4. The load left on the input side of the segment is exposed to the segment on the other
 //!    side of that boundary.
 //!
@@ -25,7 +28,8 @@
 //! is put alone behind the largest buffer (`OPT0016`).
 //!
 //! Memory: the terminals of one segment (about 56 B each) plus the order, one cluster list and
-//! the plan of the net; the caller runs nets in parallel, so the peak is the number of threads
+//! the plan of the net, twice while a punch runs (its roll-back copy); the caller runs nets in
+//! parallel, so the peak is the number of threads
 //! times the arrays of the largest net.
 
 use sc_api::diag::Diagnostic;
@@ -61,6 +65,35 @@ struct Expo {
     cap: f64,
     fanout: f64,
     max_trans: f64,
+}
+
+/// The first limit that a stage breaks, as `(value, limit)`.
+#[derive(Clone, Copy, Debug)]
+enum Over {
+    /// The pin capacitance alone, in fF.
+    PinCap(f64, f64),
+    /// The fanout load.
+    Fanout(f64, f64),
+    /// The load with the wire, in fF.
+    Load(f64, f64),
+    /// The worst slew at the output and the sinks, in ps.
+    Slew(f64, f64),
+}
+
+impl std::fmt::Display for Over {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Over::PinCap(v, l) => write!(f, "the pin load {v} fF is above the limit {l} fF"),
+            Over::Fanout(v, l) => write!(f, "the fanout load {v} is above the limit {l}"),
+            Over::Load(v, l) => {
+                write!(
+                    f,
+                    "the load with the wire, {v} fF, is above the limit {l} fF"
+                )
+            }
+            Over::Slew(v, l) => write!(f, "the worst slew {v} ps is above the limit {l} ps"),
+        }
+    }
 }
 
 /// Which limits the input side of a segment has.
@@ -175,6 +208,19 @@ impl Builder<'_> {
         top: Top,
         entry: Point,
     ) -> Result<bool, Diagnostic> {
+        Ok(self.check(terms, fixed, top, entry)?.is_none())
+    }
+
+    /// The first limit of the input side `top` that the terminals and the fixed loads break,
+    /// `None` when they fit. The tests run in the order pin load, fanout, load with the wire,
+    /// slew.
+    fn check(
+        &self,
+        terms: &[Term],
+        fixed: &[Fixed],
+        top: Top,
+        entry: Point,
+    ) -> Result<Option<Over>, Diagnostic> {
         let k = &self.input.knobs;
         let cap: f64 =
             terms.iter().map(|t| t.cap_ff).sum::<f64>() + fixed.iter().map(|f| f.cap).sum::<f64>();
@@ -184,11 +230,14 @@ impl Builder<'_> {
             Top::Driver { cap, fanout, .. } => (k.share * cap, k.share * fanout.min(k.max_fanout)),
             Top::Stage => (self.cx.cap_limit(), self.cx.fanout_limit()),
         };
-        if cap > cap_lim || fo > fo_lim {
-            return Ok(false);
+        if cap > cap_lim {
+            return Ok(Some(Over::PinCap(cap, cap_lim)));
+        }
+        if fo > fo_lim {
+            return Ok(Some(Over::Fanout(fo, fo_lim)));
         }
         if terms.is_empty() && fixed.is_empty() {
-            return Ok(true);
+            return Ok(None);
         }
         let sinks: Vec<StageSink> = terms
             .iter()
@@ -207,7 +256,7 @@ impl Builder<'_> {
                 .map(|t| &t.max_trans)
                 .chain(fixed.iter().map(|f| &f.max_trans)),
         );
-        match top {
+        let (est, tr_lim) = match top {
             Top::Driver {
                 trans,
                 cell,
@@ -219,7 +268,7 @@ impl Builder<'_> {
                     .input
                     .model
                     .estimate_driver(cell, out_pin, entry, &sinks)?;
-                Ok(est.load_ff <= cap_lim && est.worst_slew_ps <= k.share * trans.min(mt))
+                (est, k.share * trans.min(mt))
             }
             Top::Stage => {
                 let est = self.input.model.estimate(
@@ -228,9 +277,16 @@ impl Builder<'_> {
                     &sinks,
                     self.cx.in_slew(self.cx.bmax),
                 )?;
-                Ok(est.load_ff <= cap_lim && est.worst_slew_ps <= self.cx.trans_limit(mt))
+                (est, self.cx.trans_limit(mt))
             }
+        };
+        if est.load_ff > cap_lim {
+            return Ok(Some(Over::Load(est.load_ff, cap_lim)));
         }
+        if est.worst_slew_ps > tr_lim {
+            return Ok(Some(Over::Slew(est.worst_slew_ps, tr_lim)));
+        }
+        Ok(None)
     }
 
     /// One level. `None` when no cluster holds two terminals.
@@ -479,27 +535,80 @@ impl Builder<'_> {
         }
     }
 
+    /// A buffer that drives the fixed loads of a segment from their centroid, for loads within
+    /// one stage there that the wire from the entry puts beyond it. It drives the port-bound net
+    /// `net`; its input is the terminal returned, at the centroid, which the levels and the
+    /// repeaters of the segment then reach. Ours. `Err` gives why it cannot be done.
+    fn drive_far(
+        &mut self,
+        module: ModuleId,
+        net: sc_core::id::NetId,
+        fixed: &[Fixed],
+    ) -> Result<Result<Term, String>, Diagnostic> {
+        let at = centroid(fixed.iter().map(|f| f.at));
+        if let Some(over) = self.check(&[], fixed, Top::Stage, at)? {
+            return Ok(Err(format!(
+                "at their centroid one stage does not fit them either: {over}"
+            )));
+        }
+        let sinks: Vec<StageSink> = fixed
+            .iter()
+            .map(|f| StageSink {
+                at: f.at,
+                cap_ff: f.cap,
+            })
+            .collect();
+        let st = Stage {
+            at,
+            sinks: &sinks,
+            fanout: fixed.iter().map(|f| f.fanout).sum(),
+            min_trans: min_trans(fixed.iter().map(|f| &f.max_trans)),
+        };
+        let bi = pick(&self.cx, &self.input.buffers, &self.order, self.big, &st)?;
+        let cell = self.input.buffers[bi].clone();
+        self.plan.buffers.push(NewBuffer {
+            module,
+            cell: cell.cell,
+            at,
+            input: NetRef::New(u32::MAX),
+            output: NetRef::Existing(net),
+        });
+        Ok(Ok(Term {
+            src: Src::Buf(u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX)),
+            at,
+            cap_ff: cell.in_cap_ff,
+            fanout: cell.in_fanout,
+            max_trans: cell.in_max_trans,
+            q_ps: Q_FREE,
+        }))
+    }
+
     /// Port punching. The fixed ports of segment `s` put more on its net than one stage drives;
     /// the segments behind them are in the one parent module of `s` (the module has one
     /// instance), entered by the pins of that instance. Their terminals join one new net of the
     /// parent, whose tree is built here, and one new output port brings that net up: a buffer
     /// in the module drives it from the net of the segment. The ports that led to the merged
     /// segments keep their pins on nets that are left without a load. Ours; the tree in the
-    /// parent and the buffer are the usual levels. Returns whether it punched.
+    /// parent and the buffer are the usual levels. Returns `Ok(())` when it punched, else why
+    /// not.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one punch in its steps, with the roll-back of a failed one"
+    )]
     fn try_punch(
         &mut self,
         s: usize,
         terms: &mut Vec<Term>,
         fixed: &mut Vec<Fixed>,
-    ) -> Result<bool, Diagnostic> {
+    ) -> Result<Result<(), String>, Diagnostic> {
         let input = self.input;
         let seg = &input.segs.segs[s];
         let inp = &input.segments[s];
         let Some(inst) = inp.parent_inst else {
-            return Ok(false);
+            return Ok(Err("the module is the top".to_owned()));
         };
         if !input.knobs.punch {
-            return Ok(false);
+            return Ok(Err("`opt.buffer.punch` is off".to_owned()));
         }
         let elig: Vec<usize> = (0..fixed.len())
             .filter(|&i| {
@@ -513,10 +622,22 @@ impl Builder<'_> {
             })
             .collect();
         if elig.len() < 2 {
-            return Ok(false);
+            return Ok(Err(format!(
+                "{} of the ports lead to segments of the parent module that can move, fewer \
+                 than two",
+                elig.len()
+            )));
         }
         let kids: Vec<u32> = elig.iter().filter_map(|&i| fixed[i].child).collect();
         let outer_module = input.segs.segs[kids[0] as usize].module;
+        // All or nothing: the levels below change the plan, and a punch that fails must leave
+        // it and the roots as they were, since the segment goes on without it. One copy of the
+        // plan of this net per attempt.
+        let saved_plan = self.plan.clone();
+        let saved_roots: Vec<(u32, Option<Vec<Term>>)> = kids
+            .iter()
+            .map(|&c| (c, self.roots[c as usize].clone()))
+            .collect();
         let mut group: Vec<Term> = Vec::new();
         for &c in &kids {
             group.extend(self.roots[c as usize].take().into_iter().flatten());
@@ -535,7 +656,14 @@ impl Builder<'_> {
                         input.net_name, inp.module_name, input.buffers[self.big].name
                     ),
                 ));
-                return Ok(false);
+                self.plan = saved_plan;
+                for (c, r) in saved_roots {
+                    self.roots[c as usize] = r;
+                }
+                return Ok(Err(
+                    "the loads behind the ports are too far apart for one stage (`OPT0018`)"
+                        .to_owned(),
+                ));
             };
             group = next;
             depth += 1;
@@ -584,7 +712,7 @@ impl Builder<'_> {
                 group.len()
             ),
         ));
-        Ok(true)
+        Ok(Ok(()))
     }
 
     /// Processes segment `s`. `false` gives the net up.
@@ -712,6 +840,9 @@ impl Builder<'_> {
         // the fixed loads alone.
         let mut drive_buf: Option<usize> = None;
         let mut mode_b = false;
+        // A buffer of the plan drives the fixed loads from their own place (`drive_far`); its
+        // input is among the terminals.
+        let mut far_drive = false;
         let mut depth = 0_u32;
         let mut repeated = false;
         let mut punched_here = false;
@@ -763,20 +894,59 @@ impl Builder<'_> {
                     break;
                 }
                 if port_bound && !fixed.is_empty() {
-                    let f_alone = self.fits(&[], &fixed, Top::Stage, entry_at)?;
-                    if !f_alone && !punched_here && self.try_punch(s, &mut terms, &mut fixed)? {
-                        punched_here = true;
-                        continue;
+                    let over = self.check(&[], &fixed, Top::Stage, entry_at)?;
+                    let f_alone = over.is_none();
+                    let mut no_punch = "a port was punched already".to_owned();
+                    if !f_alone && !punched_here {
+                        match self.try_punch(s, &mut terms, &mut fixed)? {
+                            Ok(()) => {
+                                punched_here = true;
+                                continue;
+                            }
+                            Err(why) => no_punch = why,
+                        }
                     }
-                    if !f_alone {
+                    if let Some(over) = over {
+                        // Far fixed loads within one stage at their own place: a buffer there
+                        // drives them, and its input joins the terminals, so the levels and the
+                        // repeaters bridge the wire from the entry to it.
+                        let why = if matches!(over, Over::PinCap(..) | Over::Fanout(..)) {
+                            None
+                        } else if !can_move_input {
+                            Some(
+                                "the net enters the module through a port, so nothing can go in \
+                                 front of the fixed ports"
+                                    .to_owned(),
+                            )
+                        } else {
+                            match self.drive_far(seg.module, seg.net, &fixed)? {
+                                Ok(t) => {
+                                    terms.push(t);
+                                    fixed.clear();
+                                    far_drive = true;
+                                    continue;
+                                }
+                                Err(why) => Some(why),
+                            }
+                        };
+                        let why = why.map_or(String::new(), |w| format!("; {w}"));
                         // `+ 0.0` turns a sum of -0.0 into 0.
                         let load: f64 = fixed.iter().map(|f| f.cap).sum::<f64>() + 0.0;
+                        let far = fixed
+                            .iter()
+                            .map(|f| {
+                                (i64::from(f.at.x) - i64::from(entry_at.x)).abs()
+                                    + (i64::from(f.at.y) - i64::from(entry_at.y)).abs()
+                            })
+                            .max()
+                            .unwrap_or(0);
                         self.notes.push(Diagnostic::new(
                             FIXED_PORTS,
                             format!(
                                 "net `{}`, module `{}`: the {} fixed port boundaries put {load} fF \
-                             of pin load on one net, and with the wire to them they do not \
-                             fit one stage of `{}`; a new port is needed",
+                                 of pin load on one net, the farthest {far} database units from \
+                                 the entry, and they do not fit one stage of `{}`: {over}; no \
+                                 new port: {no_punch}{why}",
                                 input.net_name,
                                 inp.module_name,
                                 seg.ports.len(),
@@ -862,7 +1032,31 @@ impl Builder<'_> {
         let cap_t: f64 = terms.iter().map(|t| t.cap_ff).sum();
         let fo_t: f64 = terms.iter().map(|t| t.fanout).sum();
         let mt = min_trans(terms.iter().map(|t| &t.max_trans));
-        let expo = if mode_b {
+        let expo = if far_drive {
+            // The input side moves to a new net with the terminals, the input of the far
+            // buffer among them (behind repeaters or not).
+            let n_new = self.new_net(seg.module);
+            let (Entry::Driver(pin) | Entry::Pin(pin)) = seg.entry else {
+                unreachable!("a far buffer is made only for an input pin that can move");
+            };
+            self.plan.moves.push(PinMove {
+                pin,
+                to: NetRef::New(n_new),
+            });
+            for t in &terms {
+                self.attach(t, NetRef::New(n_new));
+            }
+            Expo {
+                at: if terms.is_empty() {
+                    entry_at
+                } else {
+                    centroid(terms.iter().map(|t| t.at))
+                },
+                cap: cap_t,
+                fanout: fo_t,
+                max_trans: mt,
+            }
+        } else if mode_b {
             let n_new = self.new_net(seg.module);
             // Where the stage was checked.
             let at = entry_at;
@@ -916,6 +1110,7 @@ impl Builder<'_> {
             && seg.ports.is_empty()
             && seg.fixed_pins() == 0
             && !mode_b
+            && !far_drive
         {
             self.roots[s] = Some(terms);
         }
