@@ -7,7 +7,10 @@
 //! - `choose`: the buffer of a cluster.
 //! - `vg`: the dynamic program ([`vg::Vg`]) for moderate nets and repeater chains.
 //! - `sizes`: [`Sizes`], the strictly larger cells that can stand for a cell.
+//! - `buffered`: the buffered-net model, [`buffered::Characterised`] behind
+//!   [`buffered::BufferedModel`].
 
+pub mod buffered;
 pub mod choose;
 pub mod cluster;
 pub mod sizes;

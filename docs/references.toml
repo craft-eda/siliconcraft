@@ -2564,3 +2564,28 @@ venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and S
 pages = "2009-2022"
 year = 2007
 doi = "10.1109/TCAD.2007.906477"
+
+[alpert06]
+uncited = true
+authors = ["Charles J. Alpert", "Jiang Hu", "Sachin S. Sapatnekar", "C. N. Sze"]
+title = "Accurate Estimation of Global Buffer Delay Within a Floorplan"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 25, no. 6"
+pages = "1140-1146"
+year = 2006
+doi = "10.1109/TCAD.2005.855889"
+
+[li08]
+uncited = true
+authors = [
+  "Zhuo Li",
+  "Charles J. Alpert",
+  "Shiyan Hu",
+  "Tuhin Muhmud",
+  "Stephen T. Quay",
+  "Paul G. Villarrubia",
+]
+title = "Fast Interconnect Synthesis with Layer Assignment"
+venue = "International Symposium on Physical Design (ISPD 2008)"
+pages = "71-77"
+year = 2008
+doi = "10.1145/1353629.1353648"
