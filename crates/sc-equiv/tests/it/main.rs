@@ -3,6 +3,7 @@
 mod cells;
 mod cert;
 mod common;
+mod facts;
 mod hier_e2e;
 mod miter;
 mod mutation_run;

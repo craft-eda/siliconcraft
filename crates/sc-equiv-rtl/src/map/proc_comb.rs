@@ -2244,6 +2244,54 @@ impl Lower<'_, '_> {
             }
         }
         let default_stmt = ast.child(n, "defaultCase").map_err(one)?;
+        // The facts for the search: only a case at the top level of its block, which runs in
+        // every step (`crate::map::facts`).
+        if check != Check::None && self.frames.is_empty() && self.sub.is_none() {
+            // A fact never changes the model or refuses the design: the selector is read by
+            // the fold of its signal, which emits nothing.
+            let sel_const = self.ctx.fold(sel);
+            let wild = |l: &Label, i: usize| l.wild.get(i).copied().unwrap_or(false);
+            // A constant label with an x or z bit no wildcard covers never matches a
+            // two-valued selector: it adds no value to the fact.
+            let cases: Vec<crate::map::facts::CaseLabel> = labels
+                .iter()
+                .filter(|(l, _)| {
+                    l.konst.as_ref().is_none_or(|k| {
+                        k.iter()
+                            .enumerate()
+                            .all(|(i, b)| wild(l, i) || matches!(b, Bit4::Zero | Bit4::One))
+                    })
+                })
+                .map(|(l, _)| crate::map::facts::CaseLabel {
+                    sig: l.sig,
+                    cube: l.konst.as_ref().map(|k| {
+                        Bits4::new(
+                            k.iter()
+                                .enumerate()
+                                .map(|(i, b)| if wild(l, i) { Bit4::X } else { *b })
+                                .collect(),
+                        )
+                    }),
+                })
+                .collect();
+            let module = self.ctx.module.name.clone();
+            let at = crate::ast::place(&ast.files, n);
+            let word = match check {
+                Check::Unique => crate::map::facts::Check::Unique,
+                Check::Unique0 => crate::map::facts::Check::Unique0,
+                Check::Priority | Check::None => crate::map::facts::Check::Priority,
+            };
+            let facts = crate::map::facts::case_facts(
+                &module,
+                &at,
+                word,
+                default_stmt.is_some(),
+                (sel, sel_w),
+                sel_const.as_ref(),
+                &cases,
+            );
+            self.ctx.facts.extend(facts);
+        }
         // Cover and overlap need every label to be a constant.
         let all_const = labels.iter().all(|(l, _)| l.konst.is_some());
         // A plain case on a constant selector runs the first item whose label matches, or the

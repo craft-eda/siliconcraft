@@ -50,6 +50,7 @@ use sc_equiv_aig::{
 };
 use sc_equiv_model::blast::mul::MulArch;
 use sc_equiv_model::cells::{CellLib, from_liberty};
+use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{Miter, MiterSpec, OutputBitRef, StartPair, build};
 use sc_equiv_model::rules::Rules;
@@ -60,7 +61,7 @@ use sc_equiv_search::cover::{CoverParams, Simulation};
 use sc_equiv_search::induct::{Induction, StepCheck, induct_covered, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
-use sc_equiv_search::regpair::{register_pairs, seeds};
+use sc_equiv_search::regpair::{register_pairs, seeds_with};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
 use sc_equiv_search::xrate::x_rate;
@@ -601,6 +602,8 @@ struct State {
     /// they used, how many stopped on their work budget or on the hang guard, and their wall
     /// time in milliseconds.
     claims: ClaimStats,
+    /// The facts the RTL mapping read off the gold source, for the search.
+    facts: sc_equiv_model::facts::Facts,
 }
 
 /// What the gold start checks of one search cost.
@@ -890,8 +893,13 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
             let opts = sc_equiv_rtl::map::MapOptions {
                 unroll_cap: job.unroll_cap,
             };
-            sc_equiv_rtl::map::map_with(&ast, job.top, cells, &cx.rules, &opts)
-                .and_then(|m| verify(&m).map(|()| m))
+            sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
+                |(m, _, facts)| {
+                    verify(&m)?;
+                    st.facts = facts;
+                    Ok(m)
+                },
+            )
         }
         Err(ds) => Err(ds),
     };
@@ -1487,6 +1495,44 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
     out
 }
 
+/// The counts of the facts of the RTL mapping and of their candidates.
+fn rtl_counts(st: &mut State, facts: &Facts, rtl: &crate::facts::Expanded) {
+    let mut proposed = [0u64; 3];
+    for row in rtl.origin.iter().map(|&o| &rtl.facts[o]) {
+        let i = FactKind::ALL
+            .iter()
+            .position(|x| *x == row.kind)
+            .unwrap_or(0);
+        proposed[i] += 1;
+    }
+    for (i, k) in FactKind::ALL.iter().enumerate() {
+        let n = facts
+            .modules
+            .iter()
+            .flatten()
+            .filter(|f| f.kind == *k)
+            .count();
+        st.counts
+            .push((format!("rtl-facts-{}", k.name()), n as u64));
+        st.counts.push((
+            format!("rtl-facts-{}-unresolved", k.name()),
+            facts.unresolved[i],
+        ));
+        st.counts
+            .push((format!("candidates-rtl-{}", k.name()), proposed[i]));
+    }
+    st.counts
+        .push(("rtl-positions-dropped".to_owned(), facts.positions_dropped));
+    st.counts
+        .push(("rtl-facts-too-wide".to_owned(), rtl.too_wide));
+    st.counts.push((
+        "rtl-clauses-without-literals".to_owned(),
+        rtl.clauses_without_lits,
+    ));
+    st.counts
+        .push(("rtl-clauses-capped".to_owned(), rtl.capped));
+}
+
 /// The search AIG of the model, with its sizes in the counts.
 fn search_model(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Reduced {
     let red = reduce(cx, &m.model, m);
@@ -1521,14 +1567,16 @@ fn lemma_candidates(
     job: &Params<'_>,
     mut st: Option<&mut State>,
     r: &Reduced,
+    rtl: &[Candidate],
 ) -> (Vec<Candidate>, usize, Vec<Candidate>) {
     if matches!(job.imp, ImplSrc::Netlist(_)) {
-        let s = seeds(
+        let s = seeds_with(
             &r.aig,
             &r.names,
             &r.rails,
             (job.sim_rounds, SIM_STEPS, job.seed),
             job.sim_scope,
+            rtl,
         );
         for (name, n) in [
             ("candidates-names", s.names),
@@ -1539,6 +1587,7 @@ fn lemma_candidates(
             ("candidates-excused", s.excused),
             ("candidates-excused-bits-cut", s.excused_bits_cut),
             ("candidates-x-guards", s.x_guards),
+            ("candidates-rtl", s.rtl),
             ("register-pairs", s.reg_stats.paired),
             ("register-unmatched-gold", s.reg_stats.unmatched_gold),
             ("register-unmatched-impl", s.reg_stats.unmatched_impl),
@@ -1566,6 +1615,7 @@ fn lemma_candidates(
             .push(("candidates-sim".to_owned(), sim.len() as u64));
     }
     c.extend(sim);
+    c.extend_from_slice(rtl);
     c.sort_unstable();
     c.dedup();
     let n = c.len();
@@ -1587,7 +1637,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let red = search_model(cx, st, m);
     lap(cx, st, "prune", t);
     let t = cx.clock.ms();
-    let (mut paired, n_paired, mut simulated) = lemma_candidates(cx.p, Some(st), &red);
+    let facts = std::mem::take(&mut st.facts);
+    let rtl = crate::facts::expand(m, &facts, &red);
+    rtl_counts(st, &facts, &rtl);
+    let (mut paired, n_paired, mut simulated) =
+        lemma_candidates(cx.p, Some(st), &red, &rtl.candidates);
     paired.truncate(n_paired);
     if paired_only {
         simulated.clear();
@@ -1633,6 +1687,15 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         st.counts.push((name.to_owned(), n as u64));
     }
     lap(cx, st, "induct", t);
+    let kept = rtl.kinds_of(&ind.lemmas);
+    for (k, n) in FactKind::ALL.iter().zip(kept) {
+        st.counts.push((format!("lemmas-rtl-{}", k.name()), n));
+    }
+    if !rtl.facts.is_empty()
+        && let Err(d) = write_file(&cx.layout.facts(), rtl.table(&ind.lemmas).as_bytes())
+    {
+        st.diags.push(d);
+    }
     let bads = m.model.bads().len();
     let proves = if ind.stopped.is_some() {
         Vec::new()
@@ -2350,7 +2413,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         // One induction over all open targets: a target that survives the fixed point is
         // proved by an inductive set of its own (the largest inductive set contains it).
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
-        let (cands, _, _) = lemma_candidates(cx.p, None, &sub);
+        let (cands, _, _) = lemma_candidates(cx.p, None, &sub, &[]);
         let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
         let ci_t = cx.clock.ms();
         let ind = induct_with(

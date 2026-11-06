@@ -192,6 +192,9 @@ pub struct Reduced {
     back_rails: RailMap,
     latch_back: Vec<usize>,
     model_init: Vec<bool>,
+    /// The search literal of each model latch variable that the search AIG keeps or folds to
+    /// a constant.
+    latch_fwd: std::collections::BTreeMap<u32, Lit>,
 }
 
 impl Reduced {
@@ -310,7 +313,21 @@ impl Reduced {
                 .iter()
                 .map(|l| l.init == Init::One)
                 .collect(),
+            latch_fwd: model
+                .latches()
+                .iter()
+                .filter_map(|l| model_to(Lit::new(l.var, false)).map(|o| (l.var, o)))
+                .collect(),
         }
+    }
+
+    /// The literal of the search AIG for the model latch literal `l`: the kept latch, or the
+    /// constant a zero latch folds to. `None` for a literal that is not a latch of the model or
+    /// a latch outside the cone of the search AIG.
+    #[must_use]
+    pub fn latch_lit(&self, l: Lit) -> Option<Lit> {
+        let o = *self.latch_fwd.get(&l.var())?;
+        Some(if l.is_negated() { !o } else { o })
     }
 
     /// The latches of the model taken as 0.

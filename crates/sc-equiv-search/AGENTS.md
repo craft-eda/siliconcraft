@@ -15,4 +15,5 @@ Layer 3, see `xtask/layers.toml`. The untrusted search: engines, candidate lemma
 ## Tests
 
 - `nix develop -c cargo nextest run -p sc-equiv-search`
+- `rtl` turns a fact of the RTL mapping into its implicates of at most three literals (`template`, once per module fact) and puts them on the literals of an instance (`instantiate`); `seeds_with` adds them to the paired loop. They are candidates like any other.
 - Design pages: `design/equivalence-check/index.md`.

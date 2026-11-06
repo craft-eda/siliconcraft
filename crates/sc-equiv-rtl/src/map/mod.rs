@@ -3,6 +3,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::facts::Facts;
 use sc_equiv_model::ir::Model;
 use sc_equiv_model::rules::Rules;
 
@@ -12,6 +13,7 @@ pub mod array;
 pub mod cells;
 pub mod constant;
 pub mod expr;
+pub mod facts;
 pub mod hier;
 pub mod iface;
 pub mod init;
@@ -75,7 +77,7 @@ pub fn map_with(
     rules: &Rules,
     opts: &MapOptions,
 ) -> Result<Model, Vec<Diagnostic>> {
-    hier::map_design(ast, top, cells, *rules, *opts).map(|(model, _)| model)
+    hier::map_design(ast, top, cells, *rules, *opts).map(|(model, _, _)| model)
 }
 
 /// As [`map_with`], and the notes of the mapping too: the blocks, assertions, delays and system
@@ -92,5 +94,21 @@ pub fn map_noted(
     rules: &Rules,
     opts: &MapOptions,
 ) -> Result<(Model, Vec<Diagnostic>), Vec<Diagnostic>> {
+    hier::map_design(ast, top, cells, *rules, *opts).map(|(model, notes, _)| (model, notes))
+}
+
+/// As [`map_noted`], and the facts read off the source for the search
+/// ([`facts`], `sc_equiv_model::facts`): proposals, never rules of the model.
+///
+/// # Errors
+///
+/// As [`map_with`].
+pub fn map_proposing(
+    ast: &Ast,
+    top: &str,
+    cells: Option<&CellLib>,
+    rules: &Rules,
+    opts: &MapOptions,
+) -> Result<(Model, Vec<Diagnostic>, Facts), Vec<Diagnostic>> {
     hier::map_design(ast, top, cells, *rules, *opts)
 }

@@ -7,6 +7,7 @@ pub mod induct;
 pub mod names;
 pub mod prune;
 pub mod regpair;
+pub mod rtl;
 pub mod sat;
 pub mod sim;
 pub mod witness;

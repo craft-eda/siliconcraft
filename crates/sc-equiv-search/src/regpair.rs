@@ -253,11 +253,14 @@ pub struct Seeds {
     pub excused_bits_cut: usize,
     /// The simulation constants that guard the x sources ([`x_guards`]).
     pub x_guards: usize,
+    /// The candidates from the RTL in the paired loop, after repeats are dropped and the cap.
+    pub rtl: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
     /// paired gold bits at 0, the simulation classes of two register bits, the excused
-    /// equalities and the x guards. The other simulation candidates follow.
+    /// equalities, the x guards and the candidates from the RTL. The other simulation
+    /// candidates follow.
     pub paired: usize,
     /// The simulation candidates without repeats among themselves (a repeat of a pair stays).
     pub simulated: Vec<Candidate>,
@@ -289,6 +292,24 @@ pub fn seeds(
     rails: &RailMap,
     sim: (u32, u32, u64),
     scope: SimScope,
+) -> Seeds {
+    seeds_with(aig, names, rails, sim, scope, &[])
+}
+
+/// The most candidates from the RTL ([`crate::rtl`]) the paired loop takes, in their order.
+pub const MAX_RTL_CANDIDATES: usize = 4096;
+
+/// [`seeds`] with the candidates read off the RTL (`rtl`, [`crate::rtl`]) in the paired loop
+/// after the x guards: those not already there, at most [`MAX_RTL_CANDIDATES`]. The
+/// simulation candidates are as in [`seeds`].
+#[must_use]
+pub fn seeds_with(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    sim: (u32, u32, u64),
+    scope: SimScope,
+    rtl: &[Candidate],
 ) -> Seeds {
     let by_name = crate::names::name_pairs(aig, names);
     let regs = register_pairs(aig, names, &|id| Some(names.is_inverted(id)));
@@ -356,6 +377,14 @@ pub fn seeds(
         .chain(x_guards.iter().copied())
         .filter(|c| seen.insert(*c))
         .collect();
+    let before = candidates.len();
+    candidates.extend(
+        rtl.iter()
+            .copied()
+            .filter(|c| seen.insert(*c))
+            .take(MAX_RTL_CANDIDATES),
+    );
+    let n_rtl = candidates.len() - before;
     let paired = candidates.len();
     let mut own = std::collections::HashSet::new();
     let simulated: Vec<Candidate> = simulated.into_iter().filter(|c| own.insert(*c)).collect();
@@ -370,6 +399,7 @@ pub fn seeds(
         excused: excused.len(),
         excused_bits_cut,
         x_guards: x_guards.len(),
+        rtl: n_rtl,
         reg_stats: regs.stats,
         paired,
         simulated,

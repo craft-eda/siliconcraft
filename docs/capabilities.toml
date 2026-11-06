@@ -547,9 +547,9 @@ name = "Netlist equivalence check, RTL against a gate-level netlist"
 need = "Independent sign-off of the synthesized netlist"
 reference = "none"
 status = "in-progress"
-issues = [679, 573, 680, 569, 871]
+issues = [679, 573, 680, 569, 871, 982]
 own = true
-note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netlist and its Liberty cells with the checker's own mapping, then searches and certifies as the frontend check does. `bench corpus synth --equiv` runs it on the PULP variants. An x claim that fails the step case in an unreachable state gets implication candidates (clauses of two and three literals) from its counterexample. One clock only; the register induction proves part of Ibex"
+note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netlist and its Liberty cells with the checker's own mapping, then searches and certifies as the frontend check does. `bench corpus synth --equiv` runs it on the PULP variants. An x claim that fails the step case in an unreachable state gets implication candidates (clauses of two and three literals) from its counterexample. The RTL mapping proposes candidate invariants from enum types and `unique`, `unique0` and `priority` cases, which the induction proves or drops. One clock only; the register induction proves part of Ibex"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

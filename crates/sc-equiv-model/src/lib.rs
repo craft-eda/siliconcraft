@@ -4,6 +4,7 @@ pub mod blast;
 pub mod cells;
 pub mod clock_gate;
 pub mod codes;
+pub mod facts;
 pub mod ir;
 pub mod miter;
 pub mod name;

@@ -850,3 +850,64 @@ fn a_partial_proof_without_the_cell_inputs_proves_no_bit() {
     );
     assert_eq!(rn.calls().len(), 0, "no partial certificate is asked for");
 }
+
+fn count_of(r: &Report, name: &str) -> u64 {
+    r.stats
+        .counts
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no count {name}: {:?}", r.stats.counts))
+        .1
+}
+
+/// The enum fact of `net_facts` reaches the search as one clause, the induction keeps it and
+/// the run proves the output that needs it; `facts.tsv` names its source.
+#[test]
+fn an_enum_fact_is_a_lemma_of_the_proof() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(
+        &clocked(d.path(), "net_facts", common::NET_FACTS),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(count_of(&r, "rtl-facts-enum"), 1);
+    assert_eq!(count_of(&r, "candidates-rtl-enum"), 1);
+    assert_eq!(count_of(&r, "candidates-rtl"), 1);
+    assert_eq!(count_of(&r, "lemmas-rtl-enum"), 1);
+    let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
+    assert_eq!(
+        t,
+        "kind\tsource\tinstances\tproposed\tlemmas\n\
+         enum\tenum `st_e` of `s_q` bits 0..2 in `net_facts` at net_facts.sv:6:9\t1\t1\t1\n"
+    );
+}
+
+/// The state of `net_facts_cast` is loaded through a cast and can be 3: the enum clause is
+/// false, the induction drops it and the run still proves the output (it does not need it).
+#[test]
+fn a_false_enum_fact_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(
+        &clocked(d.path(), "net_facts_cast", common::NET_FACTS_CAST),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(count_of(&r, "candidates-rtl-enum"), 1);
+    assert_eq!(count_of(&r, "lemmas-rtl-enum"), 0);
+    let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
+    assert!(t.ends_with("\t1\t1\t0\n"), "{t}");
+}

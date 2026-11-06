@@ -301,6 +301,9 @@ pub struct ExprCtx<'a> {
     merge_only: BTreeSet<SigId>,
     /// The notes of the mapping so far: ignored blocks, assertions, delays and system tasks.
     pub notes: Vec<Diagnostic>,
+    /// The facts recorded for the search so far, on signals of `module`
+    /// ([`crate::map::facts`]).
+    pub facts: Vec<crate::map::facts::RawFact>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -329,6 +332,7 @@ impl<'a> ExprCtx<'a> {
             producer: vec![u32::MAX; module_sigs],
             merge_only: BTreeSet::new(),
             notes: Vec::new(),
+            facts: Vec::new(),
         }
     }
 

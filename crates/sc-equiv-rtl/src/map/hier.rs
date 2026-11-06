@@ -51,6 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::facts::Facts;
 use sc_equiv_model::ir::{
     Bit4, Bits4, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId, Node as ModelNode,
     Op, Port, Selector, SigId,
@@ -2373,7 +2374,7 @@ pub(crate) fn map_design(
     cells: Option<&CellLib>,
     rules: Rules,
     opts: MapOptions,
-) -> R<(Model, Vec<Diagnostic>)> {
+) -> R<(Model, Vec<Diagnostic>, Facts)> {
     map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
 }
 
@@ -2383,7 +2384,7 @@ fn map_design_inner(
     cells: Option<&CellLib>,
     rules: Rules,
     opts: MapOptions,
-) -> R<(Model, Vec<Diagnostic>)> {
+) -> R<(Model, Vec<Diagnostic>, Facts)> {
     let mut top_body = None;
     for id in ast.root_members() {
         let n = ast.node(id).map_err(one)?;
@@ -2421,6 +2422,11 @@ fn map_design_inner(
     let mut ready: BinaryHeap<Reverse<usize>> =
         (0..n).filter(|i| parents[*i] == 0).map(Reverse).collect();
     let mut modules: Vec<Option<Module>> = (0..n).map(|_| None).collect();
+    let mut facts = Facts {
+        modules: vec![Vec::new(); n],
+        ..Facts::default()
+    };
+    let mut counts = crate::map::facts::Resolved::default();
     let mut mapped = 0usize;
     let mut notes = Vec::new();
     while let Some(Reverse(i)) = ready.pop() {
@@ -2429,7 +2435,9 @@ fn map_design_inner(
         };
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         notes.append(&mut bm.ctx.notes);
+        let raw = std::mem::take(&mut bm.ctx.facts);
         let mut module = bm.ctx.module;
+        facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
         module.ports = d.infos[i]
             .ports
             .iter()
@@ -2460,6 +2468,11 @@ fn map_design_inner(
             top: ModuleId(0),
         },
         notes,
+        Facts {
+            unresolved: counts.unresolved,
+            positions_dropped: counts.positions_dropped,
+            ..facts
+        },
     ))
 }
 

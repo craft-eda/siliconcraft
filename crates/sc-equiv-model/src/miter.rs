@@ -62,7 +62,7 @@ use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
     EQV0335, EQV0339, EQV0340,
 };
-use crate::ir::{Dir, Level, Model, Port};
+use crate::ir::{Dir, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
 use crate::seq::{
     CellPin, CellPinInfo, ClockSpec, Encoded, Shared, bit_name, clock_nets_with, one_clock_shared,
@@ -149,6 +149,10 @@ pub struct Miter {
     /// node). They stand for any value gold may take, so the gold start check of a trace leaves
     /// them free. The RTL mapping makes no such node today.
     pub gold_frees: Vec<Lit>,
+    /// The module and the index in its `Module::regs` of each register of the flattened gold
+    /// design, in the register order of `reg_bits`: where a fact of the mapping
+    /// (`crate::facts`) lands in each instance.
+    pub gold_reg_origins: Vec<(ModuleId, u32)>,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -520,6 +524,7 @@ pub fn build(
         ClockSpec::None => None,
         ClockSpec::One { port, .. } => Some(port.as_str()),
     };
+    let gold_reg_origins = gn.reg_origins();
     let ins = [ports_by_name(gold, Dir::In), ports_by_name(imp, Dir::In)];
     let mut ports = Vec::new();
     let paired = pair_ports(&ins, gold, imp, clock, &mut ports);
@@ -692,6 +697,7 @@ pub fn build(
         reg_bits,
         start_inputs,
         gold_frees,
+        gold_reg_origins,
     })
 }
 

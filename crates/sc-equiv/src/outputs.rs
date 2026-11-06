@@ -61,6 +61,12 @@ impl Layout {
         self.root.join("report.txt")
     }
 
+    /// `equiv/facts.tsv`: the facts of the RTL mapping and the candidates they gave.
+    #[must_use]
+    pub fn facts(&self) -> PathBuf {
+        self.root.join("facts.tsv")
+    }
+
     /// `equiv/cert/model.aig`.
     #[must_use]
     pub fn model(&self) -> PathBuf {

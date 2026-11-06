@@ -243,3 +243,32 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         gold_mul: f.gold_mul,
     }
 }
+
+/// The netlist of `net_facts`: the next state as the gold case computes it, the output from
+/// the high state bit (equal to `s_q == S2` only on the values of the enum type).
+pub const NET_FACTS: &str = "module net_facts (clk_i, rst_ni, y_o);
+  input clk_i, rst_ni;
+  output y_o;
+  wire n0, n1;
+  wire [1:0] s_q;
+  sky130_fd_sc_hd__nor2_1 g0 (.A(s_q[0]), .B(s_q[1]), .Y(n0));
+  sky130_fd_sc_hd__and2b_1 g1 (.A_N(s_q[1]), .B(s_q[0]), .X(n1));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[0]  (.CLK(clk_i), .D(n0), .RESET_B(rst_ni), .Q(s_q[0]));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[1]  (.CLK(clk_i), .D(n1), .RESET_B(rst_ni), .Q(s_q[1]));
+  sky130_fd_sc_hd__dfrtp_1 y_q_reg (.CLK(clk_i), .D(s_q[1]), .RESET_B(rst_ni), .Q(y_o));
+endmodule
+";
+
+/// The netlist of `net_facts_cast`: the state loaded from `d_i`, the output the parity of it.
+pub const NET_FACTS_CAST: &str = "module net_facts_cast (clk_i, rst_ni, d_i, y_o);
+  input clk_i, rst_ni;
+  input [1:0] d_i;
+  output y_o;
+  wire p;
+  wire [1:0] s_q;
+  sky130_fd_sc_hd__xor2_1 g0 (.A(s_q[0]), .B(s_q[1]), .X(p));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[0]  (.CLK(clk_i), .D(d_i[0]), .RESET_B(rst_ni), .Q(s_q[0]));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[1]  (.CLK(clk_i), .D(d_i[1]), .RESET_B(rst_ni), .Q(s_q[1]));
+  sky130_fd_sc_hd__dfrtp_1 y_q_reg (.CLK(clk_i), .D(p), .RESET_B(rst_ni), .Q(y_o));
+endmodule
+";

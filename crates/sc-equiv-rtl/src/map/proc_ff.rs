@@ -700,6 +700,12 @@ fn build(
             Some(dn) => crate::map::array::elements(&mut bm.ctx, node, &dn.pieces)?,
             None => None,
         };
+        // The enum facts of the variable, on its signal: the registers of its bits may be split
+        // in runs (`crate::map::facts::resolve` follows them). An array of registers gives none.
+        if elems.is_none() {
+            let facts = crate::map::facts::enum_facts(&mut bm.ctx, node, orig);
+            bm.ctx.facts.extend(facts);
+        }
         let leaf = elems
             .as_ref()
             .and_then(|e| e.first())

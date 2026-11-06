@@ -616,6 +616,17 @@ impl ClockNets {
     pub fn spec(&self) -> &ClockSpec {
         &self.spec
     }
+
+    /// The module and the index in its `Module::regs` of each register of the flattened
+    /// design, in register order (the order of [`Encoded::regs`]).
+    #[must_use]
+    pub fn reg_origins(&self) -> Vec<(ModuleId, u32)> {
+        let f = &self.flat;
+        f.reg_org
+            .iter()
+            .map(|o| (f.path_mod[o.path as usize], o.index))
+            .collect()
+    }
 }
 
 /// Traces the top clock port through instance ports, identity copies and recognised clock
