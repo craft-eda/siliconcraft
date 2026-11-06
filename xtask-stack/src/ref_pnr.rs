@@ -861,6 +861,24 @@ fn check_ours(vars: &BTreeMap<String, String>, ours: &[(&str, String, &str)]) ->
     Ok(())
 }
 
+/// The variables of the environment that `make` would see as flow variables: a name that the
+/// resolved flow has, that is not ours and that the shell sets. ORFS assigns most settings
+/// with `?=`, so such a variable would replace the platform or ORFS value while the printed
+/// source still names the file; the run is refused instead.
+fn env_overrides<'a>(
+    vars: &BTreeMap<String, String>,
+    ours: &BTreeSet<String>,
+    env: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut v: Vec<String> = env
+        .into_iter()
+        .filter(|n| vars.contains_key(*n) && !ours.contains(*n))
+        .map(str::to_owned)
+        .collect();
+    v.sort();
+    v
+}
+
 /// The file names of a list of Liberty paths, without a `.gz` suffix, as a set.
 fn liberty_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     paths
@@ -1143,6 +1161,12 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
                 .with_context(|| format!("cannot remove {}", p.display()))?;
         }
     }
+    for f in [DEF_REPAIR, DEF_NO_REPAIR, "settings.tsv", "config.mk"] {
+        let p = out.join(f);
+        if p.exists() {
+            std::fs::remove_file(&p).with_context(|| format!("cannot remove {}", p.display()))?;
+        }
+    }
     let logs = out.join("stages");
     std::fs::create_dir_all(&logs)?;
     let cfg = DesignConfig {
@@ -1225,6 +1249,17 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     check_library(&vars, &files)?;
     let mut ours: BTreeSet<String> = entries.iter().map(|(n, ..)| (*n).to_owned()).collect();
     ours.extend(["FLOW_VARIANT".to_owned(), "DESIGN_CONFIG".to_owned()]);
+    let env_names: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect();
+    let leaked = env_overrides(&vars, &ours, env_names.iter().map(String::as_str));
+    if !leaked.is_empty() {
+        bail!(
+            "the environment sets the ORFS variables {}, which would replace the platform and \
+             ORFS values; unset them",
+            leaked.join(", ")
+        );
+    }
     let platform_cfg = flow.join("platforms").join(cfg.platform).join("config.mk");
     let platform = assigned_names(
         &std::fs::read_to_string(&platform_cfg)
@@ -1663,6 +1698,23 @@ mod tests {
             e.contains("ORFS resolves PLACE_SITE to `unithd`, not our `core`"),
             "{e}"
         );
+    }
+
+    /// A flow variable in the environment that is not ours is found, ours and other names are
+    /// not; a mutation that drops the `ours` filter fails the first assert.
+    #[test]
+    fn flow_variables_in_the_environment_are_found() {
+        let vars = parse_vars(VARS);
+        let ours: BTreeSet<String> = ["CORE_UTILIZATION".to_owned()].into();
+        assert_eq!(
+            env_overrides(
+                &vars,
+                &ours,
+                ["PATH", "CORE_UTILIZATION", "PLACE_DENSITY", "HOME"]
+            ),
+            ["PLACE_DENSITY"]
+        );
+        assert_eq!(env_overrides(&vars, &ours, ["PATH"]), Vec::<String>::new());
     }
 
     /// The Liberty files are compared by file name without `.gz`; another file or another site
