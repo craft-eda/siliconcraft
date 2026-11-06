@@ -2444,6 +2444,15 @@ fn hier_edit(
     }
 }
 
+/// The rows of instances that are dead in the current design.
+fn dead_cells(db: &Db) -> Vec<u32> {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .filter(|&c| !d.insts.is_alive(InstId::new(c)))
+        .collect()
+}
+
 /// What a run of [`run_hier`] gives: every value through the readers, the statistics and the
 /// edits that changed the design.
 struct HierRun {
@@ -2474,6 +2483,8 @@ fn run_hier(
     let (mut t, _) = crate::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let (mut buffers, mut added, mut changed, mut depth) = (Vec::new(), 0, 0, (0, 0));
+    let mut dead = dead_cells(&db);
+    let mut before = t.incr_stats();
     for (i, &e) in edits.iter().enumerate() {
         // The first two edits cross a boundary: a module input moved, a buffer in front of one.
         let e = match i {
@@ -2485,6 +2496,23 @@ fn run_hier(
             changed += 1;
         }
         t.sync_db(&db, &Job::new(None)).unwrap();
+        let now = t.incr_stats();
+        if now.rebuilds_topology > before.rebuilds_topology {
+            // The one edit that is not patched: an undo brings back a cell that was dead when
+            // the timer was built, so it has no cell index, and a cell with a higher index is
+            // there; the indices keep the order of a fresh build, so the timer builds again.
+            let d = &db.snapshot().design;
+            let revived = |c: u32| d.insts.is_alive(InstId::new(c));
+            assert!(
+                dead.iter()
+                    .any(|&c| revived(c) && (c + 1..d.insts.len()).any(revived)),
+                "an unneeded rebuild on the topology rule after edit {i} ({e:?}): {now:?}"
+            );
+        }
+        if now.rebuilds > before.rebuilds {
+            dead = dead_cells(&db);
+        }
+        before = now;
         if (i + 1) % 5 == 0 || i + 1 == edits.len() {
             let mut f = fresh(&db, &k);
             assert_eq!(t.graph_difference(&f), None, "after edit {i} ({e:?})");
@@ -2513,7 +2541,8 @@ proptest! {
     /// the timer patches them into the graph and reads what a fresh timer reads, bit for bit,
     /// at 1, 8 and 16 threads, whichever side of a boundary holds the root of a flat net. With
     /// constants (tie cells, a case value on a port and one on a pin), an edit that touches a
-    /// constant builds again on the rule for constants and every other one is patched.
+    /// constant builds again on the rule for constants and every other one is patched, but the
+    /// undo that revives a cell the build found dead.
     #[test]
     fn hierarchy_edits_equal_full(
         edits in prop::collection::vec(
@@ -2527,10 +2556,11 @@ proptest! {
             let one = run_at(1, || run_hier(&edits, seed, shape, wires, true)).unwrap();
             let s = one.stats;
             // No edit moves a clock pin or a port: every sync that changed the design is
-            // patched, but for those that touch a constant.
-            prop_assert_eq!(s.rebuilds, s.rebuilds_constants, "{:?}", s);
+            // patched, but for those that touch a constant and the undo of a removal of a cell
+            // that was dead at the last build (`run_hier` checks each of the latter).
+            prop_assert_eq!(s.rebuilds, s.rebuilds_constants + s.rebuilds_topology, "{:?}", s);
             prop_assert!(
-                s.topology + s.rebuilds_constants >= one.edits,
+                s.topology + s.rebuilds_constants + s.rebuilds_topology >= one.edits,
                 "{} of {}: {:?}", s.topology, one.edits, s
             );
             prop_assert!(s.topology > 0, "{:?}", s);
