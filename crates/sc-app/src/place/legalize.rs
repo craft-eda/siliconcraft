@@ -126,6 +126,10 @@ params = { scope = "all" }
         if model.objs.movable.iter().any(|&m| m) {
             let mut t = ctx.db.begin();
             let applied = (|| {
+                // Legalising every cell moves the sinks of the clock trees.
+                if p.scope == LegalizeScope::All {
+                    sc_ctree::drop_for_placement(&mut t, "place.legalize scope = all")?;
+                }
                 for (i, src) in model.objs.src.iter().enumerate() {
                     if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
                         t.place(*inst, pos[i], orient[i], PlaceStatus::Placed)?;

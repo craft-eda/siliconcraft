@@ -559,6 +559,54 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
+    /// Deletes nets that no live pin of a live instance and no live port is on. The check is
+    /// one pass over the pin and port tables for the whole list, so delete the nets of a
+    /// change in one call.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when a net is not live;
+    /// [`DbError::NetInUse`] when a pin or port is still on one, naming the lowest such pin,
+    /// then port. The call has no effect.
+    pub fn delete_nets(&mut self, nets: &[NetId]) -> Result<(), DbError> {
+        let mut nets = nets.to_vec();
+        nets.sort_unstable();
+        nets.dedup();
+        for &n in &nets {
+            self.check_net(n)?;
+            self.guard_module(*self.design.nets.parent.get(n.raw()))?;
+        }
+        if nets.is_empty() {
+            return Ok(());
+        }
+        let d = &self.design;
+        let listed = |n: Option<NetId>| n.is_some_and(|n| nets.binary_search(&n).is_ok());
+        for p in 0..d.pins.len() {
+            if *d.pins.alive.get(p)
+                && d.insts.is_alive(*d.pins.inst.get(p))
+                && listed(*d.pins.net.get(p))
+            {
+                return Err(DbError::NetInUse {
+                    net: d.pins.net.get(p).unwrap_or(nets[0]),
+                    obj: ObjRef::Pin(PinId::new(p)),
+                });
+            }
+        }
+        for p in 0..d.ports.len() {
+            let id = PortId::new(p);
+            if d.ports.is_alive(id) && listed(d.ports.net_of(id)) {
+                return Err(DbError::NetInUse {
+                    net: d.ports.net_of(id).unwrap_or(nets[0]),
+                    obj: ObjRef::Port(id),
+                });
+            }
+        }
+        for &n in &nets {
+            self.design.nets.kill(n);
+        }
+        self.log_netlist(|b| b.edits += 1, || Op::DeleteNets { nets });
+        Ok(())
+    }
+
     /// Adds a port to a module. Ports of a module keep the order they are added in.
     ///
     /// # Errors
@@ -1745,13 +1793,61 @@ impl<'a> Txn<'a> {
     }
 
     /// Publishes the changes as one journal group at a new epoch.
+    ///
+    /// Before it publishes, it runs the transaction hook ([`crate::Extension::absorb`]) of every
+    /// extension value that this transaction did not set or remove itself, in name order, and
+    /// sets the values they return; their notes come back in [`Change::notes`].
     #[must_use]
     pub fn commit(mut self, label: &str) -> Change {
+        let notes = self.run_hooks();
         if let Some(b) = self.bulk.take() {
             self.ops.push(Op::Bulk(Box::new(b)));
         }
-        self.db
-            .commit_group(label, self.ops, self.design, self.nested)
+        let mut change = self
+            .db
+            .commit_group(label, self.ops, self.design, self.nested);
+        change.notes = notes;
+        change
+    }
+
+    /// Runs the transaction hooks of the extensions; see [`Txn::commit`].
+    fn run_hooks(&mut self) -> Vec<sc_api::diag::Diagnostic> {
+        if self.ops.is_empty() && self.bulk.is_none()
+            || !self.design.extensions.values().any(|e| e.wants_absorb())
+        {
+            return Vec::new();
+        }
+        let own: std::collections::BTreeSet<&'static str> = self
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::SetExtension { name, .. } | Op::RemoveExtension { name, .. } => Some(*name),
+                _ => None,
+            })
+            .collect();
+        let before = self.db.snapshot().design;
+        let mut notes = Vec::new();
+        let mut put = Vec::new();
+        {
+            let cx = crate::ext::CommitCx {
+                before: &before,
+                after: &self.design,
+                ops: self.bulk.is_none().then_some(self.ops.as_slice()),
+            };
+            for (name, value) in &self.design.extensions {
+                if own.contains(name) || !value.wants_absorb() {
+                    continue;
+                }
+                if let crate::ext::Absorbed::Replace(v, n) = value.absorb(&cx) {
+                    put.push(v);
+                    notes.extend(n);
+                }
+            }
+        }
+        for v in put {
+            self.put_extension(v);
+        }
+        notes
     }
 }
 
@@ -3619,5 +3715,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "test code")]
+    fn delete_nets_refuses_nets_in_use_and_deletes_the_rest_in_one_operation() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net("b", top).unwrap();
+        let c = t.add_net("c", top).unwrap();
+        let u = t.add_inst("u", top, M(top)).unwrap();
+        let p = t.add_pin(u, "A").unwrap();
+        t.connect(p, Some(a)).unwrap();
+        let port = t.add_port(top, "x", None, PortDir::Input).unwrap();
+        t.connect_port(port, Some(b)).unwrap();
+        let _ = t.commit("nets");
+        let mut t = db.begin();
+        let e = t.delete_nets(&[c, a]).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::NetInUse {
+                net: a,
+                obj: ObjRef::Pin(p)
+            }
+        );
+        let e = t.delete_nets(&[b]).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::NetInUse {
+                net: b,
+                obj: ObjRef::Port(port)
+            }
+        );
+        assert!(t.design().nets.is_alive(c));
+        // A pin of a dead instance does not hold a net.
+        t.delete_inst(u).unwrap();
+        t.delete_nets(&[c, a, c]).unwrap();
+        assert!(!t.design().nets.is_alive(a) && !t.design().nets.is_alive(c));
+        assert_eq!(
+            t.delete_nets(&[a]).unwrap_err(),
+            DbError::Dead(ObjRef::Net(a))
+        );
+        let ch = t.commit("del");
+        assert!(ch.dirty.nets.contains(&a) && ch.dirty.nets.contains(&c));
+        assert!(ch.dirty.topology && ch.dirty.names);
+        assert!(matches!(
+            db.history().last().unwrap().ops.last(),
+            Some(Op::DeleteNets { nets }) if *nets == vec![a, c]
+        ));
+        db.undo().unwrap();
+        assert!(db.snapshot().design.nets.is_alive(a));
     }
 }

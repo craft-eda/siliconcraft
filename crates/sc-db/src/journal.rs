@@ -443,6 +443,11 @@ pub enum Op {
     /// The netlist calls of a bulk transaction ([`Txn::bulk`](crate::Txn::bulk)): counted,
     /// not listed. It marks the whole netlist dirty.
     Bulk(Box<Bulk>),
+    /// `delete_nets`.
+    DeleteNets {
+        /// The nets, ascending.
+        nets: Vec<NetId>,
+    },
 }
 
 /// The netlist calls that a bulk transaction counted instead of logging one by one.
@@ -584,6 +589,7 @@ impl Group {
                     | Op::SetInstDpRegion { .. }
                     | Op::DissolveDpRegion { .. }
                     | Op::MergeDpRegions { .. }
+                    | Op::DeleteNets { .. }
                     | Op::Bulk(_)
             );
             d.netlist |= matches!(op, Op::Bulk(_));
@@ -607,6 +613,7 @@ impl Group {
                     | Op::AddDpRegion { .. }
                     | Op::DissolveDpRegion { .. }
                     | Op::MergeDpRegions { .. }
+                    | Op::DeleteNets { .. }
                     | Op::Bulk(_)
             );
             d.library |= matches!(op, Op::SetLibs { .. });
@@ -678,6 +685,7 @@ impl Group {
                     d.insts.push(*inst);
                     d.nets.extend(nets);
                 }
+                Op::DeleteNets { nets } => d.nets.extend(nets),
                 Op::SetExtension { name, .. } | Op::RemoveExtension { name, .. } => {
                     d.extensions.push(*name);
                 }

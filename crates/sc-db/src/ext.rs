@@ -80,6 +80,55 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
     /// One past the largest datapath region tag of any row, live or dead, or 0 when no row has
     /// a tag. The database refuses a value whose tags reach past its region table.
     fn dp_region_tag_end(&self) -> u32;
+
+    /// The transaction hook: called by every commit that did not set or remove this value
+    /// itself, with the design before and after and the operations of the commit. A value
+    /// that names objects by row returns the value that matches the design after, or
+    /// [`Absorbed::Keep`] when the commit leaves it as it is. It runs before the commit is
+    /// published, so readers never see a value that does not match its design.
+    ///
+    /// The default keeps the value: an extension that names objects by flat name, or that
+    /// nothing in the netlist changes, needs no hook.
+    fn absorb(&self, _cx: &CommitCx<'_>) -> Absorbed {
+        Absorbed::Keep
+    }
+
+    /// Whether [`Extension::absorb`] must run for this value. A commit with no value that
+    /// wants its hook does no hook work at all. The default is false; a value that overrides
+    /// `absorb` returns true while it has something to keep up to date.
+    fn wants_absorb(&self) -> bool {
+        false
+    }
+
+    /// The value with every row ID renumbered by a compaction, or `None` when it names no row.
+    /// A value that names a row the compaction dropped must not keep the reference.
+    ///
+    /// The default is `None`.
+    fn remap(&self, _map: &crate::compact::Remap) -> Option<Arc<dyn Extension>> {
+        None
+    }
+}
+
+/// What a transaction hook ([`Extension::absorb`]) sees of a commit.
+#[derive(Debug)]
+pub struct CommitCx<'a> {
+    /// The design before the commit.
+    pub before: &'a crate::Design,
+    /// The design after the commit, with the values of the extensions before their hooks.
+    pub after: &'a crate::Design,
+    /// The operations of the commit, in call order; `None` for a bulk transaction, whose
+    /// netlist calls are not listed (treat every object as changed).
+    pub ops: Option<&'a [crate::journal::Op]>,
+}
+
+/// The answer of a transaction hook.
+#[derive(Debug)]
+pub enum Absorbed {
+    /// The value still matches the design after the commit.
+    Keep,
+    /// The value is replaced; the notes are returned with the commit
+    /// ([`Change::notes`](crate::Change::notes)).
+    Replace(Arc<dyn Extension>, Vec<Diagnostic>),
 }
 
 impl dyn Extension {
@@ -1126,5 +1175,104 @@ mod tests {
         }
         // A section of the definition reads.
         assert!(er.column("test.a", Some::<u32>).is_ok());
+    }
+
+    /// An extension that counts the commits its hook saw and names an instance row, so a
+    /// compaction renumbers it.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Hooked {
+        seen: u32,
+        inst: u32,
+    }
+
+    impl Extension for Hooked {
+        fn def(&self) -> &'static ExtensionDef {
+            &TEST
+        }
+        fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+            Ok(Vec::new())
+        }
+        fn content_eq(&self, o: &dyn Extension) -> bool {
+            o.downcast_ref::<Hooked>().is_some_and(|o| o == self)
+        }
+        fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+            None
+        }
+        fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+            Vec::new()
+        }
+        fn dp_region_tag_end(&self) -> u32 {
+            0
+        }
+        fn wants_absorb(&self) -> bool {
+            true
+        }
+        fn absorb(&self, cx: &CommitCx<'_>) -> Absorbed {
+            let n = cx.ops.map_or(u32::MAX, |o| u32::try_from(o.len()).unwrap());
+            let note = Diagnostic::new(crate::error::DB0033, format!("saw {n} ops"));
+            Absorbed::Replace(
+                Arc::new(Hooked {
+                    seen: self.seen + 1,
+                    inst: self.inst,
+                }),
+                vec![note],
+            )
+        }
+        fn remap(&self, map: &crate::compact::Remap) -> Option<Arc<dyn Extension>> {
+            let inst = map.insts.get(self.inst as usize).copied().flatten()?.raw();
+            Some(Arc::new(Hooked {
+                seen: self.seen,
+                inst,
+            }))
+        }
+    }
+
+    fn hooked(db: &Db) -> Hooked {
+        ext_of(db, &TEST).downcast_ref::<Hooked>().unwrap().clone()
+    }
+
+    #[test]
+    fn commit_runs_the_hook_of_every_value_it_did_not_set_and_returns_its_notes() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(top)).unwrap();
+        t.set_extension(Arc::new(Hooked {
+            seen: 0,
+            inst: u1.raw(),
+        }))
+        .unwrap();
+        // The transaction that sets the value does not run its hook.
+        let ch = t.commit("set");
+        assert_eq!(ch.notes.len(), 0);
+        assert_eq!(hooked(&db).seen, 0);
+        let mut t = db.begin();
+        t.delete_inst(u0).unwrap();
+        let ch = t.commit("del");
+        assert_eq!(hooked(&db).seen, 1);
+        assert_eq!(ch.notes.len(), 1);
+        assert_eq!(ch.notes[0].message, "saw 1 ops");
+        // The replacement is an operation of the group: undo gives the value before.
+        assert!(ch.dirty.extensions.contains(&"test"));
+        db.undo().unwrap();
+        assert_eq!(hooked(&db).seen, 0);
+        db.redo().unwrap();
+        assert_eq!(hooked(&db).seen, 1);
+        // A bulk transaction hands no operations.
+        let mut t = db.begin();
+        t.bulk();
+        t.add_module("m");
+        let ch = t.commit("bulk");
+        assert_eq!(ch.notes[0].message, format!("saw {} ops", u32::MAX));
+        // A transaction with no operations runs no hook.
+        let t = db.begin();
+        let ch = t.commit("empty");
+        assert_eq!(ch.notes.len(), 0);
+        assert_eq!(hooked(&db).seen, 2);
+        // Compaction renumbers the row the value names.
+        db.compact().unwrap();
+        assert_eq!(hooked(&db).inst, 0);
+        assert_eq!(db.snapshot().design.insts.len(), 1);
     }
 }

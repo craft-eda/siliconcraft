@@ -1144,6 +1144,15 @@ issues = [125]
 
 [[capability]]
 area = "Clock tree synthesis"
+name = "Clock tree record, adoption, removal and report"
+need = "Keep the clock trees of a design with roles and planned topology across edits, derive them from a netlist tree, take them out again"
+reference = "cts (TritonCTS clock tree objects)"
+status = "in-progress"
+issues = [741]
+note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures, no latency or skew), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
+
+[[capability]]
+area = "Clock tree synthesis"
 name = "Light CTS for estimation (clustering, levels, balance)"
 need = "Fast clock tree for latency and power estimate"
 reference = "cts (TritonCTS)"

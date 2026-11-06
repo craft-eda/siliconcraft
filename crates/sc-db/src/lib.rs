@@ -43,7 +43,7 @@ pub use db::HistoryState;
 pub use db::{CHANGE_LOG_LEN, Change, Db, DbSourceIdentity, HighWater, Snapshot, SnapshotSource};
 pub use design::{Design, SegsByLayer, port_bit_names};
 pub use error::{CODES, DbError, ShapeRule};
-pub use ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
+pub use ext::{Absorbed, CommitCx, ExtReader, Extension, ExtensionDef, SectionRegistry};
 pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatten_db};
 pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};

@@ -464,7 +464,14 @@ fn run_command(
             format!("command `{id}` is not registered"),
         ));
     };
-    guard(|| cmd.run_json(ctx, params))
+    let before = ctx.db.snapshot().design;
+    let out = guard(|| cmd.run_json(ctx, params))?;
+    // A command whose edits the clock tree record cannot follow, or that moves its sinks,
+    // drops the trees; the note of the record names why (`CTR0101` to `CTR0103`).
+    if let Some(note) = sc_ctree::newly_dropped(&before, &ctx.db.snapshot().design) {
+        ctx.env.emit(note);
+    }
+    Ok(out)
 }
 
 fn run_hook(reg: &Registry, ctx: &mut Ctx, hook: &Hook) -> Result<(), Diagnostic> {

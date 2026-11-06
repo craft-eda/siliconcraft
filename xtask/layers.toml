@@ -21,6 +21,7 @@
 "sc-view" = 2
 "sc-steiner" = 2
 "sc-grid" = 2
+"sc-ctree" = 2
 "sc-sat" = 3
 "sc-check" = 3
 "sc-synth" = 3
@@ -58,6 +59,7 @@
 "sc-libbuild" = ["sc-io"]
 "sc-steiner" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]
+"sc-ctree" = ["sc-kernel"]
 "sc-equiv" = [
   "sc-equiv-aig",
   "sc-equiv-cert",

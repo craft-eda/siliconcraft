@@ -191,6 +191,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
 | CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
 | CTS | Clock tree synthesis. |
+| Clock tree record | The extension `ctree` of a design: the clock trees with the role, parent, place and routing rule of each node, and the user data of clock tree synthesis. |
 | Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |
 | DEF | Design Exchange Format: placed and routed design data. |
 | Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. |

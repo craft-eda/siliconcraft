@@ -45,11 +45,15 @@ pub enum Fact {
     /// optimisation and by mapping. Broken by Word IR optimisation and datapath
     /// exploration.
     Bit,
+    /// The clock trees of the `ctree` record match the netlist and the placement
+    /// (`cts.adopt`). Transactions whose clock-cell edits the record's hooks absorb keep it;
+    /// global and detailed placement break it.
+    ClockTree,
 }
 
 impl Fact {
     /// Every fact, in declaration order.
-    pub const ALL: [Fact; 11] = [
+    pub const ALL: [Fact; 12] = [
         Fact::Library,
         Fact::Netlist,
         Fact::Constraints,
@@ -61,6 +65,7 @@ impl Fact {
         Fact::Word,
         Fact::Datapath,
         Fact::Bit,
+        Fact::ClockTree,
     ];
 
     /// The stable bit of this fact: its position in declaration order.
@@ -84,6 +89,7 @@ impl Fact {
             Fact::Word => "word",
             Fact::Datapath => "datapath",
             Fact::Bit => "bit",
+            Fact::ClockTree => "clock_tree",
         }
     }
 }
@@ -282,6 +288,7 @@ mod tests {
             Fact::Word => 8,
             Fact::Datapath => 9,
             Fact::Bit => 10,
+            Fact::ClockTree => 11,
         }
     }
 
@@ -291,7 +298,7 @@ mod tests {
             assert_eq!(index(f), i, "{}", f.name());
             assert_eq!(f.bit(), 1 << i);
         }
-        assert_eq!(Fact::ALL.len(), 1 + index(Fact::Bit));
+        assert_eq!(Fact::ALL.len(), 1 + index(Fact::ClockTree));
     }
 
     #[test]
@@ -307,7 +314,7 @@ mod tests {
             let back: Fact = serde_json::from_value(v).unwrap();
             assert_eq!(back, f);
         }
-        assert_eq!(Fact::ALL.len(), 11);
+        assert_eq!(Fact::ALL.len(), 12);
     }
 
     #[test]
@@ -323,8 +330,8 @@ mod tests {
         assert_eq!(s.bits(), 0b1_0010);
         assert_eq!(FactSet::from_bits(s.bits()), Some(s));
         assert_eq!(FactSet::from_bits(0), Some(FactSet::new()));
-        assert_eq!(FactSet::from_bits(1 << 11), None);
-        assert!(FactSet::from_bits(1 << 10).is_some());
+        assert_eq!(FactSet::from_bits(1 << 12), None);
+        assert!(FactSet::from_bits(1 << 11).is_some());
         assert_eq!(FactSet::from_bits(u64::MAX), None);
         let mut t = s;
         t.remove(Fact::Netlist);

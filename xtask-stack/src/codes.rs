@@ -118,6 +118,7 @@ mod tests {
             ("sc-check", vec!["CHK"]),
             ("sc-synth", vec!["SYN"]),
             ("sc-steiner", vec!["STN"]),
+            ("sc-ctree", vec!["CTR"]),
             ("sc-opt", vec!["OPT"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-floorplan", vec!["FLP"]),

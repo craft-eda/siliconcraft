@@ -65,7 +65,7 @@ It returns a target offset per sink. All delays are per-scenario vectors. The de
 
 **End condition.** After a schedule the offsets are applied in the timer (a local update of the annotation table), and every setup and hold slack is checked again by the timer, not only the scheduled pairs. A hold slack below the margin or a setup slack below the scheduled lambda (a pair outside the K lists or above the slack bound) adds those pairs, and the scheduler runs again. After `cts.schedule.iterations` rounds the offsets of the sinks on the remaining violations move toward 0 until the timer's check passes. The reported numbers are those of the final check.
 
-**Output.** `Offset` annotations per sink and clock (equal for rise and fall, early and late), one commit, and a schedule record: scheduler and version, knobs, scenario, worst setup slack before and after, hold floor, offset histogram, pair coverage, relaxed and fixed cycles. `cts.build` copies the record into `ctree.meta`. Nodes are visited in `ClockSinkKey` order and ties break by key at every choice.
+**Output.** `Offset` annotations per sink and clock (equal for rise and fall, early and late), one commit, and a schedule record: scheduler and version, knobs, scenario, worst setup slack before and after, hold floor, offset histogram, pair coverage, relaxed and fixed cycles. `cts.build` copies the record into the tree metadata of the clock tree record. Nodes are visited in `ClockSinkKey` order and ties break by key at every choice.
 
 | Implementation | Method | Role |
 |---|---|---|

@@ -98,7 +98,7 @@ command = "place.detailed"
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Legal],
             &[],
-            &[Fact::Parasitics],
+            &[Fact::Parasitics, Fact::ClockTree],
         )
     }
 
@@ -125,6 +125,8 @@ command = "place.detailed"
         if !moved.is_empty() {
             let mut t = ctx.db.begin();
             let applied = (|| {
+                // The cells move as a whole, so the clock trees no longer fit them.
+                sc_ctree::drop_for_placement(&mut t, "place.detailed")?;
                 for &i in &moved {
                     if let ObjSrc::Inst(inst) = model.objs.src[i] {
                         t.place(inst, pos[i], orient[i], PlaceStatus::Placed)?;
@@ -311,7 +313,7 @@ mod tests {
             [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Legal]
         );
         assert_eq!(m.provides, &[] as &[Fact]);
-        assert_eq!(m.invalidates, [Fact::Parasitics]);
+        assert_eq!(m.invalidates, [Fact::Parasitics, Fact::ClockTree]);
         // No parameters, and an unknown one is refused.
         assert!(cmd.params_schema().get("required").is_none());
         let (mut ctx, _dir) = swap_design(&reg);

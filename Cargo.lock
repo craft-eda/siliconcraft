@@ -3825,6 +3825,7 @@ dependencies = [
  "sc-bit",
  "sc-check",
  "sc-core",
+ "sc-ctree",
  "sc-db",
  "sc-equiv",
  "sc-floorplan",
@@ -3930,6 +3931,20 @@ dependencies = [
  "egui_extras",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sc-ctree"
+version = "0.0.0"
+dependencies = [
+ "postcard",
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-kernel",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

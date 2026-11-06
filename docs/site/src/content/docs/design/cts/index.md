@@ -3,7 +3,7 @@ title: Clock tree synthesis
 description: Stages, crates, commands, the flow recipe and the decisions behind clock tree synthesis.
 ---
 
-This group covers the clock tree synthesis (CTS) design: the stages, the crate, the commands, the decisions behind them and the interfaces that keep other published methods possible. Nothing of it is built yet. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
+This group covers the clock tree synthesis (CTS) design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. The clock tree record with its hooks, `cts.adopt`, `cts.report`, `cts.remove` and the user data commands are built; the rest is the design the code follows. The [capability matrix](/overview/capabilities/) holds the status of each part.
 
 CTS builds the clock network of a placed, legal design: buffers and wires from each clock source to every register clock pin, with low skew, short latency and clean slew. It has three jobs. As an estimator it gives pre-CTS timing, placement and synthesis per-sink clock latency in seconds. As a builder it commits a buffered, legal tree and records it. As a tuner it refines a tree, its own or one built elsewhere, against the real timer.
 
@@ -39,6 +39,7 @@ flowchart TD
 
 | Crate | Layer | Holds |
 |---|---|---|
+| `sc-ctree` | L2 | The clock tree record `ctree` and the work on it every stage shares: adoption of a netlist tree, the transaction hook, removal, the report and the user data; below every crate that reads the record, and with no dependency on the timer |
 | `sc-cts` | L3 | The clock graph, characterisation, clustering, the tree builders, embedding, refinement passes and skew schedulers; depends on `sc-steiner` for Elmore on trees and on `rstar` for nearest-neighbour merging, not on `sc-timing` |
 
 `sc-cts` reaches the timer through a delay provider trait that `sc-app` implements, the same way placement and routing do. Unit tests of the builders run on Elmore delay alone. DME, clustering and the scheduling graph algorithms are our own code: no maintained Rust crate implements them. The LP scheduler uses `good_lp` with the pure-Rust `microlp` solver, the routing choice; an out-of-process solver can sit behind the same trait as a [worker process](/design/platform/worker-processes/).
@@ -54,19 +55,19 @@ flowchart TD
 | `cts.build` | mutation, cancellable | library, netlist, constraints, floorplan, legal | clock_tree | parasitics, global_routed, routed |
 | `cts.adopt` | mutation | library, netlist, constraints, placed | clock_tree | |
 | `cts.refine` | mutation, cancellable | clock_tree, legal | clock_tree kept | parasitics, global_routed, routed |
-| `cts.report` | query | clock_tree | | |
-| `cts.remove` | mutation | netlist | | clock_tree, parasitics, global_routed, routed |
-| `cts.group`, `cts.balance_point`, `cts.exclude`, `cts.read_constraints` | mutation | netlist, constraints | user data in `ctree.meta` | |
+| `cts.report` | query | netlist, clock_tree | | |
+| `cts.remove` | mutation | netlist | | clock_tree, parasitics |
+| `cts.group`, `cts.balance_point`, `cts.exclude` | mutation | netlist, constraints | user data in the record | |
 | `timing.clock_latency`, `timing.clock_skew` | query | library, netlist, constraints | | |
 | `timing.drc` | query | library, netlist | | |
 
 - `cts.check` runs before the build and reports each finding as a coded diagnostic: the clock cell list is set and its cells exist and are usable; sinks that no clock reaches and sinks that conflicting clocks reach; slew, capacitance and fan-out limits present and reachable by the listed cells; the paths of generated clocks to their masters; timer errors on the clock network. `cts.build` runs the same checks and refuses on an error.
 - `cts.estimate` is a query: it builds the tree in memory and commits nothing. `cts.annotate` stores its per-sink latencies in the timer's latency annotation table, so pre-CTS timing sees them.
 - `cts.schedule` needs only constraints and a placement. It times with ideal clocks, computes target offsets from the setup and hold slacks of register pairs and writes them into the same table as `Offset` entries, next to the zero-offset `Absolute` entries of `cts.annotate`. `cts.build` builds to them and `cts.refine` tunes to them.
-- `cts.adopt` derives the `ctree` record from a tree already in the netlist, for example one built by OpenROAD or read with the netlist. `cts.refine` and `cts.report` run on adopted trees.
-- Skew groups, balance points and exceptions are user data, set by the commands above or read from a constraints file. They are recorded in `ctree.meta` and enter the step hash.
+- `cts.adopt` derives the `ctree` record from a tree already in the netlist, for example one built by OpenROAD or read with the netlist. `cts.refine` and `cts.report` run on adopted trees. `cts.report` gives the figures of the record (levels, sinks, repeaters, nets, planned wire); latency and skew come with propagated clocks in the timer.
+- Skew groups, balance points and exceptions are user data, set by `cts.group`, `cts.balance_point` and `cts.exclude`. They are recorded in the record by pin name, outlive adoption, removal and dropped trees, and enter the step hash.
 - Hold repair and concurrent clock and data optimisation are `opt.*` steps of optimisation that use CTS moves through the `ctree` hooks. They are not `cts.*` commands.
-- The fact `ClockTree` means the trees in `ctree` match the netlist and placement. `cts.build` and `cts.adopt` provide it; `cts.refine` and every transaction whose clock-cell edits the `ctree` hooks absorb keep it. `place.global`, `place.legalize scope = all` and `place.detailed` move sinks and invalidate it; `place.legalize scope = illegal` keeps it.
+- The fact `ClockTree` means the trees in `ctree` match the netlist and placement. `cts.build` and `cts.adopt` provide it; `cts.refine` and every transaction whose clock-cell edits the `ctree` hooks absorb keep it. `place.global` and `place.detailed` move sinks and invalidate it. Contracts are static, so `place.legalize` keeps the fact in its contract; with `scope = all` it drops the trees from the record (`CTR0102`), and a command that needs live trees then fails with `CTR0201`; `scope = illegal` keeps them.
 - After `cts.build`, flows set `timing.clocks = propagated`.
 - A mutation commits once, so undo restores the old state; engines never commit per iteration.
 
@@ -113,4 +114,4 @@ Every decision below has its evidence and its revisit condition here or on the p
 | D14 | Parts with no published source take the nearest published method: tuning passes [@contango10; @lkm10], gated clock routing [@ohpedram01], activity-driven design [@farrahi01]; the combination of hold and power terms in the scheduler is our engineering on top of [@albrecht99] | Algorithms come from published sources only | A published method for the combination appears | [Refinement and useful skew](/design/cts/refinement-and-useful-skew/) |
 | D15 | The timer follows a clock through buffers, inverters, integrated clock gates and the plain gates and muxes that lead to a clock pin; the inferred clock gating checks on plain gates are not done (their gating pins are listed by `TIM0514`), and `set_clock_gating_check` stays an error | Synthesis maps a behavioural clock gate to a latch plus a gate, and the published clock semantics propagate a clock through combinational cells; a clock stopped at the gate leaves the registers behind it without a clock | The inferred gating checks are built, or a design needs a clock stopped at a gate | [Timer requirements](/design/cts/timer-requirements/) |
 | D16 | Hold repair is an `opt.*` step on the optimisation buffering and sizing API, using CTS moves through the `ctree` hooks; CTS has no data-path buffer inserter | One buffering implementation; hooks keep the tree valid | The optimisation API cannot express a CTS move | [Refinement and useful skew](/design/cts/refinement-and-useful-skew/) |
-| D17 | With one scenario, CTS builds and checks in that scenario and records it in `ctree.meta`; with several, it builds in `cts.scenario` and refines on the worst over all | The timer has one scenario; all delays in the traits are per-scenario vectors, so more scenarios need no interface change | Several scenarios land and a multi-corner method [@roy14] is measured better | [Extension points](/design/cts/extension-points/) |
+| D17 | With one scenario, CTS builds and checks in that scenario and records it in the tree metadata of the clock tree record; with several, it builds in `cts.scenario` and refines on the worst over all | The timer has one scenario; all delays in the traits are per-scenario vectors, so more scenarios need no interface change | Several scenarios land and a multi-corner method [@roy14] is measured better | [Extension points](/design/cts/extension-points/) |

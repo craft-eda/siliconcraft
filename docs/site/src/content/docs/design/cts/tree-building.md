@@ -5,7 +5,7 @@ description: The clock graph, the ctree record, clock cell characterisation, the
 
 ## Decision
 
-A clock tree is built per clock root by one implementation of the `TreeBuilder` trait: sinks with offsets, groups and limits in; a buffered, embedded tree out. The default builder is buffered greedy deferred-merge embedding (DME) with sink clustering and sink offsets [@chao92; @boese92; @edahiro93]. Level-by-level electrically-limited clustering [@han20] is a peer builder. Nothing of it is built yet; this page is the design the code follows.
+A clock tree is built per clock root by one implementation of the `TreeBuilder` trait: sinks with offsets, groups and limits in; a buffered, embedded tree out. The default builder is buffered greedy deferred-merge embedding (DME) with sink clustering and sink offsets [@chao92; @boese92; @edahiro93]. Level-by-level electrically-limited clustering [@han20] is a peer builder. Of this page the clock tree record, its hooks and adoption are built; the builders are the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -30,7 +30,7 @@ The clock graph is built per command from the timer's clock network of each cloc
 - **Gates**: integrated clock gates and fixed gate cells on the trace. A gate's clock pin is a sink of the tree above; its gated output is a root of the tree below.
 - **Existing buffers and inverters**: removed and rebuilt by default (`cts.existing = rebuild`); `keep` treats them as fixed internal nodes. A tree that must stay as it is goes through `cts.adopt` instead.
 - **Sinks**: register clock pins, latch enables, macro clock pins and gate clock pins. Each has a position, an input capacitance, a polarity and an offset: the latency it needs on top of the tree. The offset is 0 for a register, the built subtree latency for a gate, the macro's internal clock latency for a macro, and the target of the skew schedule when one exists.
-- **Skew groups**: the sinks balanced together. By default one group per clock per root. Skew groups, balance points (a pin treated as a sink with a given offset) and exceptions (pins left out of balancing) are user data from commands or a constraints file, recorded in `ctree.meta`.
+- **Skew groups**: the sinks balanced together. By default one group per clock per root. Skew groups, balance points (a pin treated as a sink with a given offset) and exceptions (pins left out of balancing) are user data from commands or a constraints file, recorded in the user data of the clock tree record.
 - **Limits**: per group the slew, capacitance and fan-out limits the builder must meet.
 
 The graph is a forest of per-root trees in topological order: gate subtrees come before their parents, so a gate's offset is known when its parent is built. A sink takes about 48 bytes. Every delay, offset and bound passed to the builder, cost and scheduler traits is a vector indexed by scenario, of length 1 while the timer has one scenario.
@@ -39,21 +39,44 @@ The graph is a forest of per-root trees in topological order: gate subtrees come
 
 ## The clock tree record
 
-The tree is a checkpointed extension, `ctree`, like `hier` and `groute`:
+The tree is a checkpointed extension, `ctree`, like `hier` and `groute`. It lives in its own L2 crate, `sc-ctree`, below every crate that reads it: the tree builders and refinement of `sc-cts`, optimisation, the timer's wire model (`sc-timing`), routing and the GUI all sit in L3 or above and none may depend on another of its layer. The crate holds the record, the trace of a tree on the netlist, adoption, the transaction hook, removal, the report and the user data; it does not depend on the timer. One section, `ctree.record`, holds a format byte and the postcard encoding of the record:
 
-| Section | Content |
+| Part | Content |
 |---|---|
-| `ctree.nodes` | Per node: role (`root`, `buffer`, `inverter`, `gate`, `sink`, `steiner`), the instance or pin, the parent node, the level, the embedding point in DBU, and the routing rule ID of the wire to its parent (one rule per level by default; 0 is the default rule) |
-| `ctree.nets` | The clock nets CTS made or owns, each with its planned topology: node pairs with the planned wire, including detour added for balance |
-| `ctree.meta` | Per tree: the builder name and version or `adopted`, the skew groups, balance points and exceptions, the scenario, the target skew or the schedule it was built to, and the knob values that matter |
+| State | `absent` (no trees; no adoption ran, or `cts.remove` took them out), `live` (the fact `ClockTree`), or `dropped` with the code and message of the reason |
+| Trees | Per tree: the metadata and the node columns |
+| Tree metadata | The clocks, the input pin of the gate of the tree above, the builder name and version or `adopted`, the scenario, the skew target, the knob values that matter |
+| Node columns | Per node: flags (role `root`, `buffer`, `inverter`, `gate`, `sink`, `steiner`; port; owned), the object (a pin, a port, or none for a Steiner point), the net it drives, the parent, the embedding point in DBU, the routing rule ID of the wire to its parent (0 is the default rule) and the detour of that wire |
+| User data | Skew groups, balance points and exceptions, by flat pin name |
 
-It names instances and nets by row; compaction remaps it. No instance table gains a column: roles live in `ctree`.
+- **One tree per root.** A tree starts at a clock source or at the output of a gate of the tree above and follows nets through buffers and inverters. Every other load ends it: a register clock pin, a data pin or an output port is a sink; a clock gate, a plain gate, or a repeater whose output is the source of another clock is a gate. A gate's output roots a tree below, which names the gate as its parent gate. Small trees keep the work of an edit small.
+- **Layout.** Nodes are columns (struct of arrays) in breadth-first order from the root, the children of a node sorted by object (pins by ID, then ports by ID, then Steiner points by place). The children of a node are then one contiguous range, no node owns an allocation of its own, and the bytes are canonical: the loader rebuilds each tree in this order and refuses stored bytes that differ. The planned topology of a net is the set of edges from its driver node to its children, through Steiner points; the planned wire of an edge is the rectilinear distance between the two points plus the detour.
+- **Lookups.** The record carries an index, built with it: object to node and net to its driver node, sorted, so a lookup by pin, port, cell (through the cell's own pin list) or net is a binary search. Readers use `ClockTreeRecord` and `Tree` only and never reach into the columns.
+- **Memory.** 27 bytes of columns and 4 bytes of child offset per node, 16 bytes of the object index per node, 12 bytes of the net index per driver: about 47 bytes per node, above the 32-byte target of the budget table; the index buys the lookups without scans. Trees are shared (`Arc`), so a change replaces only the trees it touches.
+- **Rows and compaction.** Nodes name pins, ports and nets by row. Compaction renumbers them (`Extension::remap`); a row it dropped drops the trees with `CTR0103`.
 
-- **Made by** `cts.build`, or **derived** by `cts.adopt` from a tree already in the netlist: the clock network is traced, each buffer, inverter and gate gets its role, and the planned topology comes from the placement.
-- **Kept alive by transaction hooks.** `Txn` calls a `ctree` hook on resize, insert and remove of cells on clock nets and on moves of tree cells. The hook updates nodes, parents, nets and planned wires, so hold repair, concurrent clock and data optimisation and other optimisation moves edit the tree and leave it valid. An edit the hook cannot express, such as a cell that is not a buffer or inverter inserted on a clock net, drops the fact `ClockTree` with a note naming the cell.
-- **Read by** `cts.remove` (exactly the cells and nets CTS added; sinks go back to the root net), optimisation (roles, so sizing and buffering treat clock cells by their own rules), the timer (planned topology of clock nets), routing (guides, clock-first routing and routing rules) and the GUI.
+**Made by** `cts.build`, or **derived** by `cts.adopt` from a tree already in the netlist: the clocks come from the timer's resolution of the constraints, each source becomes a root, and the trees of one level (the sources, then the gates the level before found) are traced in parallel, one task per tree. Repeaters are marked as owned. The embedding point of a cell node is the centre of its pin shapes at the placed cell, of a port the centre of its first I/O pin.
+
+**Kept alive by transaction hooks.** `Txn::commit` calls the hook of every extension that the transaction did not set itself (`Extension::absorb`), before it publishes, so readers never see a record that does not match its design; the replacement is an operation of the group, so undo and redo restore it. The `ctree` hook finds the trees an edit touches from the operations of the commit by the index (a pin connected to or from a net a tree drives, a pin, cell or port of a node resized, moved or deleted, a net of a tree tied or deleted) and traces each again, in parallel, with the pins of each net taken from the record and the connections of the commit, not from a pass over the design. It absorbs resizes (a buffer that becomes an inverter changes role), repeaters added or taken out, moves of every node and sinks that come or go, and keeps the rule, detour and owned flag of every node that stays. A tree traced again has no Steiner points: the planned topology of its nets is the star from each driver. An edit it cannot express drops the trees, keeps the user data and gives the note `CTR0101` naming the cell: a gate that comes or goes (a cell that is not a buffer or inverter put on or taken off a clock net), a root that stops driving its net, a trace that reaches a net twice or reaches the nodes of another tree. `place.global`, `place.detailed` and `place.legalize scope = all` drop the trees with `CTR0102`; `place.legalize scope = illegal` keeps them, its moves absorbed by the hook. The runner of a step reports the note of a record that the step dropped.
+
+**Read by** `cts.remove` (the owned repeaters go, their nets are deleted, every pin behind them goes to the net of the nearest driver that stays; a pin behind an odd number of removed inverters is refused with `CTR0202`), `cts.report` (levels, sinks, gates, repeaters, nets and planned wire per tree), optimisation (roles, so sizing and buffering treat clock cells by their own rules), the timer (planned topology of clock nets), routing (guides, clock-first routing and routing rules) and the GUI.
 
 **Decision: store the tree.** Evidence: removal, optimisation, routing, the GUI and the timer's wire model all need roles and the planned topology, and the hooks let other steps edit the tree without losing it. Revisit when: deriving the record on demand costs less than keeping it.
+
+**Decision: a crate of its own at L2, own storage.** The record is read by crates of L3 that may not depend on each other, so it sits below them. No maintained Rust crate stores a rooted tree as breadth-first columns with canonical bytes: a general graph crate such as `petgraph` keeps per-node edge lists (an allocation per node), has no canonical order and no checkpoint form, and the record needs neither its algorithms nor its generality. Revisit when: a reader needs graph algorithms on the tree that a maintained crate gives.
+
+**Measured: adoption of a tree built elsewhere.** Input: the corpus Ibex (`ibex.minimal`, sky130 hd, 20 980 cells, 2 008 clock sinks behind one integrated clock gate), placed by OpenROAD-flow-scripts without repair (`bench ref-pnr`), then `clock_tree_synthesis -sink_clustering_enable -repair_clock_nets` with `clkbuf_4`, `clkbuf_8` and `clkbuf_16` and `detailed_placement` in the OpenROAD of `nix develop .#ref`, written as DEF and read with `io.read_placed_def`.
+
+| Figure | OpenROAD | `cts.adopt`, `cts.report` |
+|---|---|---|
+| Clock buffers (cells used plus dummy loads) | 236 + 10 delay + 123 = 369 | 369 |
+| Inverting dummy loads | 69 | 69 inverters |
+| Sinks | 2 008 | 2 007 sinks and 1 gate |
+| Trees | 3 clock nets at the root | 2 trees: the clock port, and the gate output |
+| Depth below the clock gate | 3 to 4 buffers | 4 levels |
+| Latency and skew | 1.31 to 1.43 ns, skew 0.13 ns (rise) | none: no propagated clocks in the timer |
+
+`cts.remove` then takes out the 438 repeaters and gives a netlist whose cells (name and master) and nets (with their pins) equal those of the placed DEF before clock tree synthesis. Run time and memory of the whole flow (library, DEF, constraints, adopt, report, remove) at 1 and 16 threads, two runs each, load average 6: 0.34 to 0.43 s wall, 0.31 to 0.34 s CPU, 117 MiB peak, against 0.28 to 0.41 s and 117 MiB for the same flow without the clock tree steps, on this branch and on the commit before it alike: the record and its hooks are within the noise at this size.
 
 ## Clock cells and characterisation
 

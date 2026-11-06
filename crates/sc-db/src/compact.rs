@@ -269,7 +269,8 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         die: old.die,
         libs: old.libs.clone(),
         constraints: Arc::clone(&old.constraints),
-        // Extensions are copied as they are, like the datapath region table.
+        // Extensions are copied as they are, like the datapath region table; a value that
+        // names rows is renumbered with `Extension::remap` at the end.
         extensions: old.extensions.clone(),
         ..Design::default()
     };
@@ -372,6 +373,14 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         via_defs: dm.iter().map(|r| r.map(ViaDefId::new)).collect(),
         gcell_grid: cm.iter().map(|r| r.map(GcellGridId::new)).collect(),
     };
+    let renumbered: Vec<_> = new
+        .extensions
+        .values()
+        .filter_map(|e| e.remap(&remap))
+        .collect();
+    for e in renumbered {
+        new.extensions.insert(e.def().name, e);
+    }
     Ok((new, remap))
 }
 

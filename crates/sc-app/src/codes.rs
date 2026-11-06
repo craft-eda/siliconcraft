@@ -1128,6 +1128,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_synth::CODES],
         },
         CrateCodes {
+            krate: "sc-ctree",
+            about: "The clock tree record (`CTR`).",
+            codes: &[sc_ctree::CODES],
+        },
+        CrateCodes {
             krate: "sc-steiner",
             about: "The Steiner tree builder (`STN`).",
             codes: &[sc_steiner::CODES],

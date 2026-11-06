@@ -1,0 +1,578 @@
+//! The clock tree commands on the record of `sc-ctree`: `cts.adopt`, `cts.report`,
+//! `cts.remove`, and the user data `cts.group`, `cts.balance_point` and `cts.exclude`.
+
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_ctree::{ClockSource, ClockTreeRecord};
+use sc_kernel::{Backend, Ctx};
+use sc_timing::{Timer, TimingKnobs, WireKnobs};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+#[cfg(test)]
+mod tests;
+
+/// Adds the clock tree commands to `reg`.
+pub(crate) fn add_all(reg: &mut Registry) {
+    reg.add(Box::new(AdoptCmd));
+    reg.add(Box::new(ReportCmd));
+    reg.add(Box::new(RemoveCmd));
+    reg.add(Box::new(GroupCmd));
+    reg.add(Box::new(BalancePointCmd));
+    reg.add(Box::new(ExcludeCmd));
+}
+
+/// The flow of the examples: a placed netlist with a buffered clock tree and its constraints,
+/// adopted.
+macro_rules! placed_flow {
+    () => {
+        r#"[knobs.diag.policy]
+TIM0304 = "allow"
+TIM0509 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-app/help/data/clock_tree.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/clock_tree.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.3, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "legalize"
+command = "place.legalize"
+params = { scope = "all" }
+
+[[step]]
+path = "adopt"
+command = "cts.adopt"
+params = {}
+"#
+    };
+}
+
+/// The flow of the examples with one more step.
+macro_rules! flow_then {
+    ($path:literal, $cmd:literal) => {
+        flow_then!($path, $cmd, "")
+    };
+    ($path:literal, $cmd:literal, $params:literal) => {
+        concat!(
+            placed_flow!(),
+            "\n[[step]]\npath = \"",
+            $path,
+            "\"\ncommand = \"",
+            $cmd,
+            "\"\nparams = { ",
+            $params,
+            " }\n"
+        )
+    };
+}
+
+/// The record of the committed design, or an empty one.
+fn record_of(ctx: &Ctx) -> ClockTreeRecord {
+    ClockTreeRecord::of(&ctx.db.snapshot().design)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The clocks of the constraints and their sources, through the timer's resolution: each
+/// source vertex by its flat name.
+fn clock_sources(ctx: &mut Ctx) -> Result<Vec<ClockSource>, Diagnostic> {
+    ctx.env.backend("sta", &[Backend::Cpu])?;
+    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+    let snap = ctx.db.snapshot();
+    let (timer, notes) = Timer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let mut named: Vec<(String, Vec<String>)> = Vec::new();
+    for c in &timer.resolved().clocks {
+        named.push((
+            c.name.clone(),
+            c.sources.iter().map(|&v| timer.name(v)).collect(),
+        ));
+    }
+    let all: Vec<String> = named.iter().flat_map(|(_, s)| s.iter().cloned()).collect();
+    let found = sc_ctree::netlist::resolve_names(&snap.design, &all);
+    let mut out = Vec::new();
+    for (clock, srcs) in named {
+        if srcs.is_empty() {
+            out.push(ClockSource {
+                clock: clock.clone(),
+                obj: None,
+            });
+        }
+        for s in srcs {
+            out.push(ClockSource {
+                clock: clock.clone(),
+                obj: found.get(&s).copied(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The parameters of `cts.adopt`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptParams {}
+
+/// The counts of the trees of a record.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Counts {
+    /// Trees: one per clock source and one per gate output.
+    pub trees: u64,
+    /// Nodes of all trees.
+    pub nodes: u64,
+    /// Sinks.
+    pub sinks: u64,
+    /// Gates.
+    pub gates: u64,
+    /// Buffers and inverters.
+    pub repeaters: u64,
+}
+
+fn counts(rec: &ClockTreeRecord) -> Counts {
+    let mut c = Counts {
+        trees: rec.trees().len() as u64,
+        nodes: rec.node_count(),
+        sinks: 0,
+        gates: 0,
+        repeaters: 0,
+    };
+    for t in rec.trees() {
+        for i in 0..t.len() {
+            match t.role(i) {
+                sc_ctree::Role::Sink => c.sinks += 1,
+                sc_ctree::Role::Gate => c.gates += 1,
+                r if r.is_repeater() => c.repeaters += 1,
+                _ => {}
+            }
+        }
+    }
+    c
+}
+
+struct AdoptCmd;
+
+impl Command<Ctx> for AdoptCmd {
+    type Params = AdoptParams;
+    type Output = Counts;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.adopt",
+            "Record the clock trees already in the netlist",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["timing", "wire", "kernel.backend.sta"],
+            &[],
+        )
+        .with_description(
+            "Derives the clock tree record (the extension `ctree`) from the clock network of the netlist, for example a tree that another tool built. Each clock of the constraints that is defined on a pin or port starts a tree at the net it drives. The trace follows the net through buffers and inverters; every other load ends the tree: a register clock pin or any other pin or output port is a sink, and a clock gate or a plain gate is a gate, whose output starts a tree below. A repeater whose output is the source of another clock is a gate too. Each node keeps its role, parent, place (the centre of its pin) and the net it drives; repeaters are marked as owned, so `cts.remove` takes them out.\n\n\
+            The design must be flat (`CTR0001`). A clock without a source has no tree (note `CTR0005`); without any clock with a source the command fails (`CTR0004`). A source that drives no net is `CTR0002`, a trace that reaches a net twice `CTR0003`. Trees of one level are traced in parallel; the record is the same at any thread count. The skew groups, balance points and exceptions of a record before are kept. A failed run changes nothing.\n\n\
+            It provides the fact `clock_tree`. Transactions keep the record up to date: resizes, moves, repeaters added or taken out and sinks that come or go. An edit the record cannot follow drops the trees with the note `CTR0101`; global placement, detailed placement and legalisation of every cell drop them with `CTR0102`. The metrics are `cts.adopt.trees`, `cts.adopt.sinks` and `cts.adopt.repeaters`.",
+        )
+        .with_examples(const { &[Example::flow("Record the clock tree of a placed netlist", placed_flow!())] })
+        .with_see_also(&["cts.report", "cts.remove", "cts.group"])
+        .with_diagnostics(&["CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006"])
+        .with_undoable(true)
+        .with_summary(&["cts.adopt.trees", "cts.adopt.sinks"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
+            &[Fact::ClockTree],
+            &[],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: AdoptParams) -> Result<Counts, Diagnostic> {
+        let sources = clock_sources(ctx)?;
+        let user = record_of(ctx).user_arc();
+        let snap = ctx.db.snapshot();
+        let a = sc_ctree::adopt(&snap.design, &sources, user)?;
+        ctx.env.job.charge(a.record.node_count())?;
+        for n in a.notes {
+            ctx.env.emit(n);
+        }
+        let c = counts(&a.record);
+        let mut t = ctx.db.begin();
+        t.set_extension(Arc::new(a.record))?;
+        let _ = t.commit("cts.adopt");
+        #[allow(clippy::cast_precision_loss, reason = "a count for a metric")]
+        let mut metric = |name: &str, v: u64| ctx.env.events.metric(None, name, v as f64);
+        metric("cts.adopt.trees", c.trees);
+        metric("cts.adopt.sinks", c.sinks);
+        metric("cts.adopt.repeaters", c.repeaters);
+        Ok(c)
+    }
+}
+
+/// The parameters of `cts.report`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportParams {}
+
+/// One tree of the report.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TreeOut {
+    /// The root: the clock source, or the output of the gate of the tree above.
+    pub root: String,
+    /// The clocks of the tree.
+    pub clocks: Vec<String>,
+    /// The input pin of the gate of the tree above, if any.
+    pub parent_gate: Option<String>,
+    /// `adopted`, or the builder that made the tree.
+    pub builder: String,
+    /// The most repeaters and gates from the root to a leaf.
+    pub levels: u32,
+    /// Sinks.
+    pub sinks: u64,
+    /// Gates.
+    pub gates: u64,
+    /// Buffers.
+    pub buffers: u64,
+    /// Inverters.
+    pub inverters: u64,
+    /// Repeaters that `cts.remove` takes out.
+    pub owned: u64,
+    /// Nets the tree drives.
+    pub nets: u64,
+    /// The planned wire of the tree in database units.
+    pub wire_dbu: i64,
+    /// The longest planned wire from the root to a leaf, in database units.
+    pub max_path_dbu: i64,
+    /// The shortest planned wire from the root to a leaf, in database units.
+    pub min_path_dbu: i64,
+}
+
+/// The output of `cts.report`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReportOut {
+    /// The trees in record order: roots on pins by pin ID, then roots on ports.
+    pub trees: Vec<TreeOut>,
+}
+
+struct ReportCmd;
+
+impl Command<Ctx> for ReportCmd {
+    type Params = ReportParams;
+    type Output = ReportOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.report",
+            "Report the clock trees of the record",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours.\n\n\
+            Latency and skew need propagated clocks in the timer, which times ideal clocks only; the note `CTR0303` says so. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
+        )
+        .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
+        .with_see_also(&["cts.adopt", "cts.remove"])
+        .with_diagnostics(&["CTR0201", "CTR0303"])
+        .with_summary(&["cts.report.levels", "cts.report.sinks"])
+        .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: ReportParams) -> Result<ReportOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let rec = ClockTreeRecord::of(&snap.design)
+            .cloned()
+            .unwrap_or_default();
+        let reps = sc_ctree::report::report(&snap.design, &rec)?;
+        ctx.env.job.charge(rec.node_count())?;
+        ctx.env.emit(Diagnostic::new(
+            sc_ctree::codes::NO_LATENCY,
+            "the report gives no latency or skew: the timer times ideal clocks only",
+        ));
+        let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);
+        let sinks: u64 = reps.iter().map(|r| r.sinks).sum();
+        let wire: i64 = reps.iter().map(|r| r.wire_dbu).sum();
+        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+        {
+            let ev = &mut ctx.env.events;
+            ev.metric(None, "cts.report.trees", reps.len() as f64);
+            ev.metric(None, "cts.report.levels", f64::from(levels));
+            ev.metric(None, "cts.report.sinks", sinks as f64);
+            ev.metric(None, "cts.report.wire_dbu", wire as f64);
+        }
+        Ok(ReportOut {
+            trees: reps
+                .into_iter()
+                .map(|r| TreeOut {
+                    root: r.root,
+                    clocks: r.clocks,
+                    parent_gate: r.parent_gate,
+                    builder: r.builder,
+                    levels: r.levels,
+                    sinks: r.sinks,
+                    gates: r.gates,
+                    buffers: r.buffers,
+                    inverters: r.inverters,
+                    owned: r.owned,
+                    nets: r.nets,
+                    wire_dbu: r.wire_dbu,
+                    max_path_dbu: r.max_path_dbu,
+                    min_path_dbu: r.min_path_dbu,
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The parameters of `cts.remove`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveParams {}
+
+/// The output of `cts.remove`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RemoveOut {
+    /// Repeaters taken out.
+    pub repeaters: u64,
+    /// Nets deleted: those the repeaters drove.
+    pub nets: u64,
+    /// Pins and ports put on the net of the nearest driver that stays.
+    pub moved: u64,
+}
+
+struct RemoveCmd;
+
+impl Command<Ctx> for RemoveCmd {
+    type Params = RemoveParams;
+    type Output = RemoveOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.remove",
+            "Take the repeaters of the clock trees out",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Takes every owned repeater of the clock tree record out of the netlist, deletes the nets they drove and puts each pin and port behind them on the net of the nearest driver that stays: for an adopted tree, the clock source or the gate output. Gates, sinks and repeaters the record does not own stay. The record keeps its user data and holds no trees afterwards; the fact `clock_tree` is lost.\n\n\
+            A pin behind an odd number of removed inverters would see the inverted clock, so the command refuses (`CTR0202`) and changes nothing. A design without live trees is `CTR0201`. All edits are one transaction, so undo brings the trees back.",
+        )
+        .with_examples(const { &[Example::flow("Take an adopted clock tree out", flow_then!("remove", "cts.remove"))] })
+        .with_see_also(&["cts.adopt", "cts.report"])
+        .with_diagnostics(&["CTR0201", "CTR0202"])
+        .with_undoable(true)
+        .with_summary(&["cts.remove.repeaters"])
+        .with_facts(&[Fact::Netlist], &[], &[Fact::ClockTree, Fact::Parasitics])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: RemoveParams) -> Result<RemoveOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let rec = ClockTreeRecord::of(&snap.design)
+            .cloned()
+            .unwrap_or_default();
+        let plan = sc_ctree::remove::plan(&snap.design, &rec)?;
+        ctx.env.job.charge(rec.node_count())?;
+        let mut t = ctx.db.begin();
+        sc_ctree::remove::apply(&mut t, &rec, &plan)?;
+        let _ = t.commit("cts.remove");
+        let out = RemoveOut {
+            repeaters: plan.insts.len() as u64,
+            nets: plan.nets.len() as u64,
+            moved: (plan.pins.len() + plan.ports.len()) as u64,
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a count for a metric")]
+        ctx.env
+            .events
+            .metric(None, "cts.remove.repeaters", out.repeaters as f64);
+        Ok(out)
+    }
+}
+
+/// The parameters of `cts.group`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupParams {
+    /// The name of the skew group; a group of that name is replaced.
+    pub name: String,
+    /// The pins (`instance/pin`) and ports of the group.
+    pub pins: Vec<String>,
+    /// The skew target of the group in ps; none when not given.
+    pub target_skew_ps: Option<f64>,
+}
+
+/// The output of the user data commands.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UserOut {
+    /// Skew groups in the record.
+    pub groups: u64,
+    /// Balance points in the record.
+    pub balance_points: u64,
+    /// Exceptions in the record.
+    pub exclude: u64,
+}
+
+fn set_user(ctx: &mut Ctx, rec: ClockTreeRecord, label: &str) -> Result<UserOut, Diagnostic> {
+    let u = rec.user();
+    let out = UserOut {
+        groups: u.groups.len() as u64,
+        balance_points: u.balance_points.len() as u64,
+        exclude: u.exclude.len() as u64,
+    };
+    let mut t = ctx.db.begin();
+    t.set_extension(Arc::new(rec))?;
+    let _ = t.commit(label);
+    Ok(out)
+}
+
+struct GroupCmd;
+
+impl Command<Ctx> for GroupCmd {
+    type Params = GroupParams;
+    type Output = UserOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.group",
+            "Set a skew group of the clock trees",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(concat!(
+            "Sets the skew group `name` to the pins `pins`: the sinks the tree builder balances together, with the skew target `target_skew_ps` when it is given. A group of the same name is replaced. An empty name or no pin is `CTR0304`; a target that is not a finite number of at least 0 is `CTR0302`.",
+            "\n\nThe user data lives in the clock tree record by pin name, so it outlives `cts.adopt`, `cts.remove` and the trees being dropped; every step after it hashes it with the design. A name that is no pin of a cell of the top module and no port of it is `CTR0301`, and nothing changes."
+        ))
+        .with_examples(const { &[Example::flow("Group two registers", flow_then!("group", "cts.group", "name = \"core\", pins = [\"f0/CLK\", \"f1/CLK\"], target_skew_ps = 10.0"))] })
+        .with_see_also(&["cts.balance_point", "cts.exclude", "cts.adopt"])
+        .with_diagnostics(&["CTR0301", "CTR0302", "CTR0304"])
+        .with_plain_strings(&["name", "pins"])
+        .with_undoable(true)
+        .with_facts(&[Fact::Netlist, Fact::Constraints], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: GroupParams) -> Result<UserOut, Diagnostic> {
+        let rec = record_of(ctx);
+        let snap = ctx.db.snapshot();
+        let rec =
+            sc_ctree::user::set_group(&snap.design, &rec, &p.name, &p.pins, p.target_skew_ps)?;
+        set_user(ctx, rec, "cts.group")
+    }
+}
+
+/// The parameters of `cts.balance_point`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BalancePointParams {
+    /// The pin (`instance/pin`) or port treated as a sink.
+    pub pin: String,
+    /// The latency the pin needs on top of the tree, in ps (for example the clock latency
+    /// inside a macro).
+    pub offset_ps: f64,
+}
+
+struct BalancePointCmd;
+
+impl Command<Ctx> for BalancePointCmd {
+    type Params = BalancePointParams;
+    type Output = UserOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.balance_point",
+            "Set a balance point of the clock trees",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(concat!(
+            "Makes `pin` a balance point: the tree builder treats it as a sink that needs `offset_ps` of latency on top of the tree. A balance point on the same pin is replaced. An offset that is not a finite number is `CTR0302`.",
+            "\n\nThe user data lives in the clock tree record by pin name, so it outlives `cts.adopt`, `cts.remove` and the trees being dropped; every step after it hashes it with the design. A name that is no pin of a cell of the top module and no port of it is `CTR0301`, and nothing changes."
+        ))
+        .with_examples(const { &[Example::flow("A balance point with an offset", flow_then!("balance", "cts.balance_point", "pin = \"f2/CLK\", offset_ps = 25.0"))] })
+        .with_see_also(&["cts.group", "cts.exclude"])
+        .with_diagnostics(&["CTR0301", "CTR0302"])
+        .with_plain_strings(&["pin"])
+        .with_undoable(true)
+        .with_facts(&[Fact::Netlist, Fact::Constraints], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: BalancePointParams) -> Result<UserOut, Diagnostic> {
+        let rec = record_of(ctx);
+        let snap = ctx.db.snapshot();
+        let rec = sc_ctree::user::set_balance_point(&snap.design, &rec, &p.pin, p.offset_ps)?;
+        set_user(ctx, rec, "cts.balance_point")
+    }
+}
+
+/// The parameters of `cts.exclude`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExcludeParams {
+    /// The pins (`instance/pin`) and ports left out of balancing.
+    pub pins: Vec<String>,
+}
+
+struct ExcludeCmd;
+
+impl Command<Ctx> for ExcludeCmd {
+    type Params = ExcludeParams;
+    type Output = UserOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "cts.exclude",
+            "Leave pins out of clock balancing",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(concat!(
+            "Adds `pins` to the exceptions: sinks that the tree builder reaches but does not balance. Pins already listed stay listed once.",
+            "\n\nThe user data lives in the clock tree record by pin name, so it outlives `cts.adopt`, `cts.remove` and the trees being dropped; every step after it hashes it with the design. A name that is no pin of a cell of the top module and no port of it is `CTR0301`, and nothing changes."
+        ))
+        .with_examples(const { &[Example::flow("Leave a register out", flow_then!("exclude", "cts.exclude", "pins = [\"f3/CLK\"]"))] })
+        .with_see_also(&["cts.group", "cts.balance_point"])
+        .with_diagnostics(&["CTR0301"])
+        .with_plain_strings(&["pins"])
+        .with_undoable(true)
+        .with_facts(&[Fact::Netlist, Fact::Constraints], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: ExcludeParams) -> Result<UserOut, Diagnostic> {
+        let rec = record_of(ctx);
+        let snap = ctx.db.snapshot();
+        let rec = sc_ctree::user::add_exclude(&snap.design, &rec, &p.pins)?;
+        set_user(ctx, rec, "cts.exclude")
+    }
+}

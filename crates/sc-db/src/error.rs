@@ -2,7 +2,7 @@
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic, Location, ObjRef};
 use sc_core::geom::Rect;
-use sc_core::id::{DpRegionId, GroupId, InstId, IoPinId, ModuleId, PortId, RegionId};
+use sc_core::id::{DpRegionId, GroupId, InstId, IoPinId, ModuleId, NetId, PortId, RegionId};
 
 use crate::checkpoint::error::{DB0101, DB0102, DB0103, DB0104, DB0105, DB0106, DB0107, DB0108};
 use crate::constraints::ConstraintRule;
@@ -85,6 +85,8 @@ pub const DB0036: Code = Code::error("DB0036");
 pub const DB0037: Code = Code::error("DB0037");
 /// Code `DB0038`: a layer rule the router does not honour.
 pub const DB0038: Code = Code::warning("DB0038");
+/// Code `DB0039`: a net to delete still has a pin or a port.
+pub const DB0039: Code = Code::error("DB0039");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -308,6 +310,14 @@ pub enum DbError {
     /// No live module has the name.
     #[error("no module named `{0}`")]
     NoSuchModule(String),
+    /// A net cannot be deleted while a live pin or port is on it.
+    #[error("{net} is still connected to {obj}")]
+    NetInUse {
+        /// The net.
+        net: NetId,
+        /// A live pin or port on it.
+        obj: ObjRef,
+    },
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -380,12 +390,17 @@ impl From<DbError> for Diagnostic {
             DbError::MissingModule { .. } => DB0031,
             DbError::ConstantConflict { .. } => DB0032,
             DbError::NoSuchModule(_) => DB0027,
+            DbError::NetInUse { .. } => DB0039,
         };
         let d = Diagnostic::new(code, e.to_string());
         match e {
             DbError::Dead(obj) | DbError::OutOfRange(obj) | DbError::WrongModule { obj, .. } => {
                 d.at(Location::Object { obj, at: None })
             }
+            DbError::NetInUse { net, .. } => d.at(Location::Object {
+                obj: ObjRef::Net(net),
+                at: None,
+            }),
             DbError::RegionInUse { region, .. } => d.at(Location::Object {
                 obj: ObjRef::Region(region),
                 at: None,
@@ -619,6 +634,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A layer of the technology LEF has a stored rule that the rule checker of the routing design does not cover: `MAXWIDTH`, the density rules (`MAXIMUMDENSITY`, `MINIMUMDENSITY`, `DENSITYCHECKWINDOW`, `DENSITYCHECKSTEP`), the spacing clauses `SAMENET`, `NOTCHLENGTH`, `ENDOFNOTCHWIDTH`, `LENGTHTHRESHOLD` and `RANGE` with `INFLUENCE`, and the spacing tables `TWOWIDTHS`, `INFLUENCE` and `ORTHOGONAL`. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule. The message names the layer and the rule. Severity: warning.",
     },
     CodeInfo {
+        code: DB0039,
+        summary: "net to delete still has a pin or port",
+        explanation: "`Txn::delete_nets` deletes nets that nothing is on any more. A live pin of a live instance, or a live port, is still on one of them. The message names the net and one pin or port. The call had no effect. Move or delete the pins and ports first. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -779,6 +799,10 @@ mod tests {
                 via: sc_core::id::ViaId::new(0),
             },
             DbError::UnknownLibVia(3),
+            DbError::NetInUse {
+                net: NetId::new(0),
+                obj: ObjRef::Pin(sc_core::id::PinId::new(0)),
+            },
             DbError::RegionInUse {
                 region: RegionId::new(0),
                 group: GroupId::new(0),

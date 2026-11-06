@@ -164,7 +164,7 @@ params = { init = "center" }
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],
             &[Fact::Placed],
-            &[Fact::Legal, Fact::Parasitics],
+            &[Fact::Legal, Fact::Parasitics, Fact::ClockTree],
         )
     }
 
@@ -241,6 +241,7 @@ params = { init = "center" }
             let _p = ctx.env.live.phase("commit");
             let mut t = ctx.db.begin();
             let applied = (|| {
+                sc_ctree::drop_for_placement(&mut t, "place.global")?; // the sinks move
                 for (i, src) in model.objs.src.iter().enumerate() {
                     if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
                         t.place(*inst, pos[i], model.objs.orient[i], PlaceStatus::Placed)?;
@@ -248,10 +249,8 @@ params = { init = "center" }
                 }
                 Ok::<(), sc_db::DbError>(())
             })();
-            if let Err(e) = applied {
-                drop(t);
-                return Err(Diagnostic::from(e));
-            }
+            // On an error the transaction is dropped unpublished.
+            applied.map_err(Diagnostic::from)?;
             let _ = t.commit("place.global");
         }
         #[allow(
@@ -383,7 +382,10 @@ mod tests {
         assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Floorplan]);
         assert_eq!(m.provides, [Fact::Placed]);
-        assert_eq!(m.invalidates, [Fact::Legal, Fact::Parasitics]);
+        assert_eq!(
+            m.invalidates,
+            [Fact::Legal, Fact::Parasitics, Fact::ClockTree]
+        );
         assert_eq!(cmd.params_schema()["required"], json!(["init"]));
 
         let (mut ctx, _dir) = loaded(&reg);

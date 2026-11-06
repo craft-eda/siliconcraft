@@ -1,0 +1,61 @@
+//! The clock tree record (extension `ctree`) and the work on it that every clock tree stage
+//! shares: adoption of a tree in the netlist, the transaction hook that keeps the record up to
+//! date, removal, the report and the user data.
+//!
+//! Readers (tree builders, refinement, optimisation, the timer's wire model, routing, the
+//! GUI) use [`ClockTreeRecord`] and [`Tree`] only: lookups by pin, port and net are binary
+//! searches, the nodes of a tree are columns in breadth-first order. See the design page
+//! `design/cts/tree-building`.
+
+pub mod adopt;
+pub mod codes;
+mod hook;
+pub mod netlist;
+pub mod record;
+pub mod remove;
+pub mod report;
+mod trace;
+pub mod user;
+
+use std::sync::Arc;
+
+pub use adopt::{Adopted, ClockSource, adopt, check_flat};
+pub use codes::CODES;
+pub use record::{
+    BalancePoint, CTREE, ClockTreeRecord, DropReason, NodeData, NodeRef, Obj, Role, SkewGroup,
+    State, Tree, TreeMeta, UserData,
+};
+
+use sc_api::diag::Diagnostic;
+use sc_db::{Design, Txn};
+
+/// Drops the trees of the record of `txn`'s design, if it has live ones, because placement
+/// command `command` moves the sinks. Returns the note `CTR0102`, or `None` when there was
+/// nothing to drop.
+///
+/// # Errors
+/// A database error of setting the extension.
+pub fn drop_for_placement(
+    txn: &mut Txn<'_>,
+    command: &str,
+) -> Result<Option<Diagnostic>, sc_db::DbError> {
+    let Some(rec) = ClockTreeRecord::of(txn.design()).filter(|r| r.is_live()) else {
+        return Ok(None);
+    };
+    let r = rec.without_trees(State::Dropped(
+        DropReason::Placement,
+        format!("the clock tree record was dropped: {command} moves the sinks of the clock trees"),
+    ));
+    let note = r.drop_note();
+    txn.set_extension(Arc::new(r))?;
+    Ok(note)
+}
+
+/// The note of a record that went from live to dropped between `before` and `after`, for the
+/// runner of a step to report.
+#[must_use]
+pub fn newly_dropped(before: &Design, after: &Design) -> Option<Diagnostic> {
+    let was_live = ClockTreeRecord::of(before).is_some_and(ClockTreeRecord::is_live);
+    let now = ClockTreeRecord::of(after)?;
+    if was_live { now.drop_note() } else { None }
+}

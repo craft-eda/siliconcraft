@@ -155,6 +155,7 @@ impl Registry {
         crate::synth::add_all(&mut reg);
         crate::hierarchy::add(&mut reg);
         crate::floorplan::add(&mut reg);
+        crate::cts::add_all(&mut reg);
         crate::opt::add_all(&mut reg);
         crate::place::add_all(&mut reg);
         crate::timing::add_all(&mut reg);

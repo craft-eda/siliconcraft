@@ -1211,6 +1211,7 @@ fn section_registry_has_rtl() {
         names,
         [
             "bit",
+            "ctree",
             "hier",
             "lit_nets",
             "map_record",

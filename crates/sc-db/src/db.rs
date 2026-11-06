@@ -87,6 +87,11 @@ pub struct Change {
     pub epoch: Epoch,
     /// The records changed.
     pub dirty: Dirty,
+    /// The notes of the transaction hooks of the extensions ([`Extension::absorb`]), in
+    /// extension name order. Empty for undo and redo.
+    ///
+    /// [`Extension::absorb`]: crate::Extension::absorb
+    pub notes: Vec<sc_api::diag::Diagnostic>,
 }
 
 /// The next free ID of each table. It only grows, so an ID is never reused.
@@ -596,7 +601,11 @@ impl Db {
         self.applied = i;
         let epoch = self.publish(design);
         self.log_change(epoch, &dirty);
-        Ok(Change { epoch, dirty })
+        Ok(Change {
+            epoch,
+            dirty,
+            notes: Vec::new(),
+        })
     }
 
     /// Applies the group that undo took back last.
@@ -619,7 +628,11 @@ impl Db {
         self.applied += 1;
         let epoch = self.publish(design);
         self.log_change(epoch, &dirty);
-        Ok(Change { epoch, dirty })
+        Ok(Change {
+            epoch,
+            dirty,
+            notes: Vec::new(),
+        })
     }
 
     /// What changed after epoch `since`: the union of the [`Dirty`] of every epoch published
@@ -731,6 +744,17 @@ impl Db {
         self.applied = 0;
         self.nested.via_rects =
             crate::accounting::certify_via_rects(&design.via_defs, self.nested.limit);
+        // A compaction renumbers the extensions that name rows (`Extension::remap`).
+        self.nested.extensions = design
+            .extensions
+            .iter()
+            .map(|(&name, value)| {
+                (
+                    name,
+                    crate::accounting::certify_extension(value.as_ref(), self.nested.limit),
+                )
+            })
+            .collect();
         let epoch = self.publish(design);
         self.restart_log();
         epoch
@@ -773,7 +797,11 @@ impl Db {
         self.trim();
         self.log_change(epoch, &dirty);
         self.install_handle(Snapshot { design, epoch });
-        Change { epoch, dirty }
+        Change {
+            epoch,
+            dirty,
+            notes: Vec::new(),
+        }
     }
 
     fn trim(&mut self) {

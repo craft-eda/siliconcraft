@@ -1,0 +1,144 @@
+//! The diagnostic codes of this crate. Ranges: `CTR00xx` adoption and the record,
+//! `CTR01xx` the transaction hooks and other reasons a record is dropped, `CTR02xx` removal,
+//! `CTR03xx` the user data and the report.
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// The design is not flat: the record needs the cells in one top module.
+pub const NOT_FLAT: Code = Code::error("CTR0001");
+/// A clock source is a pin that drives no net.
+pub const ROOT_NO_NET: Code = Code::error("CTR0002");
+/// The trace of a clock tree reached one net twice.
+pub const TRACE_LOOP: Code = Code::error("CTR0003");
+/// No clock of the constraints has a source in the design.
+pub const NO_CLOCK: Code = Code::error("CTR0004");
+/// A clock without a source pin or port has no tree.
+pub const VIRTUAL_CLOCK: Code = Code::note("CTR0005");
+/// The design has no library set.
+pub const NO_LIBRARY: Code = Code::error("CTR0006");
+
+/// The record was dropped: an edit that the hooks cannot express.
+pub const DROPPED_EDIT: Code = Code::note("CTR0101");
+/// The record was dropped: a placement command moved the sinks.
+pub const DROPPED_PLACEMENT: Code = Code::note("CTR0102");
+/// The record was dropped: a compaction dropped a row the record names.
+pub const DROPPED_COMPACTION: Code = Code::note("CTR0103");
+
+/// The design has no clock tree to work on.
+pub const NO_TREE: Code = Code::error("CTR0201");
+/// Removing the repeaters would invert the clock at a sink.
+pub const ODD_INVERTERS: Code = Code::error("CTR0202");
+
+/// A pin or port that the user data names is not in the design.
+pub const UNKNOWN_PIN: Code = Code::error("CTR0301");
+/// A number of the user data is not finite.
+pub const BAD_NUMBER: Code = Code::error("CTR0302");
+/// The report has no latency or skew: the timer times ideal clocks only.
+pub const NO_LATENCY: Code = Code::note("CTR0303");
+/// A skew group name is empty or a group lists no pin.
+pub const BAD_GROUP: Code = Code::error("CTR0304");
+
+/// Every code of this crate, for the registry.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: NOT_FLAT,
+        summary: "the design is not flat",
+        explanation: "The clock tree record names the cells of one top module. The design has no top module, or an instance of the top module is an instance of a module. Run `design.flatten` first. The message names the first such instance. Severity: error.",
+    },
+    CodeInfo {
+        code: ROOT_NO_NET,
+        summary: "a clock source drives no net",
+        explanation: "A clock of the constraints is defined on a pin or port that is not on a net, or on an input pin of a cell, which drives nothing. A tree starts at the net that its source drives. The message names the clock and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: TRACE_LOOP,
+        summary: "a clock tree reaches one net twice",
+        explanation: "The trace of a clock tree follows nets through buffers and inverters. It reached a net that it had already passed, so the buffers form a loop. The message names the net and the clock. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_CLOCK,
+        summary: "no clock has a source in the design",
+        explanation: "`cts.adopt` derives a tree for each clock that is defined on a pin or port. The constraints define no clock, or only virtual clocks. Read constraints with `create_clock` on a port or pin. Severity: error.",
+    },
+    CodeInfo {
+        code: VIRTUAL_CLOCK,
+        summary: "a virtual clock has no tree",
+        explanation: "A clock of the constraints has no source pin or port, so it has no tree in the netlist. The message names the clock. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_LIBRARY,
+        summary: "the design has no library set",
+        explanation: "The record tells buffers, inverters, clock gates and registers apart by their library cells, and places nodes at their library pins. Load a library set first. Severity: error.",
+    },
+    CodeInfo {
+        code: DROPPED_EDIT,
+        summary: "the clock tree record was dropped by an edit it cannot follow",
+        explanation: "A transaction changed a clock tree in a way the hooks of the record cannot express: a cell that is not a buffer or an inverter was put on a clock net, a clock gate left a tree, a clock source stopped driving its net, or two trees were joined. The record no longer holds the trees and the fact `clock_tree` is lost; the cells stay in the netlist. The message names the cell or pin. Run `cts.adopt` to derive the record again. Severity: note.",
+    },
+    CodeInfo {
+        code: DROPPED_PLACEMENT,
+        summary: "the clock tree record was dropped by placement",
+        explanation: "Global placement, detailed placement and legalisation of every cell move the sinks of the clock trees, so the trees no longer fit the placement. The record no longer holds the trees; the cells stay in the netlist. The message names the command. Run `cts.adopt` to derive the record again. Severity: note.",
+    },
+    CodeInfo {
+        code: DROPPED_COMPACTION,
+        summary: "the clock tree record was dropped by a compaction",
+        explanation: "A compaction renumbers the rows of the design and drops the deleted ones. The clock tree record named a row that the compaction dropped, so it cannot be renumbered. The record no longer holds the trees. The message names the row. Run `cts.adopt` to derive the record again. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_TREE,
+        summary: "the design has no clock tree record",
+        explanation: "The command works on the trees of the clock tree record, and the design has none: no `cts.adopt` ran, or an edit or a placement command dropped the record (`CTR0101`, `CTR0102`, `CTR0103`). The message says which. Run `cts.adopt`. Severity: error.",
+    },
+    CodeInfo {
+        code: ODD_INVERTERS,
+        summary: "removing the repeaters would invert a clock",
+        explanation: "`cts.remove` takes the repeaters of the record out and puts each sink on the net of the nearest driver that stays. A sink behind an odd number of the removed inverters would then see the inverted clock. The message names the sink and the inverters. Nothing was changed. Severity: error.",
+    },
+    CodeInfo {
+        code: UNKNOWN_PIN,
+        summary: "a pin of the user data is not in the design",
+        explanation: "Skew groups, balance points and exceptions name pins by their flat name, `instance/pin`, or ports by name. No live pin or port of the top module has the name. The message names it. Nothing was changed. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_NUMBER,
+        summary: "a number of the user data is not finite",
+        explanation: "A skew target or a balance offset is NaN or infinite, or a skew target is negative. The message names the parameter. Nothing was changed. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_LATENCY,
+        summary: "the report has no latency or skew",
+        explanation: "Latency and skew of a clock tree need propagated clocks in the timer, which times ideal clocks only. `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
+    },
+    CodeInfo {
+        code: BAD_GROUP,
+        summary: "a skew group has no name or no pin",
+        explanation: "A skew group needs a name that is not empty and at least one pin. Nothing was changed. Severity: error.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_valid_and_end_with_their_severity() {
+        for c in CODES {
+            let name = c.code.as_str();
+            assert!(c.code.is_valid(), "{name}");
+            assert!(name.starts_with("CTR"), "{name}");
+            let sev = match c.code.severity() {
+                Some(sc_api::diag::Severity::Error) => "error",
+                Some(sc_api::diag::Severity::Warning) => "warning",
+                Some(sc_api::diag::Severity::Note) => "note",
+                None => panic!("{name} has no severity"),
+            };
+            let want = format!("Severity: {sev}.");
+            assert!(c.explanation.ends_with(&want), "{name}");
+        }
+        let mut names: Vec<&str> = CODES.iter().map(|c| c.code.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), CODES.len());
+    }
+}

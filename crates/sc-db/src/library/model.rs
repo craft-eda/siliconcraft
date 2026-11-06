@@ -783,7 +783,96 @@ pub fn ideal_tree_stages(gain: f64, target: f64) -> u32 {
     k - 1
 }
 
+/// What a repeater cell does to its input: [`Master::repeater`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Repeater {
+    /// The output follows the input.
+    Buffer,
+    /// The output is the complement of the input.
+    Inverter,
+}
+
+/// A repeater cell and its two pins, as indices into [`Master::pins`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RepeaterPins {
+    /// Buffer or inverter.
+    pub kind: Repeater,
+    /// The one signal input.
+    pub input: u16,
+    /// The one signal output.
+    pub output: u16,
+}
+
 impl Master {
+    /// The cell as a repeater: a core cell with no sequential part, one signal input and one
+    /// signal output that is not three-state, whose function is the input (a buffer) or its
+    /// complement (an inverter), with a combinational arc of the matching sense (positive or
+    /// negative unate) from the input to the output. `None` for any other cell.
+    #[must_use]
+    pub fn repeater(&self) -> Option<RepeaterPins> {
+        if self.seq.is_some() || self.class != MasterClass::Core {
+            return None;
+        }
+        let mut ins = None;
+        let mut outs = None;
+        for (i, p) in self.pins.iter().enumerate() {
+            if p.use_ != PinUse::Signal {
+                continue;
+            }
+            let slot = match p.direction {
+                PinDirection::Input => &mut ins,
+                PinDirection::Output => &mut outs,
+                PinDirection::Inout => return None,
+                PinDirection::Internal => continue,
+            };
+            if slot.is_some() {
+                return None;
+            }
+            *slot = Some(u16::try_from(i).ok()?);
+        }
+        let (a, y) = (ins?, outs?);
+        let out = &self.pins[usize::from(y)];
+        if out.three_state.is_some() {
+            return None;
+        }
+        let (kind, sense) = match &out.function {
+            Some(Function::TruthTable { vars, bits }) if vars.as_slice() == [FnVar::Pin(a)] => {
+                match bits & 0b11 {
+                    0b10 => (Repeater::Buffer, Sense::Positive),
+                    0b01 => (Repeater::Inverter, Sense::Negative),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        self.arcs
+            .iter()
+            .any(|t| {
+                t.kind == ArcKind::Combinational && t.sense == sense && t.from == a && t.to == y
+            })
+            .then_some(RepeaterPins {
+                kind,
+                input: a,
+                output: y,
+            })
+    }
+
+    /// Where pin `pin` (its index in [`Master::pins`]) is when the cell sits at `at`, the
+    /// lower-left corner of its bounding box after orientation, with orientation `orient`:
+    /// the centre of the bounding box of the pin shapes, rounded down to whole database
+    /// units. `None` for a pin without shapes or a point outside the `i32` range.
+    #[must_use]
+    pub fn pin_point(&self, pin: usize, at: Point, orient: sc_core::geom::Orient) -> Option<Point> {
+        let mp = self.pins.get(pin)?;
+        let c2 = sc_core::geom::centre2(mp.shapes.iter().map(|s| s.rect))?;
+        let off = sc_core::geom::oriented2(c2, [self.size.x, self.size.y], orient);
+        let f = |a: Dbu, o: i64| Dbu::try_from(i64::from(a) + o.div_euclid(2)).ok();
+        Some(Point {
+            x: f(at.x, off[0])?,
+            y: f(at.y, off[1])?,
+        })
+    }
+
     /// The capacitance `C_in` in fF that the gain `h = C_load / C_in` of a delay fit of an arc
     /// from pin `from` is defined with.
     ///

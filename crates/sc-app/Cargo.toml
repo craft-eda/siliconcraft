@@ -39,6 +39,7 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-view = { path = "../sc-view" }
 sc-equiv = { path = "../sc-equiv" }
+sc-ctree = { path = "../sc-ctree" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }
