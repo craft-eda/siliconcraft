@@ -27,29 +27,23 @@ name = "ibex-small"
 cells = 14019
 pins = 109746
 steps = 1000
-load_average = 55.0
-full_estimate_s = 0.165
-correlate_ceff_s = 0.181
-resize_slack_us = 2610.8
-evaluate_us = 2962.4
-bytes_per_pin = 333.4
-known_misses = ["resize_slack_us", "evaluate_us", "bytes_per_pin"]
+load_average = 10.4
+full_estimate_s = 0.152
+correlate_ceff_s = 0.233
+resize_slack_us = 2267.9
+evaluate_us = 2182.38
+bytes_per_pin = 307.4
+known_misses = ["resize_slack_us", "evaluate_us"]
 
 [[design]]
 name = "synth-1m"
 cells = 1000000
 pins = 2870683
 steps = 300
-load_average = 30.3
-full_estimate_s = 5.299
-correlate_ceff_s = 8.196
-resize_slack_us = 1103.6
-evaluate_us = 1540.27
-bytes_per_pin = 406.0
-known_misses = [
-  "full_estimate_s",
-  "correlate_ceff_s",
-  "resize_slack_us",
-  "evaluate_us",
-  "bytes_per_pin",
-]
+load_average = 19.8
+full_estimate_s = 3.852
+correlate_ceff_s = 3.677
+resize_slack_us = 1213.4
+evaluate_us = 1541.16
+bytes_per_pin = 369.2
+known_misses = ["full_estimate_s", "resize_slack_us", "evaluate_us", "bytes_per_pin"]
