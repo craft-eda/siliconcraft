@@ -237,6 +237,27 @@ struct Writer<'a> {
     notes: Notes,
     /// The supply nets by net ID.
     supplies: BTreeMap<u32, &'a SupplyNet>,
+    special_via_form: SpecialViaForm,
+}
+
+/// How a via of special wiring is written (LEF/DEF 5.8, Special Nets).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpecialViaForm {
+    /// The `+ VIA viaName [orient] ( x y )` statement of special wiring.
+    #[default]
+    Via,
+    /// A via as a point of a routed path: `NEW layer width + SHAPE shape ( x y ) viaName`,
+    /// on the bottom layer of the via. The first via of a net, or one with another status than
+    /// the path before it, starts with its status instead of `NEW`.
+    Path,
+}
+
+/// The options of [`write_opts`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// How the vias of special wiring are written. The reader takes both forms and makes the
+    /// same via rows from them.
+    pub special_via_form: SpecialViaForm,
 }
 
 /// What a supply net carries: `+ USE POWER` or `+ USE GROUND` in `SPECIALNETS`.
@@ -326,6 +347,19 @@ pub fn write_with(
     version: Version,
     supplies: &[SupplyNet],
 ) -> Result<Written, Diagnostic> {
+    write_opts(d, version, supplies, WriteOptions::default())
+}
+
+/// [`write_with`] with options.
+///
+/// # Errors
+/// As [`write_with`].
+pub fn write_opts(
+    d: &Design,
+    version: Version,
+    supplies: &[SupplyNet],
+    opts: WriteOptions,
+) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
             DEF0204,
@@ -371,6 +405,7 @@ pub fn write_with(
         top,
         notes: Notes::default(),
         supplies: by_net,
+        special_via_form: opts.special_via_form,
     };
     let buses = (0..d.buses.len())
         .filter(|&i| *d.buses.alive.get(i))
@@ -1735,6 +1770,59 @@ END DESIGN
                 pt(7000, 7000)
             ]
         );
+    }
+
+    fn path_form(db: &Db, v: Version) -> String {
+        let o = WriteOptions {
+            special_via_form: SpecialViaForm::Path,
+        };
+        write_opts(&design(db), v, &[], o)
+            .unwrap_or_else(|d| panic!("{d:#?}"))
+            .text
+    }
+
+    /// The path form writes every special via as a point of a path, reads back as the same
+    /// rows, and differs from the default form only in the special wiring.
+    #[test]
+    fn special_vias_in_path_form() {
+        for v in [Version::V5_8, Version::V6_0] {
+            let db = build(&rich_for(v));
+            let default = written(&db, v);
+            let text = path_form(&db, v);
+            let section = |t: &str| {
+                let a = t.find("SPECIALNETS").unwrap();
+                let b = t.find("END SPECIALNETS").unwrap();
+                (t[..a].to_owned(), t[a..b].to_owned(), t[b..].to_owned())
+            };
+            let (h0, s0, t0) = section(&default);
+            let (h1, s1, t1) = section(&text);
+            assert_eq!((h0, t0), (h1, t1), "outside SPECIALNETS");
+            assert!(s0.contains("+ COVER + VIA VIA12 FS ( 200 200 )"), "{s0}");
+            assert!(!s1.contains("+ VIA "), "{s1}");
+            // The cover via starts its own path; the array vias continue one path.
+            assert!(
+                s1.contains(
+                    "\n   + COVER M1 140 ( 200 200 ) VIA12 FS\n     NEW M1 140 ( 400 400 ) VIA12 FS"
+                ),
+                "{s1}"
+            );
+            assert!(
+                s1.contains(
+                    "\n   + ROUTED M1 140 ( 6000 6000 ) VFIX\n     NEW M1 140 ( 7000 6000 ) VFIX"
+                ),
+                "{s1}"
+            );
+            // The path text reads without a version warning and makes the same design.
+            let mut db2 = db_with_libs();
+            let mut txn = db2.begin();
+            let (def, diags) =
+                read::read(text.as_bytes(), "p.def").unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+            assert!(diags.iter().all(|d| d.code() != DEF0008), "{diags:#?}");
+            load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+            let _ = txn.commit("def");
+            assert_same(&db, &db2, &text);
+            assert_eq!(path_form(&db2, v), text);
+        }
     }
 
     #[test]

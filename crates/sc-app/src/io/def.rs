@@ -207,6 +207,23 @@ pub struct WriteDefParams {
     pub out: String,
     /// The DEF version of the text. There is no default.
     pub def_version: DefVersionParam,
+    /// How a via of special wiring is written: `via` is the `+ VIA name [orient] ( x y )`
+    /// statement (the default), `path` is a point of a routed path,
+    /// `NEW layer width + SHAPE shape ( x y ) name`, on the bottom layer of the via. Both
+    /// forms are DEF 5.8; `io.read_def` reads both and makes the same rows.
+    #[serde(default)]
+    pub special_via_form: SpecialViaFormParam,
+}
+
+/// The form of the vias in special wiring.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SpecialViaFormParam {
+    /// `+ VIA name [orient] ( x y )`.
+    #[default]
+    Via,
+    /// `NEW layer width + SHAPE shape ( x y ) name`.
+    Path,
 }
 
 /// The output of `io.write_def`.
@@ -280,7 +297,13 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
                 pins: s.pins,
             })
             .collect();
-        let written = def::write_with(&snap.design, version, &supplies)?;
+        let opts = def::WriteOptions {
+            special_via_form: match p.special_via_form {
+                SpecialViaFormParam::Via => def::SpecialViaForm::Via,
+                SpecialViaFormParam::Path => def::SpecialViaForm::Path,
+            },
+        };
+        let written = def::write_opts(&snap.design, version, &supplies, opts)?;
         std::fs::write(&p.out, &written.text)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
         for note in written.notes {

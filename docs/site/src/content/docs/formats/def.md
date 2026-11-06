@@ -21,6 +21,8 @@ The wiring of `NETS` and `SPECIALNETS`, the `VIAS` section and `GCELLGRID` are r
 - A path of zero length is `DEF0016`; a point after a via may repeat the via point to give an extension. The vias of a file, arrays expanded, are at most 16 per byte of the file, at least 65536 (`DEF0137`). A special `RECT` or `VIA` without a status is `ROUTED`, and a generated via without `ROWCOL`, `ORIGIN` or `OFFSET` takes one row and column and zero offsets, each with a `DEF0013` note. A `VIAS` name given twice or equal to a library via is `DEF0139`.
 - In build mode a net that only `SPECIALNETS` declares and that has wiring becomes a net. In annotate mode the wiring of a net the netlist lacks (an entry that annotate skips with `DEF0123`, such as a supply net) is skipped with `DEF0141`.
 
+`special_via_form` of `io.write_def` picks the form of the vias in special wiring: `via` (the default) writes `+ VIA name [orient] ( x y )`, `path` writes each via as a point of a routed path on its bottom layer, `NEW layer width + SHAPE shape ( x y ) name`. Both are DEF 5.8, both are read, and both make the same rows.
+
 The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`), and no version has a path of zero length (`DEF0219`) or a row on a net that is not live (`DEF0210`).
 
 ## Round trip

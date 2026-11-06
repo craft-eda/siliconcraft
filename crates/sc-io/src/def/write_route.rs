@@ -12,7 +12,7 @@ use sc_core::id::{NetId, SegId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
 
-use super::{Pos, R, Writer, corner, escape, fail, orient, rect_text};
+use super::{Pos, R, SpecialViaForm, Writer, corner, escape, fail, orient, rect_text};
 use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218, DEF0219};
 
 /// The rows of each net: segments and vias, each in ID order.
@@ -206,6 +206,46 @@ impl Writer<'_> {
         Ok(out)
     }
 
+    /// Appends one special via to `line` in the chosen form. `open_path` is the status of the
+    /// path before it, if the last item is a path; the result is the same for the next item.
+    fn special_via(
+        &self,
+        line: &mut String,
+        r: &sc_db::Via,
+        open_path: Option<RouteStatus>,
+    ) -> R<Option<RouteStatus>> {
+        let (name, bottom) = self.via_of(r.via)?;
+        let shape = r
+            .shape
+            .keyword()
+            .map_or(String::new(), |k| format!(" + SHAPE {k}"));
+        if self.special_via_form == SpecialViaForm::Path {
+            // A via is a point of a routed path, on its bottom layer.
+            let layer = self.layer_name(bottom, "a via", Pos::Wire)?;
+            let width = self.libs.layers()[bottom as usize].width;
+            let start = if open_path == Some(r.status) {
+                "\n     NEW".to_owned()
+            } else {
+                format!("\n   + {}", status(r.status))
+            };
+            let _ = write!(
+                line,
+                "{start} {layer} {width}{shape} {} {name}{}",
+                corner(r.at),
+                Self::orient_suffix(r.orient)
+            );
+            return Ok(Some(r.status));
+        }
+        let _ = write!(
+            line,
+            "\n   + {}{shape} + VIA {name}{} {}",
+            status(r.status),
+            Self::orient_suffix(r.orient),
+            corner(r.at)
+        );
+        Ok(None)
+    }
+
     /// The `SPECIALNETS` entries: nets with special wiring, in net ID order.
     pub(super) fn special_nets(&self, rows: &NetRows) -> R<Vec<String>> {
         let d = self.d;
@@ -233,11 +273,14 @@ impl Writer<'_> {
                     super::SupplyUse::Ground => " + USE GROUND",
                 });
             }
+            // The status of the path that a `NEW` continues, while the last item is a path.
+            let mut open_path: Option<RouteStatus> = None;
             for &s in &rows.segs[id.index()] {
                 let r = d.segs.row(s);
                 if r.kind != RouteKind::Special {
                     continue;
                 }
+                open_path = (r.form == SegForm::Path).then_some(r.status);
                 Self::check_length(net, &r)?;
                 if matches!(r.status, RouteStatus::NoShield) || r.form == SegForm::Virtual {
                     return fail(
@@ -285,18 +328,7 @@ impl Writer<'_> {
                         ),
                     );
                 }
-                let (name, _) = self.via_of(r.via)?;
-                let shape = r
-                    .shape
-                    .keyword()
-                    .map_or(String::new(), |k| format!(" + SHAPE {k}"));
-                let _ = write!(
-                    line,
-                    "\n   + {}{shape} + VIA {name}{} {}",
-                    status(r.status),
-                    Self::orient_suffix(r.orient),
-                    corner(r.at)
-                );
+                open_path = self.special_via(&mut line, &r, open_path)?;
             }
             line.push_str(" ;");
             out.push(line);
