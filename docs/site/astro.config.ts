@@ -164,6 +164,7 @@ export default defineConfig({
                 "design/floorplan",
                 "design/floorplan/floorplan-init",
                 "design/floorplan/pin-rules",
+                "design/floorplan/pin-assignment",
                 "design/floorplan/routing-tracks",
                 "design/floorplan/power-grid",
               ],

@@ -18,6 +18,7 @@ use crate::registry::Registry;
 
 pub mod pdn;
 pub mod pins;
+pub mod place_pins;
 pub mod tap;
 pub mod tracks;
 
@@ -27,6 +28,7 @@ pub(crate) fn add(reg: &mut Registry) {
     reg.add(Box::new(InitCmd));
     pdn::add(reg);
     pins::add(reg);
+    place_pins::add(reg);
     tap::add(reg);
     tracks::add(reg);
 }

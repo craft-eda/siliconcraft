@@ -15,7 +15,7 @@ pub(super) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
-fn new_ctx() -> Ctx {
+pub(super) fn new_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
     for d in LibFitKnobs::defs() {
         ctx.env.knobs.insert(d.name, d.default);
@@ -33,7 +33,7 @@ pub(super) fn run(
 }
 
 /// Builds the sky130 library into `dir/hd.sclib`.
-fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
+pub(super) fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
     let hd = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()

@@ -12,6 +12,7 @@
 //! rule file ([`mod@file`]) sets them, [`bind`] ties them to the ports and the boundary of a design, and
 //! [`check()`] checks placed pins.
 
+pub mod assign;
 pub mod check;
 pub mod codes;
 pub mod file;
@@ -22,6 +23,7 @@ pub mod record;
 pub mod rules;
 pub mod slots;
 
+pub use assign::{Anchor, Assigned, Limit, Method, Outcome, Settings, Want, assign};
 pub use check::{Report, check};
 pub use codes::CODES;
 pub use ports::{Bound, Interval, PinAt, PortRules, bind};

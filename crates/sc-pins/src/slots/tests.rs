@@ -399,3 +399,23 @@ fn the_last_slot_is_on_a_track_of_the_pattern() {
     assert_eq!(bottom(2), [p(20, 0), p(40, 0)]);
     assert_eq!(bottom(3), [p(30, 0)]);
 }
+
+#[test]
+fn the_mirror_of_a_slot_is_across_the_boundary_at_the_same_position() {
+    // Different counts on the two edge pairs, so a mix-up of the counts shows.
+    let g = SlotGrid::new(rect(0, 0, 60, 80), &rules(1, 0));
+    for s in g.iter() {
+        let m = g.get(g.mirror(s.index).unwrap()).unwrap();
+        let opposite = match s.edge {
+            Edge::Bottom => Edge::Top,
+            Edge::Top => Edge::Bottom,
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+        };
+        assert_eq!(m.edge, opposite, "{s:?}");
+        assert_eq!(SlotGrid::along(&m), SlotGrid::along(&s), "{s:?}");
+        assert_eq!(m.layer, s.layer);
+        assert_eq!(g.mirror(m.index), Some(s.index));
+    }
+    assert_eq!(g.mirror(g.len()), None);
+}

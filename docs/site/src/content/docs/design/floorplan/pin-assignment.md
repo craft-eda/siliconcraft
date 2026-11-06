@@ -1,0 +1,187 @@
+---
+title: I/O pin assignment
+description: Automatic I/O pin placement by slot assignment on the current cell placement, its place in the flow, and the measurements behind each choice.
+---
+
+## Decision
+
+`floorplan.place_pins` gives every port without a fixed pin one free slot of the pin geometry, by the current placement of the cells, and replaces the pins that are not fixed. It is the slot assignment of the reference pin placer: sections of slots, a greedy step that sends each pin to a section, and an exact assignment per section by the Hungarian method [@bandeira20; @kuhn55; @munkres57]. The flow is data, not tool logic: place the cells without pins, assign the pins, place the cells again, assign the pins again.
+
+```mermaid
+flowchart LR
+  fp["floorplan.init pins = none"] --> gp1["place.global (no pins)"]
+  gp1 --> a1["floorplan.place_pins"]
+  a1 --> gp2["place.global"]
+  gp2 --> a2["floorplan.place_pins"]
+  a2 --> lg["place.legalize"] --> dp["place.detailed"]
+```
+
+- **Slots and rules.** The slots are those of `sc-pins` (`PinRules::grid`, the tracks of the pin layers on the edges, at the minimum spacing, outside the corner keep-out; see [floorplan init](/design/floorplan/floorplan-init/)), less those that the excluded intervals and the fixed pins hold (`Bound::free_slots`). A port may take a slot that `Bound::allows` (its edge interval and layer rule, see [pin rules](/design/floorplan/pin-rules/)) and that is within `max_move_um` of the pin it replaces, if given. Fixed pins stay. No second copy of slots or rules exists.
+- **Cost.** The cost of a slot for a port is the half-perimeter of the box of its anchor and the slot, in doubled DBU so pin centres on half units are exact. With `anchor = "net"` the anchor is the box of the other pins of the port's net at their current places (instance pins and fixed pins of other ports), so the cost is the HPWL of the net with the pin in the slot, the cost of the reference [@bandeira20]. A port whose net has no other placed pin takes the centre of the pin boundary, the reference's rule for pins of unplaced cells (note `PIN0040`).
+- **Order.** Groups first, in rule order: a group takes the run of consecutive free slots of one edge with the lowest summed cost, no pin between its ends, and a slot at the position of the one before is passed over, so the run is in strict order along the edge (an ordered group in list order, the direction of the slot numbers; any other in the order of its members' anchors along that edge). Then mirrored pairs: the two free slots across the boundary from each other (`SlotGrid::mirror`) with the lowest summed cost; a pair with one pin placed (fixed or by its group) takes the slot across from it. Then the other ports by `method`.
+- **`method = "assign"`.** The free slots of each edge are cut into near-equal sections of at most `section_slots` slots (200, the reference's value, which its log reports as `PPL-0005 Slots per section 200`). Each port, in port order, goes to the section with the lowest cost that has room and a slot it may use; then each section solves its ports against its slots exactly with `pathfinding::kuhn_munkres_min`, a slot that a port may not use costing more than any sum. The cost of a port in a section is that of its cheapest slot there (the slots next to the anchor's centre on each side, since the cost is convex along an edge), not that of the middle slot as in the reference: our change, measured below. The point of the sections is the cost of the matching, cubic per section instead of over all ports [@bandeira20].
+- **`method = "nearest"`.** Each port, in port order, takes its cheapest free slot. It is the baseline of the exact assignment (experiment 2), with a search of `O(log slots)` per port over sorted free slots of each edge.
+- **Anchors.** `net` (above, the default and the reference), `centroid` (the mean point of the other pins of the net), `crossing` (where the line from the centre of the boundary through that mean meets the boundary: where a straight route from the core to the net crosses the edge) and `registers` (the box of the register pins that the net reaches through combinational cells: the registers it loads for an input, those that drive it for an output). The register anchor has no published source; it is our own variant, measured below. A port that reaches no register takes the box of its net (note `PIN0041`).
+- **Settings.** `method` is required. `anchor` (`net`), `section_slots` (200) and `max_move_um` (none: no limit) take the values in brackets when not given, each with the note `PIN0037`; `section_slots` of 0 and a `max_move_um` that is negative, not finite or not a whole number of DBU are `PIN0039`. Too few free slots for the ports is `PIN0004`; a group, pair or port with no slot it may use left is `PIN0038`, naming it. Everything is checked before the transaction; a failed run leaves the epoch.
+- **Facts.** It requires `library`, `netlist`, `floorplan` and `placed`, and invalidates `parasitics`. The cells do not move, so `placed` and `legal` stay.
+- **Parallel work.** The anchors are made one port per task, the section costs one port per task, the group runs and pair candidates one start slot per task, and the sections' assignments one section per task, each collected in order, so the pins are the same at any thread count. Serial parts: groups and pairs one after the other (rule order; each search is parallel), the section step (ports times sections, in port order, on costs computed before it in parallel) and the nearest method (port order, a sorted-set search per port). Both are inherently ordered greedy steps and small next to the matching. Peak memory is the free slots, the cost table of ports by sections and one matrix of a section per thread (at most `section_slots` squared entries).
+- **Corpus flow.** `bench corpus pnr` runs `floorplan.init pins = "none"`, the taps, `place.global`, `floorplan.place_pins` (`assign`, `net`, 200), `place.global`, `floorplan.place_pins` again with the same settings, then legalisation and detailed placement (see [Corpus floorplan and placement](/benchmarks/corpus-pnr-method/)).
+
+**Crate choice.** The exact assignment is `pathfinding::kuhn_munkres_min` (MIT or Apache-2.0, already a dependency of `sc-place` for matching): integer costs, rectangular matrices (fewer ports than slots), exact. The Jonker-Volgenant shortest augmenting path solver [@jv87] in the crate `lapjv` 0.3.0 (MIT, maintenance "as-is") needs a square float matrix (dummy rows for a section with fewer ports than slots) and pulls in `ndarray`. Measured on section-sized problems (n ports on m slots of one edge, cost the distance to a target plus a box term, best of 20 runs; host load about 75, so the times are noisy): 100 x 200 Kuhn-Munkres 0.35 ms, `lapjv` 0.50 ms; 150 x 200 0.67 and 0.40 ms; 200 x 200 2.7 and 0.50 ms; 400 x 400 13 and 6.2 ms; 800 x 800 130 and 43 ms; equal optimal costs in every case. At the section size of 200 a whole design needs a few milliseconds either way (the whole step takes 16 to 40 ms on the designs below), so the faster solver does not pay for a new dependency and float costs.
+
+## Measurements
+
+All HPWL in millions of DBU (sky130, 1000 DBU per micron). Unless a table says otherwise, the numbers are our measure (`place.check`, `place.detailed`), which is within 0.04 % of the OpenROAD HPWL procedure of `bench place-eval` on every DEF scored in experiment 6. Each run is one `sc run` of the release build at 28 threads; the results are identical at 1 thread.
+
+Setups:
+
+- **S1, serial_link, the reference's design.** The netlist, die (496.8 um square), rows and tap cells of the reference flow after its pin placement (`3_2_place_iop` of `bench ref-pnr`), with every pin removed. With the reference's pins kept, our placer gives 219.1 (the target of this work); the reference flow itself gives 201.2.
+- **S2, serial_link, our floorplan.** The same netlist with our `floorplan.init` (utilisation 0.5, margin 5 um, no taps); the even spread gives 290.3.
+- **S3, serial_link, the reference's first placement.** The cells as the reference's first placement without pins left them (`3_1_place_gp_skip_io`); only the pins are ours, so it compares the assignments alone.
+- **I1, I2, I3, ibex.minimal**: I1 the reference's design (as S1), I2 our corpus netlist with our floorplan (as S2, even spread 414.9), I3 the reference's first placement (as S3).
+
+### 1. HPWL after each stage
+
+| Setup | Pins | First placement | Pins assigned | Second placement | Legalised | Detailed |
+|---|---|---|---|---|---|---|
+| S2 | even spread | | | 275.8 | 292.0 | 290.3 |
+| S2 | assign | 144.8 (no pins) | 238.1 | 208.2 | 224.9 | 222.9 |
+| S2 | assign, again after the second placement | 144.8 | 238.1 | 208.2 | 208.4 | **205.9** |
+| S1 | the reference's | | | 194.7 | 223.9 | 219.1 |
+| S1 | assign | 145.5 | 238.7 | 211.7 | 242.2 | 237.1 |
+| S1 | assign, again after the second placement | 145.5 | 238.7 | 211.7 | 224.9 | **219.3** |
+| S3 | the reference's | (reference) | 233.4 | 194.7 | 223.9 | 219.1 |
+| S3 | assign | (reference) | 230.0 | 191.8 | 223.0 | 216.9 |
+| I2 | even spread | | | 394.7 | 418.0 | 414.9 |
+| I2 | assign | 298.4 | 379.8 | 364.2 | 387.9 | 384.5 |
+| I2 | assign, again | 298.4 | 379.8 | 364.2 | 386.5 | 383.0 |
+| I1 | the reference's | | | 353.3 | 392.9 | 386.5 |
+| I1 | assign, again | 298.1 | 378.4 | 354.9 | 398.3 | 390.8 |
+
+The pins assigned from our first placement cost 1.5 % less HPWL than the reference's on the reference's own first placement (S3: 230.0 against 233.4 after the assignment, 216.9 against 219.1 at the end), so the assignment is as good as the reference's. From our own first placement (S1) one assignment ends 8.2 % above the reference pins; a second assignment after the second placement closes it to 0.1 % (219.3 against 219.1). Against the even spread the flow saves 29 % on S2 (205.9 against 290.3) and 7.7 % on I2 (383.0 against 414.9).
+
+### 2. Exact assignment against greedy projection
+
+Final HPWL, one assignment (the second row of S1 and S2 above). "Nearest" gives each port in port order its cheapest free slot.
+
+| Setup | assign | nearest | assign, again | nearest, again |
+|---|---|---|---|---|
+| S1 | 237.1 | 242.7 | 219.3 | 223.6 |
+| S2 | 222.9 | 228.6 | 205.9 | 209.1 |
+| S3 | 216.9 (pins 230.0) | 230.1 (pins 239.7) | 219.8 | 224.7 |
+| I1 | 391.4 | | 390.8 | 389.9 |
+| I2 | 384.5 | 378.1 | 383.0 | 375.4 |
+| I3 | 386.8 (pins 445.3) | 382.2 (pins 443.4) | | |
+
+The exact assignment wins on serial_link (743 pins on 1798 slots, many pins wanting the same edge), 2 to 6 %. On ibex.minimal (fewer pins per slot) the greedy one is 0.2 to 2 % shorter at the end, within the spread that the global placement adds (below).
+
+**Section cost.** The reference sends a pin to the section with the lowest cost at its middle slot. With that rule (same flow, one assignment): S3 248.5 after the assignment and 239.0 at the end, S2 242.3, S1 254.2, I3 386.1, I1 392.6. With the cheapest slot of the section: S3 230.0 and 216.9, S2 222.9, S1 237.1, I3 386.8, I1 391.4. A pin whose best slot is near a section end otherwise goes to the wrong section and its neighbours with it. With the middle rule the result also depends strongly on the section size (S3 at the end: 20 slots 234.7, 50 slots 234.3, 100 slots 232.6, 200 slots 239.0, 400 slots 213.2, one section per edge 219.3). A second exact pass over windows that straddle the section boundaries changed the final HPWL by -1.3 % to +0.4 % and was left out.
+
+### 3. Anchor
+
+Final HPWL, one assignment.
+
+| Setup | net | centroid | crossing | registers |
+|---|---|---|---|---|
+| S1 | 237.1 | 237.9 | 209.3 | 239.3 |
+| S2 | 222.9 | 222.9 | 198.4 | 223.2 |
+| S3 | 216.9 | 216.1 | 223.8 | 220.5 |
+| I2 | 384.5 | 383.2 | 391.0 | 414.8 |
+
+With the second assignment (by the net) after the second placement: crossing first gives S1 204.6, S2 192.4, S3 219.0, I1 393.4, I2 387.1; net first gives S1 219.3, S2 205.9, S3 219.8, I1 390.8, I2 383.0. The crossing anchor spreads the pins of serial_link around the boundary and shortens it by 7 % with the second assignment (11 % without), but lengthens ibex.minimal by about 1 % and loses on the reference's first placement (S3); the register anchor never wins (on I2 it pulls the pins away from the logic between port and register, +7.9 %). The net anchor, the reference's cost, stays the default; the others are settings for the designs they suit.
+
+### 4. Cost of each constraint
+
+S1 (our first placement) and S3 (the reference's), final HPWL, one assignment; the default rules are two tracks of spacing and a corner keep-out of 1 um.
+
+| Rule | S1 | S3 |
+|---|---|---|
+| Default rules | 237.1 | 216.9 |
+| Spacing of 1 track | 212.9 (-10.2 %) | 204.7 (-5.6 %) |
+| No corner keep-out | 237.5 (+0.2 %) | 217.0 (+0.0 %) |
+| Bus order: each of the 10 vector ports an ordered group | 265.7 (+12.1 %) | 242.7 (+11.9 %) |
+| Side limit: the top and right edges excluded | 244.5 (+3.1 %) | 297.1 (+37.0 %) |
+
+Track snap cannot be measured: the slots are the tracks, and a pin off a track is a check violation (`PIN0025`).
+
+### 5. A second assignment after the second placement
+
+Final HPWL; the limit is `max_move_um` of the second `floorplan.place_pins`.
+
+| Setup | none | 20 um | 100 um | 1000 um | no limit |
+|---|---|---|---|---|---|
+| S1 | 237.1 | 234.8 | 227.9 | 219.3 | 219.3 |
+| S2 | 222.9 | 221.1 | 212.9 | 205.9 | 205.9 |
+| I2 | 384.5 | 382.8 | 381.4 | 383.0 | 383.0 |
+| I1 | 391.4 | | | | 390.8 |
+| S3 | 216.9 | | | | 219.8 |
+
+The pins follow the cells of the second placement, which are much closer to their final places than those of the first; the larger the move, the larger the gain on serial_link, so the corpus flow runs the second assignment without a limit. A third global placement from the current positions changes nothing: the second one has met its overflow stop.
+
+### 6. Port nets and internal nets
+
+OpenROAD HPWL procedure of `bench place-eval`, split into the nets with a port (`getBTerms`) and the others.
+
+| Placement | Total | Port nets | Internal nets |
+|---|---|---|---|
+| S1, the reference flow (no repair) | 201.2 | 20.9 | 180.3 |
+| S1, our placer, the reference's pins | 219.1 | 33.5 | 185.6 |
+| S1, assign | 237.1 | 44.8 | 192.3 |
+| S1, assign, again | 219.3 | 27.2 | 192.1 |
+| S1, crossing, then net | 204.6 | 15.3 | 189.3 |
+| S2, even spread | 290.3 | 110.5 | 179.8 |
+| S2, assign, again | 206.0 | 24.4 | 181.6 |
+| I1, the reference flow (no repair) | 429.5 | 15.1 | 414.4 |
+| I1, our placer, the reference's pins | 386.4 | 61.1 | 325.3 |
+| I1, assign, again | 390.8 | 55.0 | 335.8 |
+| I2, even spread | 414.7 | 88.7 | 326.1 |
+| I2, assign, again | 382.9 | 72.2 | 310.7 |
+
+On serial_link the port nets were 38 % of the HPWL with the even spread and are 12 % now; with our pins they are shorter than with the reference's, and the rest of the gap to the reference flow (219.3 against 201.2) is in the internal nets, the placer's part.
+
+### First placement density
+
+The reference runs its first placement at its place density (0.60 on sky130, `PLACE_DENSITY` of the platform), ours at `place.global.target_density` 1. A first placement at 0.6 (step knob), one assignment: S1 230.0, S2 220.1, I1 386.1 (against 237.1, 222.9, 391.4 at 1); at 0.7: S1 225.2, S2 212.0, I1 389.4. It helps a single assignment, is a setting of global placement, and the second assignment gains more; the corpus flow keeps the knob default.
+
+### Spread
+
+The global placement is a chaotic function of the pins: small changes of the pins move the final HPWL by several percent (S2 from 212.0 to 222.9 over first-placement densities from 0.6 to 1). Differences below about 3 % on one design are not a ranking.
+
+### Threads, time and memory
+
+The whole flow at 1 and 28 threads, back to back (load average 15 to 23 of 28 cores), writes byte-identical DEFs (S1 and I2, with and without the pin steps). Wall time, CPU time and peak resident set of the flow:
+
+| Flow | 1 thread | 28 threads |
+|---|---|---|
+| S1, the reference's pins (no pin step, as main) | 5.2 s, 4.9 s CPU, 91 MiB | 1.5 s, 15.2 s CPU, 95 MiB |
+| S1, assign, again | 8.1 s, 8.0 s CPU, 92 MiB | 2.4 s, 27.3 s CPU, 100 MiB |
+| I2, even spread (as main) | 5.8 s, 5.7 s CPU, 84 MiB | 1.9 s, 17.1 s CPU, 87 MiB |
+| I2, assign, again | 10.6 s, 10.4 s CPU, 85 MiB | 3.1 s, 32.3 s CPU, 91 MiB |
+
+The pin step itself takes 16 to 40 ms; the extra time is the second global placement.
+
+## Evidence
+
+- Tests in `sc-pins` (`assign/tests.rs`, `slots/tests.rs`) on a 100 by 100 die: the cost by hand; the nearest slot for one port with both methods; the exact assignment beats the greedy one by the hand sums (2 x 6 against 2 x 14); the section counts per edge; a full section sends the next port to the next best; the section of the cheapest slot (fails with the middle-slot rule); every port in its own slot and a clean check; an ordered group in list order and strict along an edge with two layers at each position; an unordered group by its anchors; a group never straddles a fixed pin; a mirrored pair across the boundary, and the partner of a fixed pin across from it; an edge interval and a layer rule against the cost; a move limit; `PIN0004` and `PIN0038` with their messages; the same pins at 1, 2, 4 and 8 threads; `SlotGrid::mirror` on every slot.
+- Tests in `sc-app` (`floorplan/place_pins/tests.rs`) on the flat sky130 netlist with hand-placed cells: pins next to their cells with both methods and a clean `floorplan.pin_check`; the three `PIN0037` notes; fixed pins kept and the others replaced; a move limit of 0 keeps the pins; the register anchor follows the register, and `PIN0041` for the port that reaches none; the mean pulls the pin to the far cells and the box does not; `PIN0040` for an unconnected port; `PIN0039` for each bad value without a change of the epoch; the same pins at 1 and 4 threads; the crossing point by hand; the contract.
+- Mutations checked, each fails a test: the fixed pin between a group's ends ignored, the move limit ignored, the Hungarian result replaced by the identity, the mirror of a slot replaced by itself, two layers at one position in a group run, the anchor order of unordered groups replaced by the list order, a section taken without room, the nearest search without the rule test, the top-edge mirror index, fixed pins treated as placed, the register walk reversed or without its stop at registers, the move limit dropped in the step, the net anchor replaced by the mean, the crossing taken on the far side.
+- `bench corpus pnr` on the sky130 variants up to 20 k cells: see the corpus table below.
+
+## Corpus
+
+`bench corpus pnr --kit sky130 --max-size 20k` with the pin steps (`hpwl_dbu`, the HPWL of `place.detailed`, million DBU): cv32e40p.default 806.8, cvfpu.fp32_fma 84.3, ibex.minimal 389.5, serial_link.default 226.6, spi_host.default 414.1, all legal. Against the even spread on the same netlists (the `netlist.v` that the sweep keeps, read again, so the HPWL is not that of the sweep to the last digit; the same floorplan, tap cells and steps otherwise):
+
+| Variant | Even spread | One assignment | Two assignments | Change |
+|---|---|---|---|---|
+| cv32e40p.default | 860.3 | 760.9 | 757.0 | -12.0 % |
+| cvfpu.fp32_fma | 96.5 | 83.9 | 83.8 | -13.2 % |
+| ibex.minimal | 449.8 | 412.9 | 404.9 | -10.0 % |
+| serial_link.default | 312.8 | 232.3 | 225.5 | -27.9 % |
+| spi_host.default | 444.9 | 417.1 | 416.6 | -6.4 % |
+
+## Revisit when
+
+- Pins move inside global placement: the second assignment may then be unnecessary.
+- A timing cost (net criticality, port delays of the constraints) enters the slot cost.
+- A design with many pins per slot shows the greedy section step as the limit: an exact transportation of ports to sections would replace it.
+- The crossing anchor wins on more corpus designs than the net anchor.

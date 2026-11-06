@@ -478,7 +478,7 @@ impl PinRules {
     }
 
     /// `PIN0004` for `n` ports on `grid`, of which `free` slots are free when some are held.
-    fn short(&self, grid: &SlotGrid, n: usize, free: Option<usize>) -> Diagnostic {
+    pub(crate) fn short(&self, grid: &SlotGrid, n: usize, free: Option<usize>) -> Diagnostic {
         let keep: Vec<String> = self
             .slots
             .vertical

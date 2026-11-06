@@ -31,7 +31,7 @@ pub(crate) fn add(reg: &mut Registry) {
 }
 
 /// The design, its library set and its top module.
-fn context(d: &Design) -> Result<(&LibSet, ModuleId), Diagnostic> {
+pub(super) fn context(d: &Design) -> Result<(&LibSet, ModuleId), Diagnostic> {
     let libs = d.libs.as_deref().ok_or_else(|| {
         Diagnostic::new(
             sc_floorplan::codes::NO_LIBRARY,
@@ -45,14 +45,14 @@ fn context(d: &Design) -> Result<(&LibSet, ModuleId), Diagnostic> {
 }
 
 /// The live ports of the top module in port ID order, with their names.
-fn top_ports(d: &Design, top: ModuleId) -> (Vec<PortId>, Vec<String>) {
+pub(super) fn top_ports(d: &Design, top: ModuleId) -> (Vec<PortId>, Vec<String>) {
     let ids: Vec<PortId> = d.module_ports(top).into_iter().map(PortId::new).collect();
     let names = ids.iter().map(|p| d.port_names(p.raw()).0).collect();
     (ids, names)
 }
 
 /// The stored pin geometry (`PIN0015` without one).
-fn stored_geometry(d: &Design) -> Result<PinRequest, Diagnostic> {
+pub(super) fn stored_geometry(d: &Design) -> Result<PinRequest, Diagnostic> {
     sc_pins::record_of(d)
         .and_then(|r| r.geometry.clone())
         .ok_or_else(|| {
@@ -64,7 +64,11 @@ fn stored_geometry(d: &Design) -> Result<PinRequest, Diagnostic> {
 }
 
 /// The pin boundary of `boundary`: the die, or the core (the rows). `PIN0021` without it.
-fn boundary_of(d: &Design, libs: &LibSet, boundary: PinBoundary) -> Result<Rect, Diagnostic> {
+pub(super) fn boundary_of(
+    d: &Design,
+    libs: &LibSet,
+    boundary: PinBoundary,
+) -> Result<Rect, Diagnostic> {
     let r = match boundary {
         PinBoundary::Die => d.die,
         PinBoundary::Core => sc_floorplan::pdn::build::core(d, libs),
@@ -86,7 +90,11 @@ fn boundary_of(d: &Design, libs: &LibSet, boundary: PinBoundary) -> Result<Rect,
 
 /// The pin geometry of `req` on the tracks of the design (or the default tracks of each layer
 /// over the die), without the notes of its defaults: they were reported when it was set.
-fn resolved(d: &Design, libs: &LibSet, req: &PinRequest) -> Result<PinRules, Diagnostic> {
+pub(super) fn resolved(
+    d: &Design,
+    libs: &LibSet,
+    req: &PinRequest,
+) -> Result<PinRules, Diagnostic> {
     let die = boundary_of(d, libs, PinBoundary::Die)?;
     let layers = libs.layers();
     let mut rules = sc_pins::resolve(

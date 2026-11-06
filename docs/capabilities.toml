@@ -602,7 +602,7 @@ need = "Connectivity-driven pin assignment"
 reference = "ppl"
 status = "done"
 issues = [183, 993]
-note = "Pins on the die edge (or the core edge), a layer per edge direction, slots on tracks with a minimum spacing in tracks and a corner keep-out (defaults of the reference pin placer, each a note), spread evenly in port order; no wirelength-driven assignment"
+note = "Pins on the die edge (or the core edge), a layer per edge direction, slots on tracks with a minimum spacing in tracks and a corner keep-out (defaults of the reference pin placer, each a note); `floorplan.init` spreads them evenly in port order, `floorplan.place_pins` assigns them by the placed cells"
 
 [[capability]]
 area = "Floorplanning"
@@ -664,15 +664,16 @@ need = "Pin rules stored in the design: edge intervals, groups with order, mirro
 reference = "ppl set_io_pin_constraint, exclude_io_pin_region, place_pin"
 status = "done"
 issues = [994]
-note = "`floorplan.pin_rules` (a TOML rule file of our own), `floorplan.place_pin` (fixed), `floorplan.remove_pins`, `floorplan.pin_check` (one code per violation kind), `floorplan.init pins = \"none\"`; the rules and checks in sc-pins, stored in the `pin_rules` checkpoint section; fixed pins keep their place. Automatic placement does not follow the rules of single ports yet."
+note = "`floorplan.pin_rules` (a TOML rule file of our own), `floorplan.place_pin` (fixed), `floorplan.remove_pins`, `floorplan.pin_check` (one code per violation kind), `floorplan.init pins = \"none\"`; the rules and checks in sc-pins, stored in the `pin_rules` checkpoint section; fixed pins keep their place. `floorplan.place_pins` follows the rules."
 
 [[capability]]
 area = "Floorplanning"
 name = "Wirelength-driven I/O pin placement"
 need = "Pin assignment from net connectivity"
 reference = "ppl (HPWL driven)"
-status = "planned"
+status = "done"
 issues = [213]
+note = "`floorplan.place_pins`: the free slots of each edge in sections, each port to its cheapest section with room, an exact assignment per section (Hungarian method), sections in parallel; groups and mirrored pairs as units, fixed pins kept, edge intervals and layer rules followed, an optional move limit. The cost is the HPWL of the port's net with the pin in the slot (or a point anchor: net centroid, edge crossing, the registers in reach). The corpus flow places the cells, the pins, the cells again and the pins again. No timing weights."
 
 [[capability]]
 area = "Placement"

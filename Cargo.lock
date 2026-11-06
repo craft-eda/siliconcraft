@@ -4204,6 +4204,7 @@ dependencies = [
 name = "sc-pins"
 version = "0.0.0"
 dependencies = [
+ "pathfinding",
  "postcard",
  "rayon",
  "sc-api",

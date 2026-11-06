@@ -337,6 +337,29 @@ title = "Algorithms for the assignment and transportation problems"
 venue = "J. SIAM"
 year = 1957
 
+[bandeira20]
+authors = [
+  "Vitor V. Bandeira",
+  "Mateus Fogaça",
+  "Eder Matheus Monteiro",
+  "Isadora Oliveira",
+  "Mingyu Woo",
+  "Ricardo Reis",
+]
+title = "Fast and Scalable I/O Pin Assignment with Divide-and-Conquer and Hungarian Matching"
+venue = "18th IEEE International New Circuits and Systems Conference (NEWCAS)"
+year = 2020
+pages = "74-77"
+doi = "10.1109/NEWCAS49341.2020.9159791"
+
+[jv87]
+authors = ["R. Jonker", "A. Volgenant"]
+title = "A Shortest Augmenting Path Algorithm for Dense and Sparse Linear Assignment Problems"
+venue = "Computing"
+volume = "38"
+pages = "325-340"
+year = 1987
+
 # Timing, delay and routing trees
 
 [flute08]

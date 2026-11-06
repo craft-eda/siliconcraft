@@ -4,10 +4,12 @@
 //! and no memory macro). Each variant runs the synthesis steps of `bench corpus synth` (full
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
-//! `floorplan.init`, `floorplan.tapcells` (the tap cell, distance and end cap of the kit, as the
-//! reference platform sets them), `place.global`, `place.legalize`, `place.detailed` and `place.check`
-//! (`require = "legal"`), each the same way. The flow runs once per variant, at `--threads N`;
-//! the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
+//! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
+//! the kit, as the reference platform sets them), `place.global`, `floorplan.place_pins` (the pins
+//! by the cells of that first placement), `place.global` again, `floorplan.place_pins` again (by
+//! the cells of the second placement), `place.legalize`, `place.detailed` (then the clock tree
+//! steps on a kit with clock tree data) and `place.check` (`require = "legal"`), each the same
+//! way. The flow runs once per variant, at `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
 //!
 //! `bench corpus pnr-determinism` (`Options::compare`) is the thread-count check. It runs the
 //! same flow at 1 thread and at `--threads N`, each in its own run directory, and compares:
@@ -82,12 +84,18 @@ const SYNTH_STEPS: [(&str, &str); 11] = [
 /// hierarchy (`io.write_verilog`, `hierarchy = "stored"`), so the flow flattens first, as
 /// `bench/flows/synth-area.toml` does. The last step is named `place_check`, not `check`,
 /// because the synthesis steps already use `check` for `synth.check` and a run directory name
-/// must be unique within a variant.
-const PLACE_STEPS: [(&str, &str); 6] = [
+/// must be unique within a variant. The I/O pins are placed by the cells of a first global
+/// placement without pins, then the cells are placed again with them (`place_pins` between the
+/// two `place.global` steps, the order of the reference flow), and the pins once more by the
+/// cells of the second placement (`pins_again`, measured on the pin assignment design page).
+const PLACE_STEPS: [(&str, &str); 9] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("taps", "floorplan.tapcells"),
+    ("global_first", "place.global"),
+    ("pins", "floorplan.place_pins"),
     ("global", "place.global"),
+    ("pins_again", "floorplan.place_pins"),
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
 ];
@@ -542,6 +550,7 @@ fn back_steps(
                     "site": fp.site,
                     "io_layers_horizontal": fp.io_layers_horizontal,
                     "io_layers_vertical": fp.io_layers_vertical,
+                    "pins": "none",
                 });
                 if !fp.tracks.is_empty() {
                     p["tracks"] = serde_json::to_value(&fp.tracks)?;
@@ -550,6 +559,9 @@ fn back_steps(
             }
             "floorplan.tapcells" => tap.params(),
             "place.global" => serde_json::json!({"init": "center"}),
+            "floorplan.place_pins" => {
+                serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
+            }
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "place.check" => serde_json::json!({"require": "legal"}),
             "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8"}),
@@ -1612,6 +1624,12 @@ mod tests {
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
         assert!(at("floorplan.init") < at("floorplan.tapcells"), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
+        // The pins between a first and a second global placement.
+        let second = text.rfind("command = \"place.global\"").unwrap();
+        assert!(at("place.global") < at("floorplan.place_pins"), "{text}");
+        assert!(at("floorplan.place_pins") < second, "{text}");
+        let again = text.rfind("command = \"floorplan.place_pins\"").unwrap();
+        assert!(second < again && again < at("place.legalize"), "{text}");
         let step = text
             .split("[[step]]")
             .find(|s| s.contains("floorplan.tapcells"))
@@ -1696,7 +1714,10 @@ mod tests {
                 "flatten",
                 "floorplan",
                 "taps",
+                "global_first",
+                "pins",
                 "global",
+                "pins_again",
                 "legalize",
                 "detailed",
                 "cts_check",
@@ -1759,6 +1780,13 @@ mod tests {
             floor.contains(r#"io_layers_vertical = ["met2"]"#),
             "{floor}"
         );
+        assert!(floor.contains(r#"pins = "none""#), "{floor}");
+        let pins = text
+            .split("[[step]]")
+            .find(|s| s.contains("floorplan.place_pins"))
+            .unwrap();
+        assert!(pins.contains(r#"method = "assign""#), "{pins}");
+        assert!(pins.contains(r#"anchor = "net""#), "{pins}");
         let global = text
             .split("[[step]]")
             .find(|s| s.contains("place.global"))

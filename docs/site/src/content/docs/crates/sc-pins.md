@@ -12,8 +12,9 @@ Layer 2. It may use any crate of a lower layer.
 - the port rules a person sets (groups, edge intervals, mirrored pairs, excluded intervals, layer rules), tied to a design by `bind` (`Bound::allows`, `Bound::free_slots`, `Bound::check_region_slots`),
 - the pin rule file (`file::parse`, `file::build`) and the `pin_rules` extension that stores the geometry and the rules (`PinRecord`),
 - the pin check, one code per violation kind (`check`),
+- the slot assignment of `floorplan.place_pins`: groups and mirrored pairs as units, then sections of the free slots with an exact assignment each, or the nearest free slot (`assign`),
 - the codes (prefix `PIN`).
 
-It depends on `sc-api`, `sc-core` and `sc-db`. `sc-floorplan` uses it for `floorplan.init`, `sc-app` for the pin steps.
+It depends on `sc-api`, `sc-core` and `sc-db`, and on `pathfinding` for the exact assignment. `sc-floorplan` uses it for `floorplan.init`, `sc-app` for the pin steps.
 
-Design pages: [Floorplan init](/design/floorplan/floorplan-init/), [Pin rules](/design/floorplan/pin-rules/). Reference: [Pin rule file](/formats/pin-rules/).
+Design pages: [Floorplan init](/design/floorplan/floorplan-init/), [Pin rules](/design/floorplan/pin-rules/), [I/O pin assignment](/design/floorplan/pin-assignment/). Reference: [Pin rule file](/formats/pin-rules/).

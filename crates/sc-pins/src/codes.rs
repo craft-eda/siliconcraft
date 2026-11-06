@@ -74,6 +74,16 @@ pub const CHECK_REPORT: Code = Code::note("PIN0034");
 pub const BAD_PLACE_VALUE: Code = Code::error("PIN0035");
 /// `floorplan.init` was not given `pins` and spreads the pins evenly.
 pub const PINS_DEFAULT: Code = Code::note("PIN0036");
+/// A setting of `floorplan.place_pins` was not given and takes its default.
+pub const ASSIGN_DEFAULT: Code = Code::note("PIN0037");
+/// A port, group or mirrored pair has no free slot left that it may use.
+pub const NO_SLOT: Code = Code::error("PIN0038");
+/// A setting of `floorplan.place_pins` is out of range.
+pub const BAD_ASSIGN_VALUE: Code = Code::error("PIN0039");
+/// Ports whose net has no other placed pin take the boundary centre as their anchor.
+pub const NO_NET_PINS: Code = Code::note("PIN0040");
+/// Ports with no register in reach take the box of their net as their anchor.
+pub const NO_REGISTERS: Code = Code::note("PIN0041");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -252,6 +262,31 @@ pub const CODES: &[CodeInfo] = &[
         summary: "floorplan.init spreads the pins evenly because `pins` is not given",
         explanation: "`floorplan.init` was not given `pins`, so it takes `even`, the default its reference documents: one pin per port without a fixed pin, spread evenly over the free slots in port order. Give `pins = \"even\"` to state it, or `pins = \"none\"` to place the pins with the pin steps. Severity: note.",
     },
+    CodeInfo {
+        code: ASSIGN_DEFAULT,
+        summary: "a setting of floorplan.place_pins takes its default",
+        explanation: "`floorplan.place_pins` was not given `anchor`, `section_slots` or `max_move_um`. `anchor` takes `net` (the cost of a slot is the HPWL of the port's net with the pin in it, as in the reference pin placer), `section_slots` takes 200 (the section size of the reference pin placer) and without `max_move_um` a pin may move any distance. The message names the setting and the value used. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_SLOT,
+        summary: "a port, group or mirrored pair has no free slot left that it may use",
+        explanation: "`floorplan.place_pins` places groups first, then mirrored pairs, then the other ports, and each takes free slots that its rules allow: outside the excluded intervals and fixed pins, inside its edge interval, on a layer of its layer rule and within `max_move_um` of its pin. A group needs a run of free slots on one edge with no pin between its ends, a pair two free slots across the boundary from each other. The slots left do not fit the named group, pair or port. The message names it and what it needs. Widen its edge interval, add layers, raise `max_move_um` or remove fixed pins in the way. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_ASSIGN_VALUE,
+        summary: "a setting of floorplan.place_pins is out of range",
+        explanation: "`section_slots` must be above 0 and `max_move_um` a finite number, 0 or more, that fits the coordinate range. The message names the setting and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_NET_PINS,
+        summary: "ports whose net has no other placed pin take the boundary centre as their anchor",
+        explanation: "The cost of a slot is measured from the other pins of the port's net. A port without a net, or whose net has no instance pin and no fixed pin, has none; its anchor is the centre of the pin boundary, the rule of the reference pin placer for pins without a placed cell. The message gives the count and the first ports. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_REGISTERS,
+        summary: "ports with no register in reach take the box of their net as their anchor",
+        explanation: "With `anchor = \"registers\"`, the anchor of a port is the box of the registers that its net reaches through combinational cells (the registers it loads for an input, those that drive it for an output). A port whose net reaches no register takes the box of the other pins of its net instead. The message gives the count and the first ports. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -266,13 +301,23 @@ mod tests {
             assert!(name.starts_with("PIN"), "{name}");
         }
         for c in CODES {
-            let want = if [DEFAULT, SHAPE_DEFAULT, CHECK_REPORT, PINS_DEFAULT].contains(&c.code) {
+            let want = if [
+                DEFAULT,
+                SHAPE_DEFAULT,
+                CHECK_REPORT,
+                PINS_DEFAULT,
+                ASSIGN_DEFAULT,
+                NO_NET_PINS,
+                NO_REGISTERS,
+            ]
+            .contains(&c.code)
+            {
                 "Severity: note."
             } else {
                 "Severity: error."
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 35);
+        assert_eq!(CODES.len(), 40);
     }
 }

@@ -11,6 +11,8 @@ flowchart TD
   fp -->|"die, rows, pins"| sn["Supply nets"]
   fp -->|"pin geometry"| pr["Pin rules and pin steps"]
   pr -->|"fixed pins"| plc
+  plc -->|"cell places"| asg["Pin assignment"]
+  asg -->|"pins"| plc
   fp -->|"rows"| tap["Tap and end cap cells"]
   tap --> pdn
   sn --> plan["Power grid plan"]
@@ -25,5 +27,6 @@ flowchart TD
 
 1. [Floorplan init](/design/floorplan/floorplan-init/): the die, rows and I/O pins.
 2. [Pin rules](/design/floorplan/pin-rules/): the I/O pin rules in the design, the pin steps and their check.
-3. [Routing tracks](/design/floorplan/routing-tracks/): the track rule, the platform rules and the one query of the tracks of a layer.
-4. [Power grid](/design/floorplan/power-grid/): supply nets, patterns, strategies, execution, the check, tap and end cap cells and the default plan.
+3. [I/O pin assignment](/design/floorplan/pin-assignment/): the pins by the placed cells, and its place in the flow.
+4. [Routing tracks](/design/floorplan/routing-tracks/): the track rule, the platform rules and the one query of the tracks of a layer.
+5. [Power grid](/design/floorplan/power-grid/): supply nets, patterns, strategies, execution, the check, tap and end cap cells and the default plan.

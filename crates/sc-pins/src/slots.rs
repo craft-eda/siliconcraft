@@ -310,6 +310,26 @@ impl SlotGrid {
             .collect()
     }
 
+    /// The index of the slot across the boundary from slot `index`: on the opposite edge, at
+    /// the same position along the edge and on the same layer (the bottom and top edges share
+    /// their positions, as do the left and right edges). `None` past the last slot.
+    #[must_use]
+    pub fn mirror(&self, index: u64) -> Option<u64> {
+        let (b, r) = (self.count(Edge::Bottom), self.count(Edge::Right));
+        let k = index;
+        if k < b {
+            Some(b + r + (b - 1 - k))
+        } else if k < b + r {
+            Some(2 * b + r + (r - 1 - (k - b)))
+        } else if k < 2 * b + r {
+            Some(b - 1 - (k - b - r))
+        } else if k < self.len() {
+            Some(b + (r - 1 - (k - 2 * b - r)))
+        } else {
+            None
+        }
+    }
+
     /// The position of `slot` along its edge: x on the bottom and top edges, y on the left
     /// and right edges.
     #[must_use]
