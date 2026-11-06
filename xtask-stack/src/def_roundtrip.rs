@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use sc_db::{Db, LibSet};
-use sc_io::def::{self, LoadOptions, Version};
+use sc_io::def::{self, LoadOptions, SpecialViaForm, SupplyNet, SupplyUse, Version, WriteOptions};
 
 /// The routed DEF of this flow, as `OpenROAD` wrote it.
 const FIXTURE: &str = include_str!("../../bench/reference/routed-def/routed.def");
@@ -117,6 +117,8 @@ pub struct Report {
     pub gcell_lines: u32,
     /// The DEF 5.8 text that `sc` wrote.
     pub written: String,
+    /// The same with the vias of special wiring as path points.
+    pub written_path: String,
 }
 
 type Pt = (i32, i32);
@@ -281,6 +283,54 @@ fn special_names(text: &str) -> BTreeSet<String> {
     out
 }
 
+/// The supply nets of the `SPECIALNETS` section of `text`: name, `+ USE` and the pin names of
+/// the `( * pin )` connections. The database keeps none of it (the reader ignores it with a
+/// note), so the caller of the writer gives it, as `io.write_def` does from the power grid.
+fn supply_nets(db: &Db, text: &str) -> Result<Vec<SupplyNet>> {
+    let d = db.snapshot().design;
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let Some(start) = toks
+        .windows(2)
+        .position(|w| w[0] == "SPECIALNETS" && w[1].parse::<u32>().is_ok())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let mut i = start + 2;
+    while i < toks.len() && toks[i] != "END" {
+        if toks[i] == "-" {
+            let name = toks[i + 1];
+            let mut pins = Vec::new();
+            let mut use_ = None;
+            i += 2;
+            while i < toks.len() && toks[i] != "ROUTED" && toks[i] != ";" {
+                match toks[i] {
+                    "(" if toks.get(i + 1) == Some(&"*") => pins.push(toks[i + 2].to_owned()),
+                    "USE" => {
+                        use_ = match toks.get(i + 1).copied() {
+                            Some("POWER") => Some(SupplyUse::Power),
+                            Some("GROUND") => Some(SupplyUse::Ground),
+                            _ => None,
+                        };
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            if let Some(use_) = use_ {
+                let net = (0..d.nets.len())
+                    .map(sc_core::id::NetId::new)
+                    .find(|n| db.name(*d.nets.name.get(n.raw())) == name)
+                    .with_context(|| format!("special net {name} is not a net of the design"))?;
+                out.push(SupplyNet { net, use_, pins });
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
 /// The first difference between two readings of `NETS`, as a message; `what` names the
 /// pair. Connections are compared only when `conns` is set.
 fn diff_nets(a: &Routing, b: &Routing, what: &str, conns: bool) -> Option<String> {
@@ -441,13 +491,20 @@ fn load_db(libs: &LibSet, text: &str, what: &str) -> Result<Db> {
 }
 
 /// Writes a design as DEF 5.8 text; the real writer, or a broken one in a control.
-type Writer<'a> = &'a dyn Fn(&sc_db::Design) -> Result<String>;
+type Writer<'a> = &'a dyn Fn(&sc_db::Design, &[SupplyNet], SpecialViaForm) -> Result<String>;
 
-/// The DEF 5.8 writer of `sc_io`.
-fn real_writer(d: &sc_db::Design) -> Result<String> {
-    def::write(d, Version::V5_8)
-        .map(|w| w.text)
-        .map_err(|d| anyhow::anyhow!("write failed: {}", d.message))
+/// The DEF 5.8 writer of `sc_io`, with the given form of the vias of special wiring.
+fn real_writer(d: &sc_db::Design, supplies: &[SupplyNet], form: SpecialViaForm) -> Result<String> {
+    def::write_opts(
+        d,
+        Version::V5_8,
+        supplies,
+        WriteOptions {
+            special_via_form: form,
+        },
+    )
+    .map(|w| w.text)
+    .map_err(|d| anyhow::anyhow!("write failed: {}", d.message))
 }
 
 /// The round trip of `text`, a routed DEF, against `libs`.
@@ -464,7 +521,8 @@ fn check_with(libs: &LibSet, text: &str, write: Writer<'_>) -> Result<Report> {
     let d1 = db1.snapshot().design;
     // The routing rows against the file, read by the parser of this module.
     let file = compare_to_db(&db1, text)?;
-    let w1 = write(&d1)?;
+    let sup = supply_nets(&db1, text)?;
+    let w1 = write(&d1, &sup, SpecialViaForm::Via)?;
     // The written file against the file, net by net. The writer lists every net of the
     // database in `NETS`, so a net that the file has only in `SPECIALNETS` is there too, with
     // no connection and no routing; only such nets may be extra.
@@ -481,9 +539,26 @@ fn check_with(libs: &LibSet, text: &str, write: Writer<'_>) -> Result<Report> {
     if !d1.content_eq(&d2) {
         bail!("the written file does not read back to the same design");
     }
-    let w2 = write(&d2)?;
+    let w2 = write(&d2, &sup, SpecialViaForm::Via)?;
     if w1 != w2 {
         bail!("the second write differs from the first");
+    }
+    // The other form of a special via: a path point. It reads back to the same design and is
+    // a fixed point too.
+    let wp = write(&d1, &sup, SpecialViaForm::Path)?;
+    // The supply nets come back in the file with their use and pins, in both forms.
+    if supply_nets(&db1, &w1)? != sup || supply_nets(&db1, &wp)? != sup {
+        bail!("the written file does not carry the supply nets of the file ({sup:?})");
+    }
+    if parse_nets(&wp)? != parse_nets(&w1)? {
+        bail!("the path form of special vias changes the NETS section");
+    }
+    let dp = load_db(libs, &wp, "written-path.def")?.snapshot().design;
+    if !d1.content_eq(&dp) {
+        bail!("the file with special vias as path points does not read back to the same design");
+    }
+    if write(&dp, &sup, SpecialViaForm::Path)? != wp {
+        bail!("the second write with special vias as path points differs from the first");
     }
     let routed = non_empty(&file);
     if routed.is_empty()
@@ -499,6 +574,7 @@ fn check_with(libs: &LibSet, text: &str, write: Writer<'_>) -> Result<Report> {
         via_defs: d1.via_defs.len(),
         gcell_lines: d1.gcell_grid.len(),
         written: w1,
+        written_path: wp,
     })
 }
 
@@ -508,7 +584,6 @@ fn flow(out: &Path) -> Result<String> {
         std::env::var_os("SC_SKY130_HD")
             .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?,
     );
-    let bin = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
     std::fs::create_dir_all(out)?;
     let v = out.join("top.v");
     std::fs::write(&v, netlist())?;
@@ -526,11 +601,241 @@ fn flow(out: &Path) -> Result<String> {
         .replace("{hd}", &hd.display().to_string())
         .replace("{netlist}", &v.display().to_string())
         .replace("{def}", &def_path.display().to_string());
-    let script = out.join("flow.tcl");
-    std::fs::write(&script, tcl)?;
-    let log = crate::reference::run_script("OpenROAD", &bin, &script)?;
-    std::fs::write(out.join("flow.log"), &log)?;
+    run_openroad(out, "flow", &tcl)?;
     std::fs::read_to_string(&def_path).with_context(|| format!("no {}", def_path.display()))
+}
+
+/// Runs `OpenROAD` on the Tcl `tcl` as `<out>/<name>.tcl` under the memory cap and time limit
+/// of `bench ref-pnr` (`ref_pnr::measure`), and returns its log (`<out>/<name>.log`).
+fn run_openroad(out: &Path, name: &str, tcl: &str) -> Result<String> {
+    let bin = crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?;
+    let exe = std::env::current_exe().context("the xtask binary")?;
+    crate::ref_pnr::check_mem_cap(
+        crate::ref_pnr::DEFAULT_MEM_CAP_GIB,
+        crate::ref_pnr::mem_available_kib()?,
+    )?;
+    let script = out.join(format!("{name}.tcl"));
+    std::fs::write(&script, tcl)?;
+    let argv = [
+        bin.display().to_string(),
+        "-no_init".to_owned(),
+        "-no_splash".to_owned(),
+        "-exit".to_owned(),
+        script.display().to_string(),
+    ];
+    let (m, log) = crate::ref_pnr::measure(
+        &exe,
+        out,
+        out,
+        name,
+        crate::ref_pnr::DEFAULT_TIMEOUT_S,
+        crate::ref_pnr::DEFAULT_MEM_CAP_GIB,
+        &argv,
+    )?;
+    if m.exit_code != Some(0) {
+        bail!(
+            "OpenROAD {name} failed ({m:?}); log {}:\n{}",
+            log.display(),
+            crate::ref_pnr::tail(&log, 40)
+        );
+    }
+    std::fs::read_to_string(&log).with_context(|| format!("no {}", log.display()))
+}
+
+/// What `OpenROAD` made of a DEF it read.
+#[derive(Debug)]
+struct OrRead {
+    /// Wire length of the detailed route by layer, in micrometres as `OpenROAD` prints it.
+    layers: BTreeMap<String, String>,
+    /// The `ODB-0130` to `ODB-0133` lines (the counts of what it created).
+    created: Vec<String>,
+    /// The DEF that `OpenROAD` wrote after reading.
+    def: String,
+}
+
+/// The Tcl that reads `def_in` after the technology and cell LEF files, reports the detailed
+/// route wire length and writes the database as `def_out`.
+fn read_script(hd: &Path, def_in: &Path, def_out: &Path) -> String {
+    let mut t = format!("read_lef {}/sky130_fd_sc_hd__nom.tlef\n", hd.display());
+    for c in CELLS {
+        let _ = writeln!(
+            t,
+            "read_lef {}/cells/sky130_fd_sc_hd__{c}.lef",
+            hd.display()
+        );
+    }
+    let _ = write!(
+        t,
+        "read_def {}\nreport_wire_length -detailed_route -summary\nwrite_def {}\n",
+        def_in.display(),
+        def_out.display()
+    );
+    t
+}
+
+/// The wire length per layer of the `GRT-0279` table of `report_wire_length`, as printed
+/// (`260.54` for `260.54um`).
+fn layer_lengths(log: &str) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut in_table = false;
+    for l in log.lines() {
+        if l.contains("GRT-0279") {
+            in_table = true;
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if let [layer, len, pct] = w[..]
+            && let Some(num) = len.strip_suffix("um")
+            && pct.ends_with('%')
+        {
+            out.insert(layer.to_owned(), num.to_owned());
+        }
+    }
+    if out.is_empty() {
+        bail!("the log has no detailed route wire length table (GRT-0279)");
+    }
+    Ok(out)
+}
+
+/// The same table from the wires of a `NETS` reading, regular nets only, with `dbu` units per
+/// micrometre and two decimals like `OpenROAD`. A wire counts its length between the points
+/// plus, at each end with an explicit extension, that extension less half the layer width
+/// (`half`), the default extension: this is the rule that `OpenROAD` shows on a wire that
+/// starts at a pin with extension 0 (0.15 um less on met3).
+fn file_layer_lengths(
+    r: &Routing,
+    dbu: i64,
+    half: &BTreeMap<String, i64>,
+) -> BTreeMap<String, String> {
+    let mut sum: BTreeMap<String, i64> = BTreeMap::new();
+    for n in r.values() {
+        for (layer, a, b, ea, eb) in &n.wires {
+            let h = half.get(layer).copied().unwrap_or(0);
+            let ext = |e: &Option<i32>| e.map_or(0, |e| i64::from(e) - h);
+            *sum.entry(layer.clone()).or_default() +=
+                i64::from((a.0 - b.0).abs()) + i64::from((a.1 - b.1).abs()) + ext(ea) + ext(eb);
+        }
+    }
+    sum.into_iter()
+        .filter(|(_, v)| *v > 0)
+        .map(|(k, v)| {
+            #[allow(clippy::cast_precision_loss, reason = "lengths of a small design")]
+            let um = v as f64 / dbu as f64;
+            (k, format!("{um:.2}"))
+        })
+        .collect()
+}
+
+/// Half the default width of each routing layer, in database units.
+fn half_widths(libs: &LibSet) -> BTreeMap<String, i64> {
+    libs.layers()
+        .iter()
+        .map(|l| (l.name.clone(), i64::from(l.width) / 2))
+        .collect()
+}
+
+/// The lines of `OpenROAD`'s log that report a problem.
+fn log_problems(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|l| l.contains("[ERROR") || l.contains("[WARNING"))
+        .collect()
+}
+
+/// The `ODB-013x` lines of the log, `Created N ...`.
+fn created_lines(log: &str) -> Vec<String> {
+    log.lines()
+        .filter(|l| {
+            ["ODB-0130", "ODB-0131", "ODB-0132", "ODB-0133"]
+                .iter()
+                .any(|c| l.contains(c))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `OpenROAD` reads `text` as `<name>.def` in `out` and writes it back as `<name>.out.def`.
+fn openroad_read(out: &Path, name: &str, text: &str) -> Result<OrRead> {
+    let hd = PathBuf::from(
+        std::env::var_os("SC_SKY130_HD")
+            .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?,
+    );
+    let def_in = out.join(format!("{name}.def"));
+    let def_out = out.join(format!("{name}.out.def"));
+    std::fs::write(&def_in, text)?;
+    let log = run_openroad(out, name, &read_script(&hd, &def_in, &def_out))?;
+    let problems = log_problems(&log);
+    if !problems.is_empty() {
+        bail!("OpenROAD reading {name}.def reports: {problems:#?}");
+    }
+    Ok(OrRead {
+        layers: layer_lengths(&log)?,
+        created: created_lines(&log),
+        def: std::fs::read_to_string(&def_out)
+            .with_context(|| format!("no {}", def_out.display()))?,
+    })
+}
+
+/// What `OpenROAD` made of the routed file and of both written forms: no error or warning,
+/// the same counts of what it created, the same wire length per layer, and a database that
+/// it writes with the same routing (wires, vias, patches) of every net. Returns the lines
+/// of the report.
+fn compare_openroad(
+    reference: &OrRead,
+    ours: &[(&str, &OrRead)],
+    routed_file: &Routing,
+    half: &BTreeMap<String, i64>,
+) -> Result<Vec<String>> {
+    let want = parse_nets(&reference.def)?;
+    // OpenROAD's reading of the routed file against the independent reading of the file.
+    let mut lines = Vec::new();
+    let mine = file_layer_lengths(&non_empty(&want), 1000, half);
+    if mine != reference.layers {
+        bail!(
+            "wire length by layer: OpenROAD {:?}, the routing of its DEF {mine:?}",
+            reference.layers
+        );
+    }
+    let vias: usize = non_empty(routed_file).values().map(|n| n.vias.len()).sum();
+    let or_vias: usize = non_empty(&want).values().map(|n| n.vias.len()).sum();
+    if vias != or_vias {
+        bail!("vias: the file has {vias}, OpenROAD wrote {or_vias}");
+    }
+    lines.push(format!(
+        "OpenROAD wire length {:?} um by layer, {or_vias} vias",
+        reference.layers
+    ));
+    for (what, r) in ours {
+        if r.created != reference.created {
+            bail!(
+                "{what}: OpenROAD created {:?}, from the routed file {:?}",
+                r.created,
+                reference.created
+            );
+        }
+        if r.layers != reference.layers {
+            bail!(
+                "{what}: wire length by layer {:?}, from the routed file {:?}",
+                r.layers,
+                reference.layers
+            );
+        }
+        let got = parse_nets(&r.def)?;
+        if let Some(m) = diff_nets(
+            &want,
+            &got,
+            &format!("{what} against the routed file"),
+            true,
+        ) {
+            bail!("{m}");
+        }
+        lines.push(format!(
+            "OpenROAD reads {what} without a message and writes the same routing"
+        ));
+    }
+    Ok(lines)
 }
 
 /// The suite: routes, checks and prints the counts.
@@ -543,6 +848,26 @@ pub fn run(root: &Path, update_fixture: bool) -> Result<()> {
     let libs = crate::timing::design::sky130()?;
     let r = check(&libs, &text)?;
     std::fs::write(out.join("written.def"), &r.written)?;
+    std::fs::write(out.join("written-path.def"), &r.written_path)?;
+    let reference = openroad_read(&out, "or-routed", &text)?;
+    // The `+ VIA` statement of a special net is DEF 5.8, but the parser of OpenROAD refuses
+    // it, which is why the path form exists. The refusal is the expected answer.
+    match openroad_read(&out, "or-written-via", &r.written) {
+        Err(e) if e.to_string().contains("VIA in special net is unsupported") => {
+            println!("OpenROAD refuses special vias as VIA statements; use the path form");
+        }
+        Err(e) => return Err(e),
+        Ok(_) => bail!("OpenROAD now reads special vias as VIA statements: change the check"),
+    }
+    let path = openroad_read(&out, "or-written-path", &r.written_path)?;
+    for l in compare_openroad(
+        &reference,
+        &[("the file with special vias as path points", &path)],
+        &parse_nets(&text)?,
+        &half_widths(&libs),
+    )? {
+        println!("{l}");
+    }
     println!(
         "routed DEF round trip: {} route rows, {} vias, {} via definitions, {} gcell lines; \
          routing equal to the file read by an independent parser, fixed point",
@@ -643,9 +968,11 @@ mod tests {
     fn broken_writers_are_found() {
         let libs = libs();
         let run = |f: &dyn Fn(String) -> String| {
-            check_with(&libs, FIXTURE, &|d| real_writer(d).map(f))
-                .unwrap_err()
-                .to_string()
+            check_with(&libs, FIXTURE, &|d, sup, form| {
+                real_writer(d, sup, form).map(f)
+            })
+            .unwrap_err()
+            .to_string()
         };
         let e = run(&|t| t.replacen("( 3910 19380 )", "( 3911 19380 )", 1));
         assert!(
@@ -671,10 +998,12 @@ mod tests {
         assert!(e.contains("36 nets against 37"), "{e}");
         // A writer whose second output differs from its first.
         let calls = std::cell::Cell::new(0);
-        let e = check_with(&libs, FIXTURE, &|d| {
-            calls.set(calls.get() + 1);
-            real_writer(d).map(|t| {
-                if calls.get() > 1 {
+        let e = check_with(&libs, FIXTURE, &|d, sup, form| {
+            if form == SpecialViaForm::Via {
+                calls.set(calls.get() + 1);
+            }
+            real_writer(d, sup, form).map(|t| {
+                if form == SpecialViaForm::Via && calls.get() > 1 {
                     format!("{t}# again\n")
                 } else {
                     t
@@ -693,5 +1022,151 @@ mod tests {
             )
         });
         assert!(e.contains("does not read back"), "{e}");
+    }
+
+    /// The path form of special vias is checked on its own: a writer that breaks only that
+    /// form is found, in the routing or in the special wiring.
+    #[test]
+    fn a_broken_path_form_is_found() {
+        let libs = libs();
+        let run = |f: &dyn Fn(String) -> String| {
+            check_with(&libs, FIXTURE, &|d, sup, form| {
+                real_writer(d, sup, form).map(|t| {
+                    if form == SpecialViaForm::Path {
+                        f(t)
+                    } else {
+                        t
+                    }
+                })
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        let e = run(&|t| t.replacen("( 3910 19380 ) M2M3_PR", "( 3910 19380 ) M1M2_PR", 1));
+        assert!(e.contains("path form") && e.contains("NETS"), "{e}");
+        let e = run(&|t| {
+            t.replacen(
+                "( 2300 38080 ) ( 41400 38080 )",
+                "( 2300 38080 ) ( 41300 38080 )",
+                1,
+            )
+        });
+        assert!(
+            e.contains("path points") && e.contains("same design"),
+            "{e}"
+        );
+    }
+
+    const GRT_TABLE: &str = "[INFO GRT-0279] Detailed route wire length by layer:\n\
+        Layer    Wire length  Percentage\n\
+        --------------------------------\n\
+        met1      260.54um    57%\n\
+        met2      163.10um    35%\n\
+        met3       31.14um     6%\n\
+        --------------------------------\n";
+
+    fn or_read(def: &str, layers: &str) -> OrRead {
+        OrRead {
+            layers: layer_lengths(layers).unwrap(),
+            created: vec!["[INFO ODB-0133]     Created 36 nets and 99 connections.".to_owned()],
+            def: def.to_owned(),
+        }
+    }
+
+    /// The table of `OpenROAD` for the fixture (printed by `report_wire_length` on it) is
+    /// the one computed from the wires of its regular nets.
+    #[test]
+    fn the_wire_length_of_the_fixture_is_the_table_of_openroad() {
+        let got = file_layer_lengths(
+            &non_empty(&parse_nets(FIXTURE).unwrap()),
+            1000,
+            &half_widths(&libs()),
+        );
+        assert_eq!(got, layer_lengths(GRT_TABLE).unwrap());
+        assert!(layer_lengths("no table here").is_err());
+    }
+
+    #[test]
+    fn messages_of_openroad_are_found() {
+        let log = "[INFO ODB-0127] Reading\n[WARNING ODB-0005] x\n[ERROR GRT-1] y\n";
+        assert_eq!(log_problems(log).len(), 2);
+        assert_eq!(log_problems(GRT_TABLE).len(), 0);
+    }
+
+    /// The comparison with `OpenROAD` has controls that must fail: another length, another
+    /// count of created objects and a changed via in what `OpenROAD` wrote.
+    #[test]
+    fn the_openroad_comparison_finds_each_difference() {
+        let routed = parse_nets(FIXTURE).unwrap();
+        let half = half_widths(&libs());
+        let reference = or_read(FIXTURE, GRT_TABLE);
+        let same = or_read(FIXTURE, GRT_TABLE);
+        let lines = compare_openroad(&reference, &[("copy", &same)], &routed, &half).unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let e = |r: Result<Vec<String>>| r.unwrap_err().to_string();
+        let longer = or_read(FIXTURE, &GRT_TABLE.replace("163.10", "163.11"));
+        let m = e(compare_openroad(
+            &reference,
+            &[("copy", &longer)],
+            &routed,
+            &half,
+        ));
+        assert!(
+            m.contains("copy: wire length by layer") && m.contains("163.11"),
+            "{m}"
+        );
+        let mut fewer = or_read(FIXTURE, GRT_TABLE);
+        fewer.created = vec!["[INFO ODB-0133]     Created 35 nets and 99 connections.".to_owned()];
+        let m = e(compare_openroad(
+            &reference,
+            &[("copy", &fewer)],
+            &routed,
+            &half,
+        ));
+        assert!(
+            m.contains("copy: OpenROAD created") && m.contains("35 nets"),
+            "{m}"
+        );
+        let bad = FIXTURE.replacen("( 3910 19380 ) M2M3_PR", "( 3910 19380 ) M1M2_PR", 1);
+        let other = or_read(&bad, GRT_TABLE);
+        let m = e(compare_openroad(
+            &reference,
+            &[("copy", &other)],
+            &routed,
+            &half,
+        ));
+        assert!(
+            m.contains("copy against the routed file") && m.contains("M1M2_PR"),
+            "{m}"
+        );
+        // The reference itself must agree with the file: a different length of the reference.
+        let off = or_read(FIXTURE, &GRT_TABLE.replace("31.14", "31.15"));
+        let m = e(compare_openroad(&off, &[], &routed, &half));
+        assert!(m.contains("wire length by layer: OpenROAD"), "{m}");
+    }
+
+    #[test]
+    fn the_supply_nets_of_the_fixture_are_read_and_must_be_written() {
+        let db = load_db(&libs(), FIXTURE, "fixture").unwrap();
+        let sup = supply_nets(&db, FIXTURE).unwrap();
+        assert_eq!(sup.len(), 2);
+        assert_eq!(sup[0].use_, SupplyUse::Power);
+        assert_eq!(sup[0].pins, ["VPWR"]);
+        assert_eq!(sup[1].use_, SupplyUse::Ground);
+        assert_eq!(sup[1].pins, ["VGND"]);
+        // A writer that does not write the supplies is found.
+        let e = check_with(&libs(), FIXTURE, &|d, _, form| real_writer(d, &[], form))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not carry the supply nets"), "{e}");
+    }
+
+    /// The two forms differ in the special wiring of the fixture's power grid.
+    #[test]
+    fn the_two_forms_differ_in_special_wiring() {
+        let r = check(&libs(), FIXTURE).unwrap();
+        assert_ne!(r.written, r.written_path);
+        assert!(r.written.contains("+ VIA "), "no special via statement");
+        assert!(!r.written_path.contains("+ VIA "));
     }
 }

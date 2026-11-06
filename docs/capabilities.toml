@@ -195,9 +195,9 @@ area = "Formats"
 name = "DEF routing shapes in and out"
 need = "Routed shapes exchange"
 reference = "odb defin/defout"
-status = "in-progress"
+status = "done"
 issues = [149]
-note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design on hand-written files. The round trip of a routed OpenROAD design is not measured"
+note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design on hand-written files and on a design that OpenROAD routed (global and detailed), with special vias as VIA statements or as path points. OpenROAD reads the path form and writes the same routing, with the wire length per layer of its own report; it refuses the VIA statement of a special net"
 
 [[capability]]
 area = "Formats"

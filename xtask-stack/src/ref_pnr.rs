@@ -66,9 +66,9 @@ pub struct Options {
 /// The utilisation when `--utilisation` is omitted: the value `bench corpus pnr` gives `floorplan.init`.
 const DEFAULT_UTILISATION: f64 = crate::pulp::pnr::FLOORPLAN_UTILISATION;
 /// The wall time limit of each stage when `--timeout` is omitted.
-const DEFAULT_TIMEOUT_S: u64 = 1800;
+pub(crate) const DEFAULT_TIMEOUT_S: u64 = 1800;
 /// The memory cap of each stage when `--mem-cap-gib` is omitted.
-const DEFAULT_MEM_CAP_GIB: u64 = 8;
+pub(crate) const DEFAULT_MEM_CAP_GIB: u64 = 8;
 
 /// The `FLOW_VARIANT` of the ORFS flow.
 const BASE: &str = "base";

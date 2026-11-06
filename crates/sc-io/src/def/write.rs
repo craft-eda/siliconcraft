@@ -824,6 +824,15 @@ impl Writer<'_> {
                     ),
                 );
             }
+            let wiring = self.regular_wiring(id, rows)?;
+            if self.supplies.contains_key(&n)
+                && conns.is_empty()
+                && ports[n as usize].is_empty()
+                && wiring.is_empty()
+            {
+                // A supply net with nothing regular is only in `SPECIALNETS`.
+                continue;
+            }
             let name = self.net_name(id)?;
             names.add("net", &name)?;
             let mut line = format!(" - {name}");
@@ -842,7 +851,7 @@ impl Writer<'_> {
                 )?;
                 let _ = write!(line, " ( PIN {pn} )");
             }
-            line.push_str(&self.regular_wiring(id, rows)?);
+            line.push_str(&wiring);
             line.push_str(" ;");
             out.push(line);
         }
@@ -1896,6 +1905,15 @@ END DESIGN
             // The text reads back; the reader notes the use and the connections it drops.
             let (res, _) = read::read_with(text.as_bytes(), "w.def");
             res.unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+        }
+        // A supply net with no connection and no regular wiring is only in `SPECIALNETS`, as
+        // in a file that OpenROAD writes; a net with connections (n3) stays in `NETS`.
+        for v in [Version::V5_8, Version::V6_0] {
+            let text = write_with(&design(&db), v, &supplies).unwrap().text;
+            let nets = &text[text.find("\nNETS ").unwrap()..text.find("END NETS").unwrap()];
+            assert!(nets.starts_with("\nNETS 7 ;\n"), "{nets}");
+            assert!(!nets.contains("\n - n5 "), "{nets}");
+            assert!(nets.contains("\n - n3 ( PIN c )"), "{nets}");
         }
         // Without supplies the section is as before.
         let plain = written(&db, Version::V5_8);
