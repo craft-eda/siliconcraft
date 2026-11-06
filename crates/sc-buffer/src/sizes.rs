@@ -3,15 +3,27 @@
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{Master, MasterClass, PinDirection};
-use sc_synth::DontUse;
 
-use crate::verify::compatible;
+/// Whether `new` can stand for `old`: the same pins in the same order with the same names,
+/// directions, functions and three-state functions, and the same sequential behaviour. The
+/// check the self-check of an edit in `sc-opt` makes of a resize.
+#[must_use]
+pub fn compatible(old: &Master, new: &Master) -> bool {
+    old.pins.len() == new.pins.len()
+        && old.pins.iter().zip(&new.pins).all(|(a, b)| {
+            a.name == b.name
+                && a.direction == b.direction
+                && a.function == b.function
+                && a.three_state == b.three_state
+        })
+        && old.seq == new.seq
+}
 
-/// The groups of cells that can replace each other (same pins, directions, functions and
-/// sequential behaviour, the check `verify` makes of a resize), each sorted by (area, ID).
+/// The groups of cells that can replace each other ([`compatible`]), each sorted by (area, ID).
 ///
-/// Only cells that may be used (no `synth.dont_use` match, no Liberty `dont_use`, no special
-/// purpose, an area, a Liberty model) are targets; any cell may be the one that is replaced.
+/// Only cells that may be used (not excluded by the caller's name filter, which is
+/// `synth.dont_use` for `sc-opt`; no Liberty `dont_use`, no special purpose, an area, a Liberty
+/// model) are targets; any cell may be the one that is replaced.
 pub struct Sizes {
     /// The group of each cell, `u32::MAX` for none.
     group_of: Vec<u32>,
@@ -33,8 +45,8 @@ fn eligible(m: &Master) -> bool {
             .all(|p| p.function.is_some())
 }
 
-fn usable(m: &Master, dont_use: &DontUse) -> bool {
-    !dont_use.matches(&m.name)
+fn usable(m: &Master, excluded: &impl Fn(&str) -> bool) -> bool {
+    !excluded(&m.name)
         && !m.dont_use
         && m.special.is_empty()
         && m.has_liberty
@@ -42,9 +54,10 @@ fn usable(m: &Master, dont_use: &DontUse) -> bool {
 }
 
 impl Sizes {
-    /// Groups the cells of `libs`. The cost is the cells times the groups, once.
+    /// Groups the cells of `libs`; a cell whose name `excluded` holds for is no target. The cost
+    /// is the cells times the groups, once.
     #[must_use]
-    pub fn new(libs: &LibSet, dont_use: &DontUse) -> Sizes {
+    pub fn new(libs: &LibSet, excluded: impl Fn(&str) -> bool) -> Sizes {
         let n = libs.cell_count() as usize;
         let mut group_of = vec![u32::MAX; n];
         let mut area = vec![f64::NAN; n];
@@ -64,7 +77,7 @@ impl Sizes {
                 reps.len() - 1
             });
             group_of[i] = u32::try_from(g).unwrap_or(u32::MAX);
-            if usable(m, dont_use) {
+            if usable(m, &excluded) {
                 groups[g].push((a, id));
             }
         }

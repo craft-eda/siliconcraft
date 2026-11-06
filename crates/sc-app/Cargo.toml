@@ -34,6 +34,7 @@ rstar = "=0.13.0"
 sc-api = { path = "../sc-api" }
 sc-aiger = { path = "../sc-aiger" }
 sc-bit = { path = "../sc-bit" }
+sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }

@@ -6,7 +6,5 @@ mod edit;
 mod expose;
 mod punch;
 mod segment;
-mod sizes;
 mod tree;
 mod verify;
-mod vg;

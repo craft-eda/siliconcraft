@@ -13,10 +13,10 @@
 )]
 
 use sc_api::diag::Diagnostic;
+use sc_buffer::vg::{Extra, Shape, Solution, Source, Vg};
+use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageEst, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
-use sc_opt::vg::{Extra, Shape, Solution, Source, Vg};
-use sc_opt::{BufferCell, BuildKnobs, DriverIn, Src, StageEst, StageModel, StageSink, Term};
 use sc_steiner::{Lut, SteinerKnobs};
 
 /// A lumped stage: load is the sum of the pin capacitances, the delay of a buffer is

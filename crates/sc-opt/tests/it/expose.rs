@@ -9,13 +9,13 @@
     reason = "test code"
 )]
 
+use sc_buffer::{Src, StageModel, Term};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{MasterRef, Op, PortDir};
 use sc_opt::{
-    Entry, Hier, Names, NetBuild, NetInput, NetRef, SegInput, Segments, Src, StageModel, Term,
-    apply, build_net, verify,
+    Entry, Hier, Names, NetBuild, NetInput, NetRef, SegInput, Segments, apply, build_net, verify,
 };
 
 use crate::common::{World, inst, pin_of, port, sub};
@@ -28,7 +28,7 @@ pub(crate) const IN_OFF: Point = Point { x: 0, y: 300 };
 pub(crate) const OUT_OFF: Point = Point { x: 0, y: 700 };
 
 /// The buffers of the tests with their pins at [`IN_OFF`] and [`OUT_OFF`].
-pub(crate) fn pinned_buffers(w: &World) -> Vec<sc_opt::BufferCell> {
+pub(crate) fn pinned_buffers(w: &World) -> Vec<sc_buffer::BufferCell> {
     let mut v = buffers(w);
     for b in &mut v {
         b.in_off = IN_OFF;
@@ -46,7 +46,7 @@ pub(crate) fn input_at<'a>(
     segs: &'a Segments,
     drv: Point,
     at: &dyn Fn(usize, usize) -> Point,
-    kn: sc_opt::BuildKnobs,
+    kn: sc_buffer::BuildKnobs,
     model: &'a dyn StageModel,
 ) -> NetInput<'a> {
     let segments = segs
@@ -73,7 +73,7 @@ pub(crate) fn input_at<'a>(
             entry_at: if matches!(s.entry, Entry::Driver(_)) {
                 drv
             } else {
-                sc_opt::cluster::centroid((0..s.sinks.len()).map(|i| at(k, i)))
+                sc_buffer::cluster::centroid((0..s.sinks.len()).map(|i| at(k, i)))
             },
         })
         .collect();

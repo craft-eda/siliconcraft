@@ -23,6 +23,7 @@
 "sc-grid" = 2
 "sc-ctree" = 2
 "sc-pins" = 2
+"sc-buffer" = 2
 "sc-sat" = 3
 "sc-check" = 3
 "sc-synth" = 3
@@ -63,6 +64,7 @@
 "sc-steiner" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]
 "sc-ctree" = ["sc-kernel"]
+"sc-buffer" = ["sc-steiner"]
 "sc-equiv" = [
   "sc-equiv-aig",
   "sc-equiv-cert",

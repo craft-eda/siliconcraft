@@ -3823,6 +3823,7 @@ dependencies = [
  "sc-alloc-probe",
  "sc-api",
  "sc-bit",
+ "sc-buffer",
  "sc-check",
  "sc-core",
  "sc-ctree",
@@ -3870,6 +3871,16 @@ dependencies = [
  "sc-irtext",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-buffer"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-steiner",
 ]
 
 [[package]]
@@ -4180,6 +4191,7 @@ name = "sc-opt"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-buffer",
  "sc-core",
  "sc-db",
  "sc-steiner",

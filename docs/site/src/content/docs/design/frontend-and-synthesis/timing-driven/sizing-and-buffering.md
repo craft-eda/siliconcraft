@@ -7,7 +7,7 @@ description: Buffer trees for high-fanout nets and the logical repair of design-
 
 ## Decision
 
-`opt.buffer` then `opt.size`, both in the crate `sc-opt` (the command in `sc-app`), both committing once. They run on any netlist with a library and constraints.
+`opt.buffer` then `opt.size`, both in the crate `sc-opt` (the command in `sc-app`), both committing once. They run on any netlist with a library and constraints. The parts that clock tree synthesis shares are in the layer-2 crate `sc-buffer`: the stage model, the terminal and buffer cell records, the clustering of one level, the choice of a buffer, the dynamic program and the sizes of a cell. `sc-opt` keeps the module segments, the tree of a flat net over its segments, the edit API, the self-check and the codes.
 
 ### What makes timing meaningful
 

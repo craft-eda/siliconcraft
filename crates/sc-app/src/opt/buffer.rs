@@ -17,6 +17,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
+use sc_buffer::BuildKnobs;
 use sc_core::geom::Orient;
 use sc_core::id::{LibCellId, ModuleId};
 use sc_db::{LibSet, Snapshot};
@@ -25,9 +26,7 @@ use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE,
 };
-use sc_opt::{
-    BuildKnobs, Hier, Names, OptBufferKnobs, OptKnobs, apply, build_net, usable_buffers, verify,
-};
+use sc_opt::{Hier, Names, OptBufferKnobs, OptKnobs, apply, build_net, usable_buffers, verify};
 use sc_synth::{DontUse, WireTrialKnobs};
 use sc_timing::wire::steiner_knobs;
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};

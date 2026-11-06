@@ -27,7 +27,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_steiner::{Lut, steiner};
 
-use crate::tree::{BufferCell, BuildKnobs, Src, StageModel, StageSink, Term};
+use crate::stage::{BufferCell, BuildKnobs, Src, StageModel, StageSink, Term};
 
 /// The centroid of `points`, in integer arithmetic: the sums are exact in 64 bits and the
 /// division rounds down. Empty gives the origin.

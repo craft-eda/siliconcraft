@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
+use sc_buffer::{BuildKnobs, Sizes};
 use sc_core::geom::Orient;
 use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
 use sc_db::{LibSet, PlacementOverlay};
@@ -30,9 +31,7 @@ use sc_opt::codes::{
     BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
     ROUND_LIMIT,
 };
-use sc_opt::{
-    BufferPlan, BuildKnobs, Entry, Hier, Names, ResizePlan, Sizes, apply, build_net, verify,
-};
+use sc_opt::{BufferPlan, Entry, Hier, Names, ResizePlan, apply, build_net, verify};
 use sc_synth::DontUse;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcRecord, DrcReport};
@@ -681,7 +680,7 @@ pub(super) fn repair(
                 "the design has no library set",
             ));
         };
-        Sizes::new(libs, inp.dont_use)
+        Sizes::new(libs, |n| inp.dont_use.matches(n))
     };
     let mut round = 0_u32;
     loop {

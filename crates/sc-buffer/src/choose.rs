@@ -10,7 +10,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 
 use crate::cluster::Cx;
-use crate::tree::{BufferCell, StageSink};
+use crate::stage::{BufferCell, StageSink};
 
 /// The buffers ordered by area, then cell ID: the order the choice tries them in.
 #[must_use]

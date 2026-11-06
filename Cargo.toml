@@ -12,6 +12,7 @@ default-members = [
   "crates/sc-api",
   "crates/sc-app",
   "crates/sc-bit",
+  "crates/sc-buffer",
   "crates/sc-check",
   "crates/sc-cli",
   "crates/sc-core",

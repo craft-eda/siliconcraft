@@ -41,7 +41,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_steiner::{Lut, steiner};
 
-use crate::tree::{BufferCell, BuildKnobs, DriverIn, StageEst, StageModel, StageSink, Term};
+use crate::stage::{BufferCell, BuildKnobs, DriverIn, StageEst, StageModel, StageSink, Term};
 
 /// The most candidate points inside one edge.
 pub const MAX_PER_EDGE: i64 = 1000;

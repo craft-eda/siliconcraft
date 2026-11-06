@@ -5,15 +5,13 @@
 use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
+use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageEst, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
 use sc_opt::codes::{SKIP_BUFFER_AREA, SKIP_BUFFER_TIMING};
-use sc_opt::{
-    BufferCell, BuildKnobs, DriverIn, Entry, Hier, Link, NetInput, SegError, SegInput, Segments,
-    Src, StageEst, StageModel, StageSink, Term,
-};
+use sc_opt::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
 use sc_timing::codes::PIN_UNPLACED;
 use sc_timing::drc::{NetKind, NetLimits};
 use sc_timing::stage::BufferTiming;
@@ -300,7 +298,7 @@ impl Source<'_> {
                     q_ps: self
                         .slacks
                         .get(pin.vertex as usize)
-                        .map_or(sc_opt::Q_FREE, |s| s.min(sc_opt::Q_FREE)),
+                        .map_or(sc_buffer::Q_FREE, |s| s.min(sc_buffer::Q_FREE)),
                     pts: None,
                 });
             }
@@ -328,7 +326,7 @@ impl Source<'_> {
                 Entry::TopPort(p) => {
                     place("the input port", t.top_port(p, self.at).and_then(|l| l.0))?
                 }
-                _ => sc_opt::cluster::centroid(sinks.iter().map(|s| s.at)),
+                _ => sc_buffer::cluster::centroid(sinks.iter().map(|s| s.at)),
             };
             segments.push(SegInput {
                 module_name: d.name(*d.modules.name.get(seg.module.raw())).to_owned(),

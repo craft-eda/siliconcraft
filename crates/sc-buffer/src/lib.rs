@@ -1,0 +1,20 @@
+//! Buffering shared by the optimiser and clock tree synthesis: the stage model, the buffer cell
+//! record, terminal clustering, the choice of a buffer, the van Ginneken dynamic program and the
+//! sizes of a cell. Plain data and the trait [`StageModel`]; no timer, no design.
+//!
+//! - `stage`: [`StageModel`], [`BufferCell`], [`Term`] and the other plain data of a builder.
+//! - `cluster`: one level of a tree, the order of the terminals and their cut into clusters.
+//! - `choose`: the buffer of a cluster.
+//! - `vg`: the dynamic program ([`vg::Vg`]) for moderate nets and repeater chains.
+//! - `sizes`: [`Sizes`], the strictly larger cells that can stand for a cell.
+
+pub mod choose;
+pub mod cluster;
+pub mod sizes;
+pub mod stage;
+pub mod vg;
+
+pub use sizes::Sizes;
+pub use stage::{
+    BufferCell, BuildKnobs, DriverIn, Q_FREE, Src, StageEst, StageModel, StageSink, Term,
+};

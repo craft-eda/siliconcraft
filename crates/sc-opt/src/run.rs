@@ -54,17 +54,18 @@
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_buffer::choose::{Stage, by_area, largest, pick};
+use sc_buffer::cluster::{Cx, centroid};
+use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
+use sc_buffer::{DriverIn, Q_FREE, Src, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, ModuleId};
 use sc_steiner::Lut;
 
-use crate::choose::{Stage, by_area, largest, pick};
-use crate::cluster::{Cx, centroid};
 use crate::codes::{DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_SINK, NO_PROGRESS, PUNCHED};
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
 use crate::segment::{Entry, Link};
-use crate::tree::{NetBuild, NetInput, Q_FREE, Src, StageSink, Term};
-use crate::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
+use crate::tree::{NetBuild, NetInput};
 
 /// A fixed load on the port-bound net of a segment.
 #[derive(Clone)]
@@ -537,7 +538,7 @@ impl Builder<'_> {
                 trans,
                 cell,
                 out_pin,
-            } => Source::Driver(crate::tree::DriverIn {
+            } => Source::Driver(DriverIn {
                 cell,
                 out_pin,
                 max_trans: trans,

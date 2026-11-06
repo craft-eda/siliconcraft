@@ -992,19 +992,7 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
     })
 }
 
-/// Whether `new` can stand for `old`: same pins, directions, functions and sequential behaviour.
-pub(crate) fn compatible(old: &Master, new: &Master) -> bool {
-    old.pins.len() == new.pins.len()
-        && old.pins.iter().zip(&new.pins).all(|(a, b)| {
-            a.name == b.name
-                && a.direction == b.direction
-                && a.function == b.function
-                && a.three_state == b.three_state
-        })
-        && old.seq == new.seq
-}
-
-/// `compatible` with the reason when it fails.
+/// `sc_buffer::sizes::compatible` with the reason when it fails.
 pub(crate) fn same_cell(label: &str, old: &Master, new: &Master) -> Result<(), Diagnostic> {
     let err = |why: String| {
         fail(
