@@ -973,6 +973,8 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
             let monitored = &mut fds[..count];
             #[cfg(test)]
             shared.polling.store(true, Ordering::Release);
+            #[cfg(test)]
+            shared.polls.fetch_add(1, Ordering::AcqRel);
             let polled = poll(monitored, Some(&timeout));
             #[cfg(test)]
             shared.polling.store(false, Ordering::Release);

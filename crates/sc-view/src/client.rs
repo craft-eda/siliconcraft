@@ -340,6 +340,9 @@ pub(super) struct Shared {
     worker_wake: Option<WorkerWake>,
     #[cfg(test)]
     polling: AtomicBool,
+    /// Idle polls entered by the worker; each one ends a full pass.
+    #[cfg(test)]
+    polls: AtomicU64,
     #[cfg(feature = "review-metrics")]
     review: ReviewAtomic,
     _bookkeeping: Option<crate::cache::Credit>,
@@ -562,6 +565,8 @@ impl Client {
             worker_wake: Some(WorkerWake::new()?),
             #[cfg(test)]
             polling: AtomicBool::new(false),
+            #[cfg(test)]
+            polls: AtomicU64::new(0),
             #[cfg(feature = "review-metrics")]
             review: ReviewAtomic::default(),
             _bookkeeping: Some(bookkeeping),
@@ -2602,6 +2607,8 @@ mod tests {
             worker_wake: None,
             #[cfg(test)]
             polling: AtomicBool::new(false),
+            #[cfg(test)]
+            polls: AtomicU64::new(0),
             #[cfg(feature = "review-metrics")]
             review: ReviewAtomic::default(),
         });
@@ -3998,6 +4005,8 @@ mod worker_tests {
             worker_wake: Some(WorkerWake::new().unwrap()),
             #[cfg(test)]
             polling: AtomicBool::new(false),
+            #[cfg(test)]
+            polls: AtomicU64::new(0),
             #[cfg(feature = "review-metrics")]
             review: ReviewAtomic::default(),
         });
@@ -5376,15 +5385,15 @@ mod worker_tests {
         let limits = Limits {
             requests_per_client: 1,
             refresh_ms: 1,
-            lease_renew_ms: 20,
-            lease_idle_ms: 500,
+            // Renewal is due only when the test makes it due below.
+            lease_renew_ms: 300_000,
+            lease_idle_ms: 600_000,
             ..Limits::default()
         };
         let (mut client, mut peer, done) = start(limits);
         handshake(&mut client, &mut peer);
-        let acquire = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        // Busy only means the worker holds admission for a moment.
+        let acquire = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, acquire.0);
         respond(
             &mut peer,
@@ -5392,7 +5401,7 @@ mod worker_tests {
             &Lease {
                 lease: LeaseId(7),
                 key: key(),
-                idle_ms: 500,
+                idle_ms: 600_000,
             },
         );
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -5404,10 +5413,11 @@ mod worker_tests {
         client.begin_view(Lease {
             lease: LeaseId(7),
             key: key(),
-            idle_ms: 500,
+            idle_ms: 600_000,
         });
-        let query = client
-            .submit(&Request::PropertiesQuery(PropertiesQuery {
+        let query = submit_ready(
+            &mut client,
+            &Request::PropertiesQuery(PropertiesQuery {
                 lease: LeaseId(7),
                 key: key(),
                 object: ObjectId {
@@ -5416,21 +5426,31 @@ mod worker_tests {
                 },
                 limit: 8,
                 cursor: None,
-            }))
-            .unwrap();
+            }),
+        );
         assert_eq!(receive(&mut peer).0, query.0);
-        std::thread::sleep(Duration::from_millis(30));
-        peer.set_read_timeout(Some(Duration::from_millis(10)))
-            .unwrap();
+        // The query holds the single ordinary slot. Make the renewal due now,
+        // then wait for three more worker passes: the second one decides with
+        // the renewal due, and the third starts after its writes went out.
+        client.shared.leases.lock().unwrap().records[0]
+            .as_mut()
+            .unwrap()
+            .next_renew = Instant::now();
+        let passes = client.shared.polls.load(Ordering::Acquire);
+        let guard = Instant::now() + Duration::from_secs(60);
+        while client.shared.polls.load(Ordering::Acquire) < passes + 3 {
+            assert!(Instant::now() < guard, "worker stopped polling");
+            std::thread::yield_now();
+        }
+        peer.set_nonblocking(true).unwrap();
         let mut byte = [0];
         let read = peer.read(&mut byte);
         assert!(
-            read.as_ref().is_err_and(|e| matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            )),
+            read.as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
             "renewal exceeded ordinary capacity: {read:?}"
         );
+        peer.set_nonblocking(false).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         respond(
             &mut peer,
