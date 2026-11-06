@@ -760,6 +760,15 @@ issues = [73]
 
 [[capability]]
 area = "Placement"
+name = "Wire-demand map of a placement"
+need = "A first routability signal on a placed design before a routing estimate exists"
+reference = "gpl RUDY"
+status = "done"
+issues = [991]
+note = "`place.rudy`: RUDY demand per tile on a uniform grid over the die, peak and top-share densities; no capacity or overflow"
+
+[[capability]]
+area = "Placement"
 name = "Region and fence constraints in placement"
 need = "Keep groups inside regions"
 reference = "gpl/dpl regions"

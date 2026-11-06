@@ -12,4 +12,5 @@ mod lg;
 mod mixed;
 mod model;
 mod overlay;
+mod rudy;
 mod wa;

@@ -11,6 +11,8 @@
 //!   fillers, the state the optimiser moves, the start, the schedules and the Nesterov solver.
 //! - [`mixed`]: mixed-size global placement: mGP, macro legalisation by annealing, cGP.
 //! - [`weights`]: the net weights the solver takes.
+//! - [`tiles`]: a uniform tile grid over the die, the grid of the maps of a placed design.
+//! - [`rudy`]: RUDY wire demand per tile and its density statistics.
 //! - [`codes`]: the diagnostic codes (`PLC`).
 //! - [`knobs`]: the knob namespaces: `place.global`, `place.mlg` and `place.dp`.
 //!
@@ -25,6 +27,8 @@ pub mod knobs;
 pub mod lg;
 pub mod mixed;
 pub mod model;
+pub mod rudy;
+pub mod tiles;
 pub mod weights;
 
 /// The fixtures of the integration tests, for tests of private items.

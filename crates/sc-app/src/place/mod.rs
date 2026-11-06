@@ -1,4 +1,4 @@
-//! The placement commands: `place.check`, `place.global`, `place.legalize`,
+//! The placement commands: `place.check`, `place.rudy`, `place.global`, `place.legalize`,
 //! `place.detailed` and `place.trial`.
 
 use crate::registry::Registry;
@@ -7,6 +7,7 @@ mod check;
 mod detailed;
 mod global;
 mod legalize;
+mod rudy;
 mod timing_weights;
 pub mod trial;
 
@@ -15,6 +16,7 @@ pub mod trial;
 pub(crate) fn add_all(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, vec![sc_kernel::backend_knob("place")]);
     check::add(reg);
+    rudy::add(reg);
     global::add(reg);
     legalize::add(reg);
     detailed::add(reg);
