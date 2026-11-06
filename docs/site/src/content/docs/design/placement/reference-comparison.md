@@ -68,8 +68,23 @@ Scored with `bench place-eval` (sky130, serial_link.default, from one `bench cor
 
 Our placer on the ORFS design (its netlist, taps and pins) is 11 % longer than ORFS without repair and 30 % shorter than our flow. It keeps the 446 buffers of our synthesis and has a WNS of -5.6 ns; ORFS without repair has them removed by `remove_buffers`, gets back only the port buffers, and has -28.6 ns.
 
+## Our placement in OpenROAD
+
+OpenROAD reads our placed DEF as legal and leaves it where it is. Input: ibex.minimal, sky130, from `bench corpus pnr --threads 4` (17 372 cells, 200 rows), read with the platform `TECH_LEF` and `SC_LEF` of the ORFS pin. `check_placement -verbose` [@openroad-dpl] reports no violation of any class: site alignment, row orientation, overlap, padding, cells outside rows, power-rail orientation, blockages and fixed cells. `detailed_placement` [@openroad-dpl] in its default mode, with `-incremental` and with `-use_diamond_legalizer` moves no cell and flips none; the wirelength stays at 431 425 319 dbu (OpenROAD `getAvgXY`). Our rows are those of ORFS for the same netlist: site `unithd` with a step of 460 dbu, first row at (5060, 5440) in `N`, then `FS` and `N` alternating. The die differs only by the cell count of the netlist. ORFS also places 3762 fixed tap cells (`2_3_floorplan_tapcell`, see above); `check_placement` does not ask for them, and our flow places none.
+
+Cells move when the placement has to take new cells. OpenROAD `clock_tree_synthesis` with the options of ORFS [@orfs-cts] and the buffers `clkbuf_4`, `clkbuf_8` and `clkbuf_16` puts its buffers on the placement, off the sites; `detailed_placement` (default or `-incremental`) then legalises them:
+
+| Placement | Clock buffers added | Placed cells moved | HPWL before, after (um) |
+| --- | --- | --- | --- |
+| Ours, `place.global.target_density` 1.0 (default) | 321 | 14 408 of 17 372 | 444 081, 573 379 (+29 %) |
+| Ours, `place.global.target_density` 0.6 | 399 | 343 of 17 433 | 1 302 472, 1 303 062 (+0.05 %) |
+| ORFS without repair (`PLACE_DENSITY` 0.60 [@orfs-sky130hd-config]) | 377 | 326 of 17 218 | 446 536, 452 997 (+1.4 %) |
+
+The cause is where the free space is, not a rule. At target density 1.0 [@eplace15, section 7.1, p. A:25] the cells pack into full runs: cut every row into windows of 20 sites, and 45 % of the windows are full and 48 % empty, and 98.5 % of the free sites are in gaps of more than 20 sites. In the ORFS placement 6 % are full and 7 % empty, and 34 % of the free sites are in such gaps. A clock buffer dropped into a full run overlaps its neighbours, and the negotiation legaliser of OpenROAD pushes them through the run: 1179 cells are illegal at its first iteration on ours and 247 on ORFS's, and it needs 612 iterations (53 s) on ours and 2 on ORFS's. At target density 0.6 our free space is spread like ORFS's (7 % of the windows full, 14 % empty) and the clock buffers fit, but our global placement stops at the iteration limit (`PLC0401`, overflow 0.155 after 3000 iterations) with 3 times the wirelength.
+
 ## What would change it
 
 - Netlist edits that dominate the difference, once the placements are scored by timing as well: then the reference turns them off with their documented ORFS variables (`SKIP_REPAIR_TIE_FANOUT`, `SKIP_FLOORPLAN_REPAIR_TIMING`, `DONT_BUFFER_PORTS`), and the page states which. `remove_buffers` has no such variable; it runs whenever global placement is timing-driven.
 - A new OpenROAD pin: the ORFS pin moves to the first master commit whose OpenROAD submodule is not older than it.
 - Our flow placing tap cells or buffering ports: the comparison then includes them on both sides.
+- A target density below 1.0 that converges with the wirelength of 1.0: then the placement leaves room for clock buffers, and the cells that OpenROAD moves after clock tree synthesis are measured again.

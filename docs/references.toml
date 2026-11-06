@@ -1506,7 +1506,7 @@ note = "flow/platforms/sky130hd/fastroute.tcl at commit d4559fcdd0b460bada482e3f
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: platform configuration of sky130hd"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/sky130hd/config.mk"
-note = "flow/platforms/sky130hd/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: MIN_ROUTING_LAYER ?= met1 (line 117), MIN_CLK_ROUTING_LAYER ?= met3 (line 118), MAX_ROUTING_LAYER ?= met5 (line 119)."
+note = "flow/platforms/sky130hd/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: MIN_ROUTING_LAYER ?= met1 (line 117), MIN_CLK_ROUTING_LAYER ?= met3 (line 118), MAX_ROUTING_LAYER ?= met5 (line 119), PLACE_DENSITY ?= 0.60 (line 111)."
 
 [orfs-sky130hd-tracks]
 authors = ["The OpenROAD Project"]
@@ -1567,6 +1567,12 @@ authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: detailed placement script"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/detail_place.tcl"
 note = "flow/scripts/detail_place.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: loads 3_4_place_resized.odb and 2_floorplan.sdc, runs detailed_placement, improve_placement when ENABLE_DPO, optimize_mirroring and check_placement, and writes 3_5_place_dp.odb."
+
+[orfs-cts]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: clock tree synthesis script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/cts.tcl"
+note = "flow/scripts/cts.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: runs clock_tree_synthesis with -sink_clustering_enable and -repair_clock_nets (lines 19 to 36), then legalises with detailed_placement_helper (line 49)."
 
 [orfs-asap7-config]
 authors = ["The OpenROAD Project"]
