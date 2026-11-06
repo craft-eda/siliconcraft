@@ -479,8 +479,10 @@ impl Cx<'_> {
             .map(|(j, &c)| self.sink(c, kid(j)))
             .collect();
         let mut st = Stage::default();
-        let drv = |cell: LibCellId, pin: u16, at: Point| {
-            self.model.estimate_driver(cell, pin, at, &sinks)
+        let mut per = Vec::new();
+        let mut drv = |cell: LibCellId, pin: u16, at: Point| {
+            self.model
+                .estimate_driver_sinks(cell, pin, at, &sinks, &mut per)
         };
         let est = match &v.kind {
             Kind::Root(None) | Kind::Leaf { .. } => return Ok(None),
@@ -498,14 +500,14 @@ impl Cx<'_> {
                     .estimate_sinks(b.cell, b.out_at(c.at), &sinks, in_slew, &mut st.sinks)?
             }
         };
+        if st.sinks.is_empty() {
+            st.sinks = per;
+        }
         if st.sinks.len() != sinks.len() {
-            st.sinks = vec![
-                SinkEst {
-                    wire_ps: 0.0,
-                    slew_ps: est.worst_slew_ps,
-                };
-                sinks.len()
-            ];
+            return Err(Diagnostic::new(
+                INTERNAL,
+                "the stage model gave another number of sinks than the stage has",
+            ));
         }
         st.delay = est.delay_ps;
         st.load = est.load_ff;

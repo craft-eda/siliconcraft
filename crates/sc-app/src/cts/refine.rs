@@ -35,6 +35,7 @@ use sc_kernel::Ctx;
 use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
 use sc_place::{ObjSrc, PlaceModel, Scope};
 use sc_timing::incr::IncrStats;
+use sc_timing::stage::StageWire;
 use sc_timing::{Estimator, Timer, TimingKnobs, VertexId, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -42,9 +43,11 @@ use serde::{Deserialize, Serialize};
 use super::build::{Cells, master_pin, setup};
 use super::cmd::cts_flow;
 
-/// The stage model on the timer: its tables and its wire model.
+/// The stage model on the timer: its tables and its wire model of the clock nets.
 struct Stages<'a> {
     timer: &'a Timer,
+    /// The unit RC of the clock nets per database unit, (0, 0) without a wire model.
+    rc: (f64, f64),
 }
 
 fn sinks_of(sinks: &[StageSink]) -> Vec<sc_timing::stage::StageSink> {
@@ -65,6 +68,18 @@ fn est(e: &sc_timing::stage::StageEst) -> StageEst {
     }
 }
 
+impl Stages<'_> {
+    fn per_sink(v: Vec<(f64, f64)>, out: &mut Vec<SinkEst>) {
+        out.clear();
+        out.extend(v.into_iter().map(|(w, s)| SinkEst {
+            wire_ps: w,
+            slew_ps: s,
+        }));
+    }
+}
+
+/// Every stage of a clock tree is on the unit RC of the clock nets, as the timer times the
+/// nets driven from the clock network.
 impl StageModel for Stages<'_> {
     fn estimate(
         &self,
@@ -73,9 +88,15 @@ impl StageModel for Stages<'_> {
         sinks: &[StageSink],
         in_slew_ps: f64,
     ) -> Result<StageEst, Diagnostic> {
-        let e = self
-            .timer
-            .stage_estimate(cell, at, &sinks_of(sinks), in_slew_ps, false)?;
+        let mut v = Vec::new();
+        let e = self.timer.stage_sinks(
+            cell,
+            at,
+            &sinks_of(sinks),
+            in_slew_ps,
+            StageWire::Clock,
+            &mut v,
+        )?;
         Ok(est(&e))
     }
 
@@ -86,14 +107,20 @@ impl StageModel for Stages<'_> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageEst, Diagnostic> {
-        let e = self
-            .timer
-            .driver_stage_estimate(cell, out_pin, at, &sinks_of(sinks), false)?;
+        let mut v = Vec::new();
+        let e = self.timer.driver_stage_sinks(
+            cell,
+            out_pin,
+            at,
+            &sinks_of(sinks),
+            StageWire::Clock,
+            &mut v,
+        )?;
         Ok(est(&e))
     }
 
     fn wire_rc(&self) -> (f64, f64) {
-        self.timer.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
+        self.rc
     }
 
     fn estimate_sinks(
@@ -105,14 +132,36 @@ impl StageModel for Stages<'_> {
         out: &mut Vec<SinkEst>,
     ) -> Result<StageEst, Diagnostic> {
         let mut v = Vec::new();
-        let e = self
-            .timer
-            .stage_sinks(cell, at, &sinks_of(sinks), in_slew_ps, false, &mut v)?;
-        out.clear();
-        out.extend(v.into_iter().map(|(w, s)| SinkEst {
-            wire_ps: w,
-            slew_ps: s,
-        }));
+        let e = self.timer.stage_sinks(
+            cell,
+            at,
+            &sinks_of(sinks),
+            in_slew_ps,
+            StageWire::Clock,
+            &mut v,
+        )?;
+        Self::per_sink(v, out);
+        Ok(est(&e))
+    }
+
+    fn estimate_driver_sinks(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+        out: &mut Vec<SinkEst>,
+    ) -> Result<StageEst, Diagnostic> {
+        let mut v = Vec::new();
+        let e = self.timer.driver_stage_sinks(
+            cell,
+            out_pin,
+            at,
+            &sinks_of(sinks),
+            StageWire::Clock,
+            &mut v,
+        )?;
+        Self::per_sink(v, out);
         Ok(est(&e))
     }
 }
@@ -577,7 +626,10 @@ impl Moves {
 /// The moves of pass `p` (the repeaters for `None`) over every tree, and for a sizing or
 /// relocation pass the figures the model predicts for them.
 fn propose(r: &Run, s: &State, p: Option<Pass>) -> Result<(Moves, Option<Figures>), Diagnostic> {
-    let model = Stages { timer: &r.timer };
+    let model = Stages {
+        timer: &r.timer,
+        rc: r.timer.wire_rc_of(StageWire::Clock)?.unwrap_or((0.0, 0.0)),
+    };
     let lut = sc_steiner::Lut::load()?;
     let mut sets = Vec::new();
     let mut splits = Vec::new();

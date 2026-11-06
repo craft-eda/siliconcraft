@@ -30,7 +30,7 @@ use crate::wire::{Fallback, NetPin, located_pins};
 
 pub use cache::{NetWire, WireModel};
 pub use estimator::{DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, fingerprint};
-pub use hypo::{HypoPin, hypothetical_net};
+pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_of};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 
 /// What the timer tells the estimator about one net that has a wire model.

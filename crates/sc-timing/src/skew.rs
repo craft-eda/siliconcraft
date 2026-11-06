@@ -94,11 +94,11 @@ impl SinkLatency {
 }
 
 /// The propagated clock at one pin of the clock network, merged over its clocks and
-/// polarities.
+/// polarities (`Timer::clock_pin_times`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PinClockTimes {
-    /// The network latency `[el][edge at the pin]` in ps: the earliest early and the latest
-    /// late value.
+    /// The latency, source plus network, `[el][edge at the pin]` in ps: the earliest early
+    /// and the latest late value; NaN for an edge no entry has a value for.
     pub latency: [[f64; 2]; 2],
     /// The slew `[el][edge at the pin]` in ps, merged the same way.
     pub slew: [[f64; 2]; 2],
@@ -307,13 +307,18 @@ impl Timer {
         })
     }
 
-    /// The propagated network latency and slew at each pin of `pins` (any pin of the clock
-    /// network: a buffer input or output, a clock pin), in the order of `pins`: per analysis
-    /// kind and edge at the pin, the latest late value and the earliest early value over the
-    /// propagated entries of the pin (clocks and polarities). `None` for a pin that no
-    /// propagated clock reaches. The edges a register or latch is clocked at come from the
-    /// clock-to-output arcs of the pin. The timer is brought up to date as far as arrivals go
-    /// (`Timer::forward_ready`); the reads are one binary search per pin.
+    /// The propagated clock at each pin of `pins` (any pin of the clock network: a buffer
+    /// input or output, a clock pin), in the order of `pins`. The latency of an entry (a clock
+    /// and polarity at the pin) is its source latency plus its network latency, as
+    /// `clock_latency` gives it: a generated clock counts from the master's source, the delay
+    /// of the master to its source pins included, so the entries of different clocks have one
+    /// reference. Per analysis kind and edge at the pin the latest late and the earliest early
+    /// value over the propagated entries is taken; the slews merge the same way. An entry
+    /// without a value at an edge leaves that edge out, and an edge no entry has a value for
+    /// is NaN. `None` for a pin with no propagated entry that has a value. The edges a register
+    /// or latch is clocked at come from the clock-to-output arcs of the pin. The timer is
+    /// brought up to date as far as arrivals go (`Timer::forward_ready`); the pins are read in
+    /// parallel, one binary search each.
     ///
     /// # Errors
     /// The errors of the update; `KRN0002` or `KRN0003` from the job.
@@ -325,43 +330,49 @@ impl Timer {
         self.forward_ready(job)?;
         job.charge(pins.len() as u64)?;
         let cv = self.clocks();
-        Ok(pins
-            .iter()
-            .map(|&v| {
-                if cv.ct.lat.is_empty() {
-                    return None;
+        try_map(pins, |_, &v| {
+            if cv.ct.lat.is_empty() {
+                return Ok(None);
+            }
+            let r = &cv.clk.reach;
+            let lo = r.partition_point(|p| p.0 < v);
+            let hi = r.partition_point(|p| p.0 <= v);
+            let (e, l) = (El::Early.idx(), El::Late.idx());
+            let mut lat = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+            let mut slew = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+            let mut any = false;
+            for (i, &(_, clock, pol)) in r.iter().enumerate().take(hi).skip(lo) {
+                let (nl, sl) = (&cv.ct.lat[i], &cv.ct.slew[i]);
+                // Only propagated entries with a value, as `ClockView::member_slew`.
+                if !cv.ct.prop[i] || nl.iter().flatten().all(|x| x.is_nan()) {
+                    continue;
                 }
-                let r = &cv.clk.reach;
-                let lo = r.partition_point(|p| p.0 < v);
-                let hi = r.partition_point(|p| p.0 <= v);
-                let mut out: Option<PinClockTimes> = None;
-                for i in lo..hi {
-                    if !cv.ct.prop[i] {
-                        continue;
-                    }
-                    let (lat, slew) = (&cv.ct.lat[i], &cv.ct.slew[i]);
-                    let o = out.get_or_insert_with(|| {
-                        let mut active = [false; 2];
-                        for (rf, _) in self.is_launch_pin(v).unwrap_or_default() {
-                            active[rf.idx()] = true;
-                        }
-                        PinClockTimes {
-                            latency: [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-                            slew: [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-                            active,
-                        }
-                    });
-                    for rf in Rf::ALL {
-                        let (e, l) = (El::Early.idx(), El::Late.idx());
-                        o.latency[e][rf.idx()] = o.latency[e][rf.idx()].min(lat[e][rf.idx()]);
-                        o.latency[l][rf.idx()] = o.latency[l][rf.idx()].max(lat[l][rf.idx()]);
-                        o.slew[e][rf.idx()] = o.slew[e][rf.idx()].min(slew[e][rf.idx()]);
-                        o.slew[l][rf.idx()] = o.slew[l][rf.idx()].max(slew[l][rf.idx()]);
-                    }
+                any = true;
+                for rf in Rf::ALL {
+                    let edge = if pol == Rf::Rise { rf } else { rf.flip() };
+                    let k = rf.idx();
+                    let src = |el: El| cv.source_latency(clock, edge, el);
+                    // `f64::min` and `max` leave out a NaN: an edge without a value.
+                    lat[e][k] = lat[e][k].min(src(El::Early) + nl[e][k]);
+                    lat[l][k] = lat[l][k].max(src(El::Late) + nl[l][k]);
+                    slew[e][k] = slew[e][k].min(sl[e][k]);
+                    slew[l][k] = slew[l][k].max(sl[l][k]);
                 }
-                out.filter(|o| o.latency.iter().flatten().all(|x| x.is_finite()))
-            })
-            .collect())
+            }
+            if !any {
+                return Ok(None);
+            }
+            let fin = |x: f64| if x.is_finite() { x } else { f64::NAN };
+            let mut active = [false; 2];
+            for (rf, _) in self.is_launch_pin(v).unwrap_or_default() {
+                active[rf.idx()] = true;
+            }
+            Ok(Some(PinClockTimes {
+                latency: lat.map(|x| x.map(fin)),
+                slew: slew.map(|x| x.map(fin)),
+                active,
+            }))
+        })
     }
 
     /// The global skew and the worst launch and capture pair of every clock, in clock order

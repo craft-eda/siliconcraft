@@ -33,6 +33,22 @@ pub fn hypothetical_net(
     drv: &HypoPin,
     sinks: &[HypoPin],
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    hypothetical_net_of(env, false, name, drv, sinks)
+}
+
+/// [`hypothetical_net`] on the unit RC of the clock nets (`clock`) or of the signal nets.
+///
+/// # Errors
+/// `TIM0401` when a pin has no location; `TIM0403` or `TIM0408` when the clock unit RC is in
+/// use and its layers cannot give one.
+pub fn hypothetical_net_of(
+    env: &ParaEnv<'_>,
+    clock: bool,
+    name: &str,
+    drv: &HypoPin,
+    sinks: &[HypoPin],
+) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
+    let unit = env.unit_of(clock)?;
     let pins: Vec<NetPin> = std::iter::once(drv)
         .chain(sinks)
         .map(|p| NetPin {
@@ -44,5 +60,5 @@ pub fn hypothetical_net(
     let located: Vec<(Point, u32)> = located_pins(name, &pins)?;
     let tree = steiner(&located, &env.knobs, env.lut);
     let caps = Rf::ALL.map(|rf| sinks.iter().map(|s| s.cap[rf.idx()]).collect());
-    Ok(wire_of_tree(env, env.unit, &tree, &caps))
+    Ok(wire_of_tree(env, unit, &tree, &caps))
 }

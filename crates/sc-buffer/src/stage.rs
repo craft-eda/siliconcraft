@@ -62,8 +62,10 @@ pub trait StageModel: Sync {
     fn wire_rc(&self) -> (f64, f64);
 
     /// [`StageModel::estimate`] that also gives, in `out`, the wire delay from the buffer
-    /// output and the slew at each sink, in the order of `sinks`. The default gives every sink
-    /// a wire delay of 0 and the worst slew of the stage: a model without a wire.
+    /// output and the slew at each sink, in the order of `sinks`. The default is
+    /// [`straight_sinks`]: the Elmore delay of a straight wire of [`StageModel::wire_rc`] to
+    /// each sink and the worst slew of the stage, a bound; a model with a wire of its own gives
+    /// its own.
     ///
     /// # Errors
     /// As [`StageModel::estimate`].
@@ -76,16 +78,54 @@ pub trait StageModel: Sync {
         out: &mut Vec<SinkEst>,
     ) -> Result<StageEst, Diagnostic> {
         let e = self.estimate(cell, at, sinks, in_slew_ps)?;
-        out.clear();
-        out.resize(
-            sinks.len(),
-            SinkEst {
-                wire_ps: 0.0,
-                slew_ps: e.worst_slew_ps,
-            },
-        );
+        straight_sinks(self.wire_rc(), at, sinks, e.worst_slew_ps, out);
         Ok(e)
     }
+
+    /// [`StageModel::estimate_driver`] with the wire delay and slew at each sink, as
+    /// [`StageModel::estimate_sinks`] (the same default).
+    ///
+    /// # Errors
+    /// As [`StageModel::estimate_driver`].
+    fn estimate_driver_sinks(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+        out: &mut Vec<SinkEst>,
+    ) -> Result<StageEst, Diagnostic> {
+        let e = self.estimate_driver(cell, out_pin, at, sinks)?;
+        straight_sinks(self.wire_rc(), at, sinks, e.worst_slew_ps, out);
+        Ok(e)
+    }
+}
+
+/// The default per-sink estimate of a stage at `at`: per sink the Elmore delay
+/// `r l (c l / 2 + C)` of a straight wire of the unit RC `rc` (kOhm and fF per database unit)
+/// over the rectilinear distance `l` into the sink's capacitance `C` \[@elmore48\], and the
+/// slew `worst_slew_ps` of the stage. With `rc` (0, 0), a lumped model, every wire delay is 0.
+pub fn straight_sinks(
+    rc: (f64, f64),
+    at: Point,
+    sinks: &[StageSink],
+    worst_slew_ps: f64,
+    out: &mut Vec<SinkEst>,
+) {
+    let (r, c) = rc;
+    out.clear();
+    out.extend(sinks.iter().map(|s| {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a distance in DBU is far below 2^52"
+        )]
+        let l = ((i64::from(s.at.x) - i64::from(at.x)).abs()
+            + (i64::from(s.at.y) - i64::from(at.y)).abs()) as f64;
+        SinkEst {
+            wire_ps: r * l * (c * l / 2.0 + s.cap_ff),
+            slew_ps: worst_slew_ps,
+        }
+    }));
 }
 
 /// One sink of a stage as [`StageModel::estimate_sinks`] gives it.

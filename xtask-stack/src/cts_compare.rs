@@ -51,13 +51,6 @@ pub(crate) const SKY130_CELLS: [&str; 3] = [
 /// cells (1.5 ns) is far above what a clock net should see.
 pub(crate) const SKY130_MAX_SLEW_PS: f64 = 400.0;
 
-/// The skew bound of our refinement in ps for sky130 (`cts.refine.max_skew_ps`): measured on
-/// the corpus Ibex (the design page `design/cts/refinement-and-useful-skew`): the reference tree
-/// has 143 ps of global skew under our timer and 138 ps under the external timer, which gives
-/// our refined trees 30 to 55 ps more than our timer does; with 120 ps the external timer gave
-/// 143 ps, with 140 ps 162 ps.
-pub(crate) const SKY130_MAX_SKEW_PS: f64 = 120.0;
-
 /// The command line.
 pub struct Options {
     pub defs: Vec<String>,
@@ -182,7 +175,6 @@ fn knobs_text(w: &crate::place_eval::WireRc, set: &[String]) -> Result<String> {
     let cells: Vec<String> = SKY130_CELLS.iter().map(|c| format!("\"{c}\"")).collect();
     let _ = writeln!(t, "\"cts.cells\" = [{}]", cells.join(", "));
     let _ = writeln!(t, "\"cts.max_slew_ps\" = {SKY130_MAX_SLEW_PS:?}");
-    let _ = writeln!(t, "\"cts.refine.max_skew_ps\" = {SKY130_MAX_SKEW_PS:?}");
     let _ = writeln!(t, "\"timing.delay_calc\" = \"correlate\"");
     let _ = writeln!(
         t,
@@ -692,7 +684,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let work_root = root.join("out/cts-compare").join(&stamp);
     let load_start = crate::pulp::load_average();
     println!(
-        "inputs: sdc {}; threads {threads}; cells {}; slew limit {SKY130_MAX_SLEW_PS} ps; skew bound {SKY130_MAX_SKEW_PS} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; refine {}; load average {load_start}",
+        "inputs: sdc {}; threads {threads}; cells {}; slew limit {SKY130_MAX_SLEW_PS} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; refine {}; load average {load_start}",
         sdc.display(),
         SKY130_CELLS.join(" "),
         wire.clock.resistance_kohm_per_um,
@@ -924,7 +916,6 @@ mod tests {
         assert!(t.contains("\"cts.builder\" = \"greedy_dme\"\n"), "{t}");
         assert!(t.contains("\"cts.max_detour_um\" = 0\n"), "{t}");
         assert!(t.contains("\"cts.max_slew_ps\" = 400.0\n"), "{t}");
-        assert!(t.contains("\"cts.refine.max_skew_ps\" = 120.0\n"), "{t}");
         assert!(knobs_text(&w, &["nonsense".to_owned()]).is_err());
     }
 }

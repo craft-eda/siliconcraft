@@ -15,6 +15,7 @@ use sc_app::sink::{MemorySink, Sink};
 use sc_app::{BuildId, Registry};
 use sc_ctree::{ClockTreeRecord, Obj, Role};
 use sc_db::Design;
+use sc_timing::stage::StageWire;
 
 use crate::timing_driven::generated;
 
@@ -375,13 +376,14 @@ fn refine_of_a_dropped_record_changes_nothing() {
 
 /// The stage of a built clock buffer per sink, on the Steiner wire model of the placed design:
 /// the same load, delay and worst slew as the stage estimate; each sink has a wire delay, the
-/// farthest sink the largest, and a slew between the buffer's output slew and the worst; with
-/// a lumped stage every sink has no wire delay and the output slew.
+/// farthest sink the largest, and the worst slew at the farthest; with a lumped stage every
+/// sink has no wire delay and the output slew; the clock wire is the unit RC of the clock nets.
 #[test]
 #[allow(
     clippy::many_single_char_names,
     clippy::float_cmp,
-    reason = "short names of the design, timer and nodes; a lumped wire delay is exactly 0"
+    clippy::too_many_lines,
+    reason = "short names of the design, timer and nodes; exact slews and lumped wires; one flow"
 )]
 fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
     let dir = tempfile::tempdir().unwrap();
@@ -396,7 +398,15 @@ fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
     let rec = ClockTreeRecord::of(d).unwrap();
     let mut tk = sc_timing::TimingKnobs::default();
     "steiner".clone_into(&mut tk.wire);
-    let wk = sc_timing::WireKnobs::default();
+    // The clock nets on a wire of ten times the resistance and twice the capacitance of the
+    // signal wire, per um.
+    let wk = sc_timing::WireKnobs {
+        signal_r_kohm_per_um: 0.001,
+        signal_c_ff_per_um: 0.2,
+        clock_r_kohm_per_um: 0.01,
+        clock_c_ff_per_um: 0.4,
+        ..sc_timing::WireKnobs::default()
+    };
     let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
     let mut para = sc_timing::Estimator::new();
     let job = sc_kernel::Job::new(None);
@@ -454,7 +464,7 @@ fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
         .collect();
     let mut per = Vec::new();
     let e = t
-        .stage_sinks(cell, out, &sinks, 80.0, false, &mut per)
+        .stage_sinks(cell, out, &sinks, 80.0, StageWire::Signal, &mut per)
         .unwrap();
     assert_eq!(e, t.stage_estimate(cell, out, &sinks, 80.0, false).unwrap());
     assert_eq!(per.len(), sinks.len());
@@ -467,19 +477,39 @@ fn stage_sinks_add_the_wire_of_each_sink_to_the_stage_estimate() {
     assert!(per.iter().all(|x| x.0 > 0.0), "{per:?}");
     assert!(per[far].0 > per[near].0, "{per:?}");
     assert!(per[far].1 > per[near].1, "{per:?}");
-    assert!(per.iter().all(|x| x.1 <= e.worst_slew_ps), "{per:?}");
+    // The worst slew of the stage is that of a sink: the slews only grow along the wire.
     let max = per.iter().map(|x| x.1).fold(0.0, f64::max);
-    assert!(
-        (max - e.worst_slew_ps).abs() < 1e-9 || max < e.worst_slew_ps,
-        "{per:?}"
-    );
+    assert_eq!(max, e.worst_slew_ps, "{per:?}");
+    // The lumped stage: no wire delay, and every sink has the output slew, the worst.
     let mut lumped = Vec::new();
     let l = t
-        .stage_sinks(cell, out, &sinks, 80.0, true, &mut lumped)
+        .stage_sinks(cell, out, &sinks, 80.0, StageWire::Lumped, &mut lumped)
         .unwrap();
     assert!(
-        lumped
-            .iter()
-            .all(|x| x.0 == 0.0 && x.1 > 0.0 && x.1 <= l.worst_slew_ps)
+        lumped.iter().all(|x| x.0 == 0.0 && x.1 == l.worst_slew_ps),
+        "{lumped:?}"
     );
+    // The clock wire is the one of the clock nets: more delay at every sink and more load,
+    // and the unit RC per database unit of the knobs.
+    let mut clock = Vec::new();
+    let c = t
+        .stage_sinks(cell, out, &sinks, 80.0, StageWire::Clock, &mut clock)
+        .unwrap();
+    assert!(c.load_ff > e.load_ff, "{c:?} {e:?}");
+    assert!(clock.iter().zip(&per).all(|(a, b)| a.0 > b.0), "{clock:?}");
+    let dbu = t.dbu_per_um().unwrap();
+    let (r, cap) = t.wire_rc_of(StageWire::Clock).unwrap().unwrap();
+    assert!((r * dbu - 0.01).abs() < 1e-12 && (cap * dbu - 0.4).abs() < 1e-12);
+    let (r, cap) = t.wire_rc_of(StageWire::Signal).unwrap().unwrap();
+    assert!((r * dbu - 0.001).abs() < 1e-12 && (cap * dbu - 0.2).abs() < 1e-12);
+    assert_eq!(t.wire_rc_of(StageWire::Lumped).unwrap(), None);
+    // The stage of the cell as a driver has the same wire.
+    let mut drv = Vec::new();
+    let out_pin = t.buffer_timing(cell).unwrap().out_pin;
+    let de = t
+        .driver_stage_sinks(cell, out_pin, out, &sinks, StageWire::Clock, &mut drv)
+        .unwrap();
+    assert_eq!(de.load_ff, c.load_ff);
+    assert_eq!(drv.len(), sinks.len());
+    assert!(drv.iter().zip(&clock).all(|(a, b)| a.0 == b.0), "{drv:?}");
 }

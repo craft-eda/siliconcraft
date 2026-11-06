@@ -672,6 +672,97 @@ fn the_clock_at_a_pin_of_the_network_gives_the_hand_values() {
     assert_eq!(got[2], None);
 }
 
+/// [`divider`] with an OR gate that joins the master clock and the divided one ahead of a
+/// second register: `u_m/Y` carries `clk` and `div`.
+fn divider_mux() -> sc_db::Snapshot {
+    design(
+        &[
+            ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+            ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+            (
+                "u_div",
+                "DFF",
+                &[("CK", "n2"), ("D", "n_din"), ("Q", "n_div")],
+            ),
+            ("u_m", "OR2", &[("A", "n2"), ("B", "n_div"), ("Y", "n_m")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_m"), ("D", "n_din"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+/// The latest late and earliest early latency of every entry `clock_latency` gives at `pin`
+/// (source plus network), the entries that `keep` admits, `[el][rf]`.
+fn merged_latency(
+    sinks: &[crate::skew::SinkLatency],
+    pin: crate::types::VertexId,
+    keep: impl Fn(&crate::skew::SinkLatency) -> bool,
+) -> [[f64; 2]; 2] {
+    let mut out = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    for s in sinks.iter().filter(|s| s.pin == pin && keep(s)) {
+        for rf in Rf::ALL {
+            let e = &mut out[El::Early.idx()][rf.idx()];
+            *e = e.min(s.latency(El::Early, rf));
+            let l = &mut out[El::Late.idx()][rf.idx()];
+            *l = l.max(s.latency(El::Late, rf));
+        }
+    }
+    out
+}
+
+/// At a pin that two clocks reach, a generated clock and its master, the merged latency counts
+/// each entry from the master's source (the divided clock carries the delay of the master to
+/// its source pin), as `clock_latency` gives it; the divided clock is the later one there. An
+/// entry that is not propagated is left out.
+#[test]
+fn the_clock_at_a_pin_of_two_clocks_counts_both_from_the_master_source() {
+    let job = sc_kernel::Job::new(None);
+    let div = "create_generated_clock -name div -source [get_pins u_div/CK] -divide_by 2 \
+               [get_pins u_div/Q]\n";
+    let (mut t, _) = timer(
+        &divider_mux(),
+        &format!("{HEAD}{CLK_SLEW}{div}set_propagated_clock [get_clocks {{clk div}}]\n"),
+    );
+    let ff = at(&mut t, "u_ff/CK");
+    let sinks = t.clock_latency(&job).unwrap();
+    let both = sinks.iter().filter(|s| s.pin == ff).count();
+    assert!(both >= 2, "{sinks:?}");
+    let want = merged_latency(&sinks, ff, |s| s.propagated);
+    let got = t.clock_pin_times(&[ff], &job).unwrap()[0].unwrap();
+    close2(got.latency[El::Late.idx()], want[El::Late.idx()]);
+    close2(got.latency[El::Early.idx()], want[El::Early.idx()]);
+    // The divided clock is the later entry and the master the earlier one, so the merge reads
+    // both: the late value above the master's, the early one below the divided clock's.
+    let master = merged_latency(&sinks, ff, |s| t.clock_name(s.clock) == "clk");
+    let divided = merged_latency(&sinks, ff, |s| t.clock_name(s.clock) == "div");
+    let r = Rf::Rise.idx();
+    assert!(divided[El::Late.idx()][r] > master[El::Late.idx()][r] + 1.0);
+    assert!(got.latency[El::Late.idx()][r] > master[El::Late.idx()][r] + 1.0);
+    assert!(got.latency[El::Early.idx()][r] < divided[El::Early.idx()][r] - 1.0);
+    // Only the master propagated: the divided clock's entry is ideal and left out.
+    let (mut i, _) = timer(
+        &divider_mux(),
+        &format!("{HEAD}{CLK_SLEW}{div}set_propagated_clock [get_clocks clk]\n"),
+    );
+    let ff = at(&mut i, "u_ff/CK");
+    let sinks = i.clock_latency(&job).unwrap();
+    let want = merged_latency(&sinks, ff, |s| s.propagated);
+    let got = i.clock_pin_times(&[ff], &job).unwrap()[0].unwrap();
+    close2(got.latency[El::Late.idx()], want[El::Late.idx()]);
+    close2(got.latency[El::Early.idx()], want[El::Early.idx()]);
+    // The source pin of the divided clock carries only its ideal entry: no propagated clock.
+    let q = at(&mut i, "u_div/Q");
+    assert_eq!(i.clock_pin_times(&[q], &job).unwrap()[0], None);
+}
+
 /// The skew query of an ideal clock reads the latencies of the constraints.
 #[test]
 fn the_skew_of_an_ideal_clock_reads_the_constraints() {
