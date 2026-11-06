@@ -568,14 +568,18 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        // The pin layers of the reference platform: `IO_PLACER_H = met3`, `IO_PLACER_V = met2`.
+        // The reference layers (`IO_PLACER_H = met3`, `IO_PLACER_V = met2`) and met4, free of the
+        // power grid at the die edge.
         assert_eq!(c.site.as_str(), "unithd");
         assert_eq!(
             (
                 c.io_layers.horizontal.as_slice(),
                 c.io_layers.vertical.as_slice()
             ),
-            (&["met3".to_owned()][..], &["met2".to_owned()][..])
+            (
+                &["met3".to_owned()][..],
+                &["met2".to_owned(), "met4".to_owned()][..]
+            )
         );
         assert_eq!(c.buffers.len(), 7);
         let sets = c.sets().unwrap();
@@ -585,7 +589,7 @@ mod tests {
         );
         assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
         assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
-        assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2"]"#);
+        assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2","met4"]"#);
         // The tech LEF gives the RC of every routing layer: no range, every layer in use.
         assert_eq!(c.signal_layer_range, Vec::<String>::new());
         assert_eq!(sets.len(), 8, "{sets:?}");
@@ -643,14 +647,18 @@ mod tests {
             IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
         )
         .unwrap();
-        // The pin layers of the reference platform: `IO_PLACER_H = M4`, `IO_PLACER_V = M5`.
+        // The reference layers (`IO_PLACER_H = M4`, `IO_PLACER_V = M5`) and M7, free of the
+        // power grid at the die edge.
         assert_eq!(c.site.as_str(), "asap7sc7p5t");
         assert_eq!(
             (
                 c.io_layers.horizontal.as_slice(),
                 c.io_layers.vertical.as_slice()
             ),
-            (&["M4".to_owned()][..], &["M5".to_owned()][..])
+            (
+                &["M4".to_owned()][..],
+                &["M5".to_owned(), "M7".to_owned()][..]
+            )
         );
         assert!(
             c.buffers
