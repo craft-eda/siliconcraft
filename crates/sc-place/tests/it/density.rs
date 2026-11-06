@@ -492,18 +492,30 @@ fn smoothing_keeps_area() {
     assert!((sum * 4.0 - 0.5625).abs() < 1e-8, "{sum}");
 }
 
+/// `(bins, blocks, overflow)` of `d`.
+fn parts(d: &Density) -> (f64, f64, f64) {
+    let (a, b) = d.overflow_parts();
+    (a, b, d.overflow())
+}
+
 #[test]
 fn overflow_hand_value() {
     // 8 by 8 core, four cells of 2 by 2, rho_t 0.5: A_fc = 32 - 16 = 16, four fillers, 8
-    // objects, 4 by 4 bins of 2 by 2 (area 4).
+    // objects, 4 by 4 bins of 2 by 2 (area 4). Rows of height 2: one row per block
+    // (`overflow_bin_rows` 1), so a block is one bin and the second sum is Eq. 37 at rho_t.
     let m = build(&same(4, 2, 2), &[], &rows(4, 2, 8));
-    let k = knobs(0.5);
+    let k = GlobalKnobs {
+        overflow_bin_rows: 1,
+        ..knobs(0.5)
+    };
     let p = plan(&m, &k).unwrap();
     assert_eq!(p.count, 4);
     let mut d = Density::new(&m, &p, &k).unwrap();
     assert_eq!(d.bins(), 4);
+    assert_eq!(d.overflow_blocks(), (1, 1));
     let mut st = GpState::new(&m, 4);
-    // All four cells in bin (0, 0): density 4; excess (4 - 0.5) * 4 = 14 over movable area 16.
+    // All four cells in bin (0, 0): density 4. Capacity 1: excess (4 - 1) * 4 = 12; capacity
+    // 0.5: (4 - 0.5) * 4 = 14; over the movable area 16.
     for i in 0..4 {
         put(&m, &mut st, &format!("c{i}"), 0.0, 0.0);
     }
@@ -512,9 +524,12 @@ fn overflow_hand_value() {
         st.y[f] = 6.0;
     }
     d.charge(&m, &st).unwrap();
-    assert!((d.overflow() - 0.875).abs() < 1e-8, "{}", d.overflow());
+    let (a, b, t) = parts(&d);
+    assert!((a - 0.75).abs() < 1e-8, "{a}");
+    assert!((b - 0.875).abs() < 1e-8, "{b}");
+    assert_eq!(t, b);
     // One cell in each of four bins, the fillers stacked in one: density 1 in the cell bins,
-    // excess 0.5 * 4 each, 8 over 16. The fillers do not count.
+    // no bin over 1, excess 0.5 * 4 each at rho_t, 8 over 16. The fillers do not count.
     for i in 0..4 {
         put(
             &m,
@@ -525,7 +540,127 @@ fn overflow_hand_value() {
         );
     }
     d.charge(&m, &st).unwrap();
-    assert!((d.overflow() - 0.5).abs() < 1e-8, "{}", d.overflow());
+    let (a, b, t) = parts(&d);
+    assert_eq!(a, 0.0);
+    assert!((b - 0.5).abs() < 1e-8, "{b}");
+    assert_eq!(t, b);
+    // With blocks of ten rows (the default) the whole core is one block, at 16 / 64 = 0.25 of
+    // the target 0.5: only the bins count, and the stacked cells give 0.75.
+    let k = knobs(0.5);
+    let mut d = Density::new(&m, &p, &k).unwrap();
+    assert_eq!(d.overflow_blocks(), (4, 4));
+    for i in 0..4 {
+        put(&m, &mut st, &format!("c{i}"), 0.0, 0.0);
+    }
+    d.charge(&m, &st).unwrap();
+    let (a, b, t) = parts(&d);
+    assert!((a - 0.75).abs() < 1e-8, "{a}");
+    assert_eq!(b, 0.0);
+    assert_eq!(t, a);
+}
+
+#[test]
+fn spread_cells_reach_a_target_below_one() {
+    // 16 by 16 core, rows of height 2, 8 by 8 bins of 2 by 2, rho_t 0.5. 32 cells of 2 by 2 on a
+    // checkerboard of the bins: a legal placement at the target. Every bin is at density 1 or
+    // 0, so Eq. 37 at rho_t on the bins is (1 - 0.5) * 4 * 32 / 128 = 0.5 whatever the
+    // placement, and the stop 0.1 is never reached. With blocks of two rows (2 by 2 bins) each
+    // block holds two cells, at density 0.5: the overflow is 0.
+    let m = build(&same(32, 2, 2), &[], &rows(8, 2, 16));
+    let k = GlobalKnobs {
+        overflow_bin_rows: 2,
+        ..knobs(0.5)
+    };
+    let p = plan(&m, &k).unwrap();
+    let mut d = Density::with_bins(&m, &p, &k, 8).unwrap();
+    assert_eq!(d.overflow_blocks(), (2, 2));
+    let mut st = GpState::new(&m, p.count);
+    let mut c = 0;
+    for ix in 0..8 {
+        for iy in 0..8 {
+            if (ix + iy) % 2 == 0 {
+                put(
+                    &m,
+                    &mut st,
+                    &format!("c{c}"),
+                    f64::from(ix * 2),
+                    f64::from(iy * 2),
+                );
+                c += 1;
+            }
+        }
+    }
+    assert_eq!(c, 32);
+    d.charge(&m, &st).unwrap();
+    assert_eq!(parts(&d), (0.0, 0.0, 0.0));
+    let one_row = GlobalKnobs {
+        overflow_bin_rows: 1,
+        ..k
+    };
+    let mut d = Density::with_bins(&m, &p, &one_row, 8).unwrap();
+    d.charge(&m, &st).unwrap();
+    let (a, b, _) = parts(&d);
+    assert_eq!(a, 0.0);
+    assert!((b - 0.5).abs() < 1e-8, "{b}");
+    // c1 moved onto c0 in bin (0, 0): that bin is at 2, excess (2 - 1) * 4 = 4; its block
+    // holds three cells, 12 of 16, excess (0.75 - 0.5) * 16 = 4; over 128.
+    let mut d = Density::with_bins(&m, &p, &k, 8).unwrap();
+    put(&m, &mut st, "c1", 0.0, 0.0);
+    d.charge(&m, &st).unwrap();
+    let (a, b, _) = parts(&d);
+    assert!((a - 4.0 / 128.0).abs() < 1e-8, "{a}");
+    assert!((b - 4.0 / 128.0).abs() < 1e-8, "{b}");
+    // And c3 onto it as well: the bin at 3, excess 8; the block at 1, excess 8.
+    put(&m, &mut st, "c3", 0.0, 0.0);
+    let mut d = Density::with_bins(&m, &p, &k, 8).unwrap();
+    d.charge(&m, &st).unwrap();
+    let (a, b, _) = parts(&d);
+    assert!((a - 8.0 / 128.0).abs() < 1e-8, "{a}");
+    assert!((b - 8.0 / 128.0).abs() < 1e-8, "{b}");
+}
+
+#[test]
+fn overflow_at_target_one_is_eq37_on_the_bins() {
+    // At rho_t 1 a block's excess is never above the sum of its bins' excesses, so the overflow
+    // is the first sum, bit for bit, for any placement and any block size.
+    let m = build(&same(300, 3, 2), &[], &rows(30, 2, 60));
+    let p = plan(&m, &knobs(1.0)).unwrap();
+    let mut rng = Rng::new(5, "t", TaskKey(0));
+    for rows in [1, 2, 3, 10] {
+        let k = GlobalKnobs {
+            overflow_bin_rows: rows,
+            ..knobs(1.0)
+        };
+        let mut d = Density::with_bins(&m, &p, &k, 32).unwrap();
+        let mut st = GpState::new(&m, p.count);
+        for spread in [5.0, 20.0, 57.0] {
+            for i in st.movable.clone() {
+                st.x[i] = rng.next_f64() * spread;
+                st.y[i] = rng.next_f64() * spread;
+            }
+            d.charge(&m, &st).unwrap();
+            let (a, b, t) = parts(&d);
+            assert!(b <= a, "{rows} {spread}: {b} > {a}");
+            assert_eq!(t.to_bits(), a.to_bits(), "{rows} {spread}");
+            assert!(a > 0.0, "{rows} {spread}");
+        }
+    }
+}
+
+#[test]
+fn overflow_blocks_span_the_rows() {
+    // 40 by 40 core of rows of height 4: 64 bins of 0.625. Ten rows are 40: 64 bins, all of
+    // them (one block). Three rows are 12: 19.2 bins, 20. One row: 6.4 bins, 7.
+    let m = build(&same(4, 2, 4), &[], &rows(10, 4, 40));
+    let p = plan(&m, &knobs(1.0)).unwrap();
+    for (r, want) in [(10, 64), (3, 20), (1, 7), (100, 64)] {
+        let k = GlobalKnobs {
+            overflow_bin_rows: r,
+            ..knobs(1.0)
+        };
+        let d = Density::with_bins(&m, &p, &k, 64).unwrap();
+        assert_eq!(d.overflow_blocks(), (want, want), "{r}");
+    }
 }
 
 #[test]
@@ -624,6 +759,17 @@ fn bad_knobs_are_named_errors() {
             assert!(e.message.contains("bins_max"), "{}", e.message);
             assert!(e.message.contains(&bad.to_string()), "{}", e.message);
         }
+    }
+    let k = GlobalKnobs {
+        overflow_bin_rows: 0,
+        ..GlobalKnobs::default()
+    };
+    for e in [
+        Density::new(&m, &p, &k).err().unwrap(),
+        plan(&m, &k).unwrap_err(),
+    ] {
+        assert_eq!(e.code(), &BAD_DENSITY_KNOB);
+        assert!(e.message.contains("overflow_bin_rows 0"), "{}", e.message);
     }
     for bad in [0, 1, 3, 100, 8192] {
         let e = Density::with_bins(&m, &p, &GlobalKnobs::default(), bad)
@@ -781,12 +927,15 @@ fn movable_macro_charge_is_scaled_by_target() {
 #[test]
 fn overflow_uses_the_unsmoothed_area() {
     // Four cells of 1 by 1, stacked at [2.2, 3.2] x [2.5, 3.5], inside the bin (1, 1) of 2 by 2
-    // bins (an 8 by 8 core, rho_t 0.5). The true density there is 4 / 4 = 1, so the excess is
-    // (1 - 0.5) * 4 = 2 over the movable area 4: 0.5. The smoothed map (Eq. 25) spreads each cell
-    // over two bins in x and gives 0.85 in the bin and an overflow of 0.35, which could stop
-    // the solver early.
+    // bins (an 8 by 8 core, rho_t 0.5, blocks of one bin). The true density there is 4 / 4 = 1,
+    // so the excess is (1 - 0.5) * 4 = 2 over the movable area 4: 0.5. The smoothed map (Eq. 25)
+    // spreads each cell over two bins in x and gives 0.85 in the bin and an overflow of 0.35,
+    // which could stop the solver early.
     let m = build(&same(4, 1, 1), &[], &rows(4, 2, 8));
-    let k = knobs(0.5);
+    let k = GlobalKnobs {
+        overflow_bin_rows: 1,
+        ..knobs(0.5)
+    };
     let p = plan(&m, &k).unwrap();
     assert_eq!(p.count, 28);
     let mut d = Density::with_bins(&m, &p, &k, 4).unwrap();
@@ -847,8 +996,12 @@ fn huge_filler_count_is_refused_before_allocating() {
 fn placed_macro_adds_no_overflow() {
     // A movable 8 by 6 macro on aligned 2 by 2 bins at rho_t 0.8 has charge density 0.8 on its
     // bins, which is the target, so it adds no overflow; its raw map is scaled like its charge.
+    // Blocks of one bin, so the target applies bin by bin.
     let m = build(&[("mac".to_owned(), 8, 6)], &[], &rows(8, 2, 16));
-    let k = knobs(0.8);
+    let k = GlobalKnobs {
+        overflow_bin_rows: 1,
+        ..knobs(0.8)
+    };
     let p = plan(&m, &k).unwrap();
     let mut d = Density::with_bins(&m, &p, &k, 8).unwrap();
     let mut st = GpState::new(&m, p.count);

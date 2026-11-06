@@ -58,14 +58,34 @@
 //!
 //! # Overflow
 //!
-//! ePlace15 Eq. 37 (p. A:22; the text there calls it Eq. 41, which is the contest's own measure):
-//! `tau = sum_b max(rho'_b - rho_t, 0) A_b / sum_i A_i` with `rho'_b` the density of the
-//! movable cells only (fillers and fixed charges left out) and `A_i` their areas. There is no
-//! term for fixed area in the bin capacity. The numerator is an integer sum of the fixed-point
-//! map. Eq. 37 does not say whether `rho'_b` is the smoothed density; we use the exact overlap
-//! of each object's rectangle with the bins, at its true area; a macro is scaled by `rho_t`
-//! like its charge, so a legally placed macro adds no overflow floor. Smoothing spreads a narrow object over two bins and so lowers the overflow of a
-//! crowded bin, which could stop the solver before the cells are spread.
+//! ePlace15 Eq. 37 (p. A:22): `tau = sum_b max(rho'_b - rho_t, 0) A_b / sum_i A_i` with
+//! `rho'_b` the density of the movable cells only (fillers and fixed charges left out) and
+//! `A_i` their areas. The text at Eq. 37 says the stop is the overflow of Eq. 41 (p. A:28),
+//! the same sum on the bins of the ISPD 2006 contest, ten placement row heights square. There
+//! is no term for fixed area in the bin capacity. Eq. 37 does not say whether `rho'_b` is the
+//! smoothed density; we use the exact overlap of each object's rectangle with the bins, at its
+//! true area; a macro is scaled by `rho_t` like its charge, so a legally placed macro adds no
+//! overflow floor. Smoothing spreads a narrow object over two bins and so lowers the overflow
+//! of a crowded bin, which could stop the solver before the cells are spread.
+//!
+//! On the density grid Eq. 37 cannot reach the stop below `rho_t` 1: a bin is often smaller
+//! than a cell (the power of two of the bin count makes a bin up to four times smaller than
+//! the average object over `rho_t`), and a bin inside a cell is at density 1 whatever the
+//! placement. A legal placement at `rho_t` 0.6 with its white space spread evenly has an
+//! overflow of 0.23 on the 256 by 256 bins of a design of 17 000 cells (design page
+//! `global-placement`). The overflow is therefore the larger of two sums, each over the
+//! movable area:
+//!
+//! - Eq. 37 on the density grid with the capacity 1 (`rho_t` 1): no bin is more than full;
+//! - Eq. 41 with `rho_t`: the bins are blocks of `gx` by `gy` density bins, the fewest that
+//!   span `overflow_bin_rows` row heights (ten, the contest bin) on each axis; the last block
+//!   of an axis takes the rest.
+//!
+//! At `rho_t` 1 the second sum is never above the first (the excess of a block is at most the
+//! sum of the excesses of its bins, exactly in the integers of the map), so `tau` is Eq. 37 bit
+//! for bit. A block holds whole bins, so its sum is exact. With `rho_t` below 1 the macro part
+//! of the first sum can hide an overlap of a cell on a macro of up to `1 - rho_t` of a bin; the
+//! second sum sees it.
 //!
 //! No code of another placer was read for this module.
 
@@ -195,6 +215,15 @@ impl Grid {
     }
 }
 
+/// The fewest bins of size `bin` that span `rows` rows of height `row_h`, from 1 to `bins`.
+fn block(rows: usize, row_h: i32, bin: f64, bins: usize) -> usize {
+    let span = rows as f64 * f64::from(row_h);
+    if !(bin > 0.0 && span > 0.0) {
+        return 1;
+    }
+    ((span / bin).ceil() as usize).clamp(1, bins)
+}
+
 /// Calls `f(i)` for `i` in `0..n` on the pool, in tasks of [`GRAIN`]. `sc-kernel` has no index
 /// parallel loop without output, and `try_map` allocates a `Diagnostic` slot per item, so this
 /// runs `for_chunks_mut` over a byte per item.
@@ -255,6 +284,8 @@ pub struct Density {
     /// a row, ePlace15 p. A:9), else 1.
     gain: Vec<f64>,
     movable_area: f64,
+    /// The density bins per overflow block in `x` and in `y` (see the module docs).
+    group: (usize, usize),
     /// The fixed and dark charge, in shares of a bin ([`CHARGE_SCALE`]).
     fixed: Vec<i64>,
     /// The smoothed movable charge, the filler charge and the unsmoothed movable area of the
@@ -337,8 +368,13 @@ impl Density {
             (w[f], h[f]) = (plan.w, plan.h);
         }
         let cells = bins * bins;
+        let group = (
+            block(knobs.overflow_bin_rows, m.rows.height, grid.bw, bins),
+            block(knobs.overflow_bin_rows, m.rows.height, grid.bh, bins),
+        );
         let mut d = Self {
             grid,
+            group,
             target: knobs.target_density,
             spectral,
             w,
@@ -576,17 +612,60 @@ impl Density {
         });
     }
 
-    /// The density overflow `tau` of the last [`Density::charge`], ePlace15 Eq. 37 as printed:
-    /// the excess of the movable density over `rho_t`, summed over the bins in fixed point,
-    /// times the bin area, over the movable area. 0 before any charge or without movable area.
+    /// The density overflow `tau` of the last [`Density::charge`]: the larger of ePlace15
+    /// Eq. 37 on the bins with the capacity 1 and Eq. 41 on the blocks of
+    /// [`Density::overflow_blocks`] with the capacity `rho_t` (module docs), each the excess
+    /// summed in fixed point, times the bin area, over the movable area. 0 before any charge or
+    /// without movable area.
     #[must_use]
     pub fn overflow(&self) -> f64 {
-        let t = i128::from(CHARGE_SCALE.to_fixed(self.target).unwrap_or(0));
-        let excess: i128 = self.raw.iter().map(|&v| (i128::from(v) - t).max(0)).sum();
+        let (bins, blocks) = self.overflow_parts();
+        bins.max(blocks)
+    }
+
+    /// The two sums of [`Density::overflow`]: Eq. 37 on the bins with the capacity 1, and
+    /// Eq. 41 on the blocks with the capacity `rho_t`.
+    #[must_use]
+    pub fn overflow_parts(&self) -> (f64, f64) {
         if self.movable_area <= 0.0 {
-            return 0.0;
+            return (0.0, 0.0);
         }
-        let e = excess as f64 * CHARGE_SCALE.to_f64(1);
-        e * self.grid.bw * self.grid.bh / self.movable_area
+        let one = i128::from(CHARGE_SCALE.to_fixed(1.0).unwrap_or(0));
+        let t = i128::from(CHARGE_SCALE.to_fixed(self.target).unwrap_or(0));
+        let fine: i128 = self.raw.iter().map(|&v| (i128::from(v) - one).max(0)).sum();
+        let m = self.grid.m;
+        let (gx, gy) = self.group;
+        let (cx, cy) = (m.div_ceil(gx), m.div_ceil(gy));
+        // One task per column of blocks; the excess of each block is an integer, so the sum
+        // does not depend on the order.
+        let mut col = vec![0_i128; cx];
+        for_chunks_mut(&mut col, 1, |bx, out| {
+            let xs = bx * gx..((bx + 1) * gx).min(m);
+            let mut excess = 0_i128;
+            for by in 0..cy {
+                let ys = by * gy..((by + 1) * gy).min(m);
+                let mut sum = 0_i128;
+                for ix in xs.clone() {
+                    for iy in ys.clone() {
+                        sum += i128::from(self.raw[ix * m + iy]);
+                    }
+                }
+                // At most `bins_max` squared bins, far inside i128.
+                let n = i128::try_from(xs.len() * ys.len()).unwrap_or(0);
+                excess += (sum - t * n).max(0);
+            }
+            out[0] = excess;
+        });
+        let coarse: i128 = col.iter().sum();
+        let share = |e: i128| {
+            e as f64 * CHARGE_SCALE.to_f64(1) * self.grid.bw * self.grid.bh / self.movable_area
+        };
+        (share(fine), share(coarse))
+    }
+
+    /// The density bins per overflow block in `x` and in `y`.
+    #[must_use]
+    pub fn overflow_blocks(&self) -> (usize, usize) {
+        self.group
     }
 }

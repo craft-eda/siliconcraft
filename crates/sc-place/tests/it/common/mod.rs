@@ -165,8 +165,13 @@ pub fn obj(m: &PlaceModel, name: &str) -> usize {
 /// pins between cells close in index, and 16 fixed terminals of 2 by 2 on the bottom and top
 /// rows, each on a net with one cell. Every cell starts at the origin. `seed` picks the sizes
 /// and the nets.
-#[allow(clippy::many_single_char_names, reason = "short loop variables")]
 pub fn synthetic(n: usize, seed: u64) -> Parts {
+    synthetic_at(n, seed, 70)
+}
+
+/// [`synthetic`] with the core about `percent` percent full.
+#[allow(clippy::many_single_char_names, reason = "short loop variables")]
+pub fn synthetic_at(n: usize, seed: u64, percent: i64) -> Parts {
     let mut s = seed;
     let mut next = move || {
         s = s
@@ -178,9 +183,9 @@ pub fn synthetic(n: usize, seed: u64) -> Parts {
         .map(|_| 2 + 2 * i32::try_from(next() % 3).unwrap())
         .collect();
     let area: i64 = widths.iter().map(|&w| i64::from(w) * 4).sum();
-    // A square core of side `side` (a multiple of the row height 4) at about 70 percent.
+    // A square core of side `side` (a multiple of the row height 4) at about `percent` percent.
     let mut side = 8_i64;
-    while side * side * 7 < area * 10 {
+    while side * side * percent < area * 100 {
         side += 4;
     }
     let names: Vec<String> = (0..n).map(|i| format!("c{i}")).collect();

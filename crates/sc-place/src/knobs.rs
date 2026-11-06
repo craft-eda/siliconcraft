@@ -32,6 +32,10 @@ pub struct GlobalKnobs {
     /// The overflow `tau` at which global placement stops, from 0 to 1. Default 0.1: ePlace15
     /// section 7, p. A:25, sets `tau_min = 10%` for all benchmarks.
     pub overflow_stop: f64,
+    /// The side of a block of the overflow `tau` at the target density, in row heights, from 1
+    /// up (see [`crate::gp::density`]). Default 10: ePlace15 section 6.1, p. A:22, stops on the
+    /// overflow of its Eq. 41, whose bins are ten placement row heights square (p. A:28).
+    pub overflow_bin_rows: usize,
     /// The factor `epsilon` of the backtracking test, above 0 and at most 1. Default 0.95:
     /// ePlaceMS15 section V-D, p. 8.
     pub backtrack_eps: f64,
@@ -95,6 +99,7 @@ impl Default for GlobalKnobs {
             init_noise: 0.001,
             max_iters: 3000,
             overflow_stop: 0.1,
+            overflow_bin_rows: 10,
             backtrack_eps: 0.95,
             max_backtracks: 10,
             mu_min: 0.95,
@@ -155,7 +160,7 @@ impl GlobalKnobs {
     /// # Errors
     ///
     /// `PLC0312` for a target density outside `(0, 1]`, a filler trim outside `[0, 0.5)` (NaN
-    /// included) or a bin cap that is not a power of two in `2..=4096`.
+    /// included), a bin cap that is not a power of two in `2..=4096` or an `overflow_bin_rows` of 0.
     pub fn check_density(&self) -> Result<(), Diagnostic> {
         if !(self.target_density > 0.0 && self.target_density <= 1.0) {
             return Err(Diagnostic::new(
@@ -182,6 +187,12 @@ impl GlobalKnobs {
                     "bins_max {} is not a power of two in 2..={BINS_MAX}",
                     self.bins_max
                 ),
+            ));
+        }
+        if self.overflow_bin_rows == 0 {
+            return Err(Diagnostic::new(
+                BAD_DENSITY_KNOB,
+                "overflow_bin_rows 0 is not at least 1".to_owned(),
             ));
         }
         Ok(())
@@ -281,6 +292,8 @@ sc_api::knobs! {
         max_iters: i64 = 3000, range(0, 1_000_000), literature("ePlace15 Algorithm 3, p. A:24"), experimental, semantic;
         /// The density overflow at which global placement stops.
         overflow_stop: f64 = 0.1, range(0.0, 1.0), literature("ePlace15 section 7, p. A:25"), experimental, semantic;
+        /// The side of a block of the density overflow at the target density, in row heights.
+        overflow_bin_rows: i64 = 10, range(1, 1_000_000), literature("ePlace15 section 6.1, p. A:22, and Eq. 41, p. A:28"), experimental, semantic;
         /// The factor epsilon of the steplength backtracking test.
         backtrack_eps: f64 = 0.95, range(0.0, 1.0), literature("ePlaceMS15 section V-D, p. 8"), experimental, semantic;
         /// The most steplength backtracks per iteration.
@@ -321,6 +334,7 @@ impl PlaceGlobalKnobs {
             init_noise: self.init_noise,
             max_iters: count(self.max_iters),
             overflow_stop: self.overflow_stop,
+            overflow_bin_rows: count(self.overflow_bin_rows),
             backtrack_eps: self.backtrack_eps,
             max_backtracks: count(self.max_backtracks),
             mu_min: self.mu_min,

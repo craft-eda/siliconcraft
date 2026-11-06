@@ -697,7 +697,8 @@ name = "Electrostatic density, fillers and overflow"
 need = "Density penalty with filler cells"
 reference = "gpl"
 status = "done"
-issues = [188]
+issues = [188, 1020]
+note = "Target density from 0 to 1; the overflow is the larger of the bins at capacity 1 and blocks of ten rows at the target."
 
 [[capability]]
 area = "Placement"

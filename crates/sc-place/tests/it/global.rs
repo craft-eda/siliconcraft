@@ -13,7 +13,7 @@
 
 use crate::common;
 
-use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic};
+use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic, synthetic_at};
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job, Rng, TaskKey};
 use sc_place::codes::{
@@ -172,6 +172,27 @@ fn small_design_converges_below_overflow_stop() {
     );
     let hpwl = hpwl_f64(&m, &r.x, &r.y, &m.objs.orient);
     assert_eq!(last("place.global.hpwl").value, hpwl);
+}
+
+#[test]
+fn loose_design_converges_below_target_one() {
+    // 2000 cells in a core about 35 percent full. On the density grid alone the cells, wider
+    // than a bin, keep bins at density 1 above any rho_t below 1, the overflow stalls above
+    // 0.1 and the penalty factor grows until the run reaches max_iters. The overflow of the
+    // blocks of ten rows reaches the stop at rho_t 0.5 and 0.7 in a few hundred iterations.
+    let m = model(&design(&synthetic_at(2000, 11, 35))).0;
+    for target in [0.5, 0.7] {
+        let k = GlobalKnobs {
+            target_density: target,
+            max_iters: 1000,
+            ..GlobalKnobs::default()
+        };
+        let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+        let r = r.unwrap();
+        assert!(diags.is_empty(), "{target}: {diags:?}");
+        assert!(r.tau <= 0.1, "{target}: {}", r.tau);
+        assert!(r.iters < 600, "{target}: {}", r.iters);
+    }
 }
 
 #[test]
