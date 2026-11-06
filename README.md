@@ -21,6 +21,9 @@ into full place-and-route.
 - **Modern data formats.** No more grepping logs. Diagnostics carry stable codes, severities and
   object locations, metrics are written as Parquet, and every step writes a checkpoint you can
   reopen and compare. Runs are deterministic.
+- **Real-world inputs.** Liberty, LEF, DEF, SDC, Verilog and SystemVerilog files are read
+  unmodified. Every construct of a format's reference is classified as supported, ignored with
+  a note, or an error, and that coverage is checked in CI.
 - **Modular front ends.** One library behind a CLI, a terminal UI that watches a live run, and
   a native desktop GUI that attaches to running headless sessions or opens their checkpoints.
 - **Modular architecture.** Crates by area, with their layering checked in CI.
