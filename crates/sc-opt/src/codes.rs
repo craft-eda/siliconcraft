@@ -68,6 +68,8 @@ pub const PUNCHED: Code = Code::note("OPT0032");
 pub const LEFT_GAIN: Code = Code::warning("OPT0033");
 /// A net left with a violation has no move left in the repair.
 pub const LEFT_NO_MOVE: Code = Code::note("OPT0034");
+/// An input port drives its net through a new buffer at the port.
+pub const PORT_BUFFER: Code = Code::note("OPT0035");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -252,7 +254,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LEFT_NO_MOVE,
         summary: "violating net with no move left",
-        explanation: "A net violates a design rule when the repair stops, and the repair has no move left for it. The message names the net, its driver, the violating classes and why: the timer gives the net no driver stage; or the driver is a port or has no cell, the cell has no larger one, or none of the strictly larger cells of its family meets the first violating limit by the stage estimate (the count of cells tried, and for the last the test it failed with its value and limit); and the net gets no tree because no buffer is allowed, the tree builder needs no buffer by its own stage estimate (the load left on the driver), the driver got a tree before, or the driver is a buffer of this stage. A net whose tree attempt gave up or built nothing with notes (`OPT0018`, `OPT0024` and the others of the trees) is named there, not here; a net with a move still to make at the round limit is covered by `OPT0009`; a net the repair does not take (a clock, ideal, constant or three-state net, a net with a fixed driver or several drivers, in a guarded module or without a usable shape) has only `OPT0006` to `OPT0008`. Severity: note.",
+        explanation: "A net violates a design rule when the repair stops, and the repair has no move left for it. The message names the net, its driver, the violating classes and why: the timer gives the net no driver stage; or the driver is a port or has no cell, the cell has no larger one, or none of the strictly larger cells of its family meets the first violating limit by the stage estimate (the count of cells tried, and for the last the test it failed with its value and limit); and the net gets no tree because no buffer is allowed, the tree builder needs no buffer by its own stage estimate (the load left on the driver), the driver got a tree before, the driver is a buffer of this stage, or the port got its buffer (`OPT0035`) before. A net whose tree attempt gave up or built nothing with notes (`OPT0018`, `OPT0024` and the others of the trees) is named there, not here; a net with a move still to make at the round limit is covered by `OPT0009`; a net the repair does not take (a clock, ideal, constant or three-state net, a net with a fixed driver or several drivers, in a guarded module or without a usable shape) has only `OPT0006` to `OPT0008`. Severity: note.",
+    },
+    CodeInfo {
+        code: PORT_BUFFER,
+        summary: "buffer at an input port",
+        explanation: "The repair put one buffer at a top-level input port whose net violates a design rule and has no tree left to try: the port keeps the buffer input and what cannot move (other ports bound to the net, pins that close a cycle), and the pins of the top module on the net move to the buffer output. The buffer is the smallest of the buffer list whose stage meets its limits and whose input the drive of the port meets, else the largest. The message names the net, the port, the buffer cell, the pins that moved and the loads of the port and the buffer by the stage estimate. Severity: note.",
     },
     CodeInfo {
         code: SKIP_SHAPE,
@@ -296,6 +303,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 34);
+        assert_eq!(CODES.len(), 35);
     }
 }

@@ -336,20 +336,28 @@ fn mode_drc_repairs_without_the_trees_of_the_threshold() {
     assert!(codes(&mut c).contains(&"OPT0014".to_owned()));
 }
 
-/// Sixteen overloaded drivers: the repair at 1, 8 and 16 threads.
+/// Sixteen overloaded drivers and four overloaded input ports: the repair at 1, 8 and 16
+/// threads.
 fn many() -> String {
-    let mut v = String::from("module top (input clk, input a);\n");
+    let mut v =
+        String::from("module top (input clk, input a, input p0, input p1, input p2, input p3);\n");
     for i in 0..16 {
         writeln!(v, "  wire w{i};\n  {INV} d{i} (.A(a), .Y(w{i}));").unwrap();
         v.push_str(&heavy(&format!("w{i}"), &format!("_{i}_"), 20 + i));
+    }
+    for i in 0..4 {
+        v.push_str(&heavy(&format!("p{i}"), &format!("_p{i}_"), 5 + i % 2));
     }
     v.push_str("endmodule\n");
     v
 }
 
-/// A limit on a sink pin of four of the nets: no larger cell helps, they get trees.
+/// A limit on a sink pin of four of the nets: no larger cell helps, they get trees. The ports
+/// have a weak driving cell: they get a buffer at the port.
 fn many_sdc() -> String {
-    let mut v = String::new();
+    let mut v = format!(
+        "set_driving_cell -lib_cell {NOR4} -from_pin A -pin Y [get_ports {{p0 p1 p2 p3}}]\n"
+    );
     for i in 0..4 {
         writeln!(v, "set_max_capacitance 0.04 [get_pins s_{i}_0/A]").unwrap();
     }
@@ -391,7 +399,8 @@ fn the_repair_is_the_same_at_1_8_and_16_threads() {
     let dir = tempfile::tempdir().unwrap();
     let (v1, k1, o1) = at_threads(dir.path(), 1);
     assert!(o1["repair"]["upsized"].as_u64().unwrap() >= 12, "{o1}");
-    assert!(o1["repair"]["buffered_nets"].as_u64().unwrap() >= 4, "{o1}");
+    assert!(o1["repair"]["buffered_nets"].as_u64().unwrap() >= 8, "{o1}");
+    assert_eq!(o1["drc_after"]["capacitance"], 0, "{o1}");
     for t in [8, 16] {
         let (v, k, o) = at_threads(dir.path(), t);
         assert!(v == v1, "the Verilog differs at {t} threads");
@@ -562,4 +571,161 @@ fn a_driver_left_above_its_gain_range_is_opt0033() {
     ] {
         assert!(gain[0].contains(want), "{want}: {}", gain[0]);
     }
+}
+
+/// Input port `rst` (no input delay, so no launch reaches it) drives 5 sinks of `inv_4`,
+/// about 45 fF: above the capacitance limit of the output pin of its driving cell `nor4_1`
+/// (36.6 fF), within one stage of the largest buffer.
+fn port_overloaded() -> String {
+    format!(
+        "module top (input clk, input a, input rst);\n{}endmodule\n",
+        heavy("rst", "", 5)
+    )
+}
+
+const NOR4: &str = "sky130_fd_sc_hd__nor4_1";
+
+#[test]
+fn a_port_with_a_driving_cell_and_a_load_above_its_limit_is_buffered_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &port_overloaded(),
+        1000,
+        &format!("set_driving_cell -lib_cell {NOR4} -from_pin A -pin Y [get_ports rst]\n"),
+    );
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert!(
+        out["drc_trees"]["capacitance"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+    for class in ["capacitance", "transition", "fanout"] {
+        assert_eq!(out["drc_after"][class], 0, "{class}: {out}");
+    }
+    assert_eq!(out["repair"]["stop"], "clean", "{out}");
+    assert!(
+        out["repair"]["buffered_nets"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+    assert_eq!(new_buffers(&c, "top"), 1);
+    assert_eq!(
+        port_load(&c, "rst"),
+        1,
+        "the port drives the buffer input only"
+    );
+    let ds = emitted(&mut c);
+    for code in ["OPT0006", "OPT0007", "OPT0024", "OPT0034"] {
+        assert_eq!(diag(&ds, code), Vec::<String>::new(), "{code}");
+    }
+    let port = diag(&ds, "OPT0035");
+    assert_eq!(port.len(), 1, "{port:?}");
+    for want in [
+        "net `rst`, input port `rst`: one `sky130_fd_sc_hd__buf_",
+        "` at the port drives the 5 pins of the top module on the net; by the stage estimate \
+         the port drives ",
+    ] {
+        assert!(port[0].contains(want), "{want}: {}", port[0]);
+    }
+}
+
+/// The pins and ports on the net of top-level port `port` of the top module, the port itself
+/// left out.
+fn port_load(c: &Ctx, port: &str) -> usize {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let p = (0..d.ports.len())
+        .find(|&i| d.name(*d.ports.name.get(i)) == port)
+        .unwrap();
+    let net = d.ports.net_of(sc_core::id::PortId::new(p)).unwrap();
+    (0..d.pins.len())
+        .filter(|&i| *d.pins.net.get(i) == Some(net))
+        .count()
+        + (0..d.ports.len())
+            .filter(|&i| i != p && d.ports.net_of(sc_core::id::PortId::new(i)) == Some(net))
+            .count()
+}
+
+/// The shape of a hart ID bit: input port `hid` drives 10 sinks of `inv_4` and, through a child
+/// module that only binds its input port to its output port, the top output port `o`, whose
+/// load (100 fF) alone exceeds one stage of the largest buffer by the gain rule. The tree of the
+/// net gives up in the child (`OPT0024`), and the driving cell `inv_1` of `hid` carries more
+/// than its limit (181 fF).
+fn feedthrough() -> String {
+    format!(
+        "module ft (input i, output o);\n  assign o = i;\nendmodule\n\
+         module top (input clk, input a, input hid, output o);\n  ft u (.i(hid), .o(o));\n{}\
+         endmodule\n",
+        heavy("hid", "", 10)
+    )
+}
+
+#[test]
+fn a_port_whose_tree_gives_up_in_a_feedthrough_gets_a_buffer_at_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &feedthrough(),
+        1000,
+        &format!(
+            "set_driving_cell -lib_cell {INV} -pin Y [get_ports hid]\n\
+             set_load 0.1 [get_ports o]\n"
+        ),
+    );
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    // The only violating net: its tree is tried in the first round and gives up.
+    assert_eq!(out["drc_trees"]["capacitance"], 1, "{out}");
+    assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
+    assert_eq!(out["repair"]["stop"], "clean", "{out}");
+    assert_eq!(
+        port_load(&c, "hid"),
+        1,
+        "the port drives the buffer input only"
+    );
+    let ds = emitted(&mut c);
+    assert_eq!(diag(&ds, "OPT0024").len(), 1, "{ds:?}");
+    assert_eq!(diag(&ds, "OPT0034"), Vec::<String>::new());
+    let port = diag(&ds, "OPT0035");
+    assert_eq!(port.len(), 1, "{port:?}");
+    assert!(
+        port[0].contains("input port `hid`: one `sky130_fd_sc_hd__buf_")
+            && port[0].contains("drives the 11 pins of the top module on the net;"),
+        "{}",
+        port[0]
+    );
+}
+
+/// Input port `hid` is bound to the top output port `q` (60 fF, above one stage of the
+/// largest buffer by the gain rule, so the tree gives up) and drives 15 sinks of `inv_4`: the
+/// buffer at the port takes the sinks, and `q` stays on the net of the port.
+#[test]
+fn an_output_port_bound_to_the_input_port_stays_on_its_net() {
+    let v = format!(
+        "module top (input clk, input a, input hid, output q);\n  assign q = hid;\n{}\
+         endmodule\n",
+        heavy("hid", "", 15)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &v,
+        1000,
+        &format!(
+            "set_driving_cell -lib_cell {INV} -pin Y [get_ports hid]\n\
+             set_load 0.06 [get_ports q]\n"
+        ),
+    );
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["drc_trees"]["capacitance"], 1, "{out}");
+    assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
+    assert_eq!(out["repair"]["stop"], "clean", "{out}");
+    // The buffer input and `q`.
+    assert_eq!(port_load(&c, "hid"), 2);
+    let ds = emitted(&mut c);
+    let port = diag(&ds, "OPT0035");
+    assert_eq!(port.len(), 1, "{ds:?}");
+    assert!(
+        port[0].contains("drives the 15 pins of the top module on the net;"),
+        "{}",
+        port[0]
+    );
 }

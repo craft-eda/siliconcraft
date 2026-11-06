@@ -3,6 +3,7 @@
 //!
 //! - `segment`: [`Hier`] and the [`Segments`] of a flat net.
 //! - `plan`: [`BufferPlan`] and [`ResizePlan`].
+//! - `port`: [`port_buffer()`], the buffer behind an input port.
 //! - `names`: [`Names`], the next `g<k>` and `sc_hfn<k>`.
 //! - `edit`: [`apply()`].
 //! - `verify`: [`verify()`].
@@ -18,6 +19,7 @@ pub mod edit;
 pub mod knobs;
 pub mod names;
 pub mod plan;
+pub mod port;
 pub mod run;
 pub mod segment;
 pub mod tree;
@@ -29,6 +31,7 @@ pub use edit::{Applied, apply, buffer_pins};
 pub use knobs::{OptBufferKnobs, OptKnobs};
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
+pub use port::port_buffer;
 pub use run::build_net;
 pub use segment::{Entry, Hier, Link, PinEdge, PortEdge, SegError, Segment, Segments};
 pub use tree::{NetBuild, NetInput, SegInput};

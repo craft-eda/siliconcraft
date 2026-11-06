@@ -5,7 +5,9 @@
 //! design on the trial placement, takes the nets that violate, and proposes one move per net
 //! in parallel: the driver goes to a strictly larger cell of its family that meets the limits
 //! of the violating classes, else the net gets a tree (once per driver), else the driver goes
-//! to the first larger cell that fixes the first violating class. Proposals claim the driver
+//! to the first larger cell that fixes the first violating class; a net driven by an input port,
+//! which has no cell, gets one buffer at the port when its tree is tried and gave none, or was
+//! tried before (`port_move`, once per port, `OPT0035`). Proposals claim the driver
 //! instance and the nets of the flat net (an upsize also reads the nets of its input pins); `sc_kernel::commit_round` keeps
 //! the lowest key (class, flat net) of each conflict, and the winners are applied in one
 //! transaction after `sc_opt::verify`. The losers need no list: the next round checks again.
@@ -29,9 +31,9 @@ use sc_db::{LibSet, PlacementOverlay};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
 use sc_opt::codes::{
     BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
-    ROUND_LIMIT,
+    PORT_BUFFER, ROUND_LIMIT,
 };
-use sc_opt::{BufferPlan, Entry, Hier, Names, ResizePlan, apply, build_net, verify};
+use sc_opt::{BufferPlan, Entry, Hier, Names, ResizePlan, apply, build_net, port_buffer, verify};
 use sc_synth::DontUse;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcRecord, DrcReport};
@@ -142,6 +144,8 @@ pub(super) struct RepairState {
     pub tree_why: BTreeMap<Drv, String>,
     /// The buffers made by this stage.
     pub created: BTreeSet<InstId>,
+    /// The input ports that got a buffer at the port (`OPT0035`).
+    pub port_buffered: BTreeSet<PortId>,
     /// The commits made by the repair.
     pub commits: u32,
 }
@@ -195,6 +199,12 @@ enum Move {
         root_load_ff: f64,
         net_name: String,
     },
+    /// One buffer at the input port that drives the net (`port_move`), with its note.
+    PortBuffer {
+        plan: Box<BufferPlan>,
+        port: PortId,
+        note: String,
+    },
     /// Nothing; `tried` when a tree was asked for and gave none.
     Nothing,
 }
@@ -236,6 +246,7 @@ struct Env<'a> {
     logical: bool,
     buffered: &'a BTreeSet<Drv>,
     created: &'a BTreeSet<InstId>,
+    port_buffered: &'a BTreeSet<PortId>,
     tree_why: &'a BTreeMap<Drv, String>,
     ids: &'a [LibCellId],
 }
@@ -413,6 +424,8 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         "no buffer is allowed".to_owned()
     } else if ours {
         "the driver is a buffer of this stage, which gets no tree".to_owned()
+    } else if matches!(p.drv, Some(Drv::Port(q)) if env.port_buffered.contains(&q)) {
+        "the port got its buffer (`OPT0035`) before".to_owned()
     } else if let Some(why) = p.drv.and_then(|k| env.tree_why.get(&k)) {
         why.clone()
     } else {
@@ -421,10 +434,169 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
     };
     if let Some(r) = one {
         p.mv = Move::Resize(r);
-    } else {
-        p.why = Some(format!("{sizing}; {tree}"));
+        return Ok(p);
     }
+    // An input port has no cell to resize: once its tree is done, one buffer at the port.
+    if let Some(Drv::Port(port)) = p.drv
+        && !env.bufs.is_empty()
+        && !env.port_buffered.contains(&port)
+    {
+        if dry {
+            return Ok(p);
+        }
+        match port_move(env, job, &ns, port, lumped)? {
+            Ok(mv) => p.mv = mv,
+            Err(w) => p.why = Some(format!("{sizing}; {tree}; no buffer at the port: {w}")),
+        }
+        return Ok(p);
+    }
+    p.why = Some(format!("{sizing}; {tree}"));
     Ok(p)
+}
+
+/// One buffer at input port `port`, which drives the flat net of `job` (`sc_opt::port_buffer`):
+/// the port keeps the buffer input and the other top ports bound to its net, and the pins of the
+/// top module on the net move to the buffer output. The cell is the first of the buffer list by
+/// (area, cell) whose stage (at the port, every sink of the flat net but the ports that stay, at
+/// the slew the port gives its input) meets the limits of its output pin under the SDC limits of
+/// the net and the transition limits of the sinks, and whose input the port's own stage (its
+/// drive as the check computes it, `Timer::port_stage_estimate`, with the ports that stay) meets
+/// within the port's limits, the input limit of the buffer and the limits of the ports that stay;
+/// else the largest. The sinks behind a child pin that closes a cycle stay on the port net but
+/// are counted in the stage of the buffer. The buffer is
+/// placed with its origin at the port pin. `Err` with the reason when the port has no place or
+/// no pin can move.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the sinks split, the buffers tried in order, the plan and its note"
+)]
+fn port_move(
+    env: &Env<'_>,
+    job: &NetJob,
+    ns: &sc_timing::stage::NetStage,
+    port: PortId,
+    lumped: bool,
+) -> Result<Result<Move, String>, Diagnostic> {
+    let tm = env.tm;
+    let Some((port_at, _)) = tm.top_port(port, env.source.at) else {
+        return Ok(Err("the port is not in the timing graph".to_owned()));
+    };
+    let port_at = match (env.logical, port_at) {
+        (true, _) => sc_core::geom::Point { x: 0, y: 0 },
+        (false, Some(a)) => a,
+        (false, None) => return Ok(Err("the port has no place".to_owned())),
+    };
+    let root = &job.segs.segs[0];
+    let stay: BTreeSet<PortId> = root.ports.iter().map(|e| e.port).collect();
+    // The sinks of the stage and the limits of the net are both in the order of the sinks of
+    // the net in the graph.
+    let mut stays = Vec::new();
+    let mut moves = Vec::new();
+    let mut stay_trans = f64::INFINITY;
+    for (k, s) in ns.sinks.iter().enumerate() {
+        match ns.sink_ports.get(k).copied().flatten() {
+            Some(q) if stay.contains(&q) => {
+                stays.push(*s);
+                if let Some(l) = job
+                    .limits
+                    .sinks
+                    .get(k)
+                    .and_then(sc_timing::drc::SinkLimit::min_transition)
+                {
+                    stay_trans = stay_trans.min(l);
+                }
+            }
+            _ => moves.push(*s),
+        }
+    }
+    let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
+    let sink_trans = job
+        .limits
+        .sinks
+        .iter()
+        .filter_map(sc_timing::drc::SinkLimit::min_transition)
+        .fold(f64::INFINITY, f64::min);
+    let port_cap = inf(job.limits.cap.map(|l| l.0));
+    let port_trans = job
+        .limits
+        .driver_transition
+        .iter()
+        .flatten()
+        .map(|l| l.0)
+        .fold(f64::INFINITY, f64::min);
+    let mut order: Vec<usize> = (0..env.bufs.len()).collect();
+    order.sort_by(|&a, &b| {
+        env.bufs[a]
+            .area
+            .total_cmp(&env.bufs[b].area)
+            .then(env.bufs[a].cell.cmp(&env.bufs[b].cell))
+    });
+    // Where a pin of a buffer placed at the port is; the logical topology puts it at the port.
+    let shift = |off: sc_core::geom::Point| {
+        if env.logical {
+            port_at
+        } else {
+            sc_core::geom::Point {
+                x: port_at.x.saturating_add(off.x),
+                y: port_at.y.saturating_add(off.y),
+            }
+        }
+    };
+    let mut chosen: Option<(usize, f64, f64)> = None;
+    let mut last = (0, 0.0, 0.0);
+    for &i in &order {
+        let b = &env.bufs[i];
+        let mut port_sinks = stays.clone();
+        port_sinks.push(sc_timing::stage::StageSink {
+            at: shift(b.in_off),
+            cap_ff: b.timing.in_cap_ff,
+        });
+        let Some(pe) = tm.port_stage_estimate(port, port_at, &port_sinks, lumped)? else {
+            return Ok(Err("the port is not in the timing graph".to_owned()));
+        };
+        let lin = tm.pin_limits(&job.limits.generic, b.cell, b.timing.in_pin);
+        let lout = tm.pin_limits(&job.limits.generic, b.cell, b.timing.out_pin);
+        let be = tm.stage_estimate(b.cell, shift(b.out_off), &moves, pe.worst_slew_ps, lumped)?;
+        last = (i, pe.load_ff, be.load_ff);
+        let ok_port = pe.load_ff <= port_cap
+            && pe.worst_slew_ps <= port_trans.min(stay_trans).min(inf(lin.max_transition));
+        let ok_buf = be.load_ff <= inf(lout.max_cap)
+            && be.worst_slew_ps <= inf(lout.max_transition).min(sink_trans)
+            && ns.fanout_load <= inf(lout.max_fanout.or(env.fallback));
+        if ok_port && ok_buf {
+            chosen = Some(last);
+            break;
+        }
+    }
+    let (i, port_load, buf_load) = chosen.unwrap_or(last);
+    let b = &env.bufs[i];
+    let Some(mut plan) = port_buffer(&job.segs, b.cell, port_at) else {
+        return Ok(Err(
+            "no pin of the top module on the net can move".to_owned()
+        ));
+    };
+    plan.net = Some(job.root);
+    let note = format!(
+        "net `{}`, input port `{}`: one `{}` at the port drives the {} pins of the top module on \
+         the net{}; by the stage estimate the port drives {port_load} fF and the buffer \
+         {buf_load} fF",
+        tm.net_name(job.flat),
+        tm.net_driver(job.flat)
+            .map(|v| tm.name(v))
+            .unwrap_or_default(),
+        b.name,
+        plan.moves.len(),
+        if chosen.is_some() {
+            ""
+        } else {
+            " (the largest buffer: no buffer meets every limit)"
+        },
+    );
+    Ok(Ok(Move::PortBuffer {
+        plan: Box::new(plan),
+        port,
+        note,
+    }))
 }
 
 /// A proposal with its claims and their dense index.
@@ -776,6 +948,7 @@ pub(super) fn repair(
             logical: inp.logical,
             buffered: &st.buffered,
             created: &st.created,
+            port_buffered: &st.port_buffered,
             tree_why: &st.tree_why,
             ids: inp.ids,
         };
@@ -817,7 +990,7 @@ pub(super) fn repair(
         let mut tried: Vec<Drv> = Vec::new();
         for ((v, _), p) in work.iter().zip(props) {
             if p.tried
-                && !matches!(p.mv, Move::Buffer { .. })
+                && !matches!(p.mv, Move::Buffer { .. } | Move::PortBuffer { .. })
                 && let Some(k) = p.drv
             {
                 tried.push(k);
@@ -904,7 +1077,7 @@ pub(super) fn repair(
         };
         let mut notes: Vec<Diagnostic> = Vec::new();
         for p in won {
-            if let (Some(k), Move::Buffer { .. }) = (p.drv, &p.mv) {
+            if let (Some(k), Move::Buffer { .. } | Move::PortBuffer { .. }) = (p.drv, &p.mv) {
                 st.buffered.insert(k);
             }
             match p.mv {
@@ -931,6 +1104,16 @@ pub(super) fn repair(
                             plan.buffers.len(),
                         ),
                     ));
+                    plans.push(*plan);
+                }
+                Move::PortBuffer { plan, port, note } => {
+                    st.port_buffered.insert(port);
+                    r_out.buffered_nets += 1;
+                    r_out.buffers += plan.buffers.len() as u64;
+                    touched.extend(plan.nets.iter().copied());
+                    touched.extend(plan.buffers.iter().map(|x| x.module));
+                    notes.extend(p.notes);
+                    notes.push(Diagnostic::new(PORT_BUFFER, note));
                     plans.push(*plan);
                 }
                 Move::Nothing => {}

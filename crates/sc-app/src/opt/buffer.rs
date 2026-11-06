@@ -329,6 +329,7 @@ fn run(ctx: &mut Ctx, per_round: bool) -> Result<BufferOut, Diagnostic> {
         noted: BTreeSet::new(),
         tree_why: BTreeMap::new(),
         created: BTreeSet::new(),
+        port_buffered: BTreeSet::new(),
         commits: 0,
     };
     let tin = TreeIn {

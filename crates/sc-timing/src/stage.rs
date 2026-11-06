@@ -112,6 +112,9 @@ pub struct NetStage {
     /// The sinks in the order of the graph: pin or port load and place (the driver's place,
     /// else the origin, where the source gives none).
     pub sinks: Vec<StageSink>,
+    /// Parallel to `sinks`: the top-level port of a sink that is one (an output port), for a
+    /// source with ports (the netlist source).
+    pub sink_ports: Vec<Option<PortId>>,
     /// The `fanout_load` of the sinks.
     pub fanout_load: f64,
 }
@@ -156,10 +159,26 @@ impl Timer {
                 cap_ff,
             });
         }
+        let pin_base = self
+            .src
+            .as_netlist()
+            .map(crate::source::netlist::NetlistSource::pin_base);
+        let sink_ports = self
+            .graph
+            .nets
+            .sinks
+            .row(n as usize)
+            .iter()
+            .map(|&s| {
+                let src = self.graph.vertex_src[s as usize].0;
+                pin_base.and_then(|b| src.checked_sub(b)).map(PortId::new)
+            })
+            .collect();
         Some(NetStage {
             driver,
             at,
             sinks,
+            sink_ports,
             fanout_load: self.fanout_load(n as usize).0,
         })
     }
@@ -288,6 +307,56 @@ impl Timer {
     ) -> Result<StageEst, Diagnostic> {
         self.stage_calc(StageWire::of(lumped))?
             .stage_estimate(cell, at, sinks, in_slew_ps)
+    }
+
+    /// The estimate of the stage of top-level input port `port` driving `sinks` from `at`, with
+    /// the drive the design-rule check gives the port (`prop::fwd::port_start_at`, the one rule
+    /// of the timed port and of the check): with `set_driving_cell` the arc of that cell at the
+    /// input slew of the constraints and the load of the stage, else the `set_input_transition`
+    /// of the port, else no slew of the port (0, the default the timer notes as `TIM0209`). The
+    /// delay is the incremental delay of the driving cell, 0 without one. The slews at the sinks
+    /// take the thresholds of the output pin of the driving cell for the degradation along the
+    /// wire (the timer takes those of each sink); without a driving cell the estimate passes the
+    /// slew of the port to the sinks with no degradation, so a wired stage of such a port is
+    /// estimated below the check. `None` when the port is no vertex of the graph. The load and
+    /// the wire are those of [`StageCalc::stage_detail`] on the signal wire, or lumped with
+    /// `lumped`.
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
+    pub fn port_stage_estimate(
+        &self,
+        port: PortId,
+        at: Point,
+        sinks: &[StageSink],
+        lumped: bool,
+    ) -> Result<Option<StageEst>, Diagnostic> {
+        let Some(v) = self.port_vertex(port) else {
+            return Ok(None);
+        };
+        let thr = self.driving_cell(VertexId(v), Rf::Rise).and_then(|(c, p)| {
+            self.lib
+                .pins_of(c)
+                .get(usize::from(p))
+                .map(|r| r.thresholds)
+        });
+        let env = self.env();
+        let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
+            crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, || load)
+                .map(|(d, s, _, _)| (d, s))
+                .into_iter()
+                .collect()
+        };
+        let calc = self.stage_calc(StageWire::of(lumped))?;
+        Ok(Some(
+            calc.detail_with(thr.as_ref(), at, sinks, drive)?.est(),
+        ))
+    }
+
+    /// The vertex of top-level port `port`, `None` when it is none of the graph.
+    fn port_vertex(&self, port: PortId) -> Option<u32> {
+        let nl = self.src.as_netlist()?;
+        self.graph.vertex(SrcPin(nl.pin_base() + port.raw()))
     }
 
     /// The estimate of the stage of a driver that is any cell
@@ -518,6 +587,27 @@ impl<'a> StageCalc<'a> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
+        let calc = calc(self.mode);
+        let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
+            arcs.iter()
+                .filter_map(|&(rec, in_slew_ps)| calc.arc(self.lib, rec, in_slew_ps, load, rf))
+                .map(|out| (out.delay, out.slew))
+                .collect()
+        };
+        self.detail_with(Some(&thr), at, sinks, drive)
+    }
+
+    /// The detail of a stage whose driver gives, per output edge and load,
+    /// `drive(edge, load)`: the delay and the output slew of each of its arcs (each value the
+    /// worst over them, NaN where none gives one). `thr` are the thresholds of the driver for
+    /// the slews at the sinks.
+    pub(crate) fn detail_with(
+        &self,
+        thr: Option<&PinThr>,
+        at: Point,
+        sinks: &[StageSink],
+        drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
+    ) -> Result<StageDetail, Diagnostic> {
         let wire = match self.net {
             Some((ctx, _, clock)) => {
                 let lut = Lut::load()?;
@@ -553,28 +643,17 @@ impl<'a> StageCalc<'a> {
             out_slew_ps: [f64::NAN; 2],
             sink: [vec![none; sinks.len()], vec![none; sinks.len()]],
         };
-        let calc = calc(self.mode);
         for rf in Rf::ALL {
             let i = rf.idx();
             let load = wire.as_ref().map_or(lumped_load, |nw| nw.pi[i].total());
             d.load_ff[i] = load;
-            for &(rec, in_slew_ps) in arcs {
-                let Some(out) = calc.arc(self.lib, rec, in_slew_ps, load, rf) else {
-                    continue;
-                };
+            for (out_delay, out_slew) in drive(rf, load) {
                 // `f64::max` returns the other operand of a NaN: the first arc sets the value.
-                d.delay_ps[i] = d.delay_ps[i].max(out.delay);
-                d.out_slew_ps[i] = d.out_slew_ps[i].max(out.slew);
+                d.delay_ps[i] = d.delay_ps[i].max(out_delay);
+                d.out_slew_ps[i] = d.out_slew_ps[i].max(out_slew);
                 for (k, s) in d.sink[i].iter_mut().enumerate() {
-                    let (delay, slew, _) = sink_hop(
-                        false,
-                        wire.as_ref(),
-                        k,
-                        Some(&thr),
-                        Some(&thr),
-                        rf,
-                        out.slew,
-                    );
+                    let (delay, slew, _) =
+                        sink_hop(false, wire.as_ref(), k, thr, thr, rf, out_slew);
                     s.delay_ps = s.delay_ps.max(delay);
                     s.slew_ps = s.slew_ps.max(slew);
                 }

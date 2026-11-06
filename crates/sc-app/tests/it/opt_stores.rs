@@ -22,7 +22,8 @@ const AND2: &str = "sky130_fd_sc_hd__and2_1";
 /// `child` drives one net onto 30 output ports, each with 40 sinks in `top`: the trees punch a
 /// port. `rep` (instances `r1` and `r2`) has an `inv_1` over 20 `inv_4` (upsized in round 1)
 /// whose input net has a capacitance limit (buffered inside `rep` in round 2). `b` is a case
-/// analysis input of an `and2` in `top`.
+/// analysis input of an `and2` in `top`. Input port `p` drives 5 `inv_4` in `top`, above the
+/// capacitance limit of its driving cell `nor4_1`: it gets a buffer at the port.
 fn design() -> String {
     let ports = 30;
     let mut v = String::from("module child (input a");
@@ -44,7 +45,12 @@ fn design() -> String {
         writeln!(v, "  wire o{i};\n  {INV4} s{i} (.A(w), .Y(o{i}));").unwrap();
     }
     v.push_str("endmodule\n");
-    v.push_str("module top (input clk, input a, input b, output q, output z1, output z2);\n");
+    v.push_str(
+        "module top (input clk, input a, input b, input p, output q, output z1, output z2);\n",
+    );
+    for i in 0..5 {
+        writeln!(v, "  wire op{i};\n  {INV4} sp{i} (.A(p), .Y(op{i}));").unwrap();
+    }
     for i in 0..ports {
         writeln!(v, "  wire w{i};").unwrap();
     }
@@ -65,7 +71,9 @@ fn design() -> String {
     v
 }
 
-const LIMITS: &str = "set_max_capacitance 0.0055 [get_pins {r1/p/Y r2/p/Y}]\n";
+const LIMITS: &str = "set_max_capacitance 0.0055 [get_pins {r1/p/Y r2/p/Y}]\n\
+                      set_driving_cell -lib_cell sky130_fd_sc_hd__nor4_1 -from_pin A -pin Y \
+                      [get_ports p]\n";
 const CASE: &str = "set_case_analysis 1 [get_ports b]\n";
 
 /// The constraints: the limits, and the case analysis when `case`.
@@ -182,12 +190,15 @@ fn equals_reference(case: bool) {
     let dir = tempfile::tempdir().unwrap();
     let reference = run(dir.path(), case, true, 1, false);
     let synced = run(dir.path(), case, false, 1, false);
-    // The case covers what it is for: a punched port, repair rounds with upsizes and a buffer.
-    assert!(
-        synced.diags.iter().any(|d| d.starts_with("OPT0032")),
-        "no punch: {:?}",
-        synced.diags
-    );
+    // The case covers what it is for: a punched port, repair rounds with upsizes, a buffer and
+    // a buffer at an input port.
+    for (code, what) in [("OPT0032", "punch"), ("OPT0035", "buffer at a port")] {
+        assert!(
+            synced.diags.iter().any(|d| d.starts_with(code)),
+            "no {what}: {:?}",
+            synced.diags
+        );
+    }
     let rounds = synced.out["repair"]["rounds"].as_array().unwrap();
     assert!(rounds.len() >= 2, "{}", synced.out);
     assert!(

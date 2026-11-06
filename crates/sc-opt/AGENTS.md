@@ -6,6 +6,7 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only
 
 - `segment.rs`: `Hier` (one index of a uniquified hierarchy: the instance of each module, the boundary ports and pins, the pins and ports of each net) and `Hier::segments`, the module segments of one flat net, rooted at its driver, with the post-order. A design with a module that has two instances is `OPT0003`.
 - `plan.rs`: `BufferPlan` (new nets, new buffers, pin moves) and `ResizePlan`; plain data with dense local indices.
+- `port.rs`: `port_buffer`, the plan of one buffer behind a top-level input port: the port keeps the buffer input, the other ports on the net and the pins that close a cycle; the other pins of the root segment move to the buffer output. The repair in `sc-app` sizes and places it.
 - `names.rs`: the next free `g<k>` instance name and scalar `sc_hfn<k>` net name per module. A name is free when no instance, net or port of the module has it.
 - `edit.rs`: `apply` turns plans into single `Txn` operations (never `bulk`; `connect_port` only for a punched port) in plan order.
 - `verify.rs`: `verify` checks a finished edit from `Txn::ops()`, the snapshot index and the design after. It never reads a plan, so a bug in a builder cannot hide itself. A failure is `OPT0004`.
@@ -15,7 +16,7 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only
 - The dynamic program (`sc_buffer::vg::Vg`): `run.rs` calls it for a whole plain net with `opt.buffer.builder = vg` (`OPT0017` above `dp_sinks`, `OPT0031` without a solution) and as the repeater builder when a level cannot reduce the terminals (`OPT0018` stays for what it cannot bridge, with the reason). `NetBuild` carries the work counters.
 - The repair in `sc-app` upsizes only through `sc_buffer::Sizes`, built with `synth.dont_use` as its name filter.
 - `knobs.rs`: `opt.*` and `opt.buffer.*`, registered by `sc-app`.
-- Codes use the prefix `OPT`, in `CODES`. `OPT0005`, `OPT0010` to `OPT0018`, `OPT0021` to `OPT0024`, `OPT0032`, `OPT0028`, `OPT0029`, `OPT0030` and `OPT0031` belong to the trees of `opt.buffer`, `OPT0006` to `OPT0009`, `OPT0019`, `OPT0033` (drivers left above the gain range of their fit: the count and the ten worst) and `OPT0034` (a violating net with no move left, with the reason) to its repair rounds; `apply` raises `OPT0025` (malformed plan, plans out of net order), `OPT0026` (names not scanned) and `OPT0027` (plan cell is no buffer); `OPT0004` is the self-check only and `OPT0020` the buffer list only.
+- Codes use the prefix `OPT`, in `CODES`. `OPT0005`, `OPT0010` to `OPT0018`, `OPT0021` to `OPT0024`, `OPT0032`, `OPT0028`, `OPT0029`, `OPT0030` and `OPT0031` belong to the trees of `opt.buffer`, `OPT0006` to `OPT0009`, `OPT0019`, `OPT0033` (drivers left above the gain range of their fit: the count and the ten worst), `OPT0034` (a violating net with no move left, with the reason) and `OPT0035` (a buffer at an input port) to its repair rounds; `apply` raises `OPT0025` (malformed plan, plans out of net order), `OPT0026` (names not scanned) and `OPT0027` (plan cell is no buffer); `OPT0004` is the self-check only and `OPT0020` the buffer list only.
 
 ## Invariants
 

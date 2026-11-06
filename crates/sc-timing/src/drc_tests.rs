@@ -1248,3 +1248,59 @@ fn the_untimed_sweeps_are_bit_identical_at_1_8_16_threads() {
         assert_eq!(run(threads, 1024), one, "{threads} threads, wide grain");
     }
 }
+
+/// The stage estimate of an input port is the drive the check gives the port: with a driving
+/// cell its arc at the input slew of the constraints and the load of the stage, with
+/// `set_input_transition` that slew whatever the load, and with neither no slew (0).
+#[test]
+fn the_stage_estimate_of_an_input_port_is_the_slew_the_check_gives_it() {
+    let insts: Vec<Inst> = (0..4)
+        .map(|i| inv(&format!("s{i}"), "n0", &format!("o{i}")))
+        .collect();
+    let snap = snap_of(libs_edit(|_| {}), &insts);
+    let din = (0..snap.design.ports.len())
+        .find(|&i| {
+            sc_core::names::NameLookup::name(&snap.design, *snap.design.ports.name.get(i)) == "din"
+        })
+        .map(sc_core::id::PortId::new)
+        .unwrap();
+    let est = |sdc: &str, sinks: usize| {
+        let mut t = timer_raw(
+            &snap,
+            &format!("{sdc}set_max_transition 0.000001 [current_design]\n"),
+        );
+        let r = t.design_rules(DrcNets::All).unwrap();
+        let rec = of(&r, DrcClass::Transition)
+            .into_iter()
+            .find(|x| t.name(x.vertex) == "din")
+            .map(|x| x.value);
+        let n = (0..t.net_count())
+            .find(|&n| t.net_driver(n).is_some_and(|v| t.name(v) == "din"))
+            .unwrap();
+        let ns = t.net_stage(n, &sc_db::DesignPlacement::new(&snap)).unwrap();
+        assert_eq!(ns.sink_ports, vec![None; 4]);
+        let e = t
+            .port_stage_estimate(din, ns.at.unwrap_or_default(), &ns.sinks[..sinks], true)
+            .unwrap()
+            .unwrap();
+        (rec, e)
+    };
+    // A driving cell: the worst edge of the check at the port, and less with fewer sinks.
+    let (check, all) = est(DRIVE, 4);
+    assert_eq!(all.worst_slew_ps.to_bits(), check.unwrap().to_bits());
+    assert_eq!(all.load_ff, 8.0);
+    assert!(all.delay_ps > 0.0);
+    let (_, one) = est(DRIVE, 1);
+    assert!(one.worst_slew_ps < all.worst_slew_ps, "{one:?} {all:?}");
+    // An input transition: the slew of the worse edge, whatever the load, and no delay.
+    let tr = "set_input_transition -rise 20 [get_ports din]\n\
+              set_input_transition -fall 30 [get_ports din]\n";
+    let (check, all) = est(tr, 4);
+    assert_eq!(check, Some(30.0));
+    assert_eq!((all.worst_slew_ps, all.delay_ps), (30.0, 0.0));
+    assert_eq!(est(tr, 1).1.worst_slew_ps, 30.0);
+    // Neither: no slew of the port, so nothing above the limit there either.
+    let (check, none) = est("", 4);
+    assert_eq!(check, None);
+    assert_eq!((none.worst_slew_ps, none.load_ff), (0.0, 8.0));
+}

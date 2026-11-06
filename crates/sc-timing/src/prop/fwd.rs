@@ -242,6 +242,19 @@ pub(crate) fn sink_hop(
 /// `TIM0303`; the fourth the queries at the load whose gain lay above the range, for
 /// `TIM0718` (the query at load 0 lies below the range by construction and never counts).
 pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64, u32, u32)> {
+    port_start_at(env, v, el, rf, || total_load(env, v, el, rf))
+}
+
+/// [`port_start`] at the load `load` gives (read only for a driving cell): the one rule of the
+/// drive of an input port, for the timed port and for a stage estimate of a hypothetical net
+/// (`Timer::port_stage_estimate`).
+pub(crate) fn port_start_at(
+    env: &Env<'_>,
+    v: usize,
+    el: El,
+    rf: Rf,
+    load: impl FnOnce() -> f64,
+) -> Option<(f64, f64, u32, u32)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
         .res
@@ -249,7 +262,7 @@ pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64
         .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
     {
         let pd = &env.res.port_drive[i];
-        let load = total_load(env, v, el, rf);
+        let load = load();
         let (mut delay, mut slew, mut clamped, mut over) = (f64::NAN, f64::NAN, 0_u32, 0_u32);
         for rec in env.lib.arcs_of(pd.cell) {
             if rec.from_pin != pd.from_pin || rec.to_pin != pd.to_pin {
