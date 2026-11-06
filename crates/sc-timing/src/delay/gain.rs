@@ -18,7 +18,7 @@
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
-use sc_db::library::{ArcKind, FnVar, Function, Master, MasterClass, PinDirection, PinUse, Sense};
+use sc_db::library::{ArcKind, Master, Repeater};
 
 use super::nldm::{delay_args, lookup_vars, table_arc};
 use super::packed::{ArcRec, PackedLib};
@@ -61,38 +61,9 @@ impl GainModel {
     }
 }
 
-/// Whether `m` is a buffer: one signal input, one output whose function is that input, a
-/// positive-unate combinational arc between them, no sequential part, a core cell.
+/// Whether `m` is a buffer: [`Master::repeater`] that copies its input.
 fn is_buffer(m: &Master) -> bool {
-    let signal = |d: PinDirection| {
-        m.pins
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.direction == d && matches!(p.use_, PinUse::Signal))
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>()
-    };
-    let (ins, outs) = (signal(PinDirection::Input), signal(PinDirection::Output));
-    let ([a], [y]) = (ins.as_slice(), outs.as_slice()) else {
-        return false;
-    };
-    let (Ok(a16), Ok(y16)) = (u16::try_from(*a), u16::try_from(*y)) else {
-        return false;
-    };
-    let follows = matches!(
-        &m.pins[*y].function,
-        Some(Function::TruthTable { vars, bits }) if vars.as_slice() == [FnVar::Pin(a16)] && bits & 0b11 == 0b10
-    );
-    follows
-        && m.seq.is_none()
-        && m.class == MasterClass::Core
-        && m.pins[*y].three_state.is_none()
-        && m.arcs.iter().any(|t| {
-            t.kind == ArcKind::Combinational
-                && t.sense == Sense::Positive
-                && t.from == a16
-                && t.to == y16
-        })
+    m.repeater().is_some_and(|r| r.kind == Repeater::Buffer)
 }
 
 /// The reference buffer of gain mode: the cell named `name`, which must be a buffer, or with

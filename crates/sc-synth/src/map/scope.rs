@@ -14,7 +14,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
-use sc_db::library::{Function, Master};
+use sc_db::library::{Master, Repeater};
 use sc_db::{Design, LibSet, MasterRef, Txn};
 
 use super::MapOpts;
@@ -23,7 +23,7 @@ use super::cuts::{CutRank, CutTimes, enumerate_timed};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::netlist::gate_pins;
 use crate::codes::SYN0416;
-use crate::matchlib::{MatchLib, comb_pins};
+use crate::matchlib::MatchLib;
 use crate::timing::{ModuleNets, WireModel};
 
 /// The critical-set selector (`map.critical`).
@@ -100,17 +100,11 @@ impl Critical {
     }
 }
 
-/// Whether `m` is a buffer: one input, one output that copies it.
+/// Whether `m` is a buffer: [`Master::repeater`] that copies its input. A three-state cell or a
+/// well-tap level shifter is not one.
 #[must_use]
 pub fn is_buffer(m: &Master) -> bool {
-    let Some((out, ins)) = comb_pins(m) else {
-        return false;
-    };
-    ins.len() == 1
-        && matches!(
-            m.pins.get(usize::from(out)).and_then(|p| p.function.as_ref()),
-            Some(Function::TruthTable { vars, bits }) if vars.len() == 1 && bits & 3 == 2
-        )
+    m.repeater().is_some_and(|r| r.kind == Repeater::Buffer)
 }
 
 /// The region of a scoped map in one module.
