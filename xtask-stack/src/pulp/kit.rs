@@ -95,6 +95,16 @@ pub(crate) struct KitEntry {
     /// The slew limit of the clock nets in ps; none: the knob stays unset.
     #[serde(default)]
     pub cts_max_slew_ps: Option<f64>,
+    /// The `GCell` side of `route.global` in `bench corpus pnr` in microns; none: the kit is
+    /// not routed.
+    #[serde(default)]
+    pub route_tile_um: Option<f64>,
+    /// The lowest routing layer of `route.global`.
+    #[serde(default)]
+    pub route_min_layer: Option<String>,
+    /// The highest routing layer of `route.global`.
+    #[serde(default)]
+    pub route_max_layer: Option<String>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -334,6 +344,53 @@ pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
         cells,
         max_slew_ps: slew,
         wire: crate::place_eval::kit_wire(text, kit)?,
+    }))
+}
+
+/// The routing grid of `kit` in the text of the configuration (`route_tile_um`,
+/// `route_min_layer`, `route_max_layer`); none when the kit lists no `route_tile_um`. A tile not
+/// above 0, or a tile without both layers, is an error.
+pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval::RouteGrid>> {
+    let (name, tile, lo, hi) = match kit {
+        Kit::Sky130 => {
+            let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+            let l = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            (
+                "sky130_hd",
+                l.route_tile_um,
+                l.route_min_layer.clone(),
+                l.route_max_layer.clone(),
+            )
+        }
+        Kit::Asap7 => {
+            let e = entry(text, "asap7")?;
+            (
+                "asap7",
+                e.route_tile_um,
+                e.route_min_layer,
+                e.route_max_layer,
+            )
+        }
+    };
+    let Some(tile) = tile else {
+        if lo.is_some() || hi.is_some() {
+            bail!("{CONFIG}: kit `{name}` has routing layers but no `route_tile_um`");
+        }
+        return Ok(None);
+    };
+    if !(tile.is_finite() && tile > 0.0) {
+        bail!("{CONFIG}: kit `{name}` has a `route_tile_um` that is not above 0");
+    }
+    let (Some(min_layer), Some(max_layer)) = (lo, hi) else {
+        bail!("{CONFIG}: kit `{name}` has `route_tile_um` but not both routing layers");
+    };
+    Ok(Some(crate::place_eval::RouteGrid {
+        tile_um: tile,
+        min_layer,
+        max_layer,
     }))
 }
 

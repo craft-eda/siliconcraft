@@ -22,6 +22,15 @@ export interface Row {
   cts_buffers?: number;
   cts_buffer_area_um2?: number;
   cts_wire_dbu?: number;
+  route_overflow_um?: number;
+  route_overflow_gcell_layers?: number;
+  route_peak_utilisation?: number;
+  route_grid_wirelength_um?: number;
+  route_run_wirelength_um?: number;
+  route_vias?: number;
+  route_iterations?: number;
+  route_wall_s?: number;
+  route_max_rss_mib?: number;
   // The delay of the worst setup path (no wires, harness period) by timer; `async` is the worst
   // recovery or removal path of OpenSTA.
   setup_path_delay_estimate_ns?: number;

@@ -87,15 +87,11 @@ pub(crate) struct RouteGrid {
 /// `met5` are `MIN_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of the platform `config.mk`, which
 /// the `OpenROAD` check reads and compares. asap7 has no measured `GCell` yet.
 pub(crate) fn route_grid(kit: Kit) -> Option<RouteGrid> {
-    match kit {
-        Kit::Sky130 => Some(RouteGrid {
-            tile_um: 6.9,
-            min_layer: "met1".into(),
-            max_layer: "met5".into(),
-        }),
-        Kit::Asap7 => None,
-    }
+    crate::pulp::kit::route_kit(include_str!("../../bench/reference/synth.toml"), kit)
+        .ok()
+        .flatten()
 }
+
 /// The run folder of `sc`, in the working folder of a placement.
 pub(crate) const RUN_DIR: &str = "run";
 

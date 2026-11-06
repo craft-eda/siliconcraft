@@ -105,6 +105,18 @@ tap_distance_um = 14.0
 # stops after placement.
 cts_cells = ["sky130_fd_sc_hd__clkbuf_4", "sky130_fd_sc_hd__clkbuf_8", "sky130_fd_sc_hd__clkbuf_16"]
 cts_max_slew_ps = 400.0
+# The global routing of `bench corpus pnr` (`route.global`, after the clock tree): the GCell side
+# and the routing layers (`tile_um`, `min_layer`, `max_layer`). The layers are
+# `MIN_ROUTING_LAYER ?= met1` and `MAX_ROUTING_LAYER ?= met5` (lines 117 and 119) of
+# flow/platforms/sky130hd/config.mk of The-OpenROAD-Project/OpenROAD-flow-scripts at commit
+# d4559fcdd0b460bada482e3f91d36c3bbcf0587c (`nix/orfs.nix`). The platform sets no GCell size; the
+# global router of the reference tool takes 15 pitches of `met2` (0.46 um) when it is not set,
+# 6.9 um (72 by 72 GCells on the 496.81 um die of the `serial_link` placements), so both
+# routers' maps share one grid (`bench route-eval`). ASAP7 has none of this measured, so
+# `kit.asap7` has no `route_tile_um` and its flow does not route.
+route_tile_um = 6.9
+route_min_layer = "met1"
+route_max_layer = "met5"
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of

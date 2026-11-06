@@ -461,6 +461,26 @@ struct PnrColumns {
     cts_buffer_area_um2: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cts_wire_dbu: Option<i64>,
+    /// The global route of `groute`; each absent when the step did not finish or the flow does
+    /// not route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_overflow_um: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_overflow_gcell_layers: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_peak_utilisation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_grid_wirelength_um: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_run_wirelength_um: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_vias: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_iterations: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_wall_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_max_rss_mib: Option<u64>,
 }
 
 /// The row of a pnr sweep: the time and memory are those of its last run (the one at
@@ -468,6 +488,7 @@ struct PnrColumns {
 fn pnr_row(r: &pnr::Row) -> Row {
     let last = r.runs.last();
     let c = r.cts.as_ref();
+    let g = r.route.as_ref();
     Row {
         design_id: r.design_id.clone(),
         status: r.status.as_str().to_owned(),
@@ -483,6 +504,15 @@ fn pnr_row(r: &pnr::Row) -> Row {
             cts_buffers: c.map(|c| c.buffers),
             cts_buffer_area_um2: c.map(|c| norm(c.buffer_area_um2)),
             cts_wire_dbu: c.map(|c| c.wire_dbu),
+            route_overflow_um: g.map(|g| norm(g.overflow_um)),
+            route_overflow_gcell_layers: g.map(|g| g.overflow_gcell_layers),
+            route_peak_utilisation: g.map(|g| norm(g.peak_utilisation)),
+            route_grid_wirelength_um: g.map(|g| norm(g.grid_wirelength_um)),
+            route_run_wirelength_um: g.map(|g| norm(g.run_wirelength_um)),
+            route_vias: g.map(|g| g.vias),
+            route_iterations: g.map(|g| g.iterations),
+            route_wall_s: g.map(|g| norm(g.wall_s)),
+            route_max_rss_mib: g.map(|g| g.max_rss_mib),
         },
         wall_s: norm(last.map_or(0.0, |x| x.wall_s)),
         cpu_s: last.map(|x| norm(x.cpu_s)),
@@ -1201,6 +1231,10 @@ mod tests {
         let cts = json!({"trees": 2, "sinks": 2050, "levels": 13, "latency_min_ps": 997.5,
             "latency_max_ps": 1508.25, "skew_ps": 446.5, "buffers": 230,
             "buffer_area_um2": 3512.0, "wire_dbu": 26_639_338});
+        let route = json!({"overflow_um": 12.5, "overflow_gcell_layers": 7,
+            "peak_utilisation": 1.25, "grid_wirelength_um": 1000.5,
+            "run_wirelength_um": 1200.0, "vias": 345, "iterations": 3, "kept_iteration": 3,
+            "stop": "patience", "wall_s": 4.5, "cpu_s": 20.0, "max_rss_mib": 310});
         json!({
             "design_id": id, "cells_estimate": 20_000,
             "status": if failed.is_some() { "error" } else { "ok" },
@@ -1210,6 +1244,7 @@ mod tests {
             "hpwl_dbu": 449_145_300.0, "overflow": 0.099,
             "hpwl_after_cts_dbu": if failed.is_some() { Value::Null } else { json!(510_831_120.0) },
             "cts": if failed.is_some() { Value::Null } else { cts },
+            "route": if failed.is_some() { Value::Null } else { route },
             "runs": [run], "kept_step": "detailed",
             "loadavg_start": "0.5 0.5 0.5", "loadavg_end": "0.5 0.5 0.5", "log_dir": "out/x"
         })
@@ -1255,6 +1290,15 @@ mod tests {
         assert_eq!(r["cts_buffers"], 230);
         assert_eq!(r["cts_buffer_area_um2"], 3512.0);
         assert_eq!(r["cts_wire_dbu"], 26_639_338);
+        assert_eq!(r["route_overflow_um"], 12.5);
+        assert_eq!(r["route_overflow_gcell_layers"], 7);
+        assert_eq!(r["route_peak_utilisation"], 1.25);
+        assert_eq!(r["route_grid_wirelength_um"], 1000.5);
+        assert_eq!(r["route_run_wirelength_um"], 1200.0);
+        assert_eq!(r["route_vias"], 345);
+        assert_eq!(r["route_iterations"], 3);
+        assert_eq!(r["route_wall_s"], 4.5);
+        assert_eq!(r["route_max_rss_mib"], 310);
         assert_eq!(r["wall_s"], 79.8);
         assert_eq!(r["cpu_s"], 46.5);
         assert_eq!(r["max_rss_mib"], 152);
@@ -1271,6 +1315,10 @@ mod tests {
             "cts_skew_ps",
             "cts_buffers",
             "cts_wire_dbu",
+            "route_overflow_um",
+            "route_vias",
+            "route_wall_s",
+            "route_max_rss_mib",
         ] {
             assert!(f.get(k).is_none(), "{k}");
         }

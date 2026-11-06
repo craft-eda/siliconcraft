@@ -76,6 +76,15 @@ pub struct Library {
     /// The slew limit of the clock nets in ps (`cts.max_slew_ps`); none: the knob stays unset.
     #[serde(default)]
     pub cts_max_slew_ps: Option<f64>,
+    /// The `GCell` side of `route.global` in `bench corpus pnr` in microns; none: no routing.
+    #[serde(default)]
+    pub route_tile_um: Option<f64>,
+    /// The lowest routing layer of `route.global`.
+    #[serde(default)]
+    pub route_min_layer: Option<String>,
+    /// The highest routing layer of `route.global`.
+    #[serde(default)]
+    pub route_max_layer: Option<String>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

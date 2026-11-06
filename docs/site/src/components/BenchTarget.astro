@@ -87,6 +87,15 @@ const data = trendData(t);
               <th scope="col" class="num">Clock buffers</th>
               <th scope="col" class="num">Clock buffer area (um^2)</th>
               <th scope="col" class="num">Clock wire (dbu)</th>
+              <th scope="col" class="num">Route overflow (um)</th>
+              <th scope="col" class="num">Route overflow (GCell-layers)</th>
+              <th scope="col" class="num">Route peak utilisation</th>
+              <th scope="col" class="num">Route wire, GCell centres (um)</th>
+              <th scope="col" class="num">Route wire, reported form (um)</th>
+              <th scope="col" class="num">Route vias</th>
+              <th scope="col" class="num">Route iterations</th>
+              <th scope="col" class="num">Route time (s)</th>
+              <th scope="col" class="num">Route peak (MiB)</th>
             </>
           ) : synth ? (
             <>
@@ -131,6 +140,15 @@ const data = trendData(t);
                 <td class="num">{num(r.cts_buffers)}</td>
                 <td class="num">{num(r.cts_buffer_area_um2, 1)}</td>
                 <td class="num">{num(r.cts_wire_dbu)}</td>
+                <td class="num">{num(r.route_overflow_um, 1)}</td>
+                <td class="num">{num(r.route_overflow_gcell_layers)}</td>
+                <td class="num">{num(r.route_peak_utilisation, 2)}</td>
+                <td class="num">{num(r.route_grid_wirelength_um)}</td>
+                <td class="num">{num(r.route_run_wirelength_um)}</td>
+                <td class="num">{num(r.route_vias)}</td>
+                <td class="num">{num(r.route_iterations)}</td>
+                <td class="num">{num(r.route_wall_s, 1)}</td>
+                <td class="num">{num(r.route_max_rss_mib)}</td>
               </>
             ) : synth ? (
               <>

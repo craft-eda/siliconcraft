@@ -59,6 +59,7 @@ use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp
 use super::slang_args;
 use super::synth::{StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
 use super::timing;
+use crate::place_eval::RouteGrid;
 use crate::synth_area::{LibCells, design_totals, flow_text, liberty_files_cells};
 
 /// The version of the row layout of a pnr sweep.
@@ -129,14 +130,23 @@ const CTS_STEPS: [(&str, &str); 3] = [
 /// The last steps: the legality check (`require = "legal"`) and the DEF.
 const FINAL_STEPS: [(&str, &str); 2] = [("place_check", "place.check"), ("def", "io.write_def")];
 
-/// The floorplan, placement, clock tree and final steps in order; the clock tree steps only
-/// when `cts` (the kit has clock tree data).
-fn place_steps(cts: bool) -> Vec<(&'static str, &'static str)> {
+/// The global routing steps, after the final steps (so the DEF is written whether or not the
+/// router finishes), for a kit with routing data (`RouteGrid`): `route.global` and the route
+/// guides it stored.
+const ROUTE_STEPS: [(&str, &str); 2] = [("groute", "route.global"), ("guides", "io.write_guides")];
+
+/// The floorplan, placement, clock tree, final and routing steps in order; the clock tree steps
+/// only when `cts` (the kit has clock tree data) and the routing steps only when `route` (the
+/// kit has routing data).
+fn place_steps(cts: bool, route: bool) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
     if cts {
         v.extend(CTS_STEPS);
     }
     v.extend(FINAL_STEPS);
+    if route {
+        v.extend(ROUTE_STEPS);
+    }
     v
 }
 
@@ -144,18 +154,19 @@ fn place_steps(cts: bool) -> Vec<(&'static str, &'static str)> {
 /// `rtl.read`, `synth.elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
-/// The steps of the flow in order; `cts`: with the clock tree steps.
-pub(crate) fn steps(cts: bool) -> Vec<&'static str> {
+/// The steps of the flow in order; `cts`: with the clock tree steps, `route`: with the routing
+/// steps.
+pub(crate) fn steps(cts: bool, route: bool) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
         .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
-        .chain(place_steps(cts).into_iter().map(|(p, _)| p))
+        .chain(place_steps(cts, route).into_iter().map(|(p, _)| p))
         .collect()
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 7] = [
+const OUTPUT_STEPS: [&str; 8] = [
     "drc_before",
     "buffer",
     "drc_after",
@@ -163,6 +174,7 @@ const OUTPUT_STEPS: [&str; 7] = [
     "detailed",
     "cts_report",
     "place_check",
+    "groute",
 ];
 
 /// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
@@ -175,6 +187,8 @@ pub(crate) const KEPT_SDC: &str = "flow.sdc";
 /// The placed design the flow wrote (`io.write_def` after `place.check`), kept beside the netlist:
 /// the placement `bench ref-pnr --variant` measures with its own wirelength code.
 pub(crate) const KEPT_DEF: &str = "placed.def";
+/// The route guides the flow wrote (`io.write_guides`), kept beside the netlist.
+pub(crate) const KEPT_GUIDES: &str = "design.guide";
 /// The floorplan settings the run used ([`FloorplanRecord`] as JSON), kept beside the netlist.
 pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
 
@@ -330,6 +344,84 @@ fn cts_row(json: &str) -> Result<CtsRow> {
     })
 }
 
+/// The global route of a variant, from the output of `route.global` and the measurement of its
+/// step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteRow {
+    /// The demand above the free track length per `GCell` and layer, summed, in um.
+    pub overflow_um: f64,
+    /// The `GCell` and layer pairs whose demand is above their free track length.
+    pub overflow_gcell_layers: u64,
+    /// The largest demand over free track length of a `GCell` (above 1: overflow).
+    pub peak_utilisation: f64,
+    /// The wirelength between `GCell` centres, in um.
+    pub grid_wirelength_um: f64,
+    /// The wirelength in the reported form (one `GCell` side added per straight run), in um.
+    pub run_wirelength_um: f64,
+    /// The via levels.
+    pub vias: u64,
+    /// The negotiation iterations run (the estimate they start from is not counted).
+    pub iterations: u64,
+    /// The iteration whose state is kept (0: the estimate).
+    pub kept_iteration: u64,
+    /// Why the iterations stopped: `clean`, `patience` or `bound`.
+    pub stop: String,
+    /// Wall time of the `groute` step, in s.
+    pub wall_s: f64,
+    /// CPU time of the `groute` step, in s.
+    pub cpu_s: f64,
+    /// Peak resident set of the `groute` step, in MiB.
+    pub max_rss_mib: u64,
+}
+
+impl RouteRow {
+    /// The figures of the route without the cost of the step: what two thread counts must
+    /// agree on.
+    fn figures(&self) -> Self {
+        Self {
+            wall_s: 0.0,
+            cpu_s: 0.0,
+            max_rss_mib: 0,
+            ..self.clone()
+        }
+    }
+}
+
+/// The route figures of the JSON output of `route.global` and the step's measurement. A report
+/// with a missing field is an error: the row would not be the router's.
+fn route_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<RouteRow> {
+    let v: serde_json::Value = serde_json::from_str(json).context("route.global output")?;
+    let f = |k: &str| {
+        v[k].as_f64()
+            .with_context(|| format!("route.global has no `{k}`"))
+    };
+    let n = |k: &str| {
+        v[k].as_u64()
+            .with_context(|| format!("route.global has no `{k}`"))
+    };
+    let its = v["iterations"]
+        .as_array()
+        .context("route.global has no `iterations`")?;
+    Ok(RouteRow {
+        overflow_um: f("overflow_um")?,
+        overflow_gcell_layers: n("overflow_gcell_layers")?,
+        peak_utilisation: f("peak_utilisation")?,
+        grid_wirelength_um: f("grid_wirelength_um")?,
+        run_wirelength_um: f("run_wirelength_um")?,
+        vias: n("vias")?,
+        iterations: (its.len() as u64).saturating_sub(1),
+        kept_iteration: n("kept_iteration")?,
+        stop: v["stop"]
+            .as_str()
+            .context("route.global has no `stop`")?
+            .to_owned(),
+        wall_s,
+        cpu_s,
+        max_rss_mib,
+    })
+}
+
 /// One variant through the flow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -357,6 +449,9 @@ pub(crate) struct Row {
     /// The clock tree of `cts_report`. Only when the flow has clock tree steps and they finished.
     #[serde(default)]
     pub cts: Option<CtsRow>,
+    /// The global route of `groute`. Only when the flow routes and the step finished.
+    #[serde(default)]
+    pub route: Option<RouteRow>,
     /// One entry per run: 1 thread, and `--threads N` when `N` is more than 1.
     pub runs: Vec<ThreadRun>,
     /// The step of the kept checkpoint (see the module doc), when one was kept.
@@ -541,6 +636,7 @@ fn back_steps(
     fp: &FloorplanRecord,
     tap: &TapKit,
     cts: Option<&CtsKit>,
+    route: Option<&RouteGrid>,
 ) -> Result<String> {
     let mut text = String::new();
     for (path, command) in SYNTH_STEPS {
@@ -554,7 +650,7 @@ fn back_steps(
         text += &crate::corpus::step_text(path, command, &params)?;
         text.push('\n');
     }
-    for (path, command) in place_steps(cts.is_some()) {
+    for (path, command) in place_steps(cts.is_some(), route.is_some()) {
         let params = match command {
             "floorplan.init" => {
                 let mut p = serde_json::json!({
@@ -582,6 +678,14 @@ fn back_steps(
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "place.check" => serde_json::json!({"require": "legal"}),
             "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8"}),
+            "route.global" => route.map_or_else(
+                || serde_json::json!({}),
+                |g| {
+                    serde_json::json!({"tile_um": g.tile_um, "min_layer": g.min_layer,
+                        "max_layer": g.max_layer})
+                },
+            ),
+            "io.write_guides" => serde_json::json!({"out": "out/design.guide"}),
             _ => serde_json::json!({}),
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
@@ -747,6 +851,8 @@ struct Env<'a> {
     tap: &'a TapKit,
     /// The clock tree data of the kit; none: the flow stops after placement.
     cts: Option<&'a CtsKit>,
+    /// The routing grid of the kit; none: the flow does not route.
+    route: Option<&'a RouteGrid>,
     areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
@@ -788,7 +894,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let back = back_steps(&sdc, &fp, env.tap, env.cts)?;
+    let back = back_steps(&sdc, &fp, env.tap, env.cts, env.route)?;
     let flow_text = flow_text(&job, env.sclibs, &back)?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
@@ -808,6 +914,8 @@ struct ThreadOutcome {
     hpwl_after_cts_dbu: Option<f64>,
     /// The clock tree of `cts_report`.
     cts: Option<CtsRow>,
+    /// The global route of `groute`.
+    route: Option<RouteRow>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
 }
@@ -844,7 +952,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
-    let all = steps(env.cts.is_some());
+    let all = steps(env.cts.is_some(), env.route.is_some());
     let cap_kib = env.mem_cap_mib * 1024;
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut rows: Vec<StepRow> = Vec::new();
@@ -853,6 +961,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     let mut hpwl_dbu = None;
     let mut hpwl_after_cts_dbu = None;
     let mut cts = None;
+    let mut route = None;
     let mut last_ok = None;
     let mut failure = None;
     for (i, step) in all.iter().enumerate() {
@@ -903,6 +1012,22 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         if status == Status::Ok && *step == "cts_report" {
             match timing::first_json(&log).and_then(cts_row) {
                 Ok(r) => cts = Some(r),
+                Err(e) => {
+                    status = Status::Error;
+                    read_err = Some(format!("{e:#}"));
+                }
+            }
+        }
+        if status == Status::Ok && *step == "groute" {
+            match timing::first_json(&log).and_then(|j| {
+                route_row(
+                    j,
+                    round1(got.wall_s),
+                    round1(got.cpu_s),
+                    got.max_rss_kib / 1024,
+                )
+            }) {
+                Ok(r) => route = Some(r),
                 Err(e) => {
                     status = Status::Error;
                     read_err = Some(format!("{e:#}"));
@@ -968,6 +1093,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         overflow,
         hpwl_after_cts_dbu,
         cts,
+        route,
         last_ok,
     }
 }
@@ -1045,13 +1171,24 @@ fn compare_runs(
             a.cts, a.hpwl_after_cts_dbu, b.cts, b.hpwl_after_cts_dbu
         ));
     }
+    if a.route.as_ref().map(RouteRow::figures) != b.route.as_ref().map(RouteRow::figures) {
+        return Some(format!(
+            "global route differs: {:?} at 1 thread, {:?} at N",
+            a.route.as_ref().map(RouteRow::figures),
+            b.route.as_ref().map(RouteRow::figures)
+        ));
+    }
     if a.hpwl_dbu != b.hpwl_dbu {
         return Some(format!(
             "HPWL differs: {:?} dbu at 1 thread, {:?} dbu at N",
             a.hpwl_dbu, b.hpwl_dbu
         ));
     }
-    for (name, what) in [(KEPT_NETLIST, "netlist"), (KEPT_DEF, "placed DEF")] {
+    for (name, what) in [
+        (KEPT_NETLIST, "netlist"),
+        (KEPT_DEF, "placed DEF"),
+        (KEPT_GUIDES, "route guides"),
+    ] {
         if file_differs(&a_dir.join("out").join(name), &b_dir.join("out").join(name)) {
             return Some(format!("the {what} differs at 1 and N threads"));
         }
@@ -1129,6 +1266,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 overflow: None,
                 hpwl_after_cts_dbu: None,
                 cts: None,
+                route: None,
                 runs: vec![ThreadRun {
                     threads: 1,
                     steps: vec![row],
@@ -1149,7 +1287,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
         Ok(p) => p,
     };
-    let all = steps(env.cts.is_some());
+    let all = steps(env.cts.is_some(), env.route.is_some());
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
@@ -1161,7 +1299,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .flatten();
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
-    for name in [KEPT_NETLIST, KEPT_DEF] {
+    for name in [KEPT_NETLIST, KEPT_DEF, KEPT_GUIDES] {
         if let Err(e) = keep_output(&dirs[kept].1, &work, name) {
             println!("{}: cannot keep {name}: {e}", v.id);
         }
@@ -1222,6 +1360,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         overflow: outcomes[kept].overflow,
         hpwl_after_cts_dbu: outcomes[kept].hpwl_after_cts_dbu,
         cts: outcomes[kept].cts.clone(),
+        route: outcomes[kept].route.clone(),
         runs,
         kept_step,
         loadavg_start: load_start,
@@ -1351,6 +1490,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
+    let route = super::kit::route_kit(&config, o.kit)?;
+    if route.is_none() {
+        println!("note: kit has no routing data (`route_tile_um`): the flow does not route");
+    }
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
@@ -1377,6 +1520,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         tracks: &tracks,
         tap: &tap,
         cts: cts.as_ref(),
+        route: route.as_ref(),
         areas: &areas,
         o,
     };
@@ -1488,7 +1632,7 @@ mod tests {
             .unwrap()
     }
 
-    fn flow_steps(cts: Option<&CtsKit>) -> Vec<toml::Value> {
+    fn flow_steps(cts: Option<&CtsKit>, route: Option<&RouteGrid>) -> Vec<toml::Value> {
         let fp = FloorplanRecord::new(
             "unithd",
             &crate::pulp::kit::IoLayers {
@@ -1498,7 +1642,7 @@ mod tests {
             &[],
             &[],
         );
-        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), cts).unwrap();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), cts, route).unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         t["step"].as_array().unwrap().clone()
     }
@@ -1517,6 +1661,7 @@ mod tests {
                 &[],
             ),
             &tap(),
+            None,
             None,
         )
         .unwrap();
@@ -1538,7 +1683,7 @@ mod tests {
         // The step table reaches the first placement only; the second keeps the knob default.
         assert_eq!(stop("global_first"), Some(KnobValue::Float(0.5)));
         assert_eq!(stop("global"), Some(KnobValue::Float(0.1)));
-        let steps = flow_steps(None);
+        let steps = flow_steps(None, None);
         let init = |p: &str| {
             steps
                 .iter()
@@ -1553,7 +1698,8 @@ mod tests {
 
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
-        let with = steps(true);
+        let with = steps(true, true);
+        assert_eq!(with.len(), steps(true, false).len() + 2);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("detailed") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -1566,14 +1712,14 @@ mod tests {
                 .iter()
                 .any(|s| ["global", "legalize", "detailed"].contains(s))
         );
-        let without = steps(false);
+        let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        assert_eq!(without.len() + 3, with.len());
+        assert_eq!(without.len() + 3, steps(true, false).len());
     }
 
     #[test]
     fn the_clock_tree_steps_run_the_cts_commands_with_the_kit_knobs() {
-        let steps = flow_steps(Some(&cts_data()));
+        let steps = flow_steps(Some(&cts_data()), None);
         let by = |p: &str| {
             steps
                 .iter()
@@ -1629,7 +1775,7 @@ mod tests {
         );
         assert!(by("place_check").get("knobs").is_none());
         // A kit without clock tree data has none of it.
-        let plain = flow_steps(None);
+        let plain = flow_steps(None, None);
         assert!(
             plain
                 .iter()
@@ -1703,7 +1849,7 @@ mod tests {
             &[],
             &[],
         );
-        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None).unwrap();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
         assert!(at("floorplan.init") < at("floorplan.tapcells"), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
@@ -1725,7 +1871,7 @@ mod tests {
             endcap_master: Some("e".into()),
             ..tap()
         };
-        let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None).unwrap();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &with, None, None).unwrap();
         assert!(text.contains(r#"endcap_master = "e""#), "{text}");
     }
 
@@ -1751,7 +1897,7 @@ mod tests {
         };
         let step = |kit: Kit| {
             let tap = crate::pulp::kit::tap_kit(&cfg, kit).unwrap();
-            let text = back_steps(Path::new("/x/s.sdc"), &fp("s"), &tap, None).unwrap();
+            let text = back_steps(Path::new("/x/s.sdc"), &fp("s"), &tap, None, None).unwrap();
             text.split("[[step]]")
                 .find(|s| s.contains("floorplan.tapcells"))
                 .unwrap()
@@ -1778,7 +1924,7 @@ mod tests {
     #[test]
     fn the_step_list_is_the_synthesis_flow_then_floorplan_and_placement() {
         assert_eq!(
-            steps(true),
+            steps(true, true),
             [
                 "load",
                 "read",
@@ -1808,15 +1954,108 @@ mod tests {
                 "cts_report",
                 "place_check",
                 "def",
+                "groute",
+                "guides",
             ]
         );
+        assert_eq!(steps(true, false).last(), Some(&"def"));
+    }
+
+    fn grid() -> RouteGrid {
+        RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met5".into(),
+        }
+    }
+
+    #[test]
+    fn the_routing_steps_follow_the_def_and_run_the_router_on_the_kit_grid() {
+        let with = steps(true, true);
+        let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
+        assert_eq!(at("groute"), at("def") + 1);
+        assert_eq!(at("guides"), at("groute") + 1);
+        let g = grid();
+        let steps = flow_steps(Some(&cts_data()), Some(&g));
+        let by = |p: &str| {
+            steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()
+        };
+        assert_eq!(by("groute")["command"].as_str(), Some("route.global"));
+        let p = &by("groute")["params"];
+        assert_eq!(p["tile_um"].as_float(), Some(6.9));
+        assert_eq!(p["min_layer"].as_str(), Some("met1"));
+        assert_eq!(p["max_layer"].as_str(), Some("met5"));
+        assert_eq!(by("guides")["command"].as_str(), Some("io.write_guides"));
+        assert_eq!(
+            by("guides")["params"]["out"].as_str(),
+            Some("out/design.guide")
+        );
+        // Without routing data the flow has neither step.
+        let plain = flow_steps(Some(&cts_data()), None);
+        assert!(
+            plain
+                .iter()
+                .all(|s| !["groute", "guides"].contains(&s["path"].as_str().unwrap()))
+        );
+    }
+
+    #[test]
+    fn the_kit_data_has_a_routing_grid_for_sky130_and_none_for_asap7() {
+        let cfg = config_text();
+        let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
+            .unwrap()
+            .unwrap();
+        assert_eq!(g, grid());
+        assert!(
+            crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
+                .unwrap()
+                .is_none()
+        );
+        let no_tile = cfg.replace("route_tile_um = 6.9", "route_tile_um_x = 6.9");
+        assert!(crate::pulp::kit::route_kit(&no_tile, Kit::Sky130).is_err());
+        let zero = cfg.replace("route_tile_um = 6.9", "route_tile_um = 0.0");
+        let e = crate::pulp::kit::route_kit(&zero, Kit::Sky130).unwrap_err();
+        assert!(format!("{e:#}").contains("not above 0"), "{e:#}");
+        let one_layer = cfg.replace("route_max_layer = \"met5\"", "");
+        let e = crate::pulp::kit::route_kit(&one_layer, Kit::Sky130).unwrap_err();
+        assert!(format!("{e:#}").contains("both routing layers"), "{e:#}");
+    }
+
+    const ROUTE_OUT: &str = r#"{"overflow_um": 12.5, "overflow_gcell_layers": 7,
+        "peak_utilisation": 1.25, "grid_wirelength_um": 1000.5, "run_wirelength_um": 1200.0,
+        "vias": 345, "stop": "patience", "kept_iteration": 3,
+        "iterations": [{"iteration": 0}, {"iteration": 1}, {"iteration": 2}, {"iteration": 3}]}"#;
+
+    #[test]
+    fn the_route_row_is_read_from_the_output_and_the_step() {
+        let r = route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap();
+        assert_eq!(r.overflow_um, 12.5);
+        assert_eq!(r.overflow_gcell_layers, 7);
+        assert_eq!(r.peak_utilisation, 1.25);
+        assert_eq!(r.grid_wirelength_um, 1000.5);
+        assert_eq!(r.run_wirelength_um, 1200.0);
+        assert_eq!(r.vias, 345);
+        assert_eq!(r.iterations, 3);
+        assert_eq!(r.kept_iteration, 3);
+        assert_eq!(r.stop, "patience");
+        assert_eq!((r.wall_s, r.cpu_s, r.max_rss_mib), (4.5, 20.0, 310));
+        // The cost is not a figure of the route: two thread counts differ in it.
+        assert_eq!(
+            r.figures(),
+            route_row(ROUTE_OUT, 9.0, 5.0, 99).unwrap().figures()
+        );
+        let e = route_row(&ROUTE_OUT.replace("\"vias\": 345,", ""), 1.0, 1.0, 1).unwrap_err();
+        assert!(format!("{e:#}").contains("no `vias`"), "{e:#}");
     }
 
     #[test]
     fn the_resume_chain_links_every_step_to_the_one_before() {
         let sc = Path::new("/bin/sc");
         let flow = Path::new("/work/a.x/flow.toml");
-        let all = steps(true);
+        let all = steps(true, true);
         let sets = vec!["--set".to_owned(), "x=1".to_owned()];
         let a0 = step_argv(sc, flow, &all, 0, &sets);
         assert!(!a0.contains(&"--input-run".to_owned()), "{a0:?}");
@@ -1844,6 +2083,7 @@ mod tests {
                 &[],
             ),
             &tap(),
+            None,
             None,
         )
         .unwrap();
@@ -2030,6 +2270,7 @@ mod tests {
                 overflow: Some(0.09),
                 hpwl_after_cts_dbu: Some(124_000.0),
                 cts: Some(cts_row(REPORT).unwrap()),
+                route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 runs: vec![
                     ThreadRun {
                         threads: 1,
@@ -2121,14 +2362,14 @@ mod tests {
             checkpoint_hash(&b, "detailed")
         );
         assert!(checkpoint_hash(&a, "global").is_none());
-        assert_eq!(checkpoint_mismatch(&steps(true), &a, &b), None);
+        assert_eq!(checkpoint_mismatch(&steps(true, true), &a, &b), None);
         std::fs::write(
             b.join("run-detailed/checkpoints/detailed.sckpt"),
             b"different",
         )
         .unwrap();
         assert_eq!(
-            checkpoint_mismatch(&steps(true), &a, &b),
+            checkpoint_mismatch(&steps(true, true), &a, &b),
             Some("detailed".to_owned())
         );
     }
@@ -2175,6 +2416,7 @@ mod tests {
             overflow: None,
             hpwl_after_cts_dbu: None,
             cts: None,
+            route: None,
             last_ok: None,
         }
     }
@@ -2190,7 +2432,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            compare_runs(&steps(true), &ok, &a_dir, &failed, &b_dir),
+            compare_runs(&steps(true, true), &ok, &a_dir, &failed, &b_dir),
             Some("the flow finished at one thread count and not the other".to_owned())
         );
     }
@@ -2210,7 +2452,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            compare_runs(&steps(true), &at_map, &a_dir, &at_buffer, &b_dir),
+            compare_runs(&steps(true, true), &at_map, &a_dir, &at_buffer, &b_dir),
             Some(
                 "the flow failed at different steps at 1 and N threads: `map` and `buffer`"
                     .to_owned()
@@ -2224,7 +2466,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            compare_runs(&steps(true), &at_map, &a_dir, &at_map_too, &b_dir),
+            compare_runs(&steps(true, true), &at_map, &a_dir, &at_map_too, &b_dir),
             None
         );
     }
@@ -2239,16 +2481,19 @@ mod tests {
         let a = outcome(None, Some(100), Some(1.0));
         let b = outcome(None, Some(101), Some(1.0));
         assert_eq!(
-            compare_runs(&steps(true), &a, &a_dir, &b, &b_dir),
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
             Some("cells differ: Some(100) at 1 thread, Some(101) at N".to_owned())
         );
         let b = outcome(None, Some(100), Some(2.0));
         assert_eq!(
-            compare_runs(&steps(true), &a, &a_dir, &b, &b_dir),
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
             Some("HPWL differs: Some(1.0) dbu at 1 thread, Some(2.0) dbu at N".to_owned())
         );
         let b = outcome(None, Some(100), Some(1.0));
-        assert_eq!(compare_runs(&steps(true), &a, &a_dir, &b, &b_dir), None);
+        assert_eq!(
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
+            None
+        );
     }
 
     #[test]
@@ -2262,10 +2507,13 @@ mod tests {
         std::fs::write(b_dir.join("out/netlist.v"), "module a;\nendmodule\n").unwrap();
         let a = outcome(None, Some(1), Some(1.0));
         let b = outcome(None, Some(1), Some(1.0));
-        assert_eq!(compare_runs(&steps(true), &a, &a_dir, &b, &b_dir), None);
+        assert_eq!(
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
+            None
+        );
         std::fs::write(b_dir.join("out/netlist.v"), "module b;\nendmodule\n").unwrap();
         assert_eq!(
-            compare_runs(&steps(true), &a, &a_dir, &b, &b_dir),
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
             Some("the netlist differs at 1 and N threads".to_owned())
         );
     }
@@ -2314,16 +2562,19 @@ mod tests {
         }
         let a = outcome(None, Some(1), Some(1.0));
         let b = outcome(None, Some(1), Some(1.0));
-        assert_eq!(compare_runs(&steps(true), &a, &a_dir, &b, &b_dir), None);
+        assert_eq!(
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
+            None
+        );
         std::fs::write(a_dir.join("out/netlist.v"), "x").unwrap();
         assert_eq!(
-            compare_runs(&steps(true), &a, &a_dir, &b, &b_dir),
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
             Some("the netlist differs at 1 and N threads".to_owned())
         );
         std::fs::write(b_dir.join("out/netlist.v"), "x").unwrap();
         std::fs::write(b_dir.join("out/placed.def"), "d").unwrap();
         assert_eq!(
-            compare_runs(&steps(true), &a, &a_dir, &b, &b_dir),
+            compare_runs(&steps(true, true), &a, &a_dir, &b, &b_dir),
             Some("the placed DEF differs at 1 and N threads".to_owned())
         );
     }
@@ -2367,7 +2618,7 @@ mod tests {
             }],
         );
         fp.utilisation = 0.7;
-        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None).unwrap();
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         assert!(text.contains("utilisation = 0.7"), "{text}");
         assert!(text.contains("tracks = [{"), "{text}");
         assert!(text.contains("y_offset_um = 0.045"), "{text}");
