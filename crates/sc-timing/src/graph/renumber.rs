@@ -3,6 +3,8 @@
 //! and the rows kept and only the vertex IDs in them moved. A level grows by its new
 //! vertices that found no spare slot (see the design page `incremental-timing`).
 
+use std::collections::BTreeSet;
+
 use sc_db::Csr;
 
 use super::build::spare_slots;
@@ -65,12 +67,12 @@ impl Graph {
             let first = u32::try_from(old_of.len()).ok()?;
             let end = u32::try_from(old_of.len() + slots).ok()?;
             old_of.resize(old_of.len() + slots, NONE);
-            free.push((first..end).collect::<Vec<u32>>());
+            free.push((first..end).collect::<BTreeSet<u32>>());
         }
         level_start.push(u32::try_from(old_of.len()).ok()?);
         self.level_start = level_start;
         self.free = free;
-        self.overflow = vec![Vec::new(); levels];
+        self.overflow = vec![BTreeSet::new(); levels];
         self.vlevel = old_of
             .iter()
             .map(|&o| {

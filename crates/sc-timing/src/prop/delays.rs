@@ -67,6 +67,11 @@ impl ArcDelays {
 
     /// Grows or shrinks to `n` arcs; new arcs have no delay.
     pub fn resize(&mut self, n: usize) {
+        if n > self.mask.len() {
+            // Exactly what is missing: a doubling copies the whole table.
+            self.pairs.reserve_exact(n - self.pairs.len());
+            self.mask.reserve_exact(n - self.mask.len());
+        }
         self.pairs.resize(n, NAN_PAIRS);
         self.mask.resize(n, 0);
         if let Ok(n) = u32::try_from(n) {

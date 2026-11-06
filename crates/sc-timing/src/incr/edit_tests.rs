@@ -208,7 +208,11 @@ fn buffer_insert_without_spare_goes_to_overflow() {
 
 /// The spare slots that no vertex holds, over all level ranges.
 fn free_slots(t: &Timer) -> usize {
-    t.graph().free.iter().map(Vec::len).sum()
+    t.graph()
+        .free
+        .iter()
+        .map(std::collections::BTreeSet::len)
+        .sum()
 }
 
 /// The live vertices in vertex order.
@@ -801,4 +805,65 @@ fn an_undo_of_a_buffer_insert_leaves_slots_beyond_the_design_and_the_overlay_tim
     .unwrap();
     t.update(&Job::new(None)).unwrap();
     assert_fresh(&mut t, &db);
+}
+
+/// The net arcs of one driver that a net edit drops go in one pass over the fan-out row of the
+/// driver: the graph is the one the arcs dropped one by one leave.
+#[test]
+fn dropping_the_arcs_of_a_net_at_once_equals_dropping_them_one_by_one() {
+    use crate::graph::ArcKind;
+    let (db, _) = chain();
+    let t = timer(&db, &knobs(0.125, 1.0));
+    let g = t.graph();
+    // `g1/Y` drives `g2/A` and `g3/A`.
+    let d = t.vertex("g1/Y").unwrap().0;
+    let arcs: Vec<crate::types::ArcId> = g
+        .fanout
+        .row(d as usize)
+        .iter()
+        .copied()
+        .filter(|a| matches!(g.arcs.kind[a.0 as usize], ArcKind::Net(_)))
+        .collect();
+    assert_eq!(arcs.len(), 2, "two net arcs leave g1/Y");
+    let (mut one, mut all) = (g.clone(), g.clone());
+    for &a in &arcs {
+        one.drop_arc(a);
+    }
+    all.drop_net_arcs(&arcs);
+    assert_eq!(one, all);
+    assert_eq!(all.fanout.row(d as usize), &[] as &[crate::types::ArcId]);
+    // One of the two: the other stays.
+    let (mut one, mut all) = (g.clone(), g.clone());
+    one.drop_arc(arcs[1]);
+    all.drop_net_arcs(&arcs[1..]);
+    assert_eq!(one, all);
+    assert_eq!(all.fanout.row(d as usize), &arcs[..1]);
+}
+
+/// A patch adds room for what it adds, exactly: the arrays of the graph are not doubled by
+/// the push of the first new pin and arc.
+#[test]
+fn a_topology_patch_grows_the_arrays_by_what_it_adds() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.0, 1.0));
+    let before = t.graph().vertices();
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology, s.renumbers), (0, 1, 0), "{s:?}");
+    let g = t.graph();
+    let (nv, na) = (g.vertices(), g.arcs.len());
+    assert!(nv > before);
+    for (what, cap, len) in [
+        ("vertex_src", g.vertex_src.capacity(), nv),
+        ("vlevel", g.vlevel.capacity(), nv),
+        ("arcs.from", g.arcs.from.capacity(), na),
+        ("arcs.to", g.arcs.to.capacity(), na),
+        ("models", g.models.capacity(), g.models.len()),
+    ] {
+        assert!(
+            cap < len + len / 2,
+            "{what}: capacity {cap} for {len} items"
+        );
+    }
 }

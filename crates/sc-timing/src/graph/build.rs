@@ -6,6 +6,8 @@
 //! levels are counted and the vertices are renumbered by `(level, source pin ID)`, each level
 //! range followed by its spare slots.
 
+use std::collections::BTreeSet;
+
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
 use sc_db::library::ArcKind as LibArcKind;
@@ -340,7 +342,9 @@ impl Graph {
             let slots = count[l] + spare_slots(count[l], spare);
             let start = level_start[l];
             level_start[l + 1] = to_u32(start as usize + slots, "vertices")?;
-            free.push((start + to_u32(count[l], "pins")?..level_start[l + 1]).collect::<Vec<_>>());
+            free.push(
+                (start + to_u32(count[l], "pins")?..level_start[l + 1]).collect::<BTreeSet<u32>>(),
+            );
         }
         let total = level_start[levels] as usize;
         let mut vertex_of = vec![NONE; n];
@@ -437,7 +441,7 @@ impl Graph {
             Graph {
                 level_start,
                 vlevel,
-                overflow: vec![Vec::new(); levels],
+                overflow: vec![BTreeSet::new(); levels],
                 free,
                 loops,
                 edited: false,

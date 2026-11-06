@@ -85,18 +85,13 @@ fn counts(g: &Graph, a: usize) -> bool {
         && (!g.arcs.disabled[a] || g.prop_off.binary_search(&id32(a)).is_ok())
 }
 
-/// Inserts `v` into the ascending list `list`.
-fn insert_sorted(list: &mut Vec<u32>, v: u32) {
-    if let Err(i) = list.binary_search(&v) {
-        list.insert(i, v);
+/// Resizes `v` to `n` items, growing its capacity by exactly what is missing: the arrays of the
+/// timer are exact copies after a renumbering, and the growth of `resize` would double each.
+fn grow<T: Clone>(v: &mut Vec<T>, n: usize, fill: T) {
+    if n > v.len() {
+        v.reserve_exact(n - v.len());
     }
-}
-
-/// Removes `v` from the ascending list `list`.
-fn remove_sorted(list: &mut Vec<u32>, v: u32) {
-    if let Ok(i) = list.binary_search(&v) {
-        list.remove(i);
-    }
+    v.resize(n, fill);
 }
 
 fn id32(n: usize) -> u32 {
@@ -109,7 +104,7 @@ impl Graph {
     fn set_level(&mut self, v: u32, l: u32) {
         let old = self.vlevel[v as usize];
         if old != NONE {
-            remove_sorted(&mut self.overflow[old as usize], v);
+            self.overflow[old as usize].remove(&v);
         }
         while self.levels() <= l as usize {
             let end = self.level_start.last().copied().unwrap_or(0);
@@ -117,12 +112,12 @@ impl Graph {
                 self.level_start.push(0);
             }
             self.level_start.push(end);
-            self.overflow.push(Vec::new());
-            self.free.push(Vec::new());
+            self.overflow.push(BTreeSet::new());
+            self.free.push(BTreeSet::new());
         }
         self.vlevel[v as usize] = l;
         if self.range_level(v) != Some(l as usize) {
-            insert_sorted(&mut self.overflow[l as usize], v);
+            self.overflow[l as usize].insert(v);
         }
     }
 
@@ -148,6 +143,49 @@ impl Graph {
             .collect();
         self.fanin.set(v, inn);
         self.arcs.disabled[ai] = true;
+    }
+
+    /// As [`Graph::drop_arc`] for `arcs`, which all start at one vertex: the fan-out row of the
+    /// start is filtered once, not once per arc.
+    fn drop_net_arcs(&mut self, arcs: &[ArcId]) {
+        let Some(first) = arcs.first() else {
+            return;
+        };
+        let u = self.arcs.from[first.0 as usize] as usize;
+        let gone: BTreeSet<u32> = arcs.iter().map(|a| a.0).collect();
+        let out: Vec<ArcId> = self
+            .fanout
+            .row(u)
+            .iter()
+            .copied()
+            .filter(|b| !gone.contains(&b.0))
+            .collect();
+        self.fanout.set(u, out);
+        for &a in arcs {
+            let ai = a.0 as usize;
+            debug_assert_eq!(self.arcs.from[ai] as usize, u, "the arcs of one net");
+            let v = self.arcs.to[ai] as usize;
+            let inn: Vec<ArcId> = self
+                .fanin
+                .row(v)
+                .iter()
+                .copied()
+                .filter(|&b| b != a)
+                .collect();
+            self.fanin.set(v, inn);
+            self.arcs.disabled[ai] = true;
+        }
+    }
+
+    /// Makes room for `n` more arcs and `models` more models, exactly: the arrays of the graph are exact
+    /// copies after a renumbering, and the growth of a push would double each of them.
+    fn reserve_arcs(&mut self, n: usize, models: usize) {
+        self.arcs.from.reserve_exact(n);
+        self.arcs.to.reserve_exact(n);
+        self.arcs.kind.reserve_exact(n);
+        self.arcs.disabled.reserve_exact(n);
+        self.arcs.cut.reserve_exact(n);
+        self.models.reserve_exact(models);
     }
 
     /// Adds an arc and returns its ID. The caller puts it into the fan-in and fan-out.
@@ -178,7 +216,7 @@ impl Graph {
     fn kill(&mut self, v: u32) {
         let l = self.vlevel[v as usize];
         if l != NONE {
-            remove_sorted(&mut self.overflow[l as usize], v);
+            self.overflow[l as usize].remove(&v);
         }
         self.vlevel[v as usize] = NONE;
         let p = self.vertex_src[v as usize];
@@ -189,7 +227,7 @@ impl Graph {
         }
         self.vertex_src[v as usize] = NO_PIN;
         if let Some(rl) = self.range_level(v) {
-            insert_sorted(&mut self.free[rl], v);
+            self.free[rl].insert(v);
         }
     }
 
@@ -227,11 +265,11 @@ impl Graph {
         self.vertex_src[vi] = NO_PIN;
         self.src_vertex[p.0 as usize] = t;
         let l = self.vlevel[vi];
-        remove_sorted(&mut self.overflow[l as usize], v);
+        self.overflow[l as usize].remove(&v);
         self.vlevel[vi] = NONE;
         self.vlevel[ti] = l;
         if self.range_level(t) != Some(l as usize) {
-            insert_sorted(&mut self.overflow[l as usize], t);
+            self.overflow[l as usize].insert(t);
         }
     }
 
@@ -330,10 +368,17 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
     };
     let keep = old != NONE && np.driver == Some(old);
     let mut have: BTreeSet<u32> = BTreeSet::new();
+    // The sinks as a set: a net of many sinks must not scan its list for each arc.
+    let now: BTreeSet<u32> = if keep {
+        np.sinks.iter().copied().collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut dropped: Vec<ArcId> = Vec::new();
     for a in old_arcs {
         let ai = a.0 as usize;
         let s = g.arcs.to[ai];
-        if keep && np.sinks.contains(&s) {
+        if keep && now.contains(&s) {
             have.insert(s);
             let off = np.tie || g.sink_const.binary_search(&s).is_ok();
             if g.arcs.disabled[ai] != off {
@@ -345,9 +390,10 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
         } else {
             ch.fanin.insert(s);
             ch.starts.insert(g.arcs.from[ai]);
-            g.drop_arc(a);
+            dropped.push(a);
         }
     }
+    g.drop_net_arcs(&dropped);
     if let Some(d) = np.driver {
         let mut new = Vec::new();
         for &s in &np.sinks {
@@ -908,6 +954,14 @@ impl Timer {
         // The new pins become vertices at the end, at level 0 for now.
         let base = self.graph.vertices();
         let mut fresh: Vec<u32> = Vec::with_capacity(recs.len());
+        // Room for the new pins, exactly (see `Graph::reserve_arcs`).
+        {
+            let g = &mut self.graph;
+            g.vertex_src.reserve_exact(recs.len());
+            g.vlevel.reserve_exact(recs.len());
+            self.info.reserve_exact(recs.len());
+            self.drives.reserve_exact(recs.len());
+        }
         let mut cell_pins: BTreeMap<u32, Vec<(u16, u32)>> = BTreeMap::new();
         for (r, info) in &recs {
             let g = &mut self.graph;
@@ -927,6 +981,12 @@ impl Timer {
             }
         }
         // The arcs of the new cells, in `.sclib` order.
+        let room: usize = cell_pins
+            .keys()
+            .filter_map(|&c| crate::source::ObjectIndex::lib_cell(nl, c))
+            .map(|cell| self.lib.cells[cell.raw() as usize].arcs.len())
+            .sum();
+        self.graph.reserve_arcs(room, room);
         for (c, pins) in &cell_pins {
             let Some(cell) = crate::source::ObjectIndex::lib_cell(nl, *c) else {
                 continue;
@@ -953,9 +1013,10 @@ impl Timer {
 
         // The nets whose pins changed: driver, sinks and net arcs again.
         let mut net_of_fresh: BTreeMap<u32, u32> = BTreeMap::new();
-        // The moved pins and the pins of the pool, by the net they are on now: one pass, so
-        // the work is the edit's, not the number of nets times the number of moved pins.
-        let mut came: BTreeMap<u32, Vec<SrcPin>> = BTreeMap::new();
+        // The pins on each of those nets now: those there before that stay, and the moved pins
+        // and the pins of the pool that are on it, as `(net, pin)` pairs in one pass, so the
+        // work is the edit's, not the number of nets times the number of moved pins.
+        let mut on: Vec<(u32, SrcPin)> = Vec::new();
         for p in moved_pins
             .iter()
             .copied()
@@ -965,12 +1026,9 @@ impl Timer {
                 continue;
             }
             if let Some(n) = nl.net_of(p).filter(|n| nets.contains(n)) {
-                came.entry(n).or_default().push(p);
+                on.push((n, p));
             }
         }
-        // The pins on each of those nets now: those there before that stay, and the pins of
-        // the changed cells that are on it.
-        let mut on: BTreeMap<u32, BTreeSet<SrcPin>> = BTreeMap::new();
         for &n in &nets {
             let ni = n as usize;
             let g = &self.graph;
@@ -980,12 +1038,17 @@ impl Timer {
                 .chain(g.nets.sinks.row(ni).iter().copied())
                 .map(|v| g.vertex_src[v as usize])
                 .filter(|&p| p != NO_PIN && nl.net_of(p) == Some(n));
-            let pins: BTreeSet<SrcPin> = before
-                .chain(came.get(&n).into_iter().flatten().copied())
-                .collect();
-            on.insert(n, pins);
+            on.extend(before.map(|p| (n, p)));
         }
-        for (&n, pins) in &on {
+        on.sort_unstable();
+        on.dedup();
+        // At most one new net arc per pin on a changed net.
+        self.graph.reserve_arcs(on.len(), 0);
+        let mut at = 0;
+        for &n in &nets {
+            let end = at + on[at..].partition_point(|x| x.0 <= n);
+            let pins = on[at..end].iter().map(|x| x.1);
+            at = end;
             let g = &self.graph;
             let mut np = NetPins {
                 driver: None,
@@ -995,7 +1058,7 @@ impl Timer {
             // A bidirectional pin drives only a net that nothing else drives, the lowest of
             // them; otherwise it is a sink (`TimingSource::input`).
             let mut weak = Vec::new();
-            for &p in pins {
+            for p in pins {
                 let Some(v) = g.vertex(p) else {
                     continue;
                 };
@@ -1064,11 +1127,11 @@ impl Timer {
         let mut tail = id32(base);
         for &v in &fresh {
             let l = self.graph.vlevel[v as usize] as usize;
-            let t = if self.graph.free[l].is_empty() {
+            let t = if let Some(t) = self.graph.free[l].pop_first() {
+                t
+            } else {
                 tail += 1;
                 tail - 1
-            } else {
-                self.graph.free[l].remove(0)
             };
             if t != v {
                 self.graph.rename(v, t, net_of_fresh.get(&v).copied());
@@ -1118,20 +1181,21 @@ impl Timer {
 
         // The arrays of the timer, sized for the graph; new and gone vertices have no values.
         let nv = self.graph.vertices();
-        self.ep_of.resize(nv, NONE);
-        self.v_clamped.resize(nv, 0);
-        self.v_clamped_ideal.resize(nv, 0);
-        self.v_overload.resize(nv, 0);
-        self.v_dropped.resize(nv, false);
-        self.vals.tag_lo.resize(nv, 0);
-        self.vals.tag_hi.resize(nv, 0);
-        self.vals.slew.resize(nv * 4, f64::NAN);
+        grow(&mut self.ep_of, nv, NONE);
+        grow(&mut self.v_clamped, nv, 0);
+        grow(&mut self.v_clamped_ideal, nv, 0);
+        grow(&mut self.v_overload, nv, 0);
+        grow(&mut self.v_dropped, nv, false);
+        grow(&mut self.vals.tag_lo, nv, 0);
+        grow(&mut self.vals.tag_hi, nv, 0);
+        grow(&mut self.vals.slew, nv * 4, f64::NAN);
         self.arc_delay.resize(self.graph.arcs.len());
         self.clk_reach.ensure(nv);
         self.tied.ensure(nv);
+        let fresh_set: BTreeSet<u32> = fresh.iter().copied().collect();
         for &v in fresh.iter().chain(&gone) {
             let vi = v as usize;
-            if vi >= nv || (self.graph.is_live(v) && !fresh.contains(&v)) {
+            if vi >= nv || (self.graph.is_live(v) && !fresh_set.contains(&v)) {
                 continue;
             }
             self.vals.tag_lo[vi] = 0;

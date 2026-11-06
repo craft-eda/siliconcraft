@@ -17,6 +17,8 @@
 //!
 //! See the design page `timing-graph`.
 
+use std::collections::BTreeSet;
+
 use sc_db::Csr;
 
 use crate::delay::ArcModel;
@@ -192,9 +194,9 @@ pub struct Graph {
     /// The level of each vertex, or [`NONE`] for a spare slot.
     pub vlevel: Vec<u32>,
     /// For each level, its vertices outside its range, ascending.
-    pub overflow: Vec<Vec<u32>>,
+    pub overflow: Vec<BTreeSet<u32>>,
     /// For each level range, its spare slots that no vertex holds, ascending.
-    pub free: Vec<Vec<u32>>,
+    pub free: Vec<BTreeSet<u32>>,
     /// Whether loop breaking disabled an arc.
     pub loops: bool,
     /// Whether a topology edit patched the graph: then the vertex order is no longer the
@@ -261,7 +263,7 @@ impl Graph {
             .filter(|&v| self.vlevel[v as usize] == l)
             .collect();
         if let Some(o) = self.overflow.get(level) {
-            out.extend_from_slice(o);
+            out.extend(o.iter().copied());
         }
         out
     }
@@ -284,7 +286,7 @@ impl Graph {
     /// The number of vertices in overflow lists.
     #[must_use]
     pub fn overflow_len(&self) -> usize {
-        self.overflow.iter().map(Vec::len).sum()
+        self.overflow.iter().map(BTreeSet::len).sum()
     }
 
     /// The number of live vertices.
