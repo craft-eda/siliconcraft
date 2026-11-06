@@ -182,10 +182,7 @@ impl NetlistSource {
         at: Point,
         orient: sc_core::geom::Orient,
     ) -> Option<Point> {
-        let mp = master.pins.get(pin)?;
-        let c2 = centre2(mp.shapes.iter().map(|s| s.rect))?;
-        let off = oriented2(c2, [master.size.x, master.size.y], orient);
-        Self::shifted(at, off)
+        master.pin_point(pin, at, orient)
     }
 
     /// The location of `pin` at `at`: the I/O pin of its port, or the master pin of its cell
@@ -770,7 +767,7 @@ impl NetlistSource {
         Box::new(self.objects_of(kind).map(|o| (self.name(o), o)))
     }
 
-    /// `at` plus half of `off2`, rounded down.
+    /// `at` plus half of `off2`, rounded down: the place of an I/O pin, which has no master.
     fn shifted(at: Point, off2: [i64; 2]) -> Option<Point> {
         let f = |a: Dbu, o: i64| Dbu::try_from(i64::from(a) + o.div_euclid(2)).ok();
         Some(Point {
