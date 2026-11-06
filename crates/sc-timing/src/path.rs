@@ -187,9 +187,9 @@ pub struct Path {
     /// and without repeats. The path timing through them is a model estimate.
     pub estimated: Vec<String>,
     /// The pins of the path, from the start to the endpoint, that estimate mode computed with
-    /// at least one clamped query (`TIM0303`: a gain or an input slew outside the fit range).
-    /// Their delay and slew may be far below what the tables give, so the slack of the path
-    /// is not a bound (`TIM0718`). Empty in the other delay modes.
+    /// at least one query whose gain lay above the fit range (an overloaded stage, clamped to
+    /// the top of the range). Their delay and slew may be far below what the tables give, so
+    /// the slack of the path is not a bound (`TIM0718`). Empty in the other delay modes.
     pub clamped: Vec<VertexId>,
 }
 
@@ -566,17 +566,18 @@ impl Timer {
         self.cone(v, false, true)
     }
 
-    /// Whether a query that computed pin `v` was clamped to the fit range (estimate mode only,
-    /// the clock-to-output queries at the slew 0 of an ideal clock pin left out: `TIM0309`).
+    /// Whether a query that computed pin `v` had a gain above the fit range, so estimate mode
+    /// clamped it (an overloaded stage; estimate mode only). Gains below the range, slews
+    /// clipped to it and the zero-load query of a driving cell do not count.
     #[must_use]
-    pub fn clamped_at(&self, v: VertexId) -> bool {
-        self.v_clamped.get(v.0 as usize).is_some_and(|&c| c > 0)
+    pub fn overloaded_at(&self, v: VertexId) -> bool {
+        self.v_overload.get(v.0 as usize).is_some_and(|&c| c > 0)
     }
 
-    /// The number of clamped estimate queries of the last update (`TIM0303`).
+    /// The number of estimate queries of the last update whose gain lay above the fit range.
     #[must_use]
-    pub fn clamped_queries(&self) -> u64 {
-        self.v_clamped.iter().map(|&c| u64::from(c)).sum()
+    pub fn overloaded_queries(&self) -> u64 {
+        self.v_overload.iter().map(|&c| u64::from(c)).sum()
     }
 
     /// The load in fF on the net that pin `v` drives, the larger edge, late; `None` for a pin
@@ -727,7 +728,7 @@ impl Timer {
         if tag.from == Origin::Port
             && tag.clock == crate::cons::UNCLOCKED
             && !self.in_delays.contains_key(&v)
-            && let Some((drive, _, _)) = port_start(&self.env(), v.0 as usize, el, rf)
+            && let Some((drive, _, _, _)) = port_start(&self.env(), v.0 as usize, el, rf)
             && same(0.0 + drive, x)
         {
             return Some(Step::Start(Start::Unclocked { drive }));
@@ -851,7 +852,7 @@ impl Timer {
     /// the comparison is on bits.
     fn port_start_of(&self, v: VertexId, tag: Tag, el: El, rf: Rf, x: f64) -> Option<(usize, f64)> {
         let range = self.in_delays.get(&v)?;
-        let (drive, _, _) = port_start(&self.env(), v.0 as usize, el, rf)?;
+        let (drive, _, _, _) = port_start(&self.env(), v.0 as usize, el, rf)?;
         for i in range.clone() {
             let d = &self.res.io_delays[i];
             if d.el == el && d.rf == rf && d.clock == tag.clock && io_edge(d) == tag.edge {
@@ -1264,12 +1265,12 @@ impl Timer {
             .collect();
         estimated.sort();
         estimated.dedup();
-        // The pins computed with a clamped estimate query, from the start to the endpoint (the
-        // hops run from the endpoint back).
+        // The pins computed with an overloaded estimate query, from the start to the endpoint
+        // (the hops run from the endpoint back).
         let mut clamped: Vec<VertexId> = pins
             .iter()
             .copied()
-            .filter(|v| self.clamped_at(*v))
+            .filter(|v| self.overloaded_at(*v))
             .collect();
         if !keep {
             clamped.reverse();

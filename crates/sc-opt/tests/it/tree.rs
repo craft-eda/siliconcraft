@@ -1101,3 +1101,62 @@ fn a_level_above_curve_terms_is_ordered_along_the_curve() {
     assert_eq!(sorted, [0, 1, 2, 3, 4]);
     assert_ne!(tree, [2, 4, 3, 1, 0], "the tree order at the bound");
 }
+
+/// The measurement behind `opt.buffer.curve_terms` (ignored; release build:
+/// `nix develop -c cargo nextest run -p sc-opt --release --run-ignored only measure_order`):
+/// the time of `Cx::order` along the Steiner tree and along the Hilbert curve for levels of
+/// 1024 to 65,536 terminals at random places in a square of 2 mm (fixed seed), the best of
+/// three runs each, with the timer's default tree parameters (`timing.pd_degree` 11,
+/// `timing.pd_alpha` 0.45).
+#[test]
+#[ignore = "a measurement; prints a table"]
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
+fn measure_order() {
+    use sc_opt::cluster::Cx;
+    let w = star(1).w;
+    let bufs = buffers(&w);
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let lut = sc_steiner::Lut::load().unwrap();
+    println!("terminals | tree ms | curve ms");
+    for n in [1024_usize, 2048, 4096, 8192, 16_384, 32_768, 65_536] {
+        let mut rng = Lcg(20_261_106 + n as u64);
+        let terms: Vec<Term> = (0..n)
+            .map(|_| Term {
+                src: Src::Outer,
+                at: Point {
+                    x: rng.next(2_000_000),
+                    y: rng.next(2_000_000),
+                },
+                cap_ff: 1.0,
+                fanout: 1.0,
+                max_trans: f64::INFINITY,
+                q_ps: 0.0,
+            })
+            .collect();
+        let time = |curve: usize| {
+            let k = BuildKnobs {
+                curve_terms: curve,
+                steiner: SteinerKnobs::new(11, 0.45),
+                ..knobs()
+            };
+            let cx = Cx {
+                model: &m,
+                bmax: &bufs[1],
+                knobs: &k,
+                lut,
+            };
+            (0..3)
+                .map(|_| {
+                    let t0 = std::time::Instant::now();
+                    let o = cx.order(Point { x: 0, y: 0 }, &terms);
+                    assert_eq!(o.len(), n);
+                    t0.elapsed().as_secs_f64() * 1000.0
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        println!("{n} | {:.1} | {:.1}", time(usize::MAX), time(0));
+    }
+}

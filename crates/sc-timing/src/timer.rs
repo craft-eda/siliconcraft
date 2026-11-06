@@ -141,6 +141,8 @@ pub struct Timer {
     pub(crate) v_clamped: Vec<u32>,
     /// The clock-to-output queries at an ideal clock pin outside the fit range, by vertex.
     pub(crate) v_clamped_ideal: Vec<u32>,
+    /// The estimate queries whose gain lay above the fit range, by vertex (`TIM0718`).
+    pub(crate) v_overload: Vec<u32>,
     /// Whether an input port dropped an input delay, by vertex.
     pub(crate) v_dropped: Vec<bool>,
     /// The fallbacks of the wire model that each vertex found.
@@ -838,6 +840,7 @@ impl Timer {
             ep_of,
             v_clamped: Vec::new(),
             v_clamped_ideal: Vec::new(),
+            v_overload: Vec::new(),
             v_dropped: Vec::new(),
             v_fallbacks: BTreeMap::new(),
             pending: Pending::default(),
@@ -967,6 +970,7 @@ impl Timer {
         self.arc_delay = fwd.arc_delay;
         self.v_clamped = fwd.clamped;
         self.v_clamped_ideal = fwd.clamped_ideal;
+        self.v_overload = fwd.overload;
         self.v_dropped = fwd.dropped;
         self.v_fallbacks = fwd.fallbacks;
         self.init = init;

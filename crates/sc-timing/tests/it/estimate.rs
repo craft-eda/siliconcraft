@@ -1480,7 +1480,9 @@ fn queries_out_of_the_fit_range_are_reported() {
 }
 
 /// A path through the overloaded inverter names its output as a clamped pin (`Path::clamped`),
-/// with and without points; in range, or in correlate mode, a path names none.
+/// with and without points; in range, below the range, with an input slew above the range, or
+/// in correlate mode, a path names none and no query counts as an overload, though `TIM0303`
+/// counts the queries below the range and of the slew.
 #[test]
 fn a_path_through_a_clamped_query_names_the_pin() {
     let libs = common::sky130();
@@ -1489,17 +1491,22 @@ fn a_path_through_a_clamped_query_names_the_pin() {
     let fit = p.fit_of(inv[0]).unwrap().rise.clone().unwrap();
     let c_in = inv[0].from_cap_ff;
     let mid_slew = f64::midpoint(fit.slew_lo_ps, fit.slew_hi_ps);
-    let run = |load: f64, mode: &str, points: bool| {
+    let run_slew = |load: f64, slew: f64, mode: &str, points: bool| {
         let mut s = Spec::default();
         s.port("a", PortDir::Input, "a", (0.0, 0.0));
         s.port("y", PortDir::Output, "y", (20.0, 0.0));
         s.inst("u0", &hd("inv_1"), &[("A", "a"), ("Y", "y")], (5.0, 0.0));
         let sdc = format!(
             "{}set_load {load:?} [get_ports y]\n",
-            IO_SDC.replace("transition 40", &format!("transition {mid_slew:?}"))
+            IO_SDC.replace("transition 40", &format!("transition {slew:?}"))
         );
         let (db, _) = s.db_ids(libs, &sdc);
         let mut t = timer(&db, &knobs(mode, "none", "lumped"));
+        if mode == "estimate" {
+            let outside =
+                load > fit.gain_hi * c_in || load < fit.gain_lo * c_in || slew > fit.slew_hi_ps;
+            assert_eq!(out_of_range(&mut t) > 0, outside, "{load} {slew}");
+        }
         t.set_path_points(points);
         let filter = PathFilter {
             clock: None,
@@ -1514,9 +1521,10 @@ fn a_path_through_a_clamped_query_names_the_pin() {
         (
             paths.iter().map(|p| p.clamped.clone()).collect::<Vec<_>>(),
             y,
-            t.clamped_queries(),
+            t.overloaded_queries(),
         )
     };
+    let run = |load: f64, mode: &str, points: bool| run_slew(load, mid_slew, mode, points);
     let over = 3.0 * fit.gain_hi * c_in;
     for points in [true, false] {
         let (c, y, n) = run(over, "estimate", points);
@@ -1527,6 +1535,14 @@ fn a_path_through_a_clamped_query_names_the_pin() {
     let (c, _, n) = run(mid, "estimate", true);
     assert_eq!(n, 0);
     assert!(c.iter().all(Vec::is_empty), "{c:?}");
+    for (load, slew) in [
+        (0.2 * fit.gain_lo * c_in, mid_slew),
+        (mid, 2.0 * fit.slew_hi_ps),
+    ] {
+        let (c, _, n) = run_slew(load, slew, "estimate", true);
+        assert_eq!(n, 0, "{load} {slew}");
+        assert!(c.iter().all(Vec::is_empty), "{c:?}");
+    }
     let (c, _, _) = run(over, "correlate", true);
     assert!(c.iter().all(Vec::is_empty), "{c:?}");
 }

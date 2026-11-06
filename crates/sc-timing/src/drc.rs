@@ -196,7 +196,9 @@ pub struct GainOverload {
     pub cell: LibCellId,
     /// The `from` pin of the arc with the largest share of its range, by its index in the cell.
     pub from_pin: u16,
-    /// The real load of the driver in fF, the larger edge (as the design-rule check reads it).
+    /// The total load of the driver in fF, the larger edge (as the design-rule check reads it:
+    /// pins and wire, on a net with the strip bound that upper bound). With
+    /// `timing.net_model = ceff` the fit is queried at the effective capacitance, at most this.
     pub load_ff: f64,
     /// The gain unit of that arc (`ArcRec::from_cap_ff`) in fF.
     pub c_in_ff: f64,
@@ -516,8 +518,9 @@ impl Timer {
     }
 
     /// The drivers of the data nets (the nets the design-rule check checks in
-    /// [`DrcNets::All`], without the clock nets) whose real load lies above the gain range of
-    /// the fit of a cell arc into the driver, in net order: one entry per driver, the arc and
+    /// [`DrcNets::All`], without the clock nets) whose total load (`real_load`: what the design
+    /// rules read, not the effective capacitance a `ceff` query uses) lies above the gain range
+    /// of the fit of a cell arc into the driver, in net order: one entry per driver, the arc and
     /// edge with the largest gain over `gain_hi` (the first on a tie, in fan-in and edge
     /// order). A fit without samples (synthetic) has no range and an arc without a fit reads
     /// its tables; neither is counted. The fit range does not depend on the delay mode, so this

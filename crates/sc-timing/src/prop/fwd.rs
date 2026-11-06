@@ -65,6 +65,9 @@ pub struct FwdOut {
     /// The number of clock-to-output queries at an ideal clock pin outside the fit range
     /// (`TIM0309`), by vertex.
     pub clamped_ideal: Vec<u32>,
+    /// The number of estimate queries whose gain lay above the fit range (`TIM0718`), by
+    /// vertex.
+    pub overload: Vec<u32>,
     /// Whether an input port has an input delay dropped, by vertex.
     pub dropped: Vec<bool>,
     /// The fallbacks of the wire model, by the vertex that found them, in vertex order.
@@ -229,8 +232,9 @@ pub(crate) fn sink_hop(
 /// second delay is the fit at the lowest sampled gain (the clamp of `delay::fit`). The slew is
 /// the slew of the cell at the load. The third value counts the queries of the driving cell
 /// that lay outside the fit range (both the one at the load and the one at load 0), for
-/// `TIM0303`.
-pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64, u32)> {
+/// `TIM0303`; the fourth the queries at the load whose gain lay above the range, for
+/// `TIM0718` (the query at load 0 lies below the range by construction and never counts).
+pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64, u32, u32)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
     if let Ok(i) = env
         .res
@@ -239,7 +243,7 @@ pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64
     {
         let pd = &env.res.port_drive[i];
         let load = total_load(env, v, el, rf);
-        let (mut delay, mut slew, mut clamped) = (f64::NAN, f64::NAN, 0_u32);
+        let (mut delay, mut slew, mut clamped, mut over) = (f64::NAN, f64::NAN, 0_u32, 0_u32);
         for rec in env.lib.arcs_of(pd.cell) {
             if rec.from_pin != pd.from_pin || rec.to_pin != pd.to_pin {
                 continue;
@@ -256,17 +260,18 @@ pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64
                     merge_into(el, &mut delay, r.delay - r0.delay);
                     merge_into(el, &mut slew, r.slew);
                     clamped += u32::from(r.clamped) + u32::from(r0.clamped);
+                    over += u32::from(r.gain_clamped);
                 }
             }
         }
-        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew, clamped));
+        return (delay.is_finite() && slew.is_finite()).then_some((delay, slew, clamped, over));
     }
     let i = env
         .res
         .port_slew
         .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
         .ok()?;
-    Some((0.0, env.res.port_slew[i].value, 0))
+    Some((0.0, env.res.port_slew[i].value, 0, 0))
 }
 
 fn entry(out: &mut VOut, tag: Tag) -> &mut Arr {
@@ -321,11 +326,12 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
     if let Some(range) = env.in_delays.get(&vid) {
         for d in &env.res.io_delays[range.clone()] {
             let edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
-            let Some((drive, slew, clamped)) = port_start(env, vi, d.el, d.rf) else {
+            let Some((drive, slew, clamped, over)) = port_start(env, vi, d.el, d.rf) else {
                 out.dropped_input = true;
                 continue;
             };
             out.clamped += clamped;
+            out.overload += over;
             let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge)
                 + source_latency(env.res, d.clock, edge, d.el)
                 + network_latency(env.res, None, d.clock, edge, d.el);
@@ -350,10 +356,11 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
         let base = 0.0;
         for el in El::ALL {
             for rf in Rf::ALL {
-                let Some((drive, slew, clamped)) = port_start(env, vi, el, rf) else {
+                let Some((drive, slew, clamped, over)) = port_start(env, vi, el, rf) else {
                     continue;
                 };
                 out.clamped += clamped;
+                out.overload += over;
                 let tag = Tag {
                     clock: u,
                     edge: Rf::Rise,
@@ -475,6 +482,7 @@ fn launch(
                 // beyond the gain range stays a `TIM0303` query.
                 if r.gain_clamped {
                     out.clamped += 1;
+                    out.overload += 1;
                 } else {
                     out.clamped_ideal += u32::from(r.clamped);
                 }
@@ -620,6 +628,7 @@ fn borrow(
                         continue;
                     };
                     out.clamped += u32::from(r.clamped);
+                    out.overload += u32::from(r.gain_clamped);
                     ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
                     merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
                     for (l, &exc) in seed.tags.iter().zip(&excs) {
@@ -677,6 +686,7 @@ fn comb(
                     continue;
                 };
                 out.clamped += u32::from(r.clamped);
+                out.overload += u32::from(r.gain_clamped);
                 ad[el.idx()][in_rf.idx()][out_rf.idx()] = r.delay;
                 merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], r.slew);
             }
@@ -789,6 +799,7 @@ pub(crate) fn forward_in_pieces(
         arc_delay: ArcDelays::new(g.arcs.len()),
         clamped: vec![0; nv],
         clamped_ideal: vec![0; nv],
+        overload: vec![0; nv],
         dropped: vec![false; nv],
         fallbacks: BTreeMap::new(),
     };
@@ -833,6 +844,7 @@ pub(crate) fn forward_in_pieces(
                 }
                 res.clamped[v] = o.clamped;
                 res.clamped_ideal[v] = o.clamped_ideal;
+                res.overload[v] = o.overload;
                 res.dropped[v] = o.dropped_input;
                 if !o.fallbacks.is_empty() {
                     res.fallbacks.insert(

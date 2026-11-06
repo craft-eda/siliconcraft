@@ -136,6 +136,10 @@ pub struct VOut {
     /// The number of clock-to-output queries at an ideal clock pin (slew 0) that lay outside
     /// the fit range of an estimate (`TIM0309`); not in `clamped`.
     pub clamped_ideal: u32,
+    /// The number of delay queries whose gain lay above the fit range of an estimate (an
+    /// overloaded driver, `TIM0718`); a subset of `clamped`. The zero-load query of a driving
+    /// cell (gain 0, below the range by construction) never counts here.
+    pub overload: u32,
     /// The fallbacks of the wire model: the kind, the net and the residual of a solve.
     pub fallbacks: Vec<(Fallback, u32, Option<f64>)>,
     /// The exception states of the tags that the tag table does not have yet (`prop::exc`).

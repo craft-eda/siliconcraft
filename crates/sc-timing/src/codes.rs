@@ -1268,8 +1268,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: CLAMPED_PATHS,
-        summary: "reported paths pass pins computed with a clamped estimate query",
-        explanation: "In `timing.delay_calc = estimate` a query whose gain or input slew lies outside the sampled range of the fit is clamped to that range (`TIM0303` counts them), so the delay and slew of an overloaded driver can be far below what its tables give. These reported paths pass at least one pin whose delay or slew was computed with such a query. The message gives the count per check, the worst of these paths (endpoint, slack) and its first clamped stage (pin, cell, load); the summary of `timing.report` says so when the worst path of a check is one of them. Their slack is not a bound: time the design with `timing.delay_calc = correlate`, or repair the drivers. Severity: warning.",
+        summary: "reported paths pass an overloaded stage that estimate mode clamps",
+        explanation: "In `timing.delay_calc = estimate` a query whose gain (the load over the input capacitance of the arc) lies above the largest gain its fit was sampled at is clamped to that gain, so the delay and slew of an overloaded driver can be far below what its tables give. These reported paths pass at least one pin computed with such a query. Gains below the range, input slews clipped to it and the zero-load query of a driving cell are clamped too (`TIM0303` counts them) but do not count here. The message gives the count per check, the worst of these paths (endpoint, slack) and its first overloaded stage (pin, cell, load); the summary of `timing.report` says so when the worst path of a check is one of them. Their slack is not a bound: time the design with `timing.delay_calc = correlate`, or repair the drivers. Severity: warning.",
     },
     CodeInfo {
         code: ESTIMATED_TIMING,

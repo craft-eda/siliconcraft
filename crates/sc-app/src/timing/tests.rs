@@ -95,6 +95,11 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
 
 /// A session with sky130 loaded and `small.v` with the SDC file `sdc` read.
 fn session_with(reg: &Registry, dir: &std::path::Path, sdc: &str) -> Ctx {
+    session_of(reg, dir, &testdata("small.v"), sdc)
+}
+
+/// A session with sky130 loaded and the Verilog file `verilog` with the SDC file `sdc` read.
+fn session_of(reg: &Registry, dir: &std::path::Path, verilog: &str, sdc: &str) -> Ctx {
     let hd = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -123,7 +128,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, sdc: &str) -> Ctx {
         reg,
         "io.read_verilog",
         &mut ctx,
-        json!({"files": [testdata("small.v")]}),
+        json!({"files": [verilog]}),
     )
     .unwrap();
     run(reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})).unwrap();
@@ -1478,8 +1483,8 @@ fn timing_report_unselected_outputs_are_not_written_or_built() {
             assert_eq!(r["walks"], 6, "case {i}");
             assert_eq!(r["setup_paths"], 3);
         } else {
-            // No path file: only the worst path of each check, walked because estimate mode
-            // clamped queries on this design (`TIM0718`).
+            // No path file: the worst path of each check, walked because `small.v` has
+            // overloaded stages (`u_bz2` drives the 12 fF port load, `TIM0718`).
             assert_eq!(r["walks"], 2, "case {i}: no path file, the two worst paths");
             assert_eq!(
                 (r["setup_paths"].clone(), r["hold_paths"].clone()),
@@ -1552,10 +1557,26 @@ fn timing_report_points_and_paths_per_endpoint() {
     assert_eq!(e.code().as_str(), "TIM0704");
 }
 
-/// A port load far above the gain range of the driver of `y` clamps its estimate queries: the
-/// report names the paths through the clamped pin (`TIM0718`: count, worst path, stage) with and
-/// without path files, the summary says the worst setup path is one of them, and `paths.txt`
-/// lists the pin; correlate mode does not clamp and gives neither.
+/// The `TIM0718` warnings of the events so far.
+fn tim0718(ctx: &mut Ctx) -> Vec<String> {
+    events(ctx)
+        .0
+        .into_iter()
+        .filter(|d| d.code().as_str() == "TIM0718")
+        .map(|d| d.message)
+        .collect()
+}
+
+/// The driving cell of the inputs of `small.sdc`, whose zero-load query lies below the gain
+/// range of its fit.
+const DRIVEN: &str =
+    "set_driving_cell -lib_cell sky130_fd_sc_hd__buf_2 -pin X [get_ports {a b c}]\n";
+
+/// A port load far above the gain range of the driver of `y` overloads that stage: the report
+/// names the paths through it (`TIM0718`: count, worst path, stage) with path files, without
+/// them and with `paths` 0, the stage is a cell pin and not a driven input port, the summary
+/// says the worst setup path is one of them, and `paths.txt` lists the pin; correlate mode does
+/// not clamp and gives neither.
 #[test]
 fn timing_report_names_paths_through_a_clamped_query() {
     let reg = standard();
@@ -1565,43 +1586,38 @@ fn timing_report_names_paths_through_a_clamped_query() {
     std::fs::write(
         &sdc,
         format!(
-            "{base}set_load 3000 [get_ports y]\nset_output_delay 900 -clock clk [get_ports y]\n"
+            "{base}{DRIVEN}set_load 3000 [get_ports y]\nset_output_delay 900 -clock clk [get_ports y]\n"
         ),
     )
     .unwrap();
     let mut ctx = session_with(&reg, dir.path(), &sdc.display().to_string());
-    let tim0718 = |ctx: &mut Ctx| -> Vec<String> {
-        events(ctx)
-            .0
-            .into_iter()
-            .filter(|d| d.code().as_str() == "TIM0718")
-            .map(|d| d.message)
-            .collect()
-    };
-    for files in [true, false] {
-        let out = dir.path().join(format!("est{files}"));
+    for (files, paths) in [(true, 3), (false, 3), (true, 0)] {
+        let out = dir.path().join(format!("est{files}{paths}"));
         let mut p = report_params(dir.path());
         p["out_dir"] = json!(out.display().to_string());
         p["paths_txt"] = json!(files);
         p["paths_json"] = json!(files);
+        p["paths"] = json!(paths);
         let r = run(&reg, "timing.report", &mut ctx, p).unwrap();
         let notes = tim0718(&mut ctx);
-        assert!(!notes.is_empty(), "{files}");
         let setup = notes
             .iter()
             .find(|m| m.contains(" setup paths walked"))
-            .unwrap_or_else(|| panic!("{notes:?}"));
-        let walked = if files {
+            .unwrap_or_else(|| panic!("{files} {paths}: {notes:?}"));
+        let walked = if files && paths > 0 {
             "of the 3 setup"
         } else {
             "1 of the 1 setup"
         };
         assert!(setup.contains(walked), "{setup}");
         assert!(
-            setup.contains("their slack is not a bound; worst: endpoint `y`"),
+            setup.contains(
+                "pass a stage whose gain lies above the fit range, where estimate mode clamps; \
+                 their slack is not a bound; worst: endpoint `y`"
+            ),
             "{setup}"
         );
-        assert!(setup.contains("first clamped stage: pin `"), "{setup}");
+        assert!(setup.contains("first overloaded stage: pin `u_"), "{setup}");
         assert!(setup.contains("(cell sky130_fd_sc_hd__"), "{setup}");
         assert!(setup.contains(" fF)"), "{setup}");
         let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
@@ -1609,10 +1625,12 @@ fn timing_report_names_paths_through_a_clamped_query() {
             summary.contains("Clamped worst path: setup: endpoint `y`"),
             "{summary}"
         );
-        if files {
+        if files && paths > 0 {
             let txt = std::fs::read_to_string(out.join("paths.txt")).unwrap();
             assert!(txt.contains("Clamped estimate: "), "{txt}");
-        } else {
+            assert!(txt.contains("u_iy/Y"), "{txt}");
+        }
+        if !files {
             assert_eq!(r["walks"], 2);
         }
     }
@@ -1627,4 +1645,63 @@ fn timing_report_names_paths_through_a_clamped_query() {
     assert_eq!(tim0718(&mut ctx), Vec::<String>::new());
     let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
     assert!(!summary.contains("Clamped"), "{summary}");
+}
+
+/// Nominal loads (every stage within the gain range of its fit) with a driving cell on every
+/// input: the zero-load query of the driving cell is clamped (`TIM0303`) but no stage is
+/// overloaded, so estimate mode gives no `TIM0718`, no summary line, and without a path file
+/// no walk.
+#[test]
+fn a_nominal_design_with_driving_cells_has_no_tim0718() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let v = dir.path().join("nominal.v");
+    std::fs::write(
+        &v,
+        "module top (clk, a, y);\n  input clk;\n  input a;\n  output y;\n  wire n, q;\n  \
+         sky130_fd_sc_hd__dfxtp_1 u_f (.CLK(clk), .D(a), .Q(q));\n  \
+         sky130_fd_sc_hd__buf_1 u_b (.A(q), .X(n));\n  \
+         sky130_fd_sc_hd__inv_1 u_i (.A(n), .Y(y));\nendmodule\n",
+    )
+    .unwrap();
+    let sdc = dir.path().join("driven.sdc");
+    std::fs::write(
+        &sdc,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\
+         set_input_delay 100 -clock clk [all_inputs]\n\
+         set_output_delay 100 -clock clk [get_ports y]\n\
+         set_load 4 [get_ports y]\n\
+         set_driving_cell -lib_cell sky130_fd_sc_hd__buf_2 -pin X -input_transition_rise 40 \
+         -input_transition_fall 40 [all_inputs]\n",
+    )
+    .unwrap();
+    let mut ctx = session_of(
+        &reg,
+        dir.path(),
+        &v.display().to_string(),
+        &sdc.display().to_string(),
+    );
+    for files in [true, false] {
+        let out = dir.path().join(format!("nom{files}"));
+        let mut p = report_params(dir.path());
+        p["out_dir"] = json!(out.display().to_string());
+        p["paths_txt"] = json!(files);
+        p["paths_json"] = json!(files);
+        let r = run(&reg, "timing.report", &mut ctx, p).unwrap();
+        let (diags, _) = events(&mut ctx);
+        assert!(
+            diags.iter().any(|d| d.code().as_str() == "TIM0303"),
+            "the driving cell clamps: {diags:?}"
+        );
+        assert!(
+            diags.iter().all(|d| d.code().as_str() != "TIM0718"),
+            "{files}: {diags:?}"
+        );
+        let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap();
+        assert!(!summary.contains("Clamped"), "{summary}");
+        if !files {
+            assert_eq!(r["walks"], 0);
+        }
+    }
 }

@@ -1121,6 +1121,7 @@ impl Timer {
         self.ep_of.resize(nv, NONE);
         self.v_clamped.resize(nv, 0);
         self.v_clamped_ideal.resize(nv, 0);
+        self.v_overload.resize(nv, 0);
         self.v_dropped.resize(nv, false);
         self.vals.tag_lo.resize(nv, 0);
         self.vals.tag_hi.resize(nv, 0);
@@ -1138,6 +1139,7 @@ impl Timer {
             self.vals.slew[vi * 4..vi * 4 + 4].fill(f64::NAN);
             self.v_clamped[vi] = 0;
             self.v_clamped_ideal[vi] = 0;
+            self.v_overload[vi] = 0;
             self.v_dropped[vi] = false;
             self.v_fallbacks.remove(&v);
         }

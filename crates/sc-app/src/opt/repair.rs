@@ -436,7 +436,7 @@ fn gain_notes(tm: &Timer) -> (u64, Option<Diagnostic>) {
         .take(GAIN_NAMED)
         .map(|o| {
             format!(
-                "`{}` ({}, net `{}`, pin `{}`: load {} fF over {} fF is gain {}, top {})",
+                "`{}` ({}, net `{}`, pin `{}`: total load {} fF over {} fF is gain {}, top {})",
                 tm.name(o.driver),
                 tm.lib_cell_name(o.cell),
                 tm.net_name(o.net),

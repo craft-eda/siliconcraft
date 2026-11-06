@@ -143,6 +143,7 @@ impl Timer {
         self.drives = permute(&self.drives, old_of, 1, NONE);
         self.v_clamped = permute(&self.v_clamped, old_of, 1, 0);
         self.v_clamped_ideal = permute(&self.v_clamped_ideal, old_of, 1, 0);
+        self.v_overload = permute(&self.v_overload, old_of, 1, 0);
         self.v_dropped = permute(&self.v_dropped, old_of, 1, false);
         self.vals.tag_lo = permute(&self.vals.tag_lo, old_of, 1, 0);
         self.vals.tag_hi = permute(&self.vals.tag_hi, old_of, 1, 0);

@@ -534,7 +534,7 @@ fn a_driver_left_above_its_gain_range_is_opt0033() {
     assert_eq!(gain.len(), 1, "{gain:?}");
     for want in [
         "1 drivers are left above the gain range of the fit of one of their arcs; the worst 1: ",
-        "`d/Y` (sky130_fd_sc_hd__inv_1, net `w`, pin `A`: load ",
+        "`d/Y` (sky130_fd_sc_hd__inv_1, net `w`, pin `A`: total load ",
         " fF is gain ",
         ", top ",
     ] {

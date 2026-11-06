@@ -282,7 +282,7 @@ pub fn path_text(p: &Path, o: &ReportOpts) -> String {
         };
         let _ = writeln!(
             out,
-            "Clamped estimate: {what} (computed outside the fit range; the slack is not a bound)"
+            "Clamped estimate: {what} (gain above the fit range; the slack is not a bound)"
         );
     }
     out.push('\n');

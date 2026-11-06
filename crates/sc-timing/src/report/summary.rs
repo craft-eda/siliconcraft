@@ -70,8 +70,8 @@ pub struct SummaryView<'a> {
     /// The abstract estimated macro views the design instantiates with their instance counts
     /// (`crate::timer::estimated_instances`). Their timing is a model estimate.
     pub estimated: &'a [(String, usize)],
-    /// One line per check whose worst path passes a pin that estimate mode computed with a
-    /// clamped query (`TIM0718`): the check, the endpoint, the slack and the first clamped
+    /// One line per check whose worst path passes a pin that estimate mode computed with a gain
+    /// above the fit range (`TIM0718`): the check, the endpoint, the slack and the first clamped
     /// pin, as the caller wrote it.
     pub clamped: &'a [String],
 }
