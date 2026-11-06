@@ -71,7 +71,7 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018, EQV0020, EQV0021, EQV0022,
+    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -718,10 +718,19 @@ fn run(
         begin,
         force_zero,
     };
-    // The files of an earlier run in this directory must not sit next to the new verdict.
-    let _ = std::fs::remove_dir_all(cx.layout.root());
     let mut st = State::default();
-    execute(&cx, &mut st);
+    // The files of an earlier run in this directory must not sit next to the new verdict. Only
+    // a folder a run created (it holds the marker) is cleared; any other folder is refused.
+    let blocked = match prepare_root(&cx.layout) {
+        Ok(()) => false,
+        Err(d) => {
+            refuse(&mut st, vec![d]);
+            true
+        }
+    };
+    if !blocked {
+        execute(&cx, &mut st);
+    }
 
     let total = cx.clock.ms();
     st.times.push(("total".to_owned(), total));
@@ -754,7 +763,10 @@ fn run(
         (cx.layout.verdict(), verdict.to_canonical_json()),
         (cx.layout.stats(), stats.to_json()),
         (cx.layout.report(), report_text(&diagnostics, &verdict)),
-    ] {
+    ]
+    .into_iter()
+    .filter(|_| !blocked)
+    {
         if let Err(d) = write_file(&path, bytes.as_bytes()) {
             diagnostics.push(d);
         }
@@ -764,6 +776,30 @@ fn run(
         verdict,
         stats,
     }
+}
+
+/// Clears the folder `equiv/` when a run created it (it holds the marker) or it is empty, and
+/// marks it. A folder with other content gives `EQV0023` and stays as it is.
+fn prepare_root(layout: &Layout) -> Result<(), Diagnostic> {
+    let root = layout.root();
+    let marker = layout.marker();
+    if root.exists() && !marker.exists() {
+        let empty = std::fs::read_dir(root).is_ok_and(|mut d| d.next().is_none());
+        if !empty {
+            return Err(Diagnostic::new(
+                EQV0023,
+                format!(
+                    "{} is not a folder this run created and is left as it is",
+                    root.display()
+                ),
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+    write_file(
+        &marker,
+        b"written by a sc-equiv run; the next run clears this folder\n",
+    )
 }
 
 fn load_average() -> String {

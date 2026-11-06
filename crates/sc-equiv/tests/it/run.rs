@@ -399,6 +399,48 @@ fn a_reused_run_dir_keeps_no_file_of_the_earlier_run() {
 }
 
 #[test]
+fn a_foreign_equiv_folder_is_refused_and_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let eq = d.path().join("equiv");
+    std::fs::create_dir_all(eq.join("sub")).unwrap();
+    std::fs::write(eq.join("keep.txt"), "mine").unwrap();
+    std::fs::write(eq.join("sub/deep.txt"), "mine").unwrap();
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    assert!(has(&r, &sc_equiv::codes::EQV0023), "{:?}", codes(&r));
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|x| *x.code() == sc_equiv::codes::EQV0023 && x.message.contains("left as it is")),
+        "{:?}",
+        r.diagnostics
+    );
+    assert_ne!(r.verdict.status(), RunStatus::Equivalent);
+    assert_eq!(
+        std::fs::read_to_string(eq.join("keep.txt")).unwrap(),
+        "mine"
+    );
+    assert!(eq.join("sub/deep.txt").exists());
+    assert!(!eq.join("verdict.json").exists());
+    assert!(!eq.join(".sc-equiv-run").exists());
+}
+
+#[test]
+fn an_empty_equiv_folder_is_used() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("equiv")).unwrap();
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+}
+
+#[test]
 fn unavailable_certifaiger_is_undecided_not_an_internal_error() {
     let d = tempfile::tempdir().unwrap();
     // No identity for the tool: `identify` answers EQV0008.

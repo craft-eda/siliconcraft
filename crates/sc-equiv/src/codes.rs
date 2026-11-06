@@ -46,6 +46,8 @@ pub const EQV0020: Code = Code::warning("EQV0020");
 pub const EQV0021: Code = Code::note("EQV0021");
 /// A call of a search used its conflict limit.
 pub const EQV0022: Code = Code::note("EQV0022");
+/// The output folder `equiv/` holds files the run did not write.
+pub const EQV0023: Code = Code::error("EQV0023");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -232,6 +234,15 @@ pub const CODES: &[CodeInfo] = &[
                       finish, so its result is a lower bound of what is found. Severity: \
                       note.",
     },
+    CodeInfo {
+        code: EQV0023,
+        summary: "output folder holds files of another owner",
+        explanation: "The path `equiv` below the run directory exists and is not a folder this run may clear: it is a file, cannot be read, or is a folder that is not empty and \
+                      carries no run marker (`.sc-equiv-run`), so a run did not create it. \
+                      The run clears only a folder it created, so it deletes nothing and \
+                      writes nothing. Choose another run directory, or move or remove \
+                      `equiv` yourself. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -260,7 +271,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 22);
+        assert_eq!(seen.len(), 23);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -284,6 +295,7 @@ mod tests {
             (EQV0020, Severity::Warning),
             (EQV0021, Severity::Note),
             (EQV0022, Severity::Note),
+            (EQV0023, Severity::Error),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

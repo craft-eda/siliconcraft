@@ -1,6 +1,7 @@
 //! The files a run writes into its run directory.
 //!
 //! ```text
+//! equiv/.sc-equiv-run           the marker of a folder a run created
 //! equiv/verdict.json            the verdict (no times, no memory)
 //! equiv/stats.json              times, peak memory, SAT calls, load average
 //! equiv/report.txt              the diagnostics and the counts, for a reader
@@ -41,6 +42,12 @@ impl Layout {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// `equiv/.sc-equiv-run`: the marker of a folder a run created. Only such a folder is cleared.
+    #[must_use]
+    pub fn marker(&self) -> PathBuf {
+        self.root.join(".sc-equiv-run")
     }
 
     /// `equiv/verdict.json`.
