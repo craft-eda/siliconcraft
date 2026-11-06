@@ -419,11 +419,12 @@ pub(crate) const HPWL_PROC: &str = r#"proc sc_report {step} {
 }
 "#;
 
-/// The Tcl script that reads the placed DEF of the corpus run and prints [`HPWL_PROC`]'s line for it.
-fn def_script(files: &KitFiles, def: &Path) -> String {
+/// The Tcl script that reads the placed DEF of the corpus run and prints [`HPWL_PROC`]'s line for
+/// it; `macro_lefs` are the views of the memory macros of the run.
+fn def_script(files: &KitFiles, macro_lefs: &[PathBuf], def: &Path) -> String {
     let mut t = String::new();
     let _ = writeln!(t, "read_lef {}", files.tech_lef.display());
-    for c in &files.cell_lefs {
+    for c in files.cell_lefs.iter().chain(macro_lefs) {
         let _ = writeln!(t, "read_lef {}", c.display());
     }
     let _ = writeln!(t, "read_def {}", def.display());
@@ -1377,7 +1378,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     }
     if let Some(def) = &job.sc_def {
         let tcl = logs.join("sc_def.tcl");
-        std::fs::write(&tcl, def_script(&files, def))?;
+        std::fs::write(&tcl, def_script(&files, &cfg.macro_lefs, def))?;
         let argv = [
             openroad.display().to_string(),
             "-no_init".to_owned(),
@@ -1892,7 +1893,7 @@ mod tests {
 
     #[test]
     fn the_def_script_reads_the_def_and_measures_it() {
-        let t = def_script(&files(), Path::new("/x/placed.def"));
+        let t = def_script(&files(), &[], Path::new("/x/placed.def"));
         assert!(
             t.starts_with(
                 "read_lef tech.tlef\nread_lef a.lef\nread_lef b.lef\nread_def /x/placed.def\n"
@@ -1900,6 +1901,18 @@ mod tests {
             "{t}"
         );
         assert!(t.ends_with("sc_report sc\n"), "{t}");
+        // The views of the macros come after the cells, before the DEF.
+        let t = def_script(
+            &files(),
+            &[PathBuf::from("m.lef")],
+            Path::new("/x/placed.def"),
+        );
+        assert!(
+            t.starts_with(
+                "read_lef tech.tlef\nread_lef a.lef\nread_lef b.lef\nread_lef m.lef\nread_def /x/placed.def\n"
+            ),
+            "{t}"
+        );
     }
 
     fn record_dir(json: Option<&str>) -> tempfile::TempDir {
