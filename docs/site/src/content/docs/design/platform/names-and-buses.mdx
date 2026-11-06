@@ -15,6 +15,7 @@ All readers and writers store names the same way.
 - A constant net is named `<const0>` or `<const1>`. A writer never prints that name as an identifier.
 - The DEF writer never escapes `/`. A database name that contains `/` is a hierarchy path of a flattened design, and DEF with `DIVIDERCHAR "/"` reads it as the same flat name.
 - The DEF writer escapes `\`, `[`, `]` and `*`, a leading `#` or `"`, and the words `-`, `+`, `(` and `)`. In a group member list it also escapes `%`, the one-character wildcard. It escapes a word that is a keyword at its position: `PIN` as a component, `MUSTJOIN` as a net, a track keyword as a track layer, `RECT` or `POLYGON` as a blockage layer. A name with white space, `;` or a non-ASCII character cannot be written.
+- A master pin is a name of the library, where a LEF bus bit `D[3]` is one pin named `D[3]`. In a component connection of `NETS` the DEF writer writes a pin `base[n]` (`n` digits) as a bus bit, `base` escaped and `[n]` as it is, so a reader that matches the pins of the LEF finds it; any other bracket of a pin name is escaped.
 
 The figure shows how some spellings are stored and written back. Pick a row to see the stored cells.
 
