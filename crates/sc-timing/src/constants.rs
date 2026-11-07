@@ -16,6 +16,7 @@
 //! than 6 variables) is not evaluated.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cons::clocks::ClockNet;
 use crate::delay::ArcModel;
@@ -335,20 +336,22 @@ pub(crate) fn propagate(
 pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
     let nv = graph.vertices();
     let mut tied = vec![false; nv];
-    for n in 0..graph.nets.tie.len() {
-        if graph.nets.tie[n] {
-            for &s in graph.nets.sinks.row(n) {
-                tied[s as usize] = true;
-            }
+    // The constant nets are the cone of the constants; found in parallel.
+    for n in sc_kernel::compact(graph.nets.tie.len(), |n| graph.nets.tie[n]) {
+        for &s in graph.nets.sinks.row(n as usize) {
+            tied[s as usize] = true;
         }
     }
     for &s in &graph.sink_const {
         tied[s as usize] = true;
     }
-    for v in (0..graph.levels()).flat_map(|l| graph.level_verts(l)) {
-        let v = v as usize;
-        if tied[v] || clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE))) {
-            continue;
+    // A level reads only lower levels and each vertex writes its own flag, so a level runs in
+    // parallel. Levels run in order, with their barrier between them.
+    let tied: Vec<AtomicBool> = sc_kernel::map_range(nv, |v| AtomicBool::new(tied[v]));
+    let flag = |v: usize| tied[v].load(Ordering::Relaxed);
+    let step = |v: usize| {
+        if flag(v) || clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE))) {
+            return;
         }
         let mut any = false;
         let mut all = true;
@@ -362,19 +365,27 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
             if graph.arcs.disabled[ai]
                 || graph.arcs.cut[ai]
                 || graph.vlevel[from] >= graph.vlevel[v]
-                || !tied[from]
+                || !flag(from)
             {
                 all = false;
             }
         }
-        tied[v] = any && all;
-    }
-    for (v, t) in tied.iter_mut().enumerate() {
-        if clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE))) {
-            *t = false;
+        tied[v].store(any && all, Ordering::Relaxed);
+    };
+    for l in 0..graph.levels() {
+        let verts = graph.level_verts(l);
+        if verts.len() < sc_kernel::GRAIN {
+            for &v in &verts {
+                step(v as usize);
+            }
+        } else {
+            let _: Vec<()> = sc_kernel::map_range(verts.len(), |i| step(verts[i] as usize));
         }
     }
-    tied
+    // A vertex of the clock network is never tied.
+    sc_kernel::map_range(nv, |v| {
+        flag(v) && !clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE)))
+    })
 }
 
 /// Whether only constant nets reach vertex `v`, from the flags of the vertices before it: the

@@ -5,17 +5,26 @@
 //! order, to its sinks in ascending order. Arc IDs are those positions. Then loops are broken,
 //! levels are counted and the vertices are renumbered by `(level, source pin ID)`, each level
 //! range followed by its spare slots.
+//!
+//! Every table is made in parallel: the length of each row, a prefix sum for the IDs, then each
+//! row written into its own slice, cut by cost (`sc_kernel::cost_ranges`). Errors are found
+//! with a filter that keeps order and raised from the lowest index, phase by phase. Memory is
+//! bounded by the tables themselves plus a temporary row table of 16 bytes per arc and the
+//! merge buffer of the sorts, whatever the thread count. Serial: the cut points, the level
+//! table (one step per level), and the notes, which are few.
 
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
 use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{Job, csr_from_pairs, exclusive_scan, sort_by_key};
+use sc_kernel::{
+    Job, Levels, compact, cost_ranges, csr_by_rows, csr_from_pairs, exclusive_scan, fill_rows,
+    for_ranges_mut, map_range, row_offsets, scatter, sort_by_key,
+};
 
-use super::index_build::{GraphIndex, legacy_index};
-use super::level::levelise;
-use super::loops::break_loops;
+use super::index_build::{GraphIndex, parallel_index};
+use super::loops::levels_and_loops;
 use super::{ArcKind, ArcTable, Graph, NO_PIN, NONE, NetTable, Rows};
 use crate::build::checkpoint;
 use crate::codes::{FLOATING_NET, INVARIANT, PRESET_CLEAR_OFF};
@@ -135,7 +144,7 @@ impl Graph {
             src,
             pos_of,
             cell_pairs,
-        } = legacy_index(input, job)?;
+        } = parallel_index(input, job)?;
         let max_id = pos_of.len();
         let pos = |p: SrcPin| -> Result<u32, Diagnostic> {
             pos_of
@@ -150,25 +159,31 @@ impl Graph {
                 })
         };
 
+        // The pins of each cell, sorted by their number, per cell in parallel.
         checkpoint(Some(job), "graph.cell_csr.before")?;
         let mut cell_pins: Csr<(u16, u32)> = csr_from_pairs(input.cells.len(), &cell_pairs)?;
         drop(cell_pairs);
         checkpoint(Some(job), "graph.cell_csr.after")?;
-        for c in 0..cell_pins.rows() {
-            let (lo, hi) = (
-                cell_pins.offsets[c] as usize,
-                cell_pins.offsets[c + 1] as usize,
-            );
-            let row = &mut cell_pins.items[lo..hi];
-            checkpoint(Some(job), "graph.cell_sort.before")?;
-            row.sort_unstable_by_key(|&(k, _)| k);
-            checkpoint(Some(job), "graph.cell_sort.after")?;
-            for w in row.windows(2) {
-                checkpoint(Some(job), "graph.cell_unique")?;
-                if w[0].0 == w[1].0 {
-                    return Err(bad(format!("cell {c} has two pins with the same number")));
+        {
+            let Csr { offsets, items } = &mut cell_pins;
+            let cuts = cost_ranges(offsets);
+            let mut bounds: Vec<usize> = cuts.iter().map(|r| offsets[r.start] as usize).collect();
+            bounds.push(items.len());
+            for_ranges_mut(items, &bounds, |k, slice| {
+                let base = offsets[cuts[k].start] as usize;
+                for c in cuts[k].clone() {
+                    let (lo, hi) = (offsets[c] as usize - base, offsets[c + 1] as usize - base);
+                    slice[lo..hi].sort_unstable_by_key(|&(k, _)| k);
                 }
-            }
+            });
+        }
+        checkpoint(Some(job), "graph.cell_sort.after")?;
+        if let Some(&c) = compact(cell_pins.rows(), |c| {
+            cell_pins.row(c).windows(2).any(|w| w[0].0 == w[1].0)
+        })
+        .first()
+        {
+            return Err(bad(format!("cell {c} has two pins with the same number")));
         }
         let find = |c: usize, k: u16| -> Option<u32> {
             let row = cell_pins.row(c);
@@ -178,130 +193,237 @@ impl Graph {
         };
         job.charge(n as u64)?;
 
-        // Cell arcs.
-        let mut arcs = ArcTable::default();
-        let mut models: Vec<ArcModel> = Vec::new();
-        // The preset and clear arcs left out: their count and the first one.
-        let mut async_out: (usize, Option<(u32, u32)>) = (0, None);
-        let push = |arcs: &mut ArcTable, f: u32, t: u32, kind: ArcKind, cut: bool| {
-            arcs.from.push(f);
-            arcs.to.push(t);
-            arcs.kind.push(kind);
-            arcs.disabled.push(false);
-            arcs.cut.push(cut);
-        };
-        for (c, cell) in input.cells.iter().enumerate() {
-            checkpoint(Some(job), "graph.cell")?;
-            match &cell.model {
+        // A cell library lacks is an error, at the lowest cell.
+        if let Some(&c) = compact(input.cells.len(), |c| {
+            matches!(&input.cells[c].model, CellModel::Lib(id) if lib.cells.get(id.raw() as usize).is_none())
+        })
+        .first()
+        {
+            let CellModel::Lib(id) = &input.cells[c as usize].model else {
+                unreachable!("a cell the library lacks is a library cell");
+            };
+            return Err(bad(format!(
+                "cell {c} is library cell {}, which the packed library lacks",
+                id.raw()
+            )));
+        }
+        // The arcs of a cell, in `.sclib` order; `Async` arcs are counted, not made.
+        let cell_arcs =
+            |c: usize, visit: &mut dyn FnMut(u32, u32, RowRole, u32)| match &input.cells[c].model {
                 CellModel::Lib(id) => {
-                    let rec = lib.cells.get(id.raw() as usize).ok_or_else(|| {
-                        bad(format!(
-                            "cell {c} is library cell {}, which the packed library lacks",
-                            id.raw()
-                        ))
-                    })?;
+                    let rec = &lib.cells[id.raw() as usize];
                     for a in rec.arcs.clone() {
-                        checkpoint(Some(job), "graph.cell_arc")?;
                         let ar = &lib.arcs[a as usize];
                         let (Some(f), Some(t)) = (find(c, ar.from_pin), find(c, ar.to_pin)) else {
                             continue;
                         };
-                        let m = to_u32(models.len(), "arc models")?;
                         match role(ar.kind, rec.latch, preset_clear) {
-                            Role::Delay => push(&mut arcs, f, t, ArcKind::Cell(m), false),
-                            Role::Launch => push(&mut arcs, f, t, ArcKind::Cell(m), true),
-                            Role::Check => push(&mut arcs, f, t, ArcKind::Check(m), false),
-                            Role::Skip => continue,
-                            Role::Async => {
-                                async_out.0 += 1;
-                                async_out.1.get_or_insert((f, t));
-                                continue;
-                            }
+                            Role::Delay => visit(f, t, RowRole::Delay, a),
+                            Role::Launch => visit(f, t, RowRole::Launch, a),
+                            Role::Check => visit(f, t, RowRole::Check, a),
+                            Role::Skip => {}
+                            Role::Async => visit(f, t, RowRole::Async, a),
                         }
-                        models.push(ArcModel::Lib(a));
                     }
                 }
                 CellModel::Arcs(list) => {
-                    for &(from, to, model) in list {
-                        checkpoint(Some(job), "graph.model_arc")?;
-                        let (Some(f), Some(t)) = (find(c, from), find(c, to)) else {
-                            continue;
-                        };
-                        let m = to_u32(models.len(), "arc models")?;
-                        push(&mut arcs, f, t, ArcKind::Cell(m), false);
-                        models.push(model);
+                    for (k, &(from, to, _)) in list.iter().enumerate() {
+                        if let (Some(f), Some(t)) = (find(c, from), find(c, to)) {
+                            visit(f, t, RowRole::Delay, u32::try_from(k).unwrap_or(NONE));
+                        }
                     }
                 }
+            };
+        // How many arcs each cell makes and leaves out.
+        let cell_counts: Vec<(u32, u32)> = map_range(input.cells.len(), |c| {
+            let (mut made, mut left) = (0_u32, 0_u32);
+            cell_arcs(c, &mut |_, _, r, _| {
+                if matches!(r, RowRole::Async) {
+                    left += 1;
+                } else {
+                    made += 1;
+                }
+            });
+            (made, left)
+        });
+        let left = exclusive_scan(&map_range(cell_counts.len(), |c| cell_counts[c].1))
+            .ok_or_else(|| bad("arc models do not fit 32 bits"))?;
+        // Every arc of a net is one row of the net; a net without a driver has none.
+        let cells = input.cells.len();
+        let net_of = |r: usize| &input.nets[r - cells];
+        let offsets = row_offsets(cells + input.nets.len(), |r| {
+            if r < cells {
+                cell_counts[r].0
+            } else if net_of(r).driver.is_some() {
+                u32::try_from(net_of(r).sinks.len()).unwrap_or(NONE)
+            } else {
+                0
             }
-        }
-        job.charge(arcs.len() as u64)?;
-        if let (n, Some((f, t))) = async_out {
-            diags.push(Diagnostic::new(
-                PRESET_CLEAR_OFF,
-                format!(
-                    "{n} asynchronous preset and clear arcs are not timed because \
-                     `timing.preset_clear_arcs` is false; first: `{}` to `{}`",
-                    names.pin(input.pins[f as usize].id),
-                    names.pin(input.pins[t as usize].id)
-                ),
-            ));
+        })
+        .ok_or_else(|| {
+            let made = cell_counts.iter().map(|c| u64::from(c.0)).sum::<u64>();
+            bad(if u32::try_from(made).is_err() {
+                "arc models do not fit 32 bits"
+            } else {
+                "arcs do not fit 32 bits"
+            })
+        })?;
+        let cell_total = offsets[cells] as usize;
+        job.charge(cell_total as u64)?;
+        if let Some(c) = (left.last().is_some_and(|&t| t > 0))
+            .then(|| left.partition_point(|&s| s == 0).saturating_sub(1))
+        {
+            let mut first = None;
+            cell_arcs(c, &mut |f, t, r, _| {
+                if matches!(r, RowRole::Async) && first.is_none() {
+                    first = Some((f, t));
+                }
+            });
+            if let Some((f, t)) = first {
+                diags.push(Diagnostic::new(
+                    PRESET_CLEAR_OFF,
+                    format!(
+                        "{} asynchronous preset and clear arcs are not timed because \
+                         `timing.preset_clear_arcs` is false; first: `{}` to `{}`",
+                        left.last().copied().unwrap_or(0),
+                        names.pin(input.pins[f as usize].id),
+                        names.pin(input.pins[t as usize].id)
+                    ),
+                ));
+            }
         }
 
-        // Net arcs.
-        let mut floating = Vec::new();
-        let mut ties = vec![false; input.nets.len()];
-        let mut vals = vec![false; input.nets.len()];
-        for (i, net) in input.nets.iter().enumerate() {
-            checkpoint(Some(job), "graph.net")?;
-            let idx = NetIdx(to_u32(i, "nets")?);
-            let Some(driver) = net.driver else {
-                ties[i] = net.constant.is_some();
-                vals[i] = net.constant == Some(true);
-                // A net tied to a constant has a value, so its sinks are not startpoints
-                // without one.
-                if !net.sinks.is_empty() && net.constant.is_none() {
-                    floating.push(i);
-                }
-                continue;
-            };
-            let f = pos(driver)?;
-            // A constant net, or one a tie cell drives, has no arrival: its arcs are disabled
-            // (the arc enable of scenario 0).
-            let rec = &input.pins[f as usize];
-            let tie = net.constant.is_some()
-                || match (rec.cell, rec.lib_pin) {
-                    (Some(c), Some(k)) => match &input.cells[c as usize].model {
-                        CellModel::Lib(id) => lib.pin_tie(*id, k),
-                        CellModel::Arcs(_) => false,
-                    },
-                    _ => false,
-                };
-            ties[i] = tie;
-            vals[i] = match net.constant {
-                Some(b) => b,
-                None => match (rec.cell, rec.lib_pin) {
-                    (Some(c), Some(k)) => match &input.cells[c as usize].model {
-                        CellModel::Lib(id) => lib.pin_tie_value(*id, k) == Some(true),
-                        CellModel::Arcs(_) => false,
-                    },
-                    _ => false,
-                },
-            };
+        // A driver or a sink of a net with a driver that has no record, at the lowest net: here
+        // for a net with a driver, and for one without a driver when the sinks are mapped below.
+        let net_pins_ok = |net: &crate::source::SrcNet| {
+            net.driver.is_none_or(|d| pos(d).is_ok()) && net.sinks.iter().all(|&s| pos(s).is_ok())
+        };
+        let first_bad_net = |only_driven: bool| -> Option<usize> {
+            compact(input.nets.len(), |i| {
+                let net = &input.nets[i];
+                (!only_driven || net.driver.is_some()) && !net_pins_ok(net)
+            })
+            .first()
+            .map(|&i| i as usize)
+        };
+        if let Some(i) = first_bad_net(true) {
+            let net = &input.nets[i];
+            if let Some(d) = net.driver {
+                pos(d)?;
+            }
             for &s in &net.sinks {
-                checkpoint(Some(job), "graph.net_arc")?;
-                push(&mut arcs, f, pos(s)?, ArcKind::Net(idx), false);
-                if let Some(d) = arcs.disabled.last_mut() {
-                    *d = tie;
-                }
+                pos(s)?;
             }
         }
-        to_u32(arcs.len(), "arcs")?;
+        // What each net is: constant and value, from its driver when it has one.
+        let tie_val: Vec<(bool, bool)> = map_range(input.nets.len(), |i| {
+            let net = &input.nets[i];
+            let Some(driver) = net.driver else {
+                return (net.constant.is_some(), net.constant == Some(true));
+            };
+            let rec = &input.pins[pos_of[driver.0 as usize] as usize];
+            let cell_pin = match (rec.cell, rec.lib_pin) {
+                (Some(c), Some(k)) => match &input.cells[c as usize].model {
+                    CellModel::Lib(id) => Some((*id, k)),
+                    CellModel::Arcs(_) => None,
+                },
+                _ => None,
+            };
+            // A constant net, or one a tie cell drives, has no arrival: its arcs are disabled
+            // (the arc enable of scenario 0).
+            let tie = net.constant.is_some() || cell_pin.is_some_and(|(id, k)| lib.pin_tie(id, k));
+            let val = match net.constant {
+                Some(b) => b,
+                None => cell_pin.is_some_and(|(id, k)| lib.pin_tie_value(id, k) == Some(true)),
+            };
+            (tie, val)
+        });
+        // A net tied to a constant has a value, so its sinks are not startpoints without one.
+        let floating = compact(input.nets.len(), |i| {
+            let net = &input.nets[i];
+            net.driver.is_none() && !net.sinks.is_empty() && net.constant.is_none()
+        });
+        // Arc IDs are positions: the rows of the cells, then the rows of the nets, each written
+        // into its own slice. Each row costs its arcs.
+        let rows = fill_rows(
+            &offsets,
+            ArcRow {
+                from: 0,
+                to: 0,
+                src: 0,
+                role: RowRole::Delay,
+            },
+            |r, out| {
+                if r < cells {
+                    let mut k = 0;
+                    cell_arcs(r, &mut |f, t, role, src| {
+                        if !matches!(role, RowRole::Async) {
+                            out[k] = ArcRow {
+                                from: f,
+                                to: t,
+                                src,
+                                role,
+                            };
+                            k += 1;
+                        }
+                    });
+                } else {
+                    let net = net_of(r);
+                    let f = net.driver.map_or(NONE, |d| pos_of[d.0 as usize]);
+                    for (slot, &s) in out.iter_mut().zip(&net.sinks) {
+                        *slot = ArcRow {
+                            from: f,
+                            to: pos_of[s.0 as usize],
+                            src: 0,
+                            role: RowRole::Net,
+                        };
+                    }
+                }
+            },
+        );
+        let total = rows.len();
+        // The arcs of a row are told by its offset: the cell or net they belong to.
+        let kinds = fill_rows(&offsets, ArcKind::Net(NetIdx(0)), |r, out| {
+            let base = offsets[r];
+            for (k, slot) in out.iter_mut().enumerate() {
+                let a = base + u32::try_from(k).unwrap_or(NONE);
+                *slot = match rows[a as usize].role {
+                    RowRole::Check => ArcKind::Check(a),
+                    RowRole::Net => ArcKind::Net(NetIdx(u32::try_from(r - cells).unwrap_or(NONE))),
+                    RowRole::Delay | RowRole::Launch | RowRole::Async => ArcKind::Cell(a),
+                };
+            }
+        });
+        let disabled = fill_rows(&offsets, false, |r, out| {
+            if r >= cells {
+                out.fill(tie_val[r - cells].0);
+            }
+        });
+        let mut arcs = ArcTable {
+            from: map_range(total, |a| rows[a].from),
+            to: map_range(total, |a| rows[a].to),
+            kind: kinds,
+            disabled,
+            cut: map_range(total, |a| matches!(rows[a].role, RowRole::Launch)),
+        };
+        // The model of a cell arc: the model position is the arc ID.
+        let models: Vec<ArcModel> = fill_rows(&offsets[..=cells], ArcModel::Lib(0), |c, out| {
+            let base = offsets[c] as usize;
+            for (k, slot) in out.iter_mut().enumerate() {
+                let src = rows[base + k].src;
+                *slot = match &input.cells[c].model {
+                    CellModel::Lib(_) => ArcModel::Lib(src),
+                    CellModel::Arcs(list) => list[src as usize].2,
+                };
+            }
+        });
+        drop(rows);
         job.charge(input.nets.len() as u64)?;
         if !floating.is_empty() {
             let first: Vec<String> = floating
                 .iter()
                 .take(NAMED)
-                .map(|&i| format!("`{}`", names.net(input.nets[i].name_id)))
+                .map(|&i| format!("`{}`", names.net(input.nets[i as usize].name_id)))
                 .collect();
             diags.push(Diagnostic::new(
                 FLOATING_NET,
@@ -315,127 +437,96 @@ impl Graph {
         }
 
         // Loops, then levels, then the order of the vertices.
-        let broken = break_loops(n, &mut arcs, &src, names, job)?;
+        let (levels_out, broken) = levels_and_loops(n, &mut arcs, &src, names, job)?;
+        let Levels { level, waves } = levels_out;
         let loops = !broken.is_empty();
         diags.extend(broken);
-        let level = levelise(n, &arcs, job)?;
-        let mut order: Vec<u32> = (0..to_u32(n, "pins")?).collect();
+        let mut order: Vec<u32> = map_range(n, |p| u32::try_from(p).unwrap_or(NONE));
         checkpoint(Some(job), "graph.order.before")?;
         // The sort is stable and `order` starts in source order, so ties keep the source order.
         sort_by_key(&mut order, |&p| level[p as usize]);
         checkpoint(Some(job), "graph.order.after")?;
-        let mut levels = 0;
-        for &l in &level {
-            checkpoint(Some(job), "graph.level_count")?;
-            levels = levels.max(l as usize + 1);
-        }
-        let mut count = vec![0_usize; levels];
-        for &l in &level {
-            checkpoint(Some(job), "graph.level_size")?;
-            count[l as usize] += 1;
-        }
-        // Each range holds its vertices and then its spare slots.
+        // A wave is a level. Each range holds its vertices and then its spare slots.
+        let levels = waves.len();
         let mut level_start = vec![0_u32; levels + 1];
-        let mut free = Vec::with_capacity(levels);
+        // The position in `order` of the first vertex of each level.
+        let mut order_start = vec![0_u32; levels + 1];
         for l in 0..levels {
             checkpoint(Some(job), "graph.level_start")?;
-            let slots = count[l] + spare_slots(count[l], spare);
-            let start = level_start[l];
-            level_start[l + 1] = to_u32(start as usize + slots, "vertices")?;
-            free.push(
-                (start + to_u32(count[l], "pins")?..level_start[l + 1]).collect::<BTreeSet<u32>>(),
-            );
+            let count = waves[l] as usize;
+            let slots = count + spare_slots(count, spare);
+            level_start[l + 1] = to_u32(level_start[l] as usize + slots, "vertices")?;
+            order_start[l + 1] = order_start[l] + waves[l];
         }
-        let total = level_start[levels] as usize;
-        let mut vertex_of = vec![NONE; n];
-        let mut next = level_start.clone();
-        for &p in &order {
-            checkpoint(Some(job), "graph.remap")?;
+        let free: Vec<BTreeSet<u32>> = map_range(levels, |l| {
+            (level_start[l] + waves[l]..level_start[l + 1]).collect::<BTreeSet<u32>>()
+        });
+        let total_v = level_start[levels] as usize;
+        let vertex_of = scatter(n, NONE, n, |k| {
+            let p = order[k];
             let l = level[p as usize] as usize;
-            vertex_of[p as usize] = next[l];
-            next[l] += 1;
-        }
+            let k = u32::try_from(k).unwrap_or(NONE);
+            Some((p, level_start[l] + (k - order_start[l])))
+        });
+        drop(order);
 
         // Renumber the arcs' vertices and make fan-in and fan-out.
-        for v in &mut arcs.from {
-            checkpoint(Some(job), "graph.remap_from")?;
-            *v = vertex_of[*v as usize];
-        }
-        for v in &mut arcs.to {
-            checkpoint(Some(job), "graph.remap_to")?;
-            *v = vertex_of[*v as usize];
-        }
-        // A counting sort of the arcs by their end: items stay in arc order within a row,
-        // with no pair list and no sorted copy.
+        checkpoint(Some(job), "graph.remap")?;
+        arcs.from = map_range(total, |a| vertex_of[arcs.from[a] as usize]);
+        arcs.to = map_range(total, |a| vertex_of[arcs.to[a] as usize]);
+        // Items stay in arc order within a row.
         let by_end = |ends: &[u32]| -> Result<Csr<ArcId>, Diagnostic> {
-            let mut counts = vec![0_u32; total];
-            for &v in ends {
-                checkpoint(Some(job), "graph.end_pair")?;
-                let c = counts.get_mut(v as usize).ok_or_else(|| {
-                    Diagnostic::new(INVARIANT, format!("arc end {v} past {total} vertices"))
-                })?;
-                *c += 1;
-            }
             checkpoint(Some(job), "graph.end_csr.before")?;
-            let offsets = exclusive_scan(&counts)
-                .ok_or_else(|| Diagnostic::new(INVARIANT, "arcs do not fit 32 bits"))?;
-            drop(counts);
-            let mut next: Vec<u32> = offsets[..total].to_vec();
-            let mut items = vec![ArcId(0); ends.len()];
-            for (a, &v) in ends.iter().enumerate() {
-                let at = &mut next[v as usize];
-                items[*at as usize] = ArcId(u32::try_from(a).unwrap_or(u32::MAX));
-                *at += 1;
-            }
+            let pairs = map_range(ends.len(), |a| {
+                (ends[a], ArcId(u32::try_from(a).unwrap_or(NONE)))
+            });
+            let csr = csr_from_pairs(total_v, &pairs)?;
             checkpoint(Some(job), "graph.end_csr.after")?;
-            Ok(Csr { offsets, items })
+            Ok(csr)
         };
         let fanin = by_end(&arcs.to)?;
         let fanout = by_end(&arcs.from)?;
 
-        // Nets.
-        let mut sink_pairs: Vec<(u32, u32)> = Vec::new();
-        let mut driver = Vec::with_capacity(input.nets.len());
-        for (i, net) in input.nets.iter().enumerate() {
-            checkpoint(Some(job), "graph.net_remap")?;
-            driver.push(match net.driver {
-                Some(d) => vertex_of[pos(d)? as usize],
-                None => NONE,
-            });
-            for &s in &net.sinks {
-                checkpoint(Some(job), "graph.sink_pair")?;
-                sink_pairs.push((to_u32(i, "nets")?, vertex_of[pos(s)? as usize]));
+        // Nets. A sink of a net without a driver is checked here.
+        if let Some(i) = first_bad_net(false) {
+            for &s in &input.nets[i].sinks {
+                pos(s)?;
             }
         }
+        let driver = map_range(input.nets.len(), |i| {
+            input.nets[i]
+                .driver
+                .map_or(NONE, |d| vertex_of[pos_of[d.0 as usize] as usize])
+        });
+        // The sinks of each net in ascending vertex order, each sorted in its own task.
         checkpoint(Some(job), "graph.sink_sort.before")?;
-        sort_by_key(&mut sink_pairs, |&p| p);
+        let sinks = csr_by_rows(
+            input.nets.len(),
+            0_u32,
+            |i| u32::try_from(input.nets[i].sinks.len()).unwrap_or(NONE),
+            |i, row| {
+                for (slot, &s) in row.iter_mut().zip(&input.nets[i].sinks) {
+                    *slot = vertex_of[pos_of[s.0 as usize] as usize];
+                }
+                row.sort_unstable();
+            },
+        )
+        .ok_or_else(|| bad("sinks do not fit 32 bits"))?;
         checkpoint(Some(job), "graph.sink_sort.after")?;
-        checkpoint(Some(job), "graph.sink_csr.before")?;
-        let sinks = csr_from_pairs(input.nets.len(), &sink_pairs)?;
-        drop(sink_pairs);
-        checkpoint(Some(job), "graph.sink_csr.after")?;
-        let mut name_id = Vec::with_capacity(input.nets.len());
-        for net in &input.nets {
-            checkpoint(Some(job), "graph.net_name")?;
-            name_id.push(net.name_id);
-        }
         let nets = NetTable {
-            name_id,
+            name_id: map_range(input.nets.len(), |i| input.nets[i].name_id),
             driver,
             sinks: Rows::new(sinks),
-            tie: ties,
-            val: vals,
+            tie: map_range(input.nets.len(), |i| tie_val[i].0),
+            val: map_range(input.nets.len(), |i| tie_val[i].1),
         };
 
-        let mut vertex_src = vec![NO_PIN; total];
-        let mut vlevel = vec![NONE; total];
-        let mut src_vertex = vec![NONE; max_id];
-        for (p, &v) in vertex_of.iter().enumerate() {
-            checkpoint(Some(job), "graph.source_vertex")?;
-            vertex_src[v as usize] = src[p];
-            vlevel[v as usize] = level[p];
-            src_vertex[src[p].0 as usize] = v;
-        }
+        // Each vertex holds one pin, so each entry has one writer.
+        let raw_src = scatter(total_v, NO_PIN.0, n, |p| Some((vertex_of[p], src[p].0)));
+        let vertex_src: Vec<SrcPin> = map_range(total_v, |v| SrcPin(raw_src[v]));
+        drop(raw_src);
+        let vlevel = scatter(total_v, NONE, n, |p| Some((vertex_of[p], level[p])));
+        let src_vertex = scatter(max_id, NONE, n, |p| Some((src[p].0, vertex_of[p])));
         job.charge(n as u64)?;
         Ok((
             Graph {
@@ -460,4 +551,25 @@ impl Graph {
             diags,
         ))
     }
+}
+
+/// How a row of the arc table is timed.
+#[derive(Clone, Copy)]
+enum RowRole {
+    Delay,
+    Launch,
+    Check,
+    Net,
+    /// An asynchronous arc that is left out; never in a row.
+    Async,
+}
+
+/// One arc as it is first made: before the columns of [`ArcTable`]. `src` is the library arc,
+/// or the position in the arc list of the cell.
+#[derive(Clone, Copy)]
+struct ArcRow {
+    from: u32,
+    to: u32,
+    src: u32,
+    role: RowRole,
 }

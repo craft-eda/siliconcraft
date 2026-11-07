@@ -28,7 +28,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_io::glob::Pattern;
 use sc_kernel::Job;
 
-use super::build::{Allocation, BuildFailure, FlatNetlist};
+use super::build::{BuildFailure, FlatNetlist};
 use super::rejoin::{self, Boundary, NetEdit};
 use super::{
     GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, SrcPinRec,
@@ -130,11 +130,10 @@ impl NetlistSource {
         checkpoint(job, "source.entry")?;
         let d = snap.design.clone();
         checkpoint(job, "source.clone.after")?;
-        let flat =
-            FlatNetlist::build(&d, job, &Allocation { bounds: None }).map_err(|e| match e {
-                BuildFailure::Diagnostic(d) => d,
-                BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
-            })?;
+        let flat = FlatNetlist::parallel_build(&d, job).map_err(|e| match e {
+            BuildFailure::Diagnostic(d) => d,
+            BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
+        })?;
         Ok(NetlistSource {
             d,
             flat,
@@ -148,11 +147,10 @@ impl NetlistSource {
     /// # Errors
     /// The errors of [`Self::new`].
     pub fn from_design(d: Design) -> Result<NetlistSource, Diagnostic> {
-        let flat =
-            FlatNetlist::build(&d, None, &Allocation { bounds: None }).map_err(|e| match e {
-                BuildFailure::Diagnostic(d) => d,
-                BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
-            })?;
+        let flat = FlatNetlist::parallel_build(&d, None).map_err(|e| match e {
+            BuildFailure::Diagnostic(d) => d,
+            BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
+        })?;
         Ok(Self {
             d,
             flat,
@@ -901,13 +899,12 @@ impl TimingSource for NetlistSource {
                 ),
             ));
         }
-        super::input_build::input_walk(
+        super::input_build::parallel_input(
             super::input_build::SourceView {
                 d: &self.d,
                 flat: &self.flat,
             },
             job,
-            &super::input_build::Allocation { bounds: None },
         )
         .map_err(|e| match e {
             super::input_build::BuildFailure::Diagnostic(d) => d,

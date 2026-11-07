@@ -1,18 +1,21 @@
-//! Deterministic CSR builder (a counting sort; the row check runs in parallel). The table type is
-//! [`sc_db::Csr`].
+//! Deterministic CSR builder, in parallel. The table type is [`sc_db::Csr`].
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
 
 use crate::codes;
+use crate::reduce::GRAIN;
+use crate::rows::{cost_ranges, for_ranges_mut, map_range};
 use crate::scan::exclusive_scan;
 
 /// Builds a table of `rows` rows from `(row, item)` pairs.
 ///
-/// The pairs are placed by a counting sort on the row, so items keep their input order
-/// within a row.
-/// The result is the same at any thread count.
+/// Items keep their input order within a row. The result is the same at any thread count.
+/// A counting sort: serial below [`GRAIN`] pairs, in parallel above with 8 bytes per pair and 4
+/// per row more, at any thread count.
 ///
 /// # Errors
 ///
@@ -40,32 +43,80 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
             ),
         ));
     }
-    // A counting sort: one pass counts the rows, one places the items at the cursor of their
-    // row, so items keep their input order within a row and no copy of the pairs is made.
-    let mut counts = vec![0_u32; rows];
-    for &(r, _) in pairs {
-        counts[r as usize] += 1;
+    if pairs.len() < GRAIN {
+        // A counting sort on the calling thread: places the items at the cursor of their row.
+        let mut counts = vec![0_u32; rows];
+        for &(r, _) in pairs {
+            counts[r as usize] += 1;
+        }
+        let offsets = exclusive_scan(&counts).ok_or_else(|| {
+            Diagnostic::new(codes::LIMIT, "row counts do not fit the u32 offsets")
+        })?;
+        let Some(&(_, first)) = pairs.first() else {
+            return Ok(Csr {
+                offsets,
+                items: Vec::new(),
+            });
+        };
+        let mut next: Vec<u32> = offsets[..rows].to_vec();
+        let mut items = vec![first; pairs.len()];
+        for &(r, t) in pairs {
+            let at = &mut next[r as usize];
+            items[*at as usize] = t;
+            *at += 1;
+        }
+        return Ok(Csr { offsets, items });
     }
+    // The counts: integer additions in any order give the same totals.
+    let counts: Vec<AtomicU32> = map_range(rows, |_| AtomicU32::new(0));
+    pairs.par_chunks(GRAIN).for_each(|c| {
+        for &(r, _) in c {
+            counts[r as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let counts: Vec<u32> = counts.into_par_iter().map(AtomicU32::into_inner).collect();
     let offsets = exclusive_scan(&counts)
         .ok_or_else(|| Diagnostic::new(codes::LIMIT, "row counts do not fit the u32 offsets"))?;
     drop(counts);
-    let Some(&(_, first)) = pairs.first() else {
-        return Ok(Csr {
-            offsets,
-            items: Vec::new(),
-        });
-    };
-    let mut next: Vec<u32> = offsets[..rows].to_vec();
-    let mut items = vec![first; pairs.len()];
-    for &(r, t) in pairs {
-        let at = &mut next[r as usize];
-        items[*at as usize] = t;
-        *at += 1;
-    }
+    // A counting sort in parallel. Each pair takes a place in its row from an atomic cursor, so
+    // which place depends on the timing; then every row sorts its input positions, which puts
+    // them back in input order and makes the table the same at any thread count. Rows are cut by
+    // cost. Positions fit `u32`, checked above.
+    let cursor: Vec<AtomicU32> = map_range(rows, |r| AtomicU32::new(offsets[r]));
+    let placed: Vec<AtomicU32> = map_range(pairs.len(), |_| AtomicU32::new(0));
+    pairs.par_chunks(GRAIN).enumerate().for_each(|(k, chunk)| {
+        for (j, &(r, _)) in chunk.iter().enumerate() {
+            let at = cursor[r as usize].fetch_add(1, Ordering::Relaxed);
+            placed[at as usize].store(
+                u32::try_from(k * GRAIN + j).unwrap_or(u32::MAX),
+                Ordering::Relaxed,
+            );
+        }
+    });
+    drop(cursor);
+    let mut order: Vec<u32> = placed.into_par_iter().map(AtomicU32::into_inner).collect();
+    let cuts = cost_ranges(&offsets);
+    let mut bounds: Vec<usize> = cuts.iter().map(|c| offsets[c.start] as usize).collect();
+    bounds.push(order.len());
+    for_ranges_mut(&mut order, &bounds, |t, slice| {
+        let base = offsets[cuts[t].start] as usize;
+        for r in cuts[t].clone() {
+            slice[offsets[r] as usize - base..offsets[r + 1] as usize - base].sort_unstable();
+        }
+    });
+    let items = map_range(order.len(), |k| pairs[order[k] as usize].1);
     Ok(Csr { offsets, items })
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::manual_is_multiple_of,
+    clippy::needless_range_loop,
+    clippy::needless_for_each,
+    clippy::assert_is_empty,
+    reason = "test data stays small"
+)]
 mod tests {
     use super::*;
     use crate::determinism_check;
@@ -113,6 +164,33 @@ mod tests {
             assert_eq!(got.row(r), want.row(r));
         }
         assert_eq!(got.items.len(), 4);
+    }
+
+    #[test]
+    fn a_large_table_keeps_the_input_order_in_each_row_at_any_thread_count() {
+        let mut s = 21_u64;
+        let rows = 3_000;
+        let pairs: Vec<(u32, u32)> = (0..200_000_u32)
+            .map(|i| {
+                let x = splitmix64(&mut s);
+                // One row is much longer than the others.
+                let r = if x % 8 == 0 { 0 } else { x % rows };
+                (u32::try_from(r).unwrap(), i)
+            })
+            .collect();
+        let rows = usize::try_from(rows).unwrap();
+        let got = determinism_check(|| {
+            let c = csr_from_pairs(rows, &pairs).unwrap();
+            (c.offsets, c.items)
+        });
+        let mut want: Vec<Vec<u32>> = vec![Vec::new(); rows];
+        for &(r, i) in &pairs {
+            want[r as usize].push(i);
+        }
+        assert_eq!(got.1, want.concat());
+        for r in 0..rows {
+            assert_eq!(got.0[r + 1] - got.0[r], want[r].len() as u32);
+        }
     }
 
     #[test]

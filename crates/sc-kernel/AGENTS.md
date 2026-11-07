@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `Job` (work budget, progress, cancellation), thread pools, the deterministic building blocks (`try_map`, `for_chunks_mut`, `tree_reduce`, `exclusive_scan`, `sort_by`, `csr_from_pairs` (the table type is `sc_db::Csr`, re-exported), fixed-point sums, `commit_round`, the counter-based `Rng`), `View`, `Backend` selection and `Ctx` and `Env`.
+Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `Job` (work budget, progress, cancellation), thread pools, the deterministic building blocks (`try_map`, `for_chunks_mut`, `tree_reduce`, `exclusive_scan`, `sort_by`, `csr_from_pairs` (the table type is `sc_db::Csr`, re-exported), in `rows.rs` the split by cost (`cost_ranges`, `TASK_COST`, `for_ranges_mut`) and the tables made a row at a time (`row_offsets`, `fill_rows`, `csr_by_rows`, `compact`, `map_range`, `scatter`, `min_into`), in `levels.rs` the wave passes (`levels`, `reach`), fixed-point sums, `commit_round`, the counter-based `Rng`), `View`, `Backend` selection and `Ctx` and `Env`.
 
 - Codes use the prefix `KRN`, in `CODES` (`src/codes.rs`).
 
@@ -10,6 +10,7 @@ Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `J
 
 - The same input, semantic knobs, seed and identity tuple give bit-identical results at any thread count. Work is partitioned by data, never by thread count. `determinism_check` runs a kernel at several thread counts.
 - Engines use only the building blocks of this crate for parallel work.
+- A split follows the cost of the items, not their count: `cost_ranges` cuts a prefix sum of the costs into tasks of about `TASK_COST` units, a data constant far below the work of a thread, so the pool balances them by stealing. An atomic is allowed only where the result does not depend on the order of the operations (integer counts, `fetch_min`, one claim of a bit or of a place that a later step puts in order).
 - `/clippy.toml` is workspace-wide. It bans the `rayon` and `std::thread` calls whose result depends on the split, the thread count or completion order (`sum`, `reduce`, `fold`, `spawn`, `scope`, `broadcast`, `available_parallelism` and the like), and `Instant::now` and `SystemTime::now`. Clippy rejects them in the gate.
 - Work is counted in work units with `Job::charge` at serial points, never in wall-clock time.
 - `Env` remains Send+Sync. Its optional unique boxed observation relay accepts offers through `&mut self` only; it moves with the root environment. Root `emit` preserves canonical diagnostics regardless of refusal. Shared `&Env` never offers observations. `Job::retained_bytes` reports source-owned Inner/cancellation Arc requested layouts, not clone cost or RSS.

@@ -58,6 +58,24 @@ impl BitSet {
         }
     }
 
+    /// The set of the vertices `v < n` for which `has(v)` holds, made in parallel, a word per
+    /// writer.
+    #[must_use]
+    pub fn from_fn(n: usize, has: impl Fn(usize) -> bool + Sync) -> Self {
+        let mut words = vec![0_u64; n.div_ceil(64)];
+        sc_kernel::for_chunks_mut(&mut words, sc_kernel::GRAIN / 64, |start, chunk| {
+            for (k, w) in chunk.iter_mut().enumerate() {
+                let base = (start + k) * 64;
+                for b in 0..64.min(n - base) {
+                    if has(base + b) {
+                        *w |= 1 << b;
+                    }
+                }
+            }
+        });
+        BitSet { words }
+    }
+
     /// Adds vertex `v`.
     pub fn insert(&mut self, v: VertexId) {
         self.words[v.0 as usize / 64] |= 1 << (v.0 % 64);
@@ -489,44 +507,30 @@ fn keep_gate_paths(t: &mut Found, sources: &[VertexId], n: usize) {
 #[must_use]
 pub fn reaches_clock_pin(g: &Graph, lib: &PackedLib) -> BitSet {
     let n = g.vertices();
-    let mut flag = BitSet::new(n);
-    let mut todo: Vec<u32> = Vec::new();
-    for v in 0..n {
-        let v = u32::try_from(v).unwrap_or(NONE);
-        if !g.is_live(v) {
-            continue;
-        }
-        let clock_pin = g.fanout.row(v as usize).iter().any(|a| {
-            let ai = a.0 as usize;
-            !g.arcs.disabled[ai]
-                && match g.arcs.kind[ai] {
-                    ArcKind::Check(_) => true,
-                    ArcKind::Cell(m) => matches!(
-                        lib_kind(g, lib, m),
-                        Some((LibArcKind::RisingEdge | LibArcKind::FallingEdge, ..))
-                    ),
-                    ArcKind::Net(_) => false,
-                }
-        });
-        if clock_pin {
-            flag.insert(VertexId(v));
-            todo.push(v);
-        }
-    }
-    while let Some(v) = todo.pop() {
+    let seeds = sc_kernel::compact(n, |v| {
+        g.is_live(u32::try_from(v).unwrap_or(NONE))
+            && g.fanout.row(v).iter().any(|a| {
+                let ai = a.0 as usize;
+                !g.arcs.disabled[ai]
+                    && match g.arcs.kind[ai] {
+                        ArcKind::Check(_) => true,
+                        ArcKind::Cell(m) => matches!(
+                            lib_kind(g, lib, m),
+                            Some((LibArcKind::RisingEdge | LibArcKind::FallingEdge, ..))
+                        ),
+                        ArcKind::Net(_) => false,
+                    }
+            })
+    });
+    let words = sc_kernel::reach(n, seeds, |v, visit| {
         for a in g.fanin.row(v as usize) {
             let ai = a.0 as usize;
-            if matches!(g.arcs.kind[ai], ArcKind::Check(_)) {
-                continue;
-            }
-            let u = g.arcs.from[ai];
-            if !flag.contains(VertexId(u)) {
-                flag.insert(VertexId(u));
-                todo.push(u);
+            if !matches!(g.arcs.kind[ai], ArcKind::Check(_)) {
+                visit(g.arcs.from[ai]);
             }
         }
-    }
-    flag
+    });
+    BitSet { words }
 }
 
 /// Whether vertex `v` is the output of a register: a clock-to-output arc ends at it.

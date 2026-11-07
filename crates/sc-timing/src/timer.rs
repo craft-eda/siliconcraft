@@ -48,7 +48,7 @@ use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
 use crate::prop::wire::{Parasitics, WireIn, WireModel, any_placed, parasitics};
 use crate::prop::{Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
-use crate::source::{CellModel, PinKind, SrcPin, TimingSource};
+use crate::source::{CellModel, ObjRef, PinKind, QueryKind, SrcPin, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
 use crate::wire::unit_rc::{UnitRc, layer_range, routing_layers};
 use crate::wire::{FallbackLog, require_placed};
@@ -541,31 +541,24 @@ impl Timer {
         // are in ascending order of ID, so each vertex finds its record by bisection: no table
         // of the pins is made.
         let nv = graph.vertices();
-        let mut kinds: Vec<PinKind> = Vec::with_capacity(nv);
-        let mut info = Vec::with_capacity(nv);
-        for src_pin in &graph.vertex_src {
-            let rec = input
-                .pins
-                .binary_search_by_key(&src_pin.0, |p| p.id.0)
-                .ok()
-                .map(|i| &input.pins[i]);
-            let Some(rec) = rec else {
+        let info: Vec<VInfo> = sc_kernel::map_range(nv, |v| {
+            let src_pin = graph.vertex_src[v];
+            let Ok(i) = input.pins.binary_search_by_key(&src_pin.0, |p| p.id.0) else {
                 // A spare slot.
-                kinds.push(SPARE_INFO.kind);
-                info.push(SPARE_INFO);
-                continue;
+                return SPARE_INFO;
             };
-            kinds.push(rec.kind);
+            let rec = &input.pins[i];
             let cell = rec.cell.and_then(|c| match input.cells[c as usize].model {
                 CellModel::Lib(id) => Some(id),
                 CellModel::Arcs(_) => None,
             });
-            info.push(VInfo {
+            VInfo {
                 kind: rec.kind,
                 cell,
                 pin: rec.lib_pin.unwrap_or(0),
-            });
-        }
+            }
+        });
+        let kinds: Vec<PinKind> = sc_kernel::map_range(nv, |v| info[v].kind);
         drop(input);
         // Constants: case analysis, then the values through the logic. Before the resolution,
         // which reads the disabled arcs.
@@ -586,7 +579,9 @@ impl Timer {
                 .map_err(|ds| first_error(&ds))?;
         diags.extend(rd);
 
-        // The clock network, which also makes the waveforms of the generated clocks.
+        // The clock network, which also makes the waveforms of the generated clocks. Serial: one
+        // clock at a time in clock order, a generated clock needs its master; the work is the
+        // clock network.
         let (mut clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
         if cd
             .iter()
@@ -621,19 +616,25 @@ impl Timer {
 
         // Loads and drivers of the nets.
         let nn = graph.nets.driver.len();
-        let mut drives = vec![NONE; nv];
-        for n in 0..nn {
-            if graph.nets.driver[n] != NONE {
-                drives[graph.nets.driver[n] as usize] = u32::try_from(n).unwrap_or(NONE);
-            }
-        }
+        // A source may give a pin as the driver of two nets: the last net holds it, whatever
+        // the order of the writes (the minimum of the mirrored net numbers).
+        let last_net = sc_kernel::min_into(nv, NONE, nn, |n| {
+            let d = graph.nets.driver[n];
+            (d != NONE).then(|| (d, (NONE - 1).saturating_sub(u32::try_from(n).unwrap_or(0))))
+        });
+        let drives = sc_kernel::map_range(nv, |v| match last_net[v] {
+            NONE => NONE,
+            m => NONE - 1 - m,
+        });
         let (hfn, hn) = Hfn::from_knobs(hfn_knobs, libs)?;
         diags.extend(hn);
-        let loads: Vec<NetLoad> = (0..nn)
-            .map(|n| net_load(&graph, &lib, &res, &info, (&clk, hfn.as_ref()), n))
-            .collect();
+        // Per net in parallel; the sums inside a net run in sink order.
+        let loads: Vec<NetLoad> = sc_kernel::map_range(nn, |n| {
+            net_load(&graph, &lib, &res, &info, (&clk, hfn.as_ref()), n)
+        });
         // One note per capped net, in net order.
-        for (n, l) in loads.iter().enumerate().filter(|(_, l)| l.capped) {
+        for n in sc_kernel::compact(nn, |n| loads[n].capped) {
+            let (n, l) = (n as usize, &loads[n as usize]);
             let own = sinks_load(
                 &lib,
                 &res,
@@ -674,16 +675,18 @@ impl Timer {
         // Endpoints that only constant nets reach are not timed (`TIM0275`), and the others
         // without a capture clock neither (`TIM0501`).
         let tied = crate::constants::tied_vertices(&graph, &clk);
-        let tied_eps: Vec<String> = endpoints
-            .iter()
-            .filter(|e| tied[e.vertex.0 as usize])
-            .map(|e| {
-                format!(
-                    "`{}`",
-                    src.names().pin(graph.vertex_src[e.vertex.0 as usize])
-                )
-            })
-            .collect();
+        // The endpoints of a note are found in parallel; only the listed ones get a name.
+        let listed = |eps: &[u32]| -> Vec<String> {
+            eps.iter()
+                .take(LISTED)
+                .map(|&i| {
+                    let v = endpoints[i as usize].vertex.0 as usize;
+                    format!("`{}`", src.names().pin(graph.vertex_src[v]))
+                })
+                .collect()
+        };
+        let tied_eps =
+            sc_kernel::compact(endpoints.len(), |i| tied[endpoints[i].vertex.0 as usize]);
         if !tied_eps.is_empty() {
             diags.push(Diagnostic::new(
                 TIED_ONLY,
@@ -691,45 +694,27 @@ impl Timer {
                     "{} endpoints are reached only from constant nets and are not timed; \
                      first: {}",
                     tied_eps.len(),
-                    first_names(&tied_eps)
+                    first_names(&listed(&tied_eps))
                 ),
             ));
         }
         let constrained = constrained_of(&graph, &clk, &out_delays, &res, &endpoints, &tied);
         let clk_reach = crate::cons::clocks::reaches_clock_pin(&graph, &lib);
-        let mut tied_bits = crate::cons::clocks::BitSet::new(nv);
-        for (v, &t) in tied.iter().enumerate() {
-            if t {
-                tied_bits.insert(VertexId(u32::try_from(v).unwrap_or(NONE)));
-            }
-        }
+        let tied_bits = crate::cons::clocks::BitSet::from_fn(nv, |v| tied[v]);
         let port_nets = src
             .as_netlist()
             .map(|nl| crate::incr::dirty::PortIndex::new(nl.design()))
             .unwrap_or_default();
-        let loose: Vec<String> = endpoints
-            .iter()
-            .zip(&constrained)
-            .filter(|(e, c)| !**c && !tied[e.vertex.0 as usize])
-            .map(|(e, _)| {
-                format!(
-                    "`{}`",
-                    src.names().pin(graph.vertex_src[e.vertex.0 as usize])
-                )
-            })
-            .collect();
+        let loose = sc_kernel::compact(endpoints.len(), |i| {
+            !constrained[i] && !tied[endpoints[i].vertex.0 as usize]
+        });
         if !loose.is_empty() {
             diags.push(Diagnostic::new(
                 UNCONSTRAINED,
                 format!(
                     "{} endpoints have no capture clock and are not timed; first: {}",
                     loose.len(),
-                    loose
-                        .iter()
-                        .take(LISTED)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    listed(&loose).join(", ")
                 ),
             ));
         }
@@ -738,10 +723,9 @@ impl Timer {
 
         let latches = latches(&graph, &endpoints);
         let n_latches = latches.len();
-        let mut ep_of = vec![NONE; nv];
-        for (i, e) in endpoints.iter().enumerate() {
-            ep_of[e.vertex.0 as usize] = u32::try_from(i).unwrap_or(NONE);
-        }
+        let ep_of = sc_kernel::scatter(nv, NONE, endpoints.len(), |i| {
+            Some((endpoints[i].vertex.0, u32::try_from(i).unwrap_or(NONE)))
+        });
 
         // The wire model.
         let mut wire_ctx = None;
@@ -1514,10 +1498,36 @@ impl Timer {
         Ok(&self.vals)
     }
 
-    /// The vertex of the pin or port with this flat name.
+    /// The vertex of the pin or port with this flat name; the lowest vertex when several have
+    /// it. The netlist source answers from its name maps of pins and ports, made on the first
+    /// lookup and kept across edits (a name per pin is held from then on, for the life of the
+    /// source; a resolution of the constraints that finds pins by literal name makes the same
+    /// map). A caller that holds a database ID uses [`Timer::pin_vertex`] or
+    /// [`Timer::port_vertex`], which make no map. Another source is scanned.
     #[must_use]
     pub fn vertex(&self, name: &str) -> Option<VertexId> {
         let names = self.src.names();
+        if self.src.as_netlist().is_some() {
+            let objects = self.src.objects();
+            let pattern = sc_io::glob::Pattern::parse(&crate::cons::escape(name));
+            let mut best: Option<u32> = None;
+            for k in [QueryKind::Pin, QueryKind::Port] {
+                let mut budget = u64::MAX;
+                for o in objects.find(k, &pattern, &mut budget).ok()? {
+                    let (ObjRef::Pin(p) | ObjRef::Port(p)) = o else {
+                        continue;
+                    };
+                    // The bits of a vector port are also found by the name of the vector;
+                    // a vertex has one name, that of the bit.
+                    if let Some(v) = self.graph.vertex(p)
+                        && names.pin(p) == name
+                    {
+                        best = Some(best.map_or(v, |b| b.min(v)));
+                    }
+                }
+            }
+            return best.map(VertexId);
+        }
         self.graph
             .vertex_src
             .iter()
@@ -1525,8 +1535,8 @@ impl Timer {
             .map(|v| VertexId(u32::try_from(v).unwrap_or(NONE)))
     }
 
-    /// The vertex of database pin `pin` of a leaf cell, by its ID: one array read, where
-    /// [`Timer::vertex`] scans every vertex. `None` when the source is not the netlist source
+    /// The vertex of database pin `pin` of a leaf cell, by its ID: one array read, no name
+    /// map. `None` when the source is not the netlist source
     /// or the pin is not a vertex of the graph.
     #[must_use]
     pub fn pin_vertex(&self, pin: sc_core::id::PinId) -> Option<VertexId> {
@@ -1781,48 +1791,53 @@ pub(crate) fn endpoints_of(
     clk: &ClockNet,
     info: &[VInfo],
 ) -> Vec<Endpoint> {
-    let mut endpoints = Vec::new();
-    for (v, vinfo) in info.iter().enumerate() {
+    let is_check = |a: &ArcId| {
+        !graph.arcs.disabled[a.0 as usize]
+            && matches!(graph.arcs.kind[a.0 as usize], ArcKind::Check(_))
+    };
+    // The endpoint vertices in vertex order, found in parallel, then each record made in
+    // parallel.
+    let verts = sc_kernel::compact(info.len(), |v| {
         let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
         if clk.is_member(vid) || !graph.is_live(vid.0) {
-            continue;
+            return false;
         }
+        graph.fanin.row(v).iter().any(is_check)
+            || (matches!(info[v].kind, PinKind::OutPort | PinKind::InOutPort)
+                && graph
+                    .fanin
+                    .row(v)
+                    .iter()
+                    .any(|a| matches!(graph.arcs.kind[a.0 as usize], ArcKind::Net(_))))
+    });
+    sc_kernel::map_range(verts.len(), |i| {
+        let v = verts[i] as usize;
+        let vid = VertexId(verts[i]);
         let check: Vec<ArcId> = graph
             .fanin
             .row(v)
             .iter()
             .copied()
-            .filter(|a| {
-                !graph.arcs.disabled[a.0 as usize]
-                    && matches!(graph.arcs.kind[a.0 as usize], ArcKind::Check(_))
-            })
+            .filter(is_check)
             .collect();
-        if !check.is_empty() {
-            let kind = match vinfo.cell {
-                Some(c) if lib.cell(c).clock_gate => EndKind::IcgEnable,
-                Some(c) if lib.cell(c).latch => EndKind::LatchD,
-                _ => EndKind::FlopD,
-            };
-            endpoints.push(Endpoint {
-                vertex: vid,
-                kind,
-                check,
-            });
-        } else if matches!(vinfo.kind, PinKind::OutPort | PinKind::InOutPort)
-            && graph
-                .fanin
-                .row(v)
-                .iter()
-                .any(|a| matches!(graph.arcs.kind[a.0 as usize], ArcKind::Net(_)))
-        {
-            endpoints.push(Endpoint {
+        if check.is_empty() {
+            return Endpoint {
                 vertex: vid,
                 kind: EndKind::Output,
-                check: Vec::new(),
-            });
+                check,
+            };
         }
-    }
-    endpoints
+        let kind = match info[v].cell {
+            Some(c) if lib.cell(c).clock_gate => EndKind::IcgEnable,
+            Some(c) if lib.cell(c).latch => EndKind::LatchD,
+            _ => EndKind::FlopD,
+        };
+        Endpoint {
+            vertex: vid,
+            kind,
+            check,
+        }
+    })
 }
 
 /// Whether each endpoint is timed: not reached only from constant nets (`tied`) and with a
@@ -1835,16 +1850,14 @@ pub(crate) fn constrained_of(
     endpoints: &[Endpoint],
     tied: &[bool],
 ) -> Vec<bool> {
-    endpoints
-        .iter()
-        .map(|e| {
-            !tied[e.vertex.0 as usize]
-                && (has_capture_clock(graph, clk, out_delays, e)
-                    || (e.kind == EndKind::Output
-                        && !out_delays.contains_key(&e.vertex)
-                        && res.exc_index.max_may_end(e.vertex)))
-        })
-        .collect()
+    sc_kernel::map_range(endpoints.len(), |i| {
+        let e = &endpoints[i];
+        !tied[e.vertex.0 as usize]
+            && (has_capture_clock(graph, clk, out_delays, e)
+                || (e.kind == EndKind::Output
+                    && !out_delays.contains_key(&e.vertex)
+                    && res.exc_index.max_may_end(e.vertex)))
+    })
 }
 
 /// The load the sinks of net `n` put on it: the input capacitances of the sink pins by edge,
@@ -1954,25 +1967,27 @@ fn checks_not_done(
     ];
     let mut out = Vec::new();
     for (what, issue, ks) in kinds {
-        let pins: Vec<String> = info
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| {
-                i.cell.is_some_and(|c| {
-                    lib.arcs_of(c)
-                        .iter()
-                        .any(|r| r.to_pin == i.pin && ks.contains(&r.kind))
-                })
+        // The pins in vertex order, found in parallel; only the listed ones get a name.
+        let found = sc_kernel::compact(info.len(), |v| {
+            let i = &info[v];
+            i.cell.is_some_and(|c| {
+                lib.arcs_of(c)
+                    .iter()
+                    .any(|r| r.to_pin == i.pin && ks.contains(&r.kind))
             })
-            .map(|(v, _)| format!("`{}`", names.pin(graph.vertex_src[v])))
+        });
+        let pins: Vec<String> = found
+            .iter()
+            .take(LISTED)
+            .map(|&v| format!("`{}`", names.pin(graph.vertex_src[v as usize])))
             .collect();
-        if !pins.is_empty() {
+        if !found.is_empty() {
             out.push(Diagnostic::new(
                 CHECK_NOT_DONE,
                 format!(
                     "{} pins have {what} checks, which the timer does not do ({issue}); they \
                      are not checked; first: {}",
-                    pins.len(),
+                    found.len(),
                     first_names(&pins)
                 ),
             ));

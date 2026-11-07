@@ -3,7 +3,7 @@
 //! - Jobs and pools: [`Job`] carries the work budget, progress and cancellation; [`pool()`]
 //!   and [`run_at()`] build and use thread pools.
 //! - Deterministic building blocks: [`try_map`], [`for_chunks_mut`], [`tree_reduce`], [`exclusive_scan`],
-//!   [`sort_by`], [`csr_from_pairs`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
+//!   [`sort_by`], [`csr_from_pairs`], [`csr_by_rows`], [`compact`], [`cost_ranges`], [`levels()`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
 //!   and the counter-based [`Rng`].
 //! - Views: [`View`] exports a snapshot as arrays cut to what one kernel needs.
 //! - Backends: [`Backend`] and [`select_backend`] choose the implementation per kernel.
@@ -34,10 +34,12 @@ pub mod csr;
 pub mod ctx;
 pub mod fixed;
 pub mod job;
+pub mod levels;
 pub mod map;
 pub mod pool;
 pub mod reduce;
 pub mod rng;
+pub mod rows;
 pub mod scan;
 pub mod sort;
 #[cfg(test)]
@@ -52,10 +54,15 @@ pub use csr::csr_from_pairs;
 pub use ctx::{Ctx, Env};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, JobChargeError, Progress, guard};
+pub use levels::{Levels, levels, reach};
 pub use map::try_map;
 pub use pool::{determinism_check, pool, run_at, threads};
 pub use reduce::{GRAIN, tree_reduce};
 pub use rng::{Rng, philox4x32_10};
+pub use rows::{
+    TASK_COST, compact, cost_ranges, csr_by_rows, fill_rows, for_ranges_mut, map_range, min_into,
+    row_offsets, scatter,
+};
 pub use sc_api::event::TaskKey;
 pub use sc_db::Csr;
 pub use scan::exclusive_scan;

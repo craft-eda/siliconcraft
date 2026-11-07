@@ -41,6 +41,7 @@ mod io;
 pub mod log;
 pub mod paths;
 mod query;
+pub(crate) use query::escape;
 #[cfg(test)]
 mod tests;
 mod units;

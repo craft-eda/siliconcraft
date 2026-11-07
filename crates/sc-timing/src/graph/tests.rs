@@ -510,20 +510,22 @@ fn cancellation_stops_inside_loop_bfs() {
 }
 
 #[test]
-fn cancellation_stops_inside_one_broad_level() {
+fn cancellation_stops_at_the_wave_of_a_broad_level() {
     use crate::build::tests::{stopped, trace};
     let mut t = Toy::default();
     let input = t.in_port("in");
     let sinks: Vec<_> = (0..64).map(|i| t.out_port(&format!("o{i}"))).collect();
     t.add_net("n", Some(input), &sinks);
     let job = Job::default();
-    let _trace = trace("graph.level.arc", 37, &job);
+    // The wave of the source vertex, then the wave of the 64 sinks.
+    let _trace = trace("graph.level.wave", 2, &job);
     let e = Graph::build(&t.input, &PackedLib::default(), &job, &t)
         .err()
         .unwrap();
-    stopped(&e, "graph.level.arc", 37);
-    // Pin scan, zero cell arcs, one net, one SCC pass, then the one source vertex.
-    assert_eq!(job.progress().done, 65 + 1 + 65 + 64 + 1);
+    stopped(&e, "graph.level.wave", 2);
+    // Pin scan, zero cell arcs, one net, one round of the loop search. The waves are charged
+    // only after the levels are final, so a stop before that charges none.
+    assert_eq!(job.progress().done, 65 + 1 + 65 + 64);
 }
 
 #[test]
@@ -537,7 +539,6 @@ fn post_sort_and_csr_checks_stop_before_the_next_phase() {
         "graph.order.after",
         "graph.end_csr.after",
         "graph.sink_sort.after",
-        "graph.sink_csr.after",
     ] {
         let job = Job::default();
         let _trace = trace(stage, 1, &job);

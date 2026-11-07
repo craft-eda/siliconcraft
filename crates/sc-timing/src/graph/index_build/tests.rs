@@ -398,6 +398,7 @@ fn sparse_real_pairs_match_every_old_prefix_element_without_charging_work() {
             assert!(owner.outcome().is_ok());
             assert_arrays(owner.outcome.as_ref().unwrap(), &expected(&old));
             assert_arrays(&legacy_index(&old, &job).unwrap(), &expected(&old));
+            assert_arrays(&parallel_index(&old, &job).unwrap(), &expected(&old));
             assert_eq!(job.progress(), before);
             assert_eq!(bounds.source_ids, input.pins.len() * size_of::<SrcPin>());
             assert_eq!(
@@ -440,6 +441,10 @@ fn source_order_precedes_allocation_and_bad_cells_and_first_bad_cell_wins() {
             owner.outcome.as_ref().unwrap_err().message_capacity()
         );
         assert!(owner.retained_bytes() <= b.error_text);
+        assert_eq!(
+            parallel_index(&input, &job).unwrap_err(),
+            legacy_index(&input, &job).unwrap_err()
+        );
         let legacy = legacy_index(&input, &job).unwrap_err();
         assert_eq!(
             legacy.message,
@@ -460,6 +465,10 @@ fn source_order_precedes_allocation_and_bad_cells_and_first_bad_cell_wins() {
         owner.outcome.as_ref().unwrap_err(),
         "TIM0001",
         "pin 7 names cell 31, which does not exist",
+    );
+    assert_eq!(
+        parallel_index(&input, &job).unwrap_err().message,
+        "pin 7 names cell 31, which does not exist"
     );
 }
 impl BuildFailure {

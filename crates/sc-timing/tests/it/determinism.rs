@@ -205,6 +205,36 @@ fn latch_borrowing_bit_identical_1_8_16() {
     }
 }
 
+/// The tables of a timer build are the same at 1, 8 and 16 threads, on a design large enough for
+/// many tasks in every phase, with and without latches. The values of a full update on them are
+/// `full_update_bit_identical_1_8_16`.
+#[test]
+fn timer_build_bit_identical_1_8_16() {
+    for snap in [netlist(30_000, 1074), netlist_with(30_000, 1075, SDC, true)] {
+        let build = || {
+            Timer::new(
+                &snap,
+                &TimingKnobs::default(),
+                &WireKnobs::default(),
+                &Job::new(None),
+            )
+            .unwrap()
+        };
+        let (one, notes) = run_at(1, build).unwrap();
+        assert!(one.graph().levels() > 10);
+        assert_ne!(one.endpoints().len(), 0);
+        for threads in [8, 16] {
+            let (t, n) = run_at(threads, build).unwrap();
+            assert!(t.graph() == one.graph(), "graph at {threads} threads");
+            assert!(t.resolved() == one.resolved(), "resolved at {threads}");
+            assert!(t.clock_net() == one.clock_net(), "clocks at {threads}");
+            assert!(t.endpoints() == one.endpoints(), "endpoints at {threads}");
+            assert_eq!(n, notes);
+            assert_eq!(t.build_notes(), one.build_notes());
+        }
+    }
+}
+
 /// 20 000 cells, 1, 8 and 16 threads, estimate and correlate mode.
 #[test]
 fn full_update_bit_identical_1_8_16() {

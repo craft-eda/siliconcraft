@@ -11,9 +11,9 @@
 
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
-use sc_kernel::Job;
+use sc_kernel::{Job, Levels};
 
-use super::level::counting_fanout;
+use super::level::{counting_fanout, level_waves, reaches_cycle};
 use super::{ArcTable, NONE};
 use crate::build::checkpoint;
 use crate::codes::{INVARIANT, LOOP_BROKEN};
@@ -28,11 +28,16 @@ fn id(i: usize) -> u32 {
 }
 
 /// The strongly connected components of the counting arcs that hold a loop, each as its
-/// vertices in the order they leave the stack.
+/// vertices in the order they leave the stack. The search runs only over the vertices that can
+/// reach a cycle (`in_b`). A search of the whole graph gives the same components in the same
+/// order: from a vertex outside `in_b` no cycle and no vertex of `in_b` is reachable, so such a
+/// vertex is left at once as a component of its own and changes no low-link of a vertex of
+/// `in_b`. The search is ordered and serial; its work is the fan-in cone of the loops.
 fn cyclic_components(
     n: usize,
     arcs: &ArcTable,
     out: &Csr<u32>,
+    in_b: &[bool],
     job: &Job,
 ) -> Result<Vec<Vec<u32>>, Diagnostic> {
     checkpoint(Some(job), "graph.scc.entry")?;
@@ -44,12 +49,11 @@ fn cyclic_components(
     let mut call: Vec<(u32, u32)> = Vec::new();
     let mut next_index = 0_u32;
     let mut found = Vec::new();
-    for root in 0..n {
+    for root in sc_kernel::compact(n, |v| in_b[v]) {
         checkpoint(Some(job), "graph.scc.root")?;
-        if index[root] != NONE {
+        if index[root as usize] != NONE {
             continue;
         }
-        let root = id(root);
         index[root as usize] = next_index;
         low[root as usize] = next_index;
         next_index += 1;
@@ -63,6 +67,9 @@ fn cyclic_components(
             if let Some(&a) = row.get(top.1 as usize) {
                 top.1 += 1;
                 let w = arcs.to[a as usize];
+                if !in_b[w as usize] {
+                    continue;
+                }
                 if index[w as usize] == NONE {
                     index[w as usize] = next_index;
                     low[w as usize] = next_index;
@@ -108,29 +115,37 @@ fn cyclic_components(
     Ok(found)
 }
 
-/// Breaks the loops of the counting arcs of `arcs` by disabling arcs, and returns one `TIM0103`
-/// per broken arc. `src[v]` is the source pin of vertex `v`.
+/// Levels the `n` vertices over the counting arcs, and breaks the loops those arcs have by
+/// disabling arcs, a round at a time, until none is left. Returns the levels and one `TIM0103`
+/// per broken arc. `src[v]` is the source pin of vertex `v`. A design without a loop costs one
+/// count of the levels and no search. One charge of `n` plus the arcs per round, then the size
+/// of each wave of the levels.
 ///
 /// # Errors
 /// `TIM0001` for a loop with no arc inside it, which cannot happen. `KRN0002` or `KRN0003`
 /// from the job.
-pub(super) fn break_loops(
+pub(super) fn levels_and_loops(
     n: usize,
     arcs: &mut ArcTable,
     src: &[SrcPin],
     names: &dyn Names,
     job: &Job,
-) -> Result<Vec<Diagnostic>, Diagnostic> {
+) -> Result<(Levels, Vec<Diagnostic>), Diagnostic> {
     checkpoint(Some(job), "graph.loops.entry")?;
     let mut notes = Vec::new();
-    let mut comp_of = vec![NONE; n];
     loop {
         job.charge((n + arcs.len()) as u64)?;
         let out = counting_fanout(n, arcs, job)?;
-        let comps = cyclic_components(n, arcs, &out, job)?;
-        if comps.is_empty() {
-            return Ok(notes);
+        let levels = level_waves(n, arcs, &out, job)?;
+        if levels.done() == n as u64 {
+            for &w in &levels.waves {
+                job.charge(u64::from(w))?;
+            }
+            return Ok((levels, notes));
         }
+        let in_b = reaches_cycle(n, arcs, &out, job)?;
+        let comps = cyclic_components(n, arcs, &out, &in_b, job)?;
+        let mut comp_of = vec![NONE; n];
         for (c, comp) in comps.iter().enumerate() {
             checkpoint(Some(job), "graph.loops.component")?;
             for &v in comp {
@@ -164,12 +179,6 @@ pub(super) fn break_loops(
             let path = loop_path(id(c), from, to, a, arcs, &out, &comp_of, job)?;
             arcs.disabled[a as usize] = true;
             notes.push(message(&path, from, to, src, names));
-        }
-        for comp in &comps {
-            for &v in comp {
-                checkpoint(Some(job), "graph.loops.clear")?;
-                comp_of[v as usize] = NONE;
-            }
         }
     }
 }
@@ -251,4 +260,83 @@ fn message(path: &[u32], from: u32, to: u32, src: &[SrcPin], names: &dyn Names) 
             name(to)
         ),
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation, reason = "test graphs stay small")]
+mod tests {
+    use super::*;
+    use crate::graph::ArcKind;
+    use crate::types::NetIdx;
+
+    fn table(pairs: &[(u32, u32)]) -> ArcTable {
+        ArcTable {
+            from: pairs.iter().map(|p| p.0).collect(),
+            to: pairs.iter().map(|p| p.1).collect(),
+            kind: vec![ArcKind::Net(NetIdx(0)); pairs.len()],
+            disabled: vec![false; pairs.len()],
+            cut: vec![false; pairs.len()],
+        }
+    }
+
+    /// The search over the vertices that reach a cycle against the search of the whole graph.
+    fn same_components(n: usize, pairs: &[(u32, u32)]) -> usize {
+        let job = Job::default();
+        let arcs = table(pairs);
+        let out = counting_fanout(n, &arcs, &job).unwrap();
+        let whole = cyclic_components(n, &arcs, &out, &vec![true; n], &job).unwrap();
+        let in_b = reaches_cycle(n, &arcs, &out, &job).unwrap();
+        let cut = cyclic_components(n, &arcs, &out, &in_b, &job).unwrap();
+        assert_eq!(cut, whole);
+        whole.len()
+    }
+
+    #[test]
+    fn a_root_with_arcs_out_of_the_set_first_and_two_cycles_in_a_row_keep_the_order() {
+        // Root 0 goes first to 1, which reaches no cycle, then to the cycle of 6 and 7, and
+        // 2 enters the cycle of 3 and 4 at 4, which feeds the cycle of 6 and 7.
+        let pairs = [
+            (0, 1),
+            (0, 6),
+            (6, 7),
+            (7, 6),
+            (2, 4),
+            (4, 3),
+            (3, 4),
+            (3, 6),
+            (1, 5),
+        ];
+        assert_eq!(same_components(8, &pairs), 2);
+    }
+
+    #[test]
+    fn random_graphs_give_the_components_of_the_whole_search() {
+        let mut s = 0x1074_u64;
+        let mut next = move |m: u64| {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % m
+        };
+        let mut with_loops = 0;
+        for round in 0..200 {
+            let n = 2 + next(300) as usize;
+            let arcs = 1 + next(1 + n as u64 * (1 + round % 2));
+            let pairs: Vec<(u32, u32)> = (0..arcs)
+                .map(|_| {
+                    let a = next(n as u64) as u32;
+                    // Mostly forward, so a loop is rare and the cone in front of it large.
+                    let b = next(n as u64) as u32;
+                    if next(20) == 0 {
+                        (a, b)
+                    } else {
+                        (a.min(b), a.max(b))
+                    }
+                })
+                .collect();
+            with_loops += usize::from(same_components(n, &pairs) > 0);
+        }
+        assert!(with_loops > 50, "{with_loops} graphs with a loop");
+    }
 }

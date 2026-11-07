@@ -37,7 +37,8 @@ impl Values {
         Values {
             arrival: Vec::new(),
             required: Vec::new(),
-            slew: vec![f64::NAN; v * 4],
+            // Filled in parallel: the pages are touched by many threads.
+            slew: sc_kernel::map_range(v * 4, |_| f64::NAN),
             tag_lo: vec![0; v],
             tag_hi: vec![0; v],
             tag_slots: Vec::new(),

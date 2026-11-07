@@ -1,5 +1,6 @@
 //! Levels by counting in-degrees (A. B. Kahn, "Topological sorting of large networks", CACM
-//! 5(11):558-562, 1962, doi 10.1145/368996.369025).
+//! 5(11):558-562, 1962, doi 10.1145/368996.369025), a wave at a time in parallel
+//! (`sc_kernel::levels`).
 //!
 //! The level of a vertex is the length of the longest path of counting arcs that ends at it. A
 //! vertex without a counting arc in has level 0. An arc counts unless it is a check, is cut
@@ -8,11 +9,10 @@
 
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
-use sc_kernel::{Job, csr_from_pairs};
+use sc_kernel::{Job, Levels, compact, csr_from_pairs, map_range};
 
 use super::{ArcKind, ArcTable};
 use crate::build::checkpoint;
-use crate::codes::INVARIANT;
 
 /// Whether arc `a` takes part in the levels.
 pub(super) fn counts(arcs: &ArcTable, a: usize) -> bool {
@@ -26,69 +26,48 @@ pub(super) fn counting_fanout(
     job: &Job,
 ) -> Result<Csr<u32>, Diagnostic> {
     checkpoint(Some(job), "graph.counting.entry")?;
-    let mut pairs = Vec::new();
-    for a in 0..arcs.len() {
-        checkpoint(Some(job), "graph.counting.arc")?;
-        if counts(arcs, a) {
-            pairs.push((arcs.from[a], u32::try_from(a).unwrap_or(u32::MAX)));
-        }
-    }
+    let list = compact(arcs.len(), |a| counts(arcs, a));
+    let pairs = map_range(list.len(), |i| (arcs.from[list[i] as usize], list[i]));
     checkpoint(Some(job), "graph.counting.csr.before")?;
     let csr = csr_from_pairs(n, &pairs)?;
     checkpoint(Some(job), "graph.counting.csr.after")?;
     Ok(csr)
 }
 
-/// The level of each of `n` vertices.
-///
-/// One charge of the job per level, with the number of vertices in it.
-///
-/// # Errors
-/// `TIM0001` when the counting arcs have a cycle, which loop breaking rules out.
-/// `KRN0002` or `KRN0003` from the job.
-pub(super) fn levelise(n: usize, arcs: &ArcTable, job: &Job) -> Result<Vec<u32>, Diagnostic> {
-    let out = counting_fanout(n, arcs, job)?;
-    let mut indeg = vec![0_u32; n];
-    for a in 0..arcs.len() {
-        checkpoint(Some(job), "graph.level.indegree")?;
-        if counts(arcs, a) {
-            indeg[arcs.to[a] as usize] += 1;
-        }
+/// The levels of the `n` vertices over the counting arcs `out` of `arcs`. A vertex on or behind
+/// a cycle has none. The caller charges the waves, at a serial point.
+pub(super) fn level_waves(
+    n: usize,
+    arcs: &ArcTable,
+    out: &Csr<u32>,
+    job: &Job,
+) -> Result<Levels, Diagnostic> {
+    sc_kernel::levels(n, &targets(arcs, out), || {
+        checkpoint(Some(job), "graph.level.wave")
+    })
+}
+
+/// The target vertices of the arcs in the rows of `out`, row by row.
+fn targets(arcs: &ArcTable, out: &Csr<u32>) -> Csr<u32> {
+    Csr {
+        offsets: out.offsets.clone(),
+        items: map_range(out.items.len(), |k| arcs.to[out.items[k] as usize]),
     }
-    let mut level = vec![0_u32; n];
-    let mut wave = Vec::new();
-    for (v, &degree) in indeg.iter().enumerate() {
-        checkpoint(Some(job), "graph.level.initial")?;
-        if degree == 0 {
-            wave.push(u32::try_from(v).unwrap_or(u32::MAX));
-        }
-    }
-    let mut done = 0_usize;
-    let mut l = 0_u32;
-    while !wave.is_empty() {
-        job.charge(wave.len() as u64)?;
-        done += wave.len();
-        let mut next = Vec::new();
-        for &v in &wave {
-            checkpoint(Some(job), "graph.level.vertex")?;
-            for &a in out.row(v as usize) {
-                checkpoint(Some(job), "graph.level.arc")?;
-                let w = arcs.to[a as usize] as usize;
-                level[w] = level[w].max(l + 1);
-                indeg[w] -= 1;
-                if indeg[w] == 0 {
-                    next.push(u32::try_from(w).unwrap_or(u32::MAX));
-                }
-            }
-        }
-        wave = next;
-        l += 1;
-    }
-    if done != n {
-        return Err(Diagnostic::new(
-            INVARIANT,
-            format!("{} vertices are on a cycle after loop breaking", n - done),
-        ));
-    }
-    Ok(level)
+}
+
+/// Whether each of the `n` vertices can reach a cycle of the counting arcs `out`: the vertices a
+/// count of the levels backward leaves without a level.
+pub(super) fn reaches_cycle(
+    n: usize,
+    arcs: &ArcTable,
+    out: &Csr<u32>,
+    job: &Job,
+) -> Result<Vec<bool>, Diagnostic> {
+    let pairs = map_range(out.items.len(), |k| {
+        let a = out.items[k] as usize;
+        (arcs.to[a], arcs.from[a])
+    });
+    let pred = csr_from_pairs(n, &pairs)?;
+    let back = sc_kernel::levels(n, &pred, || checkpoint(Some(job), "graph.level.back"))?;
+    Ok(map_range(n, |v| back.level[v] == u32::MAX))
 }

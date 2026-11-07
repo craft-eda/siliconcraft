@@ -89,7 +89,7 @@ impl Obj {
 }
 
 /// Backslashes before the characters of `text` that are wildcards, so that it matches itself.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '*' | '?' | '\\') {

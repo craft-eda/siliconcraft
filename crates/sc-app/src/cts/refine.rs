@@ -173,7 +173,10 @@ fn forests(
             }
             _ => (
                 Kind::Root(None),
-                timer.vertex(&sc_ctree::netlist::obj_name(d, root_obj)),
+                match root_obj {
+                    Obj::Port(p) => timer.port_vertex(p).map(VertexId),
+                    _ => None,
+                },
             ),
         };
         nodes.push(RNode {
@@ -258,15 +261,12 @@ fn forests(
                         _ => (Kind::Leaf { cap_ff: cap }, at, None, vert),
                     }
                 }
-                Obj::Port(_) => {
-                    let name = sc_ctree::netlist::obj_name(d, obj);
-                    (
-                        Kind::Leaf { cap_ff: 0.0 },
-                        t.at(i),
-                        None,
-                        timer.vertex(&name),
-                    )
-                }
+                Obj::Port(port) => (
+                    Kind::Leaf { cap_ff: 0.0 },
+                    t.at(i),
+                    None,
+                    timer.port_vertex(port).map(VertexId),
+                ),
                 Obj::Point => continue,
             };
             nodes.push(RNode { parent, kind, at });

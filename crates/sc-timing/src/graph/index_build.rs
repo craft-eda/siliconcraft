@@ -530,10 +530,65 @@ fn build_index(input: &GraphInput, job: &Job, a: &Allocation) -> Result<GraphInd
         cell_pairs,
     })
 }
+/// The serial prefix of the admitted path as a plain function: the reference the parallel one
+/// is compared with.
+#[cfg(test)]
 pub(super) fn legacy_index(input: &GraphInput, job: &Job) -> Result<GraphIndex, Diagnostic> {
     build_index(input, job, &Allocation { bounds: None }).map_err(|e| match e {
         BuildFailure::Diagnostic(d) => d,
         BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
+    })
+}
+
+/// The arrays of [`build_index`] in parallel, with the same errors in the same order: the first
+/// pins out of order, the pin count, then the first pin that names a cell that does not exist.
+pub(super) fn parallel_index(input: &GraphInput, job: &Job) -> Result<GraphIndex, Diagnostic> {
+    job.check()?;
+    let pins = &input.pins;
+    let n = pins.len();
+    if let Some(&i) =
+        sc_kernel::compact(n.saturating_sub(1), |i| pins[i].id >= pins[i + 1].id).first()
+    {
+        let i = i as usize;
+        return Err(Diagnostic::new(
+            INVARIANT,
+            OrderMessage(pins[i].id, pins[i + 1].id).to_string(),
+        ));
+    }
+    job.check()?;
+    let src = sc_kernel::map_range(n, |i| pins[i].id);
+    let max_id = src.last().map_or(0, |p| p.0 as usize + 1);
+    if u32::try_from(n).is_err() {
+        return Err(Diagnostic::new(INVARIANT, PIN_RANGE));
+    }
+    let pos_of = sc_kernel::scatter(max_id, NONE, n, |i| {
+        Some((src[i].0, u32::try_from(i).unwrap_or(NONE)))
+    });
+    job.check()?;
+    let with_cell = sc_kernel::compact(n, |i| pins[i].cell.is_some() && pins[i].lib_pin.is_some());
+    if let Some(&i) = sc_kernel::compact(with_cell.len(), |k| {
+        let p = &pins[with_cell[k] as usize];
+        p.cell.is_some_and(|c| c as usize >= input.cells.len())
+    })
+    .first()
+    {
+        let p = &pins[with_cell[i as usize] as usize];
+        return Err(Diagnostic::new(
+            INVARIANT,
+            CellMessage(p.id, p.cell.unwrap_or(NONE)).to_string(),
+        ));
+    }
+    let cell_pairs = sc_kernel::map_range(with_cell.len(), |k| {
+        let p = &pins[with_cell[k] as usize];
+        (
+            p.cell.unwrap_or(NONE),
+            (p.lib_pin.unwrap_or(0), with_cell[k]),
+        )
+    });
+    Ok(GraphIndex {
+        src,
+        pos_of,
+        cell_pairs,
     })
 }
 #[allow(

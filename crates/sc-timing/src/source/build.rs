@@ -7,7 +7,7 @@ use std::fmt::{self, Write};
 use std::mem::size_of;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{InstId, ModuleId, NetId, PortId};
+use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
 use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
 use sc_db::hier::{
     HierarchyStorage, PrefixError, join_nets_with_storage, module_prefixes_with_storage,
@@ -538,6 +538,171 @@ impl FlatNetlist {
             pin_base: d.pins.len(),
         })
     }
+    /// The arrays of [`FlatNetlist::build`] in parallel, with the same values and errors: the
+    /// admitted path keeps the serial walk for its exact reservations. Serial: the module
+    /// prefixes (one step per module and instance of a module), the ports and the joins of the
+    /// boundary pins, one step each. Memory: the arrays plus 8 bytes per net at any thread count.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        reason = "one pass per table; a row of a design table fits u32"
+    )]
+    pub(super) fn parallel_build(d: &Design, job: Option<&Job>) -> Result<Self, BuildFailure> {
+        use sc_kernel::{compact, map_range, min_into, scatter};
+        let allocation = &Allocation { bounds: None };
+        let top = d
+            .top
+            .ok_or_else(|| allocation.failure(NO_TOP, format_args!("{NO_TOP_TEXT}")))?;
+        let prefix = module_prefixes_with_storage(
+            d,
+            || allocation.checkpoint(job, "source.hierarchy"),
+            allocation,
+        )
+        .map_err(|e| match e {
+            PrefixError::Check(e) => e,
+            PrefixError::Shared(s) => allocation.failure(
+                SHARED_MODULE,
+                format_args!(
+                    "{}",
+                    SharedMessage {
+                        inst: &s.inst,
+                        module: &s.module,
+                        count: s.count
+                    }
+                ),
+            ),
+        })?;
+        allocation.checkpoint(job, "source.join")?;
+        let nets = d.nets.len() as usize;
+        let mut parent = map_range(nets, |n| n as u32);
+        // A find with path halving, as `sc_db::hier::NetClasses`.
+        let root_of = |parent: &mut [u32], mut a: u32| {
+            while parent[a as usize] != a {
+                let up = parent[a as usize];
+                parent[a as usize] = parent[up as usize];
+                a = parent[a as usize];
+            }
+            a
+        };
+        // The nets of the module ports the boundary pins join with, first port of a name and bit.
+        let mut ports: HashMap<(ModuleId, u32, i32), u32> = HashMap::new();
+        for p in 0..d.ports.len() {
+            let id = PortId::new(p);
+            let module = *d.ports.module.get(p);
+            if d.ports.is_alive(id)
+                && prefix[module.index()].is_some()
+                && let Some(net) = d.ports.net_of(id)
+            {
+                let bit = d.ports.bit_of(id).unwrap_or(i32::MIN);
+                ports
+                    .entry((module, d.ports.name.get(p).raw(), bit))
+                    .or_insert(net.raw());
+            }
+        }
+        if !ports.is_empty() {
+            // The pins of module instances are found in parallel and joined in pin order, as
+            // `sc_db::hier::join_nets` does: the root of a class is its lowest net.
+            let boundary = compact(d.pins.len() as usize, |p| {
+                let p = p as u32;
+                let inst = *d.pins.inst.get(p);
+                let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
+                    return false;
+                };
+                *d.pins.alive.get(p)
+                    && d.insts.is_alive(inst)
+                    && prefix[sub.index()].is_some()
+                    && d.pins.net.get(p).is_some()
+            });
+            for p in boundary {
+                let inst = *d.pins.inst.get(p);
+                let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
+                    continue;
+                };
+                let Some(outer) = *d.pins.net.get(p) else {
+                    continue;
+                };
+                let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
+                if let Some(&inner) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
+                    let (a, b) = (
+                        root_of(&mut parent, outer.raw()),
+                        root_of(&mut parent, inner),
+                    );
+                    parent[a.max(b) as usize] = a.min(b);
+                }
+            }
+            // Every net points at its root, by pointer jumping: log of the depth rounds.
+            while !compact(nets, |n| parent[parent[n] as usize] != parent[n]).is_empty() {
+                parent = map_range(nets, |n| parent[parent[n] as usize]);
+            }
+        }
+        let roots = parent;
+        allocation.checkpoint(job, "source.instance")?;
+        let cell_inst = compact(d.insts.len() as usize, |i| {
+            let i = i as u32;
+            d.insts.is_alive(InstId::new(i))
+                && prefix[d.insts.parent.get(i).index()].is_some()
+                && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+        });
+        let inst_cell = scatter(d.insts.len() as usize, NONE, cell_inst.len(), |k| {
+            Some((cell_inst[k], k as u32))
+        });
+        if !cell_inst.is_empty() && d.libs.is_none() {
+            return Err(allocation.failure(
+                NO_LIBRARY,
+                format_args!(
+                    "the design has {} instances of library cells and no library set",
+                    cell_inst.len()
+                ),
+            ));
+        }
+        allocation.checkpoint(job, "source.net")?;
+        let qualifies = |n: usize| {
+            let n = n as u32;
+            d.nets.is_alive(NetId::new(n)) && prefix[d.nets.parent.get(n).index()].is_some()
+        };
+        // A class is numbered by its lowest net that qualifies. Its root need not qualify (the
+        // outer net of an instance in a module the top does not reach), and it still names the
+        // class.
+        let first = min_into(nets, NONE, nets, |n| {
+            qualifies(n).then(|| (roots[n], n as u32))
+        });
+        let firsts = compact(nets, |n| {
+            qualifies(n) && first[roots[n] as usize] == n as u32
+        });
+        let class_index = scatter(nets, NONE, firsts.len(), |k| {
+            Some((roots[firsts[k] as usize], k as u32))
+        });
+        let flat_net = map_range(nets, |n| {
+            if qualifies(n) {
+                class_index[roots[n] as usize]
+            } else {
+                NONE
+            }
+        });
+        let net_root = map_range(firsts.len(), |k| roots[firsts[k] as usize]);
+        allocation.checkpoint(job, "source.port")?;
+        let ports = compact(d.ports.len() as usize, |p| {
+            let p = p as u32;
+            *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p))
+        });
+        let port_io = super::netlist::port_io_checked(
+            d,
+            |stage| allocation.checkpoint(job, stage),
+            allocation,
+        )?;
+        allocation.checkpoint(job, "source.done")?;
+        Ok(Self {
+            prefix,
+            cell_inst,
+            inst_cell,
+            net_root,
+            flat_net,
+            ports,
+            port_io,
+            pin_base: d.pins.len(),
+        })
+    }
+
     fn retained_bytes(&self) -> usize {
         self.prefix.capacity() * size_of::<Option<String>>()
             + self

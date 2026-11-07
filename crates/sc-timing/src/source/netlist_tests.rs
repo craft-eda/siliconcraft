@@ -3,6 +3,7 @@
 use sc_api::diag::Severity;
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::ModuleId;
+use sc_core::names::NameLookup;
 use sc_db::{MasterRef, PlaceStatus, PortDir};
 use sc_io::glob::Pattern;
 use sc_kernel::Job;
@@ -155,15 +156,15 @@ fn cancelled_timer_stops_before_source_and_packing_start() {
 }
 
 #[test]
-fn cancellation_stops_inside_source_pin_lookup() {
+fn cancellation_stops_before_the_pin_lookup() {
     use crate::build::tests::{stopped, trace};
     let (fx, _) = hierarchy(false);
     let source = NetlistSource::new(&fx.snap()).unwrap();
     let lib = packed();
     let job = Job::default();
-    let _trace = trace("source.input.lookup", 2, &job);
+    let _trace = trace("source.input.pins", 1, &job);
     let e = source.input(&lib, &job).unwrap_err();
-    stopped(&e, "source.input.lookup", 2);
+    stopped(&e, "source.input.pins", 1);
     assert_eq!(job.progress().done, 0);
 }
 
@@ -583,14 +584,14 @@ fn inout_pins_are_sinks_when_a_cell_output_drives() {
 }
 
 #[test]
-fn weak_driver_sink_sort_observes_cancellation_after_returning() {
+fn cancellation_stops_before_the_nets_are_made() {
     use crate::build::tests::{stopped, trace};
     let source = pad_net(true);
     let lib = packed();
     let job = Job::default();
-    let _trace = trace("source.input.sort.after", 1, &job);
+    let _trace = trace("source.input.nets", 1, &job);
     let e = source.input(&lib, &job).unwrap_err();
-    stopped(&e, "source.input.sort.after", 1);
+    stopped(&e, "source.input.nets", 1);
 }
 
 #[test]
@@ -674,4 +675,468 @@ fn hierarchical_patterns_find_the_same_cells_before_and_after_flatten() {
         (rec.str(rec.insts()[scope as usize].path), local),
         ("u1", "g")
     );
+}
+
+/// A generated design with what the source rules tell apart: a module instance with a joined
+/// boundary, an instance of it in a module the top does not reach whose net has the lowest ID of
+/// the class, inout pins and ports on nets with and without a driver, input ports, dead cells,
+/// tied nets and floating nets. `clash`: one net gets a second driver.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names in a test design"
+)]
+fn generated(seed: u64, cells: usize, clash: bool) -> Fixture {
+    let mut fx = Fixture::new();
+    let (inv, pad) = (fx.cell("INV"), fx.cell("PAD"));
+    let top = fx.top;
+    let mut s = seed;
+    fx.edit(|t| {
+        let mut next = move |m: usize| usize::try_from(splitmix(&mut s) % m as u64).unwrap();
+        let unreached = t.add_module("unreached");
+        let sub = t.add_module("sub");
+        // The net of the unreached module comes first: the lowest ID of the class.
+        let low = t.add_net("low", unreached).unwrap();
+        let inner = t.add_net("inner", sub).unwrap();
+        let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(inner)).unwrap();
+        let there = t
+            .add_inst("there", unreached, MasterRef::Module(sub))
+            .unwrap();
+        let pin = t.add_pin(there, "p").unwrap();
+        t.connect(pin, Some(low)).unwrap();
+        let mut nets = Vec::new();
+        for m in [top, sub] {
+            let scope = if m == top { "t" } else { "s" };
+            nets.push(
+                (0..=cells / 2)
+                    .map(|i| t.add_net(&format!("{scope}{i}"), m).unwrap())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let here = t.add_inst("here", top, MasterRef::Module(sub)).unwrap();
+        let pin = t.add_pin(here, "p").unwrap();
+        t.connect(pin, Some(nets[0][0])).unwrap();
+        for (k, name) in ["i0", "i1", "i2"].iter().enumerate() {
+            let port = t.add_port(top, name, None, PortDir::Input).unwrap();
+            t.connect_port(port, Some(nets[0][k + 1])).unwrap();
+        }
+        for k in 0..16 {
+            let port = t
+                .add_port(top, &format!("io{k}"), None, PortDir::Inout)
+                .unwrap();
+            t.connect_port(port, Some(nets[0][next(nets[0].len())]))
+                .unwrap();
+            let port = t
+                .add_port(top, &format!("o{k}"), None, PortDir::Output)
+                .unwrap();
+            t.connect_port(port, Some(nets[0][next(nets[0].len())]))
+                .unwrap();
+        }
+        for k in 0..8 {
+            t.set_net_constant(nets[0][next(nets[0].len())], Some(k % 2 == 0))
+                .unwrap();
+        }
+        // Each cell output has its own net, so the only driver clash is the one asked for.
+        for i in 0..cells {
+            let side = next(2);
+            let m = if side == 0 { top } else { sub };
+            let list = &nets[side];
+            let name = format!("c{i}");
+            if next(16) == 0 {
+                leaf(t, m, &name, pad, &[("IO", list[next(list.len())])]);
+            } else {
+                let y = list[(i / 2 + 4).min(list.len() - 1)];
+                let a = list[next(list.len())];
+                let inst = if i / 2 + 4 >= list.len() || i % 2 == 1 {
+                    leaf(t, m, &name, inv, &[("A", a)])
+                } else {
+                    leaf(t, m, &name, inv, &[("A", a), ("Y", y)])
+                };
+                if next(64) == 0 {
+                    t.delete_inst(inst).unwrap();
+                }
+            }
+        }
+        if clash {
+            leaf(t, top, "second", inv, &[("Y", nets[0][1])]);
+        }
+    });
+    fx
+}
+
+fn splitmix(s: &mut u64) -> u64 {
+    *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *s;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The parallel source and input against the serial walks of the admitted path, on generated
+/// designs, at 1 and 8 threads, with the errors.
+#[test]
+fn the_parallel_source_and_input_equal_the_serial_walks() {
+    use super::build::{Allocation, BuildFailure, FlatNetlist};
+    use super::input_build::{self, SourceView, input_walk, parallel_input};
+    let text = |e: input_build::BuildFailure| match e {
+        input_build::BuildFailure::Diagnostic(d) => (d.code().as_str().to_owned(), d.message),
+        input_build::BuildFailure::Storage(_) => panic!("ordinary storage cannot refuse"),
+    };
+    let flat = |e: BuildFailure| match e {
+        BuildFailure::Diagnostic(d) => d,
+        BuildFailure::Storage(_) => panic!("ordinary storage cannot refuse"),
+    };
+    let mut errors = 0;
+    for (seed, cells, clash) in [
+        (1, 40, false),
+        (2, 300, false),
+        (3, 12_000, false),
+        (4, 12_000, true),
+        (5, 40, true),
+    ] {
+        let fx = generated(seed, cells, clash);
+        let snap = fx.snap();
+        let d = &snap.design;
+        let want = FlatNetlist::build(d, None, &Allocation { bounds: None })
+            .map_err(flat)
+            .unwrap();
+        let job = Job::new(None);
+        let want_input = input_walk(
+            SourceView { d, flat: &want },
+            &job,
+            &input_build::Allocation { bounds: None },
+        )
+        .map_err(text);
+        errors += usize::from(want_input.is_err());
+        let want_work = job.progress().done;
+        for threads in [1, 8] {
+            sc_kernel::run_at(threads, || {
+                let got = FlatNetlist::parallel_build(d, None).map_err(flat).unwrap();
+                assert!(
+                    got == want,
+                    "seed {seed}: the flat netlist at {threads} threads"
+                );
+                let job = Job::new(None);
+                let input = parallel_input(SourceView { d, flat: &got }, &job).map_err(text);
+                assert!(
+                    input == want_input,
+                    "seed {seed}: the input at {threads} threads"
+                );
+                assert_eq!(job.progress().done, want_work);
+            })
+            .unwrap();
+        }
+    }
+    assert_eq!(errors, 2);
+}
+
+/// The class of a net whose lowest member is in a module the top does not reach: a net of the
+/// class that qualifies gets the flat net, named after that lowest member.
+#[test]
+fn a_class_whose_root_is_not_reached_keeps_its_nets() {
+    let fx = generated(1, 40, false);
+    let src = NetlistSource::new(&fx.snap()).unwrap();
+    let d = src.design();
+    let of = |name: &str| {
+        (0..d.nets.len())
+            .find(|&n| d.name(*d.nets.name.get(n)) == name)
+            .unwrap()
+    };
+    let inner = src.flat.flat_net[of("inner") as usize];
+    assert_ne!(
+        inner,
+        u32::MAX,
+        "the net of the reached module is on a flat net"
+    );
+    assert_eq!(src.flat.flat_net[of("t0") as usize], inner);
+    assert_eq!(src.flat.flat_net[of("low") as usize], u32::MAX);
+    assert_eq!(src.flat.net_root[inner as usize], of("low"));
+}
+
+/// A source that counts the names asked of it.
+struct CountingNames {
+    inner: NetlistSource,
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl super::Names for CountingNames {
+    fn pin(&self, pin: SrcPin) -> String {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        super::Names::pin(&self.inner, pin)
+    }
+    fn net_bit(&self, name_id: u32) -> (String, Option<i32>) {
+        self.inner.net_bit(name_id)
+    }
+}
+
+impl TimingSource for CountingNames {
+    fn input(
+        &self,
+        lib: &crate::delay::PackedLib,
+        job: &Job,
+    ) -> Result<super::GraphInput, sc_api::diag::Diagnostic> {
+        self.inner.input(lib, job)
+    }
+    fn objects(&self) -> &dyn super::ObjectIndex {
+        self.inner.objects()
+    }
+    fn names(&self) -> &dyn super::Names {
+        self
+    }
+    fn location(&self, pin: SrcPin, at: &Placed<'_>) -> Option<Point> {
+        self.inner.location(pin, at)
+    }
+    fn as_netlist(&self) -> Option<&NetlistSource> {
+        Some(&self.inner)
+    }
+}
+
+/// The tables of a build that no full update reads are the same at 1, 8 and 16 threads, and the
+/// flags of the clock pins equal a serial search.
+#[test]
+fn the_tables_of_a_build_are_the_same_at_any_thread_count() {
+    let mut fx = Fixture::new();
+    let (dff, inv) = (fx.cell("DFF"), fx.cell("INV"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let clk = t.add_net("clk", top).unwrap();
+        let port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+        t.connect_port(port, Some(clk)).unwrap();
+        let mut q = t.add_net("q0", top).unwrap();
+        // A register output through inverters into another clock pin, and a tied data pin.
+        let tied = t.add_net("tied", top).unwrap();
+        t.set_net_constant(tied, Some(false)).unwrap();
+        for i in 0..3000 {
+            let d = t.add_net(&format!("d{i}"), top).unwrap();
+            leaf(t, top, &format!("g{i}"), inv, &[("A", q), ("Y", d)]);
+            q = t.add_net(&format!("q{}", i + 1), top).unwrap();
+            let (ck, data) = if i % 100 == 99 { (d, tied) } else { (clk, d) };
+            leaf(
+                t,
+                top,
+                &format!("f{i}"),
+                dff,
+                &[("CK", ck), ("D", data), ("Q", q)],
+            );
+        }
+    });
+    let snap = fx.snap();
+    let build = || {
+        crate::timer::Timer::new(
+            &snap,
+            &crate::knobs::TimingKnobs::default(),
+            &crate::knobs::WireKnobs::default(),
+            &Job::new(None),
+        )
+        .unwrap()
+        .0
+    };
+    let one = sc_kernel::run_at(1, build).unwrap();
+    for threads in [8, 16] {
+        let t = sc_kernel::run_at(threads, build).unwrap();
+        assert_eq!(t.info, one.info);
+        assert_eq!(t.loads, one.loads);
+        assert_eq!(t.drives, one.drives);
+        assert_eq!(t.ep_of, one.ep_of);
+        assert_eq!(t.clk_reach, one.clk_reach);
+        assert_eq!(t.tied, one.tied);
+    }
+    // The serial search: back from the clock pins (those with a check, or an edge arc) over
+    // every arc but the checks.
+    let g = one.graph();
+    let mut seen = vec![false; g.vertices()];
+    let is_clock_pin = |v: usize| {
+        g.fanout.row(v).iter().any(|a| {
+            let ai = a.0 as usize;
+            !g.arcs.disabled[ai]
+                && match g.arcs.kind[ai] {
+                    crate::graph::ArcKind::Check(_) => true,
+                    crate::graph::ArcKind::Cell(m) => {
+                        matches!(
+                            g.models[m as usize],
+                            crate::delay::ArcModel::Lib(k)
+                                if matches!(
+                                    one.lib.arcs[k as usize].kind,
+                                    sc_db::library::ArcKind::RisingEdge
+                                        | sc_db::library::ArcKind::FallingEdge
+                                )
+                        )
+                    }
+                    crate::graph::ArcKind::Net(_) => false,
+                }
+        })
+    };
+    let mut todo: Vec<usize> = (0..g.vertices())
+        .filter(|&v| g.is_live(u32::try_from(v).unwrap()) && is_clock_pin(v))
+        .collect();
+    for &v in &todo {
+        seen[v] = true;
+    }
+    assert_eq!(todo.len(), 3000);
+    while let Some(v) = todo.pop() {
+        for a in g.fanin.row(v) {
+            let ai = a.0 as usize;
+            if !matches!(g.arcs.kind[ai], crate::graph::ArcKind::Check(_)) {
+                let u = g.arcs.from[ai] as usize;
+                if !seen[u] {
+                    seen[u] = true;
+                    todo.push(u);
+                }
+            }
+        }
+    }
+    for (v, &s) in seen.iter().enumerate() {
+        assert_eq!(
+            one.clk_reach
+                .contains(crate::types::VertexId(u32::try_from(v).unwrap())),
+            s,
+            "vertex {v}"
+        );
+    }
+    assert_ne!(one.tied.count(), 0);
+}
+
+/// A build without constraints on 3000 registers: every endpoint is in a note and only the listed
+/// ones get a name.
+#[test]
+fn the_timer_build_names_only_the_pins_its_notes_list() {
+    let mut fx = Fixture::new();
+    let (dff, inv) = (fx.cell("DFF"), fx.cell("INV"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let clk = t.add_net("clk", top).unwrap();
+        let port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+        t.connect_port(port, Some(clk)).unwrap();
+        let mut q = t.add_net("q0", top).unwrap();
+        for i in 0..3000 {
+            let d = t.add_net(&format!("d{i}"), top).unwrap();
+            leaf(t, top, &format!("g{i}"), inv, &[("A", q), ("Y", d)]);
+            q = t.add_net(&format!("q{}", i + 1), top).unwrap();
+            leaf(
+                t,
+                top,
+                &format!("f{i}"),
+                dff,
+                &[("CK", clk), ("D", d), ("Q", q)],
+            );
+        }
+    });
+    let snap = fx.snap();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let src = CountingNames {
+        inner: NetlistSource::new(&snap).unwrap(),
+        asked: asked.clone(),
+    };
+    let libs = snap.design.libs.clone().unwrap();
+    let (t, notes) = crate::timer::Timer::with_source(
+        Box::new(src),
+        &sc_db::DesignPlacement::new(&snap),
+        &mut crate::para::Estimator::new(),
+        &libs,
+        &snap.design.constraints,
+        &crate::knobs::TimingKnobs::default(),
+        &crate::knobs::WireKnobs::default(),
+        &crate::knobs::HfnKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.message.starts_with("3000 endpoints")),
+        "{notes:?}"
+    );
+    assert!(t.graph().vertices() > 12_000);
+    let asked = asked.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(asked <= 64, "{asked} names were made");
+}
+
+/// `Timer::vertex` finds the name of a pin or a port bit: the name is exact,
+/// wildcards are plain characters, and the name of a vector is no vertex. The ID lookups agree.
+#[test]
+fn a_name_lookup_is_exact_and_the_id_lookups_agree() {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    let (a, port0, port1) = fx.edit(|t| {
+        let n = t.add_net("n", top).unwrap();
+        let m = t.add_net("m", top).unwrap();
+        let g = leaf(t, top, "a*b", inv, &[("Y", m)]);
+        let a = t.add_pin(g, "A").unwrap();
+        t.connect(a, Some(n)).unwrap();
+        let bit0 = t.add_port(top, "data", Some(0), PortDir::Output).unwrap();
+        let bit1 = t.add_port(top, "data", Some(1), PortDir::Output).unwrap();
+        t.connect_port(bit0, Some(m)).unwrap();
+        t.connect_port(bit1, Some(m)).unwrap();
+        (a, bit0, bit1)
+    });
+    let snap = fx.snap();
+    let (t, _) = crate::timer::Timer::new(
+        &snap,
+        &crate::knobs::TimingKnobs::default(),
+        &crate::knobs::WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    let pin = t.vertex("a*b/A").unwrap();
+    assert_eq!(t.pin_vertex(a), Some(pin));
+    assert_eq!(t.vertex("*/A"), None);
+    assert_eq!(t.vertex("a?b/A"), None);
+    assert_eq!(t.vertex("data"), None);
+    assert_eq!(
+        t.name(crate::types::VertexId(t.port_vertex(port0).unwrap())),
+        "data[0]"
+    );
+    assert_eq!(
+        t.name(crate::types::VertexId(t.port_vertex(port1).unwrap())),
+        "data[1]"
+    );
+    assert_eq!(
+        t.port_vertex(port0).map(crate::types::VertexId),
+        t.vertex("data[0]")
+    );
+    assert_eq!(t.vertex("nothing"), None);
+}
+
+/// A pin of a module instance is no vertex; the pin inside it and the top port are.
+#[test]
+fn a_pin_of_a_module_instance_has_no_vertex() {
+    let (fx, _) = hierarchy(false);
+    let snap = fx.snap();
+    let d = &snap.design;
+    let (t, _) = crate::timer::Timer::new(
+        &snap,
+        &crate::knobs::TimingKnobs::default(),
+        &crate::knobs::WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    let mut module_pins = 0;
+    let mut leaf_pins = 0;
+    for p in 0..d.pins.len() {
+        let inst = *d.pins.inst.get(p);
+        let id = sc_core::id::PinId::new(p);
+        match *d.insts.master.get(inst.raw()) {
+            MasterRef::Module(_) => {
+                module_pins += 1;
+                assert_eq!(t.pin_vertex(id), None);
+            }
+            MasterRef::LibCell(_) => {
+                leaf_pins += 1;
+                assert_eq!(
+                    t.name(t.pin_vertex(id).unwrap()).split('/').next(),
+                    Some("u1")
+                );
+            }
+        }
+    }
+    assert_eq!((module_pins, leaf_pins), (2, 2));
+    let i = sc_core::id::PortId::new(
+        (0..d.ports.len())
+            .find(|&p| d.name(*d.ports.name.get(p)) == "i" && *d.ports.module.get(p) == fx.top)
+            .unwrap(),
+    );
+    assert_eq!(t.port_vertex(i).map(crate::types::VertexId), t.vertex("i"));
+    assert!(t.port_vertex(i).is_some());
 }

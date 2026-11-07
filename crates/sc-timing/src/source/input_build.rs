@@ -1052,6 +1052,221 @@ pub(super) fn input_walk(
     a.charge(job, nets.len() as u64)?;
     Ok(GraphInput { pins, nets, cells })
 }
+/// The graph input of the source in parallel, equal to [`input_walk`] (the same pins, nets,
+/// cells, errors and charges): the walk of the admitted path keeps its exact reservations, this
+/// one makes its tables a row at a time. The records of the pins and ports in ID order; then
+/// the attached records grouped by net (`csr_from_pairs`, ascending within a net), and each net
+/// made from its row. A strong driver is the first in ID order and a weak pin drives only when
+/// the net has no strong driver and it is the first weak pin; every other pin is a sink, so the
+/// sinks stay ascending. Serial: the constants, one step per constant net. Memory: the input
+/// plus 12 bytes per pin for the grouping, at any thread count.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "one pass per table; a row of a design table fits u32"
+)]
+pub(super) fn parallel_input(
+    source: SourceView<'_>,
+    job: &Job,
+) -> Result<GraphInput, BuildFailure> {
+    use sc_kernel::{compact, csr_from_pairs, map_range};
+    let SourceView { d, flat } = source;
+    let a = Allocation { bounds: None };
+    a.check(job, "source.input.nets.before")?;
+    // The constant of a flat net is that of its first raw net with one.
+    let mut constants: Vec<Option<bool>> = Vec::new();
+    let with_constant = compact(d.nets.len() as usize, |n| {
+        flat.flat_net[n] != NONE && d.nets.constant_of(NetId::new(n as u32)).is_some()
+    });
+    if !with_constant.is_empty() {
+        constants = vec![None; flat.net_root.len()];
+        for &n in &with_constant {
+            let f = flat.flat_net[n as usize] as usize;
+            if constants[f].is_none() {
+                constants[f] = d.nets.constant_of(NetId::new(n));
+            }
+        }
+    }
+    a.check(job, "source.input.tables")?;
+    // The pins of each library cell by name; the first of two equal names stays.
+    let cell_count = d.libs.as_deref().map_or(0, |l| l.cell_count() as usize);
+    let tables: Vec<PinMap<'_>> = map_range(cell_count, |id| {
+        let mut table = PinMap::new();
+        let Some(libs) = d.libs.as_deref() else {
+            return table;
+        };
+        let master = libs.master(LibCellId::new(id as u32));
+        for (i, mp) in master.pins.iter().enumerate() {
+            if let Ok(i) = u16::try_from(i) {
+                table.entry(mp.name.as_str()).or_insert((i, mp.direction));
+            }
+        }
+        table
+    });
+    // The pin rows that are pins of the source, in ID order.
+    let rows = compact(flat.pin_base as usize, |p| {
+        let p = p as u32;
+        source
+            .leaf_pin(p)
+            .is_some_and(|c| source.master_of(flat.cell_inst[c as usize]).is_some())
+    });
+    a.check(job, "source.input.pins")?;
+    let looked_up = |p: u32| -> (Option<(u16, PinDirection)>, u32, u32) {
+        let cell = source.leaf_pin(p).unwrap_or(NONE);
+        let inst = flat.cell_inst[cell as usize];
+        let id = source.master_of(inst).map_or(0, |(id, _)| id.raw());
+        let port = d.names.get(d.pins.port.get(p).raw());
+        (tables[id as usize].get(port.as_ref()).copied(), cell, inst)
+    };
+    // The first pin in ID order that its cell does not have.
+    if let Some(&k) = compact(
+        rows.len(),
+        |k| !matches!(looked_up(rows[k]).0, Some((_, dir)) if dir != PinDirection::Internal),
+    )
+    .first()
+    {
+        let p = rows[k as usize];
+        let (found, _, inst) = looked_up(p);
+        let master = source.master_of(inst).map_or("", |(_, m)| m.name.as_str());
+        let why = if found.is_none() {
+            "is not a pin"
+        } else {
+            "is an internal pin"
+        };
+        return Err(a.failure(
+            PIN_NOT_IN_CELL,
+            format_args!(
+                "{}",
+                PinMessage {
+                    pin: source.pin(SrcPin(p)),
+                    why,
+                    master,
+                }
+            ),
+        ));
+    }
+    a.charge(job, u64::from(flat.pin_base))?;
+    let port_kind = |p: u32| match *d.ports.dir.get(p) {
+        PortDir::Input => PinKind::InPort,
+        PortDir::Inout => PinKind::InOutPort,
+        PortDir::Output => PinKind::OutPort,
+    };
+    let records = rows.len() + flat.ports.len();
+    let pins: Vec<SrcPinRec> = map_range(records, |i| {
+        if let Some(&p) = rows.get(i) {
+            let (found, cell, _) = looked_up(p);
+            let (lib_pin, dir) = found.unwrap_or((0, PinDirection::Input));
+            SrcPinRec {
+                id: SrcPin(p),
+                kind: match dir {
+                    PinDirection::Output => PinKind::CellOut,
+                    PinDirection::Inout => PinKind::CellInOut,
+                    PinDirection::Input | PinDirection::Internal => PinKind::CellIn,
+                },
+                cell: Some(cell),
+                lib_pin: Some(lib_pin),
+            }
+        } else {
+            let p = flat.ports[i - rows.len()];
+            SrcPinRec {
+                id: SrcPin(flat.pin_base + p),
+                kind: port_kind(p),
+                cell: None,
+                lib_pin: None,
+            }
+        }
+    });
+    // The records attached to a net, grouped by net in record order.
+    let net_of = |i: usize| -> Option<usize> {
+        match rows.get(i) {
+            Some(&p) => source.flat_net(*d.pins.net.get(p)),
+            None => source.flat_net(d.ports.net_of(PortId::new(flat.ports[i - rows.len()]))),
+        }
+    };
+    let attached = compact(records, |i| net_of(i).is_some());
+    let pairs = map_range(attached.len(), |k| {
+        let i = attached[k];
+        (net_of(i as usize).unwrap_or(0) as u32, i)
+    });
+    a.check(job, "source.input.group")?;
+    let groups = csr_from_pairs(flat.net_root.len(), &pairs).map_err(BuildFailure::Diagnostic)?;
+    drop(pairs);
+    a.check(job, "source.input.nets")?;
+    // The strong drivers of a net: their number, and the first two.
+    let strong = |f: usize| {
+        let mut it = groups
+            .row(f)
+            .iter()
+            .map(|&i| &pins[i as usize])
+            .filter(|r| r.kind.drives());
+        let (first, second) = (it.next().map(|r| r.id), it.next().map(|r| r.id));
+        (
+            first,
+            second,
+            it.count() + usize::from(first.is_some()) + usize::from(second.is_some()),
+        )
+    };
+    if let Some(&n) = compact(flat.net_root.len(), |f| strong(f).2 > 1).first() {
+        let n = n as usize;
+        let (first, second, count) = strong(n);
+        let (Some(first), Some(second)) = (first, second) else {
+            return Err(a.failure(INVARIANT, format_args!("{DRIVER_INVARIANT}")));
+        };
+        return Err(a.failure(
+            MULTI_DRIVER,
+            format_args!(
+                "{}",
+                DriverMessage {
+                    net: source.net(flat.net_root[n]),
+                    a: source.pin(first),
+                    b: source.pin(second),
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                }
+            ),
+        ));
+    }
+    let nets: Vec<SrcNet> = map_range(flat.net_root.len(), |f| {
+        let row = groups.row(f);
+        let is_weak = |r: &SrcPinRec| r.kind.drives_if_alone();
+        let is_strong = |r: &SrcPinRec| !r.kind.drives_if_alone() && r.kind.drives();
+        let strong_driver = row
+            .iter()
+            .map(|&i| &pins[i as usize])
+            .find(|r| is_strong(r))
+            .map(|r| r.id);
+        let weak_driver = strong_driver.is_none().then(|| {
+            row.iter()
+                .map(|&i| &pins[i as usize])
+                .find(|r| is_weak(r))
+                .map(|r| r.id)
+        });
+        let driver = strong_driver.or(weak_driver.flatten());
+        let sinks: Vec<SrcPin> = row
+            .iter()
+            .map(|&i| &pins[i as usize])
+            .filter(|r| !is_strong(r) && Some(r.id) != driver)
+            .map(|r| r.id)
+            .collect();
+        SrcNet {
+            name_id: flat.net_root[f],
+            driver,
+            sinks,
+            constant: constants.get(f).copied().flatten(),
+        }
+    });
+    a.check(job, "source.input.cells")?;
+    let cells: Vec<SrcCell> = map_range(flat.cell_inst.len(), |c| {
+        let MasterRef::LibCell(id) = *d.insts.master.get(flat.cell_inst[c]) else {
+            unreachable!("a cell is an instance of a library cell");
+        };
+        SrcCell {
+            model: CellModel::Lib(id),
+        }
+    });
+    a.charge(job, nets.len() as u64)?;
+    Ok(GraphInput { pins, nets, cells })
+}
+
 #[allow(
     clippy::unnecessary_wraps,
     reason = "deterministic test-only fallible reservation injection"
