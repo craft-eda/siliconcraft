@@ -723,8 +723,13 @@ fn run(
     // a folder a run created (it holds the marker) is cleared; any other folder is refused.
     let blocked = match prepare_root(&cx.layout) {
         Ok(()) => false,
-        Err(d) => {
+        Err(RootError::Foreign(d)) => {
             refuse(&mut st, vec![d]);
+            true
+        }
+        Err(RootError::Write(d)) => {
+            st.internal_errors += 1;
+            st.diags.push(d);
             true
         }
     };
@@ -778,21 +783,33 @@ fn run(
     }
 }
 
+/// Why [`prepare_root`] stopped the run.
+enum RootError {
+    /// `EQV0023`: the path is not a folder a run created.
+    Foreign(Diagnostic),
+    /// The marker cannot be written: a failure of the run, not of its input.
+    Write(Diagnostic),
+}
+
 /// Clears the folder `equiv/` when a run created it (it holds the marker) or it is empty, and
-/// marks it. A folder with other content gives `EQV0023` and stays as it is.
-fn prepare_root(layout: &Layout) -> Result<(), Diagnostic> {
+/// marks it. A folder with other content, or a symlink without the marker, dangling or not,
+/// gives `EQV0023` and stays as it is.
+fn prepare_root(layout: &Layout) -> Result<(), RootError> {
     let root = layout.root();
     let marker = layout.marker();
-    if root.exists() && !marker.exists() {
-        let empty = std::fs::read_dir(root).is_ok_and(|mut d| d.next().is_none());
+    if let Ok(meta) = std::fs::symlink_metadata(root)
+        && !marker.exists()
+    {
+        let empty = !meta.file_type().is_symlink()
+            && std::fs::read_dir(root).is_ok_and(|mut d| d.next().is_none());
         if !empty {
-            return Err(Diagnostic::new(
+            return Err(RootError::Foreign(Diagnostic::new(
                 EQV0023,
                 format!(
                     "{} is not a folder this run created and is left as it is",
                     root.display()
                 ),
-            ));
+            )));
         }
     }
     let _ = std::fs::remove_dir_all(root);
@@ -800,6 +817,7 @@ fn prepare_root(layout: &Layout) -> Result<(), Diagnostic> {
         &marker,
         b"written by a sc-equiv run; the next run clears this folder\n",
     )
+    .map_err(RootError::Write)
 }
 
 fn load_average() -> String {

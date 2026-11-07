@@ -399,6 +399,47 @@ fn a_reused_run_dir_keeps_no_file_of_the_earlier_run() {
 }
 
 #[test]
+fn a_dangling_equiv_symlink_is_refused_and_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let eq = d.path().join("equiv");
+    std::os::unix::fs::symlink(d.path().join("nowhere"), &eq).unwrap();
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    assert!(has(&r, &sc_equiv::codes::EQV0023), "{:?}", codes(&r));
+    assert!(
+        std::fs::symlink_metadata(&eq)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_ne!(r.verdict.status(), RunStatus::Equivalent);
+}
+
+#[test]
+fn a_marker_that_cannot_be_written_is_an_internal_error_not_a_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let (j, rn) = (job(&out, "run_mux", MUX), runner(&out, "accept"));
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let r = run_frontend(&j, &rn, &meter());
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(has(&r, &sc_equiv::codes::EQV0013), "{:?}", codes(&r));
+    assert!(!has(&r, &sc_equiv::codes::EQV0005), "{:?}", codes(&r));
+    assert!(!has(&r, &sc_equiv::codes::EQV0023), "{:?}", codes(&r));
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::InternalError,
+        "{:?}",
+        codes(&r)
+    );
+}
+
+#[test]
 fn a_foreign_equiv_folder_is_refused_and_kept() {
     let d = tempfile::tempdir().unwrap();
     let eq = d.path().join("equiv");
