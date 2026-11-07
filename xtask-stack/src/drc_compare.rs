@@ -681,6 +681,13 @@ fn their_name(r: Rule) -> &'static str {
         Rule::MinStep => "Min Step",
         Rule::OffGrid => "Off Grid",
         Rule::NsMetal => "NS Metal",
+        Rule::Lef58Eol => "Lef58SpacingEndOfLine",
+        Rule::EolKeepOut => "Lef58EolKeepOut",
+        Rule::CornerSpacing => "Corner Spacing",
+        Rule::RectOnly => "Rect Only",
+        Rule::CutClassSpacing => "Lef58CutSpacingTable",
+        Rule::CutClassEnclosure => "Lef58Enclosure",
+        Rule::MinimumCut => "Minimum Cut",
     }
 }
 

@@ -42,8 +42,15 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0010` | Minimum step | `MINSTEP` with `MAXEDGES` | The box of the end points of the short edges |
 | `DRC0011` | Manufacturing grid | `MANUFACTURINGGRID` | The maximal rectangle |
 | `DRC0012` | Non-sufficient metal | The reference checker's rule for a neck of one owner: the diagonal of an overlap below the minimum width | The overlap |
+| `DRC0013` | `LEF58` end of line | `LEF58_SPACING ENDOFLINE` with `WRONGDIRSPACING`, `ENDPRLSPACING`, `ENDTOEND`, `PARALLELEDGE`, `MINLENGTH`, `MAXLENGTH` | The space between the line end and the edge it faces |
+| `DRC0014` | End-of-line keep-out | `LEF58_EOLKEEPOUT` with `EXCEPTWITHIN`, `CORNERONLY` | The space between the line end and the part in the region |
+| `DRC0015` | Corner spacing | `LEF58_CORNERSPACING CONVEXCORNER` with `CORNERONLY`, `CORNERTOCORNER`, `EXCEPTEOL`, equal spacings in x and y | The space between the two corners |
+| `DRC0016` | Rect only | `LEF58_RECTONLY`: a concave corner | Each maximal rectangle of the polygon within the minimum width of the corner |
+| `DRC0017` | Cut class spacing | `LEF58_SPACINGTABLE CUTCLASS`, with `PRL`, `CENTERTOCENTER`, `SAMENET`, `SAMEMETAL` | The space between the cuts |
+| `DRC0018` | Cut class enclosure | `LEF58_ENCLOSURE CUTCLASS`, plain and `END`/`SIDE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
+| `DRC0019` | Minimum cut | `MINIMUMCUT`: a cut on metal at least as wide as the rule, with `FROMABOVE`, `FROMBELOW`, `LENGTH` | The space between the wide metal and the cut |
 
-A stored rule without a check gives the note `DRC0101` naming the layer and the statement: on the two kits, the density rules. `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH` and `MINSTEP` with a corner kind or a length sum are such rules. The `LEF58` rules of ASAP7 (end-of-line keep-out, corner spacing, rect only, cut classes) join when the library holds them: a new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs`, and the queries read the same field.
+A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY`, `LEF58_PITCH` and `MINSIZE`. The last four are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
 
 An owner is a net, the obstructions of an instance, a routing blockage, an unconnected signal pin or the unconnected power or ground pins. A cell pin without a net takes the supply net of the rule of `floorplan.supply_nets`, since the supply connections are not pin rows. A cut keeps its own polygon, and equal cuts of one owner are one.
 
@@ -75,6 +82,8 @@ The maximal rectangles are what the spacing checks compare, as in the reference 
 | `geo` [@geo-crate] | 0.33.1, April 2026 | `f64` coordinates | Not used: integer rules must stay exact |
 
 **Decision: a sorted-key bin index, no tree.** The index is a list of (layer, bin row, bin column, item) keys, made per task and sorted by the parallel sort, and a query is one binary search per bin row. Memory follows the items and the bins they touch, not the area. Evidence: the build of a 1.6 M shape routed Ibex takes 0.46 to 1.4 s wall at 8 threads against 2.1 to 4.2 s at one thread, all of index and polygons together, and a tree build has no such split. Items of later edits sit in a short list that every query scans, until `Engine::compact`. Revisit when: a router profile shows that list costing more than a rebuild.
+
+**Decision: one bin grid per layer.** A layer takes about eight of its own items per bin, and a bin no smaller than the rule distance of that layer. Evidence: with one grid floored at twice the largest rule distance of any layer, the top layers of ASAP7 set the bin of the dense `M1`, and on the power grid DEF below (138 585 shapes) the check took 14.9 s at one thread, 2.0 s at 8, with `Index::query` the top of the profile at 47 to 63 percent. With a grid per layer the same check takes 0.24 s at one thread and 0.033 s at 8, and the list does not change. On the routed Ibex the check goes from 0.20 s to 0.14 s at 8 threads. Revisit when: a layer's items are so uneven that one bin side no longer fits it.
 
 ## Windows
 
@@ -115,7 +124,16 @@ Efficiency is CPU over wall times threads; the share is of samples of the runnin
 | | | | Minimum area | 225 | 0 | 0 |
 | | | | Minimum width | 59 | 0 | 0 |
 | | | | Non-sufficient metal | 1 | 0 | 0 |
-| | | | `LEF58` rules, counted apart | 0 | 0 | 933 |
+| | | | `LEF58` end of line | 19 | 0 | 0 |
+| | | | End-of-line keep-out | 710 | 0 | 0 |
+| | | | Corner spacing | 41 | 0 | 0 |
+| | | | Rect only | 159 | 0 | 0 |
+| | | | Cut class spacing | 4 | 0 | 0 |
+| ASAP7 fixture, seed 2 | | 1 500 | All 12 kinds | 22 819 | 0 | 0 |
+| ASAP7 fixture, seed 3 | | 1 500 | All kinds but keep-out, with 4 cut class enclosures | 13 277 | 0 | 0 |
+| | | | End-of-line keep-out | 9 823 | 7 | 0 |
+| ASAP7 fixture, seed 4 | | 1 500 | All 12 kinds | 22 495 | 0 | 0 |
+| ASAP7 power grid, `floorplan.pdn`, written to DEF | 138 585 | 0 | | 0 | 0 | 0 |
 | Ibex, ORFS routed, sky130 | 1 589 742 | 0 | Non-sufficient metal | 0 | 0 | 7 |
 | Same, seed 7 | 1 594 742 | 3 000 | Short | 4 813 | 0 | 5 |
 | | | | Cut short | 243 | 0 | 0 |
@@ -125,14 +143,18 @@ Efficiency is CPU over wall times threads; the share is of samples of the runnin
 | | | | Minimum width | 518 | 0 | 1 |
 | | | | Non-sufficient metal | 1 | 0 | 7 |
 
+The 7 ours-only markers of seed 3 lie on `M5` around one via pad, near (3688, 152) DBU, in a dense pile of injected shapes. The reference checker reports them when it sees the same shapes alone: a cut of the DEF that keeps only the wiring within 300 DBU of them gives 292 violations in both checkers, 215 of them keep-out, with all 7 among them. So the reference checker's list for these shapes depends on what else is in the design. The exact cause in its workers is not known. Changing `GCELLGRID` alone does not remove them.
+
 Theirs-only violations come from the reference checker's own windows. Its workers read the shapes in a box 7 GCells wide and bloated, and a shape just outside the box is not in the polygon that the worker merges, which makes false necks and false edges in a band along the box edge. The 7 markers of the clean Ibex all lie in one row at `y` near 237 900 DBU, the edge of the worker box from 241 500 DBU. Evidence: the same DEF with only the `GCELLGRID` lines changed to a step of 7500 keeps our 0 and moves the reference checker's list to 13 other places. Ours has no such band since polygons are built before the windows.
 
 | Design, 8 threads | Ours, extract to check | Reference, check | Load average |
 |---|---|---|---|
-| Ibex | 0.83 to 1.69 s wall, 4.8 to 6.6 s CPU | 4.28 to 6.40 s wall, 25 to 35 s CPU | 19 to 55 |
-| Ibex, 3 000 shapes added | 1.01 s wall, 6.2 s CPU | 6.15 s wall, 32 s CPU | 54 |
+| Ibex | 0.70 s wall, 4.6 s CPU | 3.41 s wall, 20.9 s CPU with the read | 3.3 |
+| Ibex, 3 000 shapes added | 0.76 s wall, 4.9 s CPU | 3.32 s wall, 20.8 s CPU with the read | 3.3 |
+| ASAP7 power grid | 0.083 s wall, 0.51 s CPU | 2.07 s wall, 13.5 s CPU with the read | 1.8 |
+| ASAP7 fixture, seed 3 | 0.020 s wall, 0.11 s CPU | 0.20 s wall, 0.71 s CPU with the read | 3.0 |
 
-Our one-thread run of the same Ibex takes 3.5 to 6.1 s. The reference reads its LEF and DEF in 1 s and ours in 0.5 to 0.9 s, measured apart. Peak resident set of `sc run` with `lib.load`, `io.read_placed_def` and `route.check` on the routed Ibex is 1147 MiB at 1 thread and 1321 MiB at 8 threads; the reference peaks at 2.6 GiB at 8.
+Our one-thread run of the same Ibex takes 3.5 s. The reference reads its LEF and DEF in 1 s and ours in 0.5 to 0.9 s, measured apart. Peak resident set of `sc run` with `lib.load`, `io.read_placed_def` and `route.check` on the routed Ibex is 1147 MiB at 1 thread and 1321 MiB at 8 threads; the reference peaks at 2.6 GiB at 8.
 
 ## Power grid
 
@@ -143,7 +165,7 @@ Our one-thread run of the same Ibex takes 3.5 to 6.1 s. The reference reads its 
 | sky130, ibex.minimal, default plan | 637 491 | 0 | 815 `DRC0008`: 294 `met2`, 380 `met3`, 141 `met4` |
 | ASAP7, 4 500 generated cells, rails on `M1`, straps on `M5` and `M6` | 129 583 | 0 | 4 `DRC0008`: 2 `M4`, 2 `M5` |
 
-The grid is clean under the rules the library holds. Every `DRC0008` under `all` is an I/O pin: 140 by 140 on `met2`, 300 by 300 on `met3` and `met4`, 24 by 24 on `M4` and `M5`, each below the area of its layer. A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003` and 7 `DRC0004`, so the check of the grid does find what is there. ASAP7 stays open for the `LEF58` rules until the library holds them.
+Both grids are clean, ASAP7 with its `LEF58` rules too, and the reference checker agrees on the ASAP7 grid (the gate row above). Every `DRC0008` under `all` is an I/O pin: 140 by 140 on `met2`, 300 by 300 on `met3` and `met4`, 24 by 24 on `M4` and `M5`, each below the area of its layer. A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003`, 7 `DRC0004` and 42 `DRC0014`, so the check of the grid does find what is there. The ASAP7 grid holds few stacks: with rails on `M1` the via rule between `M2` and `M3` does not fit, so 980 of its 1078 crossings get no via (`FLP0042`) and only the 98 between `M5` and `M6` are built. A grid with `M2` follow pins has more to check.
 
 ## What would change this
 

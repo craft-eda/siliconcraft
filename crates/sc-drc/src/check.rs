@@ -39,7 +39,7 @@ impl Mr {
     }
 }
 
-fn grow(r: Rect, d: i64) -> Rect {
+pub(crate) fn grow(r: Rect, d: i64) -> Rect {
     let c = |v: i32, s: i64| {
         i32::try_from((i64::from(v) + s).clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
             .unwrap_or(v)
@@ -57,7 +57,7 @@ fn grow(r: Rect, d: i64) -> Rect {
 }
 
 /// True when `p` lies in `region` (half open).
-fn owns(region: Rect, p: Point) -> bool {
+pub(crate) fn owns(region: Rect, p: Point) -> bool {
     region.contains(p)
 }
 
@@ -70,7 +70,7 @@ fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
 
 /// The generalised intersection of two rectangles: their common part, or the space between
 /// them in a direction where they are apart.
-fn between(a: Rect, b: Rect) -> Rect {
+pub(crate) fn between(a: Rect, b: Rect) -> Rect {
     let span = |a0: i32, a1: i32, b0: i32, b1: i32| {
         let (lo, hi) = (a0.max(b0), a1.min(b1));
         (lo.min(hi), lo.max(hi))
@@ -84,11 +84,11 @@ fn between(a: Rect, b: Rect) -> Rect {
 }
 
 /// True when two rectangles share area.
-fn overlaps(a: Rect, b: Rect) -> bool {
+pub(crate) fn overlaps(a: Rect, b: Rect) -> bool {
     a.lo.x < b.hi.x && b.lo.x < a.hi.x && a.lo.y < b.hi.y && b.lo.y < a.hi.y
 }
 
-fn clip(a: Rect, b: Rect) -> Option<Rect> {
+pub(crate) fn clip(a: Rect, b: Rect) -> Option<Rect> {
     overlaps(a, b).then(|| Rect {
         lo: Point {
             x: a.lo.x.max(b.lo.x),
@@ -101,7 +101,7 @@ fn clip(a: Rect, b: Rect) -> Option<Rect> {
     })
 }
 
-fn pair(owners: (Owner, Owner)) -> [Option<Owner>; 2] {
+pub(crate) fn pair(owners: (Owner, Owner)) -> [Option<Owner>; 2] {
     let (a, b) = if owners.0 <= owners.1 {
         owners
     } else {
@@ -190,14 +190,20 @@ impl Engine {
                 self.shape_rules(poly, out);
             }
         }
-        if !self.tech.eol(l).is_empty() {
+        let t = &self.tech.layers[l];
+        if !t.eol.is_empty()
+            || !t.lef58_eol.is_empty()
+            || !t.eol_keepout.is_empty()
+            || !t.corner_spacing.is_empty()
+        {
             for (p, li, k) in self.edges_in(layer, region) {
                 let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
                 if owns(region, e.ends().0) {
-                    self.eol(layer, p, e, out);
+                    self.edge_rules(layer, (p, li, k), out);
                 }
             }
         }
+        self.minimum_cut(layer, region, out);
     }
 
     /// The fixed area of `owner` on `layer` inside `r`: the union of its shapes outside the
@@ -440,88 +446,13 @@ impl Engine {
                 }
             }
         }
+        self.rect_only(p, out);
     }
 
-    /// End-of-line spacing of edge `e` of polygon `p`.
-    fn eol(&self, layer: u16, p: u32, e: Edge, out: &mut Vec<Violation>) {
-        let l = layer as usize;
-        let poly = &self.polys[p as usize];
-        if !e.convex_a || !e.convex_b {
-            return;
-        }
-        let (lo, hi) = e.ends();
-        for r in self.tech.eol(l) {
-            if e.len() >= i64::from(r.width) {
-                continue;
-            }
-            let (sp, wi) = (i64::from(r.space), i64::from(r.within));
-            // The box in front of the line end: (along lo, along hi, out near, out far) in the
-            // frame of the edge, and the outward sign.
-            let horizontal = matches!(e.dir, Dir::E | Dir::W);
-            let (a0, a1, base, sign) = if horizontal {
-                (
-                    i64::from(lo.x),
-                    i64::from(hi.x),
-                    i64::from(lo.y),
-                    if e.dir == Dir::W { 1 } else { -1 },
-                )
-            } else {
-                (
-                    i64::from(lo.y),
-                    i64::from(hi.y),
-                    i64::from(lo.x),
-                    if e.dir == Dir::N { 1 } else { -1 },
-                )
-            };
-            let to_rect = |s0: i64, s1: i64, o0: i64, o1: i64| {
-                let c =
-                    |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
-                let (o0, o1) = (o0.min(o1), o0.max(o1));
-                if horizontal {
-                    Rect {
-                        lo: Point { x: c(s0), y: c(o0) },
-                        hi: Point { x: c(s1), y: c(o1) },
-                    }
-                } else {
-                    Rect {
-                        lo: Point { x: c(o0), y: c(s0) },
-                        hi: Point { x: c(o1), y: c(s1) },
-                    }
-                }
-            };
-            let front = to_rect(a0 - wi, a1 + wi, base, base + sign * sp);
-            if let Some((ps, pw, two)) = r.parallel {
-                let (ps, pw) = (i64::from(ps), i64::from(pw));
-                let side = |s0: i64, s1: i64| {
-                    let q = to_rect(s0, s1, base - sign * pw, base);
-                    self.mrs(layer, q)
-                        .iter()
-                        .any(|m| m.poly != p && overlaps(m.piece.rect, q))
-                };
-                let left = side(a0 - ps, a0);
-                let right = side(a1, a1 + ps);
-                if !(if two { left && right } else { left || right }) {
-                    continue;
-                }
-            }
-            for m in self.mrs(layer, front) {
-                if m.poly == p || !overlaps(m.piece.rect, front) {
-                    continue;
-                }
-                if e.fixed && m.piece.fixed {
-                    continue;
-                }
-                let edge = Rect { lo, hi };
-                out.push(Violation {
-                    layer,
-                    rect: between(edge, m.piece.rect),
-                    rule: Rule::EolSpacing,
-                    owners: pair((poly.owner, m.owner)),
-                });
-            }
-        }
-    }
-
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the pair rules and the enclosures in order"
+    )]
     fn check_cut(&self, layer: u16, region: Rect, out: &mut Vec<Violation>) {
         let l = layer as usize;
         let halo = i64::from(self.tech.halo(l));
@@ -575,7 +506,22 @@ impl Engine {
                     });
                 }
             }
+            if self.cut_tables(l, ra, rb, same) {
+                out.push(Violation {
+                    layer,
+                    rect: marker,
+                    rule: Rule::CutClassSpacing,
+                    owners: pair((a.owner, b.owner)),
+                });
+            }
         });
+        if !self.tech.layers[l].cut_enclosure.is_empty() {
+            for c in cuts.iter().filter(|c| !c.piece.fixed) {
+                if owns(region, c.piece.rect.lo) {
+                    self.cut_enclosure(layer, c.piece.rect, c.owner, out);
+                }
+            }
+        }
         let (below, above) = self.tech.cut_neighbours(l);
         for (side, nb) in [(Side::Below, below), (Side::Above, above)] {
             let Some(nb) = nb else { continue };

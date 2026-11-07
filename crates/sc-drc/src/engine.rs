@@ -424,7 +424,7 @@ impl Engine {
             .reduce(|a, b| a.union(&b))
             .unwrap_or_default();
         let items = Self::items_of(&shapes, &polys)?;
-        let index = Index::build(items, area, i64::from(tech.max_halo()).max(1) * 2)?;
+        let index = Index::build(items, area, &tech.bin_floors())?;
         let n = shapes.len();
         Ok((
             Engine {
@@ -581,7 +581,7 @@ impl Engine {
             .reduce(|a, b| a.union(&b))
             .unwrap_or_default();
         self.area = area;
-        self.index = Index::build(items, area, i64::from(self.tech.max_halo()).max(1) * 2)?;
+        self.index = Index::build(items, area, &self.tech.bin_floors())?;
         Ok(())
     }
 

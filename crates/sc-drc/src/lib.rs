@@ -10,7 +10,8 @@
 //!   boundary loops and holes.
 //! - [`engine`]: [`Engine`], the polygons and the region index, built in parallel and changed
 //!   by edits.
-//! - [`check`]: the checks of a region ([`Engine::check_region`]).
+//! - [`check`]: the checks of a region ([`Engine::check_region`]); [`lef58`]: those of the
+//!   `LEF58_*` property rules and `MINIMUMCUT`.
 //! - [`partition`]: the windows of a full check, sized by cost.
 //! - [`violation`]: [`Violation`] and [`Rule`], one diagnostic code per rule kind.
 //! - [`codes`]: the diagnostic codes (`DRC`).
@@ -31,6 +32,7 @@ pub mod codes;
 pub mod engine;
 pub mod extract;
 pub mod index;
+pub mod lef58;
 pub mod partition;
 pub mod poly;
 pub mod rules;

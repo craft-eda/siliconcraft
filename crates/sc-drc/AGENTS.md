@@ -2,17 +2,17 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the rules per layer and the rule queries (`rules.rs`: `Tech`, extension point E7), the shapes with owner and class and the scope of a check (`shape.rs`), the shapes of a design (`extract.rs`), the exact union of touching rectangles (`poly.rs`), the polygons, the region index and edits (`engine.rs`, `index.rs`), the checks of a region (`check.rs`), the windows of a full check (`partition.rs`), the violations (`violation.rs`) and the codes (`codes.rs`). The command `route.check` is in `sc-app`; `cargo xtask bench drc-compare` compares it with the reference checker.
+Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the rules per layer and the rule queries (`rules.rs`: `Tech`, extension point E7), the shapes with owner and class and the scope of a check (`shape.rs`), the shapes of a design (`extract.rs`), the exact union of touching rectangles (`poly.rs`), the polygons, the region index and edits (`engine.rs`, `index.rs`), the checks of a region (`check.rs`, `lef58.rs`), the windows of a full check (`partition.rs`), the violations (`violation.rs`) and the codes (`codes.rs`). The command `route.check` is in `sc-app`; `cargo xtask bench drc-compare` compares it with the reference checker.
 
 - Depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`. No engine, no timer, no floorplan: supply connections come in as a function of the caller.
-- Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0012` one code per rule kind, `DRC0090` the report note, `DRC0101` to `DRC0105` the rules and shapes read.
+- Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0019` one code per rule kind, `DRC0090` the report note, `DRC0101` to `DRC0105` the rules and shapes read.
 - Design page: `design/routing/rule-checker.md`.
 - Test: `nix develop -c cargo nextest run -p sc-drc`.
 
 ## Invariants
 
 - There is one implementation of every rule. The router reads `Tech` queries and `Engine::check_region`; it never copies a rule.
-- A new rule adds a field to `LayerTech`, fills it in `Tech::new`, adds its check in `check.rs`, a `Rule` and a code, and a hand-made layout with its fixed version in `tests/it/rules.rs` that asserts the rectangle. A stored rule without a check gives `DRC0101`.
+- A new rule adds a field to `LayerTech`, fills it in `Tech::new`, adds its check in `check.rs` or `lef58.rs`, a `Rule` and a code, and a hand-made layout with its fixed version in `tests/it/rules.rs` (a clause of a `LEF58` rule: `tests/it/lef58.rs`) that asserts the rectangle. A stored rule without a check gives `DRC0101`.
 - Every violation has one owning point (see `check.rs`), so regions that tile the layout report it once, whatever the windows. The list does not depend on the threads or the windows (`the_check_is_the_same_at_any_thread_count_and_window_set`).
 - Work is split by cost: windows by `partition.rs`, polygon tasks by shape count (`balanced`), never by count of runs or by area. The serial parts are named in the module docs; a new one that grows with the design is a bug.
 - An edit rebuilds the polygons it touches and no others; `an_edit_and_a_region_check_equal_a_new_build` compares it with a new build.

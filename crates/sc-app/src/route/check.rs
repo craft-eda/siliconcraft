@@ -118,7 +118,7 @@ impl Command<Ctx> for RouteCheckCmd {
         )
         .with_outputs(&["violations_out"])
         .with_description(
-            "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`) and non-sufficient metal overlap (`DRC0012`). The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
+            "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`), non-sufficient metal overlap (`DRC0012`), `LEF58` end-of-line spacing (`DRC0013`), end-of-line keep-out (`DRC0014`), corner spacing (`DRC0015`), rect only (`DRC0016`), cut class spacing (`DRC0017`) and enclosure (`DRC0018`) and minimum cut (`DRC0019`). The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
             `scope` decides which shapes are the check's own: `routed` (regular wiring, the scope of the reference checker), `wiring` (regular and special wiring) or `all`. A pair of two shapes outside the scope is not checked, and a shape rule needs a part of the polygon in the scope. Stored rules that are not checked are notes (`DRC0101`).\n\n\
             `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. It changes nothing.",
         )
@@ -143,7 +143,8 @@ params = { require = "report", scope = "routed" }
         .with_see_also(&["floorplan.pdn_check"])
         .with_diagnostics(&[
             "DRC0001", "DRC0002", "DRC0003", "DRC0004", "DRC0005", "DRC0006", "DRC0007",
-            "DRC0008", "DRC0009", "DRC0010", "DRC0011", "DRC0012", "DRC0090", "DRC0101", "DRC0102",
+            "DRC0008", "DRC0009", "DRC0010", "DRC0011", "DRC0012", "DRC0013", "DRC0014", "DRC0015",
+            "DRC0016", "DRC0017", "DRC0018", "DRC0019", "DRC0090", "DRC0101", "DRC0102",
             "DRC0103", "DRC0104", "DRC0105", "IO0002", "KRN0002", "KRN0003",
         ])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])

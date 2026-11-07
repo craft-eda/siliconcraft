@@ -1,15 +1,17 @@
 //! A region index over the items of the check (shapes, maximal rectangles, boundary edges),
 //! per layer.
 //!
-//! A uniform bin grid over the area of the layout, stored as a sorted list of (layer, bin row,
-//! bin column, item) keys, one per bin an item touches: memory grows with the items and the
-//! bins they touch, not with the area, and a query is one binary search per bin row. The list
+//! One uniform bin grid per layer over the area of the layout, stored as a sorted list of
+//! (layer, bin row, bin column, item) keys, one per bin an item touches: memory grows with the
+//! items and the bins they touch, not with the area, and a query is one binary search per bin
+//! row. The list
 //! is built in parallel (keys per chunk of items, then the stable parallel sort), so it is the
 //! same at any thread count. Items added after the build (edits) are kept in a short list that
 //! every query scans; [`crate::Engine::compact`] folds them in.
 //!
-//! The bin side is a speed choice with no effect on a result: about eight items per bin, and
-//! at least the largest rule distance.
+//! The bin side of a layer is a speed choice with no effect on a result: about eight items of
+//! the layer per bin, and at least the rule distance of the layer. A common side would put the
+//! dense lower layers in bins as wide as the rules of the top layers.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
@@ -40,13 +42,19 @@ pub struct Item {
 /// The items per task of the build.
 const GRAIN: usize = 1 << 14;
 
+/// The bins of one layer.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    bin: i64,
+    cols: i64,
+    rows: i64,
+}
+
 /// The index.
 #[derive(Clone, Debug, Default)]
 pub struct Index {
     origin: Point,
-    bin: i64,
-    cols: i64,
-    rows: i64,
+    grids: Vec<Grid>,
     keys: Vec<(u64, u32)>,
     items: Vec<Item>,
     extra: Vec<Item>,
@@ -59,7 +67,8 @@ pub fn meets(a: Rect, b: Rect) -> bool {
 }
 
 impl Index {
-    /// An index of `items` over `area`; `min_bin` is the smallest bin side.
+    /// An index of `items` over `area`; `min_bin` is the smallest bin side per layer (a layer
+    /// past its end takes 1).
     ///
     /// # Errors
     /// The first error of a task (none today).
@@ -69,19 +78,12 @@ impl Index {
         clippy::cast_precision_loss,
         reason = "bin counts are bounded below 2^20 per axis"
     )]
-    pub fn build(items: Vec<Item>, area: Rect, min_bin: i64) -> Result<Index, Diagnostic> {
+    pub fn build(items: Vec<Item>, area: Rect, min_bin: &[i64]) -> Result<Index, Diagnostic> {
         let w = area.width().max(1);
         let h = area.height().max(1);
-        let target = ((w as f64 * h as f64) / (items.len().max(1) as f64 / 8.0)).sqrt();
-        let mut bin = (target as i64).max(min_bin).max(1);
-        while (w / bin + 1) > (1 << 20) || (h / bin + 1) > (1 << 20) {
-            bin *= 2;
-        }
         let mut ix = Index {
             origin: area.lo,
-            bin,
-            cols: w / bin + 1,
-            rows: h / bin + 1,
+            grids: Vec::new(),
             keys: Vec::new(),
             items,
             extra: Vec::new(),
@@ -90,14 +92,48 @@ impl Index {
             .step_by(GRAIN)
             .map(|s| (s, (s + GRAIN).min(ix.items.len())))
             .collect();
+        let counts = try_map(&chunks, |_, &(s, e)| {
+            let mut n = vec![0u64; min_bin.len()];
+            for it in &ix.items[s..e] {
+                let l = usize::from(it.layer);
+                if l >= n.len() {
+                    n.resize(l + 1, 0);
+                }
+                n[l] += 1;
+            }
+            Ok(n)
+        })?;
+        let layers = counts
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(min_bin.len());
+        ix.grids = (0..layers)
+            .map(|l| {
+                let n: u64 = counts.iter().map(|c| c.get(l).map_or(0, |x| *x)).sum();
+                let target = ((w as f64 * h as f64) / (n.max(1) as f64 / 8.0)).sqrt();
+                let floor = min_bin.get(l).copied().unwrap_or(1).max(1);
+                let mut bin = (target as i64).max(floor);
+                while (w / bin + 1) > (1 << 20) || (h / bin + 1) > (1 << 20) {
+                    bin *= 2;
+                }
+                Grid {
+                    bin,
+                    cols: w / bin + 1,
+                    rows: h / bin + 1,
+                }
+            })
+            .collect();
         let parts = try_map(&chunks, |_, &(s, e)| {
             let mut v = Vec::new();
             for i in s..e {
                 let it = ix.items[i];
-                let (c0, c1, r0, r1) = ix.span(it.rect);
-                for r in r0..=r1 {
-                    for c in c0..=c1 {
-                        v.push((Self::key(it.layer, r, c), i as u32));
+                if let Some((c0, c1, r0, r1)) = ix.span(it.layer, it.rect) {
+                    for r in r0..=r1 {
+                        for c in c0..=c1 {
+                            v.push((Self::key(it.layer, r, c), i as u32));
+                        }
                     }
                 }
             }
@@ -114,12 +150,12 @@ impl Index {
         (u64::from(layer) << 40) | ((r as u64) << 20) | c as u64
     }
 
-    fn span(&self, r: Rect) -> (i64, i64, i64, i64) {
-        let cx =
-            |x: i32| ((i64::from(x) - i64::from(self.origin.x)) / self.bin).clamp(0, self.cols - 1);
-        let cy =
-            |y: i32| ((i64::from(y) - i64::from(self.origin.y)) / self.bin).clamp(0, self.rows - 1);
-        (cx(r.lo.x), cx(r.hi.x), cy(r.lo.y), cy(r.hi.y))
+    /// The bins of `r` on `layer`; none for a layer without a grid, which has no built items.
+    fn span(&self, layer: u16, r: Rect) -> Option<(i64, i64, i64, i64)> {
+        let g = self.grids.get(usize::from(layer))?;
+        let cx = |x: i32| ((i64::from(x) - i64::from(self.origin.x)) / g.bin).clamp(0, g.cols - 1);
+        let cy = |y: i32| ((i64::from(y) - i64::from(self.origin.y)) / g.bin).clamp(0, g.rows - 1);
+        Some((cx(r.lo.x), cx(r.hi.x), cy(r.lo.y), cy(r.hi.y)))
     }
 
     /// Adds an item after the build.
@@ -131,8 +167,7 @@ impl Index {
     #[must_use]
     pub fn query(&self, layer: u16, q: Rect) -> Vec<Item> {
         let mut ids: Vec<u32> = Vec::new();
-        if !self.keys.is_empty() {
-            let (c0, c1, r0, r1) = self.span(q);
+        if let Some((c0, c1, r0, r1)) = self.span(layer, q) {
             for r in r0..=r1 {
                 let (a, b) = (Self::key(layer, r, c0), Self::key(layer, r, c1));
                 let s = self.keys.partition_point(|k| k.0 < a);

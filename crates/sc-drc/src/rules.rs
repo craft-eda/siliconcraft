@@ -17,11 +17,15 @@
 //! - Cut `SPACING s [CENTERTOCENTER] [SAMENET]` (p108).
 //! - `ENCLOSURE [ABOVE|BELOW] o1 o2 [WIDTH w]` (p103).
 //! - `AREA`, `MINENCLOSEDAREA`, `MINSTEP l [MAXEDGES n]` (p318, p323, p325).
+//! - The `LEF58_*` property rules (LEF/DEF 5.8): their types live in the library and the clauses
+//!   the checker reads are listed in `Tech::new`; another clause gives the note.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
-    CutSpacing, EnclosureSide, Layer, LayerKind, LayerRules, RangeThen, SpacingRule, SpacingTable,
+    CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind, CutSpacing,
+    CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind, LayerRules,
+    MinimumCut, RangeThen, SpacingRule, SpacingTable,
 };
 
 use crate::codes::RULE_NOT_CHECKED;
@@ -75,6 +79,25 @@ pub struct Eol {
     pub within: Dbu,
     /// The `PARALLELEDGE` clause: spacing, distance and `TWOEDGES`.
     pub parallel: Option<(Dbu, Dbu, bool)>,
+    /// True for a `LEF58_SPACING` rule.
+    pub lef58: bool,
+    /// `WRONGDIRSPACING`.
+    pub wrong_dir_space: Option<Dbu>,
+    /// `ENDPRLSPACING`: spacing and run length.
+    pub end_prl: Option<(Dbu, Dbu)>,
+    /// `ENDTOEND`.
+    pub end_to_end: Option<EndToEnd>,
+    /// `MAXLENGTH` or `MINLENGTH`: length, true for the first, and `TWOSIDES`.
+    pub length: Option<(Dbu, bool, bool)>,
+}
+
+/// `ENDTOEND` of an end-of-line rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndToEnd {
+    /// The spacing between two line ends.
+    pub space: Dbu,
+    /// `EXTENSION`.
+    pub extension: Option<Dbu>,
 }
 
 /// A `MINSTEP` rule without a corner kind or a length sum.
@@ -134,7 +157,7 @@ impl Enclosure {
 }
 
 /// The rules of one layer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayerTech {
     /// The layer name.
     pub name: String,
@@ -162,10 +185,28 @@ pub struct LayerTech {
     pub cut: Vec<CutRule>,
     /// The `ENCLOSURE` rules of a cut layer.
     pub enclosure: Vec<Enclosure>,
+    /// True for a horizontal preferred direction.
+    pub horizontal: bool,
+    /// The `LEF58_SPACING` end-of-line rules this checker checks.
+    pub lef58_eol: Vec<Eol>,
+    /// The `LEF58_EOLKEEPOUT` rules.
+    pub eol_keepout: Vec<EolKeepOut>,
+    /// The `LEF58_CORNERSPACING` rules, the convex ones.
+    pub corner_spacing: Vec<CornerSpacing>,
+    /// `LEF58_RECTONLY`.
+    pub rect_only: bool,
+    /// The `MINIMUMCUT` rules.
+    pub minimum_cut: Vec<MinimumCut>,
+    /// The `LEF58_CUTCLASS` classes.
+    pub cut_classes: Vec<CutClass>,
+    /// The `LEF58_SPACINGTABLE` tables this checker checks.
+    pub cut_tables: Vec<CutSpacingTable>,
+    /// The `LEF58_ENCLOSURE` rules this checker checks.
+    pub cut_enclosure: Vec<CutEnclosure>,
 }
 
 /// The rules of a technology.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tech {
     /// The manufacturing grid in DBU; 0 or 1 for none.
     pub grid: Dbu,
@@ -225,7 +266,107 @@ impl Tech {
                 min_enclosed_area: Vec::new(),
                 cut: Vec::new(),
                 enclosure: Vec::new(),
+                horizontal: l.direction == Some(Direction::Horizontal),
+                lef58_eol: Vec::new(),
+                eol_keepout: r.eol_keepout.clone(),
+                corner_spacing: Vec::new(),
+                rect_only: routing && r.rect_only.is_some(),
+                minimum_cut: r.minimum_cut.clone(),
+                cut_classes: r.cut_classes.clone(),
+                cut_tables: Vec::new(),
+                cut_enclosure: Vec::new(),
             };
+            for e in &r.eol_spacing {
+                let par = e.parallel_edge.as_ref();
+                let plain_par = par.is_none_or(|p| {
+                    !p.subtract_eol_width
+                        && p.prl.is_none()
+                        && p.min_length.is_none()
+                        && !p.same_metal
+                        && !p.non_eol_corner_only
+                        && !p.parallel_same_mask
+                });
+                let plain_end = e.end_to_end.as_ref().is_none_or(|t| {
+                    t.cut_space.is_none()
+                        && t.other_end_width.is_none()
+                        && t.extension.as_ref().is_none_or(|x| x.1.is_none())
+                });
+                if e.exact_width
+                    || e.opposite_width.is_some()
+                    || e.wrong_dir_within.is_some()
+                    || e.same_mask
+                    || e.enclose_cut.is_some()
+                    || !plain_par
+                    || !plain_end
+                {
+                    skip("LEF58_SPACING ENDOFLINE clause");
+                    continue;
+                }
+                t.lef58_eol.push(Eol {
+                    space: e.space,
+                    width: e.eol_width,
+                    within: e.within,
+                    parallel: par.map(|p| (p.space, p.within, p.two_edges)),
+                    lef58: true,
+                    wrong_dir_space: e.wrong_dir_space,
+                    end_prl: e.end_prl,
+                    end_to_end: e.end_to_end.as_ref().map(|x| EndToEnd {
+                        space: x.space,
+                        extension: x.extension.as_ref().map(|y| y.0),
+                    }),
+                    length: e.length.as_ref().map(|x| match x {
+                        EolLength::Max(v) => (*v, true, false),
+                        EolLength::Min { length, two_sides } => (*length, false, *two_sides),
+                    }),
+                });
+            }
+            for c in &r.corner_spacing {
+                let plain = match &c.corner {
+                    CornerKind::Convex { same_mask, .. } => !*same_mask,
+                    CornerKind::Concave { .. } => false,
+                };
+                if plain && c.except_same.is_none() {
+                    t.corner_spacing.push(c.clone());
+                } else {
+                    skip("LEF58_CORNERSPACING clause");
+                }
+            }
+            for c in &r.cut_spacing_tables {
+                if c.layer.is_some()
+                    || c.center_and_edge.is_some()
+                    || c.same == Some(CutSameKind::Via)
+                {
+                    skip("LEF58_SPACINGTABLE clause");
+                } else {
+                    t.cut_tables.push(c.clone());
+                }
+            }
+            for c in &r.cut_enclosure {
+                match (&c.kind, c.cut_class, &c.width) {
+                    (CutEnclosureKind::Eol { .. }, _, _) | (_, None, _) => {
+                        skip("LEF58_ENCLOSURE EOL or without a class");
+                    }
+                    (_, _, Some(w)) if w.except_extra_cut.is_some() => {
+                        skip("LEF58_ENCLOSURE EXCEPTEXTRACUT");
+                    }
+                    _ => t.cut_enclosure.push(c.clone()),
+                }
+            }
+            if !r.width_tables.is_empty() {
+                skip("LEF58_WIDTHTABLE");
+            }
+            if r.right_way_on_grid_only.is_some() {
+                skip("LEF58_RIGHTWAYONGRIDONLY");
+            }
+            if r.pitch.is_some() {
+                skip("LEF58_PITCH");
+            }
+            if !r.min_size.is_empty() {
+                skip("MINSIZE");
+            }
+            if !r.antenna.is_empty() {
+                skip("antenna");
+            }
             if routing {
                 let w = (l.width > 0).then_some(l.width);
                 t.min_width = match (w, r.min_width) {
@@ -257,6 +398,11 @@ impl Tech {
                         width: *width,
                         within: *within,
                         parallel: parallel.as_ref().map(|p| (p.space, p.within, p.two_edges)),
+                        lef58: false,
+                        wrong_dir_space: None,
+                        end_prl: None,
+                        end_to_end: None,
+                        length: None,
                     }),
                     SpacingRule::Cut {
                         center_to_center,
@@ -310,7 +456,8 @@ impl Tech {
                 }
             }
             for m in &r.min_step {
-                if m.kind.is_none() && m.length_sum.is_none() && routing {
+                let steps = matches!(m.kind, None | Some(sc_db::library::MinStepKind::Step));
+                if steps && m.length_sum.is_none() && routing {
                     t.min_step.push(MinStep {
                         length: m.length,
                         max_edges: m.max_edges,
@@ -433,6 +580,26 @@ impl Tech {
         self.layers.get(l).map_or(&[], |t| t.eol.as_slice())
     }
 
+    /// The `LEF58_SPACING` end-of-line rules of layer `l`.
+    #[must_use]
+    pub fn lef58_eol(&self, l: usize) -> &[Eol] {
+        self.layers.get(l).map_or(&[], |t| t.lef58_eol.as_slice())
+    }
+
+    /// The end-of-line keep-out rules of layer `l`.
+    #[must_use]
+    pub fn eol_keepout(&self, l: usize) -> &[EolKeepOut] {
+        self.layers.get(l).map_or(&[], |t| t.eol_keepout.as_slice())
+    }
+
+    /// The corner spacing rules of layer `l`.
+    #[must_use]
+    pub fn corner_spacing(&self, l: usize) -> &[CornerSpacing] {
+        self.layers
+            .get(l)
+            .map_or(&[], |t| t.corner_spacing.as_slice())
+    }
+
     /// The cut spacing rules of cut layer `l` that apply between two cuts: of one owner
     /// (`same`) or of two. A rule without `SAMENET` applies to cuts of one owner only when the
     /// layer has no `SAMENET` rule.
@@ -478,6 +645,14 @@ impl Tech {
         set.is_empty() || set.iter().any(|e| e.holds(cut, metal))
     }
 
+    /// The smallest bin side of the region index per layer: the halo of the layer.
+    #[must_use]
+    pub fn bin_floors(&self) -> Vec<i64> {
+        (0..self.layers.len())
+            .map(|l| i64::from(self.halo(l)).max(1))
+            .collect()
+    }
+
     /// The largest distance at which a rule of layer `l` relates two shapes: the halo a
     /// window needs around it.
     #[must_use]
@@ -486,13 +661,35 @@ impl Tech {
             return 0;
         };
         let mut h = self.max_spacing(l);
-        for e in &t.eol {
+        for e in t.eol.iter().chain(&t.lef58_eol) {
             let par = e.parallel.map_or(0, |(s, w, _)| s.max(w));
-            h = h.max(
-                e.space
-                    .saturating_add(e.within)
-                    .max(par.saturating_add(e.space)),
+            let near = e
+                .space
+                .max(e.wrong_dir_space.unwrap_or(0))
+                .max(e.end_prl.map_or(0, |x| x.0))
+                .max(e.end_to_end.map_or(0, |x| x.space));
+            let beside = e.within.max(
+                e.end_to_end
+                    .and_then(|x| x.extension)
+                    .unwrap_or(0)
+                    .saturating_mul(2),
             );
+            h = h.max(near.saturating_add(beside).max(par.saturating_add(beside)));
+        }
+        for e in &t.eol_keepout {
+            h = h.max(e.forward).max(e.backward).max(e.side);
+        }
+        for c in &t.corner_spacing {
+            h = h.max(c.rows.last().map_or(0, |x| x.spacing));
+        }
+        for m in &t.minimum_cut {
+            h = h.max(m.length.map_or(0, |x| x.1));
+        }
+        for c in &t.cut_tables {
+            h = h.max(c.default.unwrap_or(0));
+            for e in &c.entries {
+                h = h.max(e.spacing1.unwrap_or(0)).max(e.spacing2.unwrap_or(0));
+            }
         }
         for c in &t.cut {
             h = h.max(c.min);

@@ -1290,7 +1290,7 @@ need = "Spacing, width, via, cut rules"
 reference = "drt (internal DRC engine)"
 status = "in-progress"
 issues = [82, 35]
-note = "`route.check` (sc-drc): shorts, width, spacing by width and run length, end of line, cut spacing, enclosure, area, enclosed area, step, grid and non-sufficient metal, full and by region after edits, with the rule queries of the router; same list as the reference checker on routed sky130 and ASAP7 designs for these rules; the `LEF58` rules are not in the library"
+note = "`route.check` (sc-drc): shorts, width, spacing by width and run length, end of line, cut spacing, enclosure, area, enclosed area, step, grid, non-sufficient metal, `LEF58` end of line, end-of-line keep-out, corner spacing, rect only, cut class spacing and enclosure and minimum cut, full and by region after edits, with the rule queries of the router; same list as the reference checker on routed sky130 and ASAP7 designs for these rules; a stored rule without a check gives a note"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

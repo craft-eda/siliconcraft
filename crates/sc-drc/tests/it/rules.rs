@@ -1,8 +1,10 @@
 //! One hand-made layout per rule kind with a violation, and its fixed version.
 
 use sc_db::library::{
-    CutSpacing, Enclosure, EnclosureSide, MinEnclosedArea, MinStep, ParallelEdge, RangeThen,
-    Spacing, SpacingRule, SpacingTable,
+    CornerKind, CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEnclosure,
+    CutEnclosureKind, CutSpacing, CutSpacingTable, CutTableEntry, Enclosure, EnclosureSide,
+    EolEndToEnd, EolKeepOut, EolSpacing, MinEnclosedArea, MinStep, MinimumCut, ParallelEdge,
+    RangeThen, RectOnly, Spacing, SpacingRule, SpacingTable,
 };
 use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Rule, Scope, Shape};
@@ -474,5 +476,214 @@ fn a_corner_off_the_grid() {
         [(Rule::OffGrid, M1, rect(0, 0, 1003, 100))]
     );
     let fixed = [wire(M1, 1, 0, 0, 1005, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn lef58_end_of_line_spacing_and_end_to_end() {
+    let t = tech(0, |r| {
+        r[0].eol_spacing.push(EolSpacing {
+            space: 100,
+            eol_width: 120,
+            exact_width: false,
+            wrong_dir_space: None,
+            opposite_width: None,
+            within: 50,
+            wrong_dir_within: None,
+            same_mask: false,
+            end_prl: None,
+            end_to_end: Some(EolEndToEnd {
+                space: 150,
+                cut_space: None,
+                extension: None,
+                other_end_width: None,
+            }),
+            length: None,
+            parallel_edge: None,
+            enclose_cut: None,
+        });
+    });
+    // A wide neighbour: 100 is enough, 90 is not.
+    let near = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, -100, 1090, 300, 1400),
+    ];
+    assert_eq!(
+        check(&t, &near),
+        [(Rule::Lef58Eol, M1, rect(0, 1000, 100, 1090))]
+    );
+    let far = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, -100, 1100, 300, 1400),
+    ];
+    assert_eq!(check(&t, &far), []);
+    // Two line ends need the end-to-end 150.
+    let ends = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1120, 100, 2000),
+    ];
+    assert_eq!(
+        check(&t, &ends),
+        [(Rule::Lef58Eol, M1, rect(0, 1000, 100, 1120))]
+    );
+    let apart = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1150, 100, 2000),
+    ];
+    assert_eq!(check(&t, &apart), []);
+}
+
+#[test]
+fn metal_in_the_keep_out_of_a_line_end() {
+    let t = tech(0, |r| {
+        r[0].eol_keepout.push(EolKeepOut {
+            eol_width: 120,
+            backward: 0,
+            side: 0,
+            forward: 200,
+            except_within: None,
+            corner_only: false,
+        });
+    });
+    let bad = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1150, 500, 1400),
+    ];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::EolKeepOut, M1, rect(0, 1000, 100, 1150))]
+    );
+    let fixed = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1200, 500, 1400),
+    ];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn convex_corners_too_close_along_the_diagonal() {
+    let t = tech(0, |r| {
+        r[0].corner_spacing.push(CornerSpacing {
+            corner: CornerKind::Convex {
+                same_mask: false,
+                only: None,
+                except_eol: None,
+            },
+            except_same: None,
+            rows: vec![CornerSpacingRow {
+                width: 0,
+                spacing: 200,
+                spacing2: None,
+            }],
+        });
+    });
+    let bad = [wire(M1, 1, 0, 0, 300, 300), wire(M1, 2, 350, 400, 700, 700)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::CornerSpacing, M1, rect(300, 300, 350, 400))]
+    );
+    let fixed = [wire(M1, 1, 0, 0, 300, 300), wire(M1, 2, 350, 500, 700, 800)];
+    assert_eq!(check(&t, &fixed), []);
+    // Side by side is the matter of the spacing rule.
+    let side = [wire(M1, 1, 0, 0, 300, 300), wire(M1, 2, 350, 100, 700, 200)];
+    assert_eq!(check(&t, &side), []);
+}
+
+#[test]
+fn a_concave_corner_on_a_rectangles_only_layer() {
+    let t = tech(0, |r| {
+        r[0].rect_only = Some(RectOnly {
+            except_non_core_pins: false,
+        });
+    });
+    let bad = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 1, 0, 100, 100, 1000)];
+    assert_eq!(
+        check(&t, &bad),
+        [
+            (Rule::RectOnly, M1, rect(0, 0, 100, 200)),
+            (Rule::RectOnly, M1, rect(0, 0, 200, 100))
+        ]
+    );
+    assert_eq!(check(&t, &[wire(M1, 1, 0, 0, 1000, 100)]), []);
+}
+
+fn classes(r: &mut sc_db::library::LayerRules, default: i32) {
+    r.cut_classes = vec![CutClass {
+        name: "a".to_owned(),
+        width: 100,
+        length: None,
+        cuts: None,
+    }];
+    let c = CutClassRef {
+        class: 0,
+        edge: None,
+    };
+    r.cut_spacing_tables.push(CutSpacingTable {
+        default: Some(default),
+        same: None,
+        layer: None,
+        center_to_center: Vec::new(),
+        center_and_edge: None,
+        prl: None,
+        cols: vec![c],
+        rows: vec![c],
+        entries: vec![CutTableEntry {
+            spacing1: None,
+            spacing2: None,
+        }],
+    });
+}
+
+#[test]
+fn cuts_closer_than_the_table_of_their_class() {
+    let t = tech(0, |r| classes(&mut r[1], 150));
+    let bad = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 200, 0, 300, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::CutClassSpacing, V1, rect(100, 0, 200, 100))]
+    );
+    let fixed = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 250, 0, 350, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_cut_without_the_overhang_of_its_class() {
+    let t = tech(0, |r| {
+        classes(&mut r[1], 0);
+        r[1].cut_enclosure.push(CutEnclosure {
+            cut_class: Some(0),
+            side: Some(EnclosureSide::Above),
+            kind: CutEnclosureKind::EndSide { end: 50, side: 0 },
+            width: None,
+        });
+    });
+    let cut = wire(V1, 1, 0, 0, 100, 100);
+    let bad = [cut, wire(M2, 1, -50, 0, 150, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::CutClassEnclosure, M2, rect(0, 0, 100, 100))]
+    );
+    let fixed = [cut, wire(M2, 1, 0, -50, 100, 150)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_via_on_wide_metal_under_a_minimum_cut_rule() {
+    let t = tech(0, |r| {
+        r[2].minimum_cut.push(MinimumCut {
+            cuts: 2,
+            width: 300,
+            within: None,
+            from: None,
+            length: None,
+        });
+    });
+    let cut = wire(V1, 1, 0, 0, 100, 100);
+    let bad = [cut, wire(M2, 1, -100, -100, 300, 300)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MinimumCut, M2, rect(0, 0, 100, 100))]
+    );
+    let fixed = [cut, wire(M2, 1, 0, -100, 100, 300)];
     assert_eq!(check(&t, &fixed), []);
 }

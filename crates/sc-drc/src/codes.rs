@@ -27,6 +27,20 @@ pub const MIN_STEP: Code = Code::error("DRC0010");
 pub const OFF_GRID: Code = Code::error("DRC0011");
 /// Two rectangles of one polygon that overlap too little.
 pub const NS_METAL: Code = Code::error("DRC0012");
+/// Metal in front of a line end, by the `LEF58_SPACING` rule.
+pub const LEF58_EOL: Code = Code::error("DRC0013");
+/// Metal in the keep-out region of a line end.
+pub const EOL_KEEPOUT: Code = Code::error("DRC0014");
+/// A corner too close to a corner of other metal.
+pub const CORNER_SPACING: Code = Code::error("DRC0015");
+/// A polygon of a rectangles-only layer with a concave corner.
+pub const RECT_ONLY: Code = Code::error("DRC0016");
+/// Cuts closer than the spacing table of their cut classes.
+pub const CUT_CLASS_SPACING: Code = Code::error("DRC0017");
+/// A cut without the overhang the enclosure rule of its class asks.
+pub const CUT_CLASS_ENCLOSURE: Code = Code::error("DRC0018");
+/// A via on wide metal under a `MINIMUMCUT` rule.
+pub const MINIMUM_CUT: Code = Code::error("DRC0019");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -102,6 +116,41 @@ pub const CODES: &[CodeInfo] = &[
         code: NS_METAL,
         summary: "non-sufficient metal overlap",
         explanation: "Two maximal rectangles of metal of one owner, each at least the minimum width, overlap in a rectangle whose diagonal is shorter than the minimum width, and no third rectangle of the owner bridges them with enough overlap. It is the rule of the reference checker for a neck that the slices of the width rule do not see. The rectangle is the overlap. Severity: error.",
+    },
+    CodeInfo {
+        code: LEF58_EOL,
+        summary: "end-of-line spacing of `LEF58_SPACING`",
+        explanation: "An edge shorter than the rule's width between two convex corners faces an opposite edge of another polygon, in the box of `SPACING` in front and `WITHIN` beside (or `ENDTOEND` with its extension when that edge is a line end too), with the `PARALLELEDGE` clause when it has one, and nothing lies between them. The rectangle is the space between the two edges. Severity: error.",
+    },
+    CodeInfo {
+        code: EOL_KEEPOUT,
+        summary: "end-of-line keep-out",
+        explanation: "Metal of another polygon lies in the region that `LEF58_EOLKEEPOUT` extends from a line end: forward, beside and behind it. With `CORNERONLY` it counts a corner of the metal, with `EXCEPTWITHIN` not metal in its side bands. The rectangle is the space between the line end and the metal in the region. Severity: error.",
+    },
+    CodeInfo {
+        code: CORNER_SPACING,
+        summary: "corner spacing",
+        explanation: "A convex corner of a polygon faces a corner of another maximal rectangle along its diagonal, closer than the `LEF58_CORNERSPACING` row for the width of the rectangle that has the corner; the longer side of the box between them counts, the diagonal with `CORNERTOCORNER`. The rectangle is the box between the corners. Severity: error.",
+    },
+    CodeInfo {
+        code: RECT_ONLY,
+        summary: "shape that is not a rectangle",
+        explanation: "On a layer with `LEF58_RECTONLY` a polygon has a concave corner. One violation per maximal rectangle of the polygon within the minimum width of the corner, unless all of it there is fixed. The rectangle is that maximal rectangle. Severity: error.",
+    },
+    CodeInfo {
+        code: CUT_CLASS_SPACING,
+        summary: "cut spacing of a cut class table",
+        explanation: "Two cuts are closer than the `LEF58_SPACINGTABLE` entry of their cut classes and sides, or its `DEFAULT` for an entry `-`. The first spacing of an entry applies without a parallel run above `PRL`, the second with one. The rectangle is the space between the cuts. Severity: error.",
+    },
+    CodeInfo {
+        code: CUT_CLASS_ENCLOSURE,
+        summary: "enclosure of a cut class",
+        explanation: "A cut has less overhang in the widest metal of its owner that holds it than a `LEF58_ENCLOSURE` rule of its class for that side asks, by the rules of the largest `WIDTH` at most the width of the metal. The rectangle is the cut, on the metal layer. Severity: error.",
+    },
+    CodeInfo {
+        code: MINIMUM_CUT,
+        summary: "via on wide metal under a minimum cut rule",
+        explanation: "A via of the owner lands on a maximal rectangle at least as wide as a `MINIMUMCUT` rule for that side, as the reference checker flags it. The rectangle is the space or common part of the two. Severity: error.",
     },
     CodeInfo {
         code: REPORT,
