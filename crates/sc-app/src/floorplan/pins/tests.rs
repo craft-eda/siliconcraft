@@ -161,7 +161,7 @@ fn rules_place_check_remove_and_a_checkpoint_round_trip() {
         diags(&mut ctx),
         [(
             "PIN0020".to_owned(),
-            "size_um is not given: the pin of clk is a square of the width of met2, 140 DBU"
+            "size_um is not given: the pin of clk is 140 by 485 DBU on met2: the layer width along the edge and the depth that meets its area"
                 .to_owned()
         )]
     );
@@ -377,6 +377,11 @@ fn bad_input_changes_nothing() {
             json!({"port": "clk", "layer": "met2", "at_um": [10.3505, 0.0]}),
             "PIN0035",
             "at_um x is 10.3505 um; it must be a whole number of DBU (1000 per micron)",
+        ),
+        (
+            json!({"port": "clk", "layer": "met2", "at_um": [10.35, 0.0], "size_um": [0.14, 0.48]}),
+            "PIN0043",
+            "size_um of clk is 140 by 480 DBU, 67200 DBU2, below the area of 67600 DBU2 of met2; at 140 DBU along the edge the pin needs a depth of 485 DBU",
         ),
         (
             json!({"port": "clk", "layer": "met2", "at_um": [10.35, 0.0], "size_um": [0.14, 0.0]}),

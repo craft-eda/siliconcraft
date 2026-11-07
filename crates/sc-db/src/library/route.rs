@@ -86,6 +86,19 @@ pub struct ViaParams {
     pub pattern: Option<String>,
 }
 
+/// `v` square microns (an `AREA` of a layer) in DBU squared at `dbu_per_um` DBU per micron,
+/// rounded to the nearest unit; `None` when it is not a finite area of a layout.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "areas of a layout fit 63 bits after the range check"
+)]
+pub fn area_dbu2(v: f64, dbu_per_um: u32) -> Option<i64> {
+    let d = f64::from(dbu_per_um);
+    let a = (v * d * d).round();
+    (0.0..9.0e18).contains(&a).then_some(a as i64)
+}
+
 /// The most cuts [`ViaParams::shapes`] makes.
 pub const MAX_VIA_CUTS: u64 = 1 << 16;
 

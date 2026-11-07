@@ -131,6 +131,7 @@ fn free_slots_leave_out_exclusions_and_the_spacing_of_fixed_pins() {
         port: 0,
         at: pt(52, 0),
         layer: Some(MET1),
+        shape: None,
     }];
     let free = b.free_slots(&grid, &geo, &fixed);
     assert_eq!(free.len(), 48);
@@ -147,6 +148,7 @@ fn free_slots_leave_out_exclusions_and_the_spacing_of_fixed_pins() {
         port: 0,
         at: pt(50, 50),
         layer: Some(MET1),
+        shape: None,
     }];
     assert_eq!(b.free_slots(&grid, &geo, &off).len(), 50);
 }

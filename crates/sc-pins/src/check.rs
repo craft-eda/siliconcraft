@@ -18,7 +18,7 @@ use crate::slots::{Edge, along, edge_of};
 pub const LISTED: usize = 10;
 
 /// The kinds of violation, in code order.
-pub const KINDS: [Code; 12] = [
+pub const KINDS: [Code; 13] = [
     codes::MISSING,
     codes::NOT_ON_EDGE,
     codes::WRONG_LAYER,
@@ -31,10 +31,11 @@ pub const KINDS: [Code; 12] = [
     codes::GROUP_ORDER,
     codes::MIRROR,
     codes::LAYER_RULE,
+    codes::BELOW_AREA,
 ];
 
 /// What each kind of [`KINDS`] is called in a message.
-const WHAT: [&str; 12] = [
+const WHAT: [&str; 13] = [
     "ports have no placed pin",
     "pins are not on an edge of the boundary",
     "pins are on a layer that is not in the list of their edge",
@@ -47,6 +48,7 @@ const WHAT: [&str; 12] = [
     "ordered groups are out of order",
     "mirrored pairs are not mirrored",
     "pins are not on a layer of their layer rule",
+    "pins are below the minimum area of their layer",
 ];
 
 /// What one kind of violation is called in a message.
@@ -220,6 +222,22 @@ pub fn check(bound: &Bound, geo: &PinRules, names: &[String], pins: &[PinAt]) ->
                             layer(p.layer),
                             patterns[0].offset,
                             patterns[0].pitch
+                        ),
+                    ));
+                }
+                if let (Some(s), Some(min)) = (p.shape, patterns[0].min_area)
+                    && s.width().saturating_mul(s.height()) < min
+                {
+                    f.lines.push((
+                        kind(&codes::BELOW_AREA),
+                        format!(
+                            "{} at {} on {}: {} by {} DBU, {} DBU2, below the area of {min} DBU2",
+                            port(p.port),
+                            point(p),
+                            layer(p.layer),
+                            s.width(),
+                            s.height(),
+                            s.width().saturating_mul(s.height())
                         ),
                     ));
                 }

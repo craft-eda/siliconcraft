@@ -250,6 +250,7 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
                     port,
                     at: *t.at.get(i),
                     layer: t.layer_of(IoPinId::new(i)),
+                    shape: Some(*t.shape.get(i)),
                 });
             } else {
                 if status != PlaceStatus::Unplaced && current[port].is_none() {

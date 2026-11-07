@@ -98,8 +98,7 @@ pub(super) fn resolved(
     let die = boundary_of(d, libs, PinBoundary::Die)?;
     let layers = libs.layers();
     let mut rules = sc_pins::resolve(
-        layers,
-        libs.dbu_per_micron(),
+        &sc_pins::PinTech::of(libs),
         req,
         &|id, dir| match tracks_of(d, id, &layers[id.index()], dir, die) {
             Tracks::Design(v) | Tracks::Default(v) => v,
@@ -122,6 +121,7 @@ fn placed_pins(d: &Design, ids: &[PortId]) -> Vec<PinAt> {
                 port,
                 at: *t.at.get(i),
                 layer: t.layer_of(sc_core::id::IoPinId::new(i)),
+                shape: Some(*t.shape.get(i)),
             })
         })
         .collect()
@@ -275,8 +275,9 @@ pub struct PlacePinParams {
     /// The pin point in microns, on an edge of the pin boundary.
     pub at_um: [f64; 2],
     /// The pin shape in microns: the size along the edge and the depth into the boundary,
-    /// centred on the point along the edge. Not given: a square of the layer width (note
-    /// `PIN0020`).
+    /// centred on the point along the edge. A size below the area of the layer is `PIN0043`.
+    /// Not given: the layer width along the edge and the depth that meets the area of the layer
+    /// (note `PIN0020`).
     #[serde(default)]
     pub size_um: Option<[f64; 2]>,
 }
@@ -304,16 +305,19 @@ fn pin_size(
     units: DbuPerMicron,
     p: &PlacePinParams,
     width: i32,
+    tech: &sc_pins::PinTech<'_>,
+    layer: LayerId,
 ) -> Result<((i32, i32), Option<Diagnostic>), Diagnostic> {
     let Some([s, d]) = p.size_um else {
+        let depth = tech.min_depth(layer, width);
         let note = Diagnostic::new(
             codes::SHAPE_DEFAULT,
             format!(
-                "size_um is not given: the pin of {} is a square of the width of {}, {width} DBU",
+                "size_um is not given: the pin of {} is {width} by {depth} DBU on {}: the layer width along the edge and the depth that meets its area",
                 p.port, p.layer
             ),
         );
-        return Ok(((width, width), Some(note)));
+        return Ok(((width, depth), Some(note)));
     };
     let (along, depth) = (
         dbu(units, "size_um along", s)?,
@@ -324,6 +328,20 @@ fn pin_size(
             codes::BAD_PLACE_VALUE,
             format!("size_um is [{s}, {d}]; each size must be above 0"),
         ));
+    }
+    if let Some(min) = tech.min_area(layer) {
+        let area = i64::from(along) * i64::from(depth);
+        if area < min {
+            return Err(Diagnostic::new(
+                codes::SIZE_BELOW_AREA,
+                format!(
+                    "size_um of {} is {along} by {depth} DBU, {area} DBU2, below the area of {min} DBU2 of {}; at {along} DBU along the edge the pin needs a depth of {} DBU",
+                    p.port,
+                    p.layer,
+                    tech.min_depth(layer, along)
+                ),
+            ));
+        }
     }
     Ok(((along, depth), None))
 }
@@ -354,7 +372,7 @@ impl Command<Ctx> for PlacePinCmd {
             &[],
         )
         .with_description(
-            "Places the pin of one port of the top module at `at_um` on `layer`, with status `Fixed` and orientation `N`, so `floorplan.init` and the other pin steps keep it. The pins the port had are replaced. The point must lie on an edge of the pin boundary, not on a corner (`PIN0018`): the die, or the core when the stored pin geometry says `io_edge = \"core\"`. The shape is `size_um` (along the edge, centred on the point, and into the boundary), or without it a square of the layer width (note `PIN0020`).\n\n\
+            "Places the pin of one port of the top module at `at_um` on `layer`, with status `Fixed` and orientation `N`, so `floorplan.init` and the other pin steps keep it. The pins the port had are replaced. The point must lie on an edge of the pin boundary, not on a corner (`PIN0018`): the die, or the core when the stored pin geometry says `io_edge = \"core\"`. The shape is `size_um` (along the edge, centred on the point, and into the boundary), never lengthened: a size below the area of the layer is `PIN0043`. Without it the shape is the layer width along the edge and the depth that meets the area of the layer (note `PIN0020`).\n\n\
             A port the top module does not have is `PIN0009`, a layer that is not a routing layer `PIN0019`, a point or size that is not a whole number of DBU or a size not above 0 `PIN0035`, a design without a die (or rows for the core edge) `PIN0021`. The step does not check the pin against the tracks, the spacing or the rules; `floorplan.pin_check` does. A failed check changes nothing.",
         )
         .with_examples(const { &[Example::flow(
@@ -384,7 +402,7 @@ params = { port = "clk", layer = "met2", at_um = [10.35, 0.0] }
             ),
         )]})
         .with_see_also(&["floorplan.remove_pins", "floorplan.pin_check", "floorplan.pin_rules"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0009", "PIN0018", "PIN0019", "PIN0020", "PIN0021", "PIN0035"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0009", "PIN0018", "PIN0019", "PIN0020", "PIN0021", "PIN0035", "PIN0043"])
         .with_undoable(true)
         .with_plain_strings(&["port", "layer"])
         .with_facts(
@@ -461,7 +479,8 @@ params = { port = "clk", layer = "met2", at_um = [10.35, 0.0] }
                 ),
             )
         })?;
-        let ((size, depth), note) = pin_size(units, &p, lyr.width)?;
+        let ((size, depth), note) =
+            pin_size(units, &p, lyr.width, &sc_pins::PinTech::of(libs), layer)?;
         let shape = sc_pins::pin_rect(edge, size, depth);
         let old = d.io_pins_of(port);
         drop(snap);

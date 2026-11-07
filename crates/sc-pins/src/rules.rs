@@ -18,14 +18,15 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Rect;
 use sc_core::id::LayerId;
 use sc_core::units::DbuPerMicron;
+use sc_db::LibSet;
 use sc_db::TrackDir;
-use sc_db::library::{Direction, Layer, LayerKind};
+use sc_db::library::{Direction, Layer, LayerKind, LayerRules, area_dbu2};
 use sc_db::tracks::TrackPattern;
 
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
-use crate::slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, pin_shape};
+use crate::slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, pin_depth, pin_rect};
 
 /// The default minimum spacing of pins in tracks, from the user guide of the reference pin
 /// placer: "the length of two routing tracks between each pin".
@@ -232,8 +233,51 @@ pub struct PinRules {
     pub notes: Vec<Diagnostic>,
 }
 
-/// The pin rules of `req` on `layers`, with `tracks(layer, dir)` the track patterns of a layer
-/// in a direction: `X` (vertical tracks) for the layers of the bottom and top edges, `Y` for
+/// The library data the pin shapes read: the layers, their rules (`AREA`), the database units
+/// and the manufacturing grid.
+#[derive(Clone, Copy, Debug)]
+pub struct PinTech<'a> {
+    /// The library layers.
+    pub layers: &'a [Layer],
+    /// The rules of each layer, one entry per layer, or none for a library without a
+    /// technology LEF.
+    pub rules: &'a [LayerRules],
+    /// Database units per micron.
+    pub dbu_per_micron: u32,
+    /// The manufacturing grid in DBU, 0 or 1 for none.
+    pub grid: i32,
+}
+
+impl<'a> PinTech<'a> {
+    /// The data of a library set.
+    #[must_use]
+    pub fn of(libs: &'a LibSet) -> PinTech<'a> {
+        PinTech {
+            layers: libs.layers(),
+            rules: libs.layer_rules(),
+            dbu_per_micron: libs.dbu_per_micron(),
+            grid: libs.manufacturing_grid(),
+        }
+    }
+
+    /// `AREA` of layer `id` in DBU squared, when it has one.
+    #[must_use]
+    pub fn min_area(&self, id: LayerId) -> Option<i64> {
+        self.rules
+            .get(id.index())?
+            .area_um2
+            .and_then(|a| area_dbu2(a, self.dbu_per_micron))
+    }
+
+    /// The depth of a pin of width `width` on layer `id`: see [`pin_depth`].
+    #[must_use]
+    pub fn min_depth(&self, id: LayerId, width: i32) -> i32 {
+        pin_depth(width, self.min_area(id), self.grid)
+    }
+}
+
+/// The pin rules of `req` on the layers of `tech`, with `tracks(layer, dir)` the track patterns
+/// of a layer in a direction: `X` (vertical tracks) for the layers of the bottom and top edges, `Y` for
 /// those of the left and right edges.
 ///
 /// # Errors
@@ -241,11 +285,11 @@ pub struct PinRules {
 /// for a name that is not a routing layer; `PIN0002` for a layer whose preferred direction is
 /// not that of its list; `PIN0007` for a layer without tracks along its edges.
 pub fn resolve(
-    layers: &[Layer],
-    dbu_per_micron: u32,
+    tech: &PinTech<'_>,
     req: &PinRequest,
     tracks: &dyn Fn(LayerId, TrackDir) -> Vec<TrackPattern>,
 ) -> Result<PinRules, Diagnostic> {
+    let (layers, dbu_per_micron) = (tech.layers, tech.dbu_per_micron);
     req.check()?;
     let mut vertical = Vec::with_capacity(req.vertical.len());
     let mut horizontal = Vec::with_capacity(req.horizontal.len());
@@ -295,6 +339,9 @@ pub fn resolve(
     let edge_layers = |list: &[LayerTracks<'_>]| -> Vec<EdgeLayer> {
         list.iter()
             .flat_map(|(id, l, pats)| {
+                let width = l.width.max(0);
+                let depth = i64::from(tech.min_depth(*id, width));
+                let min_area = tech.min_area(*id);
                 pats.iter().map(move |t| {
                     let pitch = i64::from(t.step);
                     EdgeLayer {
@@ -302,7 +349,9 @@ pub fn resolve(
                         pitch,
                         offset: i64::from(t.start),
                         count: i64::from(t.count),
-                        width: i64::from(l.width.max(0)),
+                        width: i64::from(width),
+                        depth,
+                        min_area,
                         keepout: given
                             .unwrap_or_else(|| (DEFAULT_CORNER_KEEPOUT_TRACKS * pitch).min(cap)),
                     }
@@ -430,14 +479,16 @@ impl PinRules {
             .join(", ")
     }
 
-    /// The pin shape of `slot`: a square of the width of its layer (see [`pin_shape`]).
+    /// The pin shape of `slot`: the width of its layer along the edge and the depth that meets
+    /// the area of the layer into the boundary (see [`crate::pin_depth`]).
     #[must_use]
     pub fn shape(&self, slot: &Slot) -> Rect {
-        let w = self
+        let (w, d) = self
             .slots
             .layer(slot.edge, slot.layer)
-            .map_or(0, |e| e.width);
-        pin_shape(slot.edge, i32::try_from(w).unwrap_or(i32::MAX))
+            .map_or((0, 0), |e| (e.width, e.depth));
+        let fit = |v: i64| i32::try_from(v).unwrap_or(i32::MAX);
+        pin_rect(slot.edge, fit(w), fit(d))
     }
 
     /// The slot grid of `boundary`, the rectangle of [`PinRules::boundary`].

@@ -15,7 +15,7 @@ use sc_db::TrackDir;
 use sc_db::library::{Direction, Layer, LayerKind};
 use sc_db::tracks::TrackPattern;
 
-use crate::rules::{PinBoundary, PinRequest, PinRules, resolve};
+use crate::rules::{PinBoundary, PinRequest, PinRules, PinTech, resolve};
 
 pub(crate) fn pt(x: i32, y: i32) -> Point {
     Point { x, y }
@@ -51,6 +51,16 @@ pub(crate) fn layers() -> Vec<Layer> {
     ]
 }
 
+/// The layers `l`, no layer rules, 1000 DBU per micron, no manufacturing grid.
+pub(crate) fn tech(l: &[Layer]) -> PinTech<'_> {
+    PinTech {
+        layers: l,
+        rules: &[],
+        dbu_per_micron: 1000,
+        grid: 0,
+    }
+}
+
 pub(crate) const MET1: LayerId = LayerId::new(0);
 pub(crate) const MET2: LayerId = LayerId::new(1);
 pub(crate) const MET3: LayerId = LayerId::new(2);
@@ -74,7 +84,7 @@ pub(crate) fn geometry() -> PinRules {
             step: 10,
         }]
     };
-    resolve(&layers(), 1000, &request(), &tracks).unwrap()
+    resolve(&tech(&layers()), &request(), &tracks).unwrap()
 }
 
 pub(crate) fn ports() -> Vec<String> {

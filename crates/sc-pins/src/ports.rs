@@ -291,6 +291,8 @@ pub struct PinAt {
     pub at: sc_core::geom::Point,
     /// The layer, `None` for a pin without one.
     pub layer: Option<LayerId>,
+    /// The shape relative to the point, `None` for a pin without one.
+    pub shape: Option<sc_core::geom::Rect>,
 }
 
 /// Ties `rules` to the ports `ports` (names, by index), the pin geometry `geo` and the

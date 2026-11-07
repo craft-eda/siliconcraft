@@ -71,6 +71,10 @@ pub struct EdgeLayer {
     pub count: i64,
     /// The pin width in DBU (the layer width), 0 or more.
     pub width: i64,
+    /// The pin depth into the boundary in DBU, the width or more: see [`pin_depth`].
+    pub depth: i64,
+    /// `AREA` of the layer in DBU squared, when it has one.
+    pub min_area: Option<i64>,
     /// Corner keep-out in DBU, 0 or more.
     pub keepout: i64,
 }
@@ -376,11 +380,23 @@ pub fn edge_of(boundary: Rect, at: Point) -> Option<Edge> {
     }
 }
 
-/// The shape of a pin of width `width` on `edge`, relative to its point: a square of the width
-/// (see [`pin_rect`]). Our convention, not a published one.
+/// The depth of a pin of width `width` into the boundary, on a layer with the minimum area
+/// `min_area` (`AREA`, in DBU squared) and the manufacturing grid `grid`: the width, or the first
+/// depth that gives the area, rounded up to the grid. This is the length of the reference pin
+/// placer, `max(width, ceil(area / width))` rounded up to the grid (`OpenROAD`
+/// `IOPlacer::computePinSize` at commit `6556255d`), with the exact layer width where the
+/// reference widens an odd width by one unit. A grid of 0 or 1 is no grid.
 #[must_use]
-pub fn pin_shape(edge: Edge, width: i32) -> Rect {
-    pin_rect(edge, width, width)
+pub fn pin_depth(width: i32, min_area: Option<i64>, grid: i32) -> i32 {
+    if width <= 0 {
+        return 0;
+    }
+    let w = i64::from(width);
+    let need = min_area.map_or(0, |a| div_ceil(a.max(0), w));
+    let d = w.max(need);
+    let g = i64::from(grid);
+    let d = if g > 1 { div_ceil(d, g) * g } else { d };
+    i32::try_from(d).unwrap_or(i32::MAX)
 }
 
 /// The shape of a pin on `edge`, relative to its point: `size` along the edge, centred on the

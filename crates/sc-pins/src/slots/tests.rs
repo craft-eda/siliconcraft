@@ -23,6 +23,8 @@ fn plain(pitch: i64, keepout: i64) -> EdgeLayer {
         offset: 0,
         count: 1_000_000,
         width: 4,
+        depth: 4,
+        min_area: None,
         keepout,
     }
 }
@@ -140,6 +142,8 @@ fn the_sky130_die_gives_the_reference_end_slots() {
             offset: 230,
             count: 1080,
             width: 140,
+            depth: 140,
+            min_area: None,
             keepout: 1000,
         }],
         horizontal: vec![EdgeLayer {
@@ -148,6 +152,8 @@ fn the_sky130_die_gives_the_reference_end_slots() {
             offset: 340,
             count: 730,
             width: 300,
+            depth: 300,
+            min_area: None,
             keepout: 1000,
         }],
         min_tracks: 2,
@@ -205,6 +211,8 @@ fn an_odd_width_rounds_the_half_width_up() {
             offset: 0,
             count: 1_000_000,
             width: 21,
+            depth: 21,
+            min_area: None,
             keepout: 0,
         }],
         horizontal: vec![plain(20, 0)],
@@ -221,10 +229,31 @@ fn an_odd_width_rounds_the_half_width_up() {
 
 #[test]
 fn pin_shapes_reach_into_the_boundary() {
-    assert_eq!(pin_shape(Edge::Bottom, 5), rect(-2, 0, 3, 5));
-    assert_eq!(pin_shape(Edge::Top, 5), rect(-2, -5, 3, 0));
-    assert_eq!(pin_shape(Edge::Left, 5), rect(0, -2, 5, 3));
-    assert_eq!(pin_shape(Edge::Right, 5), rect(-5, -2, 0, 3));
+    assert_eq!(pin_rect(Edge::Bottom, 5, 5), rect(-2, 0, 3, 5));
+    assert_eq!(pin_rect(Edge::Top, 5, 5), rect(-2, -5, 3, 0));
+    assert_eq!(pin_rect(Edge::Left, 5, 5), rect(0, -2, 5, 3));
+    assert_eq!(pin_rect(Edge::Right, 5, 5), rect(-5, -2, 0, 3));
+}
+
+#[test]
+fn a_pin_is_as_deep_as_its_area_needs() {
+    // sky130 `met2`: 67600 / 140 is 482.9, up to 483, up to the grid of 5.
+    assert_eq!(pin_depth(140, Some(67_600), 5), 485);
+    // sky130 `met3`: 240000 / 300 is exactly 800, on the grid.
+    assert_eq!(pin_depth(300, Some(240_000), 5), 800);
+    // ASAP7 `M4`: 2000 / 24 is 83.3, up to 84, grid of 1.
+    assert_eq!(pin_depth(24, Some(2000), 1), 84);
+    // No grid and a grid of one are the same.
+    assert_eq!(pin_depth(24, Some(2000), 0), 84);
+    // An area the square meets, and no area: the square, on the grid.
+    assert_eq!(pin_depth(100, Some(10), 1), 100);
+    assert_eq!(pin_depth(100, None, 1), 100);
+    assert_eq!(pin_depth(102, None, 5), 105);
+    // No width: no depth, never a division by 0.
+    assert_eq!(pin_depth(0, Some(100), 5), 0);
+    // One DBU short of the area needs one more unit.
+    assert_eq!(pin_depth(10, Some(101), 1), 11);
+    assert_eq!(pin_depth(10, Some(100), 1), 10);
 }
 
 #[test]
@@ -284,6 +313,8 @@ fn on(layer: u32, pitch: i64, offset: i64) -> EdgeLayer {
         offset,
         count: 1_000_000,
         width: 4,
+        depth: 4,
+        min_area: None,
         keepout: 0,
     }
 }

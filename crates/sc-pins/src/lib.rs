@@ -30,6 +30,6 @@ pub use ports::{Bound, Interval, PinAt, PortRules, bind};
 pub use record::{PIN_RULES, PinRecord, record_of};
 pub use rules::{
     DEFAULT_CORNER_KEEPOUT_MAX_UM, DEFAULT_CORNER_KEEPOUT_TRACKS, DEFAULT_MIN_SPACING_TRACKS,
-    PinBoundary, PinRequest, PinRules, resolve,
+    PinBoundary, PinRequest, PinRules, PinTech, resolve,
 };
-pub use slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, along, edge_of, pin_rect, pin_shape};
+pub use slots::{Edge, EdgeLayer, Slot, SlotGrid, SlotRules, along, edge_of, pin_depth, pin_rect};

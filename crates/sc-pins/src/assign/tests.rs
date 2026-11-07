@@ -74,6 +74,7 @@ fn pins_of(out: &Outcome, fixed: &[PinAt]) -> Vec<PinAt> {
             port: a.port,
             at: a.slot.at,
             layer: Some(a.slot.layer),
+            shape: None,
         })
         .chain(fixed.iter().copied())
         .collect();
@@ -265,6 +266,7 @@ fn a_group_does_not_straddle_a_fixed_pin() {
         port: port("p9"),
         at: pt(0, 50),
         layer: Some(MET2),
+        shape: None,
     }];
     let wants: Vec<Want> = (0..4).map(|i| at(&format!("d[{i}]"), 0, 50)).collect();
     let (out, v) = run_with(text, &fixed, &wants, &ASSIGN).unwrap();
@@ -315,6 +317,7 @@ fn a_pair_with_a_fixed_member_takes_the_slot_across_from_it() {
         port: port("tx_p"),
         at: pt(0, 70),
         layer: Some(MET2),
+        shape: None,
     }];
     let v = run_with(text, &fixed, &[at("tx_n", 50, 0)], &ASSIGN)
         .unwrap()

@@ -13,6 +13,16 @@ fn p(x: i32, y: i32) -> Point {
     Point { x, y }
 }
 
+/// The layers `l`, no layer rules, 1000 DBU per micron, no manufacturing grid.
+fn tech(l: &[Layer]) -> PinTech<'_> {
+    PinTech {
+        layers: l,
+        rules: &[],
+        dbu_per_micron: 1000,
+        grid: 0,
+    }
+}
+
 fn layer(name: &str, kind: LayerKind, direction: Option<Direction>, pitch: i32) -> Layer {
     Layer {
         name: name.into(),
@@ -90,7 +100,7 @@ fn each_list_gives_the_layers_of_its_edges_in_order() {
         vertical: names(&["met1", "met3"]),
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
+    let r = resolve(&tech(&stack()), &req, &lef(&stack())).unwrap();
     assert_eq!(ids(&r.slots.vertical), [0, 3]);
     assert_eq!(ids(&r.slots.horizontal), [4, 2]);
     assert_eq!(r.layer_names(Edge::Top), "met1, met3");
@@ -107,7 +117,7 @@ fn each_layer_reads_the_pitch_and_offset_along_its_edges() {
     l[0].offset = p(3, 5);
     l[2].pitch = p(20, 30);
     l[2].offset = p(7, 9);
-    let r = resolve(&l, 1000, &given(), &lef(&l)).unwrap();
+    let r = resolve(&tech(&l), &given(), &lef(&l)).unwrap();
     let (v, h) = (r.slots.vertical[0], r.slots.horizontal[0]);
     assert_eq!((v.pitch, v.offset), (10, 3));
     assert_eq!((h.pitch, h.offset), (30, 9));
@@ -121,7 +131,7 @@ fn the_defaults_are_the_die_two_tracks_and_15_tracks_of_keep_out() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
+    let r = resolve(&tech(&stack()), &req, &lef(&stack())).unwrap();
     assert_eq!(r.boundary, PinBoundary::Die);
     assert_eq!(r.slots.min_tracks, 2);
     assert_eq!(
@@ -161,7 +171,7 @@ fn the_default_keep_out_is_per_layer_and_at_most_one_micron() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&l, 1000, &req, &lef(&l)).unwrap();
+    let r = resolve(&tech(&l), &req, &lef(&l)).unwrap();
     // met1: 15 * 100 = 1500, capped at 1000; met3 and met2: 150.
     assert_eq!(
         r.slots
@@ -187,7 +197,7 @@ fn a_given_keep_out_rounds_up_to_whole_dbu() {
         corner_keepout_um: Some(0.0105),
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
+    let r = resolve(&tech(&stack()), &req, &lef(&stack())).unwrap();
     assert_eq!(
         (r.slots.vertical[0].keepout, r.slots.horizontal[0].keepout),
         (11, 11)
@@ -200,7 +210,7 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
         horizontal: names(&["met2", "met3"]),
         ..given()
     };
-    let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
+    let (c, m) = err(resolve(&tech(&stack()), &req, &lef(&stack())));
     assert_eq!(c, "PIN0002");
     assert_eq!(
         m,
@@ -210,7 +220,7 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
         vertical: names(&["met2"]),
         ..given()
     };
-    let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
+    let (c, m) = err(resolve(&tech(&stack()), &req, &lef(&stack())));
     assert_eq!(c, "PIN0002");
     assert_eq!(
         m,
@@ -218,7 +228,7 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
     );
     let mut l = stack();
     l[0].direction = None;
-    let (c, m) = err(resolve(&l, 1000, &given(), &lef(&l)));
+    let (c, m) = err(resolve(&tech(&l), &given(), &lef(&l)));
     assert_eq!(c, "PIN0002");
     assert!(m.contains("whose preferred direction is none"), "{m}");
 }
@@ -227,7 +237,7 @@ fn a_layer_of_the_wrong_direction_is_pin0002() {
 fn a_layer_without_tracks_along_its_edges_is_pin0007() {
     let mut l = stack();
     l[0].pitch = p(0, 10);
-    let (c, m) = err(resolve(&l, 1000, &given(), &lef(&l)));
+    let (c, m) = err(resolve(&tech(&l), &given(), &lef(&l)));
     assert_eq!(c, "PIN0007");
     assert_eq!(
         m,
@@ -235,7 +245,7 @@ fn a_layer_without_tracks_along_its_edges_is_pin0007() {
     );
     let mut l = stack();
     l[2].pitch = p(10, 0);
-    let (c, m) = err(resolve(&l, 1000, &given(), &lef(&l)));
+    let (c, m) = err(resolve(&tech(&l), &given(), &lef(&l)));
     assert_eq!(c, "PIN0007");
     assert!(
         m.starts_with("I/O pin layer met2 has no horizontal tracks (positions along y"),
@@ -250,7 +260,7 @@ fn a_layer_without_tracks_along_its_edges_is_pin0007() {
         }
         v
     };
-    let (c, _) = err(resolve(&l, 1000, &given(), &empty));
+    let (c, _) = err(resolve(&tech(&l), &given(), &empty));
     assert_eq!(c, "PIN0007");
 }
 
@@ -279,7 +289,7 @@ fn each_track_pattern_of_a_layer_gives_its_own_slots() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&l, 1000, &req, &two).unwrap();
+    let r = resolve(&tech(&l), &req, &two).unwrap();
     let v: Vec<(i64, i64, i64, i64)> = r
         .slots
         .vertical
@@ -299,7 +309,7 @@ fn too_few_slots_is_pin0004() {
         corner_keepout_um: None,
         ..given()
     };
-    let r = resolve(&stack(), 1000, &req, &lef(&stack())).unwrap();
+    let r = resolve(&tech(&stack()), &req, &lef(&stack())).unwrap();
     let b = Rect {
         lo: p(0, 0),
         hi: p(400, 400),
@@ -326,7 +336,7 @@ fn pin0004_gives_the_slots_of_each_layer_of_each_edge() {
         vertical: names(&["met1", "met3"]),
         ..given()
     };
-    let r = resolve(&l, 1000, &req, &lef(&l)).unwrap();
+    let r = resolve(&tech(&l), &req, &lef(&l)).unwrap();
     let b = Rect {
         lo: p(0, 0),
         hi: p(100, 60),
@@ -380,7 +390,7 @@ fn bad_rule_values_are_pin0005() {
         ),
     ];
     for (req, want) in cases {
-        let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
+        let (c, m) = err(resolve(&tech(&stack()), &req, &lef(&stack())));
         assert_eq!((c.as_str(), m.as_str()), ("PIN0005", want));
     }
     for k in [-0.001, f64::NAN, f64::INFINITY] {
@@ -388,7 +398,7 @@ fn bad_rule_values_are_pin0005() {
             corner_keepout_um: Some(k),
             ..given()
         };
-        let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
+        let (c, m) = err(resolve(&tech(&stack()), &req, &lef(&stack())));
         assert_eq!(c, "PIN0005", "{k}");
         assert_eq!(
             m,
@@ -404,7 +414,7 @@ fn a_name_that_is_not_a_routing_layer_is_pin0006() {
             vertical: names(&["met1", bad]),
             ..given()
         };
-        let (c, m) = err(resolve(&stack(), 1000, &req, &lef(&stack())));
+        let (c, m) = err(resolve(&tech(&stack()), &req, &lef(&stack())));
         assert_eq!(c, "PIN0006", "{bad}");
         assert_eq!(
             m,
@@ -423,7 +433,7 @@ fn pin_shapes_follow_the_layer_of_the_slot() {
         vertical: names(&["met1", "met3"]),
         ..given()
     };
-    let r = resolve(&l, 1000, &req, &lef(&l)).unwrap();
+    let r = resolve(&tech(&l), &req, &lef(&l)).unwrap();
     let b = Rect {
         lo: p(0, 0),
         hi: p(60, 80),
@@ -434,6 +444,81 @@ fn pin_shapes_follow_the_layer_of_the_slot() {
             .find(|s| s.edge == Edge::Bottom && s.layer.raw() == layer)
             .unwrap()
     };
-    assert_eq!(r.shape(&on(0)), pin_shape(Edge::Bottom, 4));
-    assert_eq!(r.shape(&on(3)), pin_shape(Edge::Bottom, 6));
+    assert_eq!(r.shape(&on(0)), crate::pin_rect(Edge::Bottom, 4, 4));
+    assert_eq!(r.shape(&on(3)), crate::pin_rect(Edge::Bottom, 6, 6));
+}
+
+/// The rules of `stack`: `met1` has an area of 0.0676 um2 and `met2` 0.24 um2, at 1000 DBU per
+/// micron.
+fn with_areas() -> Vec<sc_db::library::LayerRules> {
+    let mut v = vec![sc_db::library::LayerRules::default(); stack().len()];
+    v[0].area_um2 = Some(0.0676);
+    v[2].area_um2 = Some(0.24);
+    v
+}
+
+#[test]
+fn a_pin_shape_meets_the_area_of_its_layer_on_every_edge() {
+    let mut l = stack();
+    l[0].width = 140;
+    l[2].width = 300;
+    let rules = with_areas();
+    let t = PinTech {
+        layers: &l,
+        rules: &rules,
+        dbu_per_micron: 1000,
+        grid: 5,
+    };
+    let req = PinRequest {
+        vertical: names(&["met1"]),
+        horizontal: names(&["met2"]),
+        ..given()
+    };
+    let r = resolve(&t, &req, &lef(&l)).unwrap();
+    let b = Rect {
+        lo: p(0, 0),
+        hi: p(6000, 8000),
+    };
+    let grid = r.grid(b);
+    let on = |edge: Edge| grid.iter().find(|s| s.edge == edge).unwrap();
+    // 67600 / 140 is 482.9: 483, up to the grid, 485. The width stays along the edge, the depth
+    // reaches into the boundary.
+    assert_eq!(on(Edge::Bottom).layer.raw(), 0);
+    assert_eq!(
+        r.shape(&on(Edge::Bottom)),
+        Rect {
+            lo: p(-70, 0),
+            hi: p(70, 485)
+        }
+    );
+    assert_eq!(
+        r.shape(&on(Edge::Top)),
+        Rect {
+            lo: p(-70, -485),
+            hi: p(70, 0)
+        }
+    );
+    // 240000 / 300 is 800.
+    assert_eq!(
+        r.shape(&on(Edge::Left)),
+        Rect {
+            lo: p(0, -150),
+            hi: p(800, 150)
+        }
+    );
+    assert_eq!(
+        r.shape(&on(Edge::Right)),
+        Rect {
+            lo: p(-800, -150),
+            hi: p(0, 150)
+        }
+    );
+}
+
+#[test]
+fn a_library_without_layer_rules_gives_the_square() {
+    let l = stack();
+    let t = tech(&l);
+    assert_eq!(t.min_area(LayerId::new(0)), None);
+    assert_eq!(t.min_depth(LayerId::new(0), 4), 4);
 }

@@ -224,12 +224,9 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
         Vec::new()
     };
     let (planned, track_notes) = tracks::plan(libs, geo.die, &track_rules.rules);
-    let rules = sc_pins::resolve(
-        libs.layers(),
-        libs.dbu_per_micron(),
-        &p.pins,
-        &|layer, dir| tracks::of_layer(&planned, layer, dir),
-    )?;
+    let rules = sc_pins::resolve(&sc_pins::PinTech::of(libs), &p.pins, &|layer, dir| {
+        tracks::of_layer(&planned, layer, dir)
+    })?;
     let ports = top_ports(d, top);
     let (geometry, _) = p.pins.settled();
     let mut notes = rules.notes.clone();
@@ -316,6 +313,7 @@ fn committed_slots(
                 port,
                 at: *t.at.get(i),
                 layer: t.layer_of(sc_core::id::IoPinId::new(i)),
+                shape: Some(*t.shape.get(i)),
             })
         })
         .collect();

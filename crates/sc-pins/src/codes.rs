@@ -84,6 +84,10 @@ pub const BAD_ASSIGN_VALUE: Code = Code::error("PIN0039");
 pub const NO_NET_PINS: Code = Code::note("PIN0040");
 /// Ports with no register in reach take the box of their net as their anchor.
 pub const NO_REGISTERS: Code = Code::note("PIN0041");
+/// A pin shape is below the minimum area of its layer.
+pub const BELOW_AREA: Code = Code::error("PIN0042");
+/// The size given to a placed pin is below the minimum area of its layer.
+pub const SIZE_BELOW_AREA: Code = Code::error("PIN0043");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -179,8 +183,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SHAPE_DEFAULT,
-        summary: "a placed pin takes the shape of its layer width",
-        explanation: "`floorplan.place_pin` was not given `size_um`, so the pin shape is a square of the layer width reaching into the boundary, the shape `floorplan.init` gives its pins (our convention). The message gives the width. Severity: note.",
+        summary: "a placed pin takes the shape of its layer",
+        explanation: "`floorplan.place_pin` was not given `size_um`, so the pin shape is the layer width along the edge and the depth that meets the area of the layer into the boundary, the shape `floorplan.init` gives its pins. The message gives the width and the depth. Severity: note.",
     },
     CodeInfo {
         code: NO_BOUNDARY,
@@ -287,6 +291,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "ports with no register in reach take the box of their net as their anchor",
         explanation: "With `anchor = \"registers\"`, the anchor of a port is the box of the registers that its net reaches through combinational cells (the registers it loads for an input, those that drive it for an output). A port whose net reaches no register takes the box of the other pins of its net instead. The message gives the count and the first ports. Severity: note.",
     },
+    CodeInfo {
+        code: BELOW_AREA,
+        summary: "a pin shape is below the minimum area of its layer",
+        explanation: "The shape of a placed or fixed pin has less area than `AREA` of its layer. The message gives the count and the first pins with their area and the area of the layer. A pin of `floorplan.init` or `floorplan.place_pins` meets it; a pin from a file or a step that does not may not. Severity: error.",
+    },
+    CodeInfo {
+        code: SIZE_BELOW_AREA,
+        summary: "the size given to a placed pin is below the minimum area of its layer",
+        explanation: "`floorplan.place_pin` was given a `size_um` whose area is less than `AREA` of the layer. The step never lengthens a size it was given. The message gives the size, the areas and the depth the pin needs at that size along the edge. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -318,6 +332,6 @@ mod tests {
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 40);
+        assert_eq!(CODES.len(), 42);
     }
 }

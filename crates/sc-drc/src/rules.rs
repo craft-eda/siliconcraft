@@ -25,7 +25,7 @@ use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
     CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind, CutSpacing,
     CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind, LayerRules,
-    MinimumCut, RangeThen, SpacingRule, SpacingTable,
+    MinimumCut, RangeThen, SpacingRule, SpacingTable, area_dbu2,
 };
 
 use crate::codes::RULE_NOT_CHECKED;
@@ -214,17 +214,6 @@ pub struct Tech {
     pub layers: Vec<LayerTech>,
 }
 
-/// `v` square microns in DBU squared, rounded to the nearest unit.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "areas of a layout fit 63 bits after the finite check"
-)]
-fn area_dbu(v: f64, dbu_per_um: u32) -> Option<i64> {
-    let d = f64::from(dbu_per_um);
-    let a = (v * d * d).round();
-    (0.0..9.0e18).contains(&a).then_some(a as i64)
-}
-
 impl Tech {
     /// Compiles the rules of `layers` (the library layers) from `rules` (one entry per layer,
     /// or none) with `dbu_per_um` DBU per micron and the manufacturing grid `grid`. Returns
@@ -257,7 +246,7 @@ impl Tech {
                 kind: l.kind,
                 width: l.width,
                 min_width: None,
-                min_area: r.area_um2.and_then(|a| area_dbu(a, dbu_per_um)),
+                min_area: r.area_um2.and_then(|a| area_dbu2(a, dbu_per_um)),
                 prl: None,
                 plain: None,
                 ranges: Vec::new(),
@@ -467,7 +456,7 @@ impl Tech {
                 }
             }
             for m in &r.min_enclosed_area {
-                match (m.width, area_dbu(m.area_um2, dbu_per_um)) {
+                match (m.width, area_dbu2(m.area_um2, dbu_per_um)) {
                     (None, Some(a)) if routing => t.min_enclosed_area.push(a),
                     _ => skip("MINENCLOSEDAREA"),
                 }

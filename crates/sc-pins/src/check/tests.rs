@@ -47,6 +47,7 @@ fn pin(name: &str, x: i32, y: i32, layer: LayerId) -> PinAt {
         port: port(name),
         at: pt(x, y),
         layer: Some(layer),
+        shape: None,
     }
 }
 
@@ -94,6 +95,39 @@ fn a_placement_that_meets_every_rule_is_clean() {
     assert_eq!((r.ports, r.pins), (16, 16));
     assert_eq!(r.errors(), []);
     assert_eq!(r.summary(), None);
+}
+
+#[test]
+fn a_pin_below_the_area_of_its_layer_is_pin0042() {
+    let mut geo = geometry();
+    // met1, width 4: an area of 40 DBU2 needs a depth of 10.
+    for e in &mut geo.slots.vertical {
+        if e.layer == MET1 {
+            e.min_area = Some(40);
+        }
+    }
+    let shaped = |w: i32, d: i32| PinAt {
+        shape: Some(crate::pin_rect(crate::Edge::Bottom, w, d)),
+        ..pin("p5", 60, 0, MET1)
+    };
+    // One unit below the area, then exactly the area.
+    let r = check(&bound(), &geo, &ports(), &replace(clean(), shaped(4, 9)));
+    assert_eq!(
+        found(&r),
+        [(
+            "PIN0042",
+            vec![
+                "p5 at (60, 0) on met1: 4 by 9 DBU, 36 DBU2, below the area of 40 DBU2".to_owned()
+            ]
+        )]
+    );
+    let r = check(&bound(), &geo, &ports(), &replace(clean(), shaped(4, 10)));
+    assert_eq!(found(&r), [] as [(&str, Vec<String>); 0]);
+    // A layer without an area, and a pin without a shape, have nothing to check.
+    let r = run(&replace(clean(), shaped(4, 1)));
+    assert_eq!(found(&r), [] as [(&str, Vec<String>); 0]);
+    let r = check(&bound(), &geo, &ports(), &clean());
+    assert_eq!(found(&r), [] as [(&str, Vec<String>); 0]);
 }
 
 #[test]
@@ -180,7 +214,12 @@ fn the_spacing_is_in_tracks_of_the_layer() {
             step: 10,
         }]
     };
-    let geo = crate::resolve(&crate::fixture::layers(), 1000, &req, &tracks).unwrap();
+    let geo = crate::resolve(
+        &crate::fixture::tech(&crate::fixture::layers()),
+        &req,
+        &tracks,
+    )
+    .unwrap();
     let r = check(&bound(), &geo, &ports(), &clean());
     // p1 to p8 sit one track apart on met1.
     assert_eq!(r.count(&codes::SPACING), 7);
@@ -197,7 +236,12 @@ fn a_pin_inside_the_corner_keep_out_is_pin0027() {
             step: 10,
         }]
     };
-    let geo = crate::resolve(&crate::fixture::layers(), 1000, &req, &tracks).unwrap();
+    let geo = crate::resolve(
+        &crate::fixture::tech(&crate::fixture::layers()),
+        &req,
+        &tracks,
+    )
+    .unwrap();
     let r = check(&bound(), &geo, &ports(), &clean());
     assert_eq!(
         found(&r),

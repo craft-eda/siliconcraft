@@ -160,12 +160,14 @@ Our one-thread run of the same Ibex takes 3.5 s. The reference reads its LEF and
 
 `route.check` with scope `wiring` on our grid (`floorplan.pdn`):
 
-| Design | Shapes | `wiring` | `all` |
-|---|---|---|---|
-| sky130, ibex.minimal, default plan | 637 491 | 0 | 815 `DRC0008`: 294 `met2`, 380 `met3`, 141 `met4` |
-| ASAP7, 4 500 generated cells, rails on `M1`, straps on `M5` and `M6` | 129 583 | 0 | 4 `DRC0008`: 2 `M4`, 2 `M5` |
+| Design | Shapes | `wiring` |
+|---|---|---|
+| sky130, ibex.minimal, default plan | 637 491 | 0 |
+| ASAP7, 4 500 generated cells, rails on `M1`, straps on `M5` and `M6` | 129 583 | 0 |
 
-Both grids are clean, ASAP7 with its `LEF58` rules too, and the reference checker agrees on the ASAP7 grid (the gate row above). Every `DRC0008` under `all` is an I/O pin: 140 by 140 on `met2`, 300 by 300 on `met3` and `met4`, 24 by 24 on `M4` and `M5`, each below the area of its layer. A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003`, 7 `DRC0004` and 42 `DRC0014`, so the check of the grid does find what is there. The ASAP7 grid holds few stacks: with rails on `M1` the via rule between `M2` and `M3` does not fit, so 980 of its 1078 crossings get no via (`FLP0042`) and only the 98 between `M5` and `M6` are built. A grid with `M2` follow pins has more to check.
+Both grids are clean, ASAP7 with its `LEF58` rules too, and the reference checker agrees on the ASAP7 grid (the gate row above). A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003`, 7 `DRC0004` and 42 `DRC0014`, so the check of the grid does find what is there. The ASAP7 grid holds few stacks: with rails on `M1` the via rule between `M2` and `M3` does not fit, so 980 of its 1078 crossings get no via (`FLP0042`) and only the 98 between `M5` and `M6` are built.
+
+The I/O pins meet the area of their layers ([pin shape](/design/floorplan/floorplan-init/)): `route.check` with scope `all` on the floorplan of ibex.minimal with the kit layers and the pins spread evenly has no violation on sky130 and on ASAP7.
 
 ## What would change this
 

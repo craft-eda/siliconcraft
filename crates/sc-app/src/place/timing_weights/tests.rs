@@ -395,7 +395,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn critical_net_weight_above_one() {
     // `small.sdc` as it is: one path violates, from input c through x1 and x2 to the flop f2
-    // (setup slack -137.4836 ps in the timer; the same value is the worst slack of the design).
+    // (setup slack -137.6398 ps in the timer; the same value is the worst slack of the design).
     // The criticality of every net on it is slack / wns = 1, so after one update its weight is
     // exp(ln(1 + 1)) = 2; every other net has a positive slack, criticality 0, weight 1.
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -403,7 +403,7 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -137.483_570_370_328_27),
+        close(stats[0].wns, -137.639_819_337_794_17),
         "{}",
         stats[0].wns
     );
@@ -426,17 +426,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-165.5786 ps).
-    // The path of c has the ratio 137.4836 / 165.5786 = 0.8303, so the weight 1.8303; the nets
+    // Output delay 600 ps on y adds a second violating path, now the worst (-165.6335 ps).
+    // The path of c has the ratio 137.6398 / 165.6335 = 0.8310, so the weight 1.8310; the nets
     // on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -165.578_591_701_724_7),
+        close(stats[0].wns, -165.633_487_410_412_16),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 137.483_570_370_328_27 / 165.578_591_701_724_7;
+    let ratio = 137.639_819_337_794_17 / 165.633_487_410_412_16;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }
@@ -870,11 +870,11 @@ fn mixed_size_updates_per_phase() {
     let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     assert_eq!(out["macros"], 1);
     let (diags, met) = events(&mut ctx);
-    // Each phase counts its own iterations from 1: mGP ran 127, cGP 25 (the overflow metrics
+    // Each phase counts its own iterations from 1: mGP ran 135, cGP 20 (the overflow metrics
     // carry one entry per iteration), and each updates at 3, 5, 7, ... within its range.
     let mgp = series(&met, "place.global.overflow").len();
     let cgp = series(&met, "place.global.cgp.overflow").len();
-    assert_eq!((mgp, cgp), (127, 25));
+    assert_eq!((mgp, cgp), (135, 20));
     let at = |n| -> Vec<u32> { series(&met, n).iter().map(|s| s.0).collect() };
     let want =
         |last: usize| -> Vec<u32> { (3..=u32::try_from(last).unwrap()).step_by(2).collect() };
@@ -951,7 +951,7 @@ fn mixed_size_start_never_reached_is_plc0803_per_phase() {
     assert_eq!(w.len(), 1, "{diags:?}");
     assert_eq!(
         w[0].message,
-        "global placement ran 95 iterations in place.global and 10 iterations in place.global.cgp and place.timing.start_iter is 110, so no net was weighted"
+        "global placement ran 106 iterations in place.global and 9 iterations in place.global.cgp and place.timing.start_iter is 110, so no net was weighted"
     );
     assert_eq!(series(&met, "place.timing.cgp.wns"), []);
 }

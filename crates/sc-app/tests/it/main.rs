@@ -10,6 +10,7 @@ mod flatten_writeback;
 mod floorplan_tracks;
 mod frontend_commands;
 mod interactive_session;
+mod kit_floorplan;
 mod live;
 mod nested_params;
 mod opt_buffer;
