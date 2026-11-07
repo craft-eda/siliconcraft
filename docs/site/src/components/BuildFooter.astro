@@ -1,0 +1,35 @@
+---
+// Starlight's footer with a line below it that names the commit the site was built from.
+// `generated/build.json` is written by `cargo xtask docs`; it is `null` without history.
+import Default from "@astrojs/starlight/components/Footer.astro";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+type Build = { commit: string; short: string; dirty: boolean; suffix: string } | null;
+
+let build: Build = null;
+try {
+  build = JSON.parse(readFileSync(join(process.cwd(), "generated", "build.json"), "utf8")) as Build;
+} catch {
+  throw new Error("generated/build.json is missing or unreadable: run `cargo xtask docs` first");
+}
+const href = build && `https://github.com/zarubaf/siliconcraft/commit/${build.commit}`;
+---
+
+<Default><slot /></Default>
+{
+  build && (
+    <p class="build-line">
+      Built from <a href={href}>{build.short}</a>{build.dirty ? "+dirty" : ""}{build.suffix}
+    </p>
+  )
+}
+
+<style>
+  .build-line {
+    margin-top: 1rem;
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+    text-align: center;
+  }
+</style>

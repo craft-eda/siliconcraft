@@ -205,6 +205,12 @@ fn check_unique(pages: &[(&str, String)]) -> Result<()> {
 }
 
 fn generate(root: &Path, cli: &Command) -> Result<()> {
+    let stamp = vcs_stamp(root);
+    if let Some(s) = &stamp {
+        eprintln!("docs: {}", s.text());
+    } else {
+        eprintln!("note: no version control history here, so the pages carry no build line");
+    }
     let docs = site_dir(root).join("src/content/docs");
     let out = docs.join("reference");
     let coverage_out = docs.join("coverage");
@@ -270,6 +276,9 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let codes_json = generated.join("codes.json");
     std::fs::write(&codes_json, serde_json::to_string_pretty(&codes)? + "\n")
         .with_context(|| format!("cannot write {}", codes_json.display()))?;
+    let build_json = generated.join("build.json");
+    std::fs::write(&build_json, stamp_json(stamp.as_ref())? + "\n")
+        .with_context(|| format!("cannot write {}", build_json.display()))?;
     let benchmarks_json = generated.join("benchmarks.json");
     std::fs::write(&benchmarks_json, crate::benchmarks::generate(root)?)
         .with_context(|| format!("cannot write {}", benchmarks_json.display()))?;
@@ -277,6 +286,86 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let caps_path = docs.join("overview/capabilities.md");
     std::fs::write(&caps_path, caps_page)
         .with_context(|| format!("cannot write {}", caps_path.display()))
+}
+
+/// The commit a site is built from. The time is the commit date, not the wall clock, so a
+/// rebuild of one commit is identical.
+#[derive(Debug, PartialEq, Eq)]
+struct Stamp {
+    commit: String,
+    dirty: bool,
+    /// The commit date in UTC, `YYYY-MM-DD HH:MM`.
+    time: String,
+}
+
+impl Stamp {
+    fn short(&self) -> &str {
+        &self.commit[..self.commit.len().min(7)]
+    }
+
+    fn suffix(&self) -> String {
+        format!(", commit of {} UTC", self.time)
+    }
+
+    /// The line as plain text, as the footer shows it.
+    fn text(&self) -> String {
+        let dirty = if self.dirty { "+dirty" } else { "" };
+        format!("Built from {}{dirty}{}", self.short(), self.suffix())
+    }
+}
+
+/// The stamp as the footer reads it; `null` when there is none.
+fn stamp_json(stamp: Option<&Stamp>) -> Result<String> {
+    let value = match stamp {
+        None => serde_json::Value::Null,
+        Some(s) => serde_json::json!({
+            "commit": s.commit,
+            "short": s.short(),
+            "dirty": s.dirty,
+            "suffix": s.suffix(),
+        }),
+    };
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
+/// Runs the version control tool in `root`; `None` when it is missing or fails.
+fn vcs_out(root: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("TZ", "UTC")
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
+fn vcs_stamp(root: &Path) -> Option<Stamp> {
+    let commit = vcs_out(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let time = vcs_out(
+        root,
+        &[
+            "show",
+            "-s",
+            "--format=%cd",
+            "--date=format-local:%Y-%m-%d %H:%M",
+            "HEAD",
+        ],
+    )?
+    .trim()
+    .to_string();
+    let dirty = !vcs_out(root, &["status", "--porcelain"])?.trim().is_empty();
+    if commit.is_empty() || time.is_empty() {
+        return None;
+    }
+    Some(Stamp {
+        commit,
+        dirty,
+        time,
+    })
 }
 
 /// The bibliography: every entry of `docs/references.toml`. The site's citation plugin expands
@@ -1223,6 +1312,50 @@ mod tests {
     use sc_io::coverage::Support;
 
     use super::*;
+
+    fn stamp(dirty: bool) -> Stamp {
+        Stamp {
+            commit: "abc1234def5678".into(),
+            dirty,
+            time: "2026-11-07 09:57".into(),
+        }
+    }
+
+    #[test]
+    fn stamp_text_clean() {
+        assert_eq!(
+            stamp(false).text(),
+            "Built from abc1234, commit of 2026-11-07 09:57 UTC"
+        );
+    }
+
+    #[test]
+    fn stamp_text_dirty() {
+        assert_eq!(
+            stamp(true).text(),
+            "Built from abc1234+dirty, commit of 2026-11-07 09:57 UTC"
+        );
+    }
+
+    #[test]
+    fn stamp_json_fields_and_null() {
+        assert_eq!(stamp_json(None).unwrap(), "null");
+        let json: serde_json::Value =
+            serde_json::from_str(&stamp_json(Some(&stamp(true))).unwrap()).unwrap();
+        assert_eq!(json["short"], "abc1234");
+        assert_eq!(json["commit"], "abc1234def5678");
+        assert_eq!(json["dirty"], true);
+        assert_eq!(json["suffix"], ", commit of 2026-11-07 09:57 UTC");
+    }
+
+    #[test]
+    fn no_history_gives_no_stamp() {
+        let dir = std::env::temp_dir().join(format!("sc-nohistory-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let got = vcs_stamp(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, None);
+    }
 
     #[derive(Parser)]
     #[command(about = "Demo tool")]
