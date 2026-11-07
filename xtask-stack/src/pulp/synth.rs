@@ -27,7 +27,7 @@ use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp
 use super::slang_args;
 use super::stage_c::{self, StageCRow};
 use super::timing::{self, TimingOutcome, TimingRow};
-use crate::synth_area::{LibCells, Totals, design_totals, flow_text, liberty_files_cells};
+use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty_files_cells};
 
 /// The version of the row layout of a synthesis sweep.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -1512,14 +1512,35 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     if env.o.signoff {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
-    let flow = flow_text(
+    let data = super::macros::MacroData::builtin()?;
+    let (sclibs, black_boxes) = if takes_views(env.o.stage_c, &data, &v.id) {
+        let views = data.views(&v.id, env.o.kit, env.sc, &work.join("views"))?;
+        for s in &views.summaries {
+            println!("{}: {s}", v.id);
+        }
+        let mut all = env.sclibs.to_vec();
+        all.extend(views.sclibs);
+        (all, Some(views.black_boxes))
+    } else {
+        (env.sclibs.to_vec(), None)
+    };
+    let flow = flow_text_with(
         &job,
-        env.sclibs,
+        &sclibs,
         &back_steps(&sdc, equiv, env.o.stage_c, env.o.signoff)?,
+        black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     Ok((work, sets))
+}
+
+/// Whether a flow in `mode` takes the views of the memory macros of variant `id`: stage C in
+/// full on a variant that has views (`bench/corpus/pulp-macros.toml`), so that `synth.elaborate`
+/// makes each black box an instance of its view and `opt.buffer` and its trial placement go
+/// around the memories. The other modes keep the flow of their baselines.
+fn takes_views(mode: StageC, data: &super::macros::MacroData, id: &str) -> bool {
+    mode == StageC::Full && data.has_views(id)
 }
 
 /// The netlist totals of a finished flow.
@@ -1903,6 +1924,18 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 mod tests {
     use super::timing::ModeTiming;
     use super::*;
+    use crate::synth_area::flow_text;
+
+    /// Only stage C in full takes the views, and only on a variant that has them.
+    #[test]
+    fn stage_c_in_full_takes_the_views_of_a_variant_with_memories() {
+        let data = crate::pulp::macros::MacroData::builtin().unwrap();
+        assert!(takes_views(StageC::Full, &data, "cva6.default"));
+        assert!(takes_views(StageC::Full, &data, "snitch_cluster.minimal"));
+        assert!(!takes_views(StageC::Full, &data, "cvfpu.full"));
+        assert!(!takes_views(StageC::Off, &data, "cva6.default"));
+        assert!(!takes_views(StageC::Uniquify, &data, "cva6.default"));
+    }
 
     fn step(name: &str, status: Status) -> StepRow {
         StepRow {
