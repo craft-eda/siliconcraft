@@ -332,6 +332,71 @@ fn legalising_the_illegal_cells_keeps_the_clock_tree_cells() {
     .unwrap();
 }
 
+/// The place of every instance by ID; new instances come after the ones that were there.
+fn places(s: &Session) -> Vec<(i32, i32)> {
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .map(|i| (*d.insts.x.get(i), *d.insts.y.get(i)))
+        .collect()
+}
+
+#[test]
+fn build_moves_no_placed_cell_and_reports_how_far_its_buffers_landed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (before, ok, sink) = run(&flow_text(dir.path(), CELLS, ""));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let before = places(&before);
+    let dir = tempfile::tempdir().unwrap();
+    let tail = step("cts", "cts.build", &serde_json::json!({}));
+    let (after, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let after = places(&after);
+    assert!(after.len() > before.len());
+    let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert_eq!(moved, 0, "of {} cells", before.len());
+    let g = sink.0.lock().unwrap();
+    let note = g
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0020" => {
+                Some(diagnostic.message.clone())
+            }
+            _ => None,
+        })
+        .expect("the note of the moves");
+    assert!(note.contains("buffers landed away"), "{note}");
+    assert!(note.contains("median"), "{note}");
+    assert!(note.contains("largest"), "{note}");
+}
+
+#[test]
+fn a_buffer_past_the_bound_is_an_error_that_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let knobs = format!("{CELLS}\"cts.max_buffer_move_um\" = 0.0\n");
+    let tail = step("cts", "cts.build", &serde_json::json!({}));
+    let (s, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
+    assert!(!ok);
+    let g = sink.0.lock().unwrap();
+    let e = g
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0021" => {
+                Some(diagnostic.message.clone())
+            }
+            _ => None,
+        })
+        .expect("the error of the bound");
+    assert!(e.contains("above `cts.max_buffer_move_um` = 0"), "{e}");
+    assert!(e.contains("buffer `"), "{e}");
+    assert!(e.contains("planned at ("), "{e}");
+    drop(g);
+    let snap = s.db().snapshot();
+    assert!(ClockTreeRecord::of(&snap.design).is_none_or(|r| !r.is_live() || r.trees().is_empty()));
+}
+
 /// The netlist view, the places of the instances and the record.
 type Built = (
     std::collections::BTreeMap<String, Vec<String>>,

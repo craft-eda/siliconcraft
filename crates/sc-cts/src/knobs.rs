@@ -19,6 +19,11 @@ sc_api::knobs! {
         /// The most wire in um that one merge may add beyond the distance of its two subtrees
         /// to balance their delays (a detour); the skew left is reported.
         max_detour_um: f64 = 50.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// The farthest in um, rectilinear, that a buffer may land from its planned point when
+        /// it is put on a free site (the cells already placed do not move); -1 is unset: no
+        /// bound. The moves are reported either way (`CTS0020`); a move above the bound is
+        /// `CTS0021`.
+        max_buffer_move_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// The tree builder: `greedy_dme` merges clusters pair by pair with buffers per merge,
         /// `level_cluster` clusters the buffers of each level again up to the root.
         builder: String = "level_cluster", one_of("greedy_dme", "level_cluster"), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
@@ -76,6 +81,7 @@ mod tests {
                 "cts.limit_share",
                 "cts.skew_target_ps",
                 "cts.max_detour_um",
+                "cts.max_buffer_move_um",
                 "cts.builder"
             ]
         );

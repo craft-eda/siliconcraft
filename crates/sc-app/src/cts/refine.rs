@@ -543,7 +543,7 @@ fn propose(r: &Run, s: &State, p: Option<Pass>) -> Result<(Moves, Option<Figures
     Ok((Moves::Sets(sets), Some(figures(&pairs))))
 }
 
-/// Commits the moves in one transaction with the legalisation of the illegal cells.
+/// Commits the moves in one transaction, the cells of the moves on free sites.
 #[allow(clippy::too_many_lines, reason = "the edit in order")]
 fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagnostic> {
     let snap = ctx.db.snapshot();
@@ -645,11 +645,25 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
         };
         let (model, notes) = PlaceModel::build(&lsnap, &env.job)?;
         drop(notes);
+        // The cells of this pass go on free sites; every other cell stays where it is.
+        let touched: std::collections::BTreeSet<InstId> = applied
+            .buffers
+            .iter()
+            .map(|b| b.0)
+            .chain(places.iter().map(|p| p.0))
+            .chain(resizes.iter().map(|r: &ResizePlan| r.inst))
+            .collect();
+        let only: Vec<bool> = model
+            .objs
+            .src
+            .iter()
+            .map(|s| matches!(s, ObjSrc::Inst(i) if touched.contains(i)))
+            .collect();
         let (pos, orient, _) =
-            sc_place::legalize(&model, &model.objs.at, Scope::Illegal, &env.job)?;
+            sc_place::legalize(&model, &model.objs.at, Scope::Only(&only), &env.job)?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
-                && model.objs.movable[oi]
+                && only[oi]
                 && (pos[oi] != model.objs.at[oi] || orient[oi] != model.objs.orient[oi])
             {
                 t.place(*inst, pos[oi], orient[oi], PlaceStatus::Placed)?;

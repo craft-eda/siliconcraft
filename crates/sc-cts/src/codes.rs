@@ -41,6 +41,10 @@ pub const REFINE_NO_LATENCY: Code = Code::error("CTS0017");
 pub const NOTHING_TO_BUILD: Code = Code::note("CTS0018");
 /// Inverters on a clock tree stay, so that their sinks keep their clock sense.
 pub const KEPT_INVERTERS: Code = Code::note("CTS0019");
+/// How far the buffers landed from their planned points.
+pub const BUFFER_MOVES: Code = Code::note("CTS0020");
+/// A buffer landed farther from its planned point than the bound.
+pub const BUFFER_TOO_FAR: Code = Code::error("CTS0021");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -136,6 +140,16 @@ pub const CODES: &[CodeInfo] = &[
         code: NOTHING_TO_BUILD,
         summary: "the design has no clock tree to build",
         explanation: "The design has no register or latch clock pin, and no clock of the constraints reaches a sink: for example a combinational design timed against a virtual clock. `cts.build` records an empty list of trees and adds no buffer. A design with registers and no clock is `CTR0004` or `CTS0012` instead. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFER_MOVES,
+        summary: "how far the buffers landed from their planned points",
+        explanation: "The buffers of a build go on the free sites nearest their planned points; the cells already placed stay where they are. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move and the buffer of the largest. A large move means little free room near the sinks: its stage has more wire than the build planned. `cts.max_buffer_move_um` sets a bound. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFER_TOO_FAR,
+        summary: "a buffer landed too far from its planned point",
+        explanation: "The nearest free site for a buffer is farther from its planned point than `cts.max_buffer_move_um`, so the stage of that buffer has much more wire than the build planned. The cells already placed do not move for a buffer. The message names the buffer, its planned point and the free place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: KEPT_INVERTERS,

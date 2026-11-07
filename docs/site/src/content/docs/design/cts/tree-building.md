@@ -18,7 +18,7 @@ flowchart TD
   dme --> emb["Embedding"]
   lvl --> emb
   ht --> emb
-  emb --> com["Commit, legalise the new buffers, trace again"]
+  emb --> com["Commit, buffers on free sites, trace again"]
   com --> ct["ctree extension"]
 ```
 
@@ -112,12 +112,66 @@ The tree is a checkpointed extension, `ctree`, like `hier` and `groute`. It live
 
 1. **Leaf clusters.** The sinks of a tree that are not gate inputs are split by recursive geometric bisection (the median of the longer side of their bounding box, ties by sink index) until each part has at most `cts.cluster.size` sinks, a rectilinear diameter of at most `cts.cluster.diameter_um`, and a zero-skew subtree that the strongest cell drives within the limits. A part that breaks the electrical check after its subtree is built is split again (re-cluster repair). Each cluster is driven by the weakest cell that keeps the limits. Basis: clustering-based zero-skew routing [@edahiro93] and sink pre-clustering [@han20]; bisection needs no seed and gives balanced clusters.
 2. **Zero-skew merges.** A subtree is a merging region (a Manhattan arc, integer coordinates in `u = x + y`, `v = x - y`), its latest and earliest sink delay with offsets, and its load. Two subtrees merge at the tapping point that balances their Elmore delays (Tsay, eq. 5 [@tsay93]); when no point on the wire balances them, the slower side keeps the point and the wire to the faster side is lengthened (a detour), by at most `cts.max_detour_um`. Two subtrees that touch are balanced the same way. Lengths are whole database units (the interior split half to even, the detour up), so rounding leaves at most the delay of one unit of wire per merge. With `cts.skew_target_ps` above 0 a merge takes only the detour that keeps its skew at the target; the region stays a Manhattan arc, a simplification of bounded-skew merging [@huang95; @cong98].
-3. **Embedding.** Top down, each region is reduced to its point nearest the point of its parent [@chao92; @boese92]; a planned wire longer than the distance keeps the difference as its detour. A buffer at the root pin drives the wire to the top of the tree, so a weak gate drives one buffer input. Points are not moved to legal sites here: the buffers are placed with their input pin at the planned point and legalised afterwards.
-4. **Commit.** The buffers are `sc_opt::apply` plans (the buffer edit API of the optimiser: cells by function, `g<k>` on nets `sc_hfn<k>`), placed, and legalised by Abacus in the incremental scope: the cells that are already legal stay as obstacles. The netlist is then traced again and must give the built trees, every sink once behind the new buffers (`CTS0013`). The record holds the trees with their Steiner points and detours, the builder and its knobs. All of it is one transaction.
+3. **Embedding.** Top down, each region is reduced to its point nearest the point of its parent [@chao92; @boese92]; a planned wire longer than the distance keeps the difference as its detour. A buffer at the root pin drives the wire to the top of the tree, so a weak gate drives one buffer input. Points are not moved to legal sites here: the buffers are placed with their input pin at the planned point and go on free sites at the commit.
+4. **Commit.** The buffers are `sc_opt::apply` plans (the buffer edit API of the optimiser: cells by function, `g<k>` on nets `sc_hfn<k>`), placed, and put on the nearest free sites by Abacus in the scope of named cells (`Scope::Only`): every other cell stays where it is. The note `CTS0020` gives how far the buffers landed from their planned points; `cts.max_buffer_move_um` bounds that (`CTS0021`). The netlist is then traced again and must give the built trees, every sink once behind the new buffers (`CTS0013`). The record holds the trees with their Steiner points and detours, the builder and its knobs. All of it is one transaction.
 
 **The default builder: levels of clusters (`level_cluster`).** After the leaf clusters, the buffers of each level are fixed at the point of their region nearest the centroid of what they drive and clustered again, by the same bisection with the electrical limits only (the diameter bounds the leaf level), each cluster a zero-skew subtree with one buffer, until one buffer is left: level-by-level electrically-limited clustering [@han20] with DME inside each cluster. Every sink sees the same number of buffers. The clusters of one level take the cells that equalise their delays: the target is the latest sink delay that the slowest cluster reaches with its fastest cell that keeps the limits, and each cluster takes the cell (among those that keep the limits) whose latest sink delay is closest to it. A gate input joins the level whose latest delay is closest to its offset; while a single node is left and a gate waits for a later level, the node gets a delay buffer. A level that does not reduce its nodes (every pair breaks a limit) is merged by the greedy builder below.
 
 **Peer builder: greedy DME with buffers per merge (`greedy_dme`).** The cluster buffers and the gate inputs are merged pair by pair by greedy DME [@edahiro93]: in each round every subtree finds its partner of least merge wire (detour included; ties by node ID) through an R-tree over the regions, and all mutually nearest pairs merge in parallel. Before a merge, the faster side gets delay buffers while it is behind the slower side by at least half a buffer stage; when the merged stage would break a limit for the strongest cell, each side without a buffer gets one (buffering per merge, both sides at once as in level-balanced buffering [@chen96]).
+
+**Decision: a buffer takes a free site and no placed cell moves.** Legalisation in the scope `illegal` reports both cells of an overlap, so a buffer that lands on a legal cell throws that cell out as well (`violating_objects`, `check.rs`); the kept cells cut the rows, and the thrown-out cell goes to the nearest gap that holds it, up to 100 um away on the corpus Ibex. A moved register is also a sink that is no longer where the tree planned it. The scope `Only` places the named cells and leaves the others as obstacles. The same scope serves `cts.refine`.
+
+Input: the corpus flow to detailed placement at `place.global.target_density` 1.0 and 0.7, then `cts.build` with the kit knobs and `cts.report` on propagated clocks with Steiner wires (8 threads, load average 20 to 60). The options, on one input each: **Illegal** is the scope `illegal`. **Only** is the scope `Only`. **Planned** moves the planned point of each buffer to the nearest free place while the tree is built, level by level, with the wire to that place in its stage, then the scope `Only`. **Window R** also places again every cell within R um of a buffer (a bounded displacement). **Touch-up** runs `place.detailed` after the build; it drops the record, so the tree is adopted for the report. Skew is over both edges; the last column is the transition and capacitance violations of `timing.drc`.
+
+`ibex.minimal` (17 599 cells, 2 050 sinks), HPWL before the tree 458.75M dbu at 1.0 and 470.32M dbu at 0.7:
+
+| Density | Option | HPWL (M dbu) | Cells moved | Flops moved | Skew (ps) | Latency (ps) | Violations |
+|---|---|---:|---:|---:|---:|---:|---|
+| 1.0 | Illegal | 520.81 | 832 | 242 | 207 | 1487 to 1631 | 99 / 4 |
+| 1.0 | Only | 483.97 | 0 | 0 | 201 | 1503 to 1704 | 66 / 3 |
+| 1.0 | Planned | 482.16 | 0 | 0 | 218 | 1428 to 1611 | 66 / 3 |
+| 1.0 | Window 5 | 529.37 | 1 773 | 323 | 193 | 1497 to 1601 | 124 / 7 |
+| 1.0 | Window 10 | 533.02 | 6 260 | 993 | 215 | 1487 to 1578 | 196 / 6 |
+| 1.0 | Window 20 | 504.23 | 11 856 | 1 532 | 215 | 1480 to 1582 | 66 / 4 |
+| 1.0 | Illegal, touch-up | 488.38 | 4 600 | 652 | 241 | 1364 to 1494 | 34 / 2 |
+| 1.0 | Only, touch-up | 480.89 | 1 192 | 94 | 253 | 1339 to 1588 | 66 / 3 |
+| 0.7 | Illegal | 494.61 | 422 | 107 | 201 | 1491 to 1692 | 35 / 1 |
+| 0.7 | Only | 488.75 | 0 | 0 | 223 | 1479 to 1702 | 35 / 1 |
+| 0.7 | Planned | 489.46 | 0 | 0 | 263 | 1576 to 1838 | 35 / 1 |
+| 0.7 | Window 5 | 495.98 | 788 | 134 | 180 | 1491 to 1671 | 35 / 1 |
+| 0.7 | Window 10 | 496.94 | 2 243 | 361 | 169 | 1491 to 1661 | 35 / 1 |
+| 0.7 | Window 20 | 492.26 | 2 487 | 362 | 163 | 1491 to 1654 | 35 / 1 |
+| 0.7 | Illegal, touch-up | 488.62 | 1 497 | 265 | 232 | 1371 to 1511 | 35 / 1 |
+| 0.7 | Only, touch-up | 486.75 | 681 | 105 | 230 | 1373 to 1505 | 35 / 1 |
+
+Larger designs, the three options that hold up (cells moved, flops moved, clock wire as Steiner trees, the move of a buffer from its planned point as median and largest):
+
+| Design | Density | Option | HPWL (M dbu) | Moved | Flops | Clock wire (M dbu) | Buffer move (um) | Skew (ps) | Latency (ps) |
+|---|---|---|---:|---:|---:|---:|---|---:|---|
+| `cv32e40p` (37 534) | 1.0 | Illegal | 952.67 | 1 133 | 306 | 41.40 | | 323 | 1845 to 2169 |
+| | 1.0 | Only | 891.86 | 0 | 0 | 51.91 | 32, 227 | 390 | 1818 to 2208 |
+| | 1.0 | Planned | 888.13 | 0 | 0 | 46.97 | 0, 66 | 358 | 2019 to 2274 |
+| | 0.7 | Illegal | 975.97 | 853 | 207 | 39.05 | | 208 | 1812 to 1990 |
+| | 0.7 | Only | 958.70 | 0 | 0 | 41.82 | 8, 115 | 213 | 1825 to 2028 |
+| | 0.7 | Planned | 958.34 | 0 | 0 | 40.63 | 0, 13 | 244 | 1759 to 2003 |
+| `ibex.full` (about 316 000) | 1.0 | Illegal | 18 492.61 | 19 341 | 6 683 | 1 189.86 | | 632 | 3219 to 3852 |
+| | 1.0 | Only | 14 447.65 | 0 | 0 | 2 226.89 | 252, 1 128 | 2 867 | 3235 to 6102 |
+| | 1.0 | Planned | 14 215.67 | 0 | 0 | 1 983.39 | 0, 815 | 1 598 | 3592 to 5190 |
+| | 0.7 | Illegal | 13 423.12 | 14 564 | 4 940 | 719.94 | | 825 | 3936 to 4761 |
+| | 0.7 | Only | 13 073.29 | 0 | 0 | 774.12 | 12, 176 | 969 | 3994 to 4963 |
+| | 0.7 | Planned | 13 050.80 | 0 | 0 | 739.63 | 0, 77 | 1 180 | 2924 to 4104 |
+| `opope.default` (about 500 000) | 1.0 | Illegal | 21 763.86 | 30 552 | 9 289 | 1 310.36 | | 1 731 | 5629 to 7167 |
+| | 1.0 | Only | 18 276.71 | 0 | 0 | 2 214.65 | 83, 879 | 3 745 | 5770 to 9515 |
+| | 1.0 | Planned | 18 336.38 | 0 | 0 | 2 195.24 | 10, 759 | 3 994 | 5711 to 9705 |
+| | 0.7 | Illegal | 16 880.12 | 16 875 | 5 652 | 926.71 | | 1 717 | 4979 to 6696 |
+| | 0.7 | Only | 16 579.03 | 0 | 0 | 983.91 | 7, 183 | 1 876 | 4952 to 6828 |
+| | 0.7 | Planned | 16 574.87 | 0 | 0 | 969.12 | 0, 183 | 2 153 | 6154 to 8307 |
+
+The density explains the split. At `target_density` 1.0 the cells stay in a block at the middle of a half-empty core (`ibex.minimal`: utilisation 0.53, 37 % of the 20 um bins above 0.9, median 0.63; `opope`: 35 %, median 0.70), so there is little free room near a sink and much at the edge: 94 % to 95 % of the free area is in runs of at least 20 sites, the width of `clkbuf_16`. At 0.7 the free room is spread between the cells (11 % to 12 % of the bins above 0.9; median free run 5 sites, 72 % to 74 % of the free area in runs of 20 sites), so a buffer lands near its planned point. The new buffers sit in bins of median density 0.72 at 0.7 and 0.44 at 1.0.
+
+The choice is the scope `Only`: every moved cell in the options that move cells costs signal wire, a window only spreads the movement to more cells, a touch-up gains under 1 % and moves registers after the build, and at 0.7 `Planned` gives the same wire with no steadier skew than `Only` (the skew differences of this table are within what the trees do for other reasons, see below), for more code in the builder. At 1.0 a large design has no good answer: the signal wire of `Illegal` is 19 % to 28 % longer, and with `Only` the tree spends up to 1 128 um of wire per buffer, so `CTS0020` gives the moves and `cts.max_buffer_move_um` turns them into an error with the levers named; the knob has no default because how far is too far depends on the kit. The legalisation places only the buffers (serial, edit-sized, in x order, a function of the input); the check of the scope `illegal` is gone from this path, and the rows are still read once per build.
+
+Revisit when: the target density stays at 1.0 for large designs (then `Planned` or whitespace kept for the tree by the placement earns its code); a design needs a registered cell to move for a buffer in a bounded way, which no measurement here supports.
 
 **Decision: `level_cluster` is the default builder.** The D3 experiment on the corpus Ibex below (the sky130 part; the ISPD part waits for the contest data): `greedy_dme` left 206 ps of skew under the external timer, `level_cluster` 88 ps, at a lower latency. The cause is the wire of a 130 nm clock layer: 100 um of it adds well under a picosecond, so the tapping point of a merge cannot balance two subtrees whose buffer delays differ by tens of picoseconds, and buffers added per merge at different depths leave exactly such differences; levels give every sink the same number of buffers and balance the delays of a level by the cell choice. DME keeps its role inside each cluster, where it gives the least wire for zero skew under Elmore. Revisit when: the ISPD part of the experiment, a wire with more resistance per delay, or `greedy_dme` with level-balanced buffering favours the merge builder.
 
@@ -235,6 +289,7 @@ The trees of a level are built at once, each with arrays sized by its own sinks,
 | `cts.limit_share` | 0.9 | proposed |
 | `cts.skew_target_ps` | 0 | [@chao92] |
 | `cts.max_detour_um` | 50 | proposed; measured above against 0 and 150 |
+| `cts.max_buffer_move_um` | unset: no bound, the moves are reported (`CTS0020`) | a choice of the kit; measured above |
 | `cts.cluster.size`, `cts.cluster.diameter_um` | 32, 60 | proposed |
 | `cts.builder` | `level_cluster`; `greedy_dme` | measured above |
 | `wire.clock_*`, `wire.clock_layer_range` | the timer's | [timing correlation](/design/timing/timing-correlation/) |

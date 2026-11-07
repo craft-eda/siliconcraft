@@ -4,7 +4,7 @@
     reason = "short names of tree nodes in loops"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
@@ -14,7 +14,7 @@ use sc_api::knob::Knobs;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, NetId, PinId};
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
-use sc_cts::codes::{INTERNAL, OVER_LIMIT, SELF_CHECK};
+use sc_cts::codes::{BUFFER_MOVES, BUFFER_TOO_FAR, INTERNAL, OVER_LIMIT, SELF_CHECK};
 use sc_cts::{CtsClusterKnobs, CtsKnobs, NodeKind};
 use sc_db::{PlaceStatus, Snapshot, Txn};
 use sc_kernel::Ctx;
@@ -210,6 +210,77 @@ impl Command<Ctx> for CheckCmd {
     }
 }
 
+/// How far one buffer landed from its planned point.
+struct BufferMove {
+    /// The rectilinear move in database units.
+    dist: i64,
+    /// The object in the placement model.
+    obj: usize,
+    /// The planned and the free place of its origin.
+    from: Point,
+    to: Point,
+}
+
+/// The moves of the flagged objects, by distance and then by object.
+fn buffer_moves(model: &PlaceModel, only: &[bool], pos: &[Point]) -> Vec<(BufferMove, Arc<str>)> {
+    let mut v: Vec<(BufferMove, Arc<str>)> = (0..model.objs.len())
+        .filter(|&i| only[i])
+        .map(|i| {
+            let (from, to) = (model.objs.at[i], pos[i]);
+            (
+                BufferMove {
+                    dist: sc_cts::geom::manhattan(from, to),
+                    obj: i,
+                    from,
+                    to,
+                },
+                model.objs.name[i].clone(),
+            )
+        })
+        .collect();
+    v.sort_by_key(|(m, _)| (m.dist, m.obj));
+    v
+}
+
+/// The note of the moves of the buffers and, with a bound, the error of the farthest.
+fn check_buffer_moves(
+    env: &mut sc_kernel::Env,
+    moves: &[(BufferMove, Arc<str>)],
+    max_um: f64,
+    dbu_per_um: f64,
+) -> Result<(), Diagnostic> {
+    let Some((far, name)) = moves.last() else {
+        return Ok(());
+    };
+    #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
+    let um = |d: i64| d as f64 / dbu_per_um;
+    let away = moves.iter().filter(|(m, _)| m.dist > 0).count();
+    let median = moves[moves.len() / 2].0.dist;
+    env.emit(Diagnostic::new(
+        BUFFER_MOVES,
+        format!(
+            "{away} of {} buffers landed away from their planned points on the nearest free sites: median {:.1} um, largest {:.1} um (`{name}`)",
+            moves.len(),
+            um(median),
+            um(far.dist)
+        ),
+    ));
+    if max_um >= 0.0 && um(far.dist) > max_um {
+        return Err(Diagnostic::new(
+            BUFFER_TOO_FAR,
+            format!(
+                "buffer `{name}` planned at ({}, {}) has its nearest free site at ({}, {}), {:.1} um away, above `cts.max_buffer_move_um` = {max_um}; raise the bound, or leave more room near the sinks (`place.global.target_density`, the utilisation of the floorplan)",
+                far.from.x,
+                far.from.y,
+                far.to.x,
+                far.to.y,
+                um(far.dist)
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The parameters of `cts.build`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -241,7 +312,7 @@ pub struct BuildOut {
     pub model_latency_min_ps: f64,
     /// The largest skew of a tree under the model in ps.
     pub model_skew_ps: f64,
-    /// The largest move of a cell by legalisation in database units.
+    /// The largest move of a buffer onto a free site in database units; no other cell moves.
     pub legal_max_disp_dbu: f64,
     /// Per tree, in record order.
     pub per_tree: Vec<TreeBuilt>,
@@ -282,7 +353,7 @@ impl Command<Ctx> for BuildCmd {
         .with_description(
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
             The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
-            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and legalised with the cells that are already legal as obstacles. The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
+            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`.",
         )
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
@@ -290,7 +361,7 @@ impl Command<Ctx> for BuildCmd {
         .with_diagnostics(&[
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
-            "CTS0015", "CTS0018", "CTS0019", "CTS0101", "CTR0005", "CTR0009",
+            "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0101", "CTR0005", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -433,6 +504,7 @@ impl Command<Ctx> for BuildCmd {
                 user,
                 knobs: meta_knobs,
                 existing,
+                max_move_um: k.max_buffer_move_um,
                 builder: k.builder.clone(),
                 skew: k.skew_target_ps,
             },
@@ -479,6 +551,7 @@ struct Edit<'a> {
     user: Arc<UserData>,
     knobs: Vec<(String, String)>,
     existing: u64,
+    max_move_um: f64,
     builder: String,
     skew: f64,
 }
@@ -597,7 +670,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         };
         t.place(inst, origin, Orient::N, PlaceStatus::Placed)?;
     }
-    // Legalisation of the new buffers; the legal cells stay as obstacles.
+    // The new buffers go on free sites; every other cell stays where it is and is an obstacle.
     let disp = {
         let _p = env.live.phase("legalize");
         let lsnap = Snapshot {
@@ -608,16 +681,25 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         for n in notes {
             env.emit(n);
         }
+        let new: BTreeSet<InstId> = bufs.iter().map(|b| b.2).collect();
+        let only: Vec<bool> = model
+            .objs
+            .src
+            .iter()
+            .map(|s| matches!(s, ObjSrc::Inst(i) if new.contains(i)))
+            .collect();
         let (pos, orient, stats) =
-            sc_place::legalize(&model, &model.objs.at, Scope::Illegal, &env.job)?;
+            sc_place::legalize(&model, &model.objs.at, Scope::Only(&only), &env.job)?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
-                && model.objs.movable[oi]
+                && only[oi]
                 && (pos[oi] != model.objs.at[oi] || orient[oi] != model.objs.orient[oi])
             {
                 t.place(*inst, pos[oi], orient[oi], PlaceStatus::Placed)?;
             }
         }
+        let moves = buffer_moves(&model, &only, &pos);
+        check_buffer_moves(env, &moves, e.max_move_um, f64::from(libs.dbu_per_micron()))?;
         stats.max_disp
     };
     // The self-check: the netlist traced again gives the built trees.

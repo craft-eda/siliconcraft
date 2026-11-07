@@ -238,6 +238,71 @@ fn illegal_scope_moves_cells_that_are_off_the_row_and_the_legal_cells_they_overl
 }
 
 #[test]
+fn only_scope_moves_the_named_cells_and_no_other() {
+    // New cell d lands on the legal cell a, which Scope::Illegal would place again. With
+    // Scope::Only the cell a stays at 5 and d takes the nearest free run: left of a there are 5
+    // sites and d is 4 wide, so x = 1, 5 away; right of a it would be x = 9, 3 away, and b
+    // stays at 13, so d fits [9, 13).
+    let p = parts(
+        &[("a", 4, 5, 0), ("b", 4, 13, 0), ("d", 4, 6, 0)],
+        &[],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    let mut only = vec![false; m.objs.len()];
+    only[obj(&m, "d")] = true;
+    let (pos, orient, stats) = run(&m, Scope::Only(&only));
+    assert_eq!(at(&m, &pos, "a"), (5, 0));
+    assert_eq!(at(&m, &pos, "b"), (13, 0));
+    assert_eq!(at(&m, &pos, "d"), (9, 0));
+    assert_eq!(stats.cells, 1);
+    assert_eq!(stats.max_disp, 3.0);
+    assert_legal(&m, &pos, &orient);
+    // The same input under Scope::Illegal moves the legal a.
+    let (pos, ..) = run(&m, Scope::Illegal);
+    assert_ne!(at(&m, &pos, "a"), (5, 0));
+}
+
+#[test]
+fn only_scope_goes_to_another_row_when_the_row_is_full() {
+    // Row 0 is full around d, so d goes one row up, directly above its place.
+    let p = parts(
+        &[
+            ("a", 4, 0, 0),
+            ("b", 4, 4, 0),
+            ("c", 4, 8, 0),
+            ("d", 4, 4, 1),
+        ],
+        &[],
+        &[(0, 12), (4, 12)],
+    );
+    let (m, _) = model(&design(&p));
+    let mut only = vec![false; m.objs.len()];
+    only[obj(&m, "d")] = true;
+    let (pos, orient, _) = run(&m, Scope::Only(&only));
+    assert_eq!(at(&m, &pos, "a"), (0, 0));
+    assert_eq!(at(&m, &pos, "b"), (4, 0));
+    assert_eq!(at(&m, &pos, "c"), (8, 0));
+    assert_eq!(at(&m, &pos, "d"), (4, 4));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn only_scope_with_no_room_names_the_cell() {
+    let p = parts(
+        &[("a", 4, 0, 0), ("b", 4, 4, 0), ("d", 4, 2, 0)],
+        &[],
+        &[(0, 8)],
+    );
+    let (m, _) = model(&design(&p));
+    let mut only = vec![false; m.objs.len()];
+    only[obj(&m, "d")] = true;
+    let e = legalize(&m, &m.objs.at, Scope::Only(&only), &Job::new(None)).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0601");
+    assert!(e.message.contains("cell `d` of width 4"), "{}", e.message);
+}
+
+#[test]
 fn nearest_row_is_chosen_and_full_rows_are_skipped() {
     let rows = [(0, 20), (4, 20), (8, 20)];
     // x' = 3, y' = 5: row 4 is nearest (dy 1).

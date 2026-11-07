@@ -23,7 +23,10 @@
 //!
 //! The scope [`Scope::Illegal`] is the incremental use that p. 47 names ("after changing a
 //! placed circuit"): the cells that `check` does not report stay and cut the segments like fixed
-//! objects; every reported cell is placed. That cut is ours; the paper does not describe it.
+//! objects; every reported cell is placed, which is both cells of an overlap. [`Scope::Only`]
+//! is the same with the cells to place given by the caller, for an edit that adds or changes
+//! cells and must leave the others where they are. That cut is ours; the paper does not
+//! describe it.
 
 mod abacus;
 mod segments;
@@ -48,12 +51,18 @@ pub const LG_CHARGE_BATCH: u64 = 4096;
 pub enum Scope<'a> {
     /// Every movable cell that is not taller than a row.
     All,
-    /// Only the cells that are not legal; the legal ones stay where they are and are obstacles.
+    /// Only the cells that `check` reports; the others stay where they are and are obstacles.
+    /// An overlap reports both cells of the pair, so a legal cell that a new cell lands on is
+    /// placed again too.
     Illegal,
     /// As [`Scope::Illegal`], and the objects marked here (one flag per object) stay and are
     /// obstacles, legal or not: a cell that overlaps one moves. Two marked objects that overlap
     /// fail the check of the result (`PLC0604`).
     IllegalHolding(&'a [bool]),
+    /// Only the cells whose flag is set (one flag per object). Every other cell stays where it
+    /// is and is an obstacle, also when a flagged cell lands on it, so no other cell moves. The
+    /// result must be legal: the others must be clear of each other.
+    Only(&'a [bool]),
 }
 
 /// What a legalisation moved.
@@ -280,7 +289,8 @@ impl Search<'_> {
 /// Legalises the cells of `m` from the global positions `start` (one lower-left corner per
 /// object) and returns the positions and orientations of all objects and the movement.
 ///
-/// Fixed objects, and with [`Scope::Illegal`] the cells that are legal, keep their place. A
+/// Fixed objects, and with [`Scope::Illegal`] the cells that are legal and with [`Scope::Only`]
+/// the cells without a flag, keep their place. A
 /// movable object taller than a row that is legal (on a row boundary and a site, inside the
 /// rows, clear of fixed objects, blockages and other tall objects) is an obstacle and keeps its
 /// place; any other is `PLC0602`. Every other movable cell is placed on a site of a row, in the
@@ -293,7 +303,8 @@ impl Search<'_> {
 /// spent.
 ///
 /// # Panics
-/// Panics when `start` does not have one entry per object.
+/// Panics when `start` does not have one entry per object, or the flags of [`Scope::Only`] do
+/// not have one entry per object.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
@@ -330,21 +341,32 @@ pub fn legalize(
     let singles: Vec<usize> = (0..objs.len())
         .filter(|&i| objs.movable[i] && !is_tall(m, i))
         .collect();
-    let (layout, mut todo) = match scope {
-        Scope::All => (layout, singles),
-        Scope::Illegal | Scope::IllegalHolding(_) => {
-            // The cells that `check` does not report stay: each is inside a segment, on a
-            // site, in the orientation of its row and clear of every other object.
-            let flagged = violating_objects(m, start, &objs.orient);
-            let held = |i: usize| match scope {
-                Scope::IllegalHolding(h) => h[i],
-                Scope::All | Scope::Illegal => false,
-            };
-            let kept: Vec<usize> = singles
-                .iter()
-                .copied()
-                .filter(|&i| !flagged[i] || held(i))
-                .collect();
+    let placed_cells = match scope {
+        Scope::All => None,
+        // The cells that `check` does not report stay: each is inside a segment, on a site, in
+        // the orientation of its row and clear of every other object.
+        Scope::Illegal => Some(std::borrow::Cow::Owned(violating_objects(
+            m,
+            start,
+            &objs.orient,
+        ))),
+        // As `Illegal`, and the held objects stay whatever `check` says of them.
+        Scope::IllegalHolding(held) => {
+            let mut flagged = violating_objects(m, start, &objs.orient);
+            for (f, &h) in flagged.iter_mut().zip(held) {
+                *f &= !h;
+            }
+            Some(std::borrow::Cow::Owned(flagged))
+        }
+        Scope::Only(cells) => {
+            assert!(cells.len() == objs.len(), "one flag per object");
+            Some(std::borrow::Cow::Borrowed(cells))
+        }
+    };
+    let (layout, mut todo) = match placed_cells {
+        None => (layout, singles),
+        Some(flagged) => {
+            let kept: Vec<usize> = singles.iter().copied().filter(|&i| !flagged[i]).collect();
             let blocks: Vec<Blk> = kept
                 .iter()
                 .map(|&i| {
@@ -457,8 +479,9 @@ pub fn legalize(
 ///
 /// # Errors
 /// `PLC0604` with the count of each kind of violation when `check` reports any. Legalisation
-/// calls this on its result; it cannot fail for rows that pass `PLC0603`, so it guards against
-/// an error in the engine.
+/// calls this on its result. For rows that pass `PLC0603` it guards against an error in the
+/// engine, except with [`Scope::Only`]: cells without a flag stay, so a caller's input that is
+/// not legal comes out here too.
 pub fn verify(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Result<(), Diagnostic> {
     let report = check(m, pos, orient);
     if report.is_legal() {
