@@ -61,7 +61,7 @@ fn maze(
     route_net(
         &c,
         &units,
-        bx,
+        (bx, u16::MAX),
         pins,
         &mut MazeWork::default(),
         &mut runs,
@@ -340,7 +340,7 @@ fn the_maze_finds_the_least_cost_of_dijkstra_on_random_costs() {
         route_net(
             &c,
             &u,
-            bx,
+            (bx, margin),
             &[a, b],
             &mut MazeWork::default(),
             &mut runs,
@@ -443,7 +443,7 @@ fn every_multi_pin_route_connects_its_pins_on_the_lowest_layer() {
             .collect();
         let bx = MazeBox::around(&pins, 1, &g);
         let (mut runs, mut vias) = (Vec::new(), Vec::new());
-        route_net(&c, &u, bx, &pins, &mut work, &mut runs, &mut vias);
+        route_net(&c, &u, (bx, 1), &pins, &mut work, &mut runs, &mut vias);
         let mut cells = pins.clone();
         cells.sort_unstable();
         cells.dedup();
@@ -455,4 +455,73 @@ fn every_multi_pin_route_connects_its_pins_on_the_lowest_layer() {
             "case {case}: {pins:?} {runs:?} {vias:?}"
         );
     }
+}
+
+#[test]
+fn the_searches_of_a_long_net_cost_less_inside_their_areas() {
+    // Nine pins along a row of 60 GCells, all GCells full: the costs are far above the
+    // heuristic, so every search looks around as far as it may.
+    let g = grid(60, 30, 2, &[]);
+    let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 20), 1.0);
+    let demand = DemandMap::new(g.layers(), g.tiles().len());
+    let history = vec![0; g.layers() * g.tiles().len()];
+    for l in 0..2 {
+        for t in 0..g.tiles().len() {
+            demand.add(l, t, 100_000);
+        }
+    }
+    let c = ctx(&g, &cost, &demand, &history);
+    let units = MazeUnits::new(&g, &cost);
+    let pins: Vec<(u16, u16)> = (0..9).map(|k| (5 + 5 * k, 15)).collect();
+    let bx = MazeBox::around(&pins, 10, &g);
+    let pops = |margin: u16| {
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        let s = route_net(
+            &c,
+            &units,
+            (bx, margin),
+            &pins,
+            &mut MazeWork::default(),
+            &mut runs,
+            &mut vias,
+        );
+        assert_ne!(runs.len(), 0);
+        s.pops
+    };
+    assert!(pops(1) * 2 < pops(10), "{} {}", pops(1), pops(10));
+}
+
+#[test]
+fn a_search_may_not_leave_its_area_even_at_a_higher_cost() {
+    // Pins (2, 5) and (8, 5). Row 5 is full on the horizontal layer between them, so the free
+    // way is row 4. At margin 0 the search area is row 5 alone and the route stays on it.
+    let g = grid(12, 12, 2, &[]);
+    let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 20), 1.0);
+    let demand = DemandMap::new(g.layers(), g.tiles().len());
+    let history = vec![0; g.layers() * g.tiles().len()];
+    for i in 3..8 {
+        demand.add(0, g.tiles().index(i, 5), 100_000);
+    }
+    let c = ctx(&g, &cost, &demand, &history);
+    let units = MazeUnits::new(&g, &cost);
+    let pins = [(2_u16, 5_u16), (8, 5)];
+    let bx = MazeBox::around(&pins, 3, &g);
+    let lines = |margin: u16| {
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        route_net(
+            &c,
+            &units,
+            (bx, margin),
+            &pins,
+            &mut MazeWork::default(),
+            &mut runs,
+            &mut vias,
+        );
+        runs.iter()
+            .filter(|r| g.horizontal(usize::from(r.layer)))
+            .map(|r| r.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(0), [5]);
+    assert!(!lines(1).contains(&5), "{:?}", lines(1));
 }

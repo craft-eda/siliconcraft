@@ -7,6 +7,7 @@ use sc_route::cost::LogisticCost;
 use sc_route::grid::RouteGrid;
 use sc_route::pattern::{EdgeRec, PatternDp};
 use sc_route::router::{GlobalRouter, Mode, PatternRouter, PlacedView, RouterParts, WINDOW};
+use sc_route::schedule::ScheduleParams;
 use sc_route::topology::SteinerTopology;
 use sc_route::{Negotiation, RouteGlobalKnobs, RouteMazeKnobs};
 use sc_steiner::SteinerKnobs;
@@ -406,15 +407,6 @@ fn the_best_state_seen_is_restored() {
 }
 
 #[test]
-fn maze_batches_route_as_one_net_at_a_time_does() {
-    let (g, view) = hotspot_case(3, 150);
-    let one = routed(&g, &view, 1);
-    let many = routed(&g, &view, WINDOW);
-    assert!(one.maze_nets().len() > 20, "{}", one.maze_nets().len());
-    assert_eq!(one.state(), many.state());
-}
-
-#[test]
 fn global_routing_is_the_same_at_one_two_and_eight_threads() {
     let (g, view) = hotspot_case(7, 150);
     let states: Vec<_> = [1, 2, 8]
@@ -430,6 +422,133 @@ fn global_routing_is_the_same_at_one_two_and_eight_threads() {
     assert_ne!(states[0].0.maze.0.len(), 0);
     assert_eq!(states[0], states[1]);
     assert_eq!(states[0], states[2]);
+}
+
+/// The router with the maze schedule `sched`.
+fn router_sched(g: &RouteGrid, sched: ScheduleParams, iterations: u32) -> PatternRouter {
+    let mut neg = negotiation();
+    neg.iterations = iterations;
+    neg.schedule = sched;
+    PatternRouter::new(RouterParts {
+        grid: g.clone(),
+        cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
+        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(11, 0.45)).unwrap()),
+        assign: Box::new(PatternDp),
+        pin_layer: -1,
+        z: true,
+        window: WINDOW,
+        negotiation: neg,
+    })
+}
+
+#[test]
+fn bulk_batches_are_the_same_at_one_two_and_eight_threads() {
+    let (g, view) = hotspot_case(7, 150);
+    let bulk = ScheduleParams {
+        region: 8,
+        bulk_side: 2,
+        bulk_nets: 8,
+    };
+    let states: Vec<_> = [1, 2, 8]
+        .into_iter()
+        .map(|t| {
+            run_at(t, || {
+                let mut r = router_sched(&g, bulk, 30);
+                r.route(&view, &Job::new(None)).unwrap();
+                (r.state(), r.negotiation().unwrap().clone())
+            })
+            .unwrap()
+        })
+        .collect();
+    assert_ne!(states[0].0.maze.0.len(), 0);
+    assert_eq!(states[0], states[1]);
+    assert_eq!(states[0], states[2]);
+}
+
+#[test]
+fn a_route_of_a_bulk_batch_that_would_overflow_is_searched_again() {
+    // Two equal nets on a row with room for one, and free rows beside it. In one bulk batch
+    // both search on the frozen demand and find the same row; the first keeps it, and the
+    // second is thrown away and finds another row.
+    let (g, view) = one_row_case();
+    let mut r = router_sched(
+        &g,
+        ScheduleParams {
+            region: 16,
+            bulk_side: 0,
+            bulk_nets: 2,
+        },
+        1,
+    );
+    r.route(&view, &Job::new(None)).unwrap();
+    let (mut runs, mut vias) = (Vec::new(), Vec::new());
+    let lines: Vec<Vec<u16>> = (0..2)
+        .map(|n| {
+            r.wires(n, &mut runs, &mut vias);
+            runs.iter()
+                .filter(|w| g.horizontal(usize::from(w.layer)))
+                .map(|w| w.line)
+                .collect()
+        })
+        .collect();
+    assert_ne!(lines[0], lines[1], "{lines:?}");
+    let it = r.negotiation().unwrap().iterations[1];
+    assert_eq!(it.retries, 1, "{it:?}");
+    assert_eq!(it.overflowed, 0, "{it:?}");
+}
+
+#[test]
+fn a_route_over_a_full_gcell_is_not_searched_again() {
+    // No free track anywhere: every search of a bulk batch knows the GCells are full, so a
+    // route through them gains nothing from another search.
+    let blocked: Vec<Vec<Rect>> = vec![
+        vec![Rect::new(pt(0, 0), pt(500, 300))],
+        vec![Rect::new(pt(0, 0), pt(500, 300))],
+    ];
+    let g = grid(5, 3, 2, &blocked);
+    assert_eq!(g.cap().tracks(0, 0), 0);
+    let view = Nets(vec![
+        vec![pt(50, 150), pt(450, 150)],
+        vec![pt(50, 150), pt(450, 150)],
+    ]);
+    let mut r = router_sched(
+        &g,
+        ScheduleParams {
+            region: 16,
+            bulk_side: 0,
+            bulk_nets: 2,
+        },
+        1,
+    );
+    r.route(&view, &Job::new(None)).unwrap();
+    let it = r.negotiation().unwrap().iterations[1];
+    assert_eq!(it.rerouted, 2, "{it:?}");
+    assert_eq!(it.retries, 0, "{it:?}");
+}
+
+#[test]
+fn the_span_of_an_iteration_is_the_largest_unit_of_each_phase() {
+    // Bulk batches of one: one unit per phase, so the span is all the work. Batches of eight
+    // of the same nets run together, so the span is less than the work.
+    let (g, view) = hotspot_case(3, 150);
+    let run = |bulk_nets: u32| {
+        let mut r = router_sched(
+            &g,
+            ScheduleParams {
+                region: 8,
+                bulk_side: 0,
+                bulk_nets,
+            },
+            1,
+        );
+        r.route(&view, &Job::new(None)).unwrap();
+        r.negotiation().unwrap().iterations[1]
+    };
+    let one = run(1);
+    assert!(one.maze.pops > 0);
+    assert_eq!(one.span, one.maze.pops);
+    let many = run(8);
+    assert!(many.span * 2 < many.maze.pops, "{many:?}");
 }
 
 #[test]

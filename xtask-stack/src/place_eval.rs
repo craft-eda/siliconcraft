@@ -113,7 +113,7 @@ pub(crate) struct Options {
 
 /// The views of the memory macros in `dir`: per `<name>.sclib`, sorted by name, the library and
 /// its `<name>.lef` and `<name>.lib`; a missing file is an error.
-fn macro_views(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>)> {
+pub(crate) fn macro_views(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>)> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .with_context(|| format!("cannot read {}", dir.display()))?
         .flatten()

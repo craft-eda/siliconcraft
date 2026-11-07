@@ -14,9 +14,9 @@
 //!    `route.global.margin_max`, `t` the times it was routed by maze before (the bounded box of
 //!    NTHU-Route 2.0 and NCTU-GR 2.0, grown on every reroute), shrunk to `route.maze.max_nodes`
 //!    nodes. A net whose box of pins alone is larger keeps its route and is counted.
-//! 4. The nets go in the order (half-perimeter of the box of their pins, net) in batches of
-//!    disjoint boxes ([`crate::router`]'s batcher, blocks of [`MAZE_BLOCK`] `GCell`s), so the
-//!    result equals routing them one at a time and does not depend on the thread count.
+//! 4. The nets are taken in the order (half-perimeter of the box of their pins, net) and run by
+//!    [`crate::schedule`]: disjoint regions for small nets, bulk-synchronous batches for large
+//!    ones. The result does not depend on the thread count.
 //!
 //! **Serial parts.** Per iteration the merge of the new maze routes into the store (linear in
 //! the maze routes) and the copy of the demand when the state improves (linear in the `GCell`s
@@ -31,13 +31,16 @@
 //! **Memory** (the bound the code keeps): the history, 4 bytes per `GCell` and layer; one
 //! more copy of the demand and of the maze routes for the best state; per net 1 byte of
 //! reroute count; per maze-routed net 12 bytes of offsets, 8 per run and 6 per via, stored
-//! once in net order and rebuilt after every iteration; per task one [`MazeWork`] for the box
-//! of its largest net, at most `route.maze.max_nodes` nodes.
+//! once in net order and rebuilt after every iteration; per thread one [`MazeWork`] for the box
+//! of the largest net it routed, at most `route.maze.max_nodes` nodes, kept in a pool for the
+//! run; 24 bytes per net of the schedule of an iteration.
 
 #![allow(
     clippy::many_single_char_names,
     reason = "short names for nets, layers, tiles and sums"
 )]
+
+use std::sync::Mutex;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map};
@@ -48,10 +51,8 @@ use crate::grid::GIdx;
 use crate::knobs::{RouteGlobalKnobs, RouteMazeKnobs};
 use crate::maze::{GVia, MazeBox, MazeStats, MazeUnits, MazeWork, for_wire_demand, route_net};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, for_demand, net_vias};
-use crate::router::{Batcher, MAZE_BLOCK, NET_GRAIN, PatternRouter};
-
-/// The nets per task inside a maze batch.
-const MAZE_GRAIN: usize = 4;
+use crate::router::{NET_GRAIN, PatternRouter};
+use crate::schedule::{Phase, PhaseKind, ScheduleParams, schedule};
 
 /// The `GCell`s and layers per task of a scan of the demand.
 const SCAN_GRAIN: usize = 1 << 16;
@@ -73,6 +74,10 @@ pub struct Negotiation {
     pub margin_max: GIdx,
     /// The most nodes (`GCell`s times layers) of a box.
     pub max_nodes: u64,
+    /// The `GCell`s a search may go beyond its start nodes and aim, on top of the net's margin.
+    pub search_margin: GIdx,
+    /// The maze schedule.
+    pub schedule: ScheduleParams,
     /// The present factor per track of overuse at the first iteration.
     pub present_start: f64,
     /// The factor the present factor grows by per iteration.
@@ -117,6 +122,11 @@ pub struct IterStat {
     pub skipped: u64,
     /// The search work.
     pub maze: MazeStats,
+    /// The sum over the phases of the search work of the largest unit: the work on one thread
+    /// that no count of threads removes. `maze.pops` over this is the most speed-up.
+    pub span: u64,
+    /// The routes of bulk batches that were thrown away and searched again.
+    pub retries: u64,
     /// The present factor of the iteration per track of overuse, in 1/256 (0 for the
     /// estimate).
     pub present: u64,
@@ -203,6 +213,12 @@ impl Negotiation {
             margin_growth: gidx(g.margin_growth),
             margin_max: gidx(g.margin_max),
             max_nodes: u64::try_from(m.max_nodes.max(1)).unwrap_or(u64::MAX),
+            search_margin: gidx(g.search_margin),
+            schedule: ScheduleParams {
+                region: u32_of(g.region),
+                bulk_side: u32_of(g.bulk_side),
+                bulk_nets: u32_of(g.bulk_nets),
+            },
             present_start: g.present_start,
             present_growth: g.present_growth,
             history_step: g.history_step,
@@ -216,7 +232,7 @@ impl Negotiation {
         Diagnostic::new(
             SCHEDULE,
             format!(
-                "rip-up and reroute: at most {} iterations, patience {}, present factor {} growing by {} per iteration, history step {}, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search",
+                "rip-up and reroute: at most {} iterations, patience {}, present factor {} growing by {} per iteration, history step {}, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
                 self.iterations,
                 self.patience,
                 self.present_start,
@@ -225,7 +241,11 @@ impl Negotiation {
                 self.margin,
                 self.margin_growth,
                 self.margin_max,
-                self.max_nodes
+                self.max_nodes,
+                self.search_margin,
+                self.schedule.region,
+                self.schedule.bulk_side,
+                self.schedule.bulk_nets
             ),
         )
     }
@@ -325,21 +345,71 @@ struct Scan {
     demand: u64,
 }
 
-/// A net to route by maze: the net, its order key, its box and its pins' `GCell`s.
+/// A net to route by maze: the net, its order key, its box, its margin and its pins' `GCell`s.
 struct Rip {
     net: u32,
     key: (u32, u32),
     bx: MazeBox,
+    margin: GIdx,
     pins: Vec<(GIdx, GIdx)>,
 }
 
-/// What one task of a maze batch gives back.
+/// What one unit of a maze phase gives back.
 #[derive(Default)]
 struct GroupOut {
     routed: Routed,
     vias_old: u64,
     vias_new: u64,
     stats: MazeStats,
+}
+
+/// What a phase gives back.
+#[derive(Default)]
+struct PhaseOut {
+    outs: Vec<GroupOut>,
+    /// The work of the largest unit, summed over the rounds of a bulk batch.
+    span: u64,
+    /// The routes a bulk batch threw away.
+    retries: u64,
+}
+
+/// The epoch per `GCell` and layer of the last round of a bulk batch that added to it: 4 bytes
+/// per `GCell` and layer, for the run.
+struct Marks {
+    mark: Vec<u32>,
+    epoch: u32,
+}
+
+impl Marks {
+    fn next(&mut self) -> u32 {
+        if self.epoch == u32::MAX {
+            self.mark.fill(0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        self.epoch
+    }
+}
+
+/// What the units of an iteration share.
+struct MazeEnv<'a> {
+    ctx: &'a DpCtx<'a>,
+    units: &'a MazeUnits,
+    pool: &'a Mutex<Vec<MazeWork>>,
+}
+
+impl MazeEnv<'_> {
+    fn take_work(&self) -> MazeWork {
+        self.pool
+            .lock()
+            .map_or_else(|_| MazeWork::default(), |mut p| p.pop().unwrap_or_default())
+    }
+
+    fn give_work(&self, w: MazeWork) {
+        if let Ok(mut p) = self.pool.lock() {
+            p.push(w);
+        }
+    }
 }
 
 impl PatternRouter {
@@ -453,6 +523,7 @@ impl PatternRouter {
                     net: off32(net),
                     key: (hp, off32(net)),
                     bx,
+                    margin: m,
                     pins: cells.clone(),
                 });
             }
@@ -468,50 +539,71 @@ impl PatternRouter {
         Ok((all, skipped))
     }
 
-    /// Rips up and routes by maze the nets `grp` (positions in `rip`) one after the other.
-    fn maze_group(
+    /// Takes the route of `r` out of the demand; its via levels.
+    fn take_out(
         &self,
-        rip: &[Rip],
-        grp: &[usize],
-        ctx: &DpCtx<'_>,
-        units: &MazeUnits,
-    ) -> GroupOut {
+        r: &Rip,
+        legs: &mut Vec<crate::grid::Leg>,
+        lengths: &mut NetLengths,
+        lw: &mut LengthWork,
+    ) -> u64 {
+        let grid = &self.p.grid;
+        if let Some((old_runs, old_vias)) = self.maze.get(r.net) {
+            for_wire_demand(grid, old_runs, |l, t, len| self.cur.sub(l, t, len));
+            crate::maze::wire_lengths(
+                grid,
+                old_runs,
+                old_vias,
+                &r.pins,
+                self.p.pin_layer,
+                lengths,
+                lw,
+            );
+            lengths.vias
+        } else {
+            self.with_route(r.net as usize, |tree, recs| {
+                for_demand(grid, tree, recs, legs, |l, t, len| {
+                    self.cur.sub(l, t, len);
+                });
+                net_vias(tree, recs, self.p.pin_layer)
+            })
+        }
+    }
+
+    /// One unit of a phase: for a region, its nets one after the other; for a bulk batch, one
+    /// net whose route was taken out before and whose new route the batch adds (`region`
+    /// false).
+    fn maze_unit(&self, rip: &[Rip], nets: &[u32], env: &MazeEnv<'_>, region: bool) -> GroupOut {
         let grid = &self.p.grid;
         let mut out = GroupOut::default();
-        let mut work = MazeWork::default();
+        let mut work = env.take_work();
         let mut legs = Vec::new();
         let mut runs = Vec::new();
         let mut vias = Vec::new();
         let mut lengths = NetLengths::default();
         let mut lw = LengthWork::default();
-        for &k in grp {
-            let r = &rip[k];
-            let net = r.net as usize;
-            // Take the old route out.
-            if let Some((old_runs, old_vias)) = self.maze.get(r.net) {
-                for_wire_demand(grid, old_runs, |l, t, len| self.cur.sub(l, t, len));
-                crate::maze::wire_lengths(
-                    grid,
-                    old_runs,
-                    old_vias,
-                    &r.pins,
-                    self.p.pin_layer,
-                    &mut lengths,
-                    &mut lw,
-                );
-                out.vias_old += lengths.vias;
-            } else {
-                self.with_route(net, |tree, recs| {
-                    for_demand(grid, tree, recs, &mut legs, |l, t, len| {
-                        self.cur.sub(l, t, len);
-                    });
-                    out.vias_old += net_vias(tree, recs, self.p.pin_layer);
-                });
+        for &k in nets {
+            let r = &rip[k as usize];
+            if region {
+                out.vias_old += self.take_out(r, &mut legs, &mut lengths, &mut lw);
             }
-            let s = route_net(ctx, units, r.bx, &r.pins, &mut work, &mut runs, &mut vias);
+            let s = route_net(
+                env.ctx,
+                env.units,
+                (
+                    r.bx,
+                    r.margin.saturating_add(self.p.negotiation.search_margin),
+                ),
+                &r.pins,
+                &mut work,
+                &mut runs,
+                &mut vias,
+            );
             out.stats.pops += s.pops;
             out.stats.saturated += s.saturated;
-            for_wire_demand(grid, &runs, |l, t, len| self.cur.add(l, t, len));
+            if region {
+                for_wire_demand(grid, &runs, |l, t, len| self.cur.add(l, t, len));
+            }
             crate::maze::wire_lengths(
                 grid,
                 &runs,
@@ -530,7 +622,111 @@ impl PatternRouter {
             rd.nets
                 .push((r.net, (r0, rd.runs.len()), (v0, rd.vias.len())));
         }
+        env.give_work(work);
         out
+    }
+
+    /// One bulk batch: rips up all its nets, then in rounds all pending nets search on the
+    /// frozen demand and their routes are added in order; a route that would overflow a `GCell`
+    /// and layer with room at the start of the round, to which an earlier route of the round
+    /// added, stays pending for the next round.
+    /// The first net of a round always keeps its route, so the rounds end. Adding is serial and
+    /// costs the length of the routes.
+    fn maze_bulk(
+        &self,
+        rip: &[Rip],
+        nets: &[u32],
+        env: &MazeEnv<'_>,
+        marks: &mut Marks,
+    ) -> Result<PhaseOut, Diagnostic> {
+        let grid = &self.p.grid;
+        let cap = grid.cap();
+        let nt = grid.tiles().len();
+        let old = try_map(nets, |_, &k| {
+            let (mut legs, mut lengths, mut lw) =
+                (Vec::new(), NetLengths::default(), LengthWork::default());
+            Ok(self.take_out(&rip[k as usize], &mut legs, &mut lengths, &mut lw))
+        })?;
+        let mut out = PhaseOut::default();
+        out.outs.push(GroupOut {
+            vias_old: old.iter().sum(),
+            ..GroupOut::default()
+        });
+        let mut pending: Vec<u32> = nets.to_vec();
+        while !pending.is_empty() {
+            let outs = try_map(&pending, |i, _| {
+                Ok(self.maze_unit(rip, &pending[i..=i], env, false))
+            })?;
+            let epoch = marks.next();
+            let mut largest = 0;
+            let mut left = Vec::new();
+            for (o, &k) in outs.into_iter().zip(&pending) {
+                largest = largest.max(o.stats.pops);
+                let mut clash = false;
+                for_wire_demand(grid, &o.routed.runs, |l, t, len| {
+                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                    let tile = t as sc_grid::Tile;
+                    let after = i64::from(self.cur.get(l, t)) + len;
+                    clash |= marks.mark[l * nt + t] == epoch
+                        && (after << sc_grid::capacity::TRACK_FRAC_BITS) > cap.length(l, tile);
+                });
+                if clash {
+                    left.push(k);
+                    out.retries += 1;
+                    out.outs.push(GroupOut {
+                        stats: o.stats,
+                        ..GroupOut::default()
+                    });
+                    continue;
+                }
+                for_wire_demand(grid, &o.routed.runs, |l, t, len| {
+                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                    let tile = t as sc_grid::Tile;
+                    let k = l * nt + t;
+                    // A `GCell` and layer full before this round was in the view of every
+                    // search: it never makes a route search again.
+                    if marks.mark[k] != epoch
+                        && (i64::from(self.cur.get(l, t)) << sc_grid::capacity::TRACK_FRAC_BITS)
+                            < cap.length(l, tile)
+                    {
+                        marks.mark[k] = epoch;
+                    }
+                    self.cur.add(l, t, len);
+                });
+                out.outs.push(o);
+            }
+            out.span += largest;
+            pending = left;
+        }
+        Ok(out)
+    }
+
+    /// Runs one phase; what its units give back, in unit order.
+    fn maze_phase(
+        &self,
+        rip: &[Rip],
+        order: &[u32],
+        phase: &Phase,
+        env: &MazeEnv<'_>,
+        marks: &mut Marks,
+    ) -> Result<PhaseOut, Diagnostic> {
+        let nets = |u: &(u32, u32)| &order[u.0 as usize..u.1 as usize];
+        match phase.kind {
+            PhaseKind::Regions => {
+                let outs = try_map(&phase.units, |_, u| {
+                    Ok(self.maze_unit(rip, nets(u), env, true))
+                })?;
+                let span = outs.iter().map(|o| o.stats.pops).max().unwrap_or(0);
+                Ok(PhaseOut {
+                    outs,
+                    span,
+                    retries: 0,
+                })
+            }
+            PhaseKind::Bulk => {
+                self.maze_bulk(rip, phase.units.first().map_or(&[], nets), env, marks)
+            }
+        }
     }
 
     /// Rip-up and reroute by maze, by the module docs, from the current routes.
@@ -563,6 +759,12 @@ impl PatternRouter {
             demand: s.demand,
             vias,
             ..IterStat::default()
+        };
+        // The search states, one per running thread; their content does not reach a result.
+        let pool = Mutex::new(Vec::new());
+        let mut marks = Marks {
+            mark: vec![0; nl * nt],
+            epoch: 0,
         };
         let (mut last, _) = self.scan(None)?;
         let mut iterations = vec![stat(0, &last, vias)];
@@ -598,6 +800,8 @@ impl PatternRouter {
             let (rip, skipped) = self.find_overflowed(&tries)?;
             let mut routed = Routed::default();
             let mut maze = MazeStats::default();
+            let mut span = 0;
+            let mut retries = 0;
             {
                 let ctx = DpCtx {
                     grid: &self.p.grid,
@@ -607,15 +811,19 @@ impl PatternRouter {
                     pin_layer: self.p.pin_layer,
                     z: false,
                 };
-                let mut batcher = Batcher::new(&self.p.grid, rip.len(), MAZE_BLOCK);
-                let mut batch = Vec::new();
-                while batcher.next(|q| (rip[q].bx.lo, rip[q].bx.hi), self.p.window, &mut batch) {
-                    let groups: Vec<&[usize]> = batch.chunks(MAZE_GRAIN).collect();
-                    let outs = try_map(&groups, |_, grp| {
-                        Ok(self.maze_group(&rip, grp, &ctx, &units))
-                    })?;
+                let env = MazeEnv {
+                    ctx: &ctx,
+                    units: &units,
+                    pool: &pool,
+                };
+                let boxes: Vec<MazeBox> = rip.iter().map(|r| r.bx).collect();
+                let plan = schedule(&boxes, neg.schedule);
+                for phase in &plan.phases {
+                    let done = self.maze_phase(&rip, &plan.order, phase, &env, &mut marks)?;
                     let mut pops = 0;
-                    for o in outs {
+                    span += done.span;
+                    retries += done.retries;
+                    for o in done.outs {
                         let (r0, v0) = (routed.runs.len(), routed.vias.len());
                         routed.runs.extend_from_slice(&o.routed.runs);
                         routed.vias.extend_from_slice(&o.routed.vias);
@@ -644,6 +852,8 @@ impl PatternRouter {
                 rerouted: rip.len() as u64,
                 skipped,
                 maze,
+                span,
+                retries,
                 present: cost.present(),
                 ..stat(k, &s, vias)
             });

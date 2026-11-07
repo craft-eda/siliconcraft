@@ -62,10 +62,6 @@ pub const NET_GRAIN: usize = 1024;
 /// The side of a block of the batch bitmap of the pattern rip-up pass, in `GCell`s.
 pub const BLOCK: usize = 8;
 
-/// The side of a block of the batch bitmap of the maze passes, in `GCell`s: finer, because a
-/// maze box is small and the nets it reroutes crowd the congested `GCell`s.
-pub const MAZE_BLOCK: usize = 2;
-
 /// The nets of `R` a batch is formed from, by default.
 pub const WINDOW: usize = 512;
 
@@ -77,7 +73,7 @@ const BATCH_GRAIN: usize = 16;
 /// `block` `GCell`s) are disjoint from each other and from the box of every earlier pending
 /// position, so a batch equals routing its positions one by one in the order, at any window.
 /// Positions that do not fit stay pending, in order. Reads no thread count.
-pub(crate) struct Batcher {
+struct Batcher {
     block: usize,
     bx: usize,
     used: Vec<bool>,
@@ -87,7 +83,7 @@ pub(crate) struct Batcher {
 }
 
 impl Batcher {
-    pub(crate) fn new(grid: &RouteGrid, n: usize, block: usize) -> Batcher {
+    fn new(grid: &RouteGrid, n: usize, block: usize) -> Batcher {
         let g = grid.tiles();
         let block = block.max(1);
         let (bx, by) = (g.nx().div_ceil(block), g.ny().div_ceil(block));
@@ -103,7 +99,7 @@ impl Batcher {
 
     /// The next batch into `batch` (cleared first); false when no position is left.
     /// `boxes(k)` gives the lowest and highest `GCell` of position `k`.
-    pub(crate) fn next(
+    fn next(
         &mut self,
         boxes: impl Fn(usize) -> ((GIdx, GIdx), (GIdx, GIdx)),
         window: usize,
@@ -307,8 +303,7 @@ pub struct RouterParts {
     /// Whether the rip-up pass tries Z shapes.
     pub z: bool,
     /// The nets of `R` a batch of the rip-up pass is formed from ([`WINDOW`] by default). It
-    /// sets how much runs in parallel, never the result: 1 routes the nets one by one. The
-    /// maze passes form their batches the same way.
+    /// sets how much runs in parallel, never the result: 1 routes the nets one by one.
     pub window: usize,
     /// The settings of rip-up and reroute by maze ([`Mode::Full`]).
     pub negotiation: Negotiation,

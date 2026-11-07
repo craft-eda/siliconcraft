@@ -39,6 +39,11 @@ pub struct GlobalIteration {
     pub rerouted: u64,
     /// The nodes the maze searches took from their queues.
     pub maze_pops: u64,
+    /// The sum over the phases of the iteration of the nodes of their largest parallel unit:
+    /// `maze_pops` over this is the most speed-up from threads.
+    pub maze_span: u64,
+    /// The routes of bulk batches that were thrown away and searched again.
+    pub maze_retries: u64,
 }
 
 /// The output of `route.global`.
@@ -129,9 +134,9 @@ impl Command<Ctx> for RouteGlobalCmd {
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
             "Routes every net on the grid of `route.estimate` (square GCells of `tile_um` microns over the routing layers from `min_layer` to `max_layer`) and stores the result in the design. It starts from the routes of the estimate: Steiner trees, pattern routes with layers by dynamic programming and one pattern rip-up pass (see `route.estimate` and its knobs).\n\n\
-            Then each iteration rips up every net whose route crosses a GCell whose demand on a layer is above its free track length and routes it again by A* search over the GCells and layers of a box around its pins (`route.global.margin`, grown by `route.global.margin_growth` per earlier maze route of the net, at most `route.maze.max_nodes` nodes), one pin at a time from the tree built so far. A wire costs its base cost (the logistic cost of the estimate) plus the history of its GCell, times a present factor that grows with the overuse of the GCell: the negotiated congestion of PathFinder. After each iteration the history of every overflowed GCell grows by `route.global.history_step` per track of overflow, and the present factor of the next iteration is `route.global.present_start` times `route.global.present_growth` to the iteration count. Nets go in order of their box size in batches of nets whose boxes do not meet, so the result is the same at any thread count.\n\n\
+            Then each iteration rips up every net whose route crosses a GCell whose demand on a layer is above its free track length and routes it again by A* search over the GCells and layers of a box around its pins (`route.global.margin`, grown by `route.global.margin_growth` per earlier maze route of the net, at most `route.maze.max_nodes` nodes), one pin at a time from the tree built so far, each search within the net's margin plus `route.global.search_margin` of its start and its aim. A wire costs its base cost (the logistic cost of the estimate) plus the history of its GCell, times a present factor that grows with the overuse of the GCell: the negotiated congestion of PathFinder. After each iteration the history of every overflowed GCell grows by `route.global.history_step` per track of overflow, and the present factor of the next iteration is `route.global.present_start` times `route.global.present_growth` to the iteration count. Nets with a box side up to `route.global.bulk_side` run in parallel in disjoint squares of the grid (`route.global.region`, doubled per level, each in four shifted partitions), one after the other inside a square. Larger nets run in batches of `route.global.bulk_nets` that search on the same demand; a route that would overflow a GCell that had room, because an earlier route of its round took the room, searches again. The result is the same at any thread count.\n\n\
             It stops when no overflow is left, after `route.global.patience` iterations without a better state, or after `route.global.iterations`, and keeps the best state seen (least overflow, then least largest overflow, then least wire plus vias at the via cost of the estimate). Overflow left is the warning `RTE0009`; the schedule in use is the note `RTE0011`; nets too large for one search keep their pattern route (note `RTE0010`).\n\n\
-            The output has the fields of `route.estimate` for the final routes, the iteration kept and why it stopped, and per iteration the overflow, demand, vias and nets rerouted. Maze routes run from GCell centre to GCell centre, so their wire length per layer is their length between GCell centres. The metrics are those of `route.estimate` under `route.global.` and, per iteration, `route.global.iter.overflow_um`, `route.global.iter.demand_um`, `route.global.iter.vias` and `route.global.iter.rerouted`. The routes are stored as the `groute` extension and the command provides `global_routed`; `io.write_guides` writes them as route guides.",
+            The output has the fields of `route.estimate` for the final routes, the iteration kept and why it stopped, and per iteration the overflow, demand, vias and nets rerouted. Maze routes run from GCell centre to GCell centre, so their wire length per layer is their length between GCell centres. The metrics are those of `route.estimate` under `route.global.` and, per iteration, `route.global.iter.overflow_um`, `route.global.iter.demand_um`, `route.global.iter.vias`, `route.global.iter.rerouted`, `route.global.iter.maze_pops`, `route.global.iter.maze_span` and `route.global.iter.maze_retries`. The routes are stored as the `groute` extension and the command provides `global_routed`; `io.write_guides` writes them as route guides.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -201,6 +206,8 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                 vias: s.vias,
                 rerouted: s.rerouted,
                 maze_pops: s.maze.pops,
+                maze_span: s.span,
+                maze_retries: s.retries,
             })
             .collect();
         for it in &iterations {
@@ -212,6 +219,9 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             {
                 ev.metric(k, "route.global.iter.vias", it.vias as f64);
                 ev.metric(k, "route.global.iter.rerouted", it.rerouted as f64);
+                ev.metric(k, "route.global.iter.maze_pops", it.maze_pops as f64);
+                ev.metric(k, "route.global.iter.maze_span", it.maze_span as f64);
+                ev.metric(k, "route.global.iter.maze_retries", it.maze_retries as f64);
             }
         }
         let nets_maze = prep.router.maze_nets().len() as u64;

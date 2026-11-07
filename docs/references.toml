@@ -2695,3 +2695,17 @@ venue = "International Symposium on Physical Design (ISPD 2008)"
 pages = "71-77"
 year = 2008
 doi = "10.1145/1353629.1353648"
+
+[spro22]
+title = "SPRoute 2.0: A detailed-routability-driven deterministic parallel global router with soft capacity"
+authors = ["J. He", "U. Agarwal", "Y. Yang", "R. Manohar", "K. Pingali"]
+venue = "ASP-DAC"
+year = 2022
+pages = "586-591"
+
+[nctugr10]
+title = "Multi-Threaded Collision-Aware Global Routing with Bounded-Length Maze Routing"
+authors = ["Wen-Hao Liu", "Wei-Chun Kao", "Yih-Lang Li", "Kai-Yuan Chao"]
+venue = "DAC"
+year = 2010
+pages = "200-205"

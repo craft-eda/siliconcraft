@@ -25,6 +25,12 @@
 //! is connected. The stack of every pin from the lowest routing layer up to the route is
 //! stored as vias.
 //!
+//! **Search area.** Each search of a net stays inside the box of its start nodes and its aimed
+//! pin grown by a margin, so a net of many pins costs the searches between neighbouring pins and
+//! not its whole box per pin: a bound per connection like NCTU-GR's maze (W.-H. Liu, W.-C. Kao,
+//! Y.-L. Li, K.-Y. Chao, DAC 2010), which bounds the length of a two-pin path. A search area always holds a path, because every `GCell` connects to its neighbours through
+//! the layers.
+//!
 //! **Heuristic.** The distance to the aimed pin `GCell`, as the sum of the cheapest step costs
 //! along each axis from prefix sums over the `GCell` centres ([`MazeUnits`]), never a constant
 //! pitch. Every step costs at least its cheapest form, so the heuristic is admissible and
@@ -398,8 +404,8 @@ impl MazeWork {
 }
 
 /// Routes one net by the module docs: its pin `GCell`s `pins` (pin 0 first, repeats allowed)
-/// inside `bx`, with the costs of `ctx` (demand and history included) in `units`. Writes the
-/// route to `runs` (merged per layer and row or column) and `vias`, both sorted, cleared
+/// inside the box of `area`, each search within the margin of `area` around its start nodes and
+/// its aim, with the costs of `ctx` (demand and history included) in `units`. Writes the route to `runs` (merged per layer and row or column) and `vias`, both sorted, cleared
 /// first. A net whose pins share one `GCell` has an empty route.
 ///
 /// # Panics
@@ -412,12 +418,14 @@ impl MazeWork {
 pub fn route_net(
     ctx: &DpCtx<'_>,
     units: &MazeUnits,
-    bx: MazeBox,
+    area: (MazeBox, GIdx),
     pins: &[(GIdx, GIdx)],
     w: &mut MazeWork,
     runs: &mut Vec<GridRun>,
     vias: &mut Vec<GVia>,
 ) -> MazeStats {
+    let (bx, search_margin) = area;
+    let margin = usize::from(search_margin);
     runs.clear();
     vias.clear();
     let mut stats = MazeStats::default();
@@ -491,8 +499,15 @@ pub fn route_net(
         let tbox = MazeBox { lo: aim, hi: aim };
         w.queue.reset(units.ring);
         let h = |x: usize, y: usize| units.h(x0 + x, y0 + y, tbox);
+        // The area of this search, in columns and rows of the box.
+        let (ax, ay) = (usize::from(aim.0) - x0, usize::from(aim.1) - y0);
+        let mut lim = (ax, ay, ax, ay);
+        let mut hold = |x: usize, y: usize| {
+            lim = (lim.0.min(x), lim.1.min(y), lim.2.max(x), lim.3.max(y));
+        };
         if first {
             let (x, y) = (usize::from(root.0) - x0, usize::from(root.1) - y0);
+            hold(x, y);
             for l in 0..nl {
                 let v = l * cells + y * bw + x;
                 w.g[v] = stack(l);
@@ -520,6 +535,7 @@ pub fn route_net(
                 if hv > hmin + reach {
                     continue;
                 }
+                hold(x, y);
                 w.g[vu] = 0;
                 w.parent[vu] = NONE;
                 w.seen[vu] = epoch;
@@ -527,6 +543,12 @@ pub fn route_net(
             }
         }
         first = false;
+        let lim = (
+            lim.0.saturating_sub(margin),
+            lim.1.saturating_sub(margin),
+            lim.2.saturating_add(margin).min(bw - 1),
+            lim.3.saturating_add(margin).min(bh - 1),
+        );
         let mut found = None;
         while let Some((_, e)) = w.queue.pop() {
             if e & STOP != 0 {
@@ -560,11 +582,15 @@ pub fn route_net(
             };
             // Wire steps along the layer's direction.
             let hz = grid.horizontal(l);
-            let (a, pos, len) = if hz { (0, x, bw) } else { (1, y, bh) };
+            let (a, pos, min, max) = if hz {
+                (0, x, lim.0, lim.2)
+            } else {
+                (1, y, lim.1, lim.3)
+            };
             let here = if hz { x0 + x } else { y0 + y };
             let t0 = tile(x, y);
             for up in [false, true] {
-                if (!up && pos == 0) || (up && pos + 1 >= len) {
+                if (!up && pos <= min) || (up && pos >= max) {
                     continue;
                 }
                 let (nx, ny) = match (hz, up) {

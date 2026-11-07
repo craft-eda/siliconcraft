@@ -258,6 +258,14 @@ pub enum Suite {
         /// platform's.
         #[arg(long, value_name = "F")]
         layer_adjustment: Option<f64>,
+        /// A folder of generated macro views (`<name>.sclib`, `.lef` and `.lib`), for placements
+        /// with memory macros.
+        #[arg(long, value_name = "DIR")]
+        macros: Option<PathBuf>,
+        /// `OpenROAD`'s `-congestion_iterations`, for a placement it cannot clear within its
+        /// default in the time limit.
+        #[arg(long, value_name = "N")]
+        openroad_iterations: Option<u32>,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -887,6 +895,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             ours_only,
             max_layer,
             layer_adjustment,
+            macros,
+            openroad_iterations,
         } => {
             return crate::route_eval::run(
                 root,
@@ -902,6 +912,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     ours_only: *ours_only,
                     max_layer: max_layer.clone(),
                     layer_adjustment: *layer_adjustment,
+                    macros: macros.clone(),
+                    openroad_iterations: *openroad_iterations,
                 },
             )
             .map(|_| ());

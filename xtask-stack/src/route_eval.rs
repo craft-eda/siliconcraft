@@ -62,6 +62,10 @@ pub(crate) struct Options {
     pub max_layer: Option<String>,
     /// `OpenROAD`'s capacity adjustment of every routing layer instead of the platform's.
     pub layer_adjustment: Option<f64>,
+    /// The folder of the generated macro views (`--macros`).
+    pub macros: Option<PathBuf>,
+    /// `OpenROAD`'s `-congestion_iterations` instead of its default.
+    pub openroad_iterations: Option<u32>,
 }
 
 /// One measured run.
@@ -406,7 +410,19 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     crate::ref_pnr::check_mem_cap(limits.1, crate::ref_pnr::mem_available_kib()?)?;
     let threads = o.threads.unwrap_or_else(crate::pulp::physical_cores);
     let sc = crate::ref_designs::sc_binary(root)?;
-    let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    // The views of the macros join the kit: their libraries for `sc`, their LEF and Liberty
+    // files for `OpenROAD`.
+    let mut macro_lefs = Vec::new();
+    if let Some(dir) = &o.macros {
+        // Absolute: each placement runs in its own folder.
+        let dir = std::path::absolute(dir)
+            .with_context(|| format!("cannot resolve {}", dir.display()))?;
+        let (sclibs, lefs, libs) = crate::place_eval::macro_views(&dir)?;
+        kit.sclibs.extend(sclibs);
+        kit.libertys.extend(libs);
+        macro_lefs = lefs;
+    }
     let exe = std::env::current_exe().context("the xtask binary")?;
     let openroad = if o.ours_only {
         None
@@ -513,7 +529,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             Some((bin, dir, lefs, layers, _)) => {
                 println!("{}: OpenROAD", p.name);
                 let mut read = String::new();
-                for l in lefs {
+                for l in lefs.iter().chain(&macro_lefs) {
                     let _ = writeln!(read, "read_lef {}", l.display());
                 }
                 for l in &kit.libertys {
@@ -538,6 +554,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                             "set_global_routing_layer_adjustment {}-{} {a}\nglobal_route ",
                             grid.min_layer, grid.max_layer
                         ),
+                        1,
+                    );
+                }
+                if let Some(n) = o.openroad_iterations {
+                    script = script.replacen(
+                        "global_route -allow_congestion",
+                        &format!("global_route -allow_congestion -congestion_iterations {n}"),
                         1,
                     );
                 }

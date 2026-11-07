@@ -43,6 +43,19 @@ sc_api::knobs! {
         /// The largest margin, in GCells: the growth stops there, so a net that keeps its
         /// overflow does not search ever larger boxes. Proposed: our own value.
         margin_max: i64 = 10, range(0, 1000), proposed, experimental, semantic;
+        /// How many GCells a single search of a multi-pin net may go beyond the box of its start
+        /// nodes and its aim, on top of the margin of the net. Proposed: our own value, see the
+        /// global routing page.
+        search_margin: i64 = 16, range(0, 65535), proposed, experimental, semantic;
+        /// The region side of the lowest level of the maze schedule, in GCells, at least 2: nets
+        /// run in parallel in disjoint squares of this side, and the side doubles per level.
+        /// Proposed: our own value, see the global routing page.
+        region: i64 = 32, range(2, 65536), proposed, experimental, semantic;
+        /// The largest box side routed in regions, in GCells; a larger net runs in bulk batches
+        /// on frozen demand. Proposed: our own value, see the global routing page.
+        bulk_side: i64 = 16, range(0, 65536), proposed, experimental, semantic;
+        /// The most nets of a bulk batch. Proposed: our own value, see the global routing page.
+        bulk_nets: i64 = 16, range(1, 65536), proposed, experimental, semantic;
         /// The present congestion factor of the first iteration: one DBU of wire in a GCell
         /// that one more track would overuse by `o` tracks costs `1 + present * o` times its
         /// base and history cost (the present term of PathFinder). Proposed: our own value.

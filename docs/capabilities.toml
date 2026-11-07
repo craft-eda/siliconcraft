@@ -1257,7 +1257,7 @@ need = "Guides within capacity"
 reference = "grt (FastRoute family)"
 status = "in-progress"
 issues = [83, 440, 441, 451, 718]
-note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the negotiated congestion cost of PathFinder (history and a growing present factor), in batches of disjoint boxes, the same at any thread count; it stops at zero overflow, after a number of iterations without a better state or at a bound, and keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. No guide patching, no via demand, no pin-access reserve, no timing-driven cost and no guide reader"
+note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the negotiated congestion cost of PathFinder (history and a growing present factor), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; it stops at zero overflow, after a number of iterations without a better state or at a bound, and keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. No guide patching, no via demand, no pin-access reserve, no timing-driven cost and no guide reader"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

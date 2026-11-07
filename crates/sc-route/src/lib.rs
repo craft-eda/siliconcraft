@@ -9,6 +9,7 @@
 //! - [`pattern`]: the [`LayerAssign`] trait and the pattern dynamic program [`PatternDp`].
 //! - [`maze`]: 3D maze routing of one net with a bucket queue.
 //! - [`negotiate`]: rip-up and reroute by maze under negotiated congestion, the `full` mode.
+//! - [`schedule`]: the order and the parallel units of the nets of a maze iteration.
 //! - [`router`]: [`PlacedView`], the [`GlobalRouter`] trait and [`PatternRouter`].
 //! - [`access`]: pin access analysis: access points per pin, patterns and the choice per cluster.
 //! - [`knobs`]: the knobs `route.estimate.*`, `route.global.*`, `route.maze.*` and
@@ -24,6 +25,7 @@ pub mod maze;
 pub mod negotiate;
 pub mod pattern;
 pub mod router;
+pub mod schedule;
 pub mod topology;
 
 pub use codes::CODES;
