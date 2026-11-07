@@ -41,7 +41,7 @@ pub use check::{
 };
 pub use codes::CODES;
 pub use dp::{DpStats, detailed};
-pub use gp::{Density, FillerPlan, GpResult, GpState, Init, global, wa};
+pub use gp::{AfterMacros, Density, FillerPlan, GpResult, GpState, Init, global, global_with, wa};
 pub use hpwl::{HpwlSum, hpwl, hpwl_f64, hpwl_per_net};
 pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, legalize};
 pub use mixed::{MixedStats, MlgStats};

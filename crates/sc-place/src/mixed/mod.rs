@@ -47,9 +47,11 @@
 pub mod mlg;
 
 use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, TaskKey};
+use sc_core::geom::{Point, Rect};
+use sc_kernel::{Env, TaskKey, round_dbu};
 
 use crate::codes::CGP_MAX_ITERS;
+use crate::gp::AfterMacros;
 use crate::gp::filler;
 use crate::gp::init::Init;
 use crate::gp::nesterov::{
@@ -87,7 +89,9 @@ pub fn buffer_iters(mgp_iters: usize, knobs: &GlobalKnobs) -> usize {
 }
 
 /// Mixed-size global placement of `m` from `init`; see the module docs. [`crate::gp::global`]
-/// calls it for a design with a movable macro.
+/// calls it for a design with a movable macro. `after_macros` is asked with the legal macro
+/// boxes once mLG ends and returns what to keep free of cells from then on (see
+/// [`crate::gp::global_with`]); its cost is one pass over the rows and the fixed charge.
 ///
 /// # Errors
 ///
@@ -104,6 +108,7 @@ pub fn run(
     init: Init,
     knobs: &GlobalKnobs,
     weigher: Option<&mut dyn NetWeigher>,
+    after_macros: Option<AfterMacros<'_>>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
@@ -166,6 +171,25 @@ pub fn run(
         if m.objs.movable[i] && m.objs.multi_row[i] {
             s.st.x[i] = legal.x[i];
             s.st.y[i] = legal.y[i];
+        }
+    }
+    // What the caller keeps free once the macros are placed (the tap cells of a trial) is cut
+    // out of the row space of the fillers and of cGP: the fixed charge is taken again.
+    if let Some(after) = after_macros {
+        let mut boxes: Vec<Rect> = Vec::new();
+        for i in (0..m.objs.len()).filter(|&i| m.objs.movable[i] && m.objs.multi_row[i]) {
+            // mLG puts the macros on sites inside the core, so both positions round.
+            let Some(b) = macro_box(m, i, s.st.x[i], s.st.y[i]) else {
+                return Err(Diagnostic::new(
+                    crate::codes::NON_FINITE_STATE,
+                    format!("the position of macro {i} after legalisation is not a coordinate"),
+                ));
+            };
+            boxes.push(b);
+        }
+        let extra = after(&boxes)?;
+        if !extra.is_empty() {
+            s.density.recut(&m.segments_with(&extra), m.rows.height)?;
         }
     }
 
@@ -280,6 +304,23 @@ pub fn run(
         Some(stats),
         per_iter.saturating_mul(as_u64(mgp.iters + fill.iters + cgp.iters)),
     ))
+}
+
+/// The box of macro `obj` of `m` with its lower-left corner at `(px, py)` rounded to DBU, or none
+/// when a coordinate does not round.
+fn macro_box(m: &PlaceModel, obj: usize, px: f64, py: f64) -> Option<Rect> {
+    let (width, height) = m.objs.size(obj, m.objs.orient[obj]);
+    let lo = Point {
+        x: round_dbu(px)?,
+        y: round_dbu(py)?,
+    };
+    Some(Rect {
+        lo,
+        hi: Point {
+            x: lo.x.saturating_add(width),
+            y: lo.y.saturating_add(height),
+        },
+    })
 }
 
 /// A phase with no variable: nothing ran.

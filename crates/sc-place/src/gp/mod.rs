@@ -26,7 +26,7 @@ use crate::model::PlaceModel;
 pub use density::Density;
 pub use filler::FillerPlan;
 pub use init::Init;
-pub use nesterov::{GpResult, global};
+pub use nesterov::{AfterMacros, GpResult, global, global_with};
 pub use wa::wa;
 
 /// The state of global placement: the lower-left corner of every object, as `f64`.

@@ -791,3 +791,150 @@ fn a_coarse_first_placement_with_macros_needs_both_stops() {
     assert_macros_legal(&m, &a.x, &a.y, side, side);
     assert_macros_legal(&m, &b.x, &b.y, side, side);
 }
+
+/// The hook: a strip that is asked once the macros are legal, with their final boxes.
+fn run_with_strip(
+    m: &PlaceModel,
+    strip: Option<sc_core::geom::Rect>,
+) -> (Result<GpResult, Diagnostic>, Vec<Vec<sc_core::geom::Rect>>) {
+    let mut asked: Vec<Vec<sc_core::geom::Rect>> = Vec::new();
+    let mut hook = |boxes: &[sc_core::geom::Rect]| {
+        asked.push(boxes.to_vec());
+        Ok(strip.into_iter().collect())
+    };
+    let mut e = env();
+    let r = sc_place::global_with(
+        m,
+        Init::Center,
+        &GlobalKnobs::default(),
+        None,
+        Some(&mut hook),
+        &mut e,
+    );
+    (r, asked)
+}
+
+#[test]
+fn blockages_added_after_the_macros_are_asked_once_with_the_legal_boxes() {
+    let m = mixed_500();
+    let side = m.region.hi.x - m.region.lo.x;
+    let strip = sc_core::geom::Rect {
+        lo: Point {
+            x: side * 4 / 10,
+            y: 0,
+        },
+        hi: Point {
+            x: side * 5 / 10,
+            y: m.region.hi.y,
+        },
+    };
+    let (plain, none) = run_with_strip(&m, None);
+    let (cut, asked) = run_with_strip(&m, Some(strip));
+    let (plain, cut) = (plain.unwrap(), cut.unwrap());
+    assert_eq!(none.len(), 1);
+    assert_eq!(asked.len(), 1, "asked once");
+    let ms = macros(&m);
+    assert_eq!(asked[0].len(), ms.len());
+    for (b, &i) in asked[0].iter().zip(&ms) {
+        // The boxes are the final macro positions: the macros are fixed after the hook.
+        assert_eq!((f64::from(b.lo.x), f64::from(b.lo.y)), (cut.x[i], cut.y[i]));
+        let (w, h) = m.objs.size(i, m.objs.orient[i]);
+        assert_eq!((b.hi.x - b.lo.x, b.hi.y - b.lo.y), (w, h));
+    }
+    assert_macros_legal(&m, &cut.x, &cut.y, f64::from(side), f64::from(side));
+    // The standard cells leave the strip: fewer centres in it than without the hook.
+    let inside = |r: &GpResult| {
+        (0..m.objs.len())
+            .filter(|&i| m.objs.movable[i] && !m.objs.multi_row[i])
+            .filter(|&i| r.x[i] >= f64::from(strip.lo.x) && r.x[i] < f64::from(strip.hi.x))
+            .count()
+    };
+    assert!(
+        inside(&cut) < inside(&plain),
+        "{} cells in the strip with the hook, {} without",
+        inside(&cut),
+        inside(&plain)
+    );
+}
+
+#[test]
+fn the_hook_changes_nothing_across_threads() {
+    let m = mixed_500();
+    let side = m.region.hi.x - m.region.lo.x;
+    let strip = sc_core::geom::Rect {
+        lo: Point { x: side / 3, y: 0 },
+        hi: Point {
+            x: side / 3 + side / 20,
+            y: m.region.hi.y,
+        },
+    };
+    let bits = |threads: usize| {
+        run_at(threads, || {
+            let r = run_with_strip(&m, Some(strip)).0.unwrap();
+            r.x.iter()
+                .chain(&r.y)
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    assert!(bits(1) == bits(8), "1 and 8 threads");
+}
+
+#[test]
+fn a_blockage_that_leaves_no_room_for_the_cells_is_plc0311() {
+    let m = mixed_500();
+    let (r, _) = run_with_strip(&m, Some(m.region));
+    let e = r.unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0311");
+    assert!(
+        e.message
+            .contains("after the blockages added once the macros are placed"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn segments_with_cuts_the_rows_at_the_extra_rectangles_by_hand() {
+    let m = mixed_500();
+    assert_eq!(m.segments_with(&[]), m.rows.segments);
+    let r0 = *m
+        .rows
+        .segments
+        .iter()
+        .find(|s| s.x_hi - s.x_lo >= 4 * s.site_w)
+        .unwrap();
+    let pitch = r0.site_w;
+    // A box over the first row, from the second site to the fourth.
+    let cut = sc_core::geom::Rect {
+        lo: Point {
+            x: r0.x_lo + pitch,
+            y: r0.y,
+        },
+        hi: Point {
+            x: r0.x_lo + 3 * pitch,
+            y: r0.y + m.rows.height,
+        },
+    };
+    let got = m.segments_with(&[cut]);
+    let width = |v: &[sc_place::Segment], y: i32| {
+        v.iter()
+            .filter(|s| s.y == y)
+            .map(|s| i64::from(s.x_hi - s.x_lo))
+            .sum::<i64>()
+    };
+    // Two sites are gone from the first row.
+    assert_eq!(
+        width(&m.rows.segments, r0.y) - width(&got, r0.y),
+        2 * i64::from(pitch)
+    );
+    // The other rows are as they were.
+    let rest = |v: &[sc_place::Segment]| {
+        v.iter()
+            .filter(|s| s.y != r0.y)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rest(&got), rest(&m.rows.segments));
+}

@@ -326,6 +326,31 @@ fn read_rows(snap: &Snapshot, input: Vec<RowIn>) -> Result<Rows, Diagnostic> {
     })
 }
 
+/// The blockers of row space: the hard placement blockages, the fixed objects with an area and
+/// `extra` rectangles.
+fn blockers_of(objs: &ObjTable, blockages: &[Rect], extra: &[Rect]) -> Vec<Blk> {
+    let blk = |r: &Rect| Blk {
+        x0: i64::from(r.lo.x),
+        x1: i64::from(r.hi.x),
+        y0: i64::from(r.lo.y),
+        y1: i64::from(r.hi.y),
+    };
+    let mut blockers: Vec<Blk> = blockages.iter().chain(extra).map(blk).collect();
+    for i in 0..objs.len() {
+        let (w, h) = objs.size(i, objs.orient[i]);
+        if !objs.movable[i] && w > 0 && h > 0 {
+            let at = objs.at[i];
+            blockers.push(Blk {
+                x0: i64::from(at.x),
+                x1: i64::from(at.x) + i64::from(w),
+                y0: i64::from(at.y),
+                y1: i64::from(at.y) + i64::from(h),
+            });
+        }
+    }
+    blockers
+}
+
 /// Cuts every row at the blockers and snaps the free runs to the sites of the row.
 fn cut_rows(rows: &[Segment], height: Dbu, blockers: &[Blk]) -> Vec<Segment> {
     let h = i64::from(height);
@@ -736,27 +761,7 @@ impl PlaceModel {
                 ));
             }
         }
-        let mut blockers: Vec<Blk> = blockages
-            .iter()
-            .map(|r| Blk {
-                x0: i64::from(r.lo.x),
-                x1: i64::from(r.hi.x),
-                y0: i64::from(r.lo.y),
-                y1: i64::from(r.hi.y),
-            })
-            .collect();
-        for i in 0..objs.len() {
-            let (w, h) = objs.size(i, objs.orient[i]);
-            if !objs.movable[i] && w > 0 && h > 0 {
-                let at = objs.at[i];
-                blockers.push(Blk {
-                    x0: i64::from(at.x),
-                    x1: i64::from(at.x) + i64::from(w),
-                    y0: i64::from(at.y),
-                    y1: i64::from(at.y) + i64::from(h),
-                });
-            }
-        }
+        let blockers = blockers_of(&objs, &blockages, &[]);
         let segments = cut_rows(&rows.list, rows.height, &blockers);
         let region = rows
             .list
@@ -799,6 +804,14 @@ impl PlaceModel {
             },
             notes,
         ))
+    }
+
+    /// The row segments of the model with `extra` rectangles cut out as well, as if they were
+    /// hard placement blockages of the design. Linear in the rows, the blockages and `extra`.
+    #[must_use]
+    pub fn segments_with(&self, extra: &[Rect]) -> Vec<Segment> {
+        let blockers = blockers_of(&self.objs, &self.blockages, extra);
+        cut_rows(&self.rows.rows, self.rows.height, &blockers)
     }
 
     /// The number of nets (rows of [`PlaceModel::nets`]), dead ones included.

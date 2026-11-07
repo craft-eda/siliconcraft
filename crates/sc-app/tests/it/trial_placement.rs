@@ -25,6 +25,11 @@ use crate::timing_driven::{generated, new_ctx, run, sclib, set, standard};
 
 /// A context with the generated design of `cells` cells and its constraints, no floorplan.
 fn session(reg: &Registry, dir: &std::path::Path, cells: usize) -> Ctx {
+    session_in(reg, dir, cells, sclib(reg), "")
+}
+
+/// [`session`] on the library `lib`, with the text `extra` before the end of the module.
+fn session_in(reg: &Registry, dir: &std::path::Path, cells: usize, lib: &str, extra: &str) -> Ctx {
     let mut ctx = new_ctx();
     for d in WireTrialKnobs::defs() {
         ctx.env.knobs.insert(d.name, d.default);
@@ -48,13 +53,24 @@ fn session(reg: &Registry, dir: &std::path::Path, cells: usize) -> Ctx {
         reg,
         "lib.load",
         &mut ctx,
-        json!({"corner": "tt", "sclib": [sclib(reg)]}),
+        json!({"corner": "tt", "sclib": [lib]}),
     )
     .unwrap();
     let (v, c) = (dir.join("d.v"), dir.join("d.sdc"));
-    std::fs::write(&v, generated::verilog(cells, 20_261_104)).unwrap();
+    std::fs::write(
+        &v,
+        generated::verilog(cells, 20_261_104)
+            .replace("endmodule\n", &format!("{extra}endmodule\n")),
+    )
+    .unwrap();
     std::fs::write(&c, generated::sdc(4800)).unwrap();
-    run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    run(
+        reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({"files": [v], "top": "top"}),
+    )
+    .unwrap();
     run(reg, "io.read_sdc", &mut ctx, json!({"files": [c]})).unwrap();
     let _ = ctx.env.events.take_sorted();
     ctx
@@ -108,7 +124,7 @@ fn the_tap_cells_of_the_trial_are_blockages_of_its_floorplan() {
         endcap_master: None,
         cover: sc_floorplan::tap::TapCover::Placed,
     };
-    let taps = sc_floorplan::tap::trial_taps(&libs, t.overlay.rows(), &p).unwrap();
+    let taps = sc_floorplan::tap::trial_taps(&libs, t.overlay.rows(), &[], &p).unwrap();
     assert!(taps.taps > 0);
     assert_eq!(t.taps, u64::from(taps.taps));
     let tap = libs.master(libs.cell("sky130_fd_sc_hd__tapvpwrvgnd_1").unwrap());
@@ -125,6 +141,120 @@ fn the_tap_cells_of_the_trial_are_blockages_of_its_floorplan() {
     // The command reports the count.
     let out = run(&reg, "place.trial", &mut ctx, json!({})).unwrap();
     assert_eq!(out["taps"].as_u64().unwrap(), t.taps, "{out}");
+}
+
+/// A library of sky130 hd and one block `tblock` of 40 by 54.4 um (twenty rows), with an input
+/// pin `A`.
+fn sclib_with_block(reg: &Registry, dir: &std::path::Path) -> String {
+    let hd = sc_io::testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let lef = dir.join("tblock.lef");
+    std::fs::write(
+        &lef,
+        "VERSION 5.8 ;\nMACRO tblock\n  CLASS BLOCK ;\n  ORIGIN 0 0 ;\n  SIZE 40 BY 54.4 ;\n  \
+         SYMMETRY X Y R90 ;\n  PIN A\n    DIRECTION INPUT ;\n    PORT\n      LAYER met2 ;\n        \
+         RECT 0 10 0.28 10.28 ;\n    END\n  END A\nEND tblock\nEND LIBRARY\n",
+    )
+    .unwrap();
+    cells.push(lef.display().to_string());
+    let out = dir.join("hdb.sclib").display().to_string();
+    run(
+        reg,
+        "lib.build",
+        &mut new_ctx(),
+        json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": out,
+        }),
+    )
+    .unwrap();
+    out
+}
+
+/// A design with a movable macro and `synth.wire.tap_master` set: the trial legalises the
+/// macro (no `PLC0502`), and the taps go in after it, around the placed macro.
+#[test]
+fn the_trial_taps_go_in_after_the_macros_are_placed() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_block(&reg, dir.path());
+    let mut ctx = session_in(&reg, dir.path(), 1200, &lib, "  tblock m0 (.A(in0));\n");
+    set(
+        &mut ctx,
+        "synth.wire.tap_master",
+        KnobValue::List(vec!["sky130_fd_sc_hd__tapvpwrvgnd_1".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.tap_distance_um",
+        KnobValue::Float(14.0),
+    );
+    let snap = ctx.db.snapshot();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    assert!(t.taps > 0);
+    assert_eq!(t.overlay.blockages().len() as u64, t.taps);
+    let d = &snap.design;
+    let libs = d.libs.clone().unwrap();
+    let block = (0..d.insts.len())
+        .find(|&i| {
+            *d.insts.alive.get(i)
+                && matches!(*d.insts.master.get(i), MasterRef::LibCell(c) if libs.master(c).name == "tblock")
+        })
+        .unwrap();
+    let place = t
+        .overlay
+        .inst_place(InstId::new(block as u32))
+        .expect("the macro is placed");
+    let (x1, y1) = (place.at.x + 40_000, place.at.y + 54_400);
+    let core = t.overlay.core();
+    assert!(
+        place.at.x >= core.lo.x && place.at.y >= core.lo.y && x1 <= core.hi.x && y1 <= core.hi.y,
+        "the macro sits inside the core"
+    );
+    for b in t.overlay.blockages() {
+        let apart = b.hi.x <= place.at.x || b.lo.x >= x1 || b.hi.y <= place.at.y || b.lo.y >= y1;
+        assert!(apart, "tap {b:?} overlaps the macro at {:?}", place.at);
+    }
+}
+
+/// A block in a module that the top does not reach is no macro of the trial: the taps still go in
+/// (before the solver), and the count is not lost.
+#[test]
+fn a_block_outside_the_hierarchy_does_not_drop_the_taps() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_block(&reg, dir.path());
+    let mut ctx = session_in(
+        &reg,
+        dir.path(),
+        1200,
+        &lib,
+        "endmodule\nmodule orphan (a);\n  input a;\n  tblock m1 (.A(a));\n",
+    );
+    set(
+        &mut ctx,
+        "synth.wire.tap_master",
+        KnobValue::List(vec!["sky130_fd_sc_hd__tapvpwrvgnd_1".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.tap_distance_um",
+        KnobValue::Float(14.0),
+    );
+    let snap = ctx.db.snapshot();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    assert!(t.taps > 0, "taps {}", t.taps);
+    assert_eq!(t.overlay.blockages().len() as u64, t.taps);
 }
 
 #[test]

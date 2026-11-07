@@ -71,6 +71,7 @@
 //! `GRAIN`, so the whole run is bit-identical at any thread count.
 
 use sc_api::diag::Diagnostic;
+use sc_core::geom::Rect;
 use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
 use crate::codes::{
@@ -156,6 +157,27 @@ pub fn global(
     weigher: Option<&mut dyn NetWeigher>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
+    global_with(m, init, knobs, weigher, None, env)
+}
+
+/// The blockages that a mixed-size run adds once its macros are legal: asked with the
+/// rectangles of the legalised macros, it returns the rectangles to cut out of the row space.
+pub type AfterMacros<'a> = &'a mut dyn FnMut(&[Rect]) -> Result<Vec<Rect>, Diagnostic>;
+
+/// [`global`] with `after_macros`, which a design with a movable macro asks once mLG has legalised
+/// the macros (see [`crate::mixed::run`]); the rectangles it returns are cut out of the row space
+/// of the standard cell placement that follows. A design without a movable macro never asks.
+///
+/// # Errors
+/// As [`global`], and any error of `after_macros`.
+pub fn global_with(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: Option<&mut dyn NetWeigher>,
+    after_macros: Option<AfterMacros<'_>>,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
     knobs.check_density()?;
     let n = m.objs.len();
@@ -166,7 +188,7 @@ pub fn global(
         ));
     }
     if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
-        return crate::mixed::run(m, init, knobs, weigher, env);
+        return crate::mixed::run(m, init, knobs, weigher, after_macros, env);
     }
     let job = env.job.clone();
     job.check()?;

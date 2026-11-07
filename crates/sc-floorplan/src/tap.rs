@@ -207,7 +207,9 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
 /// Plans the tap cells and end caps of the rows of a trial floorplan (`PlacementOverlay`):
 /// the same positions as [`tapcells`] gives on the same rows of a design with nothing placed.
 /// The names are those of the rows; a trial adds no instance, so they are not checked
-/// against the design.
+/// against the design. `covers` are the boxes that already hold something (the fixed macros of
+/// a trial, as `TapCover::Fixed` in [`tapcells`]); a tap or end cap position in one of them
+/// moves on or is left out, as in [`tapcells`].
 ///
 /// # Errors
 /// `FLP0036` without rows, `FLP0032` for bad masters or distance or a row whose site the
@@ -215,6 +217,7 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
 pub fn trial_taps(
     libs: &sc_db::LibSet,
     rows: &[sc_db::OverlayRow],
+    covers: &[Rect],
     p: &TapParams,
 ) -> Result<TapPlan, Diagnostic> {
     let mut out = Vec::with_capacity(rows.len());
@@ -250,7 +253,7 @@ pub fn trial_taps(
             r.name.clone(),
         ));
     }
-    plan_rows(libs, out, Vec::new(), &BTreeSet::new(), p)
+    plan_rows(libs, out, covers.to_vec(), &BTreeSet::new(), p)
 }
 
 /// The planning of [`tapcells`] and [`trial_taps`] on `rows` (place, orientation, site name,

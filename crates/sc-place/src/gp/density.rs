@@ -103,7 +103,7 @@ use std::f64::consts::PI;
 use sc_api::diag::Diagnostic;
 use sc_kernel::{FixedAccum, FixedScale, for_chunks_mut};
 
-use crate::codes::{NON_FINITE_DENSITY_POS, TOO_MANY_CHARGES};
+use crate::codes::{NON_FINITE_DENSITY_POS, OVER_CAPACITY, TOO_MANY_CHARGES};
 use crate::gp::GpState;
 use crate::gp::filler::FillerPlan;
 use crate::gp::spectral::Spectral;
@@ -391,6 +391,32 @@ impl Density {
         };
         d.fixed = d.dark_charge(&m.rows.segments, m.rows.height);
         Ok(d)
+    }
+
+    /// Replaces the fixed and dark charge by that of the row segments `segs` (the segments of
+    /// the model cut at more blockages). The movable charge is not touched. The fillers keep
+    /// their count (they are not planned again), so the whitespace may only shrink to what the
+    /// movable area still fits in.
+    ///
+    /// # Errors
+    /// `PLC0311` when the movable area is over `rho_t` times the area of `segs`.
+    pub fn recut(&mut self, segs: &[Segment], row_h: i32) -> Result<(), Diagnostic> {
+        let ws: f64 = segs
+            .iter()
+            .map(|s| f64::from(s.x_hi - s.x_lo) * f64::from(row_h))
+            .sum();
+        let cap = self.target * ws;
+        if self.movable_area > cap {
+            return Err(Diagnostic::new(
+                OVER_CAPACITY,
+                format!(
+                    "movable area {} is over the capacity {cap}: target density {} times whitespace {ws} (square DBU) after the blockages added once the macros are placed",
+                    self.movable_area, self.target
+                ),
+            ));
+        }
+        self.fixed = self.dark_charge(segs, row_h);
+        Ok(())
     }
 
     /// The fixed and dark charge: `rho_t` times the share of each bin that no row segment
