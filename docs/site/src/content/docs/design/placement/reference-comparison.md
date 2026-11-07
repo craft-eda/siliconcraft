@@ -3,7 +3,7 @@ title: Comparison with the reference flow
 description: How our placement is compared with OpenROAD-flow-scripts, like for like, and why the reference is pinned where it is.
 ---
 
-Our placement is compared with the open reference flow, OpenROAD-flow-scripts (ORFS) with OpenROAD, on the same netlist. The reference runs ORFS itself, its stage scripts and platform settings unmodified, not our own script with OpenROAD commands. `cargo xtask bench ref-pnr` runs it; its inputs, stages, settings and per-stage numbers are on [Reference placement, method](/benchmarks/ref-pnr-method/).
+Our placement is compared with the open reference flow, OpenROAD-flow-scripts (ORFS) with OpenROAD, on the same netlist. The reference runs ORFS itself, its stage scripts and platform settings unmodified, not our own script with OpenROAD commands. `cargo xtask bench ref-pnr` runs it; its inputs, stages and settings are on [Reference placement, method](/benchmarks/ref-pnr-method/).
 
 ## Decision
 
@@ -92,6 +92,63 @@ Cells move when the placement has to take new cells. OpenROAD `clock_tree_synthe
 | ORFS without repair (`PLACE_DENSITY` 0.60 [@orfs-sky130hd-config]) | 377 | 326 of 17 218 | 446 536, 452 997 (+1.4 %) |
 
 The cause is where the free space is, not a rule. At target density 1.0 [@eplace15, section 7.1, p. A:25] the cells pack into full runs: cut every row into windows of 20 sites, and 45 % of the windows are full and 48 % empty, and 98.5 % of the free sites are in gaps of more than 20 sites. In the ORFS placement 6 % are full and 7 % empty, and 34 % of the free sites are in such gaps. A clock buffer dropped into a full run overlaps its neighbours, and the negotiation legaliser of OpenROAD pushes them through the run: 1179 cells are illegal at its first iteration on ours and 247 on ORFS's, and it needs 612 iterations (53 s) on ours and 2 on ORFS's. At target density 0.6 our free space is spread like ORFS's (7 % of the windows full, 14 % empty) and the clock buffers fit, but our global placement stops at the iteration limit (`PLC0401`, overflow 0.155 after 3000 iterations) with 3 times the wirelength.
+
+### Stage times of the reference flow
+
+Corpus variants in `nix develop .#synth`: `cargo xtask bench corpus pnr --variant ID --kit KIT --jobs 1 --threads 4`, then in `nix develop .#ref`: `cargo xtask bench ref-pnr --variant ID --kit KIT` (20 threads, the physical cores of the host; load average below 2.5 at the start of each run), measured on 2026-11-06 with the same tree. Wall time in seconds and peak resident set (`ru_maxrss`) in MiB per stage:
+
+| Stage | ibex.minimal sky130 | ibex.minimal ASAP7 | serial_link.default sky130 | serial_link.default ASAP7 |
+| --- | --- | --- | --- | --- |
+| `1_synth` | 2.1 s, 182 | 3.4 s, 255 | 1.7 s, 168 | 3.1 s, 244 |
+| `2_1_floorplan` | 4.8 s, 206 | 37.6 s, 296 | 3.8 s, 191 | 14.7 s, 285 |
+| `2_2_floorplan_macro` | 1.0 s, 151 | 2.5 s, 226 | 0.8 s, 145 | 2.5 s, 222 |
+| `2_3_floorplan_tapcell` | 1.0 s, 151 | 2.5 s, 225 | 0.9 s, 145 | 2.5 s, 221 |
+| `2_4_floorplan_pdn` | 2.0 s, 171 | 3.1 s, 246 | 1.8 s, 161 | 3.1 s, 239 |
+| `3_1_place_gp_skip_io` | 1.9 s, 190 | 3.6 s, 265 | 1.4 s, 169 | 3.2 s, 251 |
+| `3_2_place_iop` | 1.0 s, 156 | 2.6 s, 229 | 1.1 s, 148 | 2.5 s, 225 |
+| `3_3_place_gp` | 24.2 s, 510 | 29.0 s, 636 | 16.2 s, 469 | 18.6 s, 593 |
+| `3_4_place_resized` | 11.3 s, 334 | 15.7 s, 425 | 8.6 s, 310 | 10.2 s, 400 |
+| `3_5_place_dp` | 14.6 s, 352 | 17.4 s, 449 | 12.3 s, 319 | 12.2 s, 417 |
+| `3_5_place_dp` (no repair) | 13.2 s, 354 | 17.2 s, 449 | 9.7 s, 322 | 12.1 s, 420 |
+
+CPU time of `3_3_place_gp`: 56.8 s, 59.6 s, 32.8 s and 38.1 s. Most of the time of `2_1_floorplan` on ASAP7 is the floorplan `repair_timing` (203.8 s of CPU time for ibex.minimal). Cells and wirelength of the two DEFs are under Evidence.
+
+### Scoring the four placements
+
+serial_link.default on sky130, the four placements of the comparison: our flow (`bench corpus pnr`, `placed.def`), ORFS without and with `repair_design` (`bench ref-pnr`, `orfs-no-repair.def`, `orfs-repair.def`), and our placer (`place.global`, `place.legalize`, `place.detailed`) on the ORFS design of `3_2_place_iop` (its netlist, taps and pins). All four were made on 2026-11-06 with the same tree from the netlist and `flow.sdc` of one `bench corpus pnr` run, and scored with that SDC at 8 threads (load average 25 to 22 during the run, other jobs on the host).
+
+| Placement | HPWL (dbu) | Cells | Buffers | Taps | Area (um^2) | WNS (ns) | TNS (ns) | Violating endpoints | Transition | Capacitance |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Our flow | 303866065 | 12554 | 457 | 0 | 128062 | -7.358 | -8256.1 | 2255 | 1075 | 47 |
+| ORFS without repair | 191365887.5 | 15042 | 693 | 3150 | 109962 | -28.562 | -18410.2 | 2556 | 6891 | 85 |
+| ORFS with repair | 215521057.5 | 15229 | 880 | 3150 | 111810 | -5.863 | -6620.0 | 2038 | 103 | 7 |
+| Our placer on the ORFS design | 212226280 | 14795 | 446 | 3150 | 119204 | -5.564 | -6396.8 | 2036 | 1036 | 39 |
+
+No placement has a fanout violation (no fanout limit applies). Scoring took 0.6 s to 1.4 s of wall time and 1.5 s to 1.9 s of CPU time per placement, with a peak resident set of 108 to 130 MiB; OpenROAD took 1.2 s to 1.8 s and about 300 MiB.
+
+OpenROAD on the same files:
+
+| Placement | HPWL (dbu) | Cells | WNS (ns) | TNS (ns) | Violating endpoints | Transition | Capacitance |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Our flow | 303866065 | 12554 | -7.454 | -8255.0 | 2255 | 1926 | 72 |
+| ORFS without repair | 191365887.5 | 15042 | -28.153 | -18280.0 | 2556 | 9067 | 81 |
+| ORFS with repair | 215521057.5 | 15229 | -5.734 | -6583.9 | 2038 | 53 | 2 |
+| Our placer on the ORFS design | 212226280 | 14795 | -5.618 | -6381.2 | 2036 | 1572 | 34 |
+
+Routing, on tiles of 6.9 um over `met1` to `met5` (lengths in um; utilisation is demand over free track length; OpenROAD's is its global routing usage over capacity):
+
+| Placement | RUDY peak | Demand | Capacity | Overflow (tiles) | Peak utilisation | Top 1 % | OpenROAD GCells | OpenROAD overflow | OpenROAD peak | Rank correlation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Our flow | 7.72 | 303 866.1 | 2 084 324.8 | 10.3 (1) | 1.029 | 0.755 | 5550 | 0 | 0.926 | 0.810 |
+| ORFS without repair | 3.43 | 191 365.9 | 1 616 504.8 | 0 (0) | 0.514 | 0.375 | 5184 | 0 | 0.857 | 0.617 |
+| ORFS with repair | 3.51 | 215 521.1 | 1 616 477.3 | 0 (0) | 0.527 | 0.396 | 5184 | 0 | 0.836 | 0.647 |
+| Our placer on the ORFS design | 4.12 | 212 226.3 | 1 616 517.1 | 0 (0) | 0.640 | 0.523 | 5184 | 0 | 0.907 | 0.873 |
+
+The routing numbers are from a second run of the command on the same files with this change (8 threads, load average 46 to 39); the DEF of our placer on the ORFS design was written again by `io.write_def` with `special_via_form = "path"` (same placement, same wirelength). Why the correlation is lower on the ORFS placements is under Evidence. The four placements measure 0.62 to 0.87, so the threshold of 0.5 of `bench place-eval` keeps a margin below the lowest.
+
+The wirelength, the cells and the violating endpoints are equal on all four; WNS differs by 1.0 % to 2.2 % and TNS by 0.01 % to 0.7 %, from the two delay calculators and the two Steiner tree builders on the same unit RC.
+
+The design rule counts are compared pin by pin on the page [Delay calculation](/design/library-and-delay/delay-calculation/) ("Measurement: design-rule agreement with OpenSTA after placement"), with OpenSTA on our SPEF and on OpenROAD's own wires. On the same wires the lists differ only at pins within 1.2 percent of their limit. On OpenROAD's wires the misses above 1.05 of the limit, and the capacitance misses, are nets whose Steiner tree is longer in OpenROAD's estimate (a Prim-Dijkstra tree with alpha 0.3 on every net, against FLUTE up to 11 pins in ours).
 
 ## What would change it
 

@@ -2,7 +2,7 @@
 title: Reference placement, method
 description: The pinned OpenROAD-flow-scripts flow that places a netlist and SDC from floorplan through detailed placement, stage by stage.
 sidebar:
-  order: 12
+  order: 26
 ---
 
 `cargo xtask bench ref-pnr` is the reference side of the comparison of our placement with the open reference flow; the method is on the design page [Comparison with the reference flow](/design/placement/reference-comparison/).
@@ -71,23 +71,3 @@ OpenROAD's global placement follows RePlAce [@replace19] and its legalisation Ab
 ## Gate
 
 None. The command is the reference side of a comparison, not a pass or fail test.
-
-## Results
-
-Corpus variants in `nix develop .#synth`: `cargo xtask bench corpus pnr --variant ID --kit KIT --jobs 1 --threads 4`, then in `nix develop .#ref`: `cargo xtask bench ref-pnr --variant ID --kit KIT` (20 threads, the physical cores of the host; load average below 2.5 at the start of each run), measured on 2026-11-06 with the tree of this page. Wall time in seconds and peak resident set (`ru_maxrss`) in MiB per stage:
-
-| Stage | ibex.minimal sky130 | ibex.minimal ASAP7 | serial_link.default sky130 | serial_link.default ASAP7 |
-| --- | --- | --- | --- | --- |
-| `1_synth` | 2.1 s, 182 | 3.4 s, 255 | 1.7 s, 168 | 3.1 s, 244 |
-| `2_1_floorplan` | 4.8 s, 206 | 37.6 s, 296 | 3.8 s, 191 | 14.7 s, 285 |
-| `2_2_floorplan_macro` | 1.0 s, 151 | 2.5 s, 226 | 0.8 s, 145 | 2.5 s, 222 |
-| `2_3_floorplan_tapcell` | 1.0 s, 151 | 2.5 s, 225 | 0.9 s, 145 | 2.5 s, 221 |
-| `2_4_floorplan_pdn` | 2.0 s, 171 | 3.1 s, 246 | 1.8 s, 161 | 3.1 s, 239 |
-| `3_1_place_gp_skip_io` | 1.9 s, 190 | 3.6 s, 265 | 1.4 s, 169 | 3.2 s, 251 |
-| `3_2_place_iop` | 1.0 s, 156 | 2.6 s, 229 | 1.1 s, 148 | 2.5 s, 225 |
-| `3_3_place_gp` | 24.2 s, 510 | 29.0 s, 636 | 16.2 s, 469 | 18.6 s, 593 |
-| `3_4_place_resized` | 11.3 s, 334 | 15.7 s, 425 | 8.6 s, 310 | 10.2 s, 400 |
-| `3_5_place_dp` | 14.6 s, 352 | 17.4 s, 449 | 12.3 s, 319 | 12.2 s, 417 |
-| `3_5_place_dp` (no repair) | 13.2 s, 354 | 17.2 s, 449 | 9.7 s, 322 | 12.1 s, 420 |
-
-CPU time of `3_3_place_gp`: 56.8 s, 59.6 s, 32.8 s and 38.1 s. Most of the time of `2_1_floorplan` on ASAP7 is the floorplan `repair_timing` (203.8 s of CPU time for ibex.minimal). No result file is recorded; the table is written by hand from the output of the runs. Cells and wirelength of the two DEFs are on the design page.

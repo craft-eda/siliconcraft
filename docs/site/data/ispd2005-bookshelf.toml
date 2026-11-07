@@ -1,0 +1,93 @@
+# The numbers of the ISPD 2005 Bookshelf load. This suite records no result file, so the rows come
+# from the output of the commands named below. These runs named no build commit.
+
+[source]
+masters_command = "cargo xtask ispd2005-stats"
+load_command = "cargo xtask bench ispd2005 --load"
+load_note = "The times come from earlier runs with the eager validator, an order of magnitude only."
+
+# The peak resident set over all eight loads in one process, KiB (VmHWM).
+[peak]
+all_loads_kib = 7629948
+load_average = "23 to 30"
+
+# load_s: seconds of two runs, on a shared host.
+[benchmark.adaptec1]
+nodes = 211447
+masters = 14061
+odd_size_nodes = 103840
+terminals = 543
+nets = 221142
+pins = 944053
+rows = 890
+load_s = [10.15, 11.50]
+
+[benchmark.adaptec2]
+nodes = 255023
+masters = 20594
+odd_size_nodes = 105627
+terminals = 566
+nets = 266009
+pins = 1069482
+rows = 1170
+load_s = [9.33, 9.20]
+
+[benchmark.adaptec3]
+nodes = 451650
+masters = 31830
+odd_size_nodes = 240347
+terminals = 723
+nets = 466758
+pins = 1875039
+rows = 1944
+load_s = [19.72, 17.18]
+
+[benchmark.adaptec4]
+nodes = 496045
+masters = 24176
+odd_size_nodes = 266754
+terminals = 1329
+nets = 515951
+pins = 1912420
+rows = 1944
+load_s = [34.73, 29.29]
+
+[benchmark.bigblue1]
+nodes = 278164
+masters = 13681
+odd_size_nodes = 135096
+terminals = 560
+nets = 284479
+pins = 1144691
+rows = 890
+load_s = [12.60, 7.20]
+
+[benchmark.bigblue2]
+nodes = 557866
+masters = 16219
+odd_size_nodes = 328255
+terminals = 23084
+nets = 577235
+pins = 2122282
+rows = 1566
+load_s = [7.29, 4.81]
+
+[benchmark.bigblue3]
+nodes = 1096812
+masters = 19526
+odd_size_nodes = 613806
+terminals = 1293
+nets = 1123170
+pins = 3833218
+rows = 2316
+load_s = [158.44, 44.52]
+
+[benchmark.bigblue4]
+nodes = 2177353
+masters = 50244
+odd_size_nodes = 1224892
+terminals = 8170
+nets = 2229886
+pins = 8900078
+rows = 2694
+load_s = [306.12, 92.78]

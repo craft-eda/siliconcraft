@@ -2,7 +2,7 @@
 title: Routing suites
 description: The benchmark sets pinned for global routing, detailed routing and the routing estimate, and the targets set on them.
 sidebar:
-  order: 10
+  order: 24
 ---
 
 No routing harness exists yet, so no routing result is recorded. This page pins the sets the routing gates run on and the size targets of the estimate; the gates and the external checkers are on [Routing verification](/design/routing/verification/).

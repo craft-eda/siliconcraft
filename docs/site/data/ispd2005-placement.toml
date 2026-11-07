@@ -1,0 +1,137 @@
+# The numbers of the ISPD 2005 gate run. This suite records no result file, so the rows come from
+# the log named below. The reference HPWL is read from bench/reference/ispd2005.toml.
+
+[source]
+command = "cargo xtask bench ispd2005 --place"
+build = "4ccaaf5c plus the commit that adds the gate"
+threads = 16
+log = ".scratch/experiments/place-quality/gate-final-defaults.log"
+
+[limits]
+# GEOMEAN_MAX and EACH_MAX of the gate.
+geomean = 1.05
+each = 1.10
+
+# hpwl_lg and hpwl_dp: DBU after legalisation and detailed placement. gp_over_ref: the HPWL after
+# global placement over the reference, as logged. Seconds are wall time of the step, peak_gib the
+# highest VmHWM over the six steps, load the load average (1, 5, 15 min) at the end.
+[benchmark.adaptec1]
+hpwl_lg = 75518339
+hpwl_dp = 74710059
+gp_over_ref = 0.9865
+legal_errors = 0
+lg_over_gp_pct = 4.4
+dp_under_lg_pct = 1.1
+gp_iterations = 364
+dp_passes = 4
+global_s = 319.0
+detailed_s = 9.2
+all_s = 375
+peak_gib = 1.73
+load = [68.04, 75.45, 66.25]
+
+[benchmark.adaptec2]
+hpwl_lg = 82575198
+hpwl_dp = 81817714
+gp_over_ref = 0.9702
+legal_errors = 0
+lg_over_gp_pct = 3.6
+dp_under_lg_pct = 0.9
+gp_iterations = 381
+dp_passes = 4
+global_s = 71.5
+detailed_s = 22.3
+all_s = 110
+peak_gib = 1.57
+load = [43.59, 65.64, 64.47]
+
+[benchmark.adaptec3]
+hpwl_lg = 199340881
+hpwl_dp = 196902121
+gp_over_ref = 0.9858
+legal_errors = 0
+lg_over_gp_pct = 4.2
+dp_under_lg_pct = 1.2
+gp_iterations = 404
+dp_passes = 4
+global_s = 252.6
+detailed_s = 38.9
+all_s = 318
+peak_gib = 2.45
+load = [71.13, 68.65, 65.57]
+
+[benchmark.adaptec4]
+hpwl_lg = 186640659
+hpwl_dp = 182935361
+gp_over_ref = 1.0134
+legal_errors = 0
+lg_over_gp_pct = 5.6
+dp_under_lg_pct = 2.0
+gp_iterations = 398
+dp_passes = 6
+global_s = 48.2
+detailed_s = 12.8
+all_s = 76
+peak_gib = 2.34
+load = [22.78, 52.07, 59.92]
+
+[benchmark.bigblue1]
+hpwl_lg = 90246658
+hpwl_dp = 89809347
+gp_over_ref = 0.9871
+legal_errors = 0
+lg_over_gp_pct = 2.2
+dp_under_lg_pct = 0.5
+gp_iterations = 417
+dp_passes = 3
+global_s = 21.2
+detailed_s = 4.8
+all_s = 33
+peak_gib = 1.16
+load = [11.96, 43.59, 56.50]
+
+[benchmark.bigblue2]
+hpwl_lg = 143255695
+hpwl_dp = 140334791
+gp_over_ref = 0.9808
+legal_errors = 0
+lg_over_gp_pct = 6.9
+dp_under_lg_pct = 2.0
+gp_iterations = 372
+dp_passes = 6
+global_s = 40.3
+detailed_s = 16.3
+all_s = 66
+peak_gib = 1.55
+load = [13.34, 36.96, 53.18]
+
+[benchmark.bigblue3]
+hpwl_lg = 348088703
+hpwl_dp = 330221058
+gp_over_ref = 1.1118
+legal_errors = 0
+lg_over_gp_pct = 3.0
+dp_under_lg_pct = 5.1
+# 468 mGP and 64 cGP iterations.
+gp_iterations = 532
+dp_passes = 10
+global_s = 468.6
+detailed_s = 59.0
+all_s = 565
+peak_gib = 5.50
+load = [24.92, 51.39, 55.65]
+
+[benchmark.bigblue4]
+hpwl_lg = 790849330
+hpwl_dp = 777305263
+gp_over_ref = 1.0193
+legal_errors = 0
+lg_over_gp_pct = 4.3
+dp_under_lg_pct = 1.7
+gp_iterations = 448
+dp_passes = 6
+global_s = 365.8
+detailed_s = 113.8
+all_s = 561
+peak_gib = 7.82
+load = [28.68, 41.68, 48.55]

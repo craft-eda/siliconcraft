@@ -1,12 +1,14 @@
 // Trend charts of one benchmark target: one chart per metric, one line per design, one point per
-// run (label: short hash and date). The static table above it carries the data, so the page reads
+// run (label: short hash and date). The static table below it carries the data, so the page reads
 // without JavaScript; the charts are drawn in the browser only (Recharts draws no chart on the
-// server), so the page shows the tables and lists first and the charts when the script runs.
+// server).
 //
 // A run that is off main or dirty is not part of a trend line: its points are hollow and stand
 // alone. A point of a row that is not proved equivalent is a diamond instead of a circle. Colours
-// come from `src/styles/benchmarks.css` (both themes); nothing animates, so reduced motion is
-// respected by construction.
+// come from `src/styles/benchmarks.css` (both themes): up to eight designs have a colour and a
+// legend each; with more, every line is the context colour and the design under the pointer or
+// picked in the picker is the accent, because more hues cannot be told apart. Nothing animates, so
+// reduced motion is respected by construction.
 //
 // Data shapes: `values[metric][design][run]` is a number, or null when the design did not produce
 // the metric in that run. The page builds it from `benchmarks.json` (`trendData` of the page).
@@ -35,6 +37,8 @@ export interface TrendData {
   designs: string[];
   metrics: TrendMetric[];
   values: Record<string, (number | null)[][]>;
+  /** Per metric, the first run with a value: a metric bound to one host starts there. */
+  first: Record<string, number>;
   /** `notProved[design][run]`. */
   notProved: boolean[][];
 }
@@ -43,7 +47,11 @@ const W = 760;
 const H = 300;
 const MARGIN = { top: 10, right: 16, bottom: 4, left: 8 };
 
-const color = (i: number): string => `var(--bench-series-${i % 4})`;
+/** The most designs that get a colour each; the palette has as many slots. */
+const MAX_COLOURS = 8;
+
+const lineColour = (designs: number, d: number, picked: boolean): string =>
+  designs > MAX_COLOURS ? (picked ? "var(--bench-accent)" : "var(--bench-context)") : `var(--bench-series-${d})`;
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
 const full = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -71,6 +79,7 @@ type Pick = (d: number, i: number, el: Element) => void;
  *  design is shown, so the chart is not hundreds of tab stops). */
 function makeDot(
   d: number,
+  colour: string,
   hollow: boolean,
   pick: Pick,
   pin: Pick,
@@ -85,7 +94,7 @@ function makeDot(
     const i = payload.x as number;
     const bad = payload[`p${d}`] === true;
     const cls = `bench-pt bench-dd bench-d-${d}${hollow ? " bench-pt-hollow" : ""}`;
-    const style = { "--series": color(d) } as React.CSSProperties;
+    const style = { "--series": colour } as React.CSSProperties;
     const on = (e: { currentTarget: Element }) => pick(d, i, e.currentTarget);
     return (
       <g
@@ -155,7 +164,7 @@ function PointTip({ hot, data, metric, width }: { hot: Hot; data: TrendData; met
       }}
     >
       <strong>
-        <span className="bench-swatch" style={{ "--series": color(hot.d) } as React.CSSProperties} />
+        <span className="bench-swatch" style={{ "--series": lineColour(data.designs.length, hot.d, true) } as React.CSSProperties} />
         {data.designs[hot.d]}
       </strong>
       <div>
@@ -172,7 +181,8 @@ function PointTip({ hot, data, metric, width }: { hot: Hot; data: TrendData; met
 function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMetric; only: number | null }) {
   const series = data.values[metric.key] ?? [];
   const last = Math.max(data.runs.length - 1, 0);
-  const [range, setRange] = useState<[number, number]>([0, last]);
+  const start = Math.min(data.first[metric.key] ?? 0, last);
+  const [range, setRange] = useState<[number, number]>([start, last]);
   const [selection, dispatch] = useReducer(selectionReducer, { preview: null, pinned: null });
   const hot = selection.preview ?? selection.pinned;
   const plot = useRef<HTMLDivElement>(null);
@@ -200,7 +210,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const labelId = `${id}-label`;
   const lo = Math.min(range[0], last);
   const hi = Math.min(range[1], last);
-  const zoomed = lo !== 0 || hi !== last;
+  const zoomed = lo !== start || hi !== last;
   const ticks = data.runs.map((_, i) => i).filter((i) => i >= lo && i <= hi);
   const selectPoint = (type: "preview" | "pin"): Pick => (d, i, el) => {
     const f = plot.current?.getBoundingClientRect();
@@ -252,7 +262,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
         <button
           type="button"
           className="bench-reset"
-          onClick={() => changeRange([0, last])}
+          onClick={() => changeRange([start, last])}
           disabled={!zoomed && !hot}
         >
           Reset
@@ -296,7 +306,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
           className="bench-svg"
           accessibilityLayer={false}
         >
-          <CartesianGrid className="bench-grid" vertical={false} stroke="var(--atlas-line)" strokeDasharray="2 6" strokeOpacity={0.6} />
+          <CartesianGrid className="bench-grid" vertical={false} stroke="var(--bench-grid)" />
           <XAxis
             dataKey="x"
             type="number"
@@ -322,19 +332,26 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
             axisLine={false}
             className="bench-axis"
           />
-          {shown.map((d) => (
-            <Line
-              key={`c${d}`}
-              dataKey={`c${d}`}
-              type="linear"
-              className={`bench-line bench-dd bench-d-${d}`}
-              style={{ stroke: color(d), strokeWidth: 0.8, opacity: hot && hot.d !== d ? 0.15 : 1 }}
-              connectNulls
-              isAnimationActive={false}
-              dot={makeDot(d, false, pick, pin, clear, only !== null, selection.pinned, label)}
-              activeDot={false}
-            />
-          ))}
+          {shown.map((d) => {
+            const picked = only === d || hot?.d === d;
+            return (
+              <Line
+                key={`c${d}`}
+                dataKey={`c${d}`}
+                type="linear"
+                className={`bench-line bench-dd bench-d-${d}`}
+                style={{
+                  stroke: lineColour(data.designs.length, d, picked),
+                  strokeWidth: picked || data.designs.length <= MAX_COLOURS ? 2 : 1,
+                  opacity: hot && hot.d !== d ? 0.15 : 1,
+                }}
+                connectNulls
+                isAnimationActive={false}
+                dot={makeDot(d, lineColour(data.designs.length, d, picked), false, pick, pin, clear, only !== null, selection.pinned, label)}
+                activeDot={false}
+              />
+            );
+          })}
           {shown.map((d) => (
             <Line
               key={`m${d}`}
@@ -343,7 +360,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
               stroke="none"
               style={{ opacity: hot && hot.d !== d ? 0.15 : 1 }}
               isAnimationActive={false}
-              dot={makeDot(d, true, pick, pin, clear, only !== null, selection.pinned, label)}
+              dot={makeDot(d, lineColour(data.designs.length, d, only === d || hot?.d === d), true, pick, pin, clear, only !== null, selection.pinned, label)}
               activeDot={false}
             />
           ))}
@@ -353,7 +370,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
       </div>
       {data.runs.length > 1 && <div className="bench-range">
         <label>From <select value={lo} onChange={(e) => changeRange([Number(e.target.value), hi])}>
-          {data.runs.map((run, i) => i <= hi && <option key={i} value={i}>{run.hash} · {run.day}</option>)}
+          {data.runs.map((run, i) => i >= start && i <= hi && <option key={i} value={i}>{run.hash} · {run.day}</option>)}
         </select></label>
         <label>To <select value={hi} onChange={(e) => changeRange([lo, Number(e.target.value)])}>
           {data.runs.map((run, i) => i >= lo && <option key={i} value={i}>{run.hash} · {run.day}</option>)}
@@ -384,10 +401,17 @@ export default function BenchTrends({ data }: { data: TrendData }) {
           ))}
         </select>
       </div>
-      <p className="bench-legend">
-        Solid points are clean runs on main and joined by lines. Hollow points are runs that are off
-        main or dirty; they stand alone. A diamond is a row that is not proved equivalent.
-      </p>
+      {data.designs.length <= MAX_COLOURS && (
+        <ul className="bench-keys">
+          {data.designs.map((name, d) => (
+            <li key={name}>
+              <span className="bench-swatch" style={{ "--series": lineColour(data.designs.length, d, false) } as React.CSSProperties} />
+              {name}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="bench-legend">Lines join clean runs on main. Hollow: off main or dirty. Diamond: not proved equivalent.</p>
       {data.metrics.map((m) => (
         <MetricChart key={`${m.key}-${only}`} data={data} metric={m} only={only} />
       ))}

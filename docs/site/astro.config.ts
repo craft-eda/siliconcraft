@@ -11,7 +11,12 @@ import { math } from "./src/plugins/math.ts";
 
 export default defineConfig({
   site: "https://siliconcraft.doc.zaruba.email",
-  redirects: { "/": "/overview/" },
+  redirects: {
+    "/": "/overview/",
+    "/benchmarks/corpus-synth-asap7/": "/benchmarks/corpus-synth/",
+    "/benchmarks/corpus-pnr/": "/benchmarks/corpus-placement/",
+    "/benchmarks/corpus-pnr-asap7/": "/benchmarks/corpus-placement/",
+  },
   integrations: [
     // Mermaid and the citations come before Starlight: Mermaid claims the ```mermaid blocks
     // before the code highlighter, the citations claim `::bibliography` before Starlight
@@ -45,7 +50,34 @@ export default defineConfig({
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
         { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
-        { label: "Benchmarks", items: [{ autogenerate: { directory: "benchmarks" } }] },
+        {
+          label: "Benchmarks",
+          items: [
+            "benchmarks",
+            "benchmarks/corpus-elaborate",
+            "benchmarks/corpus-synth",
+            "benchmarks/corpus-placement",
+            "benchmarks/corpus-cts",
+            "benchmarks/corpus-routing",
+            "benchmarks/ispd2005-placement",
+            "benchmarks/ispd2005-bookshelf",
+            "benchmarks/placement-sky130",
+            {
+              label: "Methods",
+              collapsed: true,
+              items: [
+                "benchmarks/corpus-method",
+                "benchmarks/corpus-pnr-method",
+                "benchmarks/ispd2005-method",
+                "benchmarks/placement-sky130-method",
+                "benchmarks/routing-method",
+                "benchmarks/cts-method",
+                "benchmarks/ref-pnr-method",
+                "benchmarks/place-eval-method",
+              ],
+            },
+          ],
+        },
         {
           label: "Design",
           items: [

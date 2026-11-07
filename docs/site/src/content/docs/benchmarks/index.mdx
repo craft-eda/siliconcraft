@@ -1,16 +1,13 @@
 ---
 title: Benchmarks
-description: The recorded benchmark runs, latest values and trends per suite.
+description: Key trends of the recorded benchmark runs per flow stage and kit.
 sidebar:
   order: 0
+  label: Overview
 ---
 
 import BenchOverview from "../../../components/BenchOverview.astro";
 
-Each card is one suite and target: the latest recorded run, how many designs finished, and the trend of that count over the runs of the host that made the latest run. A hollow point is a run that is off main or dirty. Runs are recorded by hand from a clean checkout of a commit on main; dates come from the stamp of the result file.
+Key values of the latest run per flow stage and kit, with their trend over the runs. [How to read them](/benchmarks/corpus-method/#results-pages).
 
 <BenchOverview />
-
-Suites without a recorded result file have a method page and data pages written by hand: [ISPD 2005 placement](/benchmarks/ispd2005-method/), [placement on sky130 designs](/benchmarks/placement-sky130-method/), [routing](/benchmarks/routing-method/) and [clock tree](/benchmarks/cts-method/) sets.
-
-The charts use Recharts, chosen in [Benchmark charts](/design/tools-and-ui/benchmark-charts/).

@@ -1,0 +1,19 @@
+---
+title: ISPD 2005 placement
+description: Wirelength, legality, iterations, run time and memory of the placement flow on the ISPD 2005 benchmarks.
+sidebar:
+  order: 6
+---
+
+import BenchLogged from "../../../components/BenchLogged.astro";
+import { ispdGate, ispdCost } from "../../../lib/bench-logged.ts";
+
+The placement flow against the DREAMPlace table on all eight benchmarks. [Method](/benchmarks/ispd2005-method/), [decisions](/design/placement/placement-quality/).
+
+## Gate
+
+<BenchLogged section={ispdGate()} />
+
+## Cost
+
+<BenchLogged section={ispdCost()} />

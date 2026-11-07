@@ -2,7 +2,7 @@
 title: Corpus and harness
 description: The PULP benchmark corpus, how the harness measures it and how runs are recorded.
 sidebar:
-  order: 1
+  order: 20
 ---
 
 ## Corpus
@@ -11,7 +11,7 @@ The RTL benchmark corpus is the PULP benchmark suite (`pulp-platform/eda-benchma
 
 - **Pin.** `nix/pulp-bench.nix` fetches the package by URL and hash (`.#pulp-bench`). `SC_PULP_BENCH` points at it in `nix develop .#synth` and `.#ref`; `cargo xtask cache --gcroots --synth` or `--ref` keeps it. The package names its release (`VERSION`) and source commit (`SOURCE_COMMIT`).
 - **Manifest.** `bench/corpus/pulp.toml` is generated from the package by `cargo xtask bench corpus manifest`; `--check`, also run before every sweep, fails if it differs. Per variant: id, design, description, cell estimate, clock period, top, technologies, Slang options, black-box memory cells and targets.
-- **Targets.** `elaborate` (every variant), `synth` (a Yosys script exists), `full-flow` and `pnr` (an SDC and no memory macro; 9 variants). `sc-elaborate`, `yosys-elaborate`, `sc-synth-sky130`, `sc-synth-asap7`, `sc-pnr-sky130` and `sc-pnr-asap7` run; `pnr` takes the corpus variants through floorplan and placement, see [Corpus floorplan and placement](/benchmarks/corpus-pnr-method/).
+- **Targets.** `elaborate` (every variant), `synth` (a Yosys script exists), `full-flow` and `pnr` (an SDC and no memory macro; 9 variants). `sc-elaborate`, `yosys-elaborate`, `sc-synth-sky130`, `sc-synth-asap7`, `sc-pnr-sky130` and `sc-pnr-asap7` run; `pnr` takes the corpus variants through floorplan and placement, see [Corpus floorplan and placement, method](/benchmarks/corpus-pnr-method/).
 - **Results** are tracking only: no expected status, no gate. One JSON file per sweep named `<UTC time>-<target>.json`, never rewritten, written to `target/bench/corpus/pulp/<target>/` or, with `--record` (a tree without changes and a HEAD reachable from `origin/main`), to `bench/results/corpus/pulp/<target>/`, so every recorded run names one main commit, with identity, versions, outcome, size, cost and machine fields. The load average is recorded with every result and read when results are compared. Results stay in this repository while all inputs are open; a corpus with commercial PDKs is never published, because PDK and cell names are under NDA.
 
 ### Measuring
@@ -58,7 +58,19 @@ The limit of a variant is CPU time: the sum over its steps of the user and syste
 
 With `--equiv` the sweep adds the step `equiv` (a formal check of each netlist against its RTL). Its engine is `induct` (`--equiv-engine`), so rIC3 runs in no corpus sign-off path. The searches stop on work units (`equiv.induct_work`, `equiv.bmc_work`, see [Equivalence check](/design/equivalence-check/#search-budgets)), so the proved set of a row does not depend on the load of the host. `--equiv-time` sets `equiv.time_s`, the guard against hangs; without it the sweep passes nothing and the default of the knob applies. The CPU and wall limits of the variant above apply to the step as well and can end it first.
 
-Run times, sizes and memory per design are on the data pages: [Corpus elaboration](/benchmarks/corpus-elaborate/) and [Corpus synthesis](/benchmarks/corpus-synth/).
+Run times, sizes and memory per design are on the result pages: [Elaboration](/benchmarks/corpus-elaborate/) and [Synthesis](/benchmarks/corpus-synth/), with a tab per kit.
+
+## Results pages
+
+There is one page per flow stage and one tab per kit in the recorded data, ASAP7 first. A new kit needs no new page. Each tab shows charts, then the table of the latest run. Runs are recorded by hand from a clean checkout of a commit on main; dates come from the stamp of the result file.
+
+- **Chart form.** A metric with values in two runs or more is a trend over the runs, one line per design. A metric with values in one run is a bar per design of that run; it becomes a trend from the second run on. Sizes and delays are drawn over the runs of every host; wall time, CPU time and peak memory only over the runs of the host of the latest run. Trend points of a run that is off main or dirty are hollow and join no line; a row that is not proved equivalent is a diamond.
+- **Failed designs.** A design that fails is listed above the charts with its status, failed step and code. Where it has no value for a chart, its row shows the same text in place of the bar. The figures of the steps it reached stay. A design that is ok but has no value, such as the skew of a design with no clock tree, shows "no value".
+- **Overview.** Per stage and kit, a value is the sum over the designs or, where it says "largest", the largest value. Its small trend and its change compare each run with the latest over the designs both have, so a change of the design set is no step in the line. A sparkline has its own scale.
+- **Elaboration columns.** Status, size of the Word IR, wall time and peak memory per design.
+- **Synthesis columns.** Cells, flip-flops, area, the delay of the worst setup path from our timer in both delay modes and from OpenSTA (and its worst recovery path), the agreement of the two timers on each other's worst endpoint, TNS, WNS and violating endpoints at the clock period of the variant, wall and CPU time, peak memory and the equivalence verdict. The timing columns are measured once on the written netlist with no wires and the clocks of the constraint file at a period so large that nothing fails, input and output delays set to 0, so the setup path delay is the logic delay. A column that was not measured is empty; a row that is not proved equivalent is marked. On ASAP7 the constraint file of each variant is read as written, in the ps and fF of the library, with its `set_driving_cell` and `set_load`, and integrated clock gates are counted by the Liberty attribute `clock_gating_integrated_cell`.
+- **Timer agreement.** The cross columns time the worst setup endpoint of one timer in the other. The relative delta is against the delay of the timer that chose the endpoint, and a row disagrees above the threshold of its run. The numbers at the clock period are the TNS and WNS (ns) and the count of violating setup endpoints of each timer at the period of the variant.
+- **Changed list.** It compares the last two clean runs on main from the host of the latest run. A design is listed when it became ok or failing, when its area moved by more than 0.5 %, when its CPU time moved by more than 10 % (only when both runs started with a load below 0.25 per core), or when its equivalence verdict changed.
 
 ## What would change it
 

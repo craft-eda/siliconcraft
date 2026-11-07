@@ -1,79 +1,100 @@
 ---
-// The overview of the benchmark pages: one card per suite and target with the latest run (short
-// commit, date from the run stamp, load), designs ok / total and a small trend of the ok count
-// over the runs of the target's host. Plain HTML and SVG; no script.
-import { hostRuns, latestRun, loadBenchmarks, num, okCount, shortHash, stampText } from "../lib/benchmarks.ts";
+// The overview of the benchmark pages: per flow stage one card per kit, side by side, with the key
+// values of the latest run and a small trend of each. A value is a sum or a largest value over the
+// designs; its trend compares each run with the latest over the designs both have, so a change of
+// the design set is not a step in the line. Plain HTML and SVG; no script.
+import {
+  STAGES,
+  type OverviewPoint,
+  checkTargetsHaveStage,
+  compact,
+  latestRun,
+  loadBenchmarks,
+  overviewTile,
+  reachedStage,
+  shortHash,
+  stageTargets,
+} from "../lib/benchmarks.ts";
 
 const data = loadBenchmarks();
-const cards = Object.entries(data.suites).flatMap(([suite, s]) =>
-  Object.entries(s.targets).map(([name, t]) => ({ suite, name, t })),
-);
+checkTargetsHaveStage();
 
-/** The page of each target. */
-const PAGES: Record<string, string> = {
-  "corpus/pulp/sc-elaborate": "corpus-elaborate",
-  "corpus/pulp/sc-synth-sky130": "corpus-synth",
-  "corpus/pulp/sc-synth-asap7": "corpus-synth-asap7",
-  "corpus/pulp/sc-pnr-sky130": "corpus-pnr",
-  "corpus/pulp/sc-pnr-asap7": "corpus-pnr-asap7",
-};
-
-const W = 160;
-const H = 36;
+const W = 120;
+const H = 32;
 const PAD = 4;
-/** Points of the sparkline: the ok count of each run of the host, scaled to the largest total. */
-function spark(runs: ReturnType<typeof hostRuns>) {
-  const top = Math.max(1, ...runs.map((r) => r.rows.length));
-  const step = runs.length > 1 ? (W - 2 * PAD) / (runs.length - 1) : 0;
-  return runs.map((r, i) => ({
-    x: runs.length > 1 ? PAD + i * step : W / 2,
-    y: H - PAD - ((H - 2 * PAD) * okCount(r)) / top,
-    marked: r.marks.length > 0,
-    label: `${shortHash(r.commit)}, ${stampText(r.date)}: ${okCount(r)} of ${r.rows.length} ok`,
+/** Points of the sparkline, scaled to its own range: its shape is the trend; the label has the numbers. */
+function spark(points: OverviewPoint[]) {
+  const lo = Math.min(...points.map((p) => p.ratio));
+  const hi = Math.max(...points.map((p) => p.ratio));
+  const step = points.length > 1 ? (W - 2 * PAD) / (points.length - 1) : 0;
+  return points.map((p, i) => ({
+    ...p,
+    x: points.length > 1 ? PAD + i * step : W / 2,
+    y: hi === lo ? H / 2 : H - PAD - ((H - 2 * PAD) * (p.ratio - lo)) / (hi - lo),
   }));
 }
+/** Signed, and without a negative zero. */
+const deltaText = (d: number): string => {
+  const t = d.toFixed(1);
+  if (Number(t) === 0) return "0.0 %";
+  return `${d > 0 ? "+" : ""}${t} %`;
+};
+const sections = STAGES.map((stage) => ({
+  stage,
+  cards: stageTargets(stage).flatMap((entry) => {
+    const tiles = stage.overview.flatMap((o) => overviewTile(entry.target, o) ?? []);
+    if (tiles.length === 0) return [];
+    const latest = latestRun(entry.target);
+    return [{
+      entry,
+      tiles,
+      href: entry.kit ? `${stage.href}#kit-${entry.kit}` : stage.href,
+      reached: latest.rows.filter((r) => reachedStage(stage, r)).length,
+      total: latest.rows.length,
+      commit: shortHash(latest.commit),
+      day: latest.date.slice(0, 10),
+    }];
+  }),
+}));
 ---
 
 {data.git.available ? null : <p class="bench-bad">origin/main was not available when the data was generated: runs are not checked against main{data.git.note ? ` (${data.git.note})` : ""}.</p>}
-<ul class="bench-cards">
-  {
-    cards.map(({ suite, name, t }) => {
-      const latest = latestRun(t);
-      const pts = spark(hostRuns(t));
-      const clean = pts.filter((p) => !p.marked);
-      const page = PAGES[`${suite}/${name}`];
-      if (!page) throw new Error(`benchmark target ${suite}/${name} has no page: add one under benchmarks/ and list it in BenchOverview.astro`);
-      const href = `/benchmarks/${page}/`;
-      const byId = new Map(t.runs.map((r) => [r.id, r]));
-      const cmp = t.changed.from && t.changed.to ? [byId.get(t.changed.from), byId.get(t.changed.to)] : [];
-      return (
-        <li class="bench-card">
-          <h3>
-            <a href={href}>{suite} / {name}</a>
-          </h3>
-          <p class="bench-big">
-            {okCount(latest)} <span>of {latest.rows.length} designs ok</span>
-          </p>
-          <svg viewBox={`0 0 ${W} ${H}`} class="bench-spark" role="img" aria-label={`Designs ok over ${pts.length} runs: ${pts.map((p) => p.label).join("; ")}`}>
-            {clean.length > 1 ? <polyline class="bench-spark-line" points={clean.map((p) => `${p.x},${p.y}`).join(" ")} /> : null}
-            {pts.map((p) => (
-              <circle class={p.marked ? "bench-spark-pt bench-spark-hollow" : "bench-spark-pt"} cx={p.x} cy={p.y} r="2.4">
-                <title>{p.label}</title>
-              </circle>
-            ))}
-          </svg>
-          <dl>
-            <dt>Latest run</dt>
-            <dd><code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}</dd>
-            <dt>Load</dt>
-            <dd>{latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores</dd>
-            <dt>Runs</dt>
-            <dd>{t.runs.length}</dd>
-            <dt>Changed</dt>
-            <dd>{cmp[0] && cmp[1] ? `${t.changed.items.length} between ${shortHash(cmp[0].commit)} and ${shortHash(cmp[1].commit)}` : "not compared (fewer than two clean runs on main)"}</dd>
-          </dl>
-        </li>
-      );
-    })
-  }
-</ul>
+{
+  sections.map(({ stage, cards }) => (
+    <>
+      <h2 id={stage.id}><a href={stage.href}>{stage.title}</a></h2>
+      {cards.length === 0 ? <p>No design has a value at this stage yet.</p> : null}
+      <ul class="bench-cards">
+        {cards.map((c) => (
+          <li class="bench-card">
+            <h3><a href={c.href}>{c.entry.label || stage.title}</a></h3>
+            <p class="bench-card-meta">{c.reached} of {c.total} designs, <code>{c.commit}</code>, {c.day}</p>
+            <div class="bench-tiles">
+              {c.tiles.map((tile) => {
+                const pts = spark(tile.points);
+                const clean = pts.filter((p) => !p.marked);
+                return (
+                  <div class="bench-tile">
+                    <div class="bench-tile-label">{tile.label}{tile.agg === "max" ? ", largest" : ""}</div>
+                    <div class="bench-tile-value">{compact(tile.value)} <span>{tile.unit}</span></div>
+                    <div class="bench-tile-delta">
+                      {tile.delta === undefined ? "one run" : `${deltaText(tile.delta)} from ${tile.deltaAgainst}`}
+                    </div>
+                    <svg viewBox={`0 0 ${W} ${H}`} class="bench-spark" role="img" aria-label={`${tile.label} over ${pts.length} runs: ${pts.map((p) => p.label).join("; ")}`}>
+                      {clean.length > 1 ? <polyline class="bench-spark-line" points={clean.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")} /> : null}
+                      {pts.map((p) => (
+                        <circle class={p.marked ? "bench-spark-pt bench-spark-hollow" : "bench-spark-pt"} cx={p.x.toFixed(1)} cy={p.y.toFixed(1)} r="2.4">
+                          <title>{p.label}</title>
+                        </circle>
+                      ))}
+                    </svg>
+                  </div>
+                );
+              })}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </>
+  ))
+}

@@ -1,0 +1,32 @@
+---
+// One section of a suite without recorded result files (`src/lib/bench-logged.ts`): bars, then the
+// table. Plain HTML and no script.
+import BenchBars from "./BenchBars.astro";
+import type { LoggedSection } from "../lib/bench-logged.ts";
+
+interface Props {
+  section: LoggedSection;
+}
+const { section } = Astro.props;
+---
+
+<p class="bench-meta">{section.meta}</p>
+<div class="bench-bar-grid">
+  {section.charts.map((chart) => <BenchBars chart={chart} />)}
+</div>
+<div class="bench-scroll">
+  <table class="bench-table">
+    <thead>
+      <tr>{section.head.map((h, i) => <th scope="col" class={i === 0 ? undefined : "num"}>{h}</th>)}</tr>
+    </thead>
+    <tbody>
+      {
+        section.rows.map((row) => (
+          <tr>
+            {row.map((cell, i) => (i === 0 ? <th scope="row"><code>{cell}</code></th> : <td class="num">{cell}</td>))}
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>

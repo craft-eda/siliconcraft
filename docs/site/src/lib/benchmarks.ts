@@ -108,17 +108,6 @@ export function loadBenchmarks(): Benchmarks {
   }
 }
 
-/** The target, or `undefined` when no run of it is recorded yet. */
-export function findTarget(suite: string, target: string): Target | undefined {
-  return loadBenchmarks().suites[suite]?.targets[target];
-}
-
-export function getTarget(suite: string, target: string): Target {
-  const t = loadBenchmarks().suites[suite]?.targets[target];
-  if (!t) throw new Error(`no benchmark target ${suite} / ${target} in benchmarks.json`);
-  return t;
-}
-
 export const shortHash = (commit: string): string => commit.slice(0, 7);
 
 /** `2026-10-30T19:30:16Z` as `2026-10-30 19:30 UTC`. */
@@ -127,7 +116,7 @@ export const stampText = (date: string): string => `${date.slice(0, 10)} ${date.
 /** The runs of the host that the target follows, oldest first. */
 export const hostRuns = (t: Target): Run[] => t.runs.filter((r) => r.host_id === t.host_id);
 
-/** Runs of other hosts, listed but not trended. */
+/** Runs of other hosts: their sizes are drawn, their times and memory are not. */
 export const otherHostRuns = (t: Target): Run[] => t.runs.filter((r) => r.host_id !== t.host_id);
 
 export const latestRun = (t: Target): Run => {
@@ -136,92 +125,267 @@ export const latestRun = (t: Target): Run => {
   return run;
 };
 
-export const okCount = (r: Run): number => r.rows.filter((x) => x.status === "ok").length;
-
 /** A run is marked when it is off main or dirty: drawn apart and left out of trend lines. */
 export const isMarked = (r: Run): boolean => r.marks.length > 0;
 
+// ---------------------------------------------------------------------------------------
+// Metrics
+
+export type MetricKey = {
+  [K in keyof Row]-?: Row[K] extends number | undefined ? K : never;
+}[keyof Row];
+
 export interface Metric {
-  key:
-    | "ops"
-    | "registers"
-    | "cells"
-    | "flops"
-    | "area_um2"
-    | "hpwl_dbu"
-    | "hpwl_after_cts_dbu"
-    | "cts_skew_ps"
-    | "cts_buffers"
-    | "setup_path_delay_estimate_ns"
-    | "setup_path_delay_correlate_ns"
-    | "setup_path_delay_opensta_ns"
-    | "async_path_delay_opensta_ns"
-    | "wall_s"
-    | "cpu_s"
-    | "max_rss_mib";
+  key: MetricKey;
   label: string;
   unit: string;
+  /** Digits in a table cell. */
+  digits: number;
+  /** The value depends on the host (time, memory), so only runs of one host compare. */
+  hostBound?: boolean;
 }
 
 const M = {
-  ops: { key: "ops", label: "Word operations", unit: "" },
-  cells: { key: "cells", label: "Cells", unit: "" },
-  area: { key: "area_um2", label: "Area", unit: "um^2" },
-  setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path delay, estimate", unit: "ns" },
-  setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path delay, correlate", unit: "ns" },
-  setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path delay, OpenSTA", unit: "ns" },
-  asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery or removal path delay, OpenSTA", unit: "ns" },
-  hpwl: { key: "hpwl_dbu", label: "Wirelength after detailed placement", unit: "dbu" },
-  hpwlCts: { key: "hpwl_after_cts_dbu", label: "Wirelength after the clock tree", unit: "dbu" },
-  skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps" },
-  clockBuffers: { key: "cts_buffers", label: "Clock buffers", unit: "" },
-  wall: { key: "wall_s", label: "Wall time", unit: "s" },
-  cpu: { key: "cpu_s", label: "CPU time", unit: "s" },
-  rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB" },
+  ops: { key: "ops", label: "Word operations", unit: "", digits: 0 },
+  registers: { key: "registers", label: "Registers", unit: "", digits: 0 },
+  cells: { key: "cells", label: "Cells", unit: "", digits: 0 },
+  flops: { key: "flops", label: "Flip-flops", unit: "", digits: 0 },
+  area: { key: "area_um2", label: "Area", unit: "um^2", digits: 1 },
+  setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path, estimate", unit: "ns", digits: 3 },
+  setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path, correlate", unit: "ns", digits: 3 },
+  setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path, OpenSTA", unit: "ns", digits: 3 },
+  asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery path, OpenSTA", unit: "ns", digits: 3 },
+  hpwl: { key: "hpwl_dbu", label: "HPWL after detailed placement", unit: "dbu", digits: 0 },
+  hpwlCts: { key: "hpwl_after_cts_dbu", label: "HPWL after the clock tree", unit: "dbu", digits: 0 },
+  skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps", digits: 1 },
+  latencyMin: { key: "cts_latency_min_ps", label: "Clock latency, min", unit: "ps", digits: 1 },
+  latencyMax: { key: "cts_latency_max_ps", label: "Clock latency, max", unit: "ps", digits: 1 },
+  clockBuffers: { key: "cts_buffers", label: "Clock buffers", unit: "", digits: 0 },
+  clockArea: { key: "cts_buffer_area_um2", label: "Clock buffer area", unit: "um^2", digits: 1 },
+  clockWire: { key: "cts_wire_dbu", label: "Clock wire", unit: "dbu", digits: 0 },
+  routeOverflow: { key: "route_overflow_um", label: "Route overflow", unit: "um", digits: 1 },
+  routeOverflowCells: { key: "route_overflow_gcell_layers", label: "Route overflow", unit: "GCell-layers", digits: 0 },
+  routePeak: { key: "route_peak_utilisation", label: "Route peak utilisation", unit: "", digits: 2 },
+  routeGrid: { key: "route_grid_wirelength_um", label: "Route wire, GCell centres", unit: "um", digits: 0 },
+  routeRun: { key: "route_run_wirelength_um", label: "Route wire, reported form", unit: "um", digits: 0 },
+  routeVias: { key: "route_vias", label: "Route vias", unit: "", digits: 0 },
+  routeIterations: { key: "route_iterations", label: "Route iterations", unit: "", digits: 0 },
+  routeWall: { key: "route_wall_s", label: "Route time", unit: "s", digits: 1, hostBound: true },
+  routeRss: { key: "route_max_rss_mib", label: "Route peak memory", unit: "MiB", digits: 0, hostBound: true },
+  wall: { key: "wall_s", label: "Wall time", unit: "s", digits: 1, hostBound: true },
+  flowWall: { key: "wall_s", label: "Flow wall time", unit: "s", digits: 1, hostBound: true },
+  cpu: { key: "cpu_s", label: "CPU time", unit: "s", digits: 1, hostBound: true },
+  flowCpu: { key: "cpu_s", label: "Flow CPU time", unit: "s", digits: 1, hostBound: true },
+  rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB", digits: 0, hostBound: true },
+  flowRss: { key: "max_rss_mib", label: "Flow peak memory", unit: "MiB", digits: 0, hostBound: true },
 } satisfies Record<string, Metric>;
 
-export const metricsOf = (kind: Target["kind"]): Metric[] =>
-  kind === "elaborate" ? [M.ops, M.wall, M.rss] : kind === "pnr" ? [
-        M.cells,
-        M.hpwl,
-        M.hpwlCts,
-        M.skew,
-        M.clockBuffers,
-        M.wall,
-        M.cpu,
-        M.rss,
-      ] : [
-        M.cells,
-        M.area,
-        M.setupEstimate,
-        M.setupCorrelate,
-        M.setupOpensta,
-        M.asyncOpensta,
-        M.wall,
-        M.cpu,
-        M.rss,
-      ];
+// ---------------------------------------------------------------------------------------
+// Flow stages and kits
 
-/** The data of the trend charts (`BenchTrends.tsx`): the runs of the target's host, the designs
- *  that any of them has, and per metric the value of each design in each run. */
-export function trendData(t: Target) {
-  const runs = hostRuns(t);
+/** One value of the overview: `sum` over the designs, or the `max` of them. */
+export interface OverviewMetric {
+  metric: Metric;
+  agg: "sum" | "max";
+}
+
+export interface Stage {
+  id: "elaborate" | "synth" | "placement" | "cts" | "routing";
+  title: string;
+  href: string;
+  /** The targets of the stage: this name, or this name and a kit after a dash. */
+  target: string;
+  /** Charts, in this order. */
+  charts: Metric[];
+  /** Columns of the compact table. */
+  columns: Metric[];
+  /** A design that has this value reached the stage; `undefined`: its status is ok. */
+  reached?: MetricKey;
+  overview: OverviewMetric[];
+}
+
+const sum = (metric: Metric): OverviewMetric => ({ metric, agg: "sum" });
+const max = (metric: Metric): OverviewMetric => ({ metric, agg: "max" });
+
+export const STAGES: Stage[] = [
+  {
+    id: "elaborate",
+    title: "Elaboration",
+    href: "/benchmarks/corpus-elaborate/",
+    target: "sc-elaborate",
+    charts: [M.ops, M.wall, M.rss],
+    columns: [M.ops, M.registers, M.wall, M.rss],
+    overview: [sum(M.ops), sum(M.wall), max(M.rss)],
+  },
+  {
+    id: "synth",
+    title: "Synthesis",
+    href: "/benchmarks/corpus-synth/",
+    target: "sc-synth",
+    charts: [M.cells, M.area, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
+    columns: [M.cells, M.flops, M.area, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
+    overview: [sum(M.cells), sum(M.area), sum(M.wall), max(M.rss)],
+  },
+  {
+    id: "placement",
+    title: "Placement",
+    href: "/benchmarks/corpus-placement/",
+    target: "sc-pnr",
+    charts: [M.hpwl, M.cells, M.flowWall, M.flowCpu, M.flowRss],
+    columns: [M.cells, M.hpwl, M.flowWall, M.flowCpu, M.flowRss],
+    reached: "hpwl_dbu",
+    overview: [sum(M.hpwl), sum(M.flowWall), max(M.flowRss)],
+  },
+  {
+    id: "cts",
+    title: "Clock tree",
+    href: "/benchmarks/corpus-cts/",
+    target: "sc-pnr",
+    charts: [M.hpwlCts, M.skew, M.latencyMax, M.clockBuffers, M.clockArea, M.clockWire],
+    columns: [M.hpwlCts, M.skew, M.latencyMin, M.latencyMax, M.clockBuffers, M.clockArea, M.clockWire],
+    reached: "hpwl_after_cts_dbu",
+    overview: [sum(M.hpwlCts), max(M.skew), sum(M.clockBuffers)],
+  },
+  {
+    id: "routing",
+    title: "Routing",
+    href: "/benchmarks/corpus-routing/",
+    target: "sc-pnr",
+    charts: [M.routeOverflow, M.routePeak, M.routeRun, M.routeVias, M.routeWall, M.routeRss],
+    columns: [M.routeOverflow, M.routeOverflowCells, M.routePeak, M.routeGrid, M.routeRun, M.routeVias, M.routeIterations, M.routeWall, M.routeRss],
+    reached: "route_run_wirelength_um",
+    overview: [sum(M.routeRun), sum(M.routeOverflow), sum(M.routeWall), max(M.routeRss)],
+  },
+];
+
+export const getStage = (id: Stage["id"]): Stage => {
+  const stage = STAGES.find((s) => s.id === id);
+  if (!stage) throw new Error(`no benchmark stage ${id}`);
+  return stage;
+};
+
+const KIT_LABELS: Record<string, string> = { asap7: "ASAP7", sky130: "sky130" };
+
+/** The first tab: the more modern node. */
+const FIRST_KIT = "asap7";
+
+export interface StageTarget {
+  suite: string;
+  name: string;
+  /** Empty when the stage does not depend on a kit. */
+  kit: string;
+  label: string;
+  target: Target;
+}
+
+/** The targets of a stage in tab order: ASAP7 first, the others by name. A kit in the data appears
+ *  here without a new page. */
+export function stageTargets(stage: Stage): StageTarget[] {
+  const found: StageTarget[] = [];
+  for (const [suite, s] of Object.entries(loadBenchmarks().suites)) {
+    for (const [name, target] of Object.entries(s.targets)) {
+      if (name === stage.target) found.push({ suite, name, kit: "", label: "", target });
+      else if (name.startsWith(`${stage.target}-`)) {
+        const kit = name.slice(stage.target.length + 1);
+        found.push({ suite, name, kit, label: KIT_LABELS[kit] ?? kit, target });
+      }
+    }
+  }
+  const rank = (kit: string) => (kit === FIRST_KIT ? "" : kit);
+  return found.sort((a, b) => rank(a.kit).localeCompare(rank(b.kit)));
+}
+
+/** Throws on a recorded target that belongs to no stage: it would be on no page. */
+export function checkTargetsHaveStage(): void {
+  for (const [suite, s] of Object.entries(loadBenchmarks().suites)) {
+    for (const name of Object.keys(s.targets)) {
+      if (!STAGES.some((st) => name === st.target || name.startsWith(`${st.target}-`))) {
+        throw new Error(`benchmark target ${suite}/${name} belongs to no stage: add it to STAGES in benchmarks.ts`);
+      }
+    }
+  }
+}
+
+/** The runs that compare for a metric, oldest first. */
+export const metricRuns = (t: Target, m: Metric): Run[] => (m.hostBound ? hostRuns(t) : t.runs);
+
+/** Whether the design got through the stage in the run. */
+export const reachedStage = (stage: Stage, r: Row): boolean =>
+  stage.reached ? r[stage.reached] !== undefined : r.status === "ok";
+
+const statusText = (r: Row): string =>
+  r.failed_step ? `${r.status} at ${r.failed_step}` : r.status;
+
+/** Why a row is not ok, for a chart or a list: status, failed step and code. */
+export const failureText = (r: Row): string =>
+  r.error_code ? `${statusText(r)}, ${r.error_code}` : statusText(r);
+
+// ---------------------------------------------------------------------------------------
+// Charts
+
+/** The latest run of one metric as bars (`BenchBars.astro`). A row has a value, or `failed` when
+ *  the design has none because it failed, or neither when it was not measured. */
+export interface BarRow {
+  name: string;
+  value?: number;
+  failed?: string;
+}
+
+export interface BarChart {
+  label: string;
+  unit: string;
+  rows: BarRow[];
+}
+
+/** The metrics of a stage on a target: `trends` have values in two runs or more and are drawn over
+ *  the runs; `bars` have them in one run and are drawn per design. A metric without any value is in
+ *  neither. */
+export function splitCharts(stage: Stage, t: Target): { trends: Metric[]; bars: Metric[] } {
+  const trends: Metric[] = [];
+  const bars: Metric[] = [];
+  for (const m of stage.charts) {
+    const runs = metricRuns(t, m).filter((run) => run.rows.some((r) => r[m.key] !== undefined)).length;
+    if (runs > 1) trends.push(m);
+    else if (runs === 1) bars.push(m);
+  }
+  return { trends, bars };
+}
+
+/** One metric of the latest run that has it, per design. */
+export function barChart(t: Target, m: Metric): BarChart {
+  const run = metricRuns(t, m).findLast((r) => r.rows.some((row) => row[m.key] !== undefined)) ?? latestRun(t);
+  const rows = [...run.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
+  return {
+    label: m.label,
+    unit: m.unit,
+    rows: rows.map((r) => {
+      const value = r[m.key];
+      if (value !== undefined) return { name: r.design_id, value };
+      return r.status === "ok" ? { name: r.design_id } : { name: r.design_id, failed: failureText(r) };
+    }),
+  };
+}
+
+/** The data of the trend charts (`BenchTrends.tsx`): all runs of the target, the designs that any
+ *  of them has, and per metric the value of each design in each run. A metric bound to a host has
+ *  values from the host of the target only; `first` is the first run of a metric with a value. */
+export function trendData(t: Target, metrics: Metric[]) {
+  const runs = t.runs;
   const designs: string[] = [];
   for (const run of runs) {
     for (const r of run.rows) if (!designs.includes(r.design_id)) designs.push(r.design_id);
   }
   designs.sort();
-  const metrics = metricsOf(t.kind);
   const find = (run: Run, d: string) => run.rows.find((r) => r.design_id === d);
   const values: Record<string, (number | null)[][]> = {};
+  const first: Record<string, number> = {};
   for (const m of metrics) {
-    values[m.key] = designs.map((d) =>
-      runs.map((run) => {
-        const row = find(run, d);
-        const v = row?.status === "ok" ? row[m.key] : undefined;
-        return v === undefined ? null : v;
-      }),
+    const keep = metricRuns(t, m);
+    const series = designs.map((d) =>
+      runs.map((run) => (keep.includes(run) ? (find(run, d)?.[m.key] ?? null) : null)),
     );
+    values[m.key] = series;
+    first[m.key] = Math.max(0, runs.findIndex((_, i) => series.some((s) => s[i] !== null)));
   }
   return {
     runs: runs.map((r) => ({
@@ -231,15 +395,89 @@ export function trendData(t: Target) {
       marks: r.marks,
     })),
     designs,
-    metrics,
+    metrics: metrics.map(({ key, label, unit }) => ({ key, label, unit })),
     values,
+    first,
     notProved: designs.map((d) =>
       runs.map((run) => find(run, d)?.marks.includes("not_proved_equivalent") ?? false),
     ),
   };
 }
 
+// ---------------------------------------------------------------------------------------
+// The overview
+
+export interface OverviewPoint {
+  /** The value over the designs the run shares with the latest run, as a share of the same value
+   *  of the latest run. */
+  ratio: number;
+  marked: boolean;
+  label: string;
+}
+
+export interface OverviewTile {
+  label: string;
+  unit: string;
+  agg: OverviewMetric["agg"];
+  /** Over all designs of the latest run with a value. */
+  value: number;
+  /** Change in percent from the run before, over the designs both have. */
+  delta?: number;
+  deltaAgainst?: string;
+  points: OverviewPoint[];
+}
+
+/** A value per run, comparable across runs even when the set of designs changes: each run is
+ *  compared with the latest run over the designs both have. */
+export function overviewTile(t: Target, o: OverviewMetric): OverviewTile | undefined {
+  const { metric: m, agg } = o;
+  const runs = metricRuns(t, m).filter((run) => run.rows.some((r) => r[m.key] !== undefined));
+  const latest = runs[runs.length - 1];
+  if (!latest) return undefined;
+  const combine = (xs: number[]) => (agg === "sum" ? xs.reduce((a, b) => a + b, 0) : Math.max(...xs));
+  const valuesOf = (run: Run) => {
+    const out = new Map<string, number>();
+    for (const r of run.rows) {
+      const v = r[m.key];
+      if (v !== undefined) out.set(r.design_id, v);
+    }
+    return out;
+  };
+  const last = valuesOf(latest);
+  const points: OverviewPoint[] = [];
+  for (const run of runs) {
+    const here = valuesOf(run);
+    const common = [...here.keys()].filter((d) => last.has(d));
+    if (common.length === 0) continue;
+    const bottom = combine(common.map((d) => last.get(d) as number));
+    if (bottom === 0) continue;
+    const ratio = combine(common.map((d) => here.get(d) as number)) / bottom;
+    points.push({
+      ratio,
+      marked: isMarked(run),
+      label: `${shortHash(run.commit)}, ${run.date.slice(0, 10)}: ${(ratio * 100).toFixed(1)} % of the latest run over ${common.length} designs`,
+    });
+  }
+  const tile: OverviewTile = { label: m.label, unit: m.unit, agg, value: combine([...last.values()]), points };
+  const before = runs[runs.length - 2];
+  if (before) {
+    const here = valuesOf(before);
+    const common = [...here.keys()].filter((d) => last.has(d));
+    const from = combine(common.map((d) => here.get(d) as number));
+    if (common.length > 0 && from !== 0) {
+      tile.delta = (combine(common.map((d) => last.get(d) as number)) / from - 1) * 100;
+      tile.deltaAgainst = shortHash(before.commit);
+    }
+  }
+  return tile;
+}
+
 export const num = (v: number | undefined, digits = 0): string =>
   v === undefined
     ? ""
     : v.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
+
+const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
+/** `7.29B`, `1.08K`, `0.43`. */
+export const compact = (v: number): string => compactFormat.format(v);

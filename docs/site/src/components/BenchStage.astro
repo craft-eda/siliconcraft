@@ -1,0 +1,58 @@
+---
+// One flow stage of the corpus: one tab per kit in the data, the first ASAP7 (`stageTargets`), so a
+// new kit appears without a new page. The selection is shared between the pages (`syncKey`), and a
+// link with `#kit-<kit>` opens that kit. Without JavaScript the tab bar is gone and all panels
+// show in order, each under its name.
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+import BenchTarget from "./BenchTarget.astro";
+import { type Stage, getStage, stageTargets } from "../lib/benchmarks.ts";
+
+interface Props {
+  stage: Stage["id"];
+}
+const stage = getStage(Astro.props.stage);
+const entries = stageTargets(stage);
+const tabs = entries.some((e) => e.kit !== "");
+---
+
+{entries.length === 0 ? <p>No run of this stage is recorded yet.</p> : null}
+{
+  tabs ? (
+    <>
+      <noscript>
+        <style is:inline>
+          .bench-tabs [role="tablist"] { display: none; }
+          .bench-tabs [role="tabpanel"][hidden] { display: block; }
+          .bench-tabs .bench-kit-name { display: block; }
+        </style>
+      </noscript>
+      <div class="bench-tabs">
+        <Tabs syncKey="bench-kit">
+          {entries.map((entry) => (
+            <TabItem label={entry.label}>
+              <div id={`kit-${entry.kit}`}>
+                <p class="bench-kit-name">{entry.label}</p>
+                <BenchTarget stage={stage} entry={entry} />
+              </div>
+            </TabItem>
+          ))}
+        </Tabs>
+      </div>
+      <script is:inline>
+        (() => {
+          const open = () => {
+            const hash = decodeURIComponent(location.hash);
+            if (!hash.startsWith("#kit-")) return;
+            const panel = document.getElementById(hash.slice(1))?.closest('[role="tabpanel"]');
+            const tab = panel && document.querySelector('[role="tab"][href="#' + panel.id + '"]');
+            if (tab) { tab.click(); panel.scrollIntoView(); }
+          };
+          addEventListener("hashchange", open);
+          addEventListener("DOMContentLoaded", open);
+        })();
+      </script>
+    </>
+  ) : (
+    entries.map((entry) => <BenchTarget stage={stage} entry={entry} />)
+  )
+}

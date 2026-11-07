@@ -1,12 +1,12 @@
 ---
-title: Corpus elaboration
+title: Elaboration
 description: Frontend results of the PULP benchmark corpus per run.
 sidebar:
-  order: 2
+  order: 1
 ---
 
-import BenchTarget from "../../../components/BenchTarget.astro";
+import BenchStage from "../../../components/BenchStage.astro";
 
-The [benchmark corpus](/benchmarks/corpus-method/) read and lowered by `sc-elaborate`: status, size of the Word IR, wall time and peak memory per design.
+The corpus read and lowered by `sc-elaborate`, per design and run. [Method](/benchmarks/corpus-method/#measuring).
 
-<BenchTarget suite="corpus/pulp" target="sc-elaborate" />
+<BenchStage stage="elaborate" />

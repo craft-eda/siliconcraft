@@ -1,18 +1,39 @@
-/* The benchmark pages: the latest-values table, the overview cards and the trend charts. Colours
-   come from Starlight's theme variables; the line colours have a lightness per theme. Nothing
-   here animates. */
+/* The benchmark pages: the latest-values table, the overview cards, the bars and the trend charts.
+   Nothing here animates. */
 
+/* The categorical slots, in a fixed order validated for colour vision (adjacent pairs) on the
+   surface of each theme; the accent marks one design among many grey context lines. */
 :root {
-  --bench-series-0: #008678;
-  --bench-series-1: #7659be;
-  --bench-series-2: #ca5b35;
-  --bench-series-3: #277ab6;
+  --bench-series-0: #3987e5;
+  --bench-series-1: #d95926;
+  --bench-series-2: #199e70;
+  --bench-series-3: #c98500;
+  --bench-series-4: #d55181;
+  --bench-series-5: #008300;
+  --bench-series-6: #9085e9;
+  --bench-series-7: #e66767;
+  --bench-accent: #3987e5;
+  --bench-context: #6b7a86;
+  --bench-grid: #263744;
+  --bench-bar: #3987e5;
+  --bench-bar-neg: #e66767;
+  --bench-critical: #e66767;
 }
-:root:not([data-theme="light"]) {
-  --bench-series-0: #60cdbb;
-  --bench-series-1: #b6a0ed;
-  --bench-series-2: #edaa83;
-  --bench-series-3: #82bce8;
+:root[data-theme="light"] {
+  --bench-series-0: #2a78d6;
+  --bench-series-1: #eb6834;
+  --bench-series-2: #1baf7a;
+  --bench-series-3: #eda100;
+  --bench-series-4: #e87ba4;
+  --bench-series-5: #008300;
+  --bench-series-6: #6250d6;
+  --bench-series-7: #e34948;
+  --bench-accent: #2a78d6;
+  --bench-context: #b4b2a9;
+  --bench-grid: #e1e0d9;
+  --bench-bar: #2a78d6;
+  --bench-bar-neg: #e34948;
+  --bench-critical: #d03b3b;
 }
 
 /* Table */
@@ -28,6 +49,10 @@
   padding: 0.25rem 0.6rem;
   white-space: nowrap;
 }
+.bench-table thead th {
+  white-space: normal;
+  vertical-align: bottom;
+}
 .bench-table .num {
   text-align: end;
   font-variant-numeric: tabular-nums;
@@ -36,7 +61,99 @@
   background: var(--sl-color-accent-low);
 }
 .bench-bad {
-  color: var(--sl-color-orange);
+  color: var(--bench-critical);
+}
+
+/* Stage pages */
+.bench-kit-name {
+  display: none;
+  font-size: var(--sl-text-h3);
+  font-weight: 600;
+}
+.bench-meta {
+  font-size: var(--sl-text-sm);
+}
+.bench-failed {
+  list-style: none;
+  padding: 0;
+  font-size: var(--sl-text-sm);
+}
+.bench-failed li {
+  margin: 0;
+}
+.bench-more {
+  margin-top: 1rem;
+  font-size: var(--sl-text-sm);
+}
+.bench-more summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+/* Bars of one run per design */
+.bench-bar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
+  gap: 1.25rem 2rem;
+  margin-block: 1rem;
+}
+.bench-bars {
+  margin: 0;
+}
+.bench-bars figcaption {
+  font-size: var(--sl-text-sm);
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+.bench-bars-scale {
+  font-weight: 400;
+  color: var(--sl-color-gray-2);
+  margin-inline-start: 0.5rem;
+}
+.bench-bars ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 9rem) minmax(4rem, 1fr) max-content;
+  gap: 2px 0.5rem;
+  font-size: var(--sl-text-xs);
+}
+.bench-bars li {
+  display: contents;
+}
+.bench-bars-name {
+  overflow-wrap: anywhere;
+  align-self: center;
+}
+.bench-bars-track {
+  position: relative;
+  min-height: 1.1rem;
+}
+.bench-bars-bar {
+  position: absolute;
+  top: 0.15rem;
+  height: 0.8rem;
+  background: var(--bench-bar);
+  border-radius: 0 4px 4px 0;
+}
+.bench-bars-neg {
+  background: var(--bench-bar-neg);
+  border-radius: 4px 0 0 4px;
+}
+.bench-bars li:hover > .bench-bars-name,
+.bench-bars li:hover > .bench-bars-value {
+  font-weight: 600;
+}
+.bench-bars-value {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  align-self: center;
+}
+.bench-bars-note {
+  grid-column: 2 / 4;
+  align-self: center;
+  color: var(--sl-color-gray-2);
 }
 
 /* Overview cards */
@@ -44,7 +161,7 @@
   list-style: none;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
   gap: 1rem;
 }
 .bench-card {
@@ -55,34 +172,42 @@
   margin: 0;
 }
 .bench-card h3 {
-  margin: 0 0 0.25rem;
+  margin: 0;
   font-size: var(--sl-text-base);
 }
-.bench-big {
-  margin: 0;
-  font-size: var(--sl-text-2xl);
-  font-weight: 600;
-}
-.bench-big span {
-  font-size: var(--sl-text-sm);
-  font-weight: 400;
+.bench-card-meta {
+  margin: 0 0 0.5rem;
+  font-size: var(--sl-text-xs);
   color: var(--sl-color-gray-2);
 }
-.bench-card dl {
+.bench-tiles {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.1rem 0.75rem;
-  margin: 0.5rem 0 0;
-  font-size: var(--sl-text-sm);
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
 }
-.bench-card dt {
-  color: var(--sl-color-gray-3);
+.bench-tile {
+  margin: 0 !important;
+  min-width: 0;
 }
-.bench-card dl > * {
+.bench-tile > * {
   margin: 0 !important;
 }
-.bench-card dd {
-  margin: 0;
+.bench-tile-label {
+  font-size: var(--sl-text-xs);
+  color: var(--sl-color-gray-2);
+}
+.bench-tile-value {
+  font-size: var(--sl-text-xl);
+  font-weight: 600;
+}
+.bench-tile-value span {
+  font-size: var(--sl-text-xs);
+  font-weight: 400;
+}
+.bench-tile-delta {
+  font-size: var(--sl-text-xs);
+  color: var(--sl-color-gray-2);
 }
 .bench-spark {
   width: 100%;
@@ -202,10 +327,18 @@
 }
 .bench-line {
   fill: none;
-  stroke: var(--series);
-  stroke-width: 0.8;
 }
-.bench-line .recharts-line-curve { stroke-opacity: 0.45; }
+.bench-keys {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
+  font-size: var(--sl-text-xs);
+}
+.bench-keys li {
+  margin: 0;
+}
 .bench-pt {
   fill: var(--series);
   stroke: var(--series);

@@ -4,18 +4,22 @@ title: Benchmark charts
 
 ## Decision
 
-The [benchmark pages](/benchmarks/) draw their trend charts with Recharts 3.10.1 (MIT) and `react-is` 19.2.8, both pinned exactly in `docs/site/package.json`. The charts are an enhancement: every page carries a static HTML table of the latest values, the changed list and the list of runs of other hosts, built from `docs/site/generated/benchmarks.json` at build time, so the page reads without JavaScript. The chart island (`BenchTrends.tsx`) is loaded with `client:only="react"` and only on the two corpus pages.
+The [benchmark pages](/benchmarks/) are charts first. They draw their trend charts with Recharts 3.10.1 (MIT) and `react-is` 19.2.8, both pinned exactly in `docs/site/package.json`. The lines are an enhancement: every page carries a static HTML table of the latest values, the changed list and the list of runs of other hosts, built from `docs/site/generated/benchmarks.json` at build time, so the page reads without JavaScript. The chart island (`BenchTrends.tsx`) is loaded with `client:only="react"` and only on the stage pages with a metric of two runs or more.
 
-The overview cards use a hand-drawn SVG polyline in an Astro component (about 20 lines, no script): one fixed shape, so a library adds nothing.
+A metric with values in one run has no line to draw, so it is a bar per design of that run: plain HTML and CSS (`BenchBars.astro`, no script), which also serves the suites without result files (`docs/site/data/`). Values that span more than two orders of magnitude take a log scale and the caption says so. A design that failed before the value shows its status, failed step and code in place of the bar.
+
+The corpus has one page per flow stage with one tab per kit in the data (`BenchStage.astro`, Starlight `Tabs` with a `syncKey`), the first ASAP7. Starlight hides the other panels on the server, so a `noscript` style shows all panels in order, each under its name, and drops the tab bar.
+
+The overview cards show the kits of a stage side by side with a hand-drawn SVG polyline per value in an Astro component (no script): one fixed shape, so a library adds nothing. Each point compares a run with the latest over the designs both have, because a sum over a changing design set would step without any change in the tool.
 
 How the pages use the library:
 
-- One chart per metric, one line per design, one point per run. The axis label of a point is the short commit hash and the day from the stamp of the result file; there is no legend. Hovering or focusing a point previews that point's design, value, hash, date and marks. Leaving restores the pinned point or all designs. Click, Enter or Space toggles a pinned point; Escape clears it. Emphasis is local to each chart. The tooltip is placed over the chart, so nothing moves. With one design picked, every point is a tab stop; with all designs shown the picker is the keyboard path (hundreds of tab stops would not help).
+- One chart per metric, one line per design, one point per run. The axis label of a point is the short commit hash and the day from the stamp of the result file; up to eight designs have a legend. Hovering or focusing a point previews that point's design, value, hash, date and marks. Leaving restores the pinned point or all designs. Click, Enter or Space toggles a pinned point; Escape clears it. Emphasis is local to each chart. The tooltip is placed over the chart, so nothing moves. With one design picked, every point is a tab stop; with all designs shown the picker is the keyboard path (hundreds of tab stops would not help).
 - Dragging across a plot selects an inclusive run range, shown by a shaded band. Scrolling over the plot zooms around the pointer. Native From and To selectors provide the same range selection by keyboard. Only those runs render points or enter the keyboard order, and the value axis rescales to them. The axis stays logarithmic or linear across range changes. Reset restores all runs and clears the selected point. Changing the range clears the point so its tooltip cannot retain a stale position. Charts fit the content width and omit crowded axis labels; the run selectors retain every hash and date.
 - A run that is off main or dirty is not part of any line: its points are hollow and stand alone. A row that is not proved equivalent is a diamond.
 - A log axis shows all designs at once (sizes span five orders of magnitude); a design picker switches to one design on a linear axis.
-- Colours cycle through teal, purple, orange and blue CSS custom properties (`src/styles/benchmarks.css`), with a palette per theme. The design picker and point labels identify designs independently of colour. Nothing animates (`isAnimationActive` is off), so reduced motion is respected.
-- Trends follow the host of the latest run; runs of other hosts are listed, not drawn.
+- Up to eight designs take the eight categorical slots in a fixed order (`src/styles/benchmarks.css`), a set per theme that passes the colour vision check on adjacent pairs against the surface of each theme. With more designs no further hue can be told apart, so all lines are one context colour and the design under the pointer or in the picker takes the accent. The design picker and point labels identify designs independently of colour. Nothing animates (`isAnimationActive` is off), so reduced motion is respected.
+- Sizes and delays do not depend on the host, so their lines take the runs of every host. Time and memory follow the host of the latest run; runs of other hosts are listed, not drawn for them.
 
 ## Evidence
 
@@ -31,7 +35,7 @@ Surveyed on 2026-11-03 against the npm registry (`npm view`); sizes are the unpa
 | uPlot 1.6.32 | MIT | 2025-03-14 | 0.5 MB | Fast canvas, no React binding, small feature set. |
 | Observable Plot 0.6.17 | ISC | 2026-11-02 | 1.5 MB | SVG from a DOM (not React); needs a DOM to render, so it is not a React island. |
 
-Measured here: the island file with Recharts is 275,032 bytes of JavaScript (79,040 bytes gzip) after the build, not counting the shared chunks it imports, loaded only on the two corpus pages. Recharts draws nothing on the server, so a reader without JavaScript sees the tables and lists but no chart; the page text says so in a `noscript` note. Recharts has the best fit for the other rules: CSS-variable theming, no animation, maintained by a large team with a release in the last six months, and the least code of the maintained SVG options.
+Measured here: the island file with Recharts is 275,032 bytes of JavaScript (79,040 bytes gzip) after the build, not counting the shared chunks it imports, loaded only on the stage pages that have a line to draw. Recharts draws nothing on the server, so a reader without JavaScript sees the tables and lists but no chart; the page text says so in a `noscript` note. Recharts has the best fit for the other rules: CSS-variable theming, no animation, maintained by a large team with a release in the last six months, and the least code of the maintained SVG options.
 
 ## What would change it
 

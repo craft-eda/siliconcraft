@@ -1,0 +1,19 @@
+---
+title: Placement on sky130 designs
+description: Timing-driven placement at the default knobs on the pinned and generated sky130 designs.
+sidebar:
+  order: 8
+---
+
+import BenchLogged from "../../../components/BenchLogged.astro";
+import { timingDrivenDefaults, timingDrivenRuntime } from "../../../lib/bench-logged.ts";
+
+Timing-driven placement at the default knobs against none. [Method](/benchmarks/placement-sky130-method/), [decisions and sweeps](/design/placement/timing-driven-placement/).
+
+## Default knobs
+
+<BenchLogged section={timingDrivenDefaults()} />
+
+## Run time
+
+<BenchLogged section={timingDrivenRuntime()} />

@@ -2,7 +2,7 @@
 title: ISPD 2005 placement, method
 description: The ISPD 2005 placement suite, its inputs, the commands that run it and the gate the placement flow must pass.
 sidebar:
-  order: 5
+  order: 22
 ---
 
 ## Inputs
@@ -43,7 +43,7 @@ The limits are the constants `GEOMEAN_MAX` and `EACH_MAX` of `ispd::gate`, check
 
 ## Results
 
-- [ISPD 2005 placement results](/benchmarks/ispd2005-placement/): wirelength, legality, iterations, run time and memory, the determinism run and the `place.dp` sweep.
-- [ISPD 2005 Bookshelf load](/benchmarks/ispd2005-bookshelf/): masters, load time, peak memory and the library build.
+- [ISPD 2005 placement](/benchmarks/ispd2005-placement/): wirelength, legality, iterations, run time and memory.
+- [ISPD 2005 Bookshelf load](/benchmarks/ispd2005-bookshelf/): masters, load time and peak memory.
 
-No result file is recorded for this suite: the tables on those pages were written by hand from the logs of the runs, with the build and the load of the host they name.
+No result file is recorded for this suite: those pages read `docs/site/data/ispd2005-placement.toml` and `ispd2005-bookshelf.toml`, which name the command and the build of the run, and the DREAMPlace column of `bench/reference/ispd2005.toml`. The determinism run and the `place.dp` sweep are on [Placement quality](/design/placement/placement-quality/); the order of the passes on [Detailed placement](/design/placement/detailed-placement/); the iterations and movable macros on [Global placement](/design/placement/global-placement/); the library build on [Bookshelf masters](/design/formats-and-io/bookshelf-masters/).

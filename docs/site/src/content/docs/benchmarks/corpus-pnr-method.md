@@ -2,12 +2,12 @@
 title: Corpus floorplan and placement, method
 description: How the PULP benchmark corpus is taken through floorplan and placement, and the settings used.
 sidebar:
-  order: 4.5
+  order: 21
 ---
 
 ## Method
 
-`cargo xtask bench corpus pnr [--kit sky130|asap7] [--variant ID] [--max-size 5M] [--cpu-limit 2200] [--mem-cap GIB] [--jobs N] [--threads N] [--set NAME=VALUE] [--record] [--dry]` takes the variants of the [benchmark corpus](/benchmarks/corpus-method/) whose manifest `targets` hold `pnr` (an SDC, and no memory macro or views for its memory macros) through floorplan and placement, after the same synthesis flow as [corpus synthesis](/benchmarks/corpus-synth/). It gives the user interface a large placed design and is the first measured baseline of place-and-route on real netlists.
+`cargo xtask bench corpus pnr [--kit sky130|asap7] [--variant ID] [--max-size 5M] [--cpu-limit 2200] [--mem-cap GIB] [--jobs N] [--threads N] [--set NAME=VALUE] [--record] [--dry]` takes the variants of the [benchmark corpus](/benchmarks/corpus-method/) whose manifest `targets` hold `pnr` (an SDC, and no memory macro or views for its memory macros) through floorplan and placement, after the same synthesis flow as [corpus synthesis](/benchmarks/corpus-method/#synthesis). It gives the user interface a large placed design and is the first measured baseline of place-and-route on real netlists.
 
 **Steps.** Synthesis first, exactly as `bench corpus synth` runs it (full stage C): `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `design.uniquify`, `timing.drc`, `opt.buffer`, `timing.drc`, `synth.check`, `io.write_verilog`. Then `design.flatten` (`floorplan.init` refuses a design with a module instance; the synthesis steps keep the hierarchy, `hierarchy = "stored"`), `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell and distance of the kit, below), the global placement solver of ePlace [@eplace15] (`place.global`, `init = "center"`) without I/O pins and stopped at a density overflow of 0.5 (step knob `place.global.overflow_stop`), the slot assignment of the I/O pins by the cells of that placement (`floorplan.place_pins`, `method = "assign"`, `anchor = "net"`, `section_slots = 200`; see [I/O pin assignment](/design/floorplan/pin-assignment/)), `place.global` again from the cells of the first (`init = "current"`, to the default stop) with the pins, `floorplan.place_pins` again with the same settings by the cells of the second placement, the Abacus legaliser [@abacus08] (`place.legalize`, `scope = "all"`), the detailed placement of FastPlace-DP, NTUPlace3 and ABCDPlace [@fpdp05; @ntuplace3; @abcdplace20] (`place.detailed`, defaults), then, on a kit with clock tree data, `cts.check`, `cts.build` and `cts.report` (below), then `place.check` (`require = "legal"`) and `io.write_def`, and last, on a kit with routing data, `route.global` and `io.write_guides` (below). Each step is one `sc run --from S --to S` that resumes from the run before, under the measured process tree of `bench corpus measure`.
 
@@ -44,7 +44,7 @@ For such a variant the harness generates every view of the entries with the SRAM
 
 ## Results
 
-[Corpus floorplan and placement, sky130](/benchmarks/corpus-pnr/).
+One page per flow stage with a tab per kit: [Placement](/benchmarks/corpus-placement/), [Clock tree](/benchmarks/corpus-cts/) and [Routing](/benchmarks/corpus-routing/). Placement has the cells, the half-perimeter wirelength after detailed placement and the time and peak memory of the whole flow, at the thread count of the run. Clock tree has the wirelength after the clock tree, skew, latency, clock buffers, their area and the Steiner clock wire, from propagated clocks. A design that fails shows the step and the diagnostic code, and the figures of the steps it did not reach are blank. A kit without clock tree or routing data has no values on those pages.
 
 ## What would change it
 

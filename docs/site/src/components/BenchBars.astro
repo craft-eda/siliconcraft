@@ -1,0 +1,60 @@
+---
+// One metric per design as horizontal bars: plain HTML and CSS, no script, so it reads without
+// JavaScript and in both themes. A design that failed before this value shows its failed step and
+// code in place of a bar. Values that span more than two orders of magnitude take a log scale, and
+// the caption says so; negative values grow left of a zero line.
+import { type BarChart, compact } from "../lib/benchmarks.ts";
+
+interface Props {
+  chart: BarChart;
+}
+const { chart } = Astro.props;
+const values = chart.rows.flatMap((r) => (r.value === undefined ? [] : [r.value]));
+const top = Math.max(0, ...values);
+const bottom = Math.min(0, ...values);
+const positive = values.filter((v) => v > 0);
+const log = bottom === 0 && positive.length > 1 && Math.max(...positive) / Math.min(...positive) > 100;
+// The log scale starts below the smallest value, so that bar still has a length.
+const logFloor = log ? Math.log10(Math.min(...positive) / 2) : 0;
+const logSpan = log ? Math.log10(top) - logFloor : 1;
+const span = top - bottom || 1;
+const zero = log ? 0 : (-bottom / span) * 100;
+function bar(v: number): { left: number; width: number } {
+  if (log) return { left: 0, width: v > 0 ? ((Math.log10(v) - logFloor) / logSpan) * 100 : 0 };
+  const width = (Math.abs(v) / span) * 100;
+  return { left: v < 0 ? zero - width : zero, width };
+}
+const full = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 3 });
+const title = `${chart.label}${chart.unit ? ` (${chart.unit})` : ""}`;
+---
+
+<figure class="bench-bars">
+  <figcaption>
+    {title}
+    {log ? <span class="bench-bars-scale">log scale</span> : null}
+  </figcaption>
+  <ul>
+    {
+      chart.rows.map((r) => (
+        <li class:list={[r.value === undefined ? "bench-bars-none" : null]} title={r.value === undefined ? undefined : `${r.name}: ${full(r.value)} ${chart.unit}`.trimEnd()}>
+          <span class="bench-bars-name">{r.name.replace(/^pulp\//, "")}</span>
+          {r.value !== undefined ? (
+            <>
+              <span class="bench-bars-track">
+                <span
+                  class:list={["bench-bars-bar", r.value < 0 ? "bench-bars-neg" : null]}
+                  style={`inset-inline-start:${bar(r.value).left.toFixed(2)}%;width:${bar(r.value).width.toFixed(2)}%`}
+                />
+              </span>
+              <span class="bench-bars-value">{compact(r.value)}</span>
+            </>
+          ) : r.failed ? (
+            <span class="bench-bars-note"><span class="bench-bad">&#9670;</span> {r.failed}</span>
+          ) : (
+            <span class="bench-bars-note">no value</span>
+          )}
+        </li>
+      ))
+    }
+  </ul>
+</figure>

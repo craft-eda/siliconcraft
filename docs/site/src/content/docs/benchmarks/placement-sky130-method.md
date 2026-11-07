@@ -2,7 +2,7 @@
 title: Placement on sky130 designs, method
 description: The pinned and generated sky130 designs used to set the defaults of global and timing-driven placement.
 sidebar:
-  order: 8
+  order: 23
 ---
 
 ## Inputs
@@ -29,4 +29,4 @@ The suite has no gate. It sets defaults (`place.global.hpwl_ref_um`, `place.timi
 
 ## Results
 
-[Placement on sky130 designs](/benchmarks/placement-sky130/). No result file is recorded: the tables were written by hand from the logs of the runs.
+[Placement on sky130 designs](/benchmarks/placement-sky130/) has the runs at the default knobs, read from `docs/site/data/placement-sky130.toml`, which names each log. The sweeps are on the design pages [Timing-driven placement](/design/placement/timing-driven-placement/) and [Global placement](/design/placement/global-placement/). No result file is recorded for this suite.

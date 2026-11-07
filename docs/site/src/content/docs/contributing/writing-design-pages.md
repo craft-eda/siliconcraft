@@ -85,9 +85,8 @@ $$
 
 Full result tables do not go on design pages. The split:
 
-- A design page keeps the decision and the measurement that set a default or chose a method: the inputs, the key numbers (the ones that decide), what would change the decision. It links to the Benchmarks page for the full table.
-- A Benchmarks page holds the rest. Each suite has one method page (inputs and their source, commands, harness, the gate the suite must pass) and data pages with the results, in the way of the [PULP corpus](/benchmarks/corpus-method/) pages. Where a harness records result files, the data page is generated from them; where results exist only as hand tables, the table moves with its command and its build commit (and says when the original gave none).
-- A table with one row per benchmark of a suite or per setting of a sweep, and more than about ten rows, is a full table. A table that defines a mapping, a format or a rule is not.
+- A design page keeps the decision and its evidence: the inputs, the measurements and sweeps, the full tables behind them, what would change the decision. It links to the Benchmarks page for the current results of a suite.
+- A Benchmarks result page holds charts and a compact table, and at most two lines of text with a link to its method page. Each suite has one method page (inputs and their source, commands, harness, the gate the suite must pass, what the charts and columns mean). Where a harness records result files, the result page is generated from them; where results exist only in logs, they go in a file of `docs/site/data/` with the command and the build commit (and it says when the original gave none), and the page is generated from that file. No number on a result page is written by hand.
 - A suite with no harness yet has a method page that pins its sets and states its gates, and no data page.
 - Every number that moves keeps its source: the command, the inputs and the commit or load of the host, as the page it came from gave them.
 

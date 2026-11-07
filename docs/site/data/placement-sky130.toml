@@ -1,0 +1,86 @@
+# Timing-driven placement at the default knobs against no timing weights. This suite records no
+# result file, so the rows come from the logs named below. The sweeps around these rows are on the
+# design page Timing-driven placement.
+
+[source]
+pinned = "measure_timing_driven, build 6971f508 plus the change of that experiment, log .scratch/experiments/td-start/"
+generated = "measure_timing_driven on a generated netlist (seed 20261027), a stress of the code and not a real design"
+runtime = "measure_timing_driven, best of 15 runs per design, log .scratch/experiments/td-runtime/before-after-2dp.log"
+
+# period_ps: the clock period (the first clock where a design has two). off_*: without the weights.
+# The change columns are the share of the absolute value of the figure without the weights; a
+# positive WNS or TNS change is an improvement, a positive HPWL change a longer wire.
+[[design]]
+name = "ibex-small"
+kind = "pinned"
+cells = 14019
+period_ps = 17500
+off_wns_ps = -4874.0
+off_tns_ps = -583046
+off_hpwl = 476647955
+off_iterations = 268
+on_iterations = 271
+wns_pct = 26.5
+tns_pct = 44.9
+hpwl_pct = 2.87
+off_s = 1.01
+on_s = 2.72
+
+[[design]]
+name = "cdc-fifo-gray"
+kind = "pinned"
+cells = 306
+period_ps = 2400
+off_wns_ps = -444.9
+off_tns_ps = -24066.2
+off_hpwl = 5773625
+off_iterations = 208
+on_iterations = 205
+wns_pct = 23.4
+tns_pct = 24.1
+hpwl_pct = 3.29
+off_s = 0.07
+on_s = 0.14
+
+[[design]]
+name = "generated 3000"
+kind = "generated"
+cells = 3000
+period_ps = 4800
+off_wns_ps = -411.2
+off_tns_ps = -7856
+off_hpwl = 53756345
+off_iterations = 207
+on_iterations = 213
+wns_pct = 22.2
+tns_pct = 74.0
+hpwl_pct = 1.86
+
+[[design]]
+name = "generated 6000"
+kind = "generated"
+cells = 6000
+period_ps = 4800
+off_wns_ps = -431.7
+off_tns_ps = -25615.9
+off_hpwl = 145457988
+off_iterations = 225
+on_iterations = 229
+wns_pct = 47.5
+tns_pct = 88.1
+hpwl_pct = 2.08
+
+# With the weights this design meets timing: WNS +51.1 ps, TNS 0 ps. The changes follow from those.
+[[design]]
+name = "generated 12000"
+kind = "generated"
+cells = 12000
+period_ps = 5600
+off_wns_ps = -264.1
+off_tns_ps = -3741
+off_hpwl = 377900140
+off_iterations = 258
+on_iterations = 260
+wns_pct = 119.3
+tns_pct = 100.0
+hpwl_pct = 0.08

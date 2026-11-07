@@ -1,0 +1,19 @@
+---
+title: ISPD 2005 Bookshelf load
+description: Masters, load time and peak memory of reading the ISPD 2005 benchmarks into the database.
+sidebar:
+  order: 7
+---
+
+import BenchLogged from "../../../components/BenchLogged.astro";
+import { bookshelfMasters, bookshelfLoad } from "../../../lib/bench-logged.ts";
+
+Reading the eight benchmarks into the database. [Method](/benchmarks/ispd2005-method/), [decisions](/design/formats-and-io/bookshelf-masters/).
+
+## Masters
+
+<BenchLogged section={bookshelfMasters()} />
+
+## Load
+
+<BenchLogged section={bookshelfLoad()} />
