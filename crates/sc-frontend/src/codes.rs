@@ -27,6 +27,8 @@ pub const PARAM_OVERRIDE: Code = Code::error("RTL0009");
 pub const NO_RTL: Code = Code::error("RTL0010");
 /// A black-box entry of an elaboration is malformed.
 pub const BLACK_BOX_ENTRY: Code = Code::error("RTL0011");
+/// A black-box entry of an elaboration names a parameter twice.
+pub const BLACK_BOX_DUPLICATE: Code = Code::error("RTL0012");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
@@ -228,6 +230,8 @@ pub const RTL0268: Code = Code::warning("RTL0268");
 pub const RTL0269: Code = Code::error("RTL0269");
 /// A module matches black-box entries of different cells.
 pub const RTL0270: Code = Code::error("RTL0270");
+/// A black-box port has a type whose bits do not bind to the pins by their index.
+pub const RTL0271: Code = Code::error("RTL0271");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -353,9 +357,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "black-box entry is malformed",
         explanation: "An entry of `black_boxes` of `synth.elaborate` has a module name that is \
                       not an identifier, an empty cell name, a parameter that is not written \
-                      `NAME=VALUE` with an identifier as the name, a parameter name twice in \
-                      `parameters` or `ignore`, or a name in both. The message names the \
-                      entry. Severity: error.",
+                      `NAME=VALUE` with an identifier as the name, or a name in `ignore` that is \
+                      not an identifier. The message names the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: BLACK_BOX_DUPLICATE,
+        summary: "black-box entry names a parameter twice",
+        explanation: "An entry of `black_boxes` of `synth.elaborate` names one parameter twice: \
+                      twice in `parameters`, twice in `ignore`, or once in each. A module has \
+                      each parameter once, so the entry would not say which value it means. \
+                      The message names the entry and the parameter. Severity: error.",
     },
     CodeInfo {
         code: PARAM_OVERRIDE,
@@ -898,7 +909,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]`, so every packed range of the port must run down to 0 (`[n:0]`) and the ranges must make up its width. Each pin must exist, be a signal or clock pin and have the direction of the port; every signal input of the cell must be reached by a port; an inout port has no pin; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port; every signal input of the cell must be reached by a port; an inout port has no pin; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,
@@ -914,6 +925,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0270,
         summary: "module matches black-box entries of different cells",
         explanation: "Two or more entries of `black_boxes` of `synth.elaborate` match the same module and name different cells, so the cell of its instances is not decided. The message names the module and the cells. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0271,
+        summary: "black-box port type does not bind bit by bit",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and make up its width: a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -1124,6 +1140,7 @@ mod tests {
             (NO_TOP, "error"),
             (PARAM_OVERRIDE, "error"),
             (BLACK_BOX_ENTRY, "error"),
+            (BLACK_BOX_DUPLICATE, "error"),
             (NO_RTL, "error"),
             (PATH_TWICE, "error"),
             (DEFINE_NAME, "error"),
@@ -1223,6 +1240,7 @@ mod tests {
             (RTL0268, "warning"),
             (RTL0269, "error"),
             (RTL0270, "error"),
+            (RTL0271, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

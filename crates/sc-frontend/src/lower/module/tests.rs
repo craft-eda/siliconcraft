@@ -17,7 +17,7 @@ use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
-    RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, WIDTH_RULE,
+    RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -2883,7 +2883,7 @@ fn a_black_box_port_must_run_down_to_bit_0() {
     // `[0:1]` would bind `Q[1]` to `Q[0]`, `[2:1]` every bit one place down: both refused.
     for (dims, text) in [([[0, 1]], "[0:1]"), ([[2, 1]], "[2:1]")] {
         let d = lower_bb(&mem_with_range(3, &dims), &[bb_any("MEM")]).unwrap_err();
-        let d = of(&d, &RTL0267);
+        let d = of(&d, &RTL0271);
         assert_eq!(d.len(), 1, "{dims:?}");
         assert_eq!(
             d[0].message,
@@ -2891,5 +2891,61 @@ fn a_black_box_port_must_run_down_to_bit_0() {
                 "black box `mem` as cell `MEM`: port `Q` is declared {text}; the bits bind to the pins `Q[k]` only when every packed range runs down to 0"
             )
         );
+    }
+}
+
+/// `mem_top` with port `Q` of `mem` given the type `wrap(t)`, where `t` is `logic [0:1]` or
+/// `logic [1:0]` and `wrap` makes an unpacked type of one leaf around it.
+fn mem_with_unpacked(
+    dims: [i32; 2],
+    wrap: impl Fn(u32) -> crate::exchange::model::Type,
+) -> Exchange {
+    use crate::exchange::model::Type;
+    let mut ex = mem_top(&["4"]);
+    ex.types.push(Type::Bits {
+        width: 2,
+        signed: false,
+        four_state: true,
+        packed: vec![dims],
+    });
+    let inner = u32::try_from(ex.types.len() - 1).unwrap();
+    ex.types.push(wrap(inner));
+    let var = ex.modules[0].ports[3].var as usize;
+    ex.modules[0].vars[var].ty = u32::try_from(ex.types.len() - 1).unwrap();
+    ex
+}
+
+#[test]
+fn a_black_box_port_of_an_unpacked_type_is_refused_even_with_one_leaf() {
+    use crate::exchange::model::{Field, Type};
+    // `output logic [0:3] q [1]` and a struct of one field have one leaf each, but no packed
+    // bit order of the port: even `[1:0]` inside is refused, so `[0:1]` cannot bind reversed.
+    let array = |elem| Type::Array {
+        elem,
+        left: 0,
+        right: 0,
+    };
+    let record = |ty| Type::Struct {
+        fields: vec![Field {
+            name: "f".to_owned(),
+            ty,
+            init: None,
+        }],
+    };
+    for dims in [[0, 1], [1, 0]] {
+        for (kind, ex) in [
+            ("an unpacked array", mem_with_unpacked(dims, array)),
+            ("an unpacked struct", mem_with_unpacked(dims, record)),
+        ] {
+            let d = lower_bb(&ex, &[bb_any("MEM")]).unwrap_err();
+            let d = of(&d, &RTL0271);
+            assert_eq!(d.len(), 1, "{kind} {dims:?}");
+            assert_eq!(
+                d[0].message,
+                format!(
+                    "black box `mem` as cell `MEM`: port `Q` is {kind}, which has no packed bit order to bind to the pins `Q[k]`"
+                )
+            );
+        }
     }
 }

@@ -26,7 +26,7 @@ use super::{BlackBox, Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
     INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
-    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, WIDTH_RULE,
+    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -840,33 +840,53 @@ impl Run<'_> {
                 PortDir::Out => false,
                 PortDir::InOut => return Err(bad(format!("port `{}` is inout", p.name))),
             };
-            let [leaf] = leaves.as_slice() else {
-                return Err(bad(format!(
-                    "port `{}` has an unpacked type, which has no pins",
-                    p.name
-                )));
+            // Bit k of the port binds to pin `p[k]`, which is the declared bit `k` only for a
+            // packed vector whose every packed range runs down to 0 (`[n:0]`) and whose ranges
+            // make up the width. An unpacked type, even of one leaf, has no packed bit order.
+            let shape = |what: String| {
+                Diagnostic::new(
+                    RTL0271,
+                    format!("black box `{}` as cell `{cell}`: {what}", md.def),
+                )
+                .at(at.clone())
             };
-            // Bit k of the port binds to pin `p[k]`, which is the declared bit `k` only when
-            // every packed range runs down to 0 (`[n:0]`) and the ranges make up the width.
-            if let Some(crate::exchange::model::Type::Bits { packed, .. }) =
-                self.ex.types.get(v.ty as usize)
-                && !packed.is_empty()
-            {
-                let size: u64 = packed
-                    .iter()
-                    .map(|[l, r]| u64::from(l.abs_diff(*r)) + 1)
-                    .product();
-                if packed.iter().any(|[l, r]| *r != 0 || l < r) || size != u64::from(leaf.width) {
-                    let text = packed.iter().fold(String::new(), |mut t, [l, r]| {
-                        let _ = write!(t, "[{l}:{r}]");
-                        t
-                    });
-                    return Err(bad(format!(
-                        "port `{}` is declared {text}; the bits bind to the pins `{}[k]` only when every packed range runs down to 0",
+            match self.ex.types.get(v.ty as usize) {
+                Some(crate::exchange::model::Type::Bits { packed, width, .. }) => {
+                    let size: u64 = packed
+                        .iter()
+                        .map(|[l, r]| u64::from(l.abs_diff(*r)) + 1)
+                        .product();
+                    if !packed.is_empty()
+                        && (packed.iter().any(|[l, r]| *r != 0 || l < r)
+                            || size != u64::from(*width))
+                    {
+                        let text = packed.iter().fold(String::new(), |mut t, [l, r]| {
+                            let _ = write!(t, "[{l}:{r}]");
+                            t
+                        });
+                        return Err(shape(format!(
+                            "port `{}` is declared {text}; the bits bind to the pins `{}[k]` only when every packed range runs down to 0",
+                            p.name, p.name
+                        )));
+                    }
+                }
+                other => {
+                    let kind = match other {
+                        Some(crate::exchange::model::Type::Struct { .. }) => "an unpacked struct",
+                        _ => "an unpacked array",
+                    };
+                    return Err(shape(format!(
+                        "port `{}` is {kind}, which has no packed bit order to bind to the pins `{}[k]`",
                         p.name, p.name
                     )));
                 }
             }
+            let [leaf] = leaves.as_slice() else {
+                return Err(shape(format!(
+                    "port `{}` has several leaves, which have no packed bit order",
+                    p.name
+                )));
+            };
             ports.push((p.name.clone(), input, leaf.width));
         }
         if let Some(c) = self.cells.get(cell) {

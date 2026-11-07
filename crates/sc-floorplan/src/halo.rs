@@ -33,7 +33,8 @@ pub struct HaloPlan {
 ///
 /// # Errors
 /// `FLP0050` for a halo that is not a finite length of 0 or more, or that does not fit the
-/// database units; `FLP0051` for a macro that is not placed; `FLP0009` and `FLP0010` without a
+/// database units; `FLP0051` for a macro that is not placed; `FLP0052` for a macro, or its
+/// halo, that does not fit the database units where it is placed; `FLP0009` and `FLP0010` without a
 /// library set or a top.
 #[allow(
     clippy::many_single_char_names,
@@ -88,44 +89,8 @@ pub fn macro_halos(snap: &Snapshot, halo_um: f64) -> Result<HaloPlan, Diagnostic
             x: *t.x.get(i),
             y: *t.y.get(i),
         };
-        let body = Rect {
-            lo: Point { x: 0, y: 0 },
-            hi: m.size,
-        };
-        let Some(r) = place_rect(body, m.size, *t.orient.get(i), at) else {
-            return Err(bad(format!(
-                "macro `{}` does not fit the database units where it is placed",
-                d.name(*t.name.get(i))
-            )));
-        };
-        let grow = |v: i32, by: i64| i32::try_from(i64::from(v) + by).ok();
-        let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
-            grow(r.lo.x, -h),
-            grow(r.lo.y, -h),
-            grow(r.hi.x, h),
-            grow(r.hi.y, h),
-        ) else {
-            return Err(bad(format!(
-                "the halo of macro `{}` does not fit the database units",
-                d.name(*t.name.get(i))
-            )));
-        };
-        let mut halo = Rect {
-            lo: Point { x: x0, y: y0 },
-            hi: Point { x: x1, y: y1 },
-        };
-        if let Some(die) = d.die {
-            halo = Rect {
-                lo: Point {
-                    x: halo.lo.x.max(die.lo.x),
-                    y: halo.lo.y.max(die.lo.y),
-                },
-                hi: Point {
-                    x: halo.hi.x.min(die.hi.x),
-                    y: halo.hi.y.min(die.hi.y),
-                },
-            };
-        }
+        let name = d.name(*t.name.get(i));
+        let halo = halo_rect(name, m.size, *t.orient.get(i), at, h, d.die)?;
         plan.macros.push(id);
         if status != PlaceStatus::Fixed {
             plan.fix.push(id);
@@ -135,6 +100,57 @@ pub fn macro_halos(snap: &Snapshot, halo_um: f64) -> Result<HaloPlan, Diagnostic
         }
     }
     Ok(plan)
+}
+
+/// The halo of a macro of size `size` placed at `at` in `orient`: its outline grown by `h` DBU
+/// on every side, clipped to `die`.
+fn halo_rect(
+    name: &str,
+    size: Point,
+    orient: sc_core::geom::Orient,
+    at: Point,
+    h: i64,
+    die: Option<Rect>,
+) -> Result<Rect, Diagnostic> {
+    let body = Rect {
+        lo: Point { x: 0, y: 0 },
+        hi: size,
+    };
+    let Some(r) = place_rect(body, size, orient, at) else {
+        return Err(Diagnostic::new(
+            codes::HALO_DBU,
+            format!("macro `{name}` does not fit the database units where it is placed"),
+        ));
+    };
+    let grow = |v: i32, by: i64| i32::try_from(i64::from(v) + by).ok();
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        grow(r.lo.x, -h),
+        grow(r.lo.y, -h),
+        grow(r.hi.x, h),
+        grow(r.hi.y, h),
+    ) else {
+        return Err(Diagnostic::new(
+            codes::HALO_DBU,
+            format!("the halo of macro `{name}` does not fit the database units"),
+        ));
+    };
+    let halo = Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    };
+    Ok(match die {
+        Some(die) => Rect {
+            lo: Point {
+                x: halo.lo.x.max(die.lo.x),
+                y: halo.lo.y.max(die.lo.y),
+            },
+            hi: Point {
+                x: halo.hi.x.min(die.hi.x),
+                y: halo.hi.y.min(die.hi.y),
+            },
+        },
+        None => halo,
+    })
 }
 
 #[cfg(test)]
@@ -211,10 +227,30 @@ mod tests {
     #[test]
     fn a_bad_halo_is_flp0050_and_an_unplaced_macro_is_flp0051() {
         let db = with_macros(&[(p(200, 300), Orient::N, PlaceStatus::Placed)]);
-        for h in [-1.0, f64::NAN] {
+        for (h, text) in [(-1.0, "-1"), (f64::NAN, "NaN")] {
             let e = macro_halos(&db.snapshot(), h).unwrap_err();
-            assert_eq!(e.code().as_str(), "FLP0050", "{h}");
+            assert_eq!(
+                (e.code().as_str(), e.message.as_str()),
+                (
+                    "FLP0050",
+                    format!("`halo_um` is {text}; a halo is a finite length of 0 or more").as_str()
+                )
+            );
         }
+        // A halo too wide for the database units is the same code, with the unit error.
+        let e = macro_halos(&db.snapshot(), 1e12).unwrap_err();
+        assert_eq!(e.code().as_str(), "FLP0050");
+        assert!(e.message.starts_with("`halo_um`: "), "{}", e.message);
+        // A macro whose halo leaves the database units is FLP0052, not a bad halo.
+        let db = with_macros(&[(p(i32::MAX - 150, 0), Orient::N, PlaceStatus::Placed)]);
+        let e = macro_halos(&db.snapshot(), 0.1).unwrap_err();
+        assert_eq!(
+            (e.code().as_str(), e.message.as_str()),
+            (
+                "FLP0052",
+                "the halo of macro `m0` does not fit the database units"
+            )
+        );
         let db = with_macros(&[(p(0, 0), Orient::N, PlaceStatus::Unplaced)]);
         let e = macro_halos(&db.snapshot(), 1.0).unwrap_err();
         assert_eq!(

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
-use sc_frontend::codes::{BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use sc_frontend::codes::{BLACK_BOX_DUPLICATE, BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
 use sc_frontend::elab_bundle::ElabBundle;
 use sc_frontend::lower::{BlackBox, LowerOptions, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
@@ -89,7 +89,7 @@ impl Command<Ctx> for ElaborateCmd {
         .with_description(
             "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
-            `black_boxes` makes modules that the RTL defines stand for library cells, such as the empty module of a memory macro. An entry names a module definition, the parameter values a module must have (`NAME=VALUE`, the value as slang prints it), the parameters that do not change the cell (`ignore`, such as simulation settings) and the cell; every other parameter of the module must be listed, and the entry may list no parameter the module lacks. A module that an entry matches is not lowered and each of its instances is an instance of the cell: a port `p` of one bit is the pin `p` (or `p[0]` when the cell has no pin `p`), and a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`RTL0267` when a port does not fit). A module of a named definition that no entry matches is `RTL0266`, with all its parameter values in the message; an entry that matches nothing is the warning `RTL0268`; a black box that is a top is `RTL0269`; a module that entries of two cells match is `RTL0270`; a malformed entry is `RTL0011`.\n\n\
+            `black_boxes` makes modules that the RTL defines stand for library cells, such as the empty module of a memory macro. An entry names a module definition, the parameter values a module must have (`NAME=VALUE`, the value as slang prints it), the parameters that do not change the cell (`ignore`, such as simulation settings) and the cell; every other parameter of the module must be listed, and the entry may list no parameter the module lacks. A module that an entry matches is not lowered and each of its instances is an instance of the cell: a port `p` of one bit is the pin `p` (or `p[0]` when the cell has no pin `p`), and a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`RTL0267` when a port does not fit, `RTL0271` when its type does not bind bit by bit). A module of a named definition that no entry matches is `RTL0266`, with all its parameter values in the message; an entry that matches nothing is the warning `RTL0268`; a black box that is a top is `RTL0269`; a module that entries of two cells match is `RTL0270`; a malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
             Five knobs give slang the options that synthesis flows rely on. Three are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
             After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). Then a hold that the data of a register already makes is removed: a hold multiplexer on top of the data, or the enable, when the data is the register itself on every bit wherever the hold does not load, as a memory written by rows under the same condition as its load enable is. That is proved per register over the atoms of the selects, run by run of bits, with the same bounds, and the register is checked again after the change (`SYN0117` for a difference, `SYN0119` for a model of the proof that is not one); a register whose proof does not finish keeps the hold (note `SYN0118`). The metrics `synth.elaborate.controls.*` count what it did.\n\n\
             On success the design holds the Word IR (`word`), a frozen copy of it (`word.golden`) and the request that was sent to the worker (`slang.bundle`), all set in one step. `equiv.frontend` checks the frozen copy against the RTL by running the worker on that recorded request. Only this command writes the copy. Running the command again replaces both.\n\n\
@@ -116,7 +116,7 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["rtl.read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0011", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -284,7 +284,7 @@ fn finish(
     Ok(out)
 }
 
-/// The black boxes of the param, checked (`RTL0011`).
+/// The black boxes of the param, checked (`RTL0011`, `RTL0012`).
 fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
     let mut out = Vec::with_capacity(list.len());
     for b in list {
@@ -320,7 +320,13 @@ fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
             [x, y] if x == y => Some(*x),
             _ => None,
         }) {
-            return Err(entry(format!("names the parameter `{n}` twice")));
+            return Err(Diagnostic::new(
+                BLACK_BOX_DUPLICATE,
+                format!(
+                    "black-box entry `{}` for cell `{}` names the parameter `{n}` twice",
+                    b.module, b.cell
+                ),
+            ));
         }
         out.push(BlackBox {
             module: b.module.clone(),
@@ -433,38 +439,45 @@ mod tests {
                 cell: "MEM".to_owned(),
             }]
         );
-        for (bad, msg) in [
+        for (bad, code, msg) in [
             (
                 entry("1a", &[], "MEM"),
+                "RTL0011",
                 "black-box entry `1a` for cell `MEM` needs a module that is an identifier and a cell name",
             ),
             (
                 entry("a", &[], ""),
+                "RTL0011",
                 "black-box entry `a` for cell `` needs a module that is an identifier and a cell name",
             ),
             (
                 entry("a", &["N"], "MEM"),
+                "RTL0011",
                 "black-box parameter `N` is not `NAME=VALUE` with an identifier as NAME",
             ),
             (
                 entry("a", &["N=4", "N=8"], "MEM"),
+                "RTL0012",
                 "black-box entry `a` for cell `MEM` names the parameter `N` twice",
             ),
             (
                 entry_ignoring("a", &["N=4"], &["N"], "MEM"),
+                "RTL0012",
                 "black-box entry `a` for cell `MEM` names the parameter `N` twice",
             ),
             (
                 entry_ignoring("a", &[], &["S", "S"], "MEM"),
+                "RTL0012",
                 "black-box entry `a` for cell `MEM` names the parameter `S` twice",
             ),
             (
                 entry_ignoring("a", &[], &["1S"], "MEM"),
+                "RTL0011",
                 "black-box entry `a` for cell `MEM` ignores `1S`, which is not an identifier",
             ),
         ] {
             let d = black_boxes(&[bad]).unwrap_err();
-            assert_eq!((d.code().as_str(), d.message.as_str()), ("RTL0011", msg));
+            assert_eq!((d.code().as_str(), d.message.as_str()), (code, msg));
         }
         // The entries reach the lowering: `a` is a black box whose module has no parameter
         // `N` (`RTL0266`); nothing is committed.

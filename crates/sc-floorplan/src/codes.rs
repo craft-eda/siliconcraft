@@ -107,12 +107,19 @@ pub const NO_DIE: Code = Code::error("FLP0049");
 pub const HALO_PARAM: Code = Code::error("FLP0050");
 /// A macro is not placed, so it has no halo.
 pub const HALO_UNPLACED: Code = Code::error("FLP0051");
+/// A macro or its halo does not fit the database units where it is placed.
+pub const HALO_DBU: Code = Code::error("FLP0052");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HALO_PARAM,
         summary: "a macro halo is not a length",
-        explanation: "The halo of `floorplan.macro_halos` must be a finite number of microns that is 0 or more and fits the database units, and so must each macro grown by it. The message names the value or the macro. Severity: error.",
+        explanation: "The halo of `floorplan.macro_halos` must be a finite number of microns that is 0 or more and fits the database units. The message gives the value. Severity: error.",
+    },
+    CodeInfo {
+        code: HALO_DBU,
+        summary: "a macro or its halo does not fit the database units",
+        explanation: "`floorplan.macro_halos` grows the outline of each placed macro by the halo, and the outline or the grown rectangle of a macro passes the largest coordinate of the database units where the macro is placed. The message names the macro. Severity: error.",
     },
     CodeInfo {
         code: HALO_UNPLACED,

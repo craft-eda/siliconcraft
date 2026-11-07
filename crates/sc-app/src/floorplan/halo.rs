@@ -53,7 +53,7 @@ impl Command<Ctx> for MacroHalosCmd {
         )
         .with_description(
             "Fixes every placed macro (block instance) where it is and adds one hard placement blockage per macro: its outline grown by `halo_um` on every side and clipped to the die. The blockage covers the macro, which the legality check allows for a fixed object. Standard cells inside a halo are then not legal: `place.legalize` moves them out, and detailed placement keeps them out.\n\n\
-            A blockage the design already has is not added again, so a second run changes nothing. A halo that is not a finite length of 0 or more is `FLP0050`; a macro that is not placed is `FLP0051`.",
+            A blockage the design already has is not added again, so a second run changes nothing. A halo that is not a finite length of 0 or more is `FLP0050`; a macro that is not placed is `FLP0051`; a macro whose outline or halo leaves the database units is `FLP0052`.",
         )
         .with_examples(const { &[Example::flow(
             "Halos of 2 um after placement (this netlist has no macro)",
@@ -79,7 +79,7 @@ params = { halo_um = 2.0 }
 "#,
         )]})
         .with_see_also(&["floorplan.init", "place.legalize"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0050", "FLP0051"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0050", "FLP0051", "FLP0052"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],

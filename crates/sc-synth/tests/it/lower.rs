@@ -1030,17 +1030,35 @@ fn a_bus_port_of_a_library_cell_binds_its_bit_pins() {
 /// A module where the output of the fixed cell `cell` (input pin `input`, output pin
 /// `output`) feeds its own input through an AND with a module input.
 fn cell_loop(cell: &str, input: &str, clock: Option<&str>, output: &str) -> BitIr {
-    cell_loop_in(sky130(), cell, input, clock, output)
+    cell_loop_in(sky130(), cell, input, clock, output).0
 }
 
-/// [`cell_loop`] on the cells of `libs`.
+/// The one BIT0103 of a loop check, with its message naming a node of the loop.
+fn assert_loop_reported(r: &sc_bit::Report, nodes: &[sc_bit::NodeId]) {
+    let got: Vec<(&str, &str)> = r
+        .diags
+        .iter()
+        .map(|d| (d.code().as_str(), d.message.as_str()))
+        .collect();
+    let named = nodes
+        .iter()
+        .map(|n| format!("{n}: it is on a loop through logic"))
+        .collect::<Vec<_>>();
+    assert!(
+        got.len() == 1 && got[0].0 == "BIT0103" && named.iter().any(|m| m == got[0].1),
+        "{got:?}, expected one of {named:?}"
+    );
+}
+
+/// [`cell_loop`] on the cells of `libs`, with the nodes of the loop (the AND and the cell
+/// output).
 fn cell_loop_in(
     libs: &LibSet,
     cell: &str,
     input: &str,
     clock: Option<&str>,
     output: &str,
-) -> BitIr {
+) -> (BitIr, Vec<sc_bit::NodeId>) {
     let id = libs.cell(cell).unwrap();
     let master = libs.master(id);
     let pin =
@@ -1061,7 +1079,7 @@ fn cell_loop_in(
         .unwrap();
     bit.resolve_placeholders(&[(hold.node(), outs[0])]).unwrap();
     bit.add_output(m, "y", 0, outs[0]).unwrap();
-    bit
+    (bit, vec![d.node(), outs[0].node()])
 }
 
 #[test]
@@ -1086,12 +1104,19 @@ fn a_fixed_cell_reads_the_inputs_of_its_combinational_arcs_with_the_library() {
     );
 }
 
-/// sky130 with the timing arcs of `cell` removed; its function stays.
+/// sky130 with the timing arcs of `cell` removed (it has a combinational arc); its function
+/// stays.
 fn libs_without_arcs_of(cell: &str) -> LibSet {
+    let m = sky130().master(sky130().cell(cell).unwrap());
+    assert!(m.arcs.iter().any(|a| a.kind == ArcKind::Combinational));
+    libs_without_arcs_of_any(cell)
+}
+
+/// sky130 with every timing arc of `cell` removed; its functions stay.
+fn libs_without_arcs_of_any(cell: &str) -> LibSet {
     let mut library = (*sky130().libs[0].library).clone();
     for m in &mut library.masters {
         if m.name == cell {
-            assert!(m.arcs.iter().any(|a| a.kind == ArcKind::Combinational));
             m.arcs.clear();
         }
     }
@@ -1108,10 +1133,46 @@ fn a_loop_through_a_fixed_cell_with_a_function_is_a_loop_without_arcs() {
     let regions = DpRegionTable::default();
     // The function of `X` reads `A`: the loop is real whatever the arcs say.
     let libs = libs_without_arcs_of("sky130_fd_sc_hd__buf_1");
-    let buf = cell_loop_in(&libs, "sky130_fd_sc_hd__buf_1", "A", None, "X");
-    let r = sc_bit::verify_with(&buf, &regions, Some(&libs));
-    let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
-    assert_eq!(codes, ["BIT0103"]);
+    let (buf, nodes) = cell_loop_in(&libs, "sky130_fd_sc_hd__buf_1", "A", None, "X");
+    assert_loop_reported(&sc_bit::verify_with(&buf, &regions, Some(&libs)), &nodes);
+}
+
+#[test]
+fn a_latch_output_reads_its_data_and_enable_through_the_state_without_arcs() {
+    // `Q` of the latch has the function `IQ`, a state variable: while the latch is open the
+    // state is `D`, so a loop from `Q` back to `D` or to the enable is real, and must be found
+    // with no combinational arc in the library.
+    let regions = DpRegionTable::default();
+    let cell = "sky130_fd_sc_hd__dlxtp_1";
+    let libs = libs_without_arcs_of(cell);
+    let m = libs.master(libs.cell(cell).unwrap());
+    assert_eq!(m.arcs.len(), 0);
+    for (input, other) in [("D", "GATE"), ("GATE", "D")] {
+        let (latch, nodes) = cell_loop_in(&libs, cell, input, Some(other), "Q");
+        assert_loop_reported(&sc_bit::verify_with(&latch, &regions, Some(&libs)), &nodes);
+    }
+}
+
+#[test]
+fn an_asynchronous_reset_reaches_the_output_of_a_flop() {
+    // A clear acts without a clock (the equivalence model makes it a combinational merge on
+    // `Q`), so `Q` back to `RESET_B` is a loop; `Q` back to `D` is not.
+    let regions = DpRegionTable::default();
+    let cell = "sky130_fd_sc_hd__dfrtp_1";
+    let (to_reset, nodes) = cell_loop_in(sky130(), cell, "RESET_B", Some("CLK"), "Q");
+    assert_loop_reported(
+        &sc_bit::verify_with(&to_reset, &regions, Some(sky130())),
+        &nodes,
+    );
+    // Without arcs too: the clear function of the cell names the pin.
+    let libs = libs_without_arcs_of_any(cell);
+    let (to_reset, nodes) = cell_loop_in(&libs, cell, "RESET_B", Some("CLK"), "Q");
+    assert_loop_reported(
+        &sc_bit::verify_with(&to_reset, &regions, Some(&libs)),
+        &nodes,
+    );
+    let (to_d, _) = cell_loop_in(sky130(), cell, "D", Some("CLK"), "Q");
+    assert!(sc_bit::verify_with(&to_d, &regions, Some(sky130())).is_ok());
 }
 
 #[test]
@@ -1129,10 +1190,8 @@ fn a_combinational_arc_from_a_storage_input_is_a_loop() {
             .iter()
             .any(|a| a.kind == ArcKind::Combinational && a.from == pin("D") && a.to == pin("Q"))
     );
-    let latch = cell_loop(cell, "D", Some("GATE"), "Q");
-    let r = sc_bit::verify_with(&latch, &regions, Some(libs));
-    let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
-    assert_eq!(codes, ["BIT0103"]);
+    let (latch, nodes) = cell_loop_in(libs, cell, "D", Some("GATE"), "Q");
+    assert_loop_reported(&sc_bit::verify_with(&latch, &regions, Some(libs)), &nodes);
 }
 
 #[test]

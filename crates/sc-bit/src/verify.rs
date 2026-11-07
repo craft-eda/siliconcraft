@@ -12,7 +12,7 @@ use sc_core::id::DpRegionId;
 use sc_core::id::LibCellId;
 use sc_db::DpRegionTable;
 use sc_db::LibSet;
-use sc_db::library::{ArcKind, FnVar, Function, Master};
+use sc_db::library::{ArcKind, FnVar, Function, Master, SeqKind, Sequential};
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
@@ -169,38 +169,78 @@ struct Verifier<'a> {
     comb: BTreeMap<u32, Vec<Vec<u16>>>,
 }
 
-/// The pins of a function.
-fn function_pins(f: &Function) -> impl Iterator<Item = u16> + '_ {
-    let vars: &[FnVar] = match f {
+/// The pins and the state variables of a function.
+fn function_vars(f: &Function) -> &[FnVar] {
+    match f {
         Function::TruthTable { vars, .. } => vars,
         Function::Aig(aig) => &aig.vars,
-    };
-    vars.iter().filter_map(|v| match v {
+    }
+}
+
+/// The pins of a function.
+fn function_pins(f: &Function) -> impl Iterator<Item = u16> + '_ {
+    function_vars(f).iter().filter_map(|v| match v {
         FnVar::Pin(p) => Some(*p),
         FnVar::State(_) => None,
     })
 }
 
+/// The pins that the state of the cell's storage passes to an output without a clock: the
+/// pins of its asynchronous clear and preset, which act at once, and for a latch (or a
+/// latch-based clock gate) also the pins of its data and enable, which reach the state while
+/// it is open.
+fn state_pins(seq: &Sequential) -> BTreeSet<u16> {
+    let mut fs: Vec<&Function> = seq.clear.iter().chain(&seq.preset).collect();
+    let transparent = match seq.kind {
+        SeqKind::Latch => true,
+        SeqKind::ClockGate => seq.clock_gate.as_ref().is_some_and(|g| g.latch_based),
+        SeqKind::Flop => false,
+    };
+    if transparent {
+        fs.extend(
+            seq.next_state
+                .iter()
+                .chain(&seq.clocked_on)
+                .chain(&seq.clocked_on_also),
+        );
+    }
+    fs.into_iter().flat_map(function_pins).collect()
+}
+
 /// The pins that each pin of `master` reads without a clock: the pins of its `function` and of
-/// its `three_state` function, and the `from` pin of every combinational arc to it, whether or
-/// not that pin also feeds the storage (a memory that reads asynchronously). An output with no
-/// function reads the pins of its combinational arcs only, so a memory whose outputs have
-/// clocked arcs only reads none. `None` for a master without Liberty data, whose outputs then
-/// read every input.
+/// its `three_state` function, through a state variable of the function the pins of
+/// [`state_pins`], and the `from` pin of every arc to it that acts without a clock edge
+/// (combinational, clear, preset, three-state enable and disable), whether or not that pin
+/// also feeds the storage. An output with no function reads the pins of those arcs only, so a
+/// memory whose outputs have clocked arcs only reads none. `None` for a master without Liberty
+/// data, whose outputs then read every input.
 fn master_comb(master: &Master) -> Option<Vec<Vec<u16>>> {
     if !master.has_liberty {
         return None;
     }
+    let through_state = master.seq.as_ref().map(state_pins).unwrap_or_default();
     let mut out: Vec<BTreeSet<u16>> = vec![BTreeSet::new(); master.pins.len()];
     for (k, pin) in master.pins.iter().enumerate() {
         for f in pin.function.iter().chain(&pin.three_state) {
             out[k].extend(function_pins(f));
+            if function_vars(f)
+                .iter()
+                .any(|v| matches!(v, FnVar::State(_)))
+            {
+                out[k].extend(&through_state);
+            }
         }
     }
     for a in &master.arcs {
-        if a.kind == ArcKind::Combinational
-            && let Some(set) = out.get_mut(usize::from(a.to))
-        {
+        let unclocked = matches!(
+            a.kind,
+            ArcKind::Combinational
+                | ArcKind::Clear
+                | ArcKind::Preset
+                | ArcKind::ThreeStateEnable
+                | ArcKind::ThreeStateDisable
+        );
+        if unclocked && let Some(set) = out.get_mut(usize::from(a.to)) {
             set.insert(a.from);
         }
     }

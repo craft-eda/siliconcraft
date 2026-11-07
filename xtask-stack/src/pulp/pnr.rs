@@ -2089,6 +2089,7 @@ mod tests {
         assert!(step("taps").contains(r#"cover = "fixed""#), "{text}");
         let all = steps_with(true, true, true);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
+        // No tap step between the floorplan and the first global placement.
         assert_eq!(at("global_first"), at("floorplan") + 1);
         assert_eq!(at("halos"), at("legalize") + 1);
         assert_eq!(at("taps"), at("halos") + 1);
