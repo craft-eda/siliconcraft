@@ -84,7 +84,7 @@ struct Cand {
     clippy::many_single_char_names,
     reason = "a and z are the input and output net, b the buffer, c its cell, d the design"
 )]
-fn nets_of(d: &Design, libs: &LibSet, b: InstId) -> Option<(NetId, NetId)> {
+pub(super) fn nets_of(d: &Design, libs: &LibSet, b: InstId) -> Option<(NetId, NetId)> {
     let MasterRef::LibCell(c) = *d.insts.master.get(b.raw()) else {
         return None;
     };

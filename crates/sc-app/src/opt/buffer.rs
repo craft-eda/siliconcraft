@@ -559,10 +559,12 @@ fn run_inner(
     // The inserted trees that violate a design rule go before any tree is built again.
     let mut commits = 0_u32;
     let marked = inserted(&snap)?;
+    let mut violating = BTreeSet::new();
     if !marked.is_empty() {
-        let (rm, did) = stale(ctx, &snap, &hier0, &marked, &cfg, &mut st)?;
+        let (rm, did, viol) = stale(ctx, &snap, &hier0, &marked, &cfg, &mut st)?;
         commits += u32::from(did);
         out.removal = Some(rm);
+        violating = viol;
     }
     drop(hier0);
     let snap1 = ctx.db.snapshot();
@@ -570,9 +572,14 @@ fn run_inner(
         Ok(h) => h,
         Err(e) => return Err(undo_commits(ctx, commits, e)),
     };
-    // The buffers inserted before that stay are buffers of this stage for the repair.
+    // The buffers inserted before that stay are buffers of this stage for the repair, but for
+    // those of a tree that could not be taken out and whose net violates: their net has no other
+    // way to a tree.
     match inserted(&snap1) {
-        Ok(m) => st.created.extend(m),
+        Ok(m) => st.created.extend(m.into_iter().filter(|&b| {
+            super::recover::nets_of(&snap1.design, libs, b)
+                .is_none_or(|(_, z)| !violating.contains(&z))
+        })),
         Err(e) => return Err(undo_commits(ctx, commits, e)),
     }
     let tin = TreeIn {
@@ -678,7 +685,7 @@ fn stale(
     marked: &[sc_core::id::InstId],
     cfg: &TimerCfg<'_>,
     st: &mut RepairState,
-) -> Result<(RemovalOut, bool), Diagnostic> {
+) -> Result<(RemovalOut, bool, BTreeSet<sc_core::id::NetId>), Diagnostic> {
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
         Some(o) => o,
@@ -694,7 +701,8 @@ fn stale(
         .iter()
         .flat_map(|r| tm.design_nets(r.net))
         .collect();
-    remove_trees(ctx, snap, hier, marked, Some(&viol))
+    let (out, did) = remove_trees(ctx, snap, hier, marked, Some(&viol))?;
+    Ok((out, did, viol))
 }
 
 /// The inputs of the trees that stay as they are over the command.

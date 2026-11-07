@@ -97,7 +97,17 @@ pub(super) fn remove_trees(
     let mut p = plan(hier, set)?;
     if let Some(only) = only {
         p.trees.retain(|t| t.nets.iter().any(|n| only.contains(n)));
-        p.kept.retain(|k| k.root.is_some_and(|r| only.contains(&r)));
+        // A kept tree counts by its root and by the nets its buffers drive.
+        let d = &snap.design;
+        let drives = |b: InstId| {
+            d.libs
+                .as_deref()
+                .and_then(|l| super::recover::nets_of(d, l, b))
+                .is_some_and(|(_, z)| only.contains(&z))
+        };
+        p.kept.retain(|k| {
+            k.root.is_some_and(|r| only.contains(&r)) || k.insts.iter().any(|&b| drives(b))
+        });
     }
     let mut kept: BTreeMap<Keep, (u64, InstId)> = BTreeMap::new();
     for k in &p.kept {

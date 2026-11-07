@@ -339,6 +339,41 @@ fn a_try_drops_the_buffer_that_got_worse_and_keeps_the_others() {
     assert_eq!(marked(&d), vec![inst(&d, "k")]);
 }
 
+/// An inserted buffer that stays because its net has a port (a kept tree), on a net that breaks
+/// a limit, is no buffer of this stage: the repair gives the net a tree. Its cell is the largest
+/// allowed, so a tree is the only move.
+#[test]
+fn a_kept_tree_that_violates_gets_a_tree_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from(
+        "module top (input clk, input a, output z);\n  \
+         sky130_fd_sc_hd__buf_16 k (.A(a), .X(z));\n",
+    );
+    for i in 0..40 {
+        writeln!(v, "  wire q{i};\n  {INV} f{i} (.A(z), .Y(q{i}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    let sdc = "set_input_transition 0.02 [get_ports a]\n\
+               set_max_transition 0.06 [current_design]\n";
+    let (reg, mut c) = setup_with(dir.path(), &v, 50, sdc);
+    let k = inst(&c.db.snapshot().design, "k");
+    let mut t = c.db.begin();
+    t.set_inst_origin(k, InstOrigin::Repair).unwrap();
+    let _ = t.commit("mark k");
+    place(&reg, &mut c);
+    let out = run(&reg, &mut c, "opt.repair_design", 1);
+    assert_eq!(out["removal"]["trees"], 0, "{out}");
+    assert_eq!(out["removal"]["kept"]["port"], 1, "{out}");
+    assert_eq!(out["repair"]["buffered_nets"], 1, "{out}");
+    assert_ne!(out["repair"]["buffers"], 0, "{out}");
+    assert_eq!(out["drc_after"]["transition"], 0, "{out}");
+    let notes = emitted(&mut c);
+    assert!(
+        !notes.iter().any(|d| d.code().as_str() == "OPT0034"),
+        "{notes:?}"
+    );
+}
+
 /// A run stopped by the work budget after it committed (the trees, a recovery try) takes all
 /// its commits back: the netlist, the marks and the placement are those before the command.
 #[test]
