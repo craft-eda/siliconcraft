@@ -15,6 +15,7 @@ export interface Row {
   area_um2?: number;
   // The placement and clock tree columns of a pnr row.
   hpwl_dbu?: number;
+  hpwl_after_repair_dbu?: number;
   hpwl_after_cts_dbu?: number;
   cts_skew_ps?: number;
   cts_latency_min_ps?: number;

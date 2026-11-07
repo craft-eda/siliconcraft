@@ -13,9 +13,10 @@
 //! ([`PDN_STEPS`]), `place.global` (stopped at an overflow of 0.5,
 //! [`FIRST_PLACEMENT_KNOBS`]), `floorplan.place_pins` (the pins by the cells of that first
 //! placement), `place.global` again from those cells ([`SECOND_PLACEMENT_INIT`]),
-//! `floorplan.place_pins` again (by the cells of the second placement), `place.legalize`, `place.detailed` (then the clock tree
-//! steps on a kit with clock tree data) and `place.check` (`require = "legal"`), each the same
-//! way. The flow runs once per variant, at `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
+//! `floorplan.place_pins` again (by the cells of the second placement), the placement steps of
+//! [`PLACE_STEPS`] up to `legalize_new` (then the clock tree steps on a kit with clock tree data)
+//! and `place.check` (`require = "legal"`), each the same way. The flow runs once per variant, at
+//! `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
 //!
 //! `bench corpus pnr-determinism` (`Options::compare`) is the thread-count check. It runs the
 //! same flow at 1 thread and at `--threads N`, each in its own run directory, and compares:
@@ -150,9 +151,10 @@ const FIRST_PLACEMENT_MACRO_KNOBS: [(&str, f64); 1] = [("place.global.cgp_overfl
 const SECOND_PLACEMENT_INIT: &str = "current";
 
 /// The clock tree steps, between detailed placement and the final check, for a kit with clock
-/// tree data (`CtsKit`). `cts.build` places and legalises its own buffers with every other cell
-/// as an obstacle (the legal cells stay where they are), so the design is legal after it and
-/// there is no legalisation or detailed placement after it: any of those drops the clock tree
+/// tree data (`CtsKit`). `cts.build` places its own buffers and legalises the illegal cells, which
+/// moves the cells the buffers land on (797 of 21,832 on ibex.minimal sky130, up to 101 um), so
+/// the design is legal after it and there is no legalisation or detailed placement after it: any
+/// of those drops the clock tree
 /// record (`CTR0102`), and `cts.report` needs it. The step for `cts.refine` goes between `cts`
 /// and `cts_report`.
 const CTS_STEPS: [(&str, &str); 3] = [
@@ -270,7 +272,7 @@ pub(crate) fn steps_with(cts: bool, route: bool, halo: bool, grid: bool) -> Vec<
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 12] = [
+const OUTPUT_STEPS: [&str; 13] = [
     "drc_before",
     "buffer",
     "drc_after",
@@ -278,6 +280,7 @@ const OUTPUT_STEPS: [&str; 12] = [
     "global",
     "repair",
     "repair_legal",
+    "legalize_new",
     "detailed",
     "cts_report",
     "place_check",
@@ -563,11 +566,17 @@ pub(crate) struct Row {
     /// Cells of the written netlist, with every module instance counted. Only when the
     /// netlist was written.
     pub cells: Option<u64>,
-    /// The half-perimeter wirelength of `place.detailed`, in database units.
+    /// The half-perimeter wirelength of `place.detailed`, in database units: before the second
+    /// repair, over every net with the clock nets still untreed.
     pub hpwl_dbu: Option<f64>,
+    /// The half-perimeter wirelength of `legalize_new`, in database units: after the second
+    /// repair, before the clock tree. Only when that step finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hpwl_after_repair_dbu: Option<f64>,
     /// The density overflow of `place.global`.
     pub overflow: Option<f64>,
-    /// The half-perimeter wirelength of `place.check` after the clock tree, in database units.
+    /// The half-perimeter wirelength of `place.check` after the clock tree, in database units:
+    /// every net, so also the nets of the tree and the signal nets of the cells the tree moved.
     /// Only when the flow has clock tree steps and they finished.
     #[serde(default)]
     pub hpwl_after_cts_dbu: Option<f64>,
@@ -661,7 +670,7 @@ impl Sweep {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\toverflow\thpwl_after_cts_dbu\tcts_skew_ps\tcts_buffers\twall_s\tcpu_s\tmax_rss_mib\tfirst_error"
+            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\thpwl_after_repair_dbu\toverflow\thpwl_after_cts_dbu\tcts_skew_ps\tcts_buffers\twall_s\tcpu_s\tmax_rss_mib\tfirst_error"
         );
         let num = |v: Option<u64>| v.map_or("-".to_owned(), |v| v.to_string());
         let flt = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.0}"));
@@ -669,12 +678,13 @@ impl Sweep {
             let last = r.runs.last();
             let _ = writeln!(
                 s,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
                 r.design_id,
                 r.status.as_str(),
                 r.failed_step.as_deref().unwrap_or("-"),
                 num(r.cells),
                 flt(r.hpwl_dbu),
+                flt(r.hpwl_after_repair_dbu),
                 r.overflow.map_or("-".to_owned(), |v| format!("{v:.3}")),
                 flt(r.hpwl_after_cts_dbu),
                 r.cts
@@ -1153,6 +1163,8 @@ struct ThreadOutcome {
     failure: Option<Failure>,
     cells: Option<u64>,
     hpwl_dbu: Option<f64>,
+    /// The wirelength of `legalize_new`, after the second repair.
+    hpwl_after_repair_dbu: Option<f64>,
     overflow: Option<f64>,
     /// The wirelength of `place_check`, after the clock tree.
     hpwl_after_cts_dbu: Option<f64>,
@@ -1183,6 +1195,17 @@ fn read_output(step: &str, status: Status, log: &str) -> (Option<f64>, Option<f6
         "detailed" => (None, v.get("hpwl_dbu").and_then(serde_json::Value::as_f64)),
         _ => (None, None),
     }
+}
+
+/// The wirelength of `legalize_new`, the last step before the clock tree that moves cells, from
+/// its `--print-output` JSON. `None` for any other step and when the step did not finish.
+fn read_after_repair(step: &str, status: Status, log: &str) -> Option<f64> {
+    if status != Status::Ok || step != "legalize_new" {
+        return None;
+    }
+    let json = timing::first_json(log).ok()?;
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("hpwl_dbu").and_then(serde_json::Value::as_f64)
 }
 
 /// The summary of a step's `--print-output` JSON for the row: the whole output of `remove`;
@@ -1242,6 +1265,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
     let mut overflow = None;
     let mut hpwl_dbu = None;
+    let mut hpwl_after_repair_dbu = None;
     let mut hpwl_after_cts_dbu = None;
     let mut cts = None;
     let mut outputs = BTreeMap::new();
@@ -1290,6 +1314,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         let (step_overflow, step_hpwl) = read_output(step, status, &log);
         overflow = overflow.or(step_overflow);
         hpwl_dbu = hpwl_dbu.or(step_hpwl);
+        hpwl_after_repair_dbu = hpwl_after_repair_dbu.or(read_after_repair(step, status, &log));
         if let Some(s) = step_summary(step, status, &log) {
             outputs.insert((*step).to_owned(), s);
         }
@@ -1377,6 +1402,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         failure,
         cells,
         hpwl_dbu,
+        hpwl_after_repair_dbu,
         overflow,
         hpwl_after_cts_dbu,
         cts,
@@ -1451,6 +1477,12 @@ fn compare_runs(
         return Some(format!(
             "cells differ: {:?} at 1 thread, {:?} at N",
             a.cells, b.cells
+        ));
+    }
+    if a.hpwl_after_repair_dbu != b.hpwl_after_repair_dbu {
+        return Some(format!(
+            "HPWL after the second repair differs: {:?} at 1 thread, {:?} at N",
+            a.hpwl_after_repair_dbu, b.hpwl_after_repair_dbu
         ));
     }
     if a.cts != b.cts || a.hpwl_after_cts_dbu != b.hpwl_after_cts_dbu {
@@ -1551,6 +1583,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 error_code,
                 cells: None,
                 hpwl_dbu: None,
+                hpwl_after_repair_dbu: None,
                 overflow: None,
                 hpwl_after_cts_dbu: None,
                 cts: None,
@@ -1651,6 +1684,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         error_code,
         cells: outcomes[kept].cells,
         hpwl_dbu: outcomes[kept].hpwl_dbu,
+        hpwl_after_repair_dbu: outcomes[kept].hpwl_after_repair_dbu,
         overflow: outcomes[kept].overflow,
         hpwl_after_cts_dbu: outcomes[kept].hpwl_after_cts_dbu,
         cts: outcomes[kept].cts.clone(),
@@ -2926,6 +2960,7 @@ mod tests {
                 error_code: None,
                 cells: Some(18_000),
                 hpwl_dbu: Some(123_456.0),
+                hpwl_after_repair_dbu: Some(123_789.0),
                 overflow: Some(0.09),
                 hpwl_after_cts_dbu: Some(124_000.0),
                 cts: Some(cts_row(REPORT).unwrap()),
@@ -2979,6 +3014,54 @@ mod tests {
     }
 
     #[test]
+    fn the_wire_after_the_repair_is_read_from_the_last_legalisation_only() {
+        let log = "note: x\n{\n\"cells\": 3,\n\"hpwl_dbu\": 461534040.0\n}\n";
+        assert_eq!(
+            read_after_repair("legalize_new", Status::Ok, log),
+            Some(461_534_040.0)
+        );
+        // The step prints its output, or the log has nothing to read.
+        assert!(OUTPUT_STEPS.contains(&"legalize_new"));
+        assert_eq!(read_after_repair("legalize", Status::Ok, log), None);
+        assert_eq!(read_after_repair("detailed", Status::Ok, log), None);
+        assert_eq!(read_after_repair("legalize_new", Status::Error, log), None);
+        assert_eq!(
+            read_after_repair("legalize_new", Status::Ok, "no json"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_wire_after_the_repair_is_absent_when_the_step_did_not_run() {
+        let with = sweep();
+        let text = with.text().unwrap();
+        assert!(
+            text.contains("\"hpwl_after_repair_dbu\": 123789.0"),
+            "{text}"
+        );
+        let header = with.summary();
+        let mut lines = header.lines();
+        let cols: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        let vals: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        assert_eq!(cols.len(), vals.len(), "{header}");
+        let at = cols
+            .iter()
+            .position(|c| *c == "hpwl_after_repair_dbu")
+            .unwrap();
+        assert_eq!(cols[at - 1], "hpwl_dbu");
+        assert_eq!(vals[at], "123789");
+
+        let mut none = sweep();
+        none.rows[0].hpwl_after_repair_dbu = None;
+        let text = none.text().unwrap();
+        assert!(!text.contains("hpwl_after_repair_dbu"), "{text}");
+        assert_eq!(Sweep::parse(&text).unwrap(), none);
+        let summary = none.summary();
+        let vals: Vec<&str> = summary.lines().nth(1).unwrap().split('\t').collect();
+        assert_eq!(vals[at], "-");
+    }
+
+    #[test]
     fn a_result_file_is_never_rewritten() {
         let tmp = tempfile::tempdir().unwrap();
         let p = sweep().write(tmp.path()).unwrap();
@@ -2995,7 +3078,7 @@ mod tests {
     fn the_summary_lists_cells_hpwl_and_overflow() {
         let s = sweep().summary();
         assert!(
-            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\t-\n"),
+            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\t-\n"),
             "{s}"
         );
         assert!(s.contains("pulp/redmule.default\tskipped\t"), "{s}");
@@ -3073,6 +3156,7 @@ mod tests {
             failure,
             cells,
             hpwl_dbu,
+            hpwl_after_repair_dbu: None,
             overflow: None,
             hpwl_after_cts_dbu: None,
             outputs: BTreeMap::new(),

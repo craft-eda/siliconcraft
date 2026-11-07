@@ -446,6 +446,9 @@ struct PnrColumns {
     /// The wirelength after detailed placement, in database units.
     #[serde(skip_serializing_if = "Option::is_none")]
     hpwl_dbu: Option<f64>,
+    /// The wirelength after the second repair, in database units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hpwl_after_repair_dbu: Option<f64>,
     /// The wirelength of the final check, after the clock tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     hpwl_after_cts_dbu: Option<f64>,
@@ -497,6 +500,7 @@ fn pnr_row(r: &pnr::Row) -> Row {
         cells: r.cells,
         pnr: PnrColumns {
             hpwl_dbu: r.hpwl_dbu.map(norm),
+            hpwl_after_repair_dbu: r.hpwl_after_repair_dbu.map(norm),
             hpwl_after_cts_dbu: r.hpwl_after_cts_dbu.map(norm),
             cts_skew_ps: c.and_then(|c| c.skew_ps).map(norm),
             cts_latency_min_ps: c.and_then(|c| c.latency_min_ps).map(norm),
@@ -1242,6 +1246,7 @@ mod tests {
             "error_code": failed.map(|_| "CTR0202"),
             "cells": if failed.is_some() { Value::Null } else { json!(17_375) },
             "hpwl_dbu": 449_145_300.0, "overflow": 0.099,
+            "hpwl_after_repair_dbu": if failed.is_some() { Value::Null } else { json!(450_000_000.0) },
             "hpwl_after_cts_dbu": if failed.is_some() { Value::Null } else { json!(510_831_120.0) },
             "cts": if failed.is_some() { Value::Null } else { cts },
             "route": if failed.is_some() { Value::Null } else { route },
@@ -1283,6 +1288,7 @@ mod tests {
         assert_eq!(r["status"], "ok");
         assert_eq!(r["cells"], 17_375);
         assert_eq!(r["hpwl_dbu"], 449_145_300.0);
+        assert_eq!(r["hpwl_after_repair_dbu"], 450_000_000.0);
         assert_eq!(r["hpwl_after_cts_dbu"], 510_831_120.0);
         assert_eq!(r["cts_skew_ps"], 446.5);
         assert_eq!(r["cts_latency_min_ps"], 997.5);
@@ -1311,6 +1317,7 @@ mod tests {
         assert_eq!(f["hpwl_dbu"], 449_145_300.0);
         for k in [
             "cells",
+            "hpwl_after_repair_dbu",
             "hpwl_after_cts_dbu",
             "cts_skew_ps",
             "cts_buffers",
