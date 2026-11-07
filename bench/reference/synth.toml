@@ -135,6 +135,25 @@ wire_clock = { resistance_kohm_per_um = 1.66281E-04, capacitance_ff_per_um = 2.1
 # stage of a path is sized to drive four copies of itself (Sutherland, Sproull, Harris, Logical
 # Effort, 1999, `sutherland99`; Harris, Ho, Wei, Horowitz, The Fanout-of-4 Inverter Delay Metric,
 # 1997, `fo4-97`).
+# The power grid of `bench corpus pnr`: the supply nets and the plan of `floorplan.pdn_plan`. The
+# plan is the default plan of the `pdn` knobs, the plan of flow/platforms/sky130hd/pdn.tcl of
+# OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (`nix/orfs.nix`): `met1`
+# follow pins, straps on `met4` and `met5`, the connections `met1` to `met4` and `met4` to `met5`.
+# The pins are the `add_global_connection` lines of the same file (`VPWR`, `VPB`; `VGND`, `VNB`);
+# the nets keep the names of the pins, as the end-to-end test does.
+[library.sky130_hd.pdn]
+supply_nets = [
+  { name = "VPWR", use = "power", pins = [
+    "VPWR",
+    "VPB",
+  ] },
+  { name = "VGND", use = "ground", pins = [
+    "VGND",
+    "VNB",
+  ] },
+]
+plan = {}
+
 [library.sky130_hd.reference]
 cell = "sky130_fd_sc_hd__inv_1"
 input_pin = "A"
@@ -270,6 +289,124 @@ via_rc = [
 # or needed. `bench place-eval`, `bench cts-compare` and stage C of the corpus flows pass them.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
+
+# The power grid of `bench corpus pnr`, the plan of flow/platforms/asap7/openRoad/pdn/
+# grid_strategy-M1-M2-M5-M6.tcl of OpenROAD-flow-scripts at commit
+# d4559fcdd0b460bada482e3f91d36c3bbcf0587c (`nix/orfs.nix`, the `PDN_TCL` of a design without
+# blocks, config.mk line 41):
+# - `supply_nets`: the `add_global_connection` lines (`VDD`, `VDDPE`, `VDDCE`; `VSS`, `VSSE`).
+# - `patterns`: the `add_pdn_stripe` lines: follow pins on `M1` and `M2`, 18 nm wide as the `M1`
+#   pins of the cells; `M5` straps width 0.12, spacing 0.072, pitch 5.4, offset 0.3; `M6` straps
+#   width 0.288, spacing 0.096, pitch 5.4, offset 0.513. `M2` has no cell pins, so its rails take
+#   the `M1` pins. The strategies name `VSS` first: the reference places the ground strap first
+#   (`bench/reference/routed-def/asap7-routed.def`: `VSS` at x 1326 and y 1593, `VDD` at 1518 and
+#   1977, on the core corner (1026, 1080)).
+# - `connects`: the `add_pdn_connect` lines, `M1 M2`, `M2 M5`, `M5 M6`. `M1` to `M2` is one via
+#   along each rail from the generate rule `M2_M1`.
+# - `via_arrays`: the vias of the same DEF, which the reference generator made from the tech LEF
+#   for a strap of this width (`VIA23_1_3_36_36`, `VIA34_1_2_58_52`, `VIA45_1_2_58_58`,
+#   `via5_6_120_288_1_2_58_322`), copied as cut size, cut pitch, cut count and enclosures. On `M3`
+#   the reference adds a fill of 90 by 34 DBU (shape `DRCFILL`) over the two via pads; here both
+#   pads are that rectangle, the same metal. The tech LEF has no generate rule that fits: the rules
+#   of `M2` to `M3`, `M3` to `M4` and `M4` to `M5` ask for wider wires.
+# - Not expressed: the macro grids and `-pins {M6}` (the straps reaching the die edge as pins).
+[kit.asap7.pdn]
+supply_nets = [
+  { name = "VDD", use = "power", pins = [
+    "VDD",
+    "VDDPE",
+    "VDDCE",
+  ] },
+  { name = "VSS", use = "ground", pins = [
+    "VSS",
+    "VSSE",
+  ] },
+]
+
+[kit.asap7.pdn.plan]
+patterns = [
+  { name = "rails_m1", kind = "rails", layer = "M1" },
+  { name = "rails_m2", kind = "rails", layer = "M2", pin_layer = "M1" },
+  { name = "straps_m5", kind = "straps", layer = "M5", direction = "vertical", width_um = 0.12, spacing_um = 0.072, pitch_um = 5.4, offset_um = 0.3 },
+  { name = "straps_m6", kind = "straps", layer = "M6", direction = "horizontal", width_um = 0.288, spacing_um = 0.096, pitch_um = 5.4, offset_um = 0.513 },
+]
+strategies = [
+  { name = "rails_m1", pattern = "rails_m1", nets = [
+    "VSS",
+    "VDD",
+  ] },
+  { name = "rails_m2", pattern = "rails_m2", nets = [
+    "VSS",
+    "VDD",
+  ] },
+  { name = "straps_m5", pattern = "straps_m5", nets = [
+    "VSS",
+    "VDD",
+  ] },
+  { name = "straps_m6", pattern = "straps_m6", nets = [
+    "VSS",
+    "VDD",
+  ] },
+]
+connects = [
+  { bottom = "M1", top = "M2" },
+  { bottom = "M2", top = "M5" },
+  { bottom = "M5", top = "M6" },
+]
+via_arrays = [
+  { name = "VIA23_1_3_36_36", bottom = "M2", top = "M3", cut_size_um = [
+    0.018,
+    0.018,
+  ], cut_pitch_um = [
+    0.036,
+    0.036,
+  ], rows = 1, cols = 3, enclosure_bottom_um = [
+    0.005,
+    0.0,
+  ], enclosure_top_um = [
+    0.0,
+    0.008,
+  ] },
+  { name = "VIA34_1_2_58_52", bottom = "M3", top = "M4", cut_size_um = [
+    0.018,
+    0.024,
+  ], cut_pitch_um = [
+    0.052,
+    0.058,
+  ], rows = 1, cols = 2, enclosure_bottom_um = [
+    0.01,
+    0.005,
+  ], enclosure_top_um = [
+    0.011,
+    0.0,
+  ] },
+  { name = "VIA45_1_2_58_58", bottom = "M4", top = "M5", cut_size_um = [
+    0.024,
+    0.024,
+  ], cut_pitch_um = [
+    0.058,
+    0.058,
+  ], rows = 1, cols = 2, enclosure_bottom_um = [
+    0.011,
+    0.0,
+  ], enclosure_top_um = [
+    0.019,
+    0.011,
+  ] },
+  { name = "via5_6_120_288_1_2_58_322", bottom = "M5", top = "M6", cut_size_um = [
+    0.024,
+    0.288,
+  ], cut_pitch_um = [
+    0.058,
+    0.322,
+  ], rows = 1, cols = 2, enclosure_bottom_um = [
+    0.019,
+    0.0,
+  ], enclosure_top_um = [
+    0.0,
+    0.0,
+  ] },
+]
 
 [sec]
 timeout_s = 600

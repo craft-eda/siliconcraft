@@ -3,8 +3,14 @@
 //!
 //! The pin shapes meet the area of their layers: `route.check` with `scope = "all"` finds no
 //! `DRC0008` on an I/O pin, and the pins have the sizes worked out by hand from the `AREA` of
-//! each layer.
-#![allow(clippy::unwrap_used, reason = "test code")]
+//! each layer. The power grid of the kit data has no floating shape and no crossing without a
+//! via, its shapes have the hand-counted numbers and `route.check` with `scope = "wiring"` finds
+//! nothing with the rules of the library, the `LEF58` rules of ASAP7 among them.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,6 +23,7 @@ use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
 use sc_app::{BuildId, Registry};
+use sc_db::{RouteKind, ViaRef};
 
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<MemorySink>>);
@@ -41,6 +48,10 @@ pub(crate) fn step(path: &str, command: &str, params: &serde_json::Value) -> Str
 }
 
 pub(crate) fn run(text: &str) -> Session {
+    run_with(text).0
+}
+
+fn run_with(text: &str) -> (Session, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
     let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
@@ -60,12 +71,13 @@ pub(crate) fn run(text: &str) -> Session {
         .unwrap();
     let events = format!("{:#?}", sink.0.lock().unwrap().events);
     assert!(r.ok, "{:?}\n{events}", r.steps);
-    s
+    (s, sink)
 }
 
 /// The kit data of `bench/reference/synth.toml`: `library.sky130_hd` or `kit.asap7`.
 pub(crate) fn kit_data(sky130: bool) -> toml::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/reference/synth.toml");
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../bench/reference/synth.toml");
     let v: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     if sky130 {
         v["library"]["sky130_hd"].clone()
@@ -250,4 +262,153 @@ fn asap7_pins_meet_the_area_of_their_layers() {
     // `M4` and `M5` 0.002 um2 by 24: 83.3, up to 84; `M7` 0.0021875 um2 is checked by the
     // rule of `route.check`: 32 by 69.
     check_pins(false, &[("M4", 24, 84), ("M5", 24, 84), ("M7", 32, 69)]);
+}
+
+/// The steps of the power grid of the kit data, with a clean `floorplan.pdn_check`.
+fn grid_steps(sky130: bool) -> String {
+    let kit = kit_data(sky130);
+    let pdn = &kit["pdn"];
+    [
+        step(
+            "supply",
+            "floorplan.supply_nets",
+            &serde_json::json!({"nets": serde_json::to_value(&pdn["supply_nets"]).unwrap()}),
+        ),
+        step(
+            "plan",
+            "floorplan.pdn_plan",
+            &serde_json::to_value(&pdn["plan"]).unwrap(),
+        ),
+        step("pdn", "floorplan.pdn", &serde_json::json!({})),
+        step(
+            "pdn_check",
+            "floorplan.pdn_check",
+            &serde_json::json!({"require": "clean"}),
+        ),
+    ]
+    .concat()
+}
+
+/// The count of each via definition and of the special segments on each layer.
+fn grid_counts(s: &Session) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    use sc_core::id::{SegId, ViaId};
+    use sc_core::names::NameLookup;
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let mut vias = BTreeMap::new();
+    for i in 0..d.vias.len() {
+        if !*d.vias.alive.get(i) {
+            continue;
+        }
+        let ViaRef::Design(def) = d.vias.row(ViaId::new(i)).via else {
+            panic!("a via of the grid is a design via")
+        };
+        let name = d.name(*d.via_defs.name.get(def.raw())).to_owned();
+        *vias.entry(name).or_insert(0) += 1;
+    }
+    let mut segs = BTreeMap::new();
+    for i in 0..d.segs.len() {
+        if *d.segs.alive.get(i) && *d.segs.kind.get(i) == RouteKind::Special {
+            let l = d.segs.row(SegId::new(i)).layer;
+            *segs
+                .entry(libs.layers()[l.index()].name.clone())
+                .or_insert(0) += 1;
+        }
+    }
+    (vias, segs)
+}
+
+fn check_grid(sky130: bool) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let dir = tempfile::tempdir().unwrap();
+    let wiring = dir.path().join("wiring.tsv");
+    let all = dir.path().join("all.tsv");
+    let text = floorplan_flow(dir.path(), sky130, 8000, 40)
+        + &grid_steps(sky130)
+        + &step(
+            "wiring",
+            "route.check",
+            &serde_json::json!({"require": "report", "scope": "wiring", "violations_out": wiring}),
+        )
+        + &step(
+            "all",
+            "route.check",
+            &serde_json::json!({"require": "report", "scope": "all", "violations_out": all}),
+        );
+    let s = run(&text);
+    assert_eq!(violations(&wiring), [] as [(String, String, [i32; 4]); 0]);
+    assert_eq!(violations(&all), [] as [(String, String, [i32; 4]); 0]);
+    grid_counts(&s)
+}
+
+#[test]
+fn the_asap7_kit_grid_is_connected_and_clean() {
+    let (vias, segs) = check_grid(false);
+    // One rail per net and row edge on `M1` and `M2`: as many on each, each with one via along
+    // it. A stack of three vias at every crossing of a rail and a strap of its net.
+    assert_eq!(segs["M1"], segs["M2"]);
+    let rails = segs["M1"];
+    assert!(vias.keys().any(|k| k.starts_with("M2_M1_")), "{vias:?}");
+    let along: usize = vias
+        .iter()
+        .filter(|(k, _)| k.starts_with("M2_M1_"))
+        .map(|(_, n)| *n)
+        .sum();
+    assert_eq!(along, rails);
+    let stacks = vias["VIA23_1_3_36_36"];
+    assert_eq!(vias["VIA34_1_2_58_52"], stacks);
+    assert_eq!(vias["VIA45_1_2_58_58"], stacks);
+    assert!(stacks > 0);
+    assert!(vias["via5_6_120_288_1_2_58_322"] > 0);
+    // Every rail meets the straps of its net: a strap group crosses every rail of its net once.
+    assert_eq!(stacks % rails, 0, "{stacks} {rails}");
+    assert_eq!(segs.len(), 4, "{segs:?}");
+}
+
+#[test]
+fn the_sky130_kit_grid_is_connected_and_clean() {
+    let (vias, segs) = check_grid(true);
+    assert!(segs["met1"] > 0 && segs["met4"] > 0, "{segs:?}");
+    assert!(!vias.is_empty());
+}
+
+/// The routing capacity of `place.congestion` on the placed floorplan of the kit, in um, with
+/// the grid or without it.
+fn capacity(sky130: bool, grid: bool) -> f64 {
+    let dir = tempfile::tempdir().unwrap();
+    let (tile, lo, hi) = if sky130 {
+        (6.9, "met1", "met5")
+    } else {
+        (2.7, "M2", "M7")
+    };
+    let mut text = floorplan_flow(dir.path(), sky130, 8000, 40);
+    if grid {
+        text += &grid_steps(sky130);
+    }
+    text += &step(
+        "global",
+        "place.global",
+        &serde_json::json!({"init": "center"}),
+    );
+    text += &step(
+        "congestion",
+        "place.congestion",
+        &serde_json::json!({"tile_um": tile, "min_layer": lo, "max_layer": hi}),
+    );
+    let (_, sink) = run_with(&text);
+    let m = sink.0.lock().unwrap();
+    m.metrics
+        .iter()
+        .find(|x| x.name == "place.congestion.capacity_um")
+        .unwrap()
+        .value
+}
+
+#[test]
+fn the_routing_capacity_sees_the_grid_on_both_kits() {
+    for sky130 in [true, false] {
+        let (without, with) = (capacity(sky130, false), capacity(sky130, true));
+        assert!(with < without, "sky130 {sky130}: {with} {without}");
+        println!("capacity sky130 {sky130}: {without} um, with the grid {with} um");
+    }
 }

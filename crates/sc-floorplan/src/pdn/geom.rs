@@ -1,5 +1,6 @@
 //! Rectangles of shapes, pins and instances, and an index for overlap queries.
 
+use rayon::prelude::*;
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_db::library::MasterClass;
 use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus};
@@ -103,8 +104,8 @@ impl Index {
                 ix.tall.push((r, id));
             }
         }
-        ix.wide.sort_by_key(|(r, id)| (r.lo.y, r.lo.x, *id));
-        ix.tall.sort_by_key(|(r, id)| (r.lo.x, r.lo.y, *id));
+        ix.wide.par_sort_by_key(|(r, id)| (r.lo.y, r.lo.x, *id));
+        ix.tall.par_sort_by_key(|(r, id)| (r.lo.x, r.lo.y, *id));
         ix
     }
 
@@ -134,6 +135,87 @@ impl Index {
         }
         out.sort_unstable();
         out
+    }
+}
+
+/// Rectangles of any size with an ID, for touch queries by small rectangles: the via metal of a
+/// layer. The rectangles are split by size class (the powers of two of the width and the height),
+/// each class on a grid of bins as large as its largest rectangle, sorted by row and column. A
+/// query looks at up to three columns and rows per class, so a long via array among small pads
+/// does not widen the search for the pads.
+#[derive(Debug, Default)]
+pub struct Bins {
+    classes: Vec<BinClass>,
+}
+
+#[derive(Debug)]
+struct BinClass {
+    bin_w: i64,
+    bin_h: i64,
+    /// Row, column, rectangle and ID, sorted.
+    items: Vec<(i64, i64, Rect, usize)>,
+}
+
+impl Bins {
+    /// The bins of `items`.
+    #[must_use]
+    pub fn new(items: Vec<(Rect, usize)>) -> Bins {
+        // Above the extent: a rectangle starts less than one bin before the query.
+        let class = |v: i64| (v + 1).max(1).ilog2();
+        let mut by: std::collections::BTreeMap<(u32, u32), Vec<(Rect, usize)>> =
+            std::collections::BTreeMap::new();
+        for (r, id) in items {
+            by.entry((class(r.width()), class(r.height())))
+                .or_default()
+                .push((r, id));
+        }
+        let classes = by
+            .into_iter()
+            .map(|((w, h), v)| {
+                let (bin_w, bin_h) = (1i64 << (w + 1), 1i64 << (h + 1));
+                let mut items: Vec<(i64, i64, Rect, usize)> = v
+                    .into_iter()
+                    .map(|(r, id)| {
+                        (
+                            i64::from(r.lo.y).div_euclid(bin_h),
+                            i64::from(r.lo.x).div_euclid(bin_w),
+                            r,
+                            id,
+                        )
+                    })
+                    .collect();
+                items.par_sort_by_key(|t| (t.0, t.1, t.3));
+                BinClass {
+                    bin_w,
+                    bin_h,
+                    items,
+                }
+            })
+            .collect();
+        Bins { classes }
+    }
+
+    /// Calls `f` with the ID of every rectangle that touches `q`.
+    pub fn for_touching(&self, q: &Rect, mut f: impl FnMut(usize)) {
+        for c in &self.classes {
+            let rows = (i64::from(q.lo.y) - c.bin_h).div_euclid(c.bin_h)
+                ..=i64::from(q.hi.y).div_euclid(c.bin_h);
+            let cols = (i64::from(q.lo.x) - c.bin_w).div_euclid(c.bin_w)
+                ..=i64::from(q.hi.x).div_euclid(c.bin_w);
+            for row in rows {
+                let start = c
+                    .items
+                    .partition_point(|t| (t.0, t.1) < (row, *cols.start()));
+                for t in &c.items[start..] {
+                    if (t.0, t.1) > (row, *cols.end()) {
+                        break;
+                    }
+                    if touch(&t.2, q) {
+                        f(t.3);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -184,6 +266,35 @@ mod tests {
         );
         assert_eq!(cut_interval(0, 10, vec![(-5, 20)]), vec![]);
         assert_eq!(cut_interval(0, 10, vec![]), vec![(0, 10)]);
+    }
+
+    #[test]
+    fn bins_find_what_touches_in_every_size_class() {
+        let items = vec![
+            (r(0, 0, 100, 18), 0),
+            (r(100, 0, 110, 18), 1),
+            (r(-5000, 9, 5000, 27), 2),
+            (r(500, 500, 510, 510), 3),
+            (r(-30, -40, -20, -30), 4),
+        ];
+        let b = Bins::new(items);
+        let found = |q: Rect| {
+            let mut v = Vec::new();
+            b.for_touching(&q, |i| v.push(i));
+            v.sort_unstable();
+            v
+        };
+        // Touches 0 at its edge and the long one at the height of 2; 1 and 3 are off.
+        assert_eq!(found(r(50, 18, 60, 20)), vec![0, 2]);
+        // A closed corner touch counts, one unit off does not.
+        assert_eq!(found(r(110, 18, 120, 28)), vec![1, 2]);
+        assert_eq!(found(r(111, 28, 120, 30)), Vec::<usize>::new());
+        // Far along the long one only.
+        assert_eq!(found(r(4900, 10, 4910, 20)), vec![2]);
+        assert_eq!(found(r(505, 505, 506, 506)), vec![3]);
+        // Negative coordinates.
+        assert_eq!(found(r(-25, -35, -24, -34)), vec![4]);
+        assert_eq!(found(r(-20, -30, -19, -29)), vec![4]);
     }
 
     #[test]

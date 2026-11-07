@@ -304,6 +304,10 @@ pub enum Suite {
         /// Add one wire this many DBU beyond the die (a design with a large empty region).
         #[arg(long, value_name = "DBU")]
         far: Option<i64>,
+        /// A supply net to check with `check_power_grid` of the reference first, with
+        /// `-floorplanning -dont_require_terminals`; a failure stops the run. Repeatable.
+        #[arg(long = "power-grid", value_name = "NET")]
+        power_grid: Vec<String>,
     },
     /// `OpenROAD` routes a small generated ASAP7 netlist and replaces the committed fixture
     /// `bench/reference/routed-def/asap7-routed.def`. Needs `nix develop .#ref`.
@@ -916,6 +920,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             mem_cap_gib,
             scope,
             far,
+            power_grid,
         } => {
             return crate::drc_compare::run(
                 root,
@@ -933,6 +938,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     mem_cap_gib: *mem_cap_gib,
                     scope: *scope,
                     far: *far,
+                    power_grid: power_grid.clone(),
                 },
             );
         }

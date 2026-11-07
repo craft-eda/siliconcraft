@@ -14,8 +14,9 @@ use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
 use serde::{Deserialize, Serialize};
 
-/// The first byte of `pdn.record`: the layout of the bytes that follow. A change of the layout
-/// of an existing field bumps it.
+/// The first byte of `pdn.record`. It stays 1 until the first release candidate, and a change of
+/// the layout changes the design page in place; a record of another layout does not decode and
+/// is refused. From the first release candidate on, a change of the layout bumps it.
 pub const FORMAT: u8 = 1;
 
 /// What a supply net carries.
@@ -54,6 +55,8 @@ pub enum PatternKind {
     Rails {
         /// The layer index.
         layer: u32,
+        /// The layer of the cell pins that give the position and width; `None` is `layer`.
+        pin_layer: Option<u32>,
     },
     /// Straps of each net in net order, repeated every `pitch`.
     Straps {
@@ -90,6 +93,129 @@ pub struct ViaChoice {
     pub top: u32,
     /// The name of a generate via rule of the library.
     pub rule: String,
+}
+
+/// A pair of routing layers the plan connects where shapes of one net overlap.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Connect {
+    /// The lower layer index.
+    pub bottom: u32,
+    /// The upper layer index.
+    pub top: u32,
+}
+
+/// A via given by the user: an array of cuts between two adjacent routing layers, centred on its
+/// origin, for layer pairs that have no generate via rule that fits.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ViaArray {
+    /// The name of the design via definition.
+    pub name: String,
+    /// The lower layer index.
+    pub bottom: u32,
+    /// The cut layer index.
+    pub cut: u32,
+    /// The upper layer index.
+    pub top: u32,
+    /// The width and height of a cut.
+    pub cut_size: Point,
+    /// The distance between the centres of two cuts, x and y.
+    pub cut_pitch: Point,
+    /// The number of cut rows.
+    pub rows: u32,
+    /// The number of cut columns.
+    pub cols: u32,
+    /// The x and y enclosure of the cut array by the lower layer.
+    pub enc_bottom: Point,
+    /// The x and y enclosure of the cut array by the upper layer.
+    pub enc_top: Point,
+}
+
+impl ViaArray {
+    /// The extent of the cut array, x and y; `None` when the numbers overflow.
+    #[must_use]
+    pub fn extent(&self) -> Option<(i32, i32)> {
+        let side = |n: u32, pitch: i32, size: i32| -> Option<i32> {
+            let v = i64::from(n.checked_sub(1)?) * i64::from(pitch) + i64::from(size);
+            i32::try_from(v).ok()
+        };
+        Some((
+            side(self.cols, self.cut_pitch.x, self.cut_size.x)?,
+            side(self.rows, self.cut_pitch.y, self.cut_size.y)?,
+        ))
+    }
+
+    /// The rectangles about the origin: the lower metal, the upper metal and the cuts row by row
+    /// from the lower left. `None` when the extent overflows or the numbers do not fit.
+    #[must_use]
+    #[allow(clippy::many_single_char_names, reason = "sizes and coordinates")]
+    pub fn rects(&self) -> Option<Vec<(sc_core::id::LayerId, Rect)>> {
+        use sc_core::id::LayerId;
+        let (w, h) = self.extent()?;
+        let (hw, hh) = (w / 2, h / 2);
+        let metal = |e: Point| -> Option<Rect> {
+            Some(Rect {
+                lo: Point {
+                    x: (-hw).checked_sub(e.x)?,
+                    y: (-hh).checked_sub(e.y)?,
+                },
+                hi: Point {
+                    x: hw.checked_add(e.x)?,
+                    y: hh.checked_add(e.y)?,
+                },
+            })
+        };
+        let mut out = vec![
+            (LayerId::new(self.bottom), metal(self.enc_bottom)?),
+            (LayerId::new(self.top), metal(self.enc_top)?),
+        ];
+        for row in 0..i32::try_from(self.rows).ok()? {
+            for col in 0..i32::try_from(self.cols).ok()? {
+                let lo = Point {
+                    x: -hw + col * self.cut_pitch.x,
+                    y: -hh + row * self.cut_pitch.y,
+                };
+                out.push((
+                    LayerId::new(self.cut),
+                    Rect {
+                        lo,
+                        hi: Point {
+                            x: lo.x + self.cut_size.x,
+                            y: lo.y + self.cut_size.y,
+                        },
+                    },
+                ));
+            }
+        }
+        Some(out)
+    }
+
+    /// What is wrong with the numbers, if anything.
+    #[must_use]
+    #[allow(clippy::many_single_char_names, reason = "sizes and coordinates")]
+    pub fn fault(&self) -> Option<&'static str> {
+        let (s, p) = (self.cut_size, self.cut_pitch);
+        if s.x <= 0 || s.y <= 0 || self.rows == 0 || self.cols == 0 {
+            return Some("needs a cut size above 0 and at least one row and column");
+        }
+        if u64::from(self.rows) * u64::from(self.cols) > sc_db::library::MAX_VIA_CUTS {
+            return Some("has more cuts than a via may have");
+        }
+        if (self.cols > 1 && p.x < s.x) || (self.rows > 1 && p.y < s.y) {
+            return Some("has a cut pitch below the cut size");
+        }
+        let e = [self.enc_bottom, self.enc_top];
+        if e.iter().any(|e| e.x < 0 || e.y < 0) {
+            return Some("has a negative enclosure");
+        }
+        match self.extent() {
+            None => Some("is too large"),
+            Some((w, h)) if w % 2 != 0 || h % 2 != 0 => {
+                Some("has an odd extent, so it cannot be centred on the DBU grid")
+            }
+            Some(_) if self.rects().is_none() => Some("is too large"),
+            Some(_) => None,
+        }
+    }
 }
 
 /// A strategy: a pattern bound to nets, a region, via rules and blockages.
@@ -159,6 +285,10 @@ pub struct PdnData {
     pub strategies: Vec<Strategy>,
     /// What each strategy built: one entry per strategy, `None` before it is built.
     pub built: Vec<Option<Built>>,
+    /// The pairs of layers the plan connects; empty is every crossing of two shapes of one net.
+    pub connects: Vec<Connect>,
+    /// The vias given by the user.
+    pub via_arrays: Vec<ViaArray>,
 }
 
 /// The extension definition: one section with the canonical bytes of the record.
@@ -168,12 +298,27 @@ pub static PDN: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "pdn.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the supply nets (name, use, pin patterns), the patterns, the strategies and, per strategy, the special segments and vias it built by net index, layer and geometry. The reader checks the format byte, the canonical form, that the names of the supplies, patterns and strategies are unique, the strap numbers, that regions and blockages are not empty, that each strategy names a pattern and declared supplies once each, that there is one built entry per strategy and that every net, via definition and strategy index is in range.",
+        doc: "A format byte (1), then the postcard encoding of the supply nets (name, use, pin patterns), the patterns, the strategies, per strategy the special segments and vias it built by net index, layer and geometry, the layer pairs the plan connects and the via arrays it gives. The reader checks the format byte, the canonical form, that the names of the supplies, patterns and strategies are unique, the strap numbers, that regions and blockages are not empty, that each strategy names a pattern and declared supplies once each, that there is one built entry per strategy, the via arrays, the connections and that every net, via definition and strategy index is in range.",
     }],
     load,
 };
 
 impl PdnData {
+    /// Whether the plan connects the layers `lo` and `hi`, `lo` the lower one: a plan without
+    /// connections connects every pair.
+    #[must_use]
+    pub fn connected(&self, lo: u32, hi: u32) -> bool {
+        self.connects.is_empty() || self.connects.iter().any(|c| c.bottom == lo && c.top == hi)
+    }
+
+    /// The via array of the layer pair `bottom` and `top`, if the plan gives one.
+    #[must_use]
+    pub fn via_array(&self, bottom: u32, top: u32) -> Option<&ViaArray> {
+        self.via_arrays
+            .iter()
+            .find(|v| v.bottom == bottom && v.top == top)
+    }
+
     /// The canonical bytes of `pdn.record`.
     ///
     /// # Errors
@@ -213,12 +358,38 @@ impl PdnData {
     ///
     /// # Errors
     /// The first rule that fails.
+    #[allow(clippy::too_many_lines, reason = "one check after the other")]
     pub fn validate(&self) -> Result<(), String> {
         unique(self.supplies.iter().map(|s| s.net.as_str()), "supply net")?;
         unique(self.patterns.iter().map(|p| p.name.as_str()), "pattern")?;
         unique(self.strategies.iter().map(|s| s.name.as_str()), "strategy")?;
         if self.built.len() != self.strategies.len() {
             return Err("has a built entry count other than the strategy count".to_owned());
+        }
+        unique(self.via_arrays.iter().map(|v| v.name.as_str()), "via array")?;
+        for v in &self.via_arrays {
+            if let Some(why) = v.fault() {
+                return Err(format!("via array `{}` {why}", v.name));
+            }
+            if v.bottom >= v.cut || v.cut >= v.top {
+                return Err(format!(
+                    "via array `{}` has its layers out of order",
+                    v.name
+                ));
+            }
+        }
+        for (i, v) in self.via_arrays.iter().enumerate() {
+            if self.via_arrays[..i]
+                .iter()
+                .any(|o| (o.bottom, o.top) == (v.bottom, v.top))
+            {
+                return Err(format!("via array `{}` repeats a layer pair", v.name));
+            }
+        }
+        for (i, c) in self.connects.iter().enumerate() {
+            if c.bottom >= c.top || self.connects[..i].contains(c) {
+                return Err("has a connection that is out of order or given twice".to_owned());
+            }
         }
         for p in &self.patterns {
             if let PatternKind::Straps {
@@ -454,7 +625,10 @@ mod tests {
             }],
             patterns: vec![Pattern {
                 name: "rails".into(),
-                kind: PatternKind::Rails { layer: 2 },
+                kind: PatternKind::Rails {
+                    layer: 2,
+                    pin_layer: None,
+                },
             }],
             strategies: vec![Strategy {
                 name: "rails".into(),
@@ -463,6 +637,19 @@ mod tests {
                 region: None,
                 via_rules: Vec::new(),
                 blockages: Vec::new(),
+            }],
+            connects: vec![Connect { bottom: 2, top: 4 }],
+            via_arrays: vec![ViaArray {
+                name: "a".into(),
+                bottom: 2,
+                cut: 3,
+                top: 4,
+                cut_size: Point { x: 50, y: 50 },
+                cut_pitch: Point { x: 100, y: 100 },
+                rows: 1,
+                cols: 2,
+                enc_bottom: Point { x: 0, y: 0 },
+                enc_top: Point { x: 0, y: 0 },
             }],
             built: vec![Some(Built {
                 via_defs: vec!["v".into()],
@@ -543,6 +730,53 @@ mod tests {
         let bound = db.view_bound().unwrap();
         assert!(bound.core > 0);
         assert!(db.capture_view().retained_size(100_000).unwrap().core > 0);
+    }
+
+    /// A record of the layout without `pin_layer`, `connects` and `via_arrays`: one supply, one
+    /// rails pattern on layer 2 and one strategy, not built.
+    fn old_shape() -> Vec<u8> {
+        let text = |out: &mut Vec<u8>, t: &str| {
+            out.push(u8::try_from(t.len()).unwrap());
+            out.extend_from_slice(t.as_bytes());
+        };
+        let mut b = vec![1, 1];
+        text(&mut b, "VPWR");
+        b.extend([0, 1]);
+        text(&mut b, "VPWR");
+        b.push(1);
+        text(&mut b, "rails");
+        b.extend([0, 2, 1]);
+        text(&mut b, "grid");
+        text(&mut b, "rails");
+        b.push(1);
+        text(&mut b, "VPWR");
+        // No region, via rules or blockages; one built entry, none.
+        b.extend([0, 0, 0, 1, 0]);
+        b
+    }
+
+    #[test]
+    fn a_record_of_the_old_layout_is_refused_not_misread() {
+        let e = PdnData::from_bytes(&old_shape()).unwrap_err();
+        assert!(e.starts_with("does not decode: "), "{e}");
+    }
+
+    #[test]
+    fn damaged_records_give_an_error_and_never_a_panic() {
+        let old = old_shape();
+        for n in 0..old.len() {
+            assert!(PdnData::from_bytes(&old[..n]).is_err(), "{n}");
+        }
+        let good = sample().to_bytes().unwrap();
+        for n in 0..good.len() {
+            assert!(PdnData::from_bytes(&good[..n]).is_err(), "{n}");
+            for v in [0, 1, 0x7f, 0x80, 0xff] {
+                let mut bytes = good.clone();
+                bytes[n] = v;
+                // Some changes still give a valid record; the call must return either way.
+                let _ = PdnData::from_bytes(&bytes);
+            }
+        }
     }
 
     #[test]

@@ -424,6 +424,40 @@ pub struct ViaDefTable {
 }
 
 impl ViaDefTable {
+    /// The rectangles of definition `i`, relative to its origin: those of a fixed via, or those
+    /// the parameters of a generated via give. `None` for a dead row or a definition without
+    /// rectangles (a cut pattern, an odd cut array).
+    #[must_use]
+    pub fn shapes_of(&self, i: u32) -> Option<Vec<crate::library::Shape>> {
+        if !*self.alive.get(i) {
+            return None;
+        }
+        if !*self.generated.get(i) {
+            let r: Vec<crate::library::Shape> = self
+                .rects
+                .get(i)
+                .iter()
+                .map(|&(layer, rect)| crate::library::Shape { layer, rect })
+                .collect();
+            return (!r.is_empty()).then_some(r);
+        }
+        let p = *self.params.get(i);
+        let params = crate::library::ViaParams {
+            rule: String::new(),
+            cut_size: p.cut_size,
+            cut_spacing: p.cut_spacing,
+            enc_bottom: p.enc_bottom,
+            enc_top: p.enc_top,
+            rows: p.rows,
+            cols: p.cols,
+            origin: p.origin,
+            offset_bottom: p.offset_bottom,
+            offset_top: p.offset_top,
+            pattern: p.pattern.map(|_| String::new()),
+        };
+        params.shapes(*self.bottom.get(i), *self.cut.get(i), *self.top.get(i))
+    }
+
     /// The number of rows, including dead ones.
     #[must_use]
     pub fn len(&self) -> u32 {

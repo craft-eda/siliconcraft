@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{FootprintId, LayerId, LibCellId, SegId, SiteId};
+use sc_core::names::NameLookup;
 use sc_db::library::{
     DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
     PinDirection, PinThresholds, PinUse, RouteRules, Shape, Site, SiteClass, Symmetry, ViaRule,
@@ -30,7 +31,9 @@ use sc_db::{
 use super::build::{BuildPlan, DefRef, build};
 use super::check::check;
 use super::data::{Axis, PdnData, Supply, SupplyUse};
-use super::plan::{PatternParams, PatternSpec, StrategyParams, ViaRuleParams, plan};
+use super::plan::{
+    ConnectParams, PatternParams, PatternSpec, StrategyParams, ViaArrayParams, ViaRuleParams, plan,
+};
 use super::remove::{ShapeUse, remove};
 use super::supply::supply_nets;
 use crate::tap::{TapCover, TapParams, tapcells};
@@ -271,7 +274,10 @@ fn apply_supply(db: &mut Db, nets: &[Supply]) {
 fn rails_pattern() -> PatternParams {
     PatternParams {
         name: "rails".into(),
-        spec: PatternSpec::Rails { layer: None },
+        spec: PatternSpec::Rails {
+            layer: None,
+            pin_layer: None,
+        },
     }
 }
 
@@ -301,7 +307,7 @@ fn strategy(name: &str, pattern: &str) -> StrategyParams {
 }
 
 fn apply_plan(db: &mut Db, pats: &[PatternParams], strats: &[StrategyParams]) {
-    let data = plan(&db.snapshot(), pats, strats).unwrap();
+    let data = plan(&db.snapshot(), pats, strats, &[], &[]).unwrap();
     let mut t = db.begin();
     t.set_extension(Arc::new(data)).unwrap();
     let _ = t.commit("plan");
@@ -312,8 +318,15 @@ fn apply_build(db: &mut Db, plan: &BuildPlan) {
     let mut ids = Vec::new();
     for d in &plan.new_defs {
         ids.push(
-            t.add_via_def(&d.name, d.bottom, d.cut, d.top, Vec::new(), Some(&d.params))
-                .unwrap(),
+            t.add_via_def(
+                &d.name,
+                d.bottom,
+                d.cut,
+                d.top,
+                d.rects.clone(),
+                d.params.as_ref(),
+            )
+            .unwrap(),
         );
     }
     for s in &plan.segs {
@@ -460,13 +473,15 @@ fn plan_checks_its_rules() {
         &db.snapshot(),
         &[rails_pattern()],
         &[strategy("r", "rails")],
+        &[],
+        &[],
     )
     .unwrap_err();
     assert_eq!(code(&e), "FLP0023");
     let db = planned(1);
     let snap = db.snapshot();
     let bad = |pats: &[PatternParams], strats: &[StrategyParams], what: &str| {
-        let e = plan(&snap, pats, strats).unwrap_err();
+        let e = plan(&snap, pats, strats, &[], &[]).unwrap_err();
         assert_eq!(code(&e), "FLP0022", "{}", e.message);
         assert!(
             e.message.contains(what),
@@ -948,6 +963,7 @@ fn rails_need_cells_with_rail_pins() {
     let mut pat = rails_pattern();
     pat.spec = PatternSpec::Rails {
         layer: Some("m2".into()),
+        pin_layer: None,
     };
     apply_plan(&mut db, &[pat], &[strategy("rails", "rails")]);
     let e = build(&db.snapshot(), &[]).unwrap_err();
@@ -1174,7 +1190,14 @@ fn supply_pins_name_the_pg_pins_of_the_cells_per_net() {
 fn a_built_grid_refuses_a_new_plan_or_supply() {
     let db = built(1);
     let snap = db.snapshot();
-    let e = plan(&snap, &[rails_pattern()], &[strategy("r", "rails")]).unwrap_err();
+    let e = plan(
+        &snap,
+        &[rails_pattern()],
+        &[strategy("r", "rails")],
+        &[],
+        &[],
+    )
+    .unwrap_err();
     assert_eq!(code(&e), "FLP0024");
     let e = supply_nets(&snap, &supplies()).unwrap_err();
     assert_eq!(code(&e), "FLP0024");
@@ -1470,4 +1493,674 @@ fn taps_and_rails_check_clean() {
     let rep = check(&db.snapshot()).unwrap();
     assert_eq!(rep.pins, 2 * u64::from(plan.taps + plan.endcaps));
     assert!(rep.clean(), "{rep:?}");
+}
+
+/// The patterns of a grid of two follow pin layers and vertical straps on `m3`, 300 DBU wide:
+/// rails on `m1` from the cells, rails on `m2` from the `m1` pins, straps of VDD at x 500, 2500,
+/// 4500 and of VSS at 1200, 3200.
+fn two_rail_patterns() -> (Vec<PatternParams>, Vec<StrategyParams>) {
+    (
+        vec![
+            PatternParams {
+                name: "rails_m1".into(),
+                spec: PatternSpec::Rails {
+                    layer: Some("m1".into()),
+                    pin_layer: None,
+                },
+            },
+            PatternParams {
+                name: "rails_m2".into(),
+                spec: PatternSpec::Rails {
+                    layer: Some("m2".into()),
+                    pin_layer: Some("m1".into()),
+                },
+            },
+            PatternParams {
+                name: "straps".into(),
+                spec: PatternSpec::Straps {
+                    layer: "m3".into(),
+                    axis: Axis::Vertical,
+                    width_um: 0.3,
+                    spacing_um: 0.4,
+                    pitch_um: 2.0,
+                    offset_um: 0.5,
+                },
+            },
+        ],
+        vec![
+            strategy("rails_m1", "rails_m1"),
+            strategy("rails_m2", "rails_m2"),
+            strategy("straps", "straps"),
+        ],
+    )
+}
+
+fn connect(bottom: &str, top: &str) -> ConnectParams {
+    ConnectParams {
+        bottom: bottom.into(),
+        top: top.into(),
+    }
+}
+
+/// The array of three cuts of 50 between `m2` and `m3`.
+fn array23() -> ViaArrayParams {
+    ViaArrayParams {
+        name: "A23".into(),
+        bottom: "m2".into(),
+        top: "m3".into(),
+        cut_size_um: [0.05, 0.05],
+        cut_pitch_um: [0.1, 0.1],
+        rows: 1,
+        cols: 3,
+        enclosure_bottom_um: [0.01, 0.0],
+        enclosure_top_um: [0.0, 0.02],
+    }
+}
+
+/// The grid of [`two_rail_patterns`] planned with `connects` and `arrays`.
+fn two_rails(connects: &[ConnectParams], arrays: &[ViaArrayParams]) -> Db {
+    let mut db = design(2);
+    apply_supply(&mut db, &supplies());
+    let (pats, strats) = two_rail_patterns();
+    let data = plan(&db.snapshot(), &pats, &strats, connects, arrays).unwrap();
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("plan");
+    db
+}
+
+/// The grid of the plan the platform of the reference has: `m1` and `m2` joined along the rails,
+/// `m2` to `m3` by the via array.
+fn reference_like() -> Db {
+    let mut db = two_rails(&[connect("m1", "m2"), connect("m2", "m3")], &[array23()]);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    apply_build(&mut db, &b);
+    db
+}
+
+#[test]
+fn follow_pins_on_a_second_layer_take_the_cell_pins() {
+    let mut db = two_rails(&[connect("m1", "m2")], &[]);
+    let b = build(&db.snapshot(), &["rails_m1".into(), "rails_m2".into()]).unwrap();
+    apply_build(&mut db, &b);
+    let snap = db.snapshot();
+    let rails_on = |l: u32| -> Vec<(i32, i32)> {
+        let t = &snap.design.segs;
+        let mut v: Vec<(i32, i32)> = (0..t.len())
+            .filter(|&i| t.layer.get(i).raw() == l)
+            .map(|i| (t.a.get(i).y, *t.width.get(i)))
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    // One rail per row edge, at the centre and width of the `m1` pin: 200 wide.
+    let want = [(0, 200), (1000, 200), (2000, 200), (3000, 200), (4000, 200)];
+    assert_eq!(rails_on(0), want);
+    assert_eq!(rails_on(2), want);
+}
+
+#[test]
+fn a_rail_layer_without_the_named_pins_is_flp0026() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[PatternParams {
+            name: "r".into(),
+            spec: PatternSpec::Rails {
+                layer: Some("m1".into()),
+                pin_layer: Some("m3".into()),
+            },
+        }],
+        &[strategy("r", "r")],
+    );
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0026");
+    assert!(e.message.contains("on layer `m3`"), "{}", e.message);
+}
+
+#[test]
+fn a_connection_joins_parallel_rails_with_one_via_along_the_overlap() {
+    let mut db = two_rails(&[connect("m1", "m2")], &[]);
+    let b = build(&db.snapshot(), &["rails_m1".into(), "rails_m2".into()]).unwrap();
+    // The overlap is 5000 by 200, the rule `V12` a cut of 50 at pitch 100 with the enclosures
+    // (20, 10) and (10, 20): (5000 - 40 - 50) / 100 + 1 = 50 columns, (200 - 40 - 50) / 100 + 1
+    // = 2 rows, the first choice of equal count.
+    assert_eq!(b.new_defs.len(), 1);
+    let d = &b.new_defs[0];
+    assert_eq!(d.name, "V12_50x2_20_10_10_20");
+    let params = d.params.as_ref().unwrap();
+    assert_eq!((params.cols, params.rows), (50, 2));
+    assert!(d.rects.is_empty());
+    // One via per rail, in the middle of the rail.
+    let mut at: Vec<Point> = b.vias.iter().map(|v| v.at).collect();
+    at.sort_unstable();
+    assert_eq!(
+        at,
+        [
+            p(2500, 0),
+            p(2500, 1000),
+            p(2500, 2000),
+            p(2500, 3000),
+            p(2500, 4000)
+        ]
+    );
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.vias, 5);
+    assert_eq!(rep.crossings, 0);
+    assert_eq!(rep.unconnected_vias, 0, "{rep:?}");
+    // Each rail pair is one piece, and without straps nothing joins two rails: all but one pair
+    // of VDD (2 rails) and of VSS (3 rails) float.
+    assert_eq!(rep.floating.get("VDD"), Some(&2), "{rep:?}");
+    assert_eq!(rep.floating.get("VSS"), Some(&4), "{rep:?}");
+}
+
+#[test]
+fn parallel_shapes_get_no_via_without_a_connection() {
+    let mut db = two_rails(&[], &[]);
+    let b = build(&db.snapshot(), &["rails_m1".into(), "rails_m2".into()]).unwrap();
+    assert!(b.vias.is_empty());
+    apply_build(&mut db, &b);
+    // Every rail is its own piece: of the four of VDD and the six of VSS one each is the grid.
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.floating.get("VDD"), Some(&3));
+    assert_eq!(rep.floating.get("VSS"), Some(&5));
+    assert_eq!(rep.crossings, 0);
+}
+
+#[test]
+fn a_plan_with_connections_connects_only_the_listed_pairs() {
+    let db = reference_like();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let pairs = |at: Point| -> Vec<(u32, u32)> {
+        let mut v: Vec<(u32, u32)> = (0..d.vias.len())
+            .filter(|&i| *d.vias.at.get(i) == at)
+            .filter_map(|i| {
+                super::build::via_layers(d, d.libs.as_deref().unwrap(), *d.vias.via.get(i))
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    // The crossing of the VDD strap at 500 with the rail at 1000: `m2` to `m3` only, no via
+    // between `m1` and `m2` there: `m1` and `m3` are not a listed pair.
+    assert_eq!(pairs(p(500, 1000)), [(2, 4)]);
+    // The rail: `m1` to `m2` once along it, in its middle, and no `m2` to `m3` at x 2500 on a VSS
+    // rail, whose straps are at 1200 and 3200.
+    assert_eq!(pairs(p(2500, 0)), [(0, 2)]);
+    // At x 2500 the VDD strap crosses the rail at 1000 where the rail via is too.
+    assert_eq!(pairs(p(2500, 1000)), [(0, 2), (2, 4)]);
+    let rep = check(&snap).unwrap();
+    // Crossings of listed pairs only: VDD 3 straps by 2 rails, VSS 2 straps by 3 rails.
+    assert_eq!(rep.crossings, 12);
+    assert_eq!(rep.missing, 0, "{:?}", rep.missing_list);
+    assert!(rep.clean(), "{rep:?}");
+    assert_eq!(rep.vias, 5 + 12);
+}
+
+#[test]
+fn a_via_array_in_the_middle_of_a_stack_stands_on_its_own_metal() {
+    // `m1` rails 200 high and `m3` straps 300 wide with the array between `m1` and `m2` taller
+    // than a rail would fit, and a second layer pair above: only the cuts on a wire must fit it.
+    let tall = ViaArrayParams {
+        name: "A12".into(),
+        bottom: "m1".into(),
+        top: "m2".into(),
+        cut_size_um: [0.05, 0.05],
+        cut_pitch_um: [0.1, 0.1],
+        rows: 1,
+        cols: 1,
+        enclosure_bottom_um: [0.0, 0.0],
+        enclosure_top_um: [0.0, 0.0],
+    };
+    let high = ViaArrayParams {
+        name: "A23".into(),
+        bottom: "m2".into(),
+        top: "m3".into(),
+        cut_size_um: [0.05, 0.3],
+        cut_pitch_um: [0.1, 0.4],
+        rows: 1,
+        cols: 1,
+        enclosure_bottom_um: [0.0, 0.0],
+        enclosure_top_um: [0.0, 0.0],
+    };
+    let mut db = design(2);
+    apply_supply(&mut db, &supplies());
+    let (mut pats, mut strats) = two_rail_patterns();
+    pats.remove(1);
+    strats.remove(1);
+    let data = plan(
+        &db.snapshot(),
+        &pats,
+        &strats,
+        &[connect("m1", "m3")],
+        &[tall, high],
+    )
+    .unwrap();
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("plan");
+    // The cut of `A23` is 300 high against a rail of 200 on `m1`, but it lands on `m2`, which no
+    // wire holds, and on the strap of `m3`, which it fits across. On the edge rails it passes the
+    // end of the strap by 50: the metal of the via carries the strap on, as the reference does.
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    assert_eq!(b.vias.len(), 24);
+}
+
+#[test]
+fn a_via_array_taller_than_a_rail_does_not_fit() {
+    // A cut of 300 on a rail of `m2` 200 high; on the strap of `m3`, 300 wide, its 50 fit.
+    let tall = ViaArrayParams {
+        cut_size_um: [0.05, 0.3],
+        cut_pitch_um: [0.1, 0.4],
+        cols: 1,
+        ..array23()
+    };
+    let db = two_rails(&[connect("m1", "m2"), connect("m2", "m3")], &[tall]);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert_eq!(b.notes.len(), 1);
+    assert_eq!(code(&b.notes[0]), "FLP0055");
+    assert!(
+        b.notes[0].message.starts_with("12 crossings"),
+        "{}",
+        b.notes[0].message
+    );
+    assert!(
+        b.notes[0]
+            .message
+            .contains("do not fit the wire of 5000 by 200 DBU"),
+        "{}",
+        b.notes[0].message
+    );
+    assert_eq!(b.vias.len(), 5);
+}
+
+#[test]
+fn a_via_array_is_a_fixed_via_of_its_numbers() {
+    let db = reference_like();
+    let snap = db.snapshot();
+    let t = &snap.design.via_defs;
+    let id = (0..t.len())
+        .find(|&i| snap.design.name(*t.name.get(i)) == "A23")
+        .unwrap();
+    assert!(!*t.generated.get(id));
+    let (m2, v2, m3) = (LayerId::new(2), LayerId::new(3), LayerId::new(4));
+    // The cut array is 250 by 50; the lower metal grows 10 in x, the upper 20 in y.
+    assert_eq!(
+        **t.rects.get(id),
+        [
+            (m2, r(-135, -25, 135, 25)),
+            (m3, r(-125, -45, 125, 45)),
+            (v2, r(-125, -25, -75, 25)),
+            (v2, r(-25, -25, 25, 25)),
+            (v2, r(75, -25, 125, 25)),
+        ]
+    );
+    // Written and read by the shared definition: one row per crossing, one definition.
+    assert_eq!(*t.top.get(id), m3);
+    assert_eq!(*t.cut.get(id), v2);
+}
+
+#[test]
+fn a_via_array_that_does_not_fit_is_counted_and_reported_missing() {
+    let mut narrow = two_rail_patterns();
+    if let PatternSpec::Straps { width_um, .. } = &mut narrow.0[2].spec {
+        *width_um = 0.1;
+    }
+    let mut db = design(2);
+    apply_supply(&mut db, &supplies());
+    let data = plan(
+        &db.snapshot(),
+        &narrow.0,
+        &narrow.1,
+        &[connect("m1", "m2"), connect("m2", "m3")],
+        &[array23()],
+    )
+    .unwrap();
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("plan");
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert_eq!(b.notes.len(), 1);
+    assert_eq!(code(&b.notes[0]), "FLP0055");
+    assert!(
+        b.notes[0].message.starts_with("12 crossings"),
+        "{}",
+        b.notes[0].message
+    );
+    assert!(
+        b.notes[0].message.contains(
+            "via array `A23` between `m2` and `m3`: its cuts do not fit the wire of 100 by 4200 DBU"
+        ),
+        "{}",
+        b.notes[0].message
+    );
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!((rep.crossings, rep.missing), (12, 12));
+    assert_eq!(rep.missing_list[0], "VDD (450, 900) m2-m3");
+    // Nothing joins the rail pairs and the straps: of the 7 VDD and 8 VSS shapes only one rail
+    // pair is the grid.
+    assert_eq!(rep.floating.get("VDD"), Some(&5));
+    assert_eq!(rep.floating.get("VSS"), Some(&6));
+}
+
+#[test]
+fn a_via_with_nothing_on_one_layer_is_flp0053() {
+    let mut db = reference_like();
+    let snap = db.snapshot();
+    let top = snap.design.top.unwrap();
+    let vss = super::supply::top_net(&snap.design, top, "VSS").unwrap();
+    let t = &snap.design.via_defs;
+    let def = (0..t.len())
+        .find(|&i| snap.design.name(*t.name.get(i)) == "A23")
+        .map(sc_core::id::ViaDefId::new)
+        .unwrap();
+    let mut x = db.begin();
+    // On the VSS rail at y 0, far from every strap of VSS: the upper metal touches nothing.
+    x.add_via(Via {
+        net: vss,
+        via: ViaRef::Design(def),
+        at: p(4000, 0),
+        orient: Orient::N,
+        kind: RouteKind::Special,
+        status: RouteStatus::Fixed,
+        shape: RouteShape::Stripe,
+    })
+    .unwrap();
+    let _ = x.commit("via");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.unconnected_vias, 1);
+    assert_eq!(rep.unconnected_via_list, ["VSS m3 (4000, 0)"]);
+    assert_eq!(rep.floating.get("VSS"), Some(&0));
+    assert_eq!(rep.missing, 0);
+    let errors = rep.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(code(&errors[0]), "FLP0053");
+    assert_eq!(
+        errors[0].message,
+        "1 of 18 vias of the power grid connect nothing on one of their layers, for example VSS m3 (4000, 0)"
+    );
+    let note = rep.listing().unwrap();
+    assert_eq!(code(&note), "FLP0054");
+    assert_eq!(
+        note.message,
+        "power grid, 1 of 18 vias unconnected; the first findings: unconnected vias: VSS m3 (4000, 0)"
+    );
+}
+
+#[test]
+fn vias_that_only_touch_each_other_are_flp0053_and_a_regular_via_is_not_checked() {
+    let mut db = reference_like();
+    let snap = db.snapshot();
+    let top = snap.design.top.unwrap();
+    let vss = super::supply::top_net(&snap.design, top, "VSS").unwrap();
+    let t = &snap.design.via_defs;
+    let def = (0..t.len())
+        .find(|&i| snap.design.name(*t.name.get(i)) == "A23")
+        .map(sc_core::id::ViaDefId::new)
+        .unwrap();
+    let via = |at: Point, kind: RouteKind| Via {
+        net: vss,
+        via: ViaRef::Design(def),
+        at,
+        orient: Orient::N,
+        kind,
+        status: RouteStatus::Fixed,
+        shape: RouteShape::Stripe,
+    };
+    let mut x = db.begin();
+    // Two equal vias between the rows, off every wire of VSS: each touches the other on both
+    // layers, and neither reaches a wire.
+    x.add_via(via(p(4000, 500), RouteKind::Special)).unwrap();
+    x.add_via(via(p(4000, 500), RouteKind::Special)).unwrap();
+    // A via of regular wiring beside them, far from everything.
+    x.add_via(Via {
+        shape: RouteShape::None,
+        ..via(p(2000, 500), RouteKind::Regular)
+    })
+    .unwrap();
+    let _ = x.commit("vias");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.unconnected_vias, 2, "{rep:?}");
+    assert_eq!(
+        rep.unconnected_via_list,
+        ["VSS m2 (4000, 500)", "VSS m2 (4000, 500)"]
+    );
+    assert_eq!(rep.vias, 19);
+}
+
+#[test]
+fn a_clean_check_has_no_listing() {
+    let db = reference_like();
+    assert_eq!(check(&db.snapshot()).unwrap().listing(), None);
+}
+
+#[test]
+fn vias_join_through_their_metal_not_their_origin() {
+    // Two offset vias between `m2` and `m3`: the origin of the second is off the wire of `m2`
+    // but its metal touches the first via. A piece of `m3` stands on the second, and a piece of
+    // `m2` under the first.
+    let mut db = design(0);
+    apply_supply(&mut db, &supplies());
+    let snap = db.snapshot();
+    let top = snap.design.top.unwrap();
+    let vdd = super::supply::top_net(&snap.design, top, "VDD").unwrap();
+    let seg = |layer: u32, a: Point, b: Point| sc_db::Seg {
+        net: vdd,
+        layer: LayerId::new(layer),
+        a,
+        b,
+        width: 100,
+        ext_a: None,
+        ext_b: None,
+        kind: RouteKind::Special,
+        status: RouteStatus::Fixed,
+        shape: RouteShape::Stripe,
+        form: sc_db::SegForm::Path,
+    };
+    let rects = vec![
+        (LayerId::new(2), r(-100, -50, 100, 50)),
+        (LayerId::new(4), r(-100, -50, 100, 50)),
+        (LayerId::new(3), r(-25, -25, 25, 25)),
+    ];
+    let mut t = db.begin();
+    let def = t
+        .add_via_def(
+            "x",
+            LayerId::new(2),
+            LayerId::new(3),
+            LayerId::new(4),
+            rects,
+            None,
+        )
+        .unwrap();
+    t.add_seg(seg(2, p(0, 0), p(100, 0))).unwrap();
+    t.add_seg(seg(4, p(400, 0), p(800, 0))).unwrap();
+    let via = |at: Point| Via {
+        net: vdd,
+        via: ViaRef::Design(def),
+        at,
+        orient: Orient::N,
+        kind: RouteKind::Special,
+        status: RouteStatus::Fixed,
+        shape: RouteShape::Stripe,
+    };
+    // Metal from x -100 to 300, then 200 to 600: they touch on both layers.
+    t.add_via(via(p(200, 0))).unwrap();
+    t.add_via(via(p(400, 0))).unwrap();
+    let _ = t.commit("wires");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.floating.get("VDD"), Some(&0), "{rep:?}");
+    assert_eq!(rep.unconnected_vias, 0, "{rep:?}");
+}
+
+#[test]
+fn the_build_and_the_check_are_the_same_at_any_thread_count() {
+    let at = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut db = two_rails(&[connect("m1", "m2"), connect("m2", "m3")], &[array23()]);
+            let b = build(&db.snapshot(), &[]).unwrap();
+            let names: Vec<String> = b.new_defs.iter().map(|d| d.name.clone()).collect();
+            let vias: Vec<Point> = b.vias.iter().map(|v| v.at).collect();
+            let segs = b.segs.clone();
+            let record = b.data.clone();
+            apply_build(&mut db, &b);
+            let mut t = db.begin();
+            t.place(
+                sc_core::id::InstId::new(1),
+                p(400, 500),
+                Orient::N,
+                PlaceStatus::Placed,
+            )
+            .unwrap();
+            let _ = t.commit("off the rails");
+            (names, vias, segs, record, check(&db.snapshot()).unwrap())
+        })
+    };
+    let one = at(1);
+    assert_eq!(one.4.unreached, 2);
+    for n in [2, 8] {
+        let other = at(n);
+        assert_eq!(one.0, other.0);
+        assert_eq!(one.1, other.1);
+        assert_eq!(one.2, other.2);
+        assert_eq!(one.3, other.3);
+        assert_eq!(one.4, other.4);
+    }
+}
+
+#[test]
+fn removing_a_strategy_takes_its_via_arrays() {
+    let mut db = reference_like();
+    let p0 = remove(&db.snapshot(), &["straps".into()], None).unwrap();
+    assert_eq!(p0.vias.len(), 12);
+    // The definition of the array has no via left.
+    assert_eq!(p0.defs.len(), 1);
+    assert_eq!(p0.segs.len(), 5);
+    let mut t = db.begin();
+    for v in &p0.vias {
+        t.delete_via(*v).unwrap();
+    }
+    for s in &p0.segs {
+        t.delete_seg(*s).unwrap();
+    }
+    for d in &p0.defs {
+        t.delete_via_def(*d).unwrap();
+    }
+    t.set_extension(Arc::new(p0.data.clone())).unwrap();
+    let _ = t.commit("remove");
+    // Built again it comes back the same.
+    let b = build(&db.snapshot(), &["straps".into()]).unwrap();
+    assert_eq!(b.new_defs.len(), 1);
+    assert_eq!(b.new_defs[0].name, "A23");
+    assert_eq!(b.vias.len(), 12);
+}
+
+#[test]
+fn the_plan_checks_its_connections_and_via_arrays() {
+    let (pats, strats) = two_rail_patterns();
+    let db = {
+        let mut db = design(1);
+        apply_supply(&mut db, &supplies());
+        db
+    };
+    let snap = db.snapshot();
+    let bad = |c: &[ConnectParams], a: &[ViaArrayParams], s: &[StrategyParams], what: &str| {
+        let e = plan(&snap, &pats, s, c, a).unwrap_err();
+        assert_eq!(code(&e), "FLP0022", "{}", e.message);
+        assert!(e.message.contains(what), "{} lacks {what}", e.message);
+    };
+    let s = &strats[..];
+    bad(&[connect("m2", "m1")], &[], s, "`m1` is not above `m2`");
+    bad(&[connect("m1", "m1")], &[], s, "`m1` is not above `m1`");
+    bad(
+        &[connect("m1", "m2"), connect("m1", "m2")],
+        &[],
+        s,
+        "is given twice",
+    );
+    bad(
+        &[connect("m1", "v1")],
+        &[],
+        s,
+        "`v1` is not a routing layer",
+    );
+    let far = ViaArrayParams {
+        top: "m3".into(),
+        bottom: "m1".into(),
+        ..array23()
+    };
+    bad(
+        &[],
+        &[far],
+        s,
+        "`m3` is not the routing layer right above `m1`",
+    );
+    let odd = ViaArrayParams {
+        cut_size_um: [0.051, 0.05],
+        ..array23()
+    };
+    bad(&[], &[odd], s, "has an odd extent");
+    let close = ViaArrayParams {
+        cut_pitch_um: [0.04, 0.1],
+        ..array23()
+    };
+    bad(&[], &[close], s, "has a cut pitch below the cut size");
+    let none = ViaArrayParams {
+        cols: 0,
+        ..array23()
+    };
+    bad(&[], &[none], s, "at least one row and column");
+    let neg = ViaArrayParams {
+        enclosure_top_um: [-0.01, 0.0],
+        ..array23()
+    };
+    bad(&[], &[neg], s, "has a negative enclosure");
+    bad(
+        &[],
+        &[
+            array23(),
+            ViaArrayParams {
+                name: "B".into(),
+                ..array23()
+            },
+        ],
+        s,
+        "is given twice",
+    );
+    let mut with_rule = strategy("straps", "straps");
+    with_rule.via_rules = vec![ViaRuleParams {
+        bottom: "m2".into(),
+        top: "m3".into(),
+        rule: "V23".into(),
+    }];
+    bad(
+        &[],
+        &[array23()],
+        &[strats[0].clone(), strats[1].clone(), with_rule],
+        "which a via rule cannot replace",
+    );
+    let bad_pin = [PatternParams {
+        name: "r".into(),
+        spec: PatternSpec::Rails {
+            layer: Some("m2".into()),
+            pin_layer: Some("v1".into()),
+        },
+    }];
+    let e = plan(&snap, &bad_pin, &[strategy("r", "r")], &[], &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0022");
+    assert!(
+        e.message.contains("`v1` is not a routing layer"),
+        "{}",
+        e.message
+    );
 }

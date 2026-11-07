@@ -4102,6 +4102,7 @@ name = "sc-floorplan"
 version = "0.0.0"
 dependencies = [
  "postcard",
+ "rayon",
  "sc-alloc-probe",
  "sc-api",
  "sc-core",

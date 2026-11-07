@@ -7,7 +7,7 @@ use sc_core::units::DbuPerMicron;
 use sc_db::library::{LayerKind, PinUse};
 use sc_db::{LibSet, Snapshot};
 
-use super::data::{Axis, Pattern, PatternKind, PdnData, Strategy, ViaChoice};
+use super::data::{Axis, Connect, Pattern, PatternKind, PdnData, Strategy, ViaArray, ViaChoice};
 use crate::codes;
 
 /// The geometry of a pattern as given.
@@ -18,6 +18,8 @@ pub enum PatternSpec {
     Rails {
         /// The layer name.
         layer: Option<String>,
+        /// The layer of the cell pins that give the position and width; `None` is `layer`.
+        pin_layer: Option<String>,
     },
     /// Straps.
     Straps {
@@ -54,6 +56,38 @@ pub struct ViaRuleParams {
     pub top: String,
     /// The generate via rule.
     pub rule: String,
+}
+
+/// A pair of layers to connect as given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectParams {
+    /// The lower routing layer.
+    pub bottom: String,
+    /// The upper routing layer.
+    pub top: String,
+}
+
+/// A via array as given, in microns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaArrayParams {
+    /// The name of the design via definition.
+    pub name: String,
+    /// The lower routing layer.
+    pub bottom: String,
+    /// The upper routing layer, the next one above `bottom`.
+    pub top: String,
+    /// The width and height of a cut.
+    pub cut_size_um: [f64; 2],
+    /// The distance between the centres of two cuts, x and y.
+    pub cut_pitch_um: [f64; 2],
+    /// The number of cut rows.
+    pub rows: u32,
+    /// The number of cut columns.
+    pub cols: u32,
+    /// The x and y enclosure of the cut array by the lower layer.
+    pub enclosure_bottom_um: [f64; 2],
+    /// The x and y enclosure of the cut array by the upper layer.
+    pub enclosure_top_um: [f64; 2],
 }
 
 /// A strategy as given.
@@ -181,16 +215,107 @@ pub(crate) fn next_routing(libs: &LibSet, l: u32) -> Option<u32> {
         .and_then(|(i, _)| u32::try_from(i).ok())
 }
 
+/// The cut layer between the adjacent routing layers `bottom` and `top`.
+fn cut_between(libs: &LibSet, bottom: u32, top: u32) -> Option<u32> {
+    (bottom + 1..top)
+        .find(|&l| libs.layers().get(l as usize).map(|x| x.kind) == Some(LayerKind::Cut))
+}
+
+/// The via arrays as given, checked, in DBU and layer indexes.
+fn via_arrays(
+    libs: &LibSet,
+    scale: DbuPerMicron,
+    given: &[ViaArrayParams],
+) -> Result<Vec<ViaArray>, Diagnostic> {
+    let mut out = Vec::with_capacity(given.len());
+    for v in given {
+        let what = format!("via array `{}`", v.name);
+        if v.name.is_empty() {
+            return Err(bad("a via array has an empty name".into()));
+        }
+        let bottom = routing_layer(libs, &v.bottom, &what)?;
+        let top = routing_layer(libs, &v.top, &what)?;
+        if next_routing(libs, bottom) != Some(top) {
+            return Err(bad(format!(
+                "{what}: `{}` is not the routing layer right above `{}`",
+                v.top, v.bottom
+            )));
+        }
+        let cut = cut_between(libs, bottom, top).ok_or_else(|| {
+            bad(format!(
+                "{what}: no cut layer lies between `{}` and `{}`",
+                v.bottom, v.top
+            ))
+        })?;
+        let point = |p: [f64; 2], name: &str| -> Result<Point, Diagnostic> {
+            Ok(Point {
+                x: dbu(scale, p[0], &format!("{what}: {name}"))?,
+                y: dbu(scale, p[1], &format!("{what}: {name}"))?,
+            })
+        };
+        let a = ViaArray {
+            name: v.name.clone(),
+            bottom,
+            cut,
+            top,
+            cut_size: point(v.cut_size_um, "the cut size")?,
+            cut_pitch: point(v.cut_pitch_um, "the cut pitch")?,
+            rows: v.rows,
+            cols: v.cols,
+            enc_bottom: point(v.enclosure_bottom_um, "the lower enclosure")?,
+            enc_top: point(v.enclosure_top_um, "the upper enclosure")?,
+        };
+        if let Some(why) = a.fault() {
+            return Err(bad(format!("{what} {why}")));
+        }
+        if out
+            .iter()
+            .any(|o: &ViaArray| (o.bottom, o.top) == (bottom, top))
+        {
+            return Err(bad(format!(
+                "{what}: a via array between `{}` and `{}` is given twice",
+                v.bottom, v.top
+            )));
+        }
+        out.push(a);
+    }
+    Ok(out)
+}
+
+/// The connections as given, checked.
+fn connects(libs: &LibSet, given: &[ConnectParams]) -> Result<Vec<Connect>, Diagnostic> {
+    let mut out: Vec<Connect> = Vec::with_capacity(given.len());
+    for c in given {
+        let what = format!("the connection of `{}` and `{}`", c.bottom, c.top);
+        let bottom = routing_layer(libs, &c.bottom, &what)?;
+        let top = routing_layer(libs, &c.top, &what)?;
+        if bottom >= top {
+            return Err(bad(format!(
+                "{what}: `{}` is not above `{}`",
+                c.top, c.bottom
+            )));
+        }
+        let new = Connect { bottom, top };
+        if out.contains(&new) {
+            return Err(bad(format!("{what} is given twice")));
+        }
+        out.push(new);
+    }
+    Ok(out)
+}
+
 /// Builds the plan. Nothing changes the design.
 ///
 /// # Errors
 /// `FLP0009`, `FLP0010`, `FLP0023` without supply nets, `FLP0024` when a strategy is built,
-/// `FLP0022` for a pattern or strategy that breaks a rule.
+/// `FLP0022` for a pattern, strategy, connection or via array that breaks a rule.
 #[allow(clippy::too_many_lines, reason = "one check after the other")]
 pub fn plan(
     snap: &Snapshot,
     patterns: &[PatternParams],
     strategies: &[StrategyParams],
+    connections: &[ConnectParams],
+    arrays: &[ViaArrayParams],
 ) -> Result<PdnData, Diagnostic> {
     let (d, libs, _) = super::context(snap)?;
     let old = super::data_of(d)
@@ -212,6 +337,8 @@ pub fn plan(
     if strategies.is_empty() {
         return Err(bad("the plan has no strategy".into()));
     }
+    let out_connects = connects(libs, connections)?;
+    let out_arrays = via_arrays(libs, scale, arrays)?;
     let mut out_patterns = Vec::new();
     for (i, p) in patterns.iter().enumerate() {
         if p.name.is_empty() {
@@ -222,7 +349,11 @@ pub fn plan(
         }
         let what = format!("pattern `{}`", p.name);
         let kind = match &p.spec {
-            PatternSpec::Rails { layer } => {
+            PatternSpec::Rails { layer, pin_layer } => {
+                let pin_layer = match pin_layer {
+                    Some(l) => Some(routing_layer(libs, l, &what)?),
+                    None => None,
+                };
                 let layer = match layer {
                     Some(l) => routing_layer(libs, l, &what)?,
                     None => rail_layer(snap).ok_or_else(|| {
@@ -231,7 +362,7 @@ pub fn plan(
                         ))
                     })?,
                 };
-                PatternKind::Rails { layer }
+                PatternKind::Rails { layer, pin_layer }
             }
             PatternSpec::Straps {
                 layer,
@@ -349,6 +480,15 @@ pub fn plan(
                     v.bottom, v.top
                 )));
             }
+            if out_arrays
+                .iter()
+                .any(|a| (a.bottom, a.top) == (bottom, top))
+            {
+                return Err(bad(format!(
+                    "{what}: the plan has a via array between `{}` and `{}`, which a via rule cannot replace",
+                    v.bottom, v.top
+                )));
+            }
             via_rules.push(ViaChoice {
                 bottom,
                 top,
@@ -369,6 +509,8 @@ pub fn plan(
         patterns: out_patterns,
         built: vec![None; out.len()],
         strategies: out,
+        connects: out_connects,
+        via_arrays: out_arrays,
     };
     data.validate().map_err(|e| bad(format!("the plan {e}")))?;
     Ok(data)

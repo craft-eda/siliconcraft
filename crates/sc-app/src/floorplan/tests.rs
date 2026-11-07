@@ -350,9 +350,16 @@ fn pdn_check_reports_or_fails() {
     )
     .unwrap();
     let d = diags(&mut ctx);
-    assert_eq!(d.len(), 1);
+    assert_eq!(d.len(), 2);
     assert_eq!(d[0].code().as_str(), "FLP0038");
+    assert_eq!(d[1].code().as_str(), "FLP0054");
+    assert!(
+        d[1].message.contains("floating shapes: "),
+        "{}",
+        d[1].message
+    );
     assert!(out["floating_shapes"].as_u64().unwrap() > 0);
+    assert!(!out["floating"].as_array().unwrap().is_empty(), "{out}");
     run(
         &reg,
         "floorplan.pdn_check",
@@ -384,4 +391,89 @@ fn pdn_check_reports_or_fails() {
     )
     .unwrap();
     assert_eq!(out["removed"], json!(["rails"]));
+}
+
+/// An extension of the name `pdn` whose section holds the bytes it is given.
+#[derive(Debug)]
+struct RawPdn(Vec<u8>);
+
+impl sc_db::Extension for RawPdn {
+    fn def(&self) -> &'static sc_db::ExtensionDef {
+        &sc_floorplan::PDN
+    }
+
+    fn sections(
+        &self,
+    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
+        let mut col: sc_db::Column<u8> = sc_db::Column::new();
+        for &b in &self.0 {
+            col.push(b);
+        }
+        Ok(vec![sc_db::checkpoint::RawSection {
+            name: "pdn.record",
+            kind: sc_db::checkpoint::ElemKind::U8,
+            rows: u64::from(col.len()),
+            chunk: Box::new(move |i| col.chunk(i).to_vec()),
+        }])
+    }
+
+    fn content_eq(&self, _: &dyn sc_db::Extension) -> bool {
+        false
+    }
+
+    fn retag(
+        &self,
+        _: sc_core::id::DpRegionId,
+        _: Option<sc_core::id::DpRegionId>,
+    ) -> Option<std::sync::Arc<dyn sc_db::Extension>> {
+        None
+    }
+
+    fn dp_region_modules(&self, _: sc_core::id::DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        0
+    }
+}
+
+#[test]
+fn a_checkpoint_with_an_old_power_grid_record_is_a_diagnostic() {
+    // Format byte 1, one supply, one rails pattern without `pin_layer`, one strategy, not built,
+    // and no `connects` or `via_arrays`.
+    let mut old = vec![1, 1, 4];
+    old.extend(b"VPWR");
+    old.extend([0, 1, 4]);
+    old.extend(b"VPWR");
+    old.extend([1, 5]);
+    old.extend(b"rails");
+    old.extend([0, 2, 1, 4]);
+    old.extend(b"grid");
+    old.push(5);
+    old.extend(b"rails");
+    old.extend([1, 4]);
+    old.extend(b"VPWR");
+    old.extend([0, 0, 0, 1, 0]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_extension(std::sync::Arc::new(RawPdn(old))).unwrap();
+    let _ = t.commit("old record");
+    let cp = dir.path().join("old.sccp");
+    sc_db::checkpoint::write(
+        &db,
+        sc_db::checkpoint::CheckpointHash::root(b"t"),
+        "test",
+        sc_api::fact::FactSet::new(),
+        &cp,
+    )
+    .unwrap();
+    let e = sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry())
+        .err()
+        .unwrap();
+    let d = Diagnostic::from(e);
+    assert!(d.message.contains("pdn.record"), "{}", d.message);
+    assert!(d.message.contains("does not decode"), "{}", d.message);
+    assert_eq!(d.code().as_str(), "DB0106");
 }

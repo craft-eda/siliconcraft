@@ -133,7 +133,8 @@ Efficiency is CPU over wall times threads; the share is of samples of the runnin
 | ASAP7 fixture, seed 3 | | 1 500 | All kinds but keep-out, with 4 cut class enclosures | 13 277 | 0 | 0 |
 | | | | End-of-line keep-out | 9 823 | 7 | 0 |
 | ASAP7 fixture, seed 4 | | 1 500 | All 12 kinds | 22 495 | 0 | 0 |
-| ASAP7 power grid, `floorplan.pdn`, written to DEF | 138 585 | 0 | | 0 | 0 | 0 |
+| ASAP7 power grid of the kit, ibex.minimal, `floorplan.pdn`, written to DEF | 549 744 | 0 | | 0 | 0 | 0 |
+| sky130 power grid of the kit, ibex.minimal, same | 79 000 | 0 | | 0 | 0 | 0 |
 | Ibex, ORFS routed, sky130 | 1 589 742 | 0 | Non-sufficient metal | 0 | 0 | 7 |
 | Same, seed 7 | 1 594 742 | 3 000 | Short | 4 813 | 0 | 5 |
 | | | | Cut short | 243 | 0 | 0 |
@@ -151,23 +152,25 @@ Theirs-only violations come from the reference checker's own windows. Its worker
 |---|---|---|---|
 | Ibex | 0.70 s wall, 4.6 s CPU | 3.41 s wall, 20.9 s CPU with the read | 3.3 |
 | Ibex, 3 000 shapes added | 0.76 s wall, 4.9 s CPU | 3.32 s wall, 20.8 s CPU with the read | 3.3 |
-| ASAP7 power grid | 0.083 s wall, 0.51 s CPU | 2.07 s wall, 13.5 s CPU with the read | 1.8 |
+| ASAP7 power grid, ibex.minimal | 0.40 s wall, 0.85 s CPU | 11.1 s wall, 40.6 s CPU with the read | 96 |
 | ASAP7 fixture, seed 3 | 0.020 s wall, 0.11 s CPU | 0.20 s wall, 0.71 s CPU with the read | 3.0 |
 
 Our one-thread run of the same Ibex takes 3.5 s. The reference reads its LEF and DEF in 1 s and ours in 0.5 to 0.9 s, measured apart. Peak resident set of `sc run` with `lib.load`, `io.read_placed_def` and `route.check` on the routed Ibex is 1147 MiB at 1 thread and 1321 MiB at 8 threads; the reference peaks at 2.6 GiB at 8.
 
 ## Power grid
 
-`route.check` with scope `wiring` on our grid (`floorplan.pdn`):
+`route.check` on the grid of the kit data (`floorplan.pdn`, plans on the [power grid](/design/floorplan/power-grid/) page), ibex.minimal of the corpus, the kit pin layers, tap cells, before placement:
 
-| Design | Shapes | `wiring` |
-|---|---|---|
-| sky130, ibex.minimal, default plan | 637 491 | 0 |
-| ASAP7, 4 500 generated cells, rails on `M1`, straps on `M5` and `M6` | 129 583 | 0 |
+| Design | Plan | Rails | Straps | Vias | `floorplan.pdn_check` | `wiring` | `all` |
+|---|---|---|---|---|---|---|---|
+| sky130 | Default plan: `met1` rails, `met4` and `met5` straps | 201 | 40, 39 | 4020 stacks of three, 780 `met4` to `met5` | clean | 0 | 0 |
+| ASAP7 | `M1` and `M2` follow pins, `M5` and `M6` straps | 260 on each | 26 on each | 260 along the rails, 3380 stacks of three, 338 `M5` to `M6` | clean | 0 | 0 |
 
-Both grids are clean, ASAP7 with its `LEF58` rules too, and the reference checker agrees on the ASAP7 grid (the gate row above). A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003`, 7 `DRC0004` and 42 `DRC0014`, so the check of the grid does find what is there. The ASAP7 grid holds few stacks: with rails on `M1` the via rule between `M2` and `M3` does not fit, so 980 of its 1078 crossings get no via (`FLP0042`) and only the 98 between `M5` and `M6` are built.
+The rules read include the `LEF58` rules of ASAP7. On the written DEF, without the cells and the signal nets, the reference tool agrees: `check_power_grid` with `-floorplanning -dont_require_terminals` finds every net connected, and its checker finds no violation (the gate rows above; it leaves out pairs of fixed shapes, so those rows say less than ours). With the `M1` to `M2` vias out of the DEF, `check_power_grid` fails on both nets with 130 unconnected shapes each, the `M1` rails, so that check does find what is missing. `cargo xtask bench drc-compare --power-grid NET` runs it.
 
-The I/O pins meet the area of their layers ([pin shape](/design/floorplan/floorplan-init/)): `route.check` with scope `all` on the floorplan of ibex.minimal with the kit layers and the pins spread evenly has no violation on sky130 and on ASAP7.
+A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003`, 7 `DRC0004` and 42 `DRC0014`, so the check of the grid does find what is there.
+
+The I/O pins meet the area of their layers ([pin shape](/design/floorplan/floorplan-init/)): no pin has a `DRC0008`. On the placed design of the corpus flow, `all` finds cell shapes only: 1712 `DRC0008` on `M1` pins of ASAP7 cells and 112 `DRC0012` on `li1` of sky130 cells.
 
 ## What would change this
 

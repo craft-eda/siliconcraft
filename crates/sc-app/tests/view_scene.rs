@@ -1209,7 +1209,10 @@ fn power_grid_data(a: Point, b: Point) -> sc_floorplan::pdn::data::PdnData {
         }],
         patterns: vec![Pattern {
             name: "rails".into(),
-            kind: PatternKind::Rails { layer: 0 },
+            kind: PatternKind::Rails {
+                layer: 0,
+                pin_layer: None,
+            },
         }],
         strategies: vec![Strategy {
             name: "grid".into(),
@@ -1219,6 +1222,8 @@ fn power_grid_data(a: Point, b: Point) -> sc_floorplan::pdn::data::PdnData {
             via_rules: vec![],
             blockages: vec![],
         }],
+        connects: vec![],
+        via_arrays: vec![],
         built: vec![Some(Built {
             via_defs: vec![],
             segs: vec![SegRec {

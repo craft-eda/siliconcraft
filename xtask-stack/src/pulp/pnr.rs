@@ -9,7 +9,8 @@
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
-//! the kit, as the reference platform sets them), `place.global` (stopped at an overflow of 0.5,
+//! the kit, as the reference platform sets them), the power grid steps of the kit
+//! ([`PDN_STEPS`]), `place.global` (stopped at an overflow of 0.5,
 //! [`FIRST_PLACEMENT_KNOBS`]), `floorplan.place_pins` (the pins by the cells of that first
 //! placement), `place.global` again from those cells ([`SECOND_PLACEMENT_INIT`]),
 //! `floorplan.place_pins` again (by the cells of the second placement), `place.legalize`, `place.detailed` (then the clock tree
@@ -56,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
-use super::kit::{CtsKit, Kit, StageCKit, TapKit};
+use super::kit::{CtsKit, Kit, PdnKit, StageCKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
@@ -186,10 +187,30 @@ const HALO_STEPS: [(&str, &str); 3] = [
     ("legalize_halo", "place.legalize"),
 ];
 
+/// The power grid steps, right after the tap cells as in the reference flow, for a kit with grid
+/// data (`PdnKit`). A variant with memory macros has its tap cells after the macro halos, so its
+/// grid is cut by the fixed macros there.
+const PDN_STEPS: [(&str, &str); 4] = [
+    ("supply", "floorplan.supply_nets"),
+    ("pdn_plan", "floorplan.pdn_plan"),
+    ("pdn", "floorplan.pdn"),
+    ("pdn_check", "floorplan.pdn_check"),
+];
+
 /// The floorplan, placement, clock tree, final and routing steps in order; the clock tree steps
 /// only when `cts` (the kit has clock tree data), the routing steps only when `route` (the kit
-/// has routing data), the halo steps only when `halo` (the variant has memory macros).
-fn place_steps(cts: bool, route: bool, halo: bool) -> Vec<(&'static str, &'static str)> {
+/// has routing data), the halo steps only when `halo` (the variant has memory macros), the grid
+/// steps only when `grid` (the kit has grid data).
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one flag per optional group of steps"
+)]
+fn place_steps(
+    cts: bool,
+    route: bool,
+    halo: bool,
+    grid: bool,
+) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
     if halo {
         v.retain(|(p, _)| *p != "taps");
@@ -198,6 +219,13 @@ fn place_steps(cts: bool, route: bool, halo: bool) -> Vec<(&'static str, &'stati
             .position(|(p, _)| *p == "legalize")
             .map_or(v.len(), |k| k + 1);
         v.splice(at..at, HALO_STEPS);
+    }
+    if grid {
+        let at = v
+            .iter()
+            .position(|(p, _)| *p == "taps")
+            .map_or(v.len(), |k| k + 1);
+        v.splice(at..at, PDN_STEPS);
     }
     if cts {
         v.extend(CTS_STEPS);
@@ -217,17 +245,25 @@ const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 /// `route`: with the routing steps.
 #[cfg(test)]
 pub(crate) fn steps(cts: bool, route: bool) -> Vec<&'static str> {
-    steps_with(cts, route, false)
+    steps_with(cts, route, false, false)
 }
 
 /// The steps of the flow in order, with the clock tree steps when `cts`, the routing steps when
-/// `route` and the macro halo steps when `halo`.
-pub(crate) fn steps_with(cts: bool, route: bool, halo: bool) -> Vec<&'static str> {
+/// `route`, the macro halo steps when `halo` and the grid steps when `grid`.
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one flag per optional group of steps"
+)]
+pub(crate) fn steps_with(cts: bool, route: bool, halo: bool, grid: bool) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
         .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
-        .chain(place_steps(cts, route, halo).into_iter().map(|(p, _)| p))
+        .chain(
+            place_steps(cts, route, halo, grid)
+                .into_iter()
+                .map(|(p, _)| p),
+        )
         .collect()
 }
 
@@ -703,6 +739,9 @@ pub(crate) struct FloorplanRecord {
     /// without macros.
     #[serde(default)]
     pub macros: Option<MacroRecord>,
+    /// The power grid of the kit; none: the flow builds no grid.
+    #[serde(default)]
+    pub pdn: Option<PdnKit>,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -734,6 +773,7 @@ impl FloorplanRecord {
             extra_sets: extra_sets.to_vec(),
             tracks: tracks.to_vec(),
             macros: None,
+            pdn: None,
         }
     }
 }
@@ -753,6 +793,7 @@ fn back_steps(
 
 /// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
 /// the steps of [`TIMED_STEPS`].
+#[allow(clippy::too_many_lines, reason = "one arm per step")]
 fn back_steps_timed(
     sdc: &Path,
     fp: &FloorplanRecord,
@@ -776,7 +817,12 @@ fn back_steps_timed(
         }
         text.push('\n');
     }
-    for (path, command) in place_steps(cts.is_some(), route.is_some(), fp.macros.is_some()) {
+    for (path, command) in place_steps(
+        cts.is_some(),
+        route.is_some(),
+        fp.macros.is_some(),
+        fp.pdn.is_some(),
+    ) {
         let params = match command {
             "floorplan.init" => {
                 let mut p = serde_json::json!({
@@ -804,6 +850,18 @@ fn back_steps_timed(
                 p
             }
             "floorplan.tapcells" => tap.params(),
+            "floorplan.supply_nets" => serde_json::json!({
+                "nets": fp.pdn.as_ref().map(|k| k.supply_nets.clone())
+            }),
+            "floorplan.pdn_plan" => fp
+                .pdn
+                .as_ref()
+                .map_or_else(|| serde_json::json!({}), |k| k.plan.clone()),
+            // A grid among macros has rail pieces with no strap: the macro connections are not
+            // expressed yet, so those are reported, not refused.
+            "floorplan.pdn_check" => serde_json::json!({
+                "require": if fp.macros.is_some() { "report" } else { "clean" }
+            }),
             "place.global" if path == "global" => {
                 serde_json::json!({"init": SECOND_PLACEMENT_INIT})
             }
@@ -818,7 +876,8 @@ fn back_steps_timed(
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
             "place.check" => serde_json::json!({"require": "legal"}),
-            "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8"}),
+            "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8",
+                "special_via_form": "path"}),
             "route.global" => route.map_or_else(
                 || serde_json::json!({}),
                 |g| {
@@ -1003,6 +1062,8 @@ struct Env<'a> {
     cts: Option<&'a CtsKit>,
     /// The routing grid of the kit; none: the flow does not route.
     route: Option<&'a RouteGrid>,
+    /// The power grid of the kit; none: the flow builds no grid.
+    pdn: Option<&'a PdnKit>,
     areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
@@ -1044,6 +1105,7 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         &env.o.extra_sets,
         env.tracks,
     );
+    fp.pdn = env.pdn.cloned();
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;
     if !v.macros.is_empty() {
@@ -1166,7 +1228,12 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
-    let all = steps_with(env.cts.is_some(), env.route.is_some(), p.halo);
+    let all = steps_with(
+        env.cts.is_some(),
+        env.route.is_some(),
+        p.halo,
+        env.pdn.is_some(),
+    );
     let cap_kib = env.mem_cap_mib * 1024;
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut rows: Vec<StepRow> = Vec::new();
@@ -1507,7 +1574,12 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
         Ok(p) => p,
     };
-    let all = steps_with(env.cts.is_some(), env.route.is_some(), prepared.halo);
+    let all = steps_with(
+        env.cts.is_some(),
+        env.route.is_some(),
+        prepared.halo,
+        env.pdn.is_some(),
+    );
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
@@ -1716,6 +1788,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if route.is_none() {
         println!("note: kit has no routing data (`route_tile_um`): the flow does not route");
     }
+    let pdn = super::kit::pdn_kit(&config, o.kit)?;
+    if pdn.is_none() {
+        println!("note: kit has no power grid data (`pdn`): the flow builds no grid");
+    }
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
@@ -1744,6 +1820,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         tap: &tap,
         cts: cts.as_ref(),
         route: route.as_ref(),
+        pdn: pdn.as_ref(),
         areas: &areas,
         o,
     };
@@ -1939,6 +2016,56 @@ mod tests {
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
         assert_eq!(without.len() + 3, steps(true, false).len());
+    }
+
+    #[test]
+    fn the_grid_steps_follow_the_taps_with_the_kit_data() {
+        let text = std::fs::read_to_string(
+            PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                .join("..")
+                .join(crate::ref_synth::CONFIG),
+        )
+        .unwrap();
+        for kit in [Kit::Sky130, Kit::Asap7] {
+            assert!(crate::pulp::kit::pdn_kit(&text, kit).unwrap().is_some());
+        }
+        let k = crate::pulp::kit::pdn_kit(&text, Kit::Asap7)
+            .unwrap()
+            .unwrap();
+        let io = crate::pulp::kit::IoLayers {
+            horizontal: vec!["M4".into()],
+            vertical: vec!["M5".into()],
+        };
+        let mut fp = FloorplanRecord::new("s", &io, &[], &[]);
+        fp.pdn = Some(k);
+        let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let at = |c: &str| t.find(&format!("command = \"{c}\"")).unwrap();
+        assert!(
+            at("floorplan.tapcells") < at("floorplan.supply_nets"),
+            "{t}"
+        );
+        assert!(
+            at("floorplan.supply_nets") < at("floorplan.pdn_plan"),
+            "{t}"
+        );
+        assert!(at("floorplan.pdn_plan") < at("floorplan.pdn"), "{t}");
+        assert!(at("floorplan.pdn_check") < at("place.global"), "{t}");
+        // The grid stands before the buffers of stage C come out and before any placement.
+        assert!(at("floorplan.pdn_check") < at("opt.remove_buffers"), "{t}");
+        // With memory macros it follows the tap cells after the halos, before the second
+        // legalisation and the repair on the legal placement.
+        let all = steps_with(false, false, true, true);
+        let pos = |s: &str| all.iter().position(|x| *x == s).unwrap();
+        assert!(pos("halos") < pos("taps"));
+        assert!(pos("taps") < pos("pdn"));
+        assert!(pos("pdn_check") < pos("legalize_halo"));
+        assert!(pos("legalize_halo") < pos("repair_legal"));
+        assert!(t.contains("VIA23_1_3_36_36"), "{t}");
+        assert!(t.contains(r#"require = "clean""#), "{t}");
+        // Without grid data no grid step runs.
+        fp.pdn = None;
+        let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(!t.contains("floorplan.pdn"), "{t}");
     }
 
     #[test]
@@ -2231,7 +2358,7 @@ mod tests {
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         assert!(!text.contains("floorplan.macro_halos"), "{text}");
         assert!(!text.contains("cgp_overflow_stop"), "{text}");
-        assert!(!steps_with(false, false, false).contains(&"halos"));
+        assert!(!steps_with(false, false, false, false).contains(&"halos"));
         fp.macros = Some(MacroRecord {
             halo_um: 2.0,
             lefs: Vec::new(),
@@ -2267,7 +2394,7 @@ mod tests {
         assert!(step("legalize").contains(r#"scope = "all""#), "{text}");
         assert!(step("legalize_halo").contains(r#"scope = "all""#), "{text}");
         assert!(step("taps").contains(r#"cover = "fixed""#), "{text}");
-        let all = steps_with(true, true, true);
+        let all = steps_with(true, true, true, false);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
         // No tap step between the floorplan and the first global placement.
         assert_eq!(at("remove"), at("floorplan") + 1);

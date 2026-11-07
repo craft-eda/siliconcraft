@@ -89,6 +89,9 @@ pub(crate) struct KitEntry {
     /// The end cap cell of `floorplan.tapcells`; none: no end caps.
     #[serde(default)]
     pub tap_endcap_master: Option<String>,
+    /// The power grid of `bench corpus pnr`; none: the flow builds no grid.
+    #[serde(default)]
+    pub pdn: Option<PdnKit>,
     /// The buffers of `cts.build` in `bench corpus pnr`; none: no clock tree data.
     #[serde(default)]
     pub cts_cells: Vec<String>,
@@ -276,6 +279,32 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
                 e.tap_endcap_master.as_deref(),
             )
         }
+    }
+}
+
+/// The power grid of a kit: what `floorplan.supply_nets` and `floorplan.pdn_plan` take, user
+/// data with its sources in the kit file.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PdnKit {
+    /// The `nets` parameter of `floorplan.supply_nets`.
+    pub supply_nets: serde_json::Value,
+    /// The parameters of `floorplan.pdn_plan`; empty is the default plan of the `pdn` knobs.
+    pub plan: serde_json::Value,
+}
+
+/// The power grid of `kit` (`bench corpus pnr`), none when the kit has no data.
+pub(crate) fn pdn_kit(text: &str, kit: Kit) -> Result<Option<PdnKit>> {
+    match kit {
+        Kit::Sky130 => {
+            let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+            let l = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            Ok(l.pdn.clone())
+        }
+        Kit::Asap7 => Ok(entry(text, "asap7")?.pdn),
     }
 }
 

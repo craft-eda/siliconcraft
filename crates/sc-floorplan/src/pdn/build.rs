@@ -4,11 +4,19 @@
 //! position and width of that pin. Straps repeat every pitch inside the region, in net order.
 //! Every crossing of a new horizontal and an existing vertical shape (or the reverse) of one
 //! net on different layers gets a via between each pair of adjacent routing layers between
-//! them, from a generate via rule, centred in the overlap: a stacked via. Shapes and vias stop
-//! at routing blockages, the blockages of the strategy and the shapes of placed macros.
+//! them, from a via array of the plan or a generate via rule, centred in the overlap: a stacked
+//! via. A plan that lists connections connects only the listed pairs of layers, and there two
+//! parallel shapes that overlap get a via along the whole overlap too. Shapes and vias stop at
+//! routing blockages, the blockages of the strategy and the shapes of placed macros.
+//!
+//! The search for what each new shape meets, with the choice of its vias, runs in parallel, one
+//! shape per task with work stealing. The vias are then made one at a time in shape order: the
+//! definitions and the records are created in that order, a map insert per via, which is
+//! inherently ordered and in proportion to what the strategy adds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId, ViaDefId};
@@ -16,7 +24,7 @@ use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams, ViaRule};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 
-use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaRec};
+use super::data::{Axis, Built, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
 use super::geom::{Index, blocked, cut_interval, layer_blockers, overlap, seg_rect};
 use super::plan::{generate_rules, next_routing};
 use super::supply::{top_cells, top_net};
@@ -45,8 +53,10 @@ pub struct NewViaDef {
     pub cut: LayerId,
     /// The upper routing layer.
     pub top: LayerId,
-    /// The parameters.
-    pub params: ViaParams,
+    /// The parameters of a via of a generate rule; `None` for a via array of the plan.
+    pub params: Option<ViaParams>,
+    /// The rectangles of a via array of the plan; empty for a via of a generate rule.
+    pub rects: Vec<(LayerId, Rect)>,
 }
 
 /// A via to add.
@@ -283,6 +293,46 @@ fn def_name(p: &ViaParams) -> String {
     )
 }
 
+/// The via between two adjacent layers of a stack.
+enum StackVia<'a> {
+    /// A via of a generate rule.
+    Rule(ViaParams, LayerId, LayerId, LayerId),
+    /// A via array of the plan.
+    Array(&'a ViaArray),
+}
+
+/// What a new shape meets on another layer.
+enum Met<'a> {
+    /// A stack of vias to make, bottom up: the lower layer, the upper layer and the via.
+    Stack {
+        at: Point,
+        other: Option<u32>,
+        vias: Vec<(u32, u32, StackVia<'a>)>,
+    },
+    /// A blocker covers the stack.
+    Blocked,
+    /// No via of a rule fits: the first message.
+    Skipped(String),
+    /// A via array of the plan does not fit: the message.
+    ArrayMisfit(String),
+}
+
+/// Whether the cut array `a`, centred on `at`, lies inside the wire `wire` across its width.
+/// Along the wire it may pass the end: the metal of the via carries the wire on, as in the grid
+/// of the reference, whose straps end at the via metal of the last rail.
+#[allow(clippy::many_single_char_names, reason = "coordinates")]
+fn array_fits(a: &ViaArray, at: Point, wire: &Rect) -> bool {
+    a.extent().is_some_and(|(w, h)| {
+        let (x, y) = (i64::from(at.x), i64::from(at.y));
+        let (w, h) = (i64::from(w), i64::from(h));
+        if wire.width() >= wire.height() {
+            y - h / 2 >= i64::from(wire.lo.y) && y + h - h / 2 <= i64::from(wire.hi.y)
+        } else {
+            x - w / 2 >= i64::from(wire.lo.x) && x + w - w / 2 <= i64::from(wire.hi.x)
+        }
+    })
+}
+
 /// Per site index, per net index of a strategy: the y range of the rail pin in the north
 /// orientation and the first master that has it.
 type RailPins = BTreeMap<usize, BTreeMap<usize, (Dbu, Dbu, String)>>;
@@ -383,11 +433,12 @@ fn rails(
     data: &PdnData,
     s: &Strategy,
     layer: u32,
+    pin_layer: u32,
     region: Rect,
     nets: &[NetId],
     blockers: &[Rect],
 ) -> Result<Vec<(usize, Seg)>, Diagnostic> {
-    let pins = rail_pins(d, libs, data, s, layer)?;
+    let pins = rail_pins(d, libs, data, s, pin_layer)?;
     if pins.values().all(BTreeMap::is_empty) {
         return Err(Diagnostic::new(
             codes::RAIL_PINS,
@@ -395,7 +446,7 @@ fn rails(
                 "strategy `{}`: no cell of the design has a pin of nets {} on layer `{}` that spans its width",
                 s.name,
                 s.nets.join(", "),
-                layer_name(libs, layer)
+                layer_name(libs, pin_layer)
             ),
         ));
     }
@@ -639,7 +690,11 @@ pub(crate) fn via_layers(d: &Design, libs: &LibSet, v: ViaRef) -> Option<(u32, u
 /// `FLP0009`, `FLP0010`, `FLP0023` without a plan, `FLP0025` for a strategy that cannot be
 /// built, `FLP0036` without rows, `FLP0026` for rails the cells do not define, `FLP0027` for a
 /// crossing without a via.
-#[allow(clippy::too_many_lines, reason = "the steps of one strategy")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the steps of one strategy; coordinates"
+)]
 pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic> {
     let (d, libs, top) = super::context(snap)?;
     let mut data = super::data_of(d)
@@ -727,6 +782,8 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
     let mut blocked_count = 0u64;
     let mut skipped_count = 0u64;
     let mut skipped: Option<String> = None;
+    let mut misfit_count = 0u64;
+    let mut misfit: Option<String> = None;
 
     for si in selected {
         let s = data.strategies[si].clone();
@@ -753,7 +810,7 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
             .filter(|sh| sh.rail && nets.contains(&sh.net) && overlap(&sh.rect, &region).is_some())
             .fold(region, |a, sh| a.union(&sh.rect));
         let layer = match pattern.kind {
-            PatternKind::Rails { layer } | PatternKind::Straps { layer, .. } => layer,
+            PatternKind::Rails { layer, .. } | PatternKind::Straps { layer, .. } => layer,
         };
         if libs.layers().get(layer as usize).map(|l| l.kind) != Some(LayerKind::Routing) {
             return Err(via_error(format!(
@@ -775,12 +832,13 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
         let empty: Vec<Rect> = Vec::new();
         let blockers_of = |l: usize| blockers.get(l).unwrap_or(&empty);
         let made = match pattern.kind {
-            PatternKind::Rails { layer } => rails(
+            PatternKind::Rails { layer, pin_layer } => rails(
                 d,
                 libs,
                 &data,
                 &s,
                 layer,
+                pin_layer.unwrap_or(layer),
                 region,
                 &nets,
                 blockers_of(layer as usize),
@@ -833,143 +891,231 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
         let index: BTreeMap<(u32, u32), Index> =
             by.into_iter().map(|(k, v)| (k, Index::new(v))).collect();
 
-        for (net_ix, seg) in &made {
-            let Some(rect) = seg_rect(seg) else { continue };
-            let wide = rect.width() >= rect.height();
-            for (&(net, other_layer), ix) in
-                index.range((seg.net.raw(), 0)..=(seg.net.raw(), u32::MAX))
-            {
-                debug_assert_eq!(net, seg.net.raw());
-                for k in ix.query(&rect, |a, b| overlap(a, b).is_some()) {
-                    let other = store[k];
-                    if (other.rect.width() >= other.rect.height()) == wide {
-                        continue;
-                    }
-                    let Some(r) = overlap(&rect, &other.rect) else {
-                        continue;
-                    };
+        // What each new shape meets, one shape per task; made in shape order below.
+        let found: Vec<Vec<Met<'_>>> = made
+            .par_iter()
+            .map(|(net_ix, seg)| -> Result<Vec<Met<'_>>, Diagnostic> {
+                let Some(rect) = seg_rect(seg) else {
+                    return Ok(Vec::new());
+                };
+                let wide = rect.width() >= rect.height();
+                let mut out = Vec::new();
+                for (&(_, other_layer), ix) in
+                    index.range((seg.net.raw(), 0)..=(seg.net.raw(), u32::MAX))
+                {
                     let (lo, hi) = (layer.min(other_layer), layer.max(other_layer));
-                    if (lo..=hi).any(|l| blocked(&r, blockers_of(l as usize))) {
-                        blocked_count += 1;
+                    if !data.connected(lo, hi) {
                         continue;
                     }
-                    let at = Point {
-                        x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
-                        y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
-                    };
-                    let widths = [
-                        (layer, if wide { rect.height() } else { rect.width() }),
-                        (
-                            other_layer,
-                            if wide {
-                                other.rect.width()
+                    for k in ix.query(&rect, |a, b| overlap(a, b).is_some()) {
+                        let other = store[k];
+                        let parallel = (other.rect.width() >= other.rect.height()) == wide;
+                        // Parallel shapes connect only where the plan lists their layers.
+                        if parallel && data.connects.is_empty() {
+                            continue;
+                        }
+                        let Some(r) = overlap(&rect, &other.rect) else {
+                            continue;
+                        };
+                        if (lo..=hi).any(|l| blocked(&r, blockers_of(l as usize))) {
+                            out.push(Met::Blocked);
+                            continue;
+                        }
+                        let at = Point {
+                            x: r.lo.x + Dbu::try_from(r.width() / 2).unwrap_or(0),
+                            y: r.lo.y + Dbu::try_from(r.height() / 2).unwrap_or(0),
+                        };
+                        let across = |x: &Rect| if wide { x.height() } else { x.width() };
+                        let widths = [
+                            (layer, across(&rect)),
+                            (
+                                other_layer,
+                                if parallel {
+                                    across(&other.rect)
+                                } else if wide {
+                                    other.rect.width()
+                                } else {
+                                    other.rect.height()
+                                },
+                            ),
+                        ]
+                        .map(|(l, w)| (l, Dbu::try_from(w).unwrap_or(Dbu::MAX)));
+                        // Every via of the stack first, so a stack is made whole or not at all.
+                        let mut vias = Vec::new();
+                        let mut cur = lo;
+                        let mut failed = None;
+                        let mut misfit = None;
+                        // A via of the stack on the layer of a wire has its cuts on that wire;
+                        // a via between two intermediate layers stands on its own metal.
+                        let wire_on = |l: u32| {
+                            if l == layer {
+                                Some(rect)
+                            } else if l == other_layer {
+                                Some(other.rect)
                             } else {
-                                other.rect.height()
-                            },
-                        ),
-                    ]
-                    .map(|(l, w)| (l, Dbu::try_from(w).unwrap_or(Dbu::MAX)));
-                    // Every via of the stack first, so a stack is made whole or not at all.
-                    let mut stack = Vec::new();
-                    let mut cur = lo;
-                    let mut fits = true;
-                    while cur != hi {
-                        let nxt =
-                            next_routing(libs, cur)
-                                .filter(|&n| n <= hi)
-                                .ok_or_else(|| {
+                                None
+                            }
+                        };
+                        while cur != hi {
+                            let nxt = next_routing(libs, cur).filter(|&n| n <= hi).ok_or_else(
+                                || {
                                     via_error(format!(
                                         "no routing layer above `{}` on the way to `{}`",
                                         layer_name(libs, cur),
                                         layer_name(libs, hi)
                                     ))
-                                })?;
-                        let rule = match s.via_rules.iter().find(|c| c.bottom == cur) {
-                            Some(c) => libs.via_rules().iter().find(|r| r.name == c.rule),
-                            None => generate_rules(libs, cur, nxt).find(|r| admits(r, &widths)),
-                        }
-                        .ok_or_else(|| {
-                            via_error(format!(
-                                "the library has no generate via rule between `{}` and `{}` for wires of {} and {} DBU",
-                                layer_name(libs, cur),
-                                layer_name(libs, nxt),
-                                widths[0].1,
-                                widths[1].1
-                            ))
-                        })?;
-                        match via_params(libs, rule, &r) {
-                            Ok(v) => stack.push((cur, nxt, v)),
-                            Err(e) => {
-                                if skipped.is_none() {
-                                    skipped = Some(format!(
-                                        "net `{}` at ({}, {}), via rule `{}` between `{}` and `{}`: {e}",
-                                        s.nets[*net_ix],
-                                        at.x,
-                                        at.y,
-                                        rule.name,
-                                        layer_name(libs, cur),
-                                        layer_name(libs, nxt)
+                                },
+                            )?;
+                            let place = |rule: &str, e: String| {
+                                format!(
+                                    "net `{}` at ({}, {}), via {rule} between `{}` and `{}`: {e}",
+                                    s.nets[*net_ix],
+                                    at.x,
+                                    at.y,
+                                    layer_name(libs, cur),
+                                    layer_name(libs, nxt)
+                                )
+                            };
+                            if let Some(a) = data.via_array(cur, nxt) {
+                                let too_small = [cur, nxt]
+                                    .into_iter()
+                                    .filter_map(wire_on)
+                                    .find(|w| !array_fits(a, at, w));
+                                if let Some(w) = too_small {
+                                    misfit = Some(place(
+                                        &format!("array `{}`", a.name),
+                                        format!(
+                                            "its cuts do not fit the wire of {} by {} DBU",
+                                            w.width(),
+                                            w.height()
+                                        ),
                                     ));
+                                    break;
                                 }
-                                fits = false;
-                                break;
+                                vias.push((cur, nxt, StackVia::Array(a)));
+                            } else {
+                                let rule = match s.via_rules.iter().find(|c| c.bottom == cur) {
+                                    Some(c) => libs.via_rules().iter().find(|r| r.name == c.rule),
+                                    None => {
+                                        generate_rules(libs, cur, nxt).find(|r| admits(r, &widths))
+                                    }
+                                }
+                                .ok_or_else(|| {
+                                    via_error(format!(
+                                        "the library has no generate via rule between `{}` and `{}` for wires of {} and {} DBU",
+                                        layer_name(libs, cur),
+                                        layer_name(libs, nxt),
+                                        widths[0].1,
+                                        widths[1].1
+                                    ))
+                                })?;
+                                match via_params(libs, rule, &r) {
+                                    Ok((p, b, c, t)) => {
+                                        vias.push((cur, nxt, StackVia::Rule(p, b, c, t)));
+                                    }
+                                    Err(e) => {
+                                        failed =
+                                            Some(place(&format!("rule `{}`", rule.name), e));
+                                        break;
+                                    }
+                                }
                             }
+                            cur = nxt;
                         }
-                        cur = nxt;
+                        out.push(match (failed, misfit) {
+                            (Some(m), _) => Met::Skipped(m),
+                            (None, Some(m)) => Met::ArrayMisfit(m),
+                            (None, None) => Met::Stack {
+                                at,
+                                other: other.owner.filter(|&o| o as usize != si),
+                                vias,
+                            },
+                        });
                     }
-                    if !fits {
-                        skipped_count += 1;
+                }
+                Ok(out)
+            })
+            .collect::<Vec<Result<_, Diagnostic>>>()
+            .into_iter()
+            // The first error in shape order, at any thread count.
+            .collect::<Result<_, Diagnostic>>()?;
+
+        for ((net_ix, seg), mets) in made.iter().zip(found) {
+            for met in mets {
+                let (at, other, vias) = match met {
+                    Met::Blocked => {
+                        blocked_count += 1;
                         continue;
                     }
-                    for (cur, nxt, (params, bl, cl, tl)) in stack {
-                        let vk = (seg.net.raw(), at, cur, nxt);
-                        if !mine.insert(vk) {
-                            continue;
-                        }
-                        let other = other.owner.filter(|&o| o as usize != si);
-                        let mut record = |name: String, built: &mut Built| {
-                            let fresh = u32::try_from(built.via_defs.len()).unwrap_or(u32::MAX);
-                            let di = *def_index.entry(name.clone()).or_insert_with(|| {
-                                built.via_defs.push(name);
-                                fresh
-                            });
-                            built.vias.push(ViaRec {
-                                net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
+                    Met::Skipped(m) => {
+                        skipped_count += 1;
+                        skipped.get_or_insert(m);
+                        continue;
+                    }
+                    Met::ArrayMisfit(m) => {
+                        misfit_count += 1;
+                        misfit.get_or_insert(m);
+                        continue;
+                    }
+                    Met::Stack { at, other, vias } => (at, other, vias),
+                };
+                for (cur, nxt, via) in vias {
+                    let vk = (seg.net.raw(), at, cur, nxt);
+                    if !mine.insert(vk) {
+                        continue;
+                    }
+                    let mut record = |name: String, built: &mut Built| {
+                        let fresh = u32::try_from(built.via_defs.len()).unwrap_or(u32::MAX);
+                        let di = *def_index.entry(name.clone()).or_insert_with(|| {
+                            built.via_defs.push(name);
+                            fresh
+                        });
+                        built.vias.push(ViaRec {
+                            net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
+                            at,
+                            def: di,
+                            other,
+                        });
+                    };
+                    match have_via.get(&vk) {
+                        // Made by a strategy: shared, recorded here too.
+                        Some(Some(name)) => record(name.clone(), &mut built),
+                        // Not made by a strategy: used, not recorded.
+                        Some(None) => {}
+                        None => {
+                            let want = match via {
+                                StackVia::Rule(params, bottom, cut, top) => NewViaDef {
+                                    name: def_name(&params),
+                                    bottom,
+                                    cut,
+                                    top,
+                                    params: Some(params),
+                                    rects: Vec::new(),
+                                },
+                                StackVia::Array(a) => NewViaDef {
+                                    name: a.name.clone(),
+                                    bottom: LayerId::new(a.bottom),
+                                    cut: LayerId::new(a.cut),
+                                    top: LayerId::new(a.top),
+                                    params: None,
+                                    rects: a.rects().unwrap_or_default(),
+                                },
+                            };
+                            let def = resolve_def(d, &mut defs_by_name, &mut plan.new_defs, want);
+                            let name = match def {
+                                DefRef::Existing(id) => {
+                                    d.name(*d.via_defs.name.get(id.raw())).to_owned()
+                                }
+                                DefRef::New(i) => plan.new_defs[i].name.clone(),
+                            };
+                            plan.vias.push(NewVia {
+                                net: seg.net,
+                                def,
                                 at,
-                                def: di,
-                                other,
+                                shape: use_,
                             });
-                        };
-                        match have_via.get(&vk) {
-                            // Made by a strategy: shared, recorded here too.
-                            Some(Some(name)) => record(name.clone(), &mut built),
-                            // Not made by a strategy: used, not recorded.
-                            Some(None) => {}
-                            None => {
-                                let def = resolve_def(
-                                    d,
-                                    &mut defs_by_name,
-                                    &mut plan.new_defs,
-                                    &params,
-                                    bl,
-                                    cl,
-                                    tl,
-                                );
-                                let name = match def {
-                                    DefRef::Existing(id) => {
-                                        d.name(*d.via_defs.name.get(id.raw())).to_owned()
-                                    }
-                                    DefRef::New(i) => plan.new_defs[i].name.clone(),
-                                };
-                                plan.vias.push(NewVia {
-                                    net: seg.net,
-                                    def,
-                                    at,
-                                    shape: use_,
-                                });
-                                have_via.insert(vk, Some(name.clone()));
-                                record(name, &mut built);
-                            }
+                            have_via.insert(vk, Some(name.clone()));
+                            record(name, &mut built);
                         }
                     }
                 }
@@ -1013,22 +1159,25 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
             format!("{skipped_count} crossings overlap too little for a via and get none, the first: {first}"),
         ));
     }
+    if let Some(first) = misfit {
+        plan.notes.push(Diagnostic::new(
+            codes::VIA_ARRAY_MISFIT,
+            format!("{misfit_count} crossings get no via because a via array of the plan does not fit, the first: {first}"),
+        ));
+    }
     plan.data = data;
     Ok(plan)
 }
 
-/// The definition for `params`: an equal one of the design or of this run, else a new one,
-/// named [`def_name`] with `_<k>` added when the name is taken by another via.
+/// The definition for `want`: an equal one of the design or of this run, else a new one, named
+/// as wanted with `_<k>` added when the name is taken by another via.
 fn resolve_def(
     d: &Design,
     by_name: &mut HashMap<String, DefRef>,
     new_defs: &mut Vec<NewViaDef>,
-    params: &ViaParams,
-    bottom: LayerId,
-    cut: LayerId,
-    top: LayerId,
+    want: NewViaDef,
 ) -> DefRef {
-    let base = def_name(params);
+    let base = want.name.clone();
     let mut k = 0u32;
     loop {
         let name = if k == 0 {
@@ -1039,38 +1188,41 @@ fn resolve_def(
         match by_name.get(&name) {
             None => {
                 let r = DefRef::New(new_defs.len());
-                new_defs.push(NewViaDef {
-                    name: name.clone(),
-                    bottom,
-                    cut,
-                    top,
-                    params: params.clone(),
-                });
-                by_name.insert(name, r);
+                by_name.insert(name.clone(), r);
+                new_defs.push(NewViaDef { name, ..want });
                 return r;
             }
             Some(&DefRef::New(i)) => {
                 let n = &new_defs[i];
-                if n.params == *params && (n.bottom, n.cut, n.top) == (bottom, cut, top) {
+                if n.params == want.params
+                    && n.rects == want.rects
+                    && (n.bottom, n.cut, n.top) == (want.bottom, want.cut, want.top)
+                {
                     return DefRef::New(i);
                 }
             }
             Some(&DefRef::Existing(id)) => {
                 let row = d.via_defs.row(id);
-                let same = row.params.is_some_and(|p| {
-                    d.name(p.rule) == params.rule
-                        && p.cut_size == params.cut_size
-                        && p.cut_spacing == params.cut_spacing
-                        && p.enc_bottom == params.enc_bottom
-                        && p.enc_top == params.enc_top
-                        && p.rows == params.rows
-                        && p.cols == params.cols
-                        && p.origin == params.origin
-                        && p.offset_bottom == params.offset_bottom
-                        && p.offset_top == params.offset_top
-                        && p.pattern.is_none()
-                }) && (row.bottom, row.cut, row.top) == (bottom, cut, top);
-                if same {
+                let same_params = match (row.params, &want.params) {
+                    (Some(p), Some(q)) => {
+                        d.name(p.rule) == q.rule
+                            && p.cut_size == q.cut_size
+                            && p.cut_spacing == q.cut_spacing
+                            && p.enc_bottom == q.enc_bottom
+                            && p.enc_top == q.enc_top
+                            && p.rows == q.rows
+                            && p.cols == q.cols
+                            && p.origin == q.origin
+                            && p.offset_bottom == q.offset_bottom
+                            && p.offset_top == q.offset_top
+                            && p.pattern.is_none()
+                    }
+                    (None, None) => *row.rects == *want.rects,
+                    _ => false,
+                };
+                if same_params
+                    && (row.bottom, row.cut, row.top) == (want.bottom, want.cut, want.top)
+                {
                     return DefRef::Existing(id);
                 }
             }

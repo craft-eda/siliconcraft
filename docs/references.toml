@@ -1681,6 +1681,12 @@ title = "OpenROAD: power distribution network generator, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/856f07ceefd0bf7a638f4de91df6c3abf064610f/src/pdn/README.md"
 note = "src/pdn/README.md at commit 856f07ceefd0bf7a638f4de91df6c3abf064610f, add_pdn_stripe: the offset places the centre of the first stripe from the lower left corner of the core; spacing defaults to pitch / 2."
 
+[orfs-asap7-pdn]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: power grid script of the asap7 platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl"
+note = "flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: follow pins on M1 and M2, width 0.018 um; M5 straps width 0.12 um, spacing 0.072 um, pitch 5.4 um, offset 0.3 um; M6 straps width 0.288 um, spacing 0.096 um, pitch 5.4 um, offset 0.513 um; connections M1 to M2, M2 to M5, M5 to M6; pins on M6."
+
 [openroad-tap]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: tap cell insertion, source"

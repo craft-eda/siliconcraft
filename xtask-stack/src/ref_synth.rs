@@ -69,6 +69,9 @@ pub struct Library {
     /// The end cap cell of `floorplan.tapcells`; none: no end caps.
     #[serde(default)]
     pub tap_endcap_master: Option<String>,
+    /// The power grid of `bench corpus pnr`; none: the flow builds no grid.
+    #[serde(default)]
+    pub pdn: Option<crate::pulp::kit::PdnKit>,
     /// The buffers of `cts.build` in `bench corpus pnr` (`cts.cells`); none: the kit has no
     /// clock tree data and the flow stops after placement.
     #[serde(default)]

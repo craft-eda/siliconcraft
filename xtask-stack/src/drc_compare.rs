@@ -84,6 +84,8 @@ pub struct Options {
     pub mem_cap_gib: Option<u64>,
     pub scope: ScopeArg,
     pub far: Option<i64>,
+    /// Supply nets to check with `check_power_grid` of the reference.
+    pub power_grid: Vec<String>,
 }
 
 fn file(p: &Path) -> Result<SourceFile> {
@@ -263,6 +265,25 @@ fn nets(text: &str) -> Result<Vec<(usize, usize, Vec<RoutePoint>)>> {
         s = e + 1;
     }
     Ok(out)
+}
+
+/// `text` with a `GCELLGRID` of 64 by 64 cells over the die when it has none, as a DEF of a
+/// floorplan: the reference checker cuts its workers by it and stops without one.
+fn with_gcell_grid(mut text: String) -> Result<String> {
+    if text.contains("GCELLGRID") {
+        return Ok(text);
+    }
+    let (x0, y0, x1, y1) = die_area(&text)?;
+    let step = |lo: i64, hi: i64| ((hi - lo) / 64).max(1);
+    let (sx, sy) = (step(x0, x1), step(y0, y1));
+    let (nx, ny) = ((x1 - x0) / sx + 1, (y1 - y0) / sy + 1);
+    let at = text.find("DIEAREA").context("no DIEAREA")?;
+    let end = at + text[at..].find(';').context("bad DIEAREA")? + 1;
+    text.insert_str(
+        end,
+        &format!("\nGCELLGRID X {x0} DO {nx} STEP {sx} ;\nGCELLGRID Y {y0} DO {ny} STEP {sy} ;"),
+    );
+    Ok(text)
 }
 
 /// The `DIEAREA` of a DEF as (x0, y0, x1, y1).
@@ -772,6 +793,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         );
         text.insert_str(*end, &wire);
     }
+    let text = with_gcell_grid(text)?;
     let def_path = work.join("design.def");
     std::fs::write(&def_path, &text)?;
     let (db, p_read) = timed(|| load(&libs, &text));
@@ -852,6 +874,19 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         "{lefs}read_def {}\nset_thread_count {threads}\n",
         def_path.display()
     );
+    for net in &o.power_grid {
+        let name = format!("or-grid-{net}");
+        openroad(
+            &work,
+            &name,
+            &format!(
+                "{read}check_power_grid -net {net} -floorplanning -dont_require_terminals\nexit\n"
+            ),
+            o,
+        )
+        .with_context(|| format!("check_power_grid on {net}"))?;
+        println!("theirs: check_power_grid on {net}: connected");
+    }
     let m_read = openroad(&work, "or-read", &format!("{read}exit\n"), o)?;
     let rpt = work.join("theirs.rpt");
     let m_check = openroad(
@@ -981,6 +1016,7 @@ pub fn route_asap7_fixture(root: &Path) -> Result<()> {
         mem_cap_gib: None,
         scope: ScopeArg::Routed,
         far: None,
+        power_grid: Vec::new(),
     };
     let work = root.join("target/bench/drc-compare/asap7-fixture");
     std::fs::create_dir_all(&work)?;
@@ -1017,6 +1053,21 @@ pub fn route_asap7_fixture(root: &Path) -> Result<()> {
         root.join("bench/reference/routed-def/asap7-routed.def"),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod gcell_tests {
+    use super::with_gcell_grid;
+
+    #[test]
+    fn a_def_without_a_gcell_grid_gets_one_over_its_die() {
+        let t = "DESIGN a ;\nDIEAREA ( 0 0 ) ( 6400 3200 ) ;\nEND DESIGN\n".to_owned();
+        let g = with_gcell_grid(t).unwrap();
+        assert!(g.contains("GCELLGRID X 0 DO 65 STEP 100 ;"), "{g}");
+        assert!(g.contains("GCELLGRID Y 0 DO 65 STEP 50 ;"), "{g}");
+        // A file with a grid stays as it is.
+        assert_eq!(with_gcell_grid(g.clone()).unwrap(), g);
+    }
 }
 
 #[cfg(test)]

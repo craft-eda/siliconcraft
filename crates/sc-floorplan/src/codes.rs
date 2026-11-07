@@ -109,6 +109,12 @@ pub const HALO_PARAM: Code = Code::error("FLP0050");
 pub const HALO_UNPLACED: Code = Code::error("FLP0051");
 /// A macro or its halo does not fit the database units where it is placed.
 pub const HALO_DBU: Code = Code::error("FLP0052");
+/// A via of the power grid connects nothing on one of its layers, or is tied to no wire.
+pub const UNCONNECTED_VIA: Code = Code::error("FLP0053");
+/// The first findings of the power grid check, by shape.
+pub const CHECK_LIST: Code = Code::note("FLP0054");
+/// A via array of the plan does not fit the wires of a crossing.
+pub const VIA_ARRAY_MISFIT: Code = Code::note("FLP0055");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -254,12 +260,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MISSING_VIA,
         summary: "crossings of the power grid have no via",
-        explanation: "A horizontal and a vertical shape of special wiring of one supply net on different layers overlap, no blockage covers the stack, and some pair of adjacent routing layers between them has no via of the net inside the overlap. The message gives the number of such crossings and the first ones. Severity: error.",
+        explanation: "A horizontal and a vertical shape of special wiring of one supply net on different layers overlap, the plan connects the two layers (a plan without connections connects every pair), no blockage covers the stack, and some pair of adjacent routing layers between them has no via of the net inside the overlap. The message gives the number of such crossings and the first ones. Severity: error.",
     },
     CodeInfo {
         code: FLOATING,
         summary: "shapes of the power grid are floating",
-        explanation: "The special wiring of a supply net is not one connected piece: shapes that touch on a layer and vias that land on them join; every piece but the largest is floating. The message gives the number of floating shapes per net and the first ones. Severity: error.",
+        explanation: "The wires of a supply net are not one connected piece: wires that touch on a layer and vias whose metal touches them join; every piece but the largest is floating. Only wires are counted; a via without a connection is `FLP0053`. The message gives the number of floating shapes per net and the first ones. Severity: error.",
     },
     CodeInfo {
         code: STALE,
@@ -355,5 +361,20 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_DIE,
         summary: "tracks need a die",
         explanation: "Tracks run over the die, so `floorplan.tracks` needs a design with a die: run `floorplan.init` or read a DEF with a `DIEAREA` first. Severity: error.",
+    },
+    CodeInfo {
+        code: UNCONNECTED_VIA,
+        summary: "a via of the power grid is not connected",
+        explanation: "A via of special wiring of a supply net does not connect: its metal, on its lower or upper layer, touches no wire and no other via of the net, or it and the vias it touches reach no wire at all. Pins are not wires here, so a via that lands only on a cell or macro pin counts too. The message gives the number of such vias and the first ones with the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: VIA_ARRAY_MISFIT,
+        summary: "a via array of the plan does not fit the wires of a crossing",
+        explanation: "A stack at a crossing uses a via array of the plan whose cuts, centred on the crossing, leave a wire it lands on, so the crossing gets no stack. `floorplan.pdn_check` counts such a crossing as missing. The message gives the number and the first one. Severity: note.",
+    },
+    CodeInfo {
+        code: CHECK_LIST,
+        summary: "the first findings of the power grid check, by shape",
+        explanation: "With `require` set to `report`, `floorplan.pdn_check` lists the first floating shapes, crossings without a via and unconnected vias, and counts the unconnected vias. `FLP0038` gives the other counts. Severity: note.",
     },
 ];

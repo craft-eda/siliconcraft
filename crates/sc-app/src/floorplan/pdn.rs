@@ -15,7 +15,9 @@ use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
 use sc_floorplan::pdn::build::{DefRef, build};
 use sc_floorplan::pdn::check::check;
 use sc_floorplan::pdn::data::{Axis, Supply, SupplyUse};
-use sc_floorplan::pdn::plan::{PatternParams, PatternSpec, StrategyParams, ViaRuleParams, plan};
+use sc_floorplan::pdn::plan::{
+    ConnectParams, PatternParams, PatternSpec, StrategyParams, ViaArrayParams, ViaRuleParams, plan,
+};
 use sc_floorplan::pdn::remove::{ShapeUse, remove};
 use sc_floorplan::pdn::supply::supply_nets;
 use sc_kernel::Ctx;
@@ -231,6 +233,11 @@ pub struct PatternParam {
     /// layer of the cells' rail pins.
     #[serde(default)]
     pub layer: Option<String>,
+    /// Rails: the layer of the cell pins that give the position and width of each rail, for
+    /// follow pins on a layer the cells have no pins on; not given is `layer`. Straps: not
+    /// allowed.
+    #[serde(default)]
+    pub pin_layer: Option<String>,
     /// Straps: the direction.
     #[serde(default)]
     pub direction: Option<DirectionParam>,
@@ -259,6 +266,42 @@ pub struct ViaRuleParam {
     pub top: String,
     /// A generate via rule of the library between the two.
     pub rule: String,
+}
+
+/// A pair of routing layers to connect, as `add_pdn_connect` of the reference generator does.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectParam {
+    /// The lower layer.
+    pub bottom: String,
+    /// The upper layer.
+    pub top: String,
+}
+
+/// A via given by its numbers: an array of cuts between two adjacent routing layers, centred on
+/// the crossing, for a layer pair without a generate via rule that fits. It has no default in
+/// any part.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViaArrayParam {
+    /// The name of the design via definition.
+    pub name: String,
+    /// The lower layer.
+    pub bottom: String,
+    /// The upper layer, the routing layer right above `bottom`.
+    pub top: String,
+    /// The width and height of a cut in microns.
+    pub cut_size_um: [f64; 2],
+    /// The distance between the centres of two cuts in microns, x and y.
+    pub cut_pitch_um: [f64; 2],
+    /// The number of cut rows.
+    pub rows: u32,
+    /// The number of cut columns.
+    pub cols: u32,
+    /// The x and y enclosure of the cut array by the lower layer in microns.
+    pub enclosure_bottom_um: [f64; 2],
+    /// The x and y enclosure of the cut array by the upper layer in microns.
+    pub enclosure_top_um: [f64; 2],
 }
 
 /// One strategy.
@@ -295,6 +338,15 @@ pub struct PdnPlanParams {
     /// The strategies, in build order.
     #[serde(default)]
     pub strategies: Vec<StrategyParam>,
+    /// The pairs of layers to connect. Not given: every crossing of two shapes of one net on
+    /// different layers gets a stack. Given: only these pairs, and parallel shapes of a pair
+    /// that overlap get a via along the overlap too.
+    #[serde(default)]
+    pub connects: Vec<ConnectParam>,
+    /// Vias given by their numbers; each replaces the generate via rule of its layer pair in
+    /// every stack.
+    #[serde(default)]
+    pub via_arrays: Vec<ViaArrayParam>,
 }
 
 /// The output of `floorplan.pdn_plan`.
@@ -317,7 +369,19 @@ fn missing(pattern: &str, field: &str) -> Diagnostic {
 
 fn pattern_params(p: PatternParam) -> Result<PatternParams, Diagnostic> {
     let spec = match p.kind {
-        PatternKindParam::Rails => PatternSpec::Rails { layer: p.layer },
+        PatternKindParam::Rails => PatternSpec::Rails {
+            layer: p.layer,
+            pin_layer: p.pin_layer,
+        },
+        PatternKindParam::Straps if p.pin_layer.is_some() => {
+            return Err(Diagnostic::new(
+                sc_floorplan::codes::PLAN,
+                format!(
+                    "pattern `{}`: `pin_layer` is for rails; straps have no cell pins",
+                    p.name
+                ),
+            ));
+        }
         PatternKindParam::Straps => PatternSpec::Straps {
             layer: p.layer.ok_or_else(|| missing(&p.name, "layer"))?,
             axis: match p.direction.ok_or_else(|| missing(&p.name, "direction"))? {
@@ -350,6 +414,7 @@ fn default_plan(k: &PdnKnobs) -> Result<(Vec<PatternParams>, Vec<StrategyParams>
             name: "rails".into(),
             spec: PatternSpec::Rails {
                 layer: (!rail.is_empty()).then(|| rail.clone()),
+                pin_layer: None,
             },
         },
         PatternParams {
@@ -389,6 +454,33 @@ fn default_plan(k: &PdnKnobs) -> Result<(Vec<PatternParams>, Vec<StrategyParams>
     Ok((patterns, strategies))
 }
 
+fn connect_params(given: Vec<ConnectParam>) -> Vec<ConnectParams> {
+    given
+        .into_iter()
+        .map(|c| ConnectParams {
+            bottom: c.bottom,
+            top: c.top,
+        })
+        .collect()
+}
+
+fn array_params(given: Vec<ViaArrayParam>) -> Vec<ViaArrayParams> {
+    given
+        .into_iter()
+        .map(|v| ViaArrayParams {
+            name: v.name,
+            bottom: v.bottom,
+            top: v.top,
+            cut_size_um: v.cut_size_um,
+            cut_pitch_um: v.cut_pitch_um,
+            rows: v.rows,
+            cols: v.cols,
+            enclosure_bottom_um: v.enclosure_bottom_um,
+            enclosure_top_um: v.enclosure_top_um,
+        })
+        .collect()
+}
+
 struct PdnPlanCmd;
 
 impl Command<Ctx> for PdnPlanCmd {
@@ -406,7 +498,8 @@ impl Command<Ctx> for PdnPlanCmd {
         )
         .with_description(
             "Stores the plan of the power grid: patterns (geometry only) and strategies (a pattern bound to supply nets, a region, via rules and blockages). `floorplan.pdn` builds it.\n\n\
-            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins). A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
+            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins); `pin_layer` takes the position and width from the pins on another layer, for follow pins on a layer the cells have no pins on. A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
+            `connects` lists the pairs of layers to connect. Not given, every crossing of two shapes of one net on different layers gets a stack of vias. Given, only the listed pairs do, and two parallel shapes of a listed pair that overlap get one via along the overlap. `via_arrays` gives vias by their numbers (cut size, cut pitch, rows, columns, enclosures) for a layer pair that has no generate rule that fits; such a via replaces the rule in every stack.\n\n\
             With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
         )
         .with_examples(const { &[
@@ -443,6 +536,12 @@ params = {}
         .with_plain_strings(&[
             "patterns[].name",
             "patterns[].layer",
+            "patterns[].pin_layer",
+            "connects[].bottom",
+            "connects[].top",
+            "via_arrays[].name",
+            "via_arrays[].bottom",
+            "via_arrays[].top",
             "strategies[].name",
             "strategies[].pattern",
             "strategies[].nets",
@@ -456,6 +555,8 @@ params = {}
     fn run(&self, ctx: &mut Ctx, p: PdnPlanParams) -> Result<PdnPlanOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let default_plan_used = p.patterns.is_empty() && p.strategies.is_empty();
+        let connections = connect_params(p.connects);
+        let arrays = array_params(p.via_arrays);
         let (patterns, strategies) = if default_plan_used {
             let k = PdnKnobs::from_values(&ctx.env.knobs)?;
             default_plan(&k)?
@@ -487,7 +588,7 @@ params = {}
                 .collect();
             (patterns, strategies)
         };
-        let data = plan(&snap, &patterns, &strategies)?;
+        let data = plan(&snap, &patterns, &strategies, &connections, &arrays)?;
         let mut t = ctx.db.begin();
         if let Err(e) = t.set_extension(Arc::new(data.clone())) {
             drop(t);
@@ -498,7 +599,7 @@ params = {}
             let text: Vec<String> = patterns
                 .iter()
                 .map(|p| match &p.spec {
-                    PatternSpec::Rails { layer } => format!(
+                    PatternSpec::Rails { layer, .. } => format!(
                         "{}: rails on {}",
                         p.name,
                         layer.as_deref().unwrap_or("the rail layer of the cells")
@@ -582,7 +683,7 @@ impl Command<Ctx> for PdnCmd {
         )
         .with_description(
             "Builds the strategies of the power grid plan as special wiring and commits once.\n\n\
-            Rails run along every row at the position and width of the cells' rail pins (shape `FOLLOWPIN`); straps repeat every pitch inside the region in net order (shape `STRIPE`). Where a horizontal and a vertical shape of one net on different layers cross, a via is made between each pair of adjacent routing layers between them from a generate via rule of the library, centred in the overlap, with as many cuts as fit: a stacked via. Shapes stop at routing blockages, at the blockages of the strategy and at the shapes of placed macros; a crossing with a blockage on a layer of its stack gets no via (note `FLP0037`), and so does a crossing that overlaps too little for one cut (note `FLP0042`). Straps run over the rails of their nets that cross the region edge. The segments and vias are `FIXED`. What each strategy built is recorded under its name, so `floorplan.pdn_remove` can remove it.\n\n\
+            Rails run along every row at the position and width of the cells' rail pins (shape `FOLLOWPIN`); straps repeat every pitch inside the region in net order (shape `STRIPE`). Where a horizontal and a vertical shape of one net on different layers cross, a via is made between each pair of adjacent routing layers between them, centred in the overlap: a stacked via. Each via is the via array of the plan for its layer pair, or else comes from a generate via rule of the library with as many cuts as fit. A plan with `connects` connects only those pairs, and parallel shapes of such a pair that overlap get a via along the overlap. Shapes stop at routing blockages, at the blockages of the strategy and at the shapes of placed macros; a crossing with a blockage on a layer of its stack gets no via (note `FLP0037`), so does a crossing that overlaps too little for one cut (note `FLP0042`), and so does a crossing where a via array of the plan leaves a wire it lands on (note `FLP0055`). Straps run over the rails of their nets that cross the region edge. The segments and vias are `FIXED`. What each strategy built is recorded under its name, so `floorplan.pdn_remove` can remove it.\n\n\
             `strategies` names the strategies to build; empty builds every strategy that is not built. A strategy that is unknown or built is `FLP0025`.",
         )
         .with_examples(const { &[Example::flow("Build the default sky130 grid", 
@@ -617,7 +718,7 @@ command = "floorplan.pdn"
 params = {}
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
-        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics, Fact::GlobalRouted])
@@ -635,8 +736,8 @@ params = {}
                     d.bottom,
                     d.cut,
                     d.top,
-                    Vec::new(),
-                    Some(&d.params),
+                    d.rects.clone(),
+                    d.params.as_ref(),
                 )?);
             }
             for s in &plan.segs {
@@ -731,6 +832,16 @@ pub struct PdnCheckOut {
     pub blocked_crossings: u64,
     /// Floating shapes, all nets.
     pub floating_shapes: u64,
+    /// Vias of the supply nets, checked.
+    pub vias: u64,
+    /// Of them, those that connect nothing on one of their layers.
+    pub unconnected_vias: u64,
+    /// The first floating shapes as `net layer (x, y)`.
+    pub floating: Vec<String>,
+    /// The first crossings without a via as `net (x, y) layer-layer`.
+    pub missing: Vec<String>,
+    /// The first unconnected vias as `net layer (x, y)`.
+    pub unconnected: Vec<String>,
 }
 
 struct PdnCheckCmd;
@@ -755,8 +866,8 @@ impl Command<Ctx> for PdnCheckCmd {
         )
         .with_description(
             "Checks the special wiring of the supply nets.\n\n\
-            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wiring of each net must be one piece: every piece but the largest is floating (`FLP0030`). The design rules of the shapes are the work of `route.check`.\n\n\
-            `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts and the step succeeds. It changes nothing.",
+            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). A plan with `connects` requires vias only at the crossings of those pairs. The design rules of the shapes are the work of `route.check`.\n\n\
+            `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts, one note `FLP0054` lists the first floating shapes, crossings without a via and unconnected vias, and the step succeeds. The output has the same counts and lists. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Check the default sky130 grid", 
             r#"[[step]]
@@ -795,7 +906,7 @@ command = "floorplan.pdn_check"
 params = { require = "report" }
 "#)]})
         .with_see_also(&["floorplan.pdn"])
-        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038"])
+        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
@@ -807,6 +918,10 @@ params = { require = "report" }
         metric("floorplan.pdn_check.unreached_pins", f(rep.unreached));
         metric("floorplan.pdn_check.missing_vias", f(rep.missing));
         metric("floorplan.pdn_check.floating_shapes", f(floating));
+        metric(
+            "floorplan.pdn_check.unconnected_vias",
+            f(rep.unconnected_vias),
+        );
         match p.require {
             RequireParam::Clean => {
                 for e in rep.errors() {
@@ -814,7 +929,7 @@ params = { require = "report" }
                 }
             }
             RequireParam::Report => {
-                if !rep.clean() {
+                if rep.unreached > 0 || rep.missing > 0 || floating > 0 {
                     ctx.env.emit(Diagnostic::new(
                         CHECK_REPORT,
                         format!(
@@ -822,6 +937,9 @@ params = { require = "report" }
                             rep.unreached, rep.pins, rep.missing, rep.crossings
                         ),
                     ));
+                }
+                if let Some(d) = rep.listing() {
+                    ctx.env.emit(d);
                 }
             }
         }
@@ -833,6 +951,11 @@ params = { require = "report" }
             missing_vias: rep.missing,
             blocked_crossings: rep.blocked,
             floating_shapes: floating,
+            vias: rep.vias,
+            unconnected_vias: rep.unconnected_vias,
+            floating: rep.floating_list,
+            missing: rep.missing_list,
+            unconnected: rep.unconnected_via_list,
         })
     }
 }
