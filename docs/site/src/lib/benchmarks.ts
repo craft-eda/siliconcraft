@@ -79,7 +79,23 @@ export interface Run {
   cores: number;
   load?: number;
   marks: string[];
+  /** The indexes of the flow changes (`Benchmarks.flow_changes`) that the commit contains. */
+  flow_changes: number[];
   rows: Row[];
+}
+
+/** One change of the flow (`bench/flow-changes.toml`): the rows of its stages do not compare with
+ *  the rows before it. */
+export interface FlowChange {
+  /** The subject of the commit, by which the generator finds it. */
+  subject: string;
+  /** The hash it was found at; empty when `git` was not there. */
+  commit: string;
+  date: string;
+  text: string;
+  stages: string[];
+  /** Whether the commit was found: false only when `git` was not there. */
+  known: boolean;
 }
 
 export interface Change {
@@ -102,6 +118,7 @@ export interface Target {
 export interface Benchmarks {
   git: { available: boolean; main_ref: string; note?: string };
   thresholds: { area_pct: number; cpu_pct: number; quiet_load_per_core: number };
+  flow_changes: FlowChange[];
   suites: Record<string, { targets: Record<string, Target> }>;
 }
 
@@ -377,10 +394,37 @@ export function barChart(t: Target, m: Metric): BarChart {
   };
 }
 
+/** A flow change of a stage on a target: the change and the first run of the target (an index into
+ *  `t.runs`) whose commit contains it; `undefined` when no run does yet. */
+export interface StageFlowChange {
+  change: FlowChange;
+  first?: number;
+}
+
+/** The flow changes that name `stage`, in file order, with the first run of `t` that contains each. */
+export function stageFlowChanges(stage: Stage, t: Target, changes: FlowChange[]): StageFlowChange[] {
+  return changes
+    .map((change, i) => ({ change, i }))
+    .filter(({ change }) => change.stages.includes(stage.id))
+    .map(({ change, i }) => {
+      const first = t.runs.findIndex((r) => r.flow_changes.includes(i));
+      return first < 0 ? { change } : { change, first };
+    });
+}
+
+/** The flow of each run of `t` for `stage`: how many of the stage's changes its commit contains. A
+ *  trend line joins runs of one flow only. */
+export function stageFlows(stage: Stage, t: Target, changes: FlowChange[]): number[] {
+  const mine = changes.map((c, i) => (c.stages.includes(stage.id) ? i : -1)).filter((i) => i >= 0);
+  return t.runs.map((r) => mine.filter((i) => r.flow_changes.includes(i)).length);
+}
+
 /** The data of the trend charts (`BenchTrends.tsx`): all runs of the target, the designs that any
  *  of them has, and per metric the value of each design in each run. A metric bound to a host has
- *  values from the host of the target only; `first` is the first run of a metric with a value. */
-export function trendData(t: Target, metrics: Metric[]) {
+ *  values from the host of the target only; `first` is the first run of a metric with a value.
+ *  `flows` and `changes` come from the flow changes of `stage`: the flow of each run and a marker
+ *  before the first run of each change that is not the first run of the target. */
+export function trendData(t: Target, metrics: Metric[], stage: Stage, flowChanges: FlowChange[]) {
   const runs = t.runs;
   const designs: string[] = [];
   for (const run of runs) {
@@ -412,6 +456,10 @@ export function trendData(t: Target, metrics: Metric[]) {
     notProved: designs.map((d) =>
       runs.map((run) => find(run, d)?.marks.includes("not_proved_equivalent") ?? false),
     ),
+    flows: stageFlows(stage, t, flowChanges),
+    changes: stageFlowChanges(stage, t, flowChanges)
+      .filter((c) => c.first !== undefined && c.first > 0)
+      .map((c) => ({ at: c.first!, hash: shortHash(c.change.commit), day: c.change.date, text: c.change.text })),
   };
 }
 

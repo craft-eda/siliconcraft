@@ -1,0 +1,60 @@
+# The changes of the flow after which the rows of a benchmark stage do not compare with the rows
+# before. `cargo xtask docs` reads this file (`xtask-stack/src/benchmarks.rs`); the trend charts
+# mark each change and split their lines there. A change is found by the subject of its commit in
+# the history; `commit` is an optional cache of its hash. The format is on the contributing page,
+# section "Flow changes". In date order.
+
+[[change]]
+subject = "fix(bench): corpus pnr keeps the buffers of stage C through global placement"
+commit = "361458f472b6e4bb04413358738393f4f712886e"
+date = "2026-11-07"
+text = "The buffers of stage C stay through global placement."
+stages = ["placement", "cts", "routing"]
+
+[[change]]
+subject = "fix(route): long wires go up: wire cost by layer resistance, via cost in GCell sides"
+commit = "3d988ddaa807820901dfae1ece14aee959f4db19"
+date = "2026-11-07"
+text = "Global routing costs a wire by the resistance of its layer and a via in GCell sides."
+stages = ["routing"]
+
+[[change]]
+subject = "fix(place): the trial adds its tap cells after the macros are placed"
+commit = "5d6b28e0d4d616fc4b6baeed519ca303408599c5"
+date = "2026-11-07"
+text = "The trial placement adds its tap cells after the macros are placed."
+stages = ["synth", "placement", "cts", "routing"]
+
+[[change]]
+subject = "feat(opt): repair after the clock tree, margins on the limits, levels above dp_sinks split"
+commit = "83e32526f10bb5a48e39b51ec68dbdede361aad1"
+date = "2026-11-08"
+text = "Four repair rounds after the clock tree with a 5 % margin on the limits; recovery in the first only."
+stages = ["placement", "cts", "routing"]
+
+[[change]]
+subject = "fix(timing): sink waveform through the driving point behind Rd, bench spice (#1024, #1029)"
+commit = "d3329079ebef3e47885409473b6dafa128b7aff1"
+date = "2026-11-08"
+text = "The slew at a sink behind a large driver resistance follows the driving point (checked against SPICE): the timing and design-rule numbers step."
+stages = ["synth", "placement", "cts", "routing"]
+
+[[change]]
+subject = "feat(bench): sky130 clock period per variant, recorded per row, achieved period on the pages"
+commit = "82df5c3afe36ddd169556231511ec100dd3ab427"
+date = "2026-11-08"
+text = "sky130 runs at its own clock period per variant (sky130_period_ps, v0 targets) and other clocks scale by their ratio to the main clock: the timing numbers step on sky130, and the design-period numbers on ASAP7."
+stages = ["synth", "placement", "cts", "routing"]
+
+[[change]]
+subject = "fix(cts): buffers take free sites, no placed cell moves"
+commit = "fde41393314546e98272f85d1f4c986b5ef05e67"
+date = "2026-11-08"
+text = "The clock buffers take free sites and no placed cell moves: the clock tree and wirelength numbers after it step."
+stages = ["cts", "routing"]
+
+[[change]]
+subject = "feat(bench): corpus pnr routes with route.detailed, flow-compare runs ORFS side by side"
+date = "2026-11-08"
+text = "route.detailed runs after route.global, and the routed DEF is written."
+stages = ["routing"]

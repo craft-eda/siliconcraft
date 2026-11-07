@@ -9,6 +9,19 @@
 //!
 //! The changed list of a target compares its last two runs that are clean, on main and from the
 //! host of the latest run of the target.
+//!
+//! The flow changes of `bench/flow-changes.toml` ([`FLOW_CHANGES`]) go into the output with the
+//! commit each is found at, and every run lists the changes its commit contains (`git merge-base
+//! --is-ancestor`), so a chart can mark a change and split its lines there. A change is found by
+//! the subject of its commit in the history of HEAD, because a branch is cherry-picked onto main
+//! and its hashes change; the optional `commit` of an entry is a cache that is used when it names
+//! a commit of the history with that subject. A subject that no commit has, or that several have
+//! without a `commit` that picks one, is an error, so a stale entry fails the generation instead
+//! of marking nothing. Without `git` the changes are kept with `known = false`, contained by no
+//! run, and `cargo xtask docs` prints a note.
+//!
+//! The records of `bench flow-compare` (`bench/results/flow-compare/`) are read by no page yet and
+//! are left out ([`SKIPPED_SUITES`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +34,16 @@ use crate::pulp::{pnr, results, synth, timing};
 
 /// The directory of the recorded runs, relative to the workspace root.
 pub(crate) const RESULTS_ROOT: &str = "bench/results";
+
+/// The flow changes, relative to the workspace root.
+pub(crate) const FLOW_CHANGES: &str = "bench/flow-changes.toml";
+
+/// The stages a flow change can name: the stages of the benchmark pages
+/// (`docs/site/src/lib/benchmarks.ts`, `Stage.id`).
+pub(crate) const FLOW_STAGES: [&str; 5] = ["elaborate", "synth", "placement", "cts", "routing"];
+
+/// The suites under `bench/results/` that no page reads yet.
+const SKIPPED_SUITES: [&str; 1] = ["flow-compare"];
 
 /// The ref that a recorded run must be reachable from.
 pub(crate) const MAIN_REF: &str = "origin/main";
@@ -53,7 +76,194 @@ const MARK_TIMING_FAILED: &str = "timing_failed";
 pub(crate) struct Output {
     git: GitInfo,
     thresholds: Thresholds,
+    /// The changes of the flow, in file order; a run names them by index.
+    flow_changes: Vec<FlowChange>,
     suites: BTreeMap<String, Suite>,
+}
+
+/// One entry of [`FLOW_CHANGES`], as written.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FlowChangeEntry {
+    /// The subject of the commit that made the change, as it is on main.
+    pub subject: String,
+    /// The full hash of that commit, a cache: used when the history has it with the subject.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// The day of the commit, `YYYY-MM-DD`.
+    pub date: String,
+    /// What changed, in a short sentence.
+    pub text: String,
+    /// The stages whose numbers move ([`FLOW_STAGES`]).
+    pub stages: Vec<String>,
+}
+
+/// One change of the flow, found in the history: after it, the rows of a stage do not compare
+/// with the rows before.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct FlowChange {
+    pub subject: String,
+    /// The full hash the change was found at; the cache of the entry, or empty, when `git` was
+    /// not there to find it.
+    pub commit: String,
+    pub date: String,
+    pub text: String,
+    pub stages: Vec<String>,
+    /// Whether the commit was found in the history.
+    pub known: bool,
+}
+
+/// The file of flow changes.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlowChangesFile {
+    change: Vec<FlowChangeEntry>,
+}
+
+/// Whether `s` is a full hash of 40 hex digits.
+fn full_hash(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The changes of `text` (the TOML of [`FLOW_CHANGES`]), checked: a subject, listed once, a full
+/// hash when there is a `commit`, a day, a text, known stages with none twice, days in order.
+pub(crate) fn parse_flow_changes(text: &str) -> Result<Vec<FlowChangeEntry>> {
+    let f: FlowChangesFile = toml::from_str(text).with_context(|| format!("bad {FLOW_CHANGES}"))?;
+    let mut seen = BTreeSet::new();
+    let mut last_day = String::new();
+    for (i, c) in f.change.iter().enumerate() {
+        let n = i + 1;
+        if c.subject.trim().is_empty() {
+            bail!("{FLOW_CHANGES}: change {n}: the subject is empty");
+        }
+        if !seen.insert(c.subject.clone()) {
+            bail!(
+                "{FLOW_CHANGES}: change {n}: subject `{}` is listed twice",
+                c.subject
+            );
+        }
+        if let Some(h) = &c.commit
+            && !full_hash(h)
+        {
+            bail!("{FLOW_CHANGES}: change {n}: `{h}` is not a full commit hash");
+        }
+        let b = c.date.as_bytes();
+        let day = b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b.iter()
+                .enumerate()
+                .all(|(k, x)| k == 4 || k == 7 || x.is_ascii_digit());
+        if !day {
+            bail!(
+                "{FLOW_CHANGES}: change {n}: date `{}` is not YYYY-MM-DD",
+                c.date
+            );
+        }
+        if c.date < last_day {
+            bail!(
+                "{FLOW_CHANGES}: change {n}: {} is before the change above it",
+                c.date
+            );
+        }
+        last_day.clone_from(&c.date);
+        if c.text.trim().is_empty() {
+            bail!("{FLOW_CHANGES}: change {n}: the text is empty");
+        }
+        if c.stages.is_empty() {
+            bail!("{FLOW_CHANGES}: change {n}: no stage");
+        }
+        let mut st = BTreeSet::new();
+        for x in &c.stages {
+            if !FLOW_STAGES.contains(&x.as_str()) {
+                bail!(
+                    "{FLOW_CHANGES}: change {n}: stage `{x}` is not one of {}",
+                    FLOW_STAGES.join(", ")
+                );
+            }
+            if !st.insert(x) {
+                bail!("{FLOW_CHANGES}: change {n}: stage `{x}` twice");
+            }
+        }
+    }
+    Ok(f.change)
+}
+
+/// Finds each entry in `history` (hash and subject of every commit of HEAD), or keeps it unknown
+/// when `history` is `None` (no `git`). The cached `commit` wins when the history has it with the
+/// subject; else exactly one commit must have the subject.
+///
+/// # Errors
+/// A subject that no commit of the history has, or that several have.
+pub(crate) fn resolve_flow_changes(
+    entries: Vec<FlowChangeEntry>,
+    history: Option<&[(String, String)]>,
+) -> Result<Vec<FlowChange>> {
+    let mut out = Vec::new();
+    for (i, e) in entries.into_iter().enumerate() {
+        let n = i + 1;
+        let (commit, known) = match history {
+            None => (e.commit.clone().unwrap_or_default(), false),
+            Some(h) => {
+                let cached = e
+                    .commit
+                    .as_ref()
+                    .filter(|c| h.iter().any(|(x, s)| x == *c && *s == e.subject));
+                if let Some(c) = cached {
+                    (c.clone(), true)
+                } else {
+                    let found: Vec<&String> = h
+                        .iter()
+                        .filter(|(_, s)| *s == e.subject)
+                        .map(|(x, _)| x)
+                        .collect();
+                    match found.as_slice() {
+                        [one] => ((*one).clone(), true),
+                        [] => bail!(
+                            "{FLOW_CHANGES}: change {n}: no commit in the history of HEAD has the subject `{}`; correct the subject or drop the entry",
+                            e.subject
+                        ),
+                        many => bail!(
+                            "{FLOW_CHANGES}: change {n}: {} commits have the subject `{}`; name the one meant in `commit`",
+                            many.len(),
+                            e.subject
+                        ),
+                    }
+                }
+            }
+        };
+        out.push(FlowChange {
+            subject: e.subject,
+            commit,
+            date: e.date,
+            text: e.text,
+            stages: e.stages,
+            known,
+        });
+    }
+    Ok(out)
+}
+
+/// Puts the flow changes into `out`, and on every run the indexes of the known changes that
+/// `contains(change, run)` says its commit holds.
+pub(crate) fn add_flow_changes(
+    out: &mut Output,
+    changes: Vec<FlowChange>,
+    contains: &dyn Fn(&str, &str) -> bool,
+) {
+    for suite in out.suites.values_mut() {
+        for t in suite.targets.values_mut() {
+            for r in &mut t.runs {
+                r.flow_changes = changes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.known && contains(&c.commit, &r.commit))
+                    .map(|(i, _)| i)
+                    .collect();
+            }
+        }
+    }
+    out.flow_changes = changes;
 }
 
 #[derive(Debug, Serialize)]
@@ -143,6 +353,8 @@ pub(crate) struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     load: Option<f64>,
     marks: Vec<&'static str>,
+    /// The indexes of the flow changes (`Output::flow_changes`) that the commit contains.
+    flow_changes: Vec<usize>,
     rows: Vec<Row>,
 }
 
@@ -740,6 +952,7 @@ fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
             cores: h.machine.cores,
             load: h.load.map(norm),
             marks,
+            flow_changes: Vec::new(),
             rows,
         },
     })
@@ -837,6 +1050,7 @@ pub(crate) fn build(
             cpu_pct: CPU_CHANGE_PCT,
             quiet_load_per_core: QUIET_LOAD_PER_CORE,
         },
+        flow_changes: Vec::new(),
         suites,
     })
 }
@@ -1043,9 +1257,16 @@ pub(crate) fn require_recordable(root: &Path) -> Result<()> {
 
 /// Reads `bench/results/` under `root` and returns the text of `benchmarks.json`.
 pub(crate) fn generate(root: &Path) -> Result<String> {
-    let files = read_dir(&root.join(RESULTS_ROOT))?;
+    let files: Vec<(PathBuf, String)> = read_dir(&root.join(RESULTS_ROOT))?
+        .into_iter()
+        .filter(|(rel, _)| !skipped(rel))
+        .collect();
+    let changes = parse_flow_changes(
+        &std::fs::read_to_string(root.join(FLOW_CHANGES))
+            .with_context(|| FLOW_CHANGES.to_owned())?,
+    )?;
     let note = on_main_unavailable(root);
-    let mut known: BTreeMap<String, Option<bool>> = BTreeMap::new();
+    let mut main_of: BTreeMap<String, Option<bool>> = BTreeMap::new();
     if note.is_none() {
         // A file that does not parse is reported by `build` with its name.
         let commits: BTreeSet<String> = files
@@ -1054,11 +1275,55 @@ pub(crate) fn generate(root: &Path) -> Result<String> {
             .collect();
         for c in commits {
             let r = reachable(root, &c);
-            known.insert(c, r);
+            main_of.insert(c, r);
         }
     }
-    let out = build(&files, &|c| known.get(c).copied().flatten(), note)?;
+    let mut out = build(&files, &|c| main_of.get(c).copied().flatten(), note)?;
+    let history = history_of_head(root);
+    if history.is_none() {
+        println!(
+            "note: git cannot list the history; the flow changes of {FLOW_CHANGES} mark no run"
+        );
+    }
+    let changes = resolve_flow_changes(changes, history.as_deref())?;
+    let contains = |change: &str, run: &str| {
+        // Both are full hashes: the run's from `reachable`'s check, the change's from the parser.
+        run.len() == 40
+            && run.bytes().all(|b| b.is_ascii_hexdigit())
+            && git_code(root, &["merge-base", "--is-ancestor", change, run]) == Some(0)
+    };
+    add_flow_changes(&mut out, changes, &contains);
     Ok(serde_json::to_string_pretty(&out)? + "\n")
+}
+
+/// The hash and subject of every commit of HEAD, or `None` when `git` cannot list them.
+fn history_of_head(root: &Path) -> Option<Vec<(String, String)>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "--format=%H%x1f%s", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    Some(
+        text.lines()
+            .filter_map(|l| {
+                let (h, s) = l.split_once('\u{1f}')?;
+                Some((h.to_owned(), s.to_owned()))
+            })
+            .collect(),
+    )
+}
+
+/// Whether a file under `bench/results/` is in a suite that no page reads ([`SKIPPED_SUITES`]).
+fn skipped(rel: &Path) -> bool {
+    rel.iter()
+        .next()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| SKIPPED_SUITES.contains(&s))
 }
 
 #[cfg(test)]
@@ -1106,6 +1371,190 @@ mod tests {
         commit_file(d, "b");
         let e = require_recordable(d).unwrap_err().to_string();
         assert!(e.contains("reachable from origin/main"), "{e}");
+    }
+
+    const FLOW: &str = r#"
+[[change]]
+subject = "fix(bench): keep the buffers"
+commit = "1111111111111111111111111111111111111111"
+date = "2026-11-07"
+text = "Buffers kept through global placement."
+stages = ["placement", "cts"]
+
+[[change]]
+subject = "fix(route): guide layer costs"
+date = "2026-11-08"
+text = "Guide layer costs."
+stages = ["routing"]
+"#;
+
+    fn hist(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(h, s)| ((*h).to_owned(), (*s).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_flow_changes_are_read_and_checked() {
+        let c = parse_flow_changes(FLOW).unwrap();
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].stages, ["placement", "cts"]);
+        assert_eq!(c[1].commit, None);
+        let bad = |from: &str, to: &str, want: &str| {
+            let e = format!(
+                "{:#}",
+                parse_flow_changes(&FLOW.replacen(from, to, 1)).unwrap_err()
+            );
+            assert!(e.contains(want), "{want}: {e}");
+        };
+        bad(
+            "1111111111111111111111111111111111111111",
+            "1111111",
+            "not a full commit hash",
+        );
+        bad(
+            "fix(route): guide layer costs",
+            "fix(bench): keep the buffers",
+            "is listed twice",
+        );
+        bad("fix(route): guide layer costs", " ", "the subject is empty");
+        bad("2026-11-08", "8 Nov", "is not YYYY-MM-DD");
+        bad("2026-11-08", "2026-11-06", "before the change above it");
+        bad("Guide layer costs.", " ", "the text is empty");
+        bad(r#"["routing"]"#, "[]", "no stage");
+        bad(
+            r#"["routing"]"#,
+            r#"["route"]"#,
+            "stage `route` is not one of",
+        );
+        bad(
+            r#"["routing"]"#,
+            r#"["routing", "routing"]"#,
+            "stage `routing` twice",
+        );
+        bad(
+            "stages = [\"routing\"]",
+            "stages = [\"routing\"]\nkits = [\"asap7\"]",
+            "unknown field `kits`",
+        );
+        bad(
+            "text = \"Guide layer costs.\"\n",
+            "",
+            "missing field `text`",
+        );
+        bad(
+            "subject = \"fix(route): guide layer costs\"\n",
+            "",
+            "missing field `subject`",
+        );
+    }
+
+    #[test]
+    fn a_change_is_found_by_its_subject_and_the_hash_is_a_cache() {
+        let entries = parse_flow_changes(FLOW).unwrap();
+        // After a cherry-pick the cached hash is gone; the subject finds the new one.
+        let h = hist(&[
+            ("a".repeat(40).as_str(), "fix(bench): keep the buffers"),
+            ("b".repeat(40).as_str(), "fix(route): guide layer costs"),
+        ]);
+        let c = resolve_flow_changes(entries.clone(), Some(&h)).unwrap();
+        assert_eq!(c[0].commit, "a".repeat(40));
+        assert_eq!(c[1].commit, "b".repeat(40));
+        assert!(c.iter().all(|x| x.known));
+        // A cached hash that the history has with the subject picks among equal subjects.
+        let h = hist(&[
+            ("1".repeat(40).as_str(), "fix(bench): keep the buffers"),
+            ("c".repeat(40).as_str(), "fix(bench): keep the buffers"),
+            ("b".repeat(40).as_str(), "fix(route): guide layer costs"),
+        ]);
+        let c = resolve_flow_changes(entries.clone(), Some(&h)).unwrap();
+        assert_eq!(c[0].commit, "1".repeat(40));
+        // Without the cache two commits with the subject are an error.
+        let two = hist(&[
+            ("b".repeat(40).as_str(), "fix(route): guide layer costs"),
+            ("d".repeat(40).as_str(), "fix(route): guide layer costs"),
+            ("a".repeat(40).as_str(), "fix(bench): keep the buffers"),
+        ]);
+        let e = resolve_flow_changes(entries.clone(), Some(&two)).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("change 2: 2 commits have the subject `fix(route): guide layer costs`"),
+            "{e}"
+        );
+        // A subject that no commit has fails, so a stale entry cannot mark nothing.
+        let none = hist(&[("a".repeat(40).as_str(), "fix(bench): keep the buffers")]);
+        let e = resolve_flow_changes(entries.clone(), Some(&none)).unwrap_err();
+        assert!(
+            e.to_string().contains("change 2: no commit in the history of HEAD has the subject `fix(route): guide layer costs`"),
+            "{e}"
+        );
+        // Without git every change is unknown, with the cache as its hash.
+        let c = resolve_flow_changes(entries, None).unwrap();
+        assert!(c.iter().all(|x| !x.known));
+        assert_eq!(c[0].commit, "1".repeat(40));
+        assert_eq!(c[1].commit, "");
+    }
+
+    #[test]
+    fn the_repository_file_of_flow_changes_is_valid_and_found_in_this_history() {
+        let root = crate::workspace_root();
+        let text = std::fs::read_to_string(root.join(FLOW_CHANGES)).unwrap();
+        let c = parse_flow_changes(&text).unwrap();
+        // The entries the file was seeded with stay.
+        assert!(c.len() >= 8, "{c:?}");
+        let h = history_of_head(&root).expect("git lists the history");
+        let found = resolve_flow_changes(c, Some(&h)).unwrap();
+        assert!(found.iter().all(|x| x.known && full_hash(&x.commit)));
+    }
+
+    #[test]
+    fn a_run_lists_the_known_changes_its_commit_contains() {
+        let files = [
+            synth_at("20261107T010000Z", "aaaa", false, 1.0),
+            synth_at("20261108T010000Z", "bbbb", false, 2.0),
+        ];
+        let mut out = build(&files, &|_| Some(true), None).unwrap();
+        let h = hist(&[
+            ("1".repeat(40).as_str(), "fix(bench): keep the buffers"),
+            ("2".repeat(40).as_str(), "fix(route): guide layer costs"),
+        ]);
+        let mut changes =
+            resolve_flow_changes(parse_flow_changes(FLOW).unwrap(), Some(&h)).unwrap();
+        changes.push(FlowChange {
+            subject: "unknown".to_owned(),
+            commit: "3".repeat(40),
+            date: "2026-11-09".to_owned(),
+            text: "Found by no git.".to_owned(),
+            stages: vec!["synth".to_owned()],
+            known: false,
+        });
+        // The first run holds the first change, the second both; the third change is unknown.
+        let contains = |_: &str, run: &str| run.starts_with('b') || run.starts_with('a');
+        let first = |change: &str, run: &str| {
+            change.starts_with('1') || (contains(change, run) && run.starts_with('b'))
+        };
+        add_flow_changes(&mut out, changes, &first);
+        let v = serde_json::to_value(&out).unwrap();
+        let runs = v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(runs[0]["flow_changes"], json!([0]));
+        assert_eq!(runs[1]["flow_changes"], json!([0, 1]));
+        assert_eq!(v["flow_changes"][2]["known"], json!(false));
+        assert_eq!(v["flow_changes"][0]["known"], json!(true));
+        assert_eq!(
+            v["flow_changes"][1]["subject"],
+            json!("fix(route): guide layer costs")
+        );
+        assert_eq!(v["flow_changes"][1]["stages"], json!(["routing"]));
+    }
+
+    #[test]
+    fn the_records_of_flow_compare_are_left_out() {
+        assert!(skipped(Path::new(
+            "flow-compare/flow-compare-sky130/x.json"
+        )));
+        assert!(!skipped(Path::new("corpus/pulp/sc-pnr-sky130/x.json")));
     }
 
     fn machine(host: &str) -> Value {

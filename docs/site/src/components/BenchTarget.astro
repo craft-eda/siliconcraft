@@ -19,6 +19,7 @@ import {
   reachedStage,
   shortHash,
   splitCharts,
+  stageFlowChanges,
   stampText,
   trendData,
 } from "../lib/benchmarks.ts";
@@ -57,6 +58,8 @@ function changeText(c: Change): string {
   }
 }
 const others = otherHostRuns(t);
+const flowChanges = loadBenchmarks().flow_changes;
+const stageChanges = stageFlowChanges(stage, t, flowChanges);
 const { trends, bars } = splitCharts(stage, t);
 const reached = rows.filter((r) => reachedStage(stage, r)).length;
 const failed = rows.filter((r) => r.status !== "ok");
@@ -81,7 +84,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
   {
     trends.length > 0 ? (
       <>
-        <BenchTrends data={trendData(t, trends)} client:only="react" />
+        <BenchTrends data={trendData(t, trends, stage, flowChanges)} client:only="react" />
         <noscript><p>The trend lines need JavaScript. The table has the latest values.</p></noscript>
       </>
     ) : null
@@ -175,6 +178,27 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
             </tbody>
           </table>
         </div>
+      </details>
+    ) : null
+  }
+
+  {
+    stageChanges.length > 0 ? (
+      <details class="bench-more" open>
+        <summary>Changes of the flow at this stage</summary>
+        <p>Rows before and after a change do not compare; the trend lines break there.</p>
+        <ul class="bench-flow-changes">
+          {stageChanges.map((c) => (
+            <li>
+              {c.change.commit ? <code>{shortHash(c.change.commit)}</code> : null} {c.change.date}: {c.change.text}{" "}
+              {c.first !== undefined
+                ? `First run with it: ${runText(t.runs[c.first]?.id)}.`
+                : c.change.known
+                  ? "No run of this target has it yet."
+                  : "git was not there when the data was generated, so no run is marked."}
+            </li>
+          ))}
+        </ul>
       </details>
     ) : null
   }

@@ -328,6 +328,9 @@
 .bench-line {
   fill: none;
 }
+.bench-flow-mark line {
+  stroke-width: 1.5;
+}
 .bench-keys {
   list-style: none;
   padding: 0;

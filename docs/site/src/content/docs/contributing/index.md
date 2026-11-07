@@ -62,6 +62,27 @@ cargo xtask docs serve
 
 `cargo xtask docs build` builds the static site into `docs/site/dist`.
 
+## Flow changes
+
+A change of the flow (step order, repair rounds, margins, knobs, a target such as a clock period) makes the benchmark rows of a stage stop comparing with the rows before it. The change that makes it adds an entry to `bench/flow-changes.toml`, in date order:
+
+```toml
+[[change]]
+subject = "feat(opt): repair after the clock tree, margins on the limits, levels above dp_sinks split"
+commit = "83e32526f10bb5a48e39b51ec68dbdede361aad1"
+date = "2026-11-08"
+text = "Four repair rounds after the clock tree with a 5 % margin on the limits; recovery in the first only."
+stages = ["placement", "cts", "routing"]
+```
+
+- `subject`: the subject of the commit that changes the flow, exactly as on main. It finds the commit: `cargo xtask merge` cherry-picks a branch, so its hashes change at landing and its subjects do not. An entry in the commit that makes the change names that commit's own subject.
+- `commit` (optional): the full hash of that commit, a cache. It is used when the history has it with the subject, and it picks one when several commits share the subject; a stale hash does no harm.
+- `date`: the day of the commit, `YYYY-MM-DD`; entries are in date order.
+- `text`: what changed, in one short sentence.
+- `stages`: the stages of the benchmark pages whose numbers move, from `elaborate`, `synth`, `placement`, `cts` and `routing`: the stage where the change acts and every later stage it reaches.
+
+No other field is read. `cargo xtask docs` finds every entry in the history of HEAD and fails, naming the entry, when no commit has its subject or when several have it and no `commit` picks one, so a stale entry cannot silently mark nothing. It gives every run the changes its commit contains (`git merge-base --is-ancestor`). On the page of a stage each change is a dashed line before the first run that has it, the trend lines join runs of one flow only, and the changes are listed below the table. Without `git` the changes are listed and mark no run.
+
 ## Runnable examples
 
 The commands and outputs on the pages under `guide/` are run by `cargo xtask examples`, which is part of `cargo xtask ci`. A fenced block carries marker words after its language:

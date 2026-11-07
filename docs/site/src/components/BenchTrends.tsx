@@ -10,11 +10,15 @@
 // picked in the picker is the accent, because more hues cannot be told apart. Nothing animates, so
 // reduced motion is respected by construction.
 //
+// A flow change (`bench/flow-changes.toml`) of the stage is a dashed vertical line before the first
+// run that contains it, and a line joins runs of one flow only, so rows that do not compare are not
+// joined. The page lists the changes in plain HTML too.
+//
 // Data shapes: `values[metric][design][run]` is a number, or null when the design did not produce
 // the metric in that run. The page builds it from `benchmarks.json` (`trendData` of the page).
 
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { selectionReducer, visibleRows, zoomRange, dragRange } from "../lib/bench-selection";
 
 export interface TrendRun {
@@ -41,6 +45,18 @@ export interface TrendData {
   first: Record<string, number>;
   /** `notProved[design][run]`. */
   notProved: boolean[][];
+  /** The flow of each run: a line joins runs of one flow. */
+  flows: number[];
+  /** The flow changes, each before the run `at`. */
+  changes: TrendChange[];
+}
+
+export interface TrendChange {
+  /** The first run of the target that contains the change. */
+  at: number;
+  hash: string;
+  day: string;
+  text: string;
 }
 
 const W = 760;
@@ -190,12 +206,15 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const suppressClick = useRef(false);
   const [band, setBand] = useState<[number, number] | null>(null);
   const shown = data.designs.map((_, d) => d).filter((d) => only === null || d === only);
+  // One line per design and flow: the key `c<design>f<flow>`.
+  const flowsShown = [...new Set(data.flows)].sort((a, b) => a - b);
   const rows = data.runs.map((run, i) => {
     const row: Record<string, number | boolean | null> = { x: i };
+    const f = data.flows[i] ?? 0;
     for (const d of shown) {
       const v = series[d]?.[i] ?? null;
       const marked = run.marks.length > 0;
-      row[`c${d}`] = marked ? null : v;
+      for (const g of flowsShown) row[`c${d}f${g}`] = !marked && g === f ? v : null;
       row[`m${d}`] = marked ? v : null;
       row[`p${d}`] = data.notProved[d]?.[i] ?? false;
     }
@@ -204,7 +223,9 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   // A log axis needs positive values.
   const log =
     only === null &&
-    rows.every((r) => shown.every((d) => (r[`c${d}`] ?? 1) !== 0 && (r[`m${d}`] ?? 1) !== 0));
+    rows.every((r) =>
+      shown.every((d) => flowsShown.every((g) => (r[`c${d}f${g}`] ?? 1) !== 0) && (r[`m${d}`] ?? 1) !== 0),
+    );
   const title = `${metric.label}${metric.unit ? ` (${metric.unit})` : ""}`;
   const id = useId();
   const labelId = `${id}-label`;
@@ -332,12 +353,24 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
             axisLine={false}
             className="bench-axis"
           />
-          {shown.map((d) => {
+          {data.changes
+            .filter((c) => c.at >= lo && c.at <= hi)
+            .map((c) => (
+              <ReferenceLine
+                key={`f${c.at}${c.hash}`}
+                x={c.at - 0.5}
+                className="bench-flow-mark"
+                stroke="var(--bench-context)"
+                strokeDasharray="4 3"
+                ifOverflow="hidden"
+              />
+            ))}
+          {shown.flatMap((d) => flowsShown.map((g) => {
             const picked = only === d || hot?.d === d;
             return (
               <Line
-                key={`c${d}`}
-                dataKey={`c${d}`}
+                key={`c${d}f${g}`}
+                dataKey={`c${d}f${g}`}
                 type="linear"
                 className={`bench-line bench-dd bench-d-${d}`}
                 style={{
@@ -351,7 +384,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
                 activeDot={false}
               />
             );
-          })}
+          }))}
           {shown.map((d) => (
             <Line
               key={`m${d}`}
@@ -411,7 +444,10 @@ export default function BenchTrends({ data }: { data: TrendData }) {
           ))}
         </ul>
       )}
-      <p className="bench-legend">Lines join clean runs on main. Hollow: off main or dirty. Diamond: not proved equivalent.</p>
+      <p className="bench-legend">
+        Lines join clean runs on main of one flow. Hollow: off main or dirty. Diamond: not proved equivalent.
+        {data.changes.length > 0 ? " Dashed line: a change of the flow, listed below the table." : ""}
+      </p>
       {data.metrics.map((m) => (
         <MetricChart key={`${m.key}-${only}`} data={data} metric={m} only={only} />
       ))}
