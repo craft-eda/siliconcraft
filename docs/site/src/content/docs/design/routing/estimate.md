@@ -217,15 +217,18 @@ What the estimate does not count yet: via demand on the wire capacity (CUGR's vi
 
 ## Cost
 
-The cost model is the `CostModel` trait; its first implementation has the logistic form of CUGR's resource cost [@cugr20]: one DBU of wire costs `1 + w / (1 + exp(s f))`, where `f` is the free tracks left on the layer in the GCell (capacity minus demand, in tracks). The value is an integer in 1/256 from a table over `f` in quarter tracks from -64 to 64 tracks (beyond it the end value holds), built once with `libm` so its bits do not depend on the host. A via level costs `route.estimate.via_um` of wire at an empty GCell. With no demand (the first pass) the cost still depends on the capacity: a GCell with few free tracks costs more. The constants are our own:
+The cost model is the `CostModel` trait; its first implementation has the logistic form of CUGR's resource cost [@cugr20]: one DBU of wire costs `1 + w / (1 + exp(s f))`, where `f` is the free tracks left on the layer in the GCell (capacity minus demand, in tracks). The value is an integer in 1/256 from a table over `f` in quarter tracks from -64 to 64 tracks (beyond it the end value holds), built once with `libm` so its bits do not depend on the host. A via level costs `route.estimate.via_gcells` GCell sides of wire at an empty GCell, and wire on a layer costs more with its resistance (`route.estimate.layer_r_weight`, see [layers](/design/routing/global-routing/#the-layers-of-a-wire)). With no demand (the first pass) the cost still depends on the capacity: a GCell with few free tracks costs more. The constants are our own:
 
 | Knob | Default | Source |
 |---|---|---|
 | `route.estimate.congestion_weight` (`w`) | 4 | proposed; the sweep below does not separate it |
 | `route.estimate.slope` (`s`, per track) | 1 | proposed; 0.25 lowers the correlation on two placements |
-| `route.estimate.via_um` | 3 um | proposed; the sweep below does not separate it |
+| `route.estimate.via_gcells` | 0.435 GCell sides (3 um at 6.9 um, 0.25 um at 0.57 um) | proposed; see [layers](/design/routing/global-routing/#the-layers-of-a-wire) |
+| `route.estimate.layer_r_weight` | 0.8 | proposed; see [layers](/design/routing/global-routing/#the-layers-of-a-wire) |
 | `route.estimate.z` | on | the rip-up pass needs a third choice per tree edge |
 | `route.estimate.coarsen` | 1 | the coarsening experiment |
+
+The tables on this page are at `layer_r_weight = 0` with a via of 3 um; [layers](/design/routing/global-routing/#the-layers-of-a-wire) has the measurements of the defaults.
 
 Pins sit on the lowest routing layer of the library (`li1` on sky130), with the note `RTE0007`: the pin layer of each master pin is not read. The stack from there to the first wire is in the cost and in the via count. On sky130 hd the cell pins are on `li1`, and OpenROAD connects them there too (a pin below the lowest routing layer keeps its layer, and its stack up to `met1` is in its via count), so the rule moves no wire; the I/O pins of the DEF on `met2` get one or two vias too many and no length.
 
@@ -313,7 +316,7 @@ Length between GCell centres per layer (`met1`, `met2`, `met3`, `met4`, `met5`; 
 | ORFS without repair | 141 153, 138 690, 3 988, 6 583, 0 (3.6 %) | 142 402, 143 009, 2 139, 2 305, 0 (1.5 %) | 141 050, 157 486, 738, 1 863, 0 (0.9 %) |
 | ORFS with repair | 144 900, 144 113, 5 720, 10 040, 0 (5.2 %) | 147 653, 151 269, 3 036, 2 739, 0 (1.9 %) | 146 515, 164 979, 821, 1 925, 0 (0.9 %) |
 
-The column without layer adjustment is the harness's OpenROAD script with `set_global_routing_layer_adjustment met1-met5 0` after the platform setup (reported totals 575 218, 468 275 and 486 967 um). OpenROAD's layer assignment costs a GCell step 1 and a via level 3 (2 at the ends of an edge) and takes a layer only where its edge between two GCells has capacity left [@openroad-grt-code], so it leaves `met1` and `met2` only where they are full; the 0.2 derating fills them earlier and doubles the share above `met2` on our flow. Without it OpenROAD keeps 93 % on `met1` and `met2` on our flow and 98 % on the reference placements; we keep 94 % and 99 %. Our cost knobs move little: `route.estimate.via_um = 0.5` gives 7.4 % above `met2` on our flow, `congestion_weight = 16` 7.2 %.
+The column without layer adjustment is the harness's OpenROAD script with `set_global_routing_layer_adjustment met1-met5 0` after the platform setup (reported totals 575 218, 468 275 and 486 967 um). OpenROAD's layer assignment costs a GCell step 1 and a via level 3 (2 at the ends of an edge) and takes a layer only where its edge between two GCells has capacity left [@openroad-grt-code], so it leaves `met1` and `met2` only where they are full; the 0.2 derating fills them earlier and doubles the share above `met2` on our flow. Without it OpenROAD keeps 93 % on `met1` and `met2` on our flow and 98 % on the reference placements; we keep 94 % and 99 %. Our cost knobs move little: `route.estimate.via_gcells = 0.072` (0.5 um) gives 7.4 % above `met2` on our flow, `congestion_weight = 16` 7.2 %.
 
 Capacity per layer in um, OpenROAD's resource before derating (its edge tracks times the GCell side, from its routing resources report on the DEF alone) and ours (free track length):
 
@@ -328,13 +331,13 @@ The power straps on `met4` and `met5` take as much capacity on both sides (withi
 
 ### Knob sweep
 
-The same three placements, `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` with one knob changed, rank correlation and hotspot share against the OpenROAD maps above:
+The same three placements, `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` with one knob changed from `layer_r_weight = 0`, rank correlation and hotspot share against the OpenROAD maps above:
 
 | Setting | Our flow | ORFS without repair | ORFS with repair |
 |---|---|---|---|
 | defaults | 0.817, 0.388 | 0.705, 0.350 | 0.729, 0.404 |
-| `via_um = 1` | 0.817, 0.385 | 0.706, 0.354 | 0.728, 0.415 |
-| `via_um = 0.5` | 0.818, 0.378 | 0.704, 0.354 | 0.730, 0.415 |
+| `via_gcells = 0.145` | 0.817, 0.385 | 0.706, 0.354 | 0.728, 0.415 |
+| `via_gcells = 0.072` | 0.818, 0.378 | 0.704, 0.354 | 0.730, 0.415 |
 | `congestion_weight = 16` | 0.819, 0.378 | 0.704, 0.358 | 0.728, 0.415 |
 | `z = false` | 0.823, 0.392 | 0.704, 0.350 | 0.730, 0.412 |
 | `slope = 0.25` | 0.823, 0.399 | 0.669, 0.350 | 0.691, 0.373 |

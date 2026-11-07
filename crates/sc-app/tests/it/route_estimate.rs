@@ -217,3 +217,43 @@ fn the_net_file_lists_every_routed_net_and_sums_to_the_totals() {
     assert_eq!(get("route.estimate.runs"), out["runs"].as_f64().unwrap());
     assert_eq!(get("route.estimate.run_wirelength_um"), run);
 }
+
+#[test]
+fn the_weight_of_a_layer_moves_wire_up_and_a_dear_via_keeps_it_low() {
+    let layer_wire = |weight: f64, via: f64| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = placed(dir.path());
+        ctx.env.knobs.insert(
+            "route.estimate.layer_r_weight".into(),
+            KnobValue::Float(weight),
+        );
+        ctx.env
+            .knobs
+            .insert("route.estimate.via_gcells".into(), KnobValue::Float(via));
+        let out = estimate(
+            &mut ctx,
+            json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+        )
+        .unwrap();
+        let (diags, _) = ctx.env.events.take_sorted();
+        assert!(
+            !diags.iter().any(|d| d.2.code().as_str() == "RTE0033"),
+            "the library has every resistance: {diags:?}"
+        );
+        out["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["wirelength_um"].as_f64().unwrap())
+            .collect::<Vec<f64>>()
+    };
+    let upper = |v: &[f64]| v[2..].iter().sum::<f64>();
+    let flat = layer_wire(0.0, 0.1);
+    let weighted = layer_wire(50.0, 0.1);
+    assert_eq!(upper(&flat), 0.0, "{flat:?}");
+    assert!(upper(&weighted) > 100.0, "{weighted:?}");
+    assert!(weighted[0] < flat[0], "{weighted:?} {flat:?}");
+    // A via that costs more than the wire saves keeps the same wire low.
+    let dear = layer_wire(50.0, 100.0);
+    assert_eq!(upper(&dear), 0.0, "{dear:?}");
+}

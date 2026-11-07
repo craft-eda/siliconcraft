@@ -88,6 +88,33 @@ fn the_pin_stack_decides_the_layer_of_a_straight_edge() {
 }
 
 #[test]
+fn a_long_wire_pays_for_the_stack_to_a_cheaper_layer_and_a_short_one_does_not() {
+    // Layers 0 H, 1 V, 2 H. Wire costs half more on layer 0 than on layer 2, so moving a straight
+    // edge up saves half its length and costs two stacks of two vias of 10: it pays above 80 DBU.
+    let g = grid(4, 1, 3, &[]);
+    let cost = flat_cost(10).with_layer_extra(vec![128, 64, 0]);
+    let c = ctx(&g, &cost, -1, false);
+    // 60 DBU of wire stays low: 1.5 * 60 + 2 vias.
+    let short = Owned::new(&g, vec![pt(50, 50), pt(110, 50)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &short);
+    assert_eq!(recs, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
+    assert_eq!(total, 384 * 60 + 256 * 2 * 10);
+    assert_eq!(route_cost(&c, &short.tree(), &recs), total);
+    // 80 DBU is the tie, which goes to the lowest layer.
+    let tie = Owned::new(&g, vec![pt(50, 50), pt(130, 50)], vec![[0, 1]], 2);
+    assert_eq!(route(&c, &tie).1, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
+    // 100 DBU goes up: 100 of plain wire and 6 vias.
+    let long = Owned::new(&g, vec![pt(50, 50), pt(150, 50)], vec![[0, 1]], 2);
+    let (total, recs) = route(&c, &long);
+    assert_eq!(recs, vec![rec(STRAIGHT, [2, 2, 2], 0)]);
+    assert_eq!(total, 256 * 100 + 256 * 6 * 10);
+    // Without the term the same wire stays low.
+    let plain = flat_cost(10);
+    let c = ctx(&g, &plain, -1, false);
+    assert_eq!(route(&c, &long).1, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
+}
+
+#[test]
 fn a_local_edge_has_no_demand_and_its_wire_on_the_lowest_layers() {
     let g = grid(2, 2, 2, &[]);
     let cost = flat_cost(10);
@@ -307,7 +334,11 @@ fn the_program_finds_the_least_cost_of_every_pattern_and_layer() {
             let t = usize::try_from(rng.below(16)).unwrap();
             d.add(l, t, i64::try_from(rng.below(1500)).unwrap());
         }
-        let cost = LogisticCost::new(4.0, 1.0, rng.below(60));
+        let cost = LogisticCost::new(4.0, 1.0, rng.below(60)).with_layer_extra(
+            (0..g.layers())
+                .map(|_| u32::try_from(rng.below(128)).unwrap())
+                .collect(),
+        );
         let mut c = ctx(
             &g,
             &cost,

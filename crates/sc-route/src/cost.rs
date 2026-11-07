@@ -11,7 +11,15 @@
 //! Probabilistic Resource Model", DAC 2020, doi 10.1109/DAC18072.2020.9218646): the cost of a
 //! wire rises smoothly as its `GCell` runs out of free tracks, `1 + w / (1 + exp(s f))` per
 //! unit of length. Its constants `w`, `s` and the via cost are our own (knobs
-//! `route.estimate.congestion_weight`, `slope` and `via_um`), not the paper's.
+//! `route.estimate.congestion_weight`, `slope` and `via_gcells`), not the paper's.
+//!
+//! A term per layer, the same for every `GCell`, adds what a length of wire costs for its
+//! resistance (knob `route.estimate.layer_r_weight`). It takes the layer resistance of the timing
+//! cost of a segment in layer assignment (D. Liu, B. Yu, S. Chowdhury, D. Z. Pan, "Incremental
+//! Layer Assignment for Critical Path Timing", DAC 2016, doi 10.1145/2897937.2898033, Eqn. (2))
+//! and leaves out the capacitance: the cost is for every net, not for critical ones, and it is
+//! what makes a long wire pay for the via stack to an upper layer. Without it every layer costs
+//! the same per length, so the lowest layers win until they are full.
 
 /// The unit of a multiplier: 256 is a cost of 1 per DBU of wire.
 pub const UNIT: u32 = 256;
@@ -55,6 +63,8 @@ pub struct LogisticCost {
     /// The multiplier per quarter track of free tracks, from `-SPAN` to `SPAN` tracks.
     table: Vec<u32>,
     via: u64,
+    /// What one DBU of wire costs more on each layer, in 1/[`UNIT`]; empty for none.
+    layer_extra: Vec<u32>,
 }
 
 impl LogisticCost {
@@ -85,7 +95,24 @@ impl LogisticCost {
         LogisticCost {
             table,
             via: via_dbu.saturating_mul(u64::from(UNIT)),
+            layer_extra: Vec::new(),
         }
+    }
+
+    /// The cost with `extra` in 1/[`UNIT`] per DBU of wire on each layer. The term depends on the
+    /// layer only, so the start costs still depend on the capacity alone.
+    #[must_use]
+    pub fn with_layer_extra(mut self, extra: Vec<u32>) -> LogisticCost {
+        self.layer_extra = extra;
+        self
+    }
+
+    fn extra(&self, layer: usize) -> u32 {
+        self.layer_extra.get(layer).copied().unwrap_or(0)
+    }
+
+    fn max_extra(&self) -> u32 {
+        self.layer_extra.iter().copied().max().unwrap_or(0)
     }
 
     /// The multiplier at `free` free tracks in 1/256 track.
@@ -100,10 +127,11 @@ impl LogisticCost {
 }
 
 impl CostModel for LogisticCost {
-    fn wire_unit(&self, _layer: usize, tracks: u32, along: i64, demand: u32, _history: u32) -> u32 {
+    fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, _history: u32) -> u32 {
         // Demand in 1/256 track: DBU of wire over the length of the GCell along the tracks.
         let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
         self.multiplier(i64::from(tracks) - used)
+            .saturating_add(self.extra(layer))
     }
 
     fn via(&self) -> u64 {
@@ -111,12 +139,17 @@ impl CostModel for LogisticCost {
     }
 
     fn max_step(&self, along: i64) -> u64 {
-        let top = self.table.iter().copied().max().unwrap_or(UNIT);
+        let top = self.max_unit();
         (u64::from(top) * along.max(0).unsigned_abs()).max(self.via)
     }
 
     fn max_unit(&self) -> u32 {
-        self.table.iter().copied().max().unwrap_or(UNIT)
+        self.table
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(UNIT)
+            .saturating_add(self.max_extra())
     }
 }
 
@@ -240,6 +273,23 @@ mod tests {
         assert_eq!(c.wire_unit(0, 4 << 8, 100, 400, 0), 3 * UNIT);
         assert_eq!(c.via(), 7 * u64::from(UNIT));
         assert_eq!(c.max_step(100), 5 * u64::from(UNIT) * 100);
+    }
+
+    #[test]
+    fn the_term_of_a_layer_adds_to_the_unit_and_to_the_bounds() {
+        let c = LogisticCost::new(4.0, 1.0, 7).with_layer_extra(vec![100, 0]);
+        // Free tracks far above: 1 + the term of the layer; a layer beyond the list has none.
+        assert_eq!(c.wire_unit(0, 100 << 8, 100, 0, 0), UNIT + 100);
+        assert_eq!(c.wire_unit(1, 100 << 8, 100, 0, 0), UNIT);
+        assert_eq!(c.wire_unit(2, 100 << 8, 100, 0, 0), UNIT);
+        // No free track: 1 + 4 / 2 + the term.
+        assert_eq!(c.wire_unit(0, 4 << 8, 100, 400, 0), 3 * UNIT + 100);
+        // The largest step and multiplier hold it, so the ring of the queue is large enough.
+        assert_eq!(c.max_unit(), 5 * UNIT + 100);
+        assert_eq!(c.max_step(100), u64::from(5 * UNIT + 100) * 100);
+        // The negotiated cost keeps it in its base.
+        let n = NegotiatedCost::new(c, 0.0);
+        assert_eq!(n.wire_unit(0, 100 << 8, 100, 0, 0), UNIT + 100);
     }
 
     #[test]

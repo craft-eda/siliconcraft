@@ -72,6 +72,18 @@ pub const FORMATS: &[Format] = &[
         edition: "",
     },
     Format {
+        name: "Route guides",
+        table: sc_io::guides::CONSTRUCTS,
+        inventory: sc_io::guides::INVENTORY,
+        page: "guides.md",
+        title: "Route guides coverage",
+        source: "sc_io::guides::CONSTRUCTS",
+        versions: sc_io::guides::VERSIONS,
+        writes: &[],
+        reference: "S. Mantik et al., ISPD 2018 Initial Detailed Routing Contest and Benchmarks, section 2.3.1.",
+        edition: "",
+    },
+    Format {
         name: "DEF",
         table: sc_io::def::CONSTRUCTS,
         inventory: sc_io::def::INVENTORY,

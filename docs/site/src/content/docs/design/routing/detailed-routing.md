@@ -128,7 +128,7 @@ Small windows lose most to their edges. Revisit when: negotiation and shifted wi
 | `serial_link.default` ASAP7 | reference | 1702 (4901) | 105 s | 981 s | 2537 MB | |
 | | `route.detailed` | 38784 | 11 s | 46 s | 1193 MB | 0 |
 
-The target, at most the violations of the first iteration of the reference, is not met: 2.7 times on sky130, 12 and 23 times on ASAP7. On sky130 the violations are shorts and spacing. On ASAP7 they are end-of-line keep-out, corner spacing and `LEF58` end of line at wire ends, which the search does not see. Minimum area is down to 5, 133 and 76. The opens are the check of `route.detailed` on the shapes, not an external tool. The DEF is byte-identical at 1, 8 and 16 threads on all three.
+The table is at `route.estimate.layer_r_weight = 0` with a via of 3 um. With the [default layers](/design/routing/global-routing/#the-layers-of-a-wire) `ibex.minimal` has 128300 on sky130 and 50459 on ASAP7, and the reference on our guides 52263 and 2651. The target, at most the violations of the first iteration of the reference, is not met: 2.7 times on sky130, 12 and 23 times on ASAP7 in the table, 2.5 and 19 times on the same guides with the defaults. On sky130 the violations are shorts and spacing. On ASAP7 they are end-of-line keep-out, corner spacing and `LEF58` end of line at wire ends, which the search does not see. Minimum area is down to 5, 133 and 76. The opens are the check of `route.detailed` on the shapes, not an external tool. The DEF is byte-identical at 1, 8 and 16 threads on all three.
 
 Parallel work of the `route` phases, ours only, 16 threads on the same host:
 

@@ -285,7 +285,7 @@ impl Command<Ctx> for RouteEstimateCmd {
         .with_outputs(&["map_out", "nets_out"])
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
-            "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_um` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
+            "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_gcells` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
             The first pass routes every net against the capacity alone. The nets that cross a GCell whose demand on a layer is then above its free track length are routed again, in order of their box size, against the demand of all the others, with Z shapes as well when `route.estimate.z` is on. Pins are taken on the lowest routing layer of the library (note `RTE0007`).\n\n\
             The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between GCell centres, a piece two tree edges of a net share counted once), `route.estimate.runs` (the straight runs on the grid, split where a via meets the layer), `route.estimate.run_wirelength_um` (the length between GCell centres plus one GCell side per run, the length a global router reports when it counts half a GCell at both ends of every run), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`.\n\n\
             `map_out` writes every GCell to a tab-separated file and `nets_out` every net with its lengths, runs and vias. The result is the same at any thread count. It changes no design state.",
@@ -418,14 +418,19 @@ pub(super) fn prepare(
         cap = cap.coarsen(factor, factor);
     }
     let grid = RouteGrid::new(cap)?;
-    let via_dbu = (knobs.via_um * f64::from(dbu)).round_ties_even();
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a knob of at most 10000 um"
-    )]
-    let via_dbu = via_dbu.max(0.0) as u64;
-    let base = LogisticCost::new(knobs.congestion_weight, knobs.slope, via_dbu);
+    let via_dbu = via_cost_dbu(knobs.via_gcells, p.tile_um, knobs.coarsen, dbu);
+    let (extra, no_r) = layer_extra(all, &layers, knobs.layer_r_weight);
+    if !no_r.is_empty() {
+        ctx.env.emit(Diagnostic::new(
+            sc_route::codes::LAYER_NO_R,
+            format!(
+                "the routing layers {} have no resistance, so wire costs the same on every layer",
+                no_r.join(", ")
+            ),
+        ));
+    }
+    let base =
+        LogisticCost::new(knobs.congestion_weight, knobs.slope, via_dbu).with_layer_extra(extra);
     let (gk, mk) = full.unwrap_or_default();
     let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), via_dbu);
     let router = PatternRouter::new(RouterParts {
@@ -447,6 +452,55 @@ pub(super) fn prepare(
         layers,
         dbu,
     })
+}
+
+/// The cost of one via level in DBU of wire: `via_gcells` sides of the `GCell` of the grid routed.
+fn via_cost_dbu(via_gcells: f64, tile_um: f64, coarsen: i64, dbu_per_um: u32) -> u64 {
+    #[allow(clippy::cast_precision_loss, reason = "a small factor")]
+    let side_um = tile_um * coarsen as f64;
+    let v = (via_gcells * side_um * f64::from(dbu_per_um)).round_ties_even();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a knob of at most 10000 GCell sides"
+    )]
+    let v = v.max(0.0) as u64;
+    v
+}
+
+/// What one DBU of wire costs more on each routing layer, `weight * R / Rmax` in `1/256`, and the
+/// layers without a resistance. With such a layer, or with weight 0, the term is off.
+fn layer_extra(
+    all: &[sc_db::library::model::Layer],
+    layers: &[sc_grid::layers::RoutingLayer],
+    weight: f64,
+) -> (Vec<u32>, Vec<String>) {
+    if weight <= 0.0 {
+        return (Vec::new(), Vec::new());
+    }
+    let no_r: Vec<String> = layers
+        .iter()
+        .filter(|l| !all[l.id.index()].r_kohm_per_um.is_some_and(|r| r > 0.0))
+        .map(|l| format!("`{}`", l.name))
+        .collect();
+    if !no_r.is_empty() {
+        return (Vec::new(), no_r);
+    }
+    let r: Vec<f64> = layers
+        .iter()
+        .map(|l| all[l.id.index()].r_kohm_per_um.unwrap_or(0.0))
+        .collect();
+    let top = r.iter().copied().fold(0.0, f64::max);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small positive cost, below the range of the knob times 256"
+    )]
+    let extra = r
+        .iter()
+        .map(|v| (weight * v / top * f64::from(sc_route::cost::UNIT)).round_ties_even() as u32)
+        .collect();
+    (extra, Vec::new())
 }
 
 /// The output of a routed `prep` and its metrics under `prefix` (`route.estimate` or
@@ -581,4 +635,86 @@ pub(super) fn summarize(
         peak_utilisation_tile: PeakTile::of(g, s.peak_utilisation_tile, dbu),
         top: top_out(&s.top),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_core::geom::Point;
+    use sc_core::id::LayerId;
+    use sc_db::library::model::{Layer, LayerKind};
+    use sc_grid::capacity::TrackLayer;
+    use sc_grid::layers::RoutingLayer;
+
+    use super::{layer_extra, via_cost_dbu};
+
+    fn layer(name: &str, r: Option<f64>) -> Layer {
+        Layer {
+            name: name.to_owned(),
+            kind: LayerKind::Routing,
+            direction: None,
+            pitch: Point { x: 1, y: 1 },
+            offset: Point { x: 0, y: 0 },
+            width: 1,
+            r_kohm_per_um: r,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }
+    }
+
+    fn routing(all: &[Layer]) -> Vec<RoutingLayer> {
+        all.iter()
+            .enumerate()
+            .map(|(k, l)| RoutingLayer {
+                id: LayerId::new(u32::try_from(k).unwrap_or(0)),
+                name: l.name.clone(),
+                tracks: TrackLayer {
+                    horizontal: k % 2 == 0,
+                    patterns: Vec::new(),
+                    bloat: 0,
+                },
+                from_pitch: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_term_of_a_layer_follows_its_resistance() {
+        let all = [
+            layer("a", Some(0.8)),
+            layer("b", Some(0.2)),
+            layer("c", Some(0.05)),
+        ];
+        // 0.5 * R / 0.8 in 1/256.
+        assert_eq!(
+            layer_extra(&all, &routing(&all), 0.5),
+            (vec![128, 32, 8], Vec::new())
+        );
+        // Weight 0 is off, with no note.
+        assert_eq!(
+            layer_extra(&all, &routing(&all), 0.0),
+            (Vec::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_layer_without_a_resistance_turns_the_term_off_and_is_named() {
+        let all = [
+            layer("a", Some(0.8)),
+            layer("b", None),
+            layer("c", Some(0.0)),
+        ];
+        assert_eq!(
+            layer_extra(&all, &routing(&all), 0.5),
+            (Vec::new(), vec!["`b`".to_owned(), "`c`".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_via_cost_scales_with_the_grid() {
+        assert_eq!(via_cost_dbu(0.435, 6.9, 1, 1000), 3002);
+        assert_eq!(via_cost_dbu(0.435, 0.57, 1, 1000), 248);
+        // Coarsening doubles the side.
+        assert_eq!(via_cost_dbu(0.435, 6.9, 2, 1000), 6003);
+        assert_eq!(via_cost_dbu(0.0, 6.9, 1, 1000), 0);
+    }
 }

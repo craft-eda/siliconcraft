@@ -1,4 +1,4 @@
-//! Readers and writers for external formats: shared helpers and the Liberty, LEF, Verilog, SDC, Bookshelf and DEF formats and a SPEF writer.
+//! Readers and writers for external formats: shared helpers and the Liberty, LEF, Verilog, SDC, Bookshelf, DEF and route guide formats and a SPEF writer.
 
 pub mod bookshelf;
 pub mod codes;
@@ -8,6 +8,7 @@ pub mod def;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod glob;
+pub mod guides;
 pub mod lef;
 pub mod lefdef;
 pub mod liberty;

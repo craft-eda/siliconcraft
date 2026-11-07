@@ -589,10 +589,13 @@ pub(crate) struct PlatformLayers {
     pub(crate) min: String,
     pub(crate) min_clock: String,
     pub(crate) max: String,
+    /// `ROUTING_LAYER_ADJUSTMENT`, which `fastroute.tcl` of some platforms reads.
+    pub(crate) adjustment: Option<String>,
 }
 
-/// `MIN_ROUTING_LAYER`, `MIN_CLK_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of a platform
-/// `config.mk` (`export NAME ?= value` or `export NAME = value`).
+/// `MIN_ROUTING_LAYER`, `MIN_CLK_ROUTING_LAYER`, `MAX_ROUTING_LAYER` and, when it is set,
+/// `ROUTING_LAYER_ADJUSTMENT` of a platform `config.mk` (`export NAME ?= value` or
+/// `export NAME = value`).
 pub(crate) fn platform_layers(config_mk: &str) -> Result<PlatformLayers> {
     let get = |name: &str| -> Result<String> {
         config_mk
@@ -610,6 +613,7 @@ pub(crate) fn platform_layers(config_mk: &str) -> Result<PlatformLayers> {
         min: get("MIN_ROUTING_LAYER")?,
         min_clock: get("MIN_CLK_ROUTING_LAYER")?,
         max: get("MAX_ROUTING_LAYER")?,
+        adjustment: get("ROUTING_LAYER_ADJUSTMENT").ok(),
     })
 }
 
@@ -633,8 +637,12 @@ pub(crate) struct OpenroadRoute {
 pub(crate) fn route_script(r: &OpenroadRoute) -> String {
     let p = r.platform.display();
     let l = &r.layers;
+    let adjustment = l.adjustment.as_ref().map_or(String::new(), |a| {
+        format!("set ::env(ROUTING_LAYER_ADJUSTMENT) {a}\n")
+    });
     format!(
         "if {{[llength [[ord::get_db_block] getTrackGrids]] == 0}} {{ source {{{p}/make_tracks.tcl}} }}\n\
+         {adjustment}\
          set ::env(MIN_ROUTING_LAYER) {min}\n\
          set ::env(MIN_CLK_ROUTING_LAYER) {clk}\n\
          set ::env(MAX_ROUTING_LAYER) {max}\n\
@@ -2896,9 +2904,12 @@ dont_use = []
             PlatformLayers {
                 min: "met1".into(),
                 min_clock: "met3".into(),
-                max: "met5".into()
+                max: "met5".into(),
+                adjustment: None,
             }
         );
+        let adjusted = platform_layers(&format!("{mk}export ROUTING_LAYER_ADJUSTMENT ?= 0.25\n"));
+        assert_eq!(adjusted.unwrap().adjustment.as_deref(), Some("0.25"));
         let e = platform_layers("export MIN_ROUTING_LAYER ?= met1\n")
             .unwrap_err()
             .to_string();
@@ -2920,6 +2931,7 @@ dont_use = []
                 min: "met1".into(),
                 min_clock: "met3".into(),
                 max: "met5".into(),
+                adjustment: None,
             },
             out: "/w/or.tsv".into(),
             wire: "/w/wire.txt".into(),

@@ -1,5 +1,5 @@
 //! The routing commands: `route.check`, `route.detailed`, `route.estimate`, `route.global`,
-//! `route.pin_access` and `io.write_guides`, and the `groute` extension.
+//! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
 use crate::registry::Registry;
 
@@ -10,6 +10,7 @@ mod global;
 pub(crate) mod groute;
 mod guides;
 mod pin_access;
+mod read_guides;
 
 /// Adds the routing commands and their knobs to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
@@ -23,4 +24,5 @@ pub(crate) fn add_all(reg: &mut Registry) {
     global::add(reg);
     guides::add(reg);
     pin_access::add(reg);
+    read_guides::add(reg);
 }

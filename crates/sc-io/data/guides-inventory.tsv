@@ -1,0 +1,12 @@
+# Route guide inventory: the constructs of the guide file of the ISPD 2018 detailed routing contest, one per line, tab separated.
+# name: the name of a line form; the format has no keywords.
+# context: `file`, the only context (sc_io::guides::CONSTRUCTS).
+# version: `ISPD2018`, or `extra` for a row the table keeps on purpose.
+# reference: S. Mantik, G. Posser, W.-K. Chow, Y. Ding, W.-H. Liu, "ISPD 2018 Initial Detailed Routing Contest and Benchmarks", ISPD 2018, doi 10.1145/3177540.3177562, section 2.3.1 (a guide file in which every net has a list of rectangles).
+# note: a remark about the entry.
+name	context	version	reference	note
+net_name	file	ISPD2018	section 2.3.1: every net of the guide file	one word on a line of its own, as the DEF names the net
+open_paren	file	ISPD2018	section 2.3.1: the list of rectangles of a net	a line `(`
+rectangle	file	ISPD2018	section 2.3.1: a rectangle of the list	a line `x1 y1 x2 y2 layer`, in database units, lower-left corner first
+close_paren	file	ISPD2018	section 2.3.1: the end of the list	a line `)`
+blank_line	file	extra	guide files of detailed routers carry blank lines between nets, the paper does not list them	skipped, no diagnostic

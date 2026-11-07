@@ -7,10 +7,10 @@ sc_api::knobs! {
         /// edge, FastRoute's pattern set) as well as L shapes. The first pass routes L shapes
         /// only. Proposed: the design page compares both.
         z: bool = true, any, proposed, experimental, semantic;
-        /// The cost of one via level, as the length of wire in um that costs the same at an
-        /// empty GCell. Proposed: our own value, chosen on the serial_link comparison of the
-        /// design page.
-        via_um: f64 = 3.0, range(0.0, 10000.0), proposed, experimental, semantic;
+        /// The cost of one via level, as the length of wire that costs the same at an empty
+        /// GCell, in GCell sides, so it scales with the grid of the kit. Proposed: our own value,
+        /// see the global routing page.
+        via_gcells: f64 = 0.435, range(0.0, 10000.0), proposed, experimental, semantic;
         /// The weight `w` of the congestion term: one DBU of wire costs `1 + w / (1 +
         /// exp(s * f))` in a GCell with `f` free tracks left on the layer, the logistic form
         /// of CUGR's resource cost. Proposed: our own value, see the design page.
@@ -18,6 +18,13 @@ sc_api::knobs! {
         /// The slope `s` of the congestion term, per free track. Proposed: our own value,
         /// see the design page.
         slope: f64 = 1.0, range(0.0, 64.0), proposed, experimental, semantic;
+        /// The weight of the resistance of a layer in the cost of its wire: one DBU of wire on a
+        /// layer costs `w * R / Rmax` more, with `R` the resistance per length of the layer and
+        /// `Rmax` the largest of the routing layers. It sends long wires to the upper layers,
+        /// where a via stack pays for itself. 0 turns it off. A routing layer without a resistance
+        /// turns it off too, with the note `RTE0033`. Proposed: our own value, see the global
+        /// routing page.
+        layer_r_weight: f64 = 0.8, range(0.0, 1000.0), proposed, experimental, semantic;
         /// Merges every `coarsen` columns and rows of GCells into one before routing, so the
         /// estimate runs on a coarser grid of the same design. 1 routes on the grid as given.
         /// Proposed: the coarsening experiment sets it.

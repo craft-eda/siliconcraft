@@ -433,8 +433,30 @@ pub const SPF0005: Code = Code::error("SPF0005");
 /// A value outside the range the SPEF writer writes.
 pub const SPF0006: Code = Code::error("SPF0006");
 
+/// A line of a route guide file that fits no form of the format.
+pub const GDE0001: Code = Code::error("GDE0001");
+/// A rectangle of a route guide file with bad corners.
+pub const GDE0002: Code = Code::error("GDE0002");
+/// A net with two guides in one route guide file.
+pub const GDE0003: Code = Code::error("GDE0003");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: GDE0001,
+        summary: "route guide syntax error",
+        explanation: "A line of a route guide file fits no form of the format: a net name alone on a line, `(`, `x1 y1 x2 y2 layer`, `)`. Or the file ends inside a net. The location is the line. Severity: error.",
+    },
+    CodeInfo {
+        code: GDE0002,
+        summary: "route guide rectangle with bad corners",
+        explanation: "A rectangle of a route guide file has a coordinate beyond 32 bits, or its second corner is not above and to the right of the first. The location is the line. Severity: error.",
+    },
+    CodeInfo {
+        code: GDE0003,
+        summary: "net with two route guides",
+        explanation: "A net name appears twice in a route guide file, so the file does not say which guide it has. The message names the net. Severity: error.",
+    },
     CodeInfo {
         code: BKS0001,
         summary: "Bookshelf syntax error",
@@ -1839,6 +1861,7 @@ mod tests {
             let s = c.code.as_str();
             assert!(
                 s.starts_with("BKS")
+                    || s.starts_with("GDE")
                     || s.starts_with("IO")
                     || s.starts_with("LEF")
                     || s.starts_with("LIB")
@@ -1851,6 +1874,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 201);
+        assert_eq!(CODES.len(), 204);
     }
 }

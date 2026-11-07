@@ -319,7 +319,11 @@ fn the_maze_finds_the_least_cost_of_dijkstra_on_random_costs() {
             }
         }
         let cost = NegotiatedCost::new(
-            LogisticCost::new(4.0, 1.0, 10 + rng.below(80)),
+            LogisticCost::new(4.0, 1.0, 10 + rng.below(80)).with_layer_extra(
+                (0..g.layers())
+                    .map(|_| u32::try_from(rng.below(u64::from(UNIT))).unwrap())
+                    .collect(),
+            ),
             0.5 + f64::from(case % 4),
         );
         let c = ctx(&g, &cost, &demand, &history);

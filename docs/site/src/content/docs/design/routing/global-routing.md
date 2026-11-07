@@ -70,6 +70,74 @@ A pattern-routed net is stored in the same form: its pattern legs between GCell 
 
 Layer choice is one implementation of a `LayerAssign` stage trait. A second implementation runs on stored `groute` after rip-up and reroute: a timing-driven incremental pass that moves wires of critical nets to lower-resistance layers under congestion and detour limits, as TILA [@tila15]. It is off by default until measured. The same trait lets a 2D route plus separate layer assignment ([@cola08]) run as a comparison, on a 2D view of the grid. The criticality provider has a `refresh` that the router calls between rip-up phases and before the post-pass, so slack computed on current global routes replaces the pre-route estimate.
 
+## The layers of a wire
+
+**Decision: wire on a layer costs more with its resistance, and a via costs GCell sides.** One DBU of wire on a layer costs `route.estimate.layer_r_weight` (`w`, 0.8) times `R / Rmax` more, with `R` the resistance per length of the layer and `Rmax` the largest of the routing layers; a via level costs `route.estimate.via_gcells` (0.435) GCell sides of wire. A wire pays for a via stack to a cheaper layer once it is long enough, so long nets go up and short nets stay low. The term depends on the layer only, so the first pass still depends on the capacity alone and the incremental replay stays exact. The resistance is the layer resistance of the timing cost of a segment in layer assignment [@cpla16, Eqn. (2)], for every net and without the capacitance. The weight is our own value. A routing layer without a resistance turns the term off, with the note `RTE0033`.
+
+**What was wrong.** CUGR's cost [@cugr20, Eqn. (4)] has no term per layer: on an empty GCell every layer costs its length, and ours followed it. On our runs the logistic term stays at 1 until a GCell is nearly full: at the 14 free tracks of a mean `met1` GCell it adds 3e-6. The start costs read no demand either. So only the via stacks speak, and they say stay low; a net leaves the lowest layers only when a rip-up finds a GCell full, whatever its length. Capacity is not the cause: over the same GCells our mean free tracks and the capacity the reference global router reports agree within 6 % on `met1` to `met5` on sky130 and within 1 % on `M3` to `M7` on ASAP7 (`M2`: 11.1 against 14.7), and our `met1` is 27 % full on Ibex. The derating of the reference shows in its usage, not in that capacity. The via cost is not the cause: at a via cost of 0 the long nets stay as low (table). A via cost in microns was a second fault: 3 um is 0.43 GCell sides on sky130 and 5.3 on ASAP7, where it took the wire to +10 % against the reference and 15 iterations.
+
+`ibex.minimal`, same placement. Wire by guide file between `GCell` centres, in mm, per net by the half perimeter of its box; share is the wire of the class above the two lowest routing layers, stacks to pins left out.
+
+| Guides, sky130 | `met1` | `met2` | `met3` | `met4` | `met5` | Share at 1-4, 5-16, 17-48, 49+ `GCell`s | Cells on two adjacent layers |
+|---|---|---|---|---|---|---|---|
+| `w = 0`, via 3 um | 269.4 | 254.3 | 31.7 | 33.6 | 0.1 | 0.11, 0.19, 0.08, 0.06 | 45314 |
+| `w = 0`, via 0 | 245.6 | 250.0 | 73.8 | 64.5 | 1.6 | 0.26, 0.37, 0.13, 0.09 | 76077 |
+| `w = 0.4` | 182.7 | 203.8 | 115.6 | 80.8 | 0.3 | 0.02, 0.23, 0.44, 0.71 | 45966 |
+| `w = 0.8` | 150.5 | 179.1 | 145.9 | 105.2 | 4.9 | 0.05, 0.31, 0.56, 0.85 | 53408 |
+| Reference global router | 209.1 | 217.4 | 104.5 | 66.0 | 6.2 | 0.01, 0.23, 0.34, 0.58 | 46033 |
+
+| Guides, ASAP7 | `M2` | `M3` | `M4` | `M5` | `M6` | `M7` | Share at 1-4, 5-16, 17-48, 49+ | Cells on two adjacent layers |
+|---|---|---|---|---|---|---|---|---|
+| `w = 0`, via 3 um | 19.3 | 44.5 | 18.2 | 1.3 | 0.0 | 0.0 | 0.19, 0.23, 0.22, 0.26 | 66389 |
+| `w = 0.8` | 10.6 | 15.2 | 15.8 | 11.0 | 12.4 | 11.8 | 0.19, 0.60, 0.73, 0.85 | 93313 |
+| Reference global router | 27.9 | 28.3 | 8.8 | 7.9 | 0.1 | 0.8 | 0.18, 0.14, 0.30, 0.39 | 48700 |
+
+The guides decide detailed routing by a wide margin; the checker of the reference counts the first pass of each router on each guide file (`cargo xtask bench route-detailed` for the routers, `io.read_guides` and `grt::read_guides` for the guides, reference at commit `6556255d`, 16 threads, load average 40 to 160):
+
+| Guides | `route.detailed` sky130 | Reference, first iteration, sky130 | `route.detailed` ASAP7 | Reference, first iteration, ASAP7 |
+|---|---|---|---|---|
+| `w = 0`, via 3 um | 145271 | 92246 | 72063 | 7376 |
+| Reference global router | 122800 | 52891 | 61726 | 5882 |
+| `w = 0.8` | 128300 | 52263 | 50459 | 2651 |
+
+On sky130 the term takes the first iteration of the reference on our guides from 92246 to 52263, level with its own guides; on ASAP7 from 7376 to 2651, below them. `route.detailed` gains 12 % and 30 %, and its gap to the reference is then its own: 2.5 and 19 times on the same guides. On ASAP7 the reference still fills `M2` and `M3`, and our guides put much more wire up, which helps both routers on this design.
+
+**Sweep of `w`** by `sc-drc` on the first pass of `route.detailed`, wire and vias stored by the pass:
+
+| `w`, sky130 at via 3 um | Violations | Wire mm | Vias |
+|---|---|---|---|
+| 0 | 140965 | 708.3 | 230945 |
+| 0.1 | 134830 | 703.3 | 227390 |
+| 0.2 | 132617 | 705.3 | 225741 |
+| 0.4 | 127673 | 704.6 | 223273 |
+| 0.8 | 123840 | 705.1 | 222906 |
+| 1.6 | 119882 | 703.0 | 224022 |
+| 3.2 | 116247 | 703.0 | 226267 |
+
+| `w`, ASAP7 at via 0.25 um | Violations | Wire mm | Vias |
+|---|---|---|---|
+| 0 | 64811 | 82.0 | 205548 |
+| 0.4 | 53099 | 81.4 | 201090 |
+| 0.8 | 49615 | 82.1 | 203786 |
+| 1.6 | 49450 | 83.2 | 208704 |
+
+Violations fall on with `w`, but `w = 1.6` puts more vias into the guides than the reference has on sky130 (67369 cells against 46033), so 0.8 is the default: on ASAP7 it holds nearly all of the gain.
+
+**What it costs against the reference global router** (`bench route-eval`, table below). Wire stays below it on sky130 and within 1 % on ASAP7, overflow stays 0, and the routing takes fewer iterations. The via count rises: on sky130 from 17 % below the reference to 11 % below, on ASAP7 from 13 % below to 7 % above. Those low via counts came from wire left on the lowest layers.
+
+| Design | Wire between centres, ours / reference | Vias, ours / reference | Iterations | Time ms |
+|---|---|---|---|---|
+| `ibex.minimal` sky130 | 576 426 / 596 505 (-3.4 %) | 118 469 / 133 352 | 3 | 907 |
+| same, `w = 0`, via 3 um | 577 233 / 596 505 | 110 329 / 133 352 | 5 | 669 |
+| `ibex.minimal` ASAP7 | 74 140 / 73 486 (+0.9 %) | 162 389 / 151 697 | 3 | 1 631 |
+| same, `w = 0`, via 3 um | 80 834 / 73 486 (+10.0 %) | 132 178 / 151 697 | 15 | 12 569 |
+
+On `cvfpu.full` sky130 at 16 threads (our side only, load average 40 to 120), overflow rises and the rest falls: 1 460.6 um in 437 pairs against 1 168.6 um in 367, the global route 47.6 s against 89.6 s, violations by `sc-drc` 3 288 808 against 3 656 847, wire 11 350 mm against 11 473 mm, vias 3 704 756 against 3 794 429. The guides and the routed DEF of both Ibex designs are the same at 1 and 16 threads by SHA-256.
+
+**Literature.** CUGR [@cugr20] routes in 3D with a program over layers, and its cost has no term per layer. The layer assignment of NCTU-GR [@nctugr12] and FastRoute 4.0 [@fastroute4-09] are known here by their abstracts only: they run after a 2D route and aim at vias and congestion, so their objective is not stated. Among the papers read, none has a term per layer against length for all nets; the timing form above is the nearest. A second implementation is a target per layer: a price per layer from the fill of the layers. It needs the demand of all nets, so the first pass would no longer be a function of the capacity alone.
+
+Revisit when: a design routes clean with fewer vias at a smaller `w`; overflow on the macro designs gets worse (cva6 is not measured with the term); a pin-access reserve or via demand on the wire capacity is built, which may move the same wire; or the rip-up of `route.detailed` is built, since the sweep above measures its first pass.
+
 ## Cost model
 
 Costs come from the `CostModel` trait, which returns integer multipliers per DBU of wire from the capacity, the demand and the history of a GCell on a layer, and a via cost; it reports the largest step (`max_step`) and the largest multiplier (`max_unit`). Two implementations exist: `LogisticCost`, CUGR's logistic resource cost [@cugr20] of the estimate, and `NegotiatedCost` of rip-up and reroute.
@@ -80,7 +148,7 @@ Costs come from the `CostModel` trait, which returns integer multipliers per DBU
 - `h` is the history of the GCell on the layer, which grows after every iteration by `route.global.history_step` times its overflow in tracks and never falls (capped at 4096 times the empty cost);
 - `p = 1 + present * o`, where `o` is the overuse in tracks the GCell would have with one more track of wire, and `present` is `route.global.present_start` times `route.global.present_growth` to the power of the iteration less one.
 
-All terms are exact integers (1/256 per DBU, 1/256 track); the product is held at 2^16 times the empty cost and the maze counts the steps held there (metric `route.global.saturated`, 0 on every run below). A via costs `route.estimate.via_um` of empty wire. The constants have no published source for our resource model: 0.5, 1.5 and 1 are our own (`proposed`); the runs below are their evidence. NTHU-Route 2.0's history cost [@nthuroute2-10] is the alternative implementation. Per-layer shaping of the base cost is not built. Revisit when: the cost schedule comparison on ISPD 2008 and ISPD 2018 favours another implementation, or a sweep of the three constants on the pinned designs gives less wire at equal overflow.
+All terms are exact integers (1/256 per DBU, 1/256 track); the product is held at 2^16 times the empty cost and the maze counts the steps held there (metric `route.global.saturated`, 0 on every run below). A via costs `route.estimate.via_gcells` GCell sides of empty wire. The constants have no published source for our resource model: 0.5, 1.5 and 1 are our own (`proposed`); the runs below are their evidence. NTHU-Route 2.0's history cost [@nthuroute2-10] is the alternative implementation. The base holds the term per layer above. Revisit when: the cost schedule comparison on ISPD 2008 and ISPD 2018 favours another implementation, or a sweep of the three constants on the pinned designs gives less wire at equal overflow.
 
 ## The maze
 
@@ -95,7 +163,7 @@ Nets that cross an overflowed GCell and layer are ripped up and rerouted by 3D A
 
 **Decision: an own A* with a bucket queue, not a graph crate.** Evidence: the grid is implicit and costs are small integers. Checked on crates.io on 2026-11-06: `bucket_queue` 2.0.0 was last released in 2018 and is generic over a `Vec` of queues, with no ring; `pathfinding` 4.16.0 (already in the workspace) hashes visited states and allocates per search; `petgraph` needs an explicit graph, which costs gigabytes for 160 million edges; `radix-heap` is unmaintained; `priority-queue` fails the licence check. The queue is about 80 lines. Revisit when: measurement shows the queue limits speed.
 
-**Stop and best state.** The iterations stop when no overflow is left, after `route.global.patience` (5) iterations in a row without a better state, when the least overflow so far fell by less than `route.global.stall_fraction` (0.03) of itself over the last `route.global.patience` iterations, or at `route.global.iterations` (30); overflow left is the warning `RTE0009`. The best state seen is kept: a copy of the demand and of the maze routes whenever an iteration improves on it, restored at the end. "Best" is the lexicographic order of total overflow, largest overflow of one GCell and layer, then demand plus `route.estimate.via_um` times the vias. The order and the constants are our own, with no published numbers; divergence detection beyond the patience is not built.
+**Stop and best state.** The iterations stop when no overflow is left, after `route.global.patience` (5) iterations in a row without a better state, when the least overflow so far fell by less than `route.global.stall_fraction` (0.03) of itself over the last `route.global.patience` iterations, or at `route.global.iterations` (30); overflow left is the warning `RTE0009`. The best state seen is kept: a copy of the demand and of the maze routes whenever an iteration improves on it, restored at the end. "Best" is the lexicographic order of total overflow, largest overflow of one GCell and layer, then demand plus the via cost times the vias. The order and the constants are our own, with no published numbers; divergence detection beyond the patience is not built.
 
 ## Determinism and the scheduler
 
@@ -154,7 +222,7 @@ The threshold and the guard have no published source and are measured. Revisit w
 
 ## Guides
 
-`io.write_guides` writes the stored route in the ISPD 2018 guide format [@ispd18dr], which detailed routers read: per routed net with two or more pins its name as the DEF writer writes it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in DBU, and `)`. A net's guides are the GCells each of its wires runs through on the wire's layer, the GCell of each via on both of its layers and the GCell of each pin on the lowest routing layer, sorted by layer and corner without repeats. The writer does not read its output back; a hand test fixes the text. Not built: CUGR's guide patching (pin regions, long single-layer runs, overflowed GCells get neighbours) [@cugr20], the `GuideSource` with a stored override, and a guide reader (the reader of a format needs its inventory and construct table).
+`io.write_guides` writes the stored route in the ISPD 2018 guide format [@ispd18dr], which detailed routers read: per routed net with two or more pins its name as the DEF writer writes it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in DBU, and `)`. A net's guides are the GCells each of its wires runs through on the wire's layer, the GCell of each via on both of its layers and the GCell of each pin on the lowest routing layer, sorted by layer and corner without repeats. The writer does not read its output back; a hand test fixes the text. `io.read_guides` reads the same format and stores it as the global route, on the grid of its required `tile_um`, because the format does not state a grid; a rectangle that does not cover whole `GCell`s is `RTE0032`, rectangles below `min_layer` (the stack to a pin, which pin access makes itself) are the note `RTE0031`. The [route guides coverage](/coverage/guides/) page lists its constructs. Not built: CUGR's guide patching (pin regions, long single-layer runs, overflowed GCells get neighbours) [@cugr20] and the `GuideSource` with a stored override.
 
 ## Clock-first routing
 
@@ -189,7 +257,7 @@ At 16 threads on design S: the estimate is O(P log P) for topologies plus O(E L^
 
 ### Against OpenROAD's global router
 
-`cargo xtask bench route-eval` (`nix develop .#ref`) runs our `route.global` and OpenROAD's `global_route` on the same placed DEF, each under `measure` twice: reading its inputs only, and reading and routing, so the routing memory is the difference of the two peaks. Our side: `lib.load`, `io.read_placed_def`, `route.global` (GCells of 6.9 um, pins on `li1`, default knobs) and `io.write_guides`. OpenROAD's side: the platform LEF and Liberty files, the DEF, the SDC, then the platform setup [@orfs-sky130hd-fastroute] and `global_route -allow_congestion`. Wire length is between GCell centres and in OpenROAD's reported form (one GCell side added per straight run; see [the estimate](/design/routing/estimate/#wirelength-against-openroad)); rho is the per-net rank correlation of the length between GCell centres. Vias: ours count every via level, the stacks from the pin layer included; OpenROAD's are its final via count. Overflow is in tracks summed over GCells and layers (ours: demand over the GCell side less the free tracks). Times are the wall time of the routing step (`live.jsonl`) and of `global_route` in the script; memory is the peak of the routing run less the reading run. 8 threads, load average 17 to 58 on a 28-core host. All placements are our flow on sky130.
+`cargo xtask bench route-eval` (`nix develop .#ref`) runs our `route.global` and OpenROAD's `global_route` on the same placed DEF, each under `measure` twice: reading its inputs only, and reading and routing, so the routing memory is the difference of the two peaks. Our side: `lib.load`, `io.read_placed_def`, `route.global` (GCells of 6.9 um, pins on `li1`, default knobs) and `io.write_guides`. OpenROAD's side: the platform LEF and Liberty files, the DEF, the SDC, then the platform setup [@orfs-sky130hd-fastroute] and `global_route -allow_congestion`. Wire length is between GCell centres and in OpenROAD's reported form (one GCell side added per straight run; see [the estimate](/design/routing/estimate/#wirelength-against-openroad)); rho is the per-net rank correlation of the length between GCell centres. Vias: ours count every via level, the stacks from the pin layer included; OpenROAD's are its final via count. Overflow is in tracks summed over GCells and layers (ours: demand over the GCell side less the free tracks). Times are the wall time of the routing step (`live.jsonl`) and of `global_route` in the script; memory is the peak of the routing run less the reading run. 8 threads, load average 17 to 58 on a 28-core host. All placements are our flow on sky130. The table below is at `route.estimate.layer_r_weight = 0` with a via of 3 um; the [layers](#the-layers-of-a-wire) section has the defaults.
 
 On `met1` to `met5` OpenROAD derates every layer by its platform adjustment (20 to 49 % of the tracks) and we do not, so the capacities differ. The congested Ibex cases route the same placement on fewer layers with OpenROAD's adjustment set to 0 (`--max-layer`, `--layer-adjustment 0`), so both routers see the full tracks. cva6 has 18 memory macros (`--macros`); OpenROAD does not finish its 50 default congestion iterations within two hours, so it runs 5 (`--openroad-iterations 5`).
 

@@ -2137,6 +2137,13 @@ pages = "1643-1656"
 year = 2008
 doi = "10.1109/TCAD.2008.927733"
 
+[cpla16]
+authors = ["Derong Liu", "Bei Yu", "Salim Chowdhury", "David Z. Pan"]
+title = "Incremental Layer Assignment for Critical Path Timing"
+venue = "DAC 2016"
+year = 2016
+doi = "10.1145/2897937.2898033"
+
 [tila15]
 authors = ["Bei Yu", "Derong Liu", "Salim Chowdhury", "David Z. Pan"]
 title = "TILA: Timing-Driven Incremental Layer Assignment"

@@ -52,6 +52,13 @@ const FORMATS: &[Format] = &[
         versions: sc_io::def::VERSIONS,
     },
     Format {
+        name: "Route guides",
+        table: sc_io::guides::CONSTRUCTS,
+        inventory: sc_io::guides::INVENTORY,
+        min_entries: 5,
+        versions: sc_io::guides::VERSIONS,
+    },
+    Format {
         name: "SDC",
         table: sc_io::sdc::CONSTRUCTS,
         inventory: sc_io::sdc::INVENTORY,

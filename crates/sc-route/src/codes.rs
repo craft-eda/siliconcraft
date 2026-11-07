@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -53,9 +53,65 @@ pub const OPEN_NETS: Code = Code::warning("RTE0023");
 pub const NO_TRACKS: Code = Code::error("RTE0024");
 /// The design already has regular wiring.
 pub const WIRED_ALREADY: Code = Code::error("RTE0025");
+/// A route guide names a net the design does not have.
+pub const GUIDE_NET_UNKNOWN: Code = Code::error("RTE0026");
+/// A route guide names a layer that is not a routing layer of the range.
+pub const GUIDE_LAYER_UNKNOWN: Code = Code::error("RTE0027");
+/// A route guide rectangle lies outside the die.
+pub const GUIDE_OUTSIDE_DIE: Code = Code::error("RTE0028");
+/// Nets with two or more connections have no route guide.
+pub const GUIDE_NET_MISSING: Code = Code::warning("RTE0029");
+/// Single `GCell`s of a route guide file that join nothing.
+pub const GUIDE_CELLS_DROPPED: Code = Code::note("RTE0030");
+/// Rectangles of a route guide file on routing layers below the lowest layer of the route.
+pub const GUIDE_BELOW_MIN: Code = Code::note("RTE0031");
+/// A route guide rectangle does not cover whole `GCell`s of the grid given.
+pub const GUIDE_OFF_GRID: Code = Code::error("RTE0032");
+/// A routing layer has no resistance, so the cost of the wire of a layer is off.
+pub const LAYER_NO_R: Code = Code::note("RTE0033");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: GUIDE_NET_UNKNOWN,
+        summary: "route guide of an unknown net",
+        explanation: "A net name of a route guide file is not a net of the design, as the DEF writer writes the name. The message names the net. The guides belong to another design or another version of it. Severity: error.",
+    },
+    CodeInfo {
+        code: GUIDE_LAYER_UNKNOWN,
+        summary: "route guide on an unknown layer",
+        explanation: "A rectangle of a route guide file names a layer that is neither a routing layer from `min_layer` to `max_layer` nor a routing layer below `min_layer`. The message names the net and the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: GUIDE_OUTSIDE_DIE,
+        summary: "route guide outside the die",
+        explanation: "A rectangle of a route guide file reaches outside the die of the design. The message names the net and gives the rectangle. Severity: error.",
+    },
+    CodeInfo {
+        code: GUIDE_CELLS_DROPPED,
+        summary: "route guide cells left out",
+        explanation: "A rectangle of a route guide file covers one GCell, the net has that GCell on neither neighbouring layer and the layer is not the lowest, so the cell joins nothing and is left out. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: GUIDE_BELOW_MIN,
+        summary: "route guide rectangles below the route",
+        explanation: "Rectangles of a route guide file lie on routing layers below `min_layer`. They are the stack down to a pin, which the pin access of detailed routing makes itself, so they are skipped. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: LAYER_NO_R,
+        summary: "no resistance for the cost of a layer",
+        explanation: "`route.estimate.layer_r_weight` is above 0 and a routing layer has no resistance in the library, so wire costs the same on every layer and the lowest layers win until they are full. The message names the layers. Give the resistance in the LEF or with the `layer_rc` parameter of `lib.build`. Severity: note.",
+    },
+    CodeInfo {
+        code: GUIDE_OFF_GRID,
+        summary: "route guide rectangle off the grid",
+        explanation: "A corner of a rectangle of a route guide file is not a corner of the GCell grid of `tile_um`, so the rectangle does not cover whole GCells. The file was written on another grid: give its GCell side. The message names the net and gives the rectangle. Severity: error.",
+    },
+    CodeInfo {
+        code: GUIDE_NET_MISSING,
+        summary: "nets without a route guide",
+        explanation: "Nets with two or more connections have no guide in the route guide file, so detailed routing has nothing to follow for them and leaves them open. The message gives the count and the first names. Severity: warning.",
+    },
     CodeInfo {
         code: GRID_TOO_LARGE,
         summary: "GCell grid too large for the router",
