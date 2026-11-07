@@ -25,6 +25,7 @@ mod query_steps;
 mod route_check;
 mod route_estimate;
 mod route_global;
+mod route_pin_access;
 mod rtl_library_cell;
 mod runner;
 mod synth_check;

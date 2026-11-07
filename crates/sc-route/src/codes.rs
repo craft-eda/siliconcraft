@@ -1,5 +1,6 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
-//! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute.
+//! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
+//! `RTE0012` to `RTE0019` pin access.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -23,6 +24,23 @@ pub const OVERFLOW_LEFT: Code = Code::warning("RTE0009");
 pub const MAZE_TOO_LARGE: Code = Code::note("RTE0010");
 /// The negotiation schedule of rip-up and reroute.
 pub const SCHEDULE: Code = Code::note("RTE0011");
+
+/// A pin with a net has no access point.
+pub const NO_ACCESS: Code = Code::error("RTE0012");
+/// A pin without a net has no access point.
+pub const NO_ACCESS_UNCONNECTED: Code = Code::note("RTE0013");
+/// Two chosen access points break a rule together.
+pub const ACCESS_CONFLICT: Code = Code::warning("RTE0014");
+/// An access data file cannot be read or written.
+pub const ACCESS_FILE: Code = Code::error("RTE0015");
+/// A chosen access point is blocked by a fixed shape while the pin has another one.
+pub const ACCESS_BLOCKED: Code = Code::warning("RTE0016");
+/// A master has no access pattern without a violation.
+pub const NO_CLEAN_PATTERN: Code = Code::warning("RTE0017");
+/// Master pins with off-track access points only.
+pub const OFF_TRACK_ONLY: Code = Code::note("RTE0018");
+/// Rules of the technology the rule checks of pin access do not cover.
+pub const RULES_NOT_CHECKED: Code = Code::note("RTE0019");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -75,6 +93,46 @@ pub const CODES: &[CodeInfo] = &[
         code: SCHEDULE,
         summary: "the negotiation schedule of global routing",
         explanation: "Rip-up and reroute prices wire by the negotiated congestion cost of PathFinder: base plus history, times the present factor. The message gives the values in use: the iteration bound, the patience, the present factor of the first iteration and its growth, the history step, the box margin and its growth and the node bound of a search. They are our own proposed values (`route.global.*`, `route.maze.max_nodes`). Severity: note.",
+    },
+    CodeInfo {
+        code: NO_ACCESS,
+        summary: "pin without an access point",
+        explanation: "A pin that has a net has no access point the detailed router could end on: no via or planar stub fits at any coordinate of the pin, or every point is blocked by a fixed shape or a neighbour at this instance. The message names the pin, the instance, the master and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_ACCESS_UNCONNECTED,
+        summary: "unconnected pin without an access point",
+        explanation: "A pin without a net has no access point. The router does not need one until the pin gets a net. The message names the pin, the instance, the master and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: ACCESS_CONFLICT,
+        summary: "chosen access points conflict",
+        explanation: "The selection left two chosen access points of different pins that break a rule when both have their vias: no choice without a conflict exists, or the program over patterns of `route.pin_access.selection` could not see the pair. The message names both pins. Severity: warning.",
+    },
+    CodeInfo {
+        code: ACCESS_FILE,
+        summary: "access data file not readable",
+        explanation: "An access data file of `route.pin_access` could not be written or read: a format other than the one this build writes, a malformed body or an index out of range. The message says which. Severity: error.",
+    },
+    CodeInfo {
+        code: ACCESS_BLOCKED,
+        summary: "chosen access point blocked",
+        explanation: "The chosen access point of a pin is blocked by a fixed shape near this instance, or by the fixed metal of a neighbour, while the pin has another point: the patterns of the instance offered no other choice. The message names the pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_CLEAN_PATTERN,
+        summary: "no clean access pattern",
+        explanation: "The access pattern program found no pattern of a master, in an orientation and track offset, whose vias together break no rule; the instances use the pattern with the least violation found. The message names the master. Severity: warning.",
+    },
+    CodeInfo {
+        code: OFF_TRACK_ONLY,
+        summary: "pins with off-track access points only",
+        explanation: "Some master pins have only access points off the tracks in some orientation and offset, so the detailed router needs extra grid nodes for them. The message gives the count and the first pin; the report file of `route.pin_access` has the point types of each. Severity: note.",
+    },
+    CodeInfo {
+        code: RULES_NOT_CHECKED,
+        summary: "rules not checked by pin access",
+        explanation: "The technology has rules on the layers up to the top routing layer that the rule checks of pin access do not cover, so a point can break them. The message lists them. Severity: note.",
     },
 ];
 

@@ -5,7 +5,7 @@ description: Pin access, track assignment, the sparse graph, windows, the rule c
 
 ## Decision
 
-Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker is built; the rest of this page is the design the code follows.
+Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker and pin access are built; the rest of this page is the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -29,16 +29,42 @@ flowchart TD
 
 ## Pin access
 
-Following PAO [@pao20]:
+`route.pin_access` is a query in `sc_route::access`. It follows PAO [@pao20] and FastPass [@fastpass24]:
 
-1. **Unique instances.** Instances with the same master, orientation and offset against the track grids share one analysis.
-2. **Access points per pin.** Candidate coordinates on the pin's layer from on-track, half-track, shape-centre and enclosed-boundary positions, in that order of preference. A point is kept if a via (default vias of the layer pair, then generated vias) or a planar exit fits with no rule violation against the cell's own shapes. Off-track points are allowed and the router adds them as extra grid nodes.
-3. **Pattern selection.** For a cluster of abutting instances in a row, one access point per pin is chosen by DP over the row, so that neighbouring vias do not conflict.
-4. **Reports.** A pin with no access point is an error naming the pin, master and layer. A pin with points only from a lower preference class is a note.
+1. **Unique instances.** Instances with the same master, orientation and offset to the tracks the analysis reads share one analysis [@pao20, p. 1]. We add to the signature the fixed shapes of the design (special wiring, routing blockages) that span the window of an instance, clipped to it, because a via must clear a rail and most instances of a row see the same one. A fixed shape that ends inside the window (a via of a power stack) does not split a unique instance and is checked per instance in step 4.
+2. **Access points per pin.** For each pair of coordinate types in order of cost, all points of that pair on the maximal rectangles of the pin are tried. Across the preferred direction: on-track, half-track, shape centre, enclosure boundary. Along it: on-track, half-track, shape centre, with the tracks of the layer above so an on-track via lands on both layers [@pao20, p. 2]. A shape centre is skipped when the span touches two tracks. A point is valid when a via, or a planar stub on a layer of the routing range, breaks no rule against the shapes of the frame. The search ends after the first pair at which the pin has `route.pin_access.points` (`k = 3` [@pao20, p. 3]) points. A point has its valid vias and its primary via: default vias first, then those whose top metal runs along its layer [@fastpass24, p. 1569], then the vias of the generate rules. Off-track points are allowed; the router adds them as extra grid nodes.
+3. **Conflict graph and patterns.** Pairs of points of different pins within reach are checked with both vias placed [@fastpass24, p. 1570]. Patterns come from the dynamic program over pins in the order `x + alpha * y` (`alpha = 0.3`), with a penalty on boundary points an earlier pattern used, and each is kept after a check of all its vias together [@pao20, pp. 3-4]; up to `route.pin_access.patterns` (3 [@pao20, p. 5]). The costs add up here, where the paper takes the first case that applies, so a penalised edge still sees a violation.
+4. **Choice per cluster.** Instances of one row form a cluster while the gap between neighbours is within what a via and its rules reach; the paper asks for no empty site [@pao20, p. 4], but a gap within reach can still conflict. As in the paper, only instances of one row are compared: a cell next to a macro or an I/O pin at another y, and cells of abutting rows, are not. What neighbours do to each other depends only on their unique instances and distance, so it is computed once per such key: points blocked by the fixed metal of the neighbour and conflicting pairs [@fastpass24, p. 1570]. `route.pin_access.selection` then chooses one point per pin. `sat` is the incremental SAT of FastPass [@fastpass24, pp. 1571-1572]: connected components of the conflict graph, the cheapest route per pin enabled by assumptions, one more route for each pin of the UNSAT core; a component whose cheapest routes do not conflict needs no solver. After a model each pin moves to its cheapest route free of conflicts, a step of our own. `dp` is the program of PAO over patterns, which sees direct neighbours only. Both end with one check of the choice against every conflict within reach.
+5. **Reports.** A pin with a net and no access is the error `RTE0012`, one without a net the note `RTE0013`; both name the instance, master, pin and reason. A conflict left is `RTE0014`, a chosen point blocked by a fixed shape `RTE0016`, a cell without a clean pattern `RTE0017`, pins with off-track points only `RTE0018`, rules the checks do not cover `RTE0019`.
 
-Results are cached per unique instance in memory and, keyed by the library body digest plus the track grids, on disk. The cache is not part of a checkpoint. Cost: O(pins of unique instances), under 64 bytes per access point, target under 1 minute on design S.
+The result is `AccessData`: per unique instance the points of each pin (20 bytes each) and the patterns; per instance its unique instance, corner and chosen point per pin. `access_out` writes it as a format byte and canonical postcard; the reader checks every index (`RTE0015`). It is not part of a checkpoint.
 
-**Decision: PAO pin access.** Evidence: [@pao20] reports it for the same rule sets as ISPD 2018 and 2019. Dense advanced cells are harder than sky130; the full pattern DP may be needed early for them. Revisit when: a pin of a pinned master has no access point under the external checker.
+**Rule checks.** Every question goes through the trait `AccessRules`: `first_violation` over a few shapes with owners, routed or fixed, and `reach`. That is the form of a region check of `sc-drc`, which plugs in behind it. `LocalRules` is the small implementation over the library rules: shorts, width, plain, range, threshold, parallel run and two-widths spacing, end of line, minimum step, cut spacing and enclosure, on maximal rectangles [@fastpass24, p. 1568]. With no positive parallel run the spacing is a Euclidean distance [@drcu2-19, p. 2]. Minimum area is left to the router; it is not among the rules FastPass checks for pin access [@fastpass24, p. 1567]. It has no rule from a `LEF58_*` property and no cut spacing to another layer (listed by `RTE0019`). Against a shape near one instance and against a neighbour only the primary via or first stub of a point is tried.
+
+**Crates.** `rstar` indexes the fixed shapes (already in the workspace). No crate gives maximal rectangles of a small rectilinear union, so `access/geom.rs` has them on a compressed grid. SAT is `sc-sat` (batsat), one solver per component. The other papers read for this work are not followed: concurrent routing of the access part by ILP after track assignment [@pacdr23], escape routing by multicommodity flow [@ozdal09], and upper-layer access points reached by off-track vias marked as obstacles during routing [@drcu2-19, p. 3].
+
+**Parallel work.** The signature pass in fixed chunks of instances, one task per unique instance, one per neighbour key, chunks of clusters sized by their points (`CLUSTER_GRAIN`). Serial: merging the distinct signatures and neighbour keys, finding the rows, one copy of the choices per chunk. The output is the same at any thread count (`the_result_is_the_same_at_any_thread_count`). Peak memory is the tables per unique instance and per neighbour key, 16 bytes per instance and 2 per pin, plus threads times the largest unit (one unique instance, or one chunk with its largest cluster).
+
+**Decision: PAO structure, SAT selection by default.** Evidence, on the placed DEFs of the corpus with the library LEF read by both tools, OpenROAD `pin_access` at commit `6556255d` back to back with `route.pin_access` on a loaded host, 16 threads:
+
+| Design | Tool | Time | Unique | Pins with a net | Without access |
+|---|---|---|---|---|---|
+| `ibex.minimal` sky130 | reference | 18.7 s | 185 | 64587 | 0 |
+| | `route.pin_access` | 15 ms | 191 | 64587 | 0 |
+| `ibex.minimal` ASAP7 | reference | 41.0 s | 179 | 68750 | 0 |
+| | `route.pin_access` | 7.4 ms | 185 | 68818 | 0 |
+| `cvfpu.full` sky130 | reference | 365 s | 268 | 1061609 | 0 |
+| | `route.pin_access` | 66 ms | 274 | 1061609 | 0 |
+| `cvfpu.full` ASAP7 | reference | 487 s | 215 | 1082863 | 0 |
+| | `route.pin_access` | 46 ms | 221 | 1083122 | 0 |
+
+The time of `route.pin_access` runs from the start of the command to the end of the analysis, the load average was 21 to 44 and the reference peak was 197 to 1930 MB. Parallel efficiency (busy time over wall time times threads) on `cvfpu.full` sky130 at 16 threads is 0.78, and 22 % of the wall time has at most one task running; at 8 threads 0.84 and 18 %.
+
+SAT and the program give the same cost and no conflict on all four: SAT runs on few components (182 calls on `cvfpu.full` sky130). It also needs no patterns and sees conflicts across a narrow cell, which the program leaves (`only_sat_sees_a_conflict_across_a_narrow_cell`). The run time is much below the reference because the checks are few and small: the time is not comparable until `sc-drc` and the `LEF58_*` rules are behind `AccessRules`.
+
+A via on each chosen point, checked by the reference checker (`drt::check_drc`) with no wires: on sky130 `ibex.minimal` only minimum area remains, which the router patches. On ASAP7 `ibex.minimal` minimum area, end-of-line keep-out and corner spacing remain, all from `LEF58_*` properties or minimum area; no metal or cut spacing. FastPass reports DRC-clean access on ASAP7 after adding keep-out and off-grid checks [@fastpass24, p. 1575, footnote 4].
+
+Revisit when: the rule engine is plugged in (the ASAP7 row of the check must reach minimum area only and the time gate is measured again); the program beats SAT on cost or run time on a pinned design; a pinned master has a pin with no access under the external checker.
 
 ## Track assignment
 
@@ -90,4 +116,4 @@ Pins of the sky130 high-density cells sit on `li1`; access is by `mcon` vias to 
 
 ## Budgets (targets)
 
-Pin access is O(pins of unique instances). Track assignment is O(segments log segments) per panel. Detailed routing on design S at 16 threads targets under 4 hours to zero violations from our checker, on a design whose global route has zero overflow. A later budget measurement sets the gate.
+Pin access works per unique instance, per neighbour key and per cluster, about linear in instances. Track assignment is O(segments log segments) per panel. Detailed routing on design S at 16 threads targets under 4 hours to zero violations from our checker, on a design whose global route has zero overflow. A later budget measurement sets the gate.

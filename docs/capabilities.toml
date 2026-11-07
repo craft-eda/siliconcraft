@@ -1280,8 +1280,9 @@ area = "Routing, DRC, antenna, filler"
 name = "Pin access analysis"
 need = "Per-pin access points"
 reference = "drt check_pin_access"
-status = "planned"
+status = "in-progress"
 issues = [224]
+note = "`route.pin_access` (sc-route): access points per pin by coordinate type on unique instances, a conflict graph per unique instance, and a choice per cluster of row neighbours by incremental SAT or a dynamic program over patterns; pins with no access are named by code; output is `AccessData`, the same at any thread count. The checks are `LocalRules` over the classic library rules: no LEF58 rule is checked yet, so ASAP7 chosen vias still break end-of-line keep-out and corner spacing under the external checker. No cross-row conflicts, no on-disk cache by library digest"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

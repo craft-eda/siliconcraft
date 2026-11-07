@@ -56,6 +56,7 @@
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-check" = ["sc-sat"]
 "sc-synth" = ["sc-sat", "sc-check"]
+"sc-route" = ["sc-sat"]
 "sc-opt" = ["sc-synth"]
 "sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]

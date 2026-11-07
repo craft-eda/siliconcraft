@@ -3,7 +3,7 @@ title: Routing
 description: Global routing, pin access, detailed routing, repair and how they are verified.
 ---
 
-This group covers the routing design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other strategies possible. The tile grid and its capacity model are built ([grid and capacity](/design/routing/grid-and-capacity/), `place.congestion`), and so is the routing estimate (`route.estimate` in `sc-route`, [routing estimate](/design/routing/estimate/)); the maze router, pin access and detailed routing are not. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
+This group covers the routing design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other strategies possible. The tile grid and its capacity model are built ([grid and capacity](/design/routing/grid-and-capacity/), `place.congestion`), and so is the routing estimate (`route.estimate` in `sc-route`, [routing estimate](/design/routing/estimate/)); so are the maze router (`route.global`) and pin access (`route.pin_access`); track assignment and detailed routing are not. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
 
 Routing turns a legal placement into wires and vias. It has two jobs. As an estimator it gives placement and timing a congestion map and per-net layer lengths in seconds. As a router it produces routed, rule-clean wiring that an external checker accepts.
 
@@ -54,7 +54,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `floorplan.tracks` | mutation | library, floorplan | tracks in the track table | global_routed, routed |
 | `route.estimate` | query, cancellable | library, netlist, floorplan, placed | | |
 | `route.global` | mutation | library, netlist, floorplan, placed | global_routed | |
-| `route.pin_access` | query, cancellable | library, netlist, floorplan, legal | | |
+| `route.pin_access` | query, cancellable | library, netlist, floorplan, placed | | |
 | `route.detailed` | mutation, cancellable | as `route.global`, plus global_routed | routed | parasitics |
 | `route.check` | query, cancellable | library, netlist, floorplan | | |
 | `route.antenna` | mutation | routed | | parasitics |

@@ -286,11 +286,6 @@ fn via_shapes(d: &Design, libs: &LibSet, slot: &[Option<u32>]) -> (Vec<ViaShapes
 
 /// The blocking shapes of each layer of `layers` (in that order), and a note for special vias
 /// whose definition has no rectangles. See the module docs.
-#[allow(
-    clippy::many_single_char_names,
-    clippy::too_many_lines,
-    reason = "one pass per table, named by its table (b, t, g, w) and row (r)"
-)]
 ///
 /// # Errors
 /// The first error of a pass (none today; the passes skip shapes that leave the 32-bit range).
@@ -298,6 +293,33 @@ pub fn blockers(
     d: &Design,
     libs: &LibSet,
     layers: &[LayerId],
+) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
+    shapes_of_layers(d, libs, layers, true)
+}
+
+/// The routing blockages and the special wiring of each layer of `layers`: [`blockers`] without
+/// the obstructions of the instances. For a pass that reads the shapes of each cell itself.
+///
+/// # Errors
+/// As [`blockers`].
+pub fn fixed_wiring(
+    d: &Design,
+    libs: &LibSet,
+    layers: &[LayerId],
+) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
+    shapes_of_layers(d, libs, layers, false)
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "one pass per table, named by its table (b, t, g, w) and row (r)"
+)]
+fn shapes_of_layers(
+    d: &Design,
+    libs: &LibSet,
+    layers: &[LayerId],
+    obstructions: bool,
 ) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
     let mut slot: Vec<Option<u32>> = vec![None; libs.layers().len()];
     for (k, l) in layers.iter().enumerate() {
@@ -318,29 +340,32 @@ pub fn blockers(
         }
     })?;
     let t = &d.insts;
-    lists.extend(pass(t.len() as usize, |r, v| {
-        #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
-        let r = r as u32;
-        if !*t.alive.get(r) || *t.status.get(r) == PlaceStatus::Unplaced {
-            return;
-        }
-        let MasterRef::LibCell(c) = *t.master.get(r) else {
-            return;
-        };
-        let m = libs.master(c);
-        let at = Point {
-            x: *t.x.get(r),
-            y: *t.y.get(r),
-        };
-        let o = *t.orient.get(r);
-        for s in &m.obstructions {
-            if let (Some(k), Some(rect)) =
-                (slot_of(s.layer.index()), place_rect(s.rect, m.size, o, at))
-            {
-                v.push((k, rect));
+    lists.extend(pass(
+        if obstructions { t.len() as usize } else { 0 },
+        |r, v| {
+            #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+            let r = r as u32;
+            if !*t.alive.get(r) || *t.status.get(r) == PlaceStatus::Unplaced {
+                return;
             }
-        }
-    })?);
+            let MasterRef::LibCell(c) = *t.master.get(r) else {
+                return;
+            };
+            let m = libs.master(c);
+            let at = Point {
+                x: *t.x.get(r),
+                y: *t.y.get(r),
+            };
+            let o = *t.orient.get(r);
+            for s in &m.obstructions {
+                if let (Some(k), Some(rect)) =
+                    (slot_of(s.layer.index()), place_rect(s.rect, m.size, o, at))
+                {
+                    v.push((k, rect));
+                }
+            }
+        },
+    )?);
     let g = &d.segs;
     lists.extend(pass(g.len() as usize, |r, v| {
         #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]

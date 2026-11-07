@@ -2233,6 +2233,31 @@ pages = "1-6"
 year = 2020
 doi = "10.1109/DAC18072.2020.9218532"
 
+[fastpass24]
+authors = ["Fangzhou Wang", "Jinwei Liu", "Wing Ho Lau", "Haocheng Li", "Evangeline F. Y. Young"]
+title = "FastPass: A Fast Pin Access Analysis Framework for Detailed Routability Enhancement"
+venue = "IEEE TCAD"
+volume = "43(5)"
+pages = "1566-1578"
+year = 2024
+doi = "10.1109/TCAD.2023.3346302"
+
+[pacdr23]
+authors = ["Yun-Jhe Jiang", "Shao-Yun Fang"]
+title = "Pin Access-Oriented Concurrent Detailed Routing"
+venue = "ISPD 2023"
+year = 2023
+doi = "10.1145/3569052.3571875"
+
+[ozdal09]
+authors = ["Muhammet Mustafa Ozdal"]
+title = "Detailed-Routing Algorithms for Dense Pin Clusters in Integrated Circuits"
+venue = "IEEE TCAD"
+volume = "28(3)"
+pages = "340-349"
+year = 2009
+doi = "10.1109/TCAD.2009.2013274"
+
 [drcu19]
 authors = [
   "Gengjie Chen",

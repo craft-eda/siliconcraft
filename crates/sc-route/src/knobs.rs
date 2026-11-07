@@ -66,3 +66,19 @@ sc_api::knobs! {
         max_nodes: i64 = 4_000_000, range(1000, 1_000_000_000), proposed, experimental, semantic;
     }
 }
+
+sc_api::knobs! {
+    /// Knobs of `route.pin_access`.
+    pub struct RoutePinAccessKnobs in "route.pin_access" {
+        /// The access points a pin needs before the search for points of lower classes stops.
+        points: i64 = 3, range(1, 64), literature("Kahng, Wang and Xu, DAC 2020, p. 3: k = 3"), experimental, semantic;
+        /// The access patterns per unique instance.
+        patterns: i64 = 3, range(1, 16), literature("Kahng, Wang and Xu, DAC 2020, p. 5, footnote 2: up to three"), experimental, semantic;
+        /// The weight of y in the pin order `x + alpha * y` of the access pattern program.
+        alpha: f64 = 0.3, range(0.0, 1.0), literature("Kahng, Wang and Xu, DAC 2020, p. 3: 0.3"), experimental, semantic;
+        /// How the points of neighbouring cells are chosen: `dp`, the program over patterns
+        /// along a cluster; `sat`, incremental SAT over the points of each pin. Proposed: the
+        /// detailed routing page has the comparison.
+        selection: String = "sat", one_of("dp", "sat"), proposed, experimental, semantic;
+    }
+}

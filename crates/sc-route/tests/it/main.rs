@@ -8,6 +8,7 @@
     reason = "test code"
 )]
 
+mod access;
 mod common;
 mod maze;
 mod pattern;

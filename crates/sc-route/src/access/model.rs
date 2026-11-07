@@ -1,0 +1,156 @@
+//! The input of pin access analysis: plain tables that `sc-app` fills from the design and the
+//! library and that a test fills by hand.
+
+use sc_core::geom::{Dbu, Orient, Point, Rect};
+use sc_db::tracks::TrackPattern;
+
+/// A rectangle on a layer. The layer is an index into [`AccessInput::layers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Piece {
+    /// The layer.
+    pub layer: u16,
+    /// The rectangle.
+    pub rect: Rect,
+}
+
+/// What a layer is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerClass {
+    /// Metal for wires.
+    Routing,
+    /// Via cuts.
+    Cut,
+    /// Anything else.
+    Other,
+}
+
+/// A layer of the stack, in library order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessLayer {
+    /// The name.
+    pub name: String,
+    /// The class.
+    pub class: LayerClass,
+    /// The preferred direction: `Some(true)` for horizontal wires, `None` for a layer without
+    /// one.
+    pub horizontal: Option<bool>,
+    /// The default wire width.
+    pub width: Dbu,
+    /// The vertical tracks (positions along x).
+    pub x_tracks: Vec<TrackPattern>,
+    /// The horizontal tracks (positions along y).
+    pub y_tracks: Vec<TrackPattern>,
+}
+
+/// A via a pin may be reached by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessVia {
+    /// The name.
+    pub name: String,
+    /// `DEFAULT` in the technology LEF.
+    pub default: bool,
+    /// The lower metal layer.
+    pub bottom: u16,
+    /// The cut layer.
+    pub cut: u16,
+    /// The upper metal layer.
+    pub top: u16,
+    /// The rectangles about the via origin on the three layers.
+    pub pieces: Vec<Piece>,
+}
+
+impl AccessVia {
+    /// The box of the rectangles of the via on `layer`, about the via origin.
+    #[must_use]
+    pub fn box_on(&self, layer: u16) -> Option<Rect> {
+        self.pieces
+            .iter()
+            .filter(|p| p.layer == layer)
+            .map(|p| p.rect)
+            .reduce(|a, b| a.union(&b))
+    }
+}
+
+/// A pin of a cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessPin {
+    /// The name.
+    pub name: String,
+    /// True for a pin that gets access points; false for power and ground pins, whose shapes
+    /// only obstruct.
+    pub signal: bool,
+    /// The shapes, relative to the cell origin in the north orientation.
+    pub pieces: Vec<Piece>,
+}
+
+/// A cell (a master, or the shape of an I/O pin).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessCell {
+    /// The name.
+    pub name: String,
+    /// The width and height in the north orientation.
+    pub size: Point,
+    /// The pins, in master order.
+    pub pins: Vec<AccessPin>,
+    /// The obstructions.
+    pub obstructions: Vec<Piece>,
+}
+
+/// A placed cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccessInst {
+    /// The index into [`AccessInput::cells`].
+    pub cell: u32,
+    /// The lower-left corner of the box after orientation.
+    pub at: Point,
+    /// The orientation.
+    pub orient: Orient,
+    /// True when the cell sits in a row with neighbours, false for an I/O pin.
+    pub in_row: bool,
+}
+
+/// Everything the analysis reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccessInput {
+    /// The layer stack, in library order.
+    pub layers: Vec<AccessLayer>,
+    /// The vias of the technology.
+    pub vias: Vec<AccessVia>,
+    /// The cells.
+    pub cells: Vec<AccessCell>,
+    /// The placed cells.
+    pub insts: Vec<AccessInst>,
+    /// Per layer the fixed shapes of the design that belong to no cell: routing blockages and
+    /// special wiring.
+    pub fixed: Vec<Vec<Rect>>,
+    /// The lowest routing layer a wire may use.
+    pub min_layer: u16,
+    /// The highest routing layer a wire may use.
+    pub max_layer: u16,
+    /// The manufacturing grid, at least 1.
+    pub grid: Dbu,
+}
+
+/// How the access pattern of each cell of a cluster is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// Dynamic programming over the patterns of each instance along the cluster.
+    Dp,
+    /// Incremental SAT over the points of each pin, widening the pins of the core.
+    Sat,
+}
+
+/// The settings of the analysis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessOptions {
+    /// The points a pin needs before the search for lower classes stops.
+    pub points: usize,
+    /// The patterns per unique instance.
+    pub patterns: usize,
+    /// The weight of y in the pin order `x + alpha * y`.
+    pub alpha: f64,
+    /// The selection of patterns.
+    pub selection: Selection,
+    /// True to record the times of the parallel tasks in the result.
+    pub timed: bool,
+}

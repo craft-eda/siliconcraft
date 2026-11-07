@@ -10,9 +10,12 @@
 //! - [`maze`]: 3D maze routing of one net with a bucket queue.
 //! - [`negotiate`]: rip-up and reroute by maze under negotiated congestion, the `full` mode.
 //! - [`router`]: [`PlacedView`], the [`GlobalRouter`] trait and [`PatternRouter`].
-//! - [`knobs`]: the knobs `route.estimate.*`, `route.global.*` and `route.maze.*`; [`codes`]:
+//! - [`access`]: pin access analysis: access points per pin, patterns and the choice per cluster.
+//! - [`knobs`]: the knobs `route.estimate.*`, `route.global.*`, `route.maze.*` and
+//!   `route.pin_access.*`; [`codes`]:
 //!   the diagnostic codes (`RTE`).
 
+pub mod access;
 pub mod codes;
 pub mod cost;
 pub mod grid;
@@ -26,7 +29,7 @@ pub mod topology;
 pub use codes::CODES;
 pub use cost::{CostModel, LogisticCost, NegotiatedCost};
 pub use grid::{DemandMap, GIdx, Leg, RouteGrid};
-pub use knobs::{RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs};
+pub use knobs::{RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs};
 pub use maze::{GVia, MazeBox};
 pub use negotiate::{IterStat, Negotiation, NegotiationReport, Stop};
 pub use pattern::{EdgeRec, GridRun, LayerAssign, NetTree, PatternDp};

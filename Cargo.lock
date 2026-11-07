@@ -4260,11 +4260,16 @@ name = "sc-route"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "postcard",
+ "rstar",
  "sc-api",
  "sc-core",
+ "sc-db",
  "sc-grid",
  "sc-kernel",
+ "sc-sat",
  "sc-steiner",
+ "serde",
 ]
 
 [[package]]
