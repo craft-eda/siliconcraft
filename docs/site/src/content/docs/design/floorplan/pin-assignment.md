@@ -190,6 +190,23 @@ Iterations, overflow and CPU time of each placement, the cost of the first assig
 
 The corpus flow takes the stop at 0.5 and the second placement from its cells.
 
+### First placement of a design with macros
+
+A mixed-size `place.global` has two descents around its macro legalisation [@eplacems15]: the first, of cells and macros, stops at `place.global.overflow_stop`, the second, of the cells with the macros fixed, at `place.global.cgp_overflow_stop` (default 0.07). The first placement of a variant with macros in the corpus flow sets both to 0.5 (`FIRST_PLACEMENT_MACRO_KNOBS`). Stopping only the first descent does not give a coarse placement: the second descent runs to 0.07, and the second `place.global` then starts below its own stop, has no descent of the macros and leaves them where the coarse placement put them, before the pins existed.
+
+Measured with the test design `synthetic_mixed` of `sc-place` (seed 3, no pins assigned between the placements, so this shows the iterations and the end of the descents, not the gain from the pins): iterations of the first placement, of the second, and the HPWL after the second.
+
+| Cells, macros | First stops | Second from | First: cells and macros, cells | Second: cells and macros, cells | HPWL |
+| --- | --- | --- | --- | --- | --- |
+| 5000, 20 | 0.1, 0.07 | center | 265, 15 | 265, 15 | 72653 |
+| 5000, 20 | 0.5, 0.07 | current | 145, 127 | 0, 123 | 73162 |
+| 5000, 20 | **0.5, 0.5** | **current** | 145, 0 | 148, 14 | 73761 |
+| 20000, 40 | 0.1, 0.07 | center | 312, 15 | 312, 15 | 281539 |
+| 20000, 40 | 0.5, 0.07 | current | 195, 122 | 0, 138 | 280402 |
+| 20000, 40 | **0.5, 0.5** | **current** | 195, 0 | 159, 14 | 283055 |
+
+Both stops at 0.5 run 44 % fewer iterations than the full flow on the larger design and 19 % fewer than one stop, for 0.5 % and 0.9 % more HPWL (45 %, 22 %, 1.5 % and 0.8 % on the smaller one; the 20 filler iterations of each placement are not counted). They are the only coarse first placement in which the second placement moves the macros. The test `a_coarse_first_placement_with_macros_needs_both_stops` holds the iteration behaviour. With many macros (200 cells and 60 macros, up to 2000 and 400) the macro legalisation after the early stop still ends without overlap. No corpus design with macros has been measured with these settings; a higher HPWL or a macro legalisation failure (`PLC0502`) on one would change them.
+
 ### Spread
 
 The global placement is a chaotic function of the pins: small changes of the pins move the final HPWL by several percent (S2 from 212.0 to 222.9 over first-placement densities from 0.6 to 1). Differences below about 3 % on one design are not a ranking.

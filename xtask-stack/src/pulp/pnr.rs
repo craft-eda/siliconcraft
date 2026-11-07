@@ -64,7 +64,6 @@ use super::slang_args;
 use super::synth::{StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
 use super::timing;
 use crate::place_eval::RouteGrid;
-use crate::synth_area::{LibCells, design_totals, flow_text, liberty_files_cells};
 use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_cells};
 
 /// The version of the row layout of a pnr sweep.
@@ -114,6 +113,15 @@ const PLACE_STEPS: [(&str, &str); 9] = [
 /// knob default 0.1: half the iterations, the same final HPWL within the spread of global
 /// placement (measured on the pin assignment design page).
 const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 0.5)];
+
+/// The further step knob of the first global placement of a variant with memory macros. A
+/// mixed-size `place.global` runs a second phase after the macro legalisation, with its own stop.
+/// Left at its default, that phase takes away the saving and leaves the second placement nothing
+/// to do before its macro legalisation, so the macros stay where the coarse first placement put
+/// them, without the pins. With it, the first placement ends after its macro legalisation and
+/// the second placement moves the macros again with the pins (measured on the pin assignment
+/// design page).
+const FIRST_PLACEMENT_MACRO_KNOBS: [(&str, f64); 1] = [("place.global.cgp_overflow_stop", 0.5)];
 
 /// The start of the second global placement (`global`): the cells as the first one left them,
 /// so it goes on from overflow 0.5 instead of from the centre (about 40 % fewer iterations,
@@ -773,8 +781,14 @@ fn back_steps(
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
         if path == "global_first" {
+            let macro_knobs: &[(&str, f64)] = if fp.macros.is_some() {
+                &FIRST_PLACEMENT_MACRO_KNOBS
+            } else {
+                &[]
+            };
             let knobs: serde_json::Map<String, serde_json::Value> = FIRST_PLACEMENT_KNOBS
                 .iter()
+                .chain(macro_knobs)
                 .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
                 .collect();
             let knobs = toml::Value::try_from(knobs)?;
@@ -2070,6 +2084,7 @@ mod tests {
         // Without macros there is no halo step.
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         assert!(!text.contains("floorplan.macro_halos"), "{text}");
+        assert!(!text.contains("cgp_overflow_stop"), "{text}");
         assert!(!steps_with(false, false, false).contains(&"halos"));
         fp.macros = Some(MacroRecord {
             halo_um: 2.0,
@@ -2084,6 +2099,25 @@ mod tests {
                 .to_owned()
         };
         assert!(step("halos").contains("halo_um = 2.0"), "{text}");
+        // The first placement stops both mixed-size phases early; the second keeps the defaults,
+        // starts from the first, and no tap is there yet for either.
+        let reg =
+            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+        let res = sc_app::resolve::resolve(&reg, &flow, &[]).unwrap();
+        let knob = |p: &str, k: &str| {
+            let at = flow.steps.iter().position(|s| s.path.as_str() == p);
+            res.for_step(&reg, &flow, at.unwrap()).get(k).cloned()
+        };
+        let (mgp, cgp) = (
+            "place.global.overflow_stop",
+            "place.global.cgp_overflow_stop",
+        );
+        assert_eq!(knob("global_first", mgp), Some(KnobValue::Float(0.5)));
+        assert_eq!(knob("global_first", cgp), Some(KnobValue::Float(0.5)));
+        assert_eq!(knob("global", mgp), Some(KnobValue::Float(0.1)));
+        assert_eq!(knob("global", cgp), Some(KnobValue::Float(0.07)));
+        assert!(step("global").contains(r#"init = "current""#), "{text}");
         assert!(step("legalize").contains(r#"scope = "all""#), "{text}");
         assert!(step("legalize_halo").contains(r#"scope = "all""#), "{text}");
         assert!(step("taps").contains(r#"cover = "fixed""#), "{text}");
@@ -2096,6 +2130,10 @@ mod tests {
         assert_eq!(at("legalize_halo"), at("taps") + 1);
         assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
         assert_eq!(at("detailed"), at("legalize_halo") + 1);
+        assert_eq!(at("pins"), at("global_first") + 1);
+        assert_eq!(at("global"), at("pins") + 1);
+        assert_eq!(at("legalize"), at("pins_again") + 1);
+        assert_eq!(at("groute"), at("def") + 1);
         // The flow text and the step list agree.
         let order: Vec<&str> = all
             .iter()

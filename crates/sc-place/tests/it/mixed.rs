@@ -728,3 +728,66 @@ fn st_mgp(m: &PlaceModel) -> usize {
         .unwrap()
         .mgp_iters
 }
+
+/// The two placements of a flow that assigns pins between them: `first` from the centre, then
+/// the default knobs from where it left the objects.
+fn two_placements(m: &PlaceModel, first: &GlobalKnobs) -> (GpResult, GpResult) {
+    let (r, _, _) = run(m, first);
+    let r = r.unwrap();
+    let mut placed = m.clone();
+    for i in 0..placed.objs.len() {
+        if placed.objs.movable[i] {
+            placed.objs.at[i] = Point {
+                x: r.x[i].round() as i32,
+                y: r.y[i].round() as i32,
+            };
+        }
+    }
+    let knobs = GlobalKnobs::default();
+    let second = global(&placed, Init::Current, &knobs, None, &mut env()).unwrap();
+    (r, second)
+}
+
+/// `overflow_stop` alone does not make a first placement of a design with macros coarse: cGP
+/// still runs to its own stop, and the second placement then has no mGP, so the macros stay where
+/// the macro legalisation of the coarse first placement put them. With `cgp_overflow_stop` too,
+/// the first placement ends after its macro legalisation and the second one moves the macros.
+#[test]
+fn a_coarse_first_placement_with_macros_needs_both_stops() {
+    let m = mixed_500();
+    let side = m.region.width() as f64;
+    let moved = |a: &GpResult, b: &GpResult| {
+        macros(&m)
+            .into_iter()
+            .filter(|&i| a.x[i].round() != b.x[i] || a.y[i].round() != b.y[i])
+            .count()
+    };
+
+    let one_stop = GlobalKnobs {
+        overflow_stop: 0.5,
+        ..GlobalKnobs::default()
+    };
+    let (a, b) = two_placements(&m, &one_stop);
+    let (am, bm) = (a.mixed.clone().unwrap(), b.mixed.clone().unwrap());
+    assert!(am.cgp_iters > 100, "{am:?}");
+    assert_eq!(bm.mgp_iters, 0, "{bm:?}");
+    assert_eq!(moved(&a, &b), 0);
+
+    let both_stops = GlobalKnobs {
+        cgp_overflow_stop: 0.5,
+        ..one_stop
+    };
+    let (a, b) = two_placements(&m, &both_stops);
+    let (am, bm) = (a.mixed.clone().unwrap(), b.mixed.clone().unwrap());
+    assert_eq!(am.cgp_iters, 0, "{am:?}");
+    assert!(a.tau <= 0.5, "{}", a.tau);
+    assert!(bm.mgp_iters > 0, "{bm:?}");
+    assert!(moved(&a, &b) > 0);
+    assert!(
+        b.tau <= GlobalKnobs::default().cgp_overflow_stop,
+        "{}",
+        b.tau
+    );
+    assert_macros_legal(&m, &a.x, &a.y, side, side);
+    assert_macros_legal(&m, &b.x, &b.y, side, side);
+}
