@@ -276,6 +276,8 @@ pub const LEF0008: Code = Code::note("LEF0008");
 pub const LEF0009: Code = Code::note("LEF0009");
 /// A rule on a pin port layer that LEF 6.0 ignores (note, folded per construct).
 pub const LEF0010: Code = Code::note("LEF0010");
+/// A LEF antenna rule before any `ANTENNAMODEL` of its layer (note, folded per construct).
+pub const LEF0011: Code = Code::note("LEF0011");
 
 /// Liberty syntax error.
 pub const LIB0001: Code = Code::error("LIB0001");
@@ -1223,6 +1225,15 @@ pub const CODES: &[CodeInfo] = &[
                       (`LEF0002`). One note per construct, with a count. Severity: note.",
     },
     CodeInfo {
+        code: LEF0011,
+        summary: "LEF antenna rule takes the default oxide model",
+        explanation: "A layer gives an antenna statement such as `ANTENNADIFFAREARATIO` before \
+                      any `ANTENNAMODEL` statement of the layer. The LEF/DEF 6.0 reference \
+                      (p340) gives `OXIDE1` as the default model of a new `LAYER` statement, \
+                      and the reader stores the rule for `OXIDE1`. One note per construct, \
+                      with a count. Severity: note.",
+    },
+    CodeInfo {
         code: LIB0001,
         summary: "Liberty syntax error",
         explanation: "The Liberty text breaks the syntax: an unclosed string, comment or \
@@ -1832,6 +1843,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 199);
+        assert_eq!(CODES.len(), 200);
     }
 }

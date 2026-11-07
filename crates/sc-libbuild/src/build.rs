@@ -110,7 +110,7 @@ fn identity(d: &Diagnostic) -> Option<(String, String, String, u64)> {
     Some((
         text("context")?,
         text("construct")?,
-        text("note")?,
+        text("note").unwrap_or_default(),
         d.payload.get("count")?.as_u64()?,
     ))
 }
@@ -125,6 +125,7 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
         construct: String,
         note: String,
         count: u64,
+        own: u64,
     }
     let mut out: Vec<Diagnostic> = Vec::new();
     let mut folded: Vec<Folded> = Vec::new();
@@ -150,11 +151,14 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
                 construct,
                 note,
                 count,
+                own: count,
             });
             out.push(d);
         }
     }
-    for f in folded {
+    // A diagnostic that no other file added to keeps its message (a folded reader note
+    // without a `note` field, such as `LEF0011`, has its own text).
+    for f in folded.into_iter().filter(|f| f.count != f.own) {
         out[f.at].message =
             sc_io::coverage::ignored_message(&f.construct, &f.context, f.count, &f.note);
         out[f.at].payload = serde_json::json!({

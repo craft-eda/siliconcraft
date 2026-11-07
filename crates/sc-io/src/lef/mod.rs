@@ -7,11 +7,12 @@ pub mod scan;
 
 pub use crate::codes::{
     LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
+    LEF0011,
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{
-    ABSTRACT_PROPERTY, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, Lef, Macro, Pin,
-    PolygonShape, Shape, Site, Stmts, Via, ViaGen, ViaLayer, ViaRule, ViaRuleLayer,
+    ABSTRACT_PROPERTY, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, Lef, Macro, NonDefault,
+    Pin, PolygonShape, Shape, Site, Stmts, Via, ViaGen, ViaLayer, ViaRule, ViaRuleLayer,
 };
 pub use read::read;
 

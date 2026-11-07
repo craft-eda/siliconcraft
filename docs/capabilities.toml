@@ -165,6 +165,15 @@ note = "Vias (fixed and generated, polygons as rectangles), via rules, via resis
 
 [[capability]]
 area = "Formats"
+name = "LEF58 routing rule properties, MINSIZE, MINIMUMCUT, non-default and antenna rules"
+need = "Every routing rule the reference checker enforces on sky130, ASAP7 and the ISPD kits, as library data"
+reference = "odb lefin (LEF58 parsers), drt io"
+status = "in-progress"
+issues = [1073]
+note = "LEF58_SPACING end of line, LEF58_EOLKEEPOUT, LEF58_CORNERSPACING, LEF58_WIDTHTABLE, LEF58_PITCH, LEF58_RIGHTWAYONGRIDONLY, LEF58_RECTONLY, LEF58_TYPE, cut LEF58_CUTCLASS, LEF58_SPACINGTABLE and LEF58_ENCLOSURE, MINSIZE, MINIMUMCUT, layer antenna rules and NONDEFAULTRULE are in .sclib; other LEF58 properties and clauses are noted as lost. The ASAP7 and sky130 tech LEFs read with no lost layer rule. Routing layer LEF58_SPACINGTABLE, LEF58_MINSTEP, LEF58_AREA and pin antenna areas are not read; the ISPD 2019 LEFs are not held, so that kit is not checked"
+
+[[capability]]
+area = "Formats"
 name = "Advanced-node test kits (ASAP7, GT2N)"
 need = "Liberty and LEF of a FinFET or nanosheet node, read unmodified, for synthesis and wire-model work"
 reference = "ORFS asap7 and gt2n platforms"
@@ -1279,7 +1288,7 @@ need = "Rule check on routed nets"
 reference = "ant"
 status = "planned"
 issues = [82]
-note = "No antenna rules in `.sclib`"
+note = "Layer antenna rules are in `.sclib`; pin antenna areas are not read"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

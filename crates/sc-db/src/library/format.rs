@@ -606,6 +606,74 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
         if l.spacing_tables.iter().any(|t| !t.well_formed()) {
             return Err(invalid(format!("{f}: SPACINGTABLE has the wrong shape")));
         }
+        check_layer_rules(l, f)?;
+    }
+    for (i, n) in r.non_default_rules.iter().enumerate() {
+        let f = format_args!("route.non_default_rules[{i}] {}", n.name);
+        for x in n
+            .layers
+            .iter()
+            .map(|l| l.layer)
+            .chain(n.min_cuts.iter().map(|m| m.0))
+        {
+            layer(x, f)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks the shapes that the rule queries rely on: cut class references in range and class
+/// names unique, cut tables of the right shape, width tables and corner rows non-empty and
+/// ascending, one antenna entry per oxide model with non-empty tables.
+fn check_layer_rules(l: &crate::library::LayerRules, f: Arguments<'_>) -> Result<(), LibraryError> {
+    use super::rules::ascending;
+    let classes = l.cut_classes.len();
+    let names: std::collections::BTreeSet<&str> =
+        l.cut_classes.iter().map(|c| c.name.as_str()).collect();
+    if names.len() != classes {
+        return Err(invalid(format!("{f}: a cut class name is given twice")));
+    }
+    let in_range = |c: u32| (c as usize) < classes;
+    let tables_ok = l
+        .cut_spacing_tables
+        .iter()
+        .all(|t| t.well_formed() && t.class_refs().all(|r| in_range(r.class)));
+    let enc_ok = l
+        .cut_enclosure
+        .iter()
+        .all(|e| e.cut_class.is_none_or(in_range));
+    if !tables_ok || !enc_ok {
+        return Err(invalid(format!(
+            "{f}: a cut class table has the wrong shape or a cut class is out of range"
+        )));
+    }
+    if l.width_tables
+        .iter()
+        .any(|t| t.widths.is_empty() || !ascending(t.widths.iter()))
+    {
+        return Err(invalid(format!(
+            "{f}: LEF58_WIDTHTABLE is empty or not ascending"
+        )));
+    }
+    if l.corner_spacing
+        .iter()
+        .any(|c| c.rows.is_empty() || !ascending(c.rows.iter().map(|r| r.width)))
+    {
+        return Err(invalid(format!(
+            "{f}: LEF58_CORNERSPACING has no row or rows not ascending"
+        )));
+    }
+    let mut oxides = std::collections::BTreeSet::new();
+    for a in &l.antenna {
+        if !(1..=32).contains(&a.oxide) || !oxides.insert(a.oxide) {
+            return Err(invalid(format!(
+                "{f}: antenna oxide model {} out of range or given twice",
+                a.oxide
+            )));
+        }
+        if a.tables().iter().any(|(_, t)| t.is_empty()) {
+            return Err(invalid(format!("{f}: an antenna table is empty")));
+        }
     }
     Ok(())
 }
@@ -2148,6 +2216,7 @@ mod tests {
             CutSpacing, LayerRules, MinEnclosedArea, RouteRules, Spacing, SpacingRule,
             SpacingTable, ViaDef, ViaRule,
         };
+        use super::super::rules::{NdrLayer, NonDefaultRule};
         use sc_core::geom::{Point, Rect};
         let mut l = lib();
         let l0 = LayerId::new(0);
@@ -2194,10 +2263,160 @@ mod tests {
                     area_um2: 0.14,
                     width: None,
                 }],
-                ..LayerRules::default()
+                ..property_rules(l0)
+            }],
+            non_default_rules: vec![NonDefaultRule {
+                name: "clk".into(),
+                hard_spacing: true,
+                layers: vec![NdrLayer {
+                    layer: l0,
+                    width: 20,
+                    spacing: Some(30),
+                    wire_extension: None,
+                }],
+                use_vias: vec!["v".into()],
+                use_via_rules: Vec::new(),
+                min_cuts: vec![(l0, 2)],
             }],
         };
         l
+    }
+
+    /// One rule of each kind beyond the classic statements.
+    #[allow(clippy::too_many_lines, reason = "one literal rule of each kind")]
+    fn property_rules(l0: LayerId) -> crate::library::LayerRules {
+        use super::super::route::EnclosureSide;
+        use super::super::rules::*;
+        let a = CutClassRef {
+            class: 0,
+            edge: None,
+        };
+        crate::library::LayerRules {
+            min_size: vec![MinSize {
+                width: 37,
+                length: 18,
+            }],
+            minimum_cut: vec![MinimumCut {
+                cuts: 2,
+                width: 1805,
+                within: Some(1705),
+                from: Some(EnclosureSide::Below),
+                length: None,
+            }],
+            antenna: vec![AntennaRules {
+                oxide: 1,
+                diff_area_ratio: Some(AntennaRatio::Pwl(vec![(0.0, 3.0), (22.5, 408.0)])),
+                area_factor: Some(AntennaFactor {
+                    value: 1.5,
+                    diffuse_only: true,
+                }),
+                ..AntennaRules::default()
+            }],
+            lef58_type: Some("NWELL".into()),
+            eol_spacing: vec![EolSpacing {
+                space: 18,
+                eol_width: 25,
+                exact_width: false,
+                wrong_dir_space: None,
+                opposite_width: None,
+                within: 20,
+                wrong_dir_within: Some(5),
+                same_mask: false,
+                end_prl: None,
+                end_to_end: Some(EolEndToEnd {
+                    space: 31,
+                    cut_space: None,
+                    extension: Some((4, None)),
+                    other_end_width: None,
+                }),
+                length: Some(EolLength::Max(9)),
+                parallel_edge: Some(EolParallelEdge {
+                    subtract_eol_width: false,
+                    space: 25,
+                    within: 20,
+                    prl: None,
+                    min_length: None,
+                    two_edges: true,
+                    same_metal: false,
+                    non_eol_corner_only: false,
+                    parallel_same_mask: false,
+                }),
+                enclose_cut: None,
+            }],
+            eol_keepout: vec![EolKeepOut {
+                eol_width: 25,
+                backward: 0,
+                side: 13,
+                forward: 31,
+                except_within: None,
+                corner_only: true,
+            }],
+            corner_spacing: vec![CornerSpacing {
+                corner: CornerKind::Convex {
+                    same_mask: false,
+                    only: Some(ConvexOnly::CornerOnly(10)),
+                    except_eol: None,
+                },
+                except_same: None,
+                rows: vec![CornerSpacingRow {
+                    width: 0,
+                    spacing: 20,
+                    spacing2: None,
+                }],
+            }],
+            width_tables: vec![WidthTable {
+                widths: vec![18, 90],
+                wrong_direction: false,
+                orthogonal: false,
+            }],
+            pitch: Some(Pitch {
+                pitch: 36,
+                pitch_y: None,
+                first_last: Some(45),
+            }),
+            right_way_on_grid_only: Some(RightWayOnGridOnly { check_mask: false }),
+            rect_only: Some(RectOnly {
+                except_non_core_pins: false,
+            }),
+            cut_classes: vec![CutClass {
+                name: "Vx".into(),
+                width: 24,
+                length: Some(120),
+                cuts: Some(4),
+            }],
+            cut_spacing_tables: vec![CutSpacingTable {
+                default: Some(34),
+                same: None,
+                layer: Some(CutTableLayer {
+                    layer: l0,
+                    no_stack: true,
+                    non_zero_enclosure: false,
+                }),
+                center_to_center: vec![(a, a)],
+                center_and_edge: None,
+                prl: None,
+                cols: vec![a],
+                rows: vec![a],
+                entries: vec![CutTableEntry {
+                    spacing1: None,
+                    spacing2: Some(40),
+                }],
+            }],
+            cut_enclosure: vec![CutEnclosure {
+                cut_class: Some(0),
+                side: Some(EnclosureSide::Above),
+                kind: CutEnclosureKind::Eol {
+                    eol_width: 24,
+                    min_length: None,
+                    eol_only: false,
+                    short_edge_on_eol: false,
+                    overhang1: 11,
+                    overhang2: 0,
+                },
+                width: None,
+            }],
+            ..crate::library::LayerRules::default()
+        }
     }
 
     #[test]
@@ -2249,6 +2468,55 @@ mod tests {
             ("route.vias[0] v.r_kohm", |l| {
                 l.route.vias[0].r_kohm = Some(f64::INFINITY);
             }),
+            (
+                "route.layers[0]: a cut class table has the wrong shape",
+                |l| {
+                    l.route.layers[0].cut_spacing_tables[0].entries.clear();
+                },
+            ),
+            (
+                "route.layers[0]: a cut class table has the wrong shape",
+                |l| {
+                    l.route.layers[0].cut_spacing_tables[0].rows[0].class = 1;
+                },
+            ),
+            ("cut class is out of range", |l| {
+                l.route.layers[0].cut_enclosure[0].cut_class = Some(1);
+            }),
+            ("route.layers[0]: a cut class name is given twice", |l| {
+                let c = l.route.layers[0].cut_classes[0].clone();
+                l.route.layers[0].cut_classes.push(c);
+            }),
+            ("route.layers[0]: layer out of range", |l| {
+                if let Some(t) = l.route.layers[0].cut_spacing_tables[0].layer.as_mut() {
+                    t.layer = LayerId::new(9);
+                }
+            }),
+            ("LEF58_WIDTHTABLE is empty or not ascending", |l| {
+                l.route.layers[0].width_tables[0].widths = vec![90, 18];
+            }),
+            ("LEF58_CORNERSPACING has no row", |l| {
+                l.route.layers[0].corner_spacing[0].rows.clear();
+            }),
+            ("antenna oxide model 0 out of range", |l| {
+                l.route.layers[0].antenna[0].oxide = 0;
+            }),
+            ("antenna oxide model 1 out of range or given twice", |l| {
+                let a = l.route.layers[0].antenna[0].clone();
+                l.route.layers[0].antenna.push(a);
+            }),
+            ("an antenna table is empty", |l| {
+                l.route.layers[0].antenna[0].diff_area_ratio =
+                    Some(crate::library::AntennaRatio::Pwl(Vec::new()));
+            }),
+            ("route.layers[0] ANTENNAAREAFACTOR", |l| {
+                if let Some(f) = l.route.layers[0].antenna[0].area_factor.as_mut() {
+                    f.value = f64::NAN;
+                }
+            }),
+            ("route.non_default_rules[0] clk: layer out of range", |l| {
+                l.route.non_default_rules[0].min_cuts[0].0 = LayerId::new(3);
+            }),
         ];
         for (want, mutate) in cases {
             let mut l = route_lib();
@@ -2266,11 +2534,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "15fef5366bc4810efb099031b484c412dd52827550f55fe00870ed974f34c9cc"
+            "78a30999c455d2dae74c95a5abbbd5bf091f5909264f463df6605bc7c1526e5e"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "e51bc25d02a10712d3f3838fef7b1e04e4619c1267fcb61e0adbf63560843d30"
+            "e0b3850aaf6d926cdf415c402ce1da56b66d2694d0d0c3189236a41d148f3c58"
         );
     }
 

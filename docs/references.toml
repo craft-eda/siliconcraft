@@ -1627,6 +1627,18 @@ title = "OpenROAD: I/O pin placement, src/ppl/src/IOPlacer.cpp and src/ppl/inclu
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/ppl/src/IOPlacer.cpp"
 note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. IOPlacer.h: num_tracks_offset_ = 15, default_min_dist_ = 2. IOPlacer::findLayerSlots: without a given corner avoidance it is num_tracks_offset_ times the track pitch of the layer, limited to 1 um; the slot step is default_min_dist_ times the track pitch; the first slot index is ceil((edge start + half pin width - first track) / step), at least 0, plus ceil(corner avoidance / step), and the last is floor((edge end - half pin width - first track) / step) minus the same count. IOPlacer::findSlots makes the slots of each layer of an edge on its own (the min distance filter runs per layer) and appends them layer by layer, so slots of two layers may share a position; it lists the slots of the bottom and right edges in rising order and those of the top and left edges reversed."
 
+[openroad-odb-lefin-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: LEF reader of the database, src/odb/src/lefin"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/tree/6556255d82c707820dd400e9b8cf331b378b735e/src/odb/src/lefin"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. lefin.cpp lefinReader::layer dispatches the LEF58 layer properties by name and layer type to one parser each: lefTechLayerSpacingEolParser.cpp (LEF58_SPACING with ENDOFLINE), lefTechLayerEolKeepOutRuleParser.cpp, lefTechLayerCornerSpacingParser.cpp, WidthTableParser.cpp, lefTechLayerPitchRuleParser.cpp, lefTechLayerRightWayOnGridOnlyParser.cpp, lefTechLayerRectOnlyParser.cpp, lefTechLayerTypeParser.cpp, lefTechLayerCutClassParser.cpp, lefTechLayerCutSpacingTableParser.cpp (cut class tables; a `-` entry takes the DEFAULT spacing) and lefTechLayerCutEnclosureParser.cpp. parserUtils.h processRules splits a property string at `;` and closes the last rule itself. lefinReader::dbdist converts microns to DBU with lround (nearest, halves away from zero)."
+
+[openroad-drt-io-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: detailed router database import, src/drt/src/io/io.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/io/io.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. io::Parser::addRoutingLayer, setRoutingLayerProperties, addCutLayer and setCutLayerProperties turn the database rules into the checker's constraints: minimum width, area, minimum step, minimum enclosed area, spacing and spacing tables, MINIMUMCUT with more than one cut, LEF58 corner spacing, spacing tables, end of line spacing (EXCEPTEXACTWIDTH, FILLCONCAVECORNER and EQUALRECTWIDTH skipped), wrong direction spacing, RECTONLY, RIGHTWAYONGRIDONLY, LEF58 minimum step, end of line extension, area, forbidden spacing, an orthogonal width table only, end of line keep-out and LEF58 minimum cut; on cut layers cut classes, cut spacing, cut class spacing tables, keep-out zones, LEF58 enclosures with a cut class and max spacing. createNDR reads the non-default rules. MINSIZE, LEF58_PITCH and the antenna rules are not checker constraints."
+
 [openroad-grt]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: global routing, user guide"

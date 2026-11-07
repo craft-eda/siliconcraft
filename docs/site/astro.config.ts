@@ -202,6 +202,7 @@ export default defineConfig({
               items: [
                 "design/routing",
                 "design/routing/grid-and-capacity",
+                "design/routing/rule-data",
                 "design/routing/global-routing",
                 "design/routing/estimate",
                 "design/routing/detailed-routing",

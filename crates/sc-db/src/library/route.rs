@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use sc_api::diag::Diagnostic;
 
 use super::model::{Direction, Library, Shape};
+use super::rules::{
+    AntennaRules, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut, EolSpacing,
+    MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly, WidthTable,
+};
 
 /// The routing data of a technology.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Default)]
@@ -25,6 +29,8 @@ pub struct RouteRules {
     /// The rules of each layer, one entry per library layer in layer order. Empty for a
     /// library without a technology LEF.
     pub layers: Vec<LayerRules>,
+    /// The non-default rules (`NONDEFAULTRULE`), in file order.
+    pub non_default_rules: Vec<NonDefaultRule>,
 }
 
 /// A via definition: shapes on a bottom layer, a cut layer and a top layer.
@@ -218,6 +224,35 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub density_window: Option<(L, L)>,
     /// `DENSITYCHECKSTEP`.
     pub density_step: Option<L>,
+    /// The `MINSIZE` pairs, in file order.
+    pub min_size: Vec<MinSize<L>>,
+    /// The `MINIMUMCUT` statements, in file order.
+    pub minimum_cut: Vec<MinimumCut<L>>,
+    /// The antenna rules, one entry per oxide model in order of first use.
+    pub antenna: Vec<AntennaRules>,
+    /// `LEF58_TYPE`: the type keyword, such as `NWELL`.
+    pub lef58_type: Option<String>,
+    /// The `LEF58_SPACING` end-of-line rules, in file order.
+    pub eol_spacing: Vec<EolSpacing<L>>,
+    /// The `LEF58_EOLKEEPOUT` rules, in file order.
+    pub eol_keepout: Vec<EolKeepOut<L>>,
+    /// The `LEF58_CORNERSPACING` rules, in file order.
+    pub corner_spacing: Vec<CornerSpacing<L>>,
+    /// The `LEF58_WIDTHTABLE` rules, in file order.
+    pub width_tables: Vec<WidthTable<L>>,
+    /// `LEF58_PITCH`.
+    pub pitch: Option<Pitch<L>>,
+    /// `LEF58_RIGHTWAYONGRIDONLY`.
+    pub right_way_on_grid_only: Option<RightWayOnGridOnly>,
+    /// `LEF58_RECTONLY`.
+    pub rect_only: Option<RectOnly>,
+    /// The `LEF58_CUTCLASS` classes of a cut layer, in file order. Rules name a class by its
+    /// index here.
+    pub cut_classes: Vec<CutClass<L>>,
+    /// The `LEF58_SPACINGTABLE` cut class tables of a cut layer, in file order.
+    pub cut_spacing_tables: Vec<CutSpacingTable<L, N>>,
+    /// The `LEF58_ENCLOSURE` rules of a cut layer, in file order.
+    pub cut_enclosure: Vec<CutEnclosure<L>>,
 }
 
 impl<L, N> Default for LayerRules<L, N> {
@@ -236,6 +271,20 @@ impl<L, N> Default for LayerRules<L, N> {
             min_density_pct: None,
             density_window: None,
             density_step: None,
+            min_size: Vec::new(),
+            minimum_cut: Vec::new(),
+            antenna: Vec::new(),
+            lef58_type: None,
+            eol_spacing: Vec::new(),
+            eol_keepout: Vec::new(),
+            corner_spacing: Vec::new(),
+            width_tables: Vec::new(),
+            pitch: None,
+            right_way_on_grid_only: None,
+            rect_only: None,
+            cut_classes: Vec::new(),
+            cut_spacing_tables: Vec::new(),
+            cut_enclosure: Vec::new(),
         }
     }
 }
@@ -479,6 +528,23 @@ impl<A: Copy, M> LayerRules<A, M> {
         f: &mut impl FnMut(A) -> B,
         g: &mut impl FnMut(&M) -> P,
     ) -> LayerRules<B, P> {
+        let f = std::cell::RefCell::new(f);
+        self.map_split(
+            &mut |a| (f.borrow_mut())(a),
+            &mut |a| (f.borrow_mut())(a),
+            g,
+        )
+    }
+
+    /// Like [`LayerRules::map`], with the lengths of the `LEF58_*` property rules (end of
+    /// line, keep-out, corner spacing, width tables, pitch, cut classes, cut spacing tables and
+    /// cut enclosures) passed through `h` instead of `f`.
+    pub fn map_split<B, P>(
+        &self,
+        f: &mut impl FnMut(A) -> B,
+        h: &mut impl FnMut(A) -> B,
+        g: &mut impl FnMut(&M) -> P,
+    ) -> LayerRules<B, P> {
         LayerRules {
             grid: opt(self.grid, f),
             min_width: opt(self.min_width, f),
@@ -527,6 +593,31 @@ impl<A: Copy, M> LayerRules<A, M> {
             min_density_pct: self.min_density_pct,
             density_window: self.density_window.map(|w| two(w, f)),
             density_step: opt(self.density_step, f),
+            min_size: self
+                .min_size
+                .iter()
+                .map(|m| MinSize {
+                    width: f(m.width),
+                    length: f(m.length),
+                })
+                .collect(),
+            minimum_cut: self.minimum_cut.iter().map(|m| m.map(f)).collect(),
+            antenna: self.antenna.clone(),
+            lef58_type: self.lef58_type.clone(),
+            eol_spacing: self.eol_spacing.iter().map(|r| r.map(h)).collect(),
+            eol_keepout: self.eol_keepout.iter().map(|r| r.map(h)).collect(),
+            corner_spacing: self.corner_spacing.iter().map(|r| r.map(h)).collect(),
+            width_tables: self.width_tables.iter().map(|r| r.map(h)).collect(),
+            pitch: self.pitch.as_ref().map(|p| p.map(h)),
+            right_way_on_grid_only: self.right_way_on_grid_only,
+            rect_only: self.rect_only,
+            cut_classes: self.cut_classes.iter().map(|r| r.map(h)).collect(),
+            cut_spacing_tables: self
+                .cut_spacing_tables
+                .iter()
+                .map(|r| r.map(h, g))
+                .collect(),
+            cut_enclosure: self.cut_enclosure.iter().map(|r| r.map(h)).collect(),
         }
     }
 
@@ -547,6 +638,9 @@ impl<A: Copy, M> LayerRules<A, M> {
             {
                 out.push(("SPACING AREA", a));
             }
+        }
+        for a in &self.antenna {
+            out.extend(a.reals());
         }
         out
     }
@@ -691,13 +785,20 @@ impl SpacingTable {
 impl<L, N> LayerRules<L, N> {
     /// The layer references the rules hold.
     pub fn layer_refs(&self) -> impl Iterator<Item = &N> {
-        self.spacing.iter().filter_map(|s| match &s.rule {
-            SpacingRule::Cut {
-                kind: CutSpacing::Layer { layer, .. },
-                ..
-            } => Some(layer),
-            _ => None,
-        })
+        let tables = self
+            .cut_spacing_tables
+            .iter()
+            .filter_map(|t| t.layer.as_ref().map(|l| &l.layer));
+        self.spacing
+            .iter()
+            .filter_map(|s| match &s.rule {
+                SpacingRule::Cut {
+                    kind: CutSpacing::Layer { layer, .. },
+                    ..
+                } => Some(layer),
+                _ => None,
+            })
+            .chain(tables)
     }
 
     /// True when the layer has no rule.
@@ -716,6 +817,20 @@ impl<L, N> LayerRules<L, N> {
             && self.min_density_pct.is_none()
             && self.density_window.is_none()
             && self.density_step.is_none()
+            && self.min_size.is_empty()
+            && self.minimum_cut.is_empty()
+            && self.antenna.is_empty()
+            && self.lef58_type.is_none()
+            && self.eol_spacing.is_empty()
+            && self.eol_keepout.is_empty()
+            && self.corner_spacing.is_empty()
+            && self.width_tables.is_empty()
+            && self.pitch.is_none()
+            && self.right_way_on_grid_only.is_none()
+            && self.rect_only.is_none()
+            && self.cut_classes.is_empty()
+            && self.cut_spacing_tables.is_empty()
+            && self.cut_enclosure.is_empty()
     }
 }
 
@@ -770,16 +885,52 @@ fn unhonoured_in(r: &LayerRules) -> Vec<&'static str> {
     out
 }
 
-/// One warning (`DB0038`) for each layer and each stored rule of it that the router does not
-/// honour (see `unhonoured_in`), in layer order. The function returns them; it does not print
-/// or record them.
+/// The stored property, size, cut and antenna rules of a layer, by name: none of them is used
+/// by the router or the rule checker of the routing design yet.
+fn unused_in(r: &LayerRules) -> Vec<&'static str> {
+    [
+        ("MINSIZE", !r.min_size.is_empty()),
+        ("MINIMUMCUT", !r.minimum_cut.is_empty()),
+        ("antenna rules", !r.antenna.is_empty()),
+        ("LEF58_SPACING ENDOFLINE", !r.eol_spacing.is_empty()),
+        ("LEF58_EOLKEEPOUT", !r.eol_keepout.is_empty()),
+        ("LEF58_CORNERSPACING", !r.corner_spacing.is_empty()),
+        ("LEF58_WIDTHTABLE", !r.width_tables.is_empty()),
+        ("LEF58_PITCH", r.pitch.is_some()),
+        (
+            "LEF58_RIGHTWAYONGRIDONLY",
+            r.right_way_on_grid_only.is_some(),
+        ),
+        ("LEF58_RECTONLY", r.rect_only.is_some()),
+        (
+            "LEF58_SPACINGTABLE CUTCLASS",
+            !r.cut_spacing_tables.is_empty(),
+        ),
+        ("LEF58_ENCLOSURE", !r.cut_enclosure.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(name, has)| has.then_some(name))
+    .collect()
+}
+
+/// One warning for each layer and each stored rule of it that the router does not honour, in
+/// layer order: `DB0038` for the rules of `unhonoured_in`, then `DB0041` for those of
+/// `unused_in`. The function returns them; it does not print or record them.
 #[must_use]
 pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (layer, rules) in lib.layers.iter().zip(&lib.route.layers) {
-        for rule in unhonoured_in(rules) {
+        let tagged = unhonoured_in(rules)
+            .into_iter()
+            .map(|r| (crate::error::DB0038, r))
+            .chain(
+                unused_in(rules)
+                    .into_iter()
+                    .map(|r| (crate::error::DB0041, r)),
+            );
+        for (code, rule) in tagged {
             out.push(Diagnostic::new(
-                crate::error::DB0038,
+                code,
                 format!(
                     "layer {}: the router does not honour the rule {rule}",
                     layer.name

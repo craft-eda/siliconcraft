@@ -4,7 +4,7 @@
 //! constructs that 6.0 removes (from the 5.8 Language Reference and the 6.0 What's New) and the
 //! obsolete blocks the Si2 5.8 parser still reads. A context is the enclosing block; a context
 //! such as `PORT LAYER` names the clauses of a statement. Rows for blocks the reader skips as a
-//! whole (`NONDEFAULTRULE`, `ARRAY`, ...) document what is inside them.
+//! whole (`ARRAY`, ...) document what is inside them.
 //!
 //! The inventory in `data/lef-inventory.tsv` lists the constructs of the references with their
 //! version and page; `tests/it/keywords.rs` checks it against this table both ways.
@@ -24,13 +24,86 @@ use crate::lefdef::{Introduced, Version};
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", ""; "VERSION", "BUSBITCHARS", "DIVIDERCHAR", "UNITS", "MANUFACTURINGGRID",
         "SITE", "LAYER", "MACRO", "VIA", "VIARULE");
+    Supported("top", "a non-default rule of the library"; "NONDEFAULTRULE");
     Supported("UNITS", ""; "DATABASE", "TIME", "CAPACITANCE", "RESISTANCE");
     Supported("SITE", ""; "CLASS", "SYMMETRY", "SIZE");
     Supported("LAYER", ""; "TYPE", "DIRECTION", "PITCH", "OFFSET", "WIDTH", "RESISTANCE",
         "CAPACITANCE", "EDGECAPACITANCE");
     Supported("LAYER", "a routing rule of the library"; "SPACING", "SPACINGTABLE", "AREA",
         "MINWIDTH", "MAXWIDTH", "MINENCLOSEDAREA", "ENCLOSURE", "MINSTEP", "MANUFACTURINGGRID",
-        "MAXIMUMDENSITY", "DENSITYCHECKWINDOW", "DENSITYCHECKSTEP", "MINIMUMDENSITY");
+        "MAXIMUMDENSITY", "DENSITYCHECKWINDOW", "DENSITYCHECKSTEP", "MINIMUMDENSITY", "MINSIZE",
+        "MINIMUMCUT");
+    Supported("LAYER MINIMUMCUT", "a clause of a minimum cut rule"; "WIDTH", "WITHIN",
+        "FROMABOVE", "FROMBELOW", "LENGTH");
+    Supported("LAYER", "an antenna rule of the library"; "ANTENNAMODEL", "ANTENNAAREARATIO",
+        "ANTENNADIFFAREARATIO", "ANTENNASIDEAREARATIO", "ANTENNADIFFSIDEAREARATIO",
+        "ANTENNACUMAREARATIO", "ANTENNACUMDIFFAREARATIO", "ANTENNAAREAFACTOR",
+        "ANTENNACUMROUTINGPLUSCUT", "ANTENNAGATEPLUSDIFF", "ANTENNAAREAMINUSDIFF",
+        "ANTENNAAREADIFFREDUCEPWL", "ANTENNACUMSIDEAREARATIO", "ANTENNACUMDIFFSIDEAREARATIO",
+        "ANTENNASIDEAREAFACTOR");
+    Supported("LAYER ANTENNA", "a clause of an antenna rule"; "PWL", "DIFFUSEONLY");
+    Supported("LAYER", "the routing rules of LEF58 properties"; "PROPERTY");
+    Supported("LAYER PROPERTY", "a routing rule of the library"; "LEF58_SPACING",
+        "LEF58_EOLKEEPOUT", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
+        "LEF58_PITCH", "LEF58_RIGHTWAYONGRIDONLY", "LEF58_RECTONLY", "LEF_CDN_RECTONLY",
+        "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF58_ENCLOSURE");
+    Supported("LAYER PROPERTY", "the layer type"; "LEF58_TYPE", "LEF_CDN_TYPE");
+    Ignored("LAYER PROPERTY", "routing rule in a property lost"; "LEF58_MINSTEP",
+        "LEF58_EOLEXTENSIONSPACING", "LEF58_MINIMUMCUT", "LEF58_AREA", "LEF58_FORBIDDENSPACING",
+        "LEF58_TWOWIRESFORBIDDENSPACING", "LEF58_MINWIDTH", "LEF58_ANTENNAGATEPLUSDIFF",
+        "LEF58_VOLTAGESPACING", "LEF58_BACKSIDE", "LEF58_ENCLOSURETABLE", "LEF58_ARRAYSPACING",
+        "LEF58_KEEPOUTZONE", "LEF58_MAXSPACING", "LEF58_REGION", "LEF58_SPANLENGTHTABLE",
+        "LEF_CDN_SPANLENGTHTABLE", "LEF58_TRIMMEDMETAL", "LEF_CDN_TRIMMEDMETAL", "LEF58_WIDTH",
+        "LEF_CDN_WIDTH");
+    Ignored("LAYER PROPERTY", "layout rule in a property lost"; "LEF58_*", "LEF57_*",
+        "LEF_CDN_*");
+    Ignored("LAYER PROPERTY", "custom properties are lost"; "*");
+    Supported("LEF58_SPACING", "a clause of an end of line rule"; "SPACING", "ENDOFLINE",
+        "EXACTWIDTH", "WRONGDIRSPACING", "OPPOSITEWIDTH", "WITHIN", "SAMEMASK", "ENDPRLSPACING",
+        "PRL", "ENDTOEND", "EXTENSION", "OTHERENDWIDTH", "MAXLENGTH", "MINLENGTH", "TWOSIDES",
+        "PARALLELEDGE", "SUBTRACTEOLWIDTH", "TWOEDGES", "SAMEMETAL", "NONEOLCORNERONLY",
+        "PARALLELSAMEMASK", "ENCLOSECUT", "ABOVE", "BELOW", "CUTSPACING", "ALLCUTS");
+    Ignored("LEF58_SPACING", "end of line rule lost: the clause is not modelled";
+        "EXCEPTEXACTWIDTH", "FILLCONCAVECORNER", "WITHCUT", "EQUALRECTWIDTH", "TOCONCAVECORNER",
+        "TONOTCHLENGTH");
+    Ignored("LEF58_SPACING", "wrong direction spacing rule in a property lost";
+        "WRONGDIRECTION");
+    Ignored("LEF58_SPACING CUT", "cut spacing rule in a property lost"; "SPACING");
+    Supported("LEF58_EOLKEEPOUT", "a clause of an end of line keep-out rule"; "EOLKEEPOUT",
+        "EXTENSION", "EXCEPTWITHIN", "CORNERONLY");
+    Ignored("LEF58_EOLKEEPOUT", "keep-out rule lost: the class clause is not modelled";
+        "CLASS");
+    Supported("LEF58_CORNERSPACING", "a clause of a corner spacing rule"; "CORNERSPACING",
+        "CONVEXCORNER", "CONCAVECORNER", "SAMEMASK", "CORNERONLY", "CORNERTOCORNER", "EXCEPTEOL",
+        "EXCEPTJOGLENGTH", "EDGELENGTH", "INCLUDELSHAPE", "MINLENGTH", "EXCEPTNOTCH",
+        "EXCEPTSAMENET", "EXCEPTSAMEMETAL", "WIDTH", "SPACING");
+    Supported("LEF58_WIDTHTABLE", "a clause of a width table"; "WIDTHTABLE", "WRONGDIRECTION",
+        "ORTHOGONAL");
+    Supported("LEF58_PITCH", "a clause of a pitch rule"; "PITCH", "FIRSTLASTPITCH");
+    Supported("LEF58_RIGHTWAYONGRIDONLY", "a clause of an on-grid rule"; "RIGHTWAYONGRIDONLY",
+        "CHECKMASK");
+    Supported("LEF58_RECTONLY", "a clause of a rectangle rule"; "RECTONLY",
+        "EXCEPTNONCOREPINS");
+    Supported("LEF58_TYPE", "the layer type"; "TYPE");
+    Ignored("LEF58_TYPE", "layer type lost: the clause is not modelled"; "LAYER", "VIRTUAL",
+        "BOUNDARYTAP", "RCBLOCKAGE");
+    Supported("LEF58_CUTCLASS", "a clause of a cut class"; "CUTCLASS", "WIDTH", "LENGTH", "CUTS");
+    Error("LEF58_CUTCLASS", "cut class orientation is not supported"; "ORIENT");
+    Supported("LEF58_SPACINGTABLE", "a clause of a cut spacing table"; "SPACINGTABLE",
+        "DEFAULT", "SAMENET", "SAMEMETAL", "SAMEVIA", "LAYER", "NOSTACK", "NONZEROENCLOSURE",
+        "CENTERTOCENTER", "CENTERANDEDGE", "NOPRL", "TO", "PRL", "HORIZONTAL", "VERTICAL",
+        "MAXXY", "CUTCLASS", "SIDE", "END", "ORTHOGONAL", "WITHIN", "SPACING");
+    Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the clause is not modelled";
+        "SAMEMASK", "PRLFORALIGNEDCUT", "ENDEXTENSION", "SIDEEXTENSION", "EXACTALIGNEDSPACING",
+        "NONOPPOSITEENCLOSURESPACING", "OPPOSITEENCLOSURERESIZESPACING");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "routing spacing table in a property lost";
+        "SPACINGTABLE");
+    Supported("LEF58_ENCLOSURE", "a clause of a cut enclosure rule"; "ENCLOSURE", "CUTCLASS",
+        "ABOVE", "BELOW", "EOL", "MINLENGTH", "EOLONLY", "SHORTEDGEONEOL", "END", "SIDE", "WIDTH",
+        "EXCEPTEXTRACUT", "PRL", "NOSHAREDEDGE");
+    Ignored("LEF58_ENCLOSURE", "cut enclosure rule lost: the clause is not modelled";
+        "OFFCENTERLINE", "HORIZONTAL", "VERTICAL", "SIDESPACING", "ENDSPACING", "INCLUDEABUTTED",
+        "LENGTH", "EXTRACUT", "REDUNDANTCUT", "PARALLEL", "CONCAVECORNERS");
     Supported("LAYER SPACING", "a clause of a spacing rule"; "CENTERTOCENTER", "SAMENET",
         "LAYER", "STACK", "ADJACENTCUTS", "EXCEPTSAMEPGNET", "PARALLELOVERLAP", "AREA", "RANGE",
         "USELENGTHTHRESHOLD", "INFLUENCE", "LENGTHTHRESHOLD", "WITHIN", "PARALLELEDGE",
@@ -57,7 +130,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("top", "global spacing settings are lost"; "USEMINSPACING",
         "CLEARANCEMEASURE");
     Ignored("top", "custom properties are lost"; "PROPERTYDEFINITIONS");
-    Ignored("top", "non-default routing rules are lost"; "NONDEFAULTRULE");
     Ignored("top", "same-net spacing rules are lost"; "SPACING");
     Ignored("top", "vendor extensions are lost"; "BEGINEXT");
     Ignored("BEGINEXT", "vendor extension lost"; "ENDEXT");
@@ -68,19 +140,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("UNITS", "frequency units are not used"; "FREQUENCY");
     Ignored("LAYER", "layer rule lost"; "TABLEENTRIES", "WIREEXTENSION", "ARRAYSPACING",
         "PREFERENCLOSURE", "DIAGPITCH", "DIAGWIDTH", "DIAGSPACING", "DIAGMINEDGELENGTH",
-        "MINSIZE", "MINIMUMCUT", "PROTRUSIONWIDTH", "SHRINKAGE", "CAPMULTIPLIER",
+        "PROTRUSIONWIDTH", "SHRINKAGE", "CAPMULTIPLIER",
         "FILLACTIVESPACING", "MAXADJACENTSLOTSPACING", "MAXCOAXIALSLOTSPACING",
         "MAXEDGESLOTSPACING", "SLOTLENGTH", "SLOTWIDTH", "SLOTWIREWIDTH", "SLOTWIRELENGTH",
         "SPLITWIREWIDTH", "MASK");
     Ignored("LAYER", "layer thickness is lost"; "THICKNESS");
     Ignored("LAYER", "layer height is lost"; "HEIGHT");
-    Ignored("LAYER", "custom properties are lost"; "PROPERTY");
-    Ignored("LAYER", "antenna rule lost"; "ANTENNAMODEL", "ANTENNAAREARATIO",
-        "ANTENNADIFFAREARATIO", "ANTENNASIDEAREARATIO", "ANTENNADIFFSIDEAREARATIO",
-        "ANTENNACUMAREARATIO", "ANTENNACUMDIFFAREARATIO", "ANTENNAAREAFACTOR",
-        "ANTENNACUMROUTINGPLUSCUT", "ANTENNAGATEPLUSDIFF", "ANTENNAAREAMINUSDIFF",
-        "ANTENNAAREADIFFREDUCEPWL", "ANTENNACUMSIDEAREARATIO", "ANTENNACUMDIFFSIDEAREARATIO",
-        "ANTENNASIDEAREAFACTOR", "ANTENNALENGTHFACTOR");
+    Ignored("LAYER", "antenna rule lost"; "ANTENNALENGTHFACTOR");
     Ignored("LAYER", "current density limits are lost"; "DCCURRENTDENSITY", "ACCURRENTDENSITY");
     Ignored("MACRO", "the link to the layout source is lost"; "FOREIGN");
     Ignored("MACRO", "macro data lost"; "SOURCE", "BUFFER", "INVERTER", "FUNCTION", "GENERATE",
@@ -108,8 +174,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "RISESATCUR", "FALLSATCUR", "RISESLEWLIMIT", "FALLSLEWLIMIT", "RISETHRESH",
         "FALLTHRESH", "RISEVOLTAGETHRESHOLD", "FALLVOLTAGETHRESHOLD", "SCANUSE", "STRUCTURE",
         "TIEOFFR", "VHI", "VLO", "LEQ");
-    Ignored("NONDEFAULTRULE", "non-default rule lost"; "PROPERTY", "HARDSPACING", "LAYER",
-        "VIA", "USEVIA", "USEVIARULE", "MINCUTS");
+    Supported("NONDEFAULTRULE", "a statement of a non-default rule"; "HARDSPACING", "LAYER",
+        "USEVIA", "USEVIARULE", "MINCUTS");
+    Ignored("NONDEFAULTRULE", "custom properties are lost"; "PROPERTY");
+    Ignored("NONDEFAULTRULE", "a via defined in a non-default rule is lost"; "VIA");
     Ignored("LAYER ARRAYSPACING", "part of a layer rule lost"; "LONGARRAY", "WIDTH",
         "CUTSPACING", "ARRAYCUTS");
     Ignored("PROPERTY", "layout rule in a property lost"; "LEF58_*", "LEF_CDN_*");
@@ -133,8 +201,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("PIN", "antenna data lost"; "ANTENNAMAXAREACAR", "ANTENNAMAXSIDEAREACAR",
         "ANTENNAMAXCUTCAR", "ANTENNASIZE", "ANTENNAMETALAREA", "ANTENNAMETALLENGTH");
     Ignored("SITE", "site data lost"; "ROWPATTERN");
-    Ignored("NONDEFAULTRULE LAYER", "non-default rule lost"; "WIDTH", "DIAGWIDTH", "SPACING",
+    Supported("NONDEFAULTRULE LAYER", "a value of a non-default rule"; "WIDTH", "SPACING",
         "WIREEXTENSION");
+    Ignored("NONDEFAULTRULE LAYER", "diagonal routing is not modelled"; "DIAGWIDTH");
     Ignored("top", "array floorplan lost"; "ARRAY");
     Ignored("top", "IR drop table lost"; "IRDROP");
     Ignored("top", "noise table lost"; "NOISETABLE");

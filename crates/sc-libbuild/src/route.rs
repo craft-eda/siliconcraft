@@ -18,6 +18,7 @@ use sc_io::lef::{Lef, Via, ViaGen};
 
 use crate::codes::{
     LB0002, LB0007, LB0016, LB0020, LB0063, LB0064, LB0065, LB0066, LB0067, LB0068, LB0070, LB0071,
+    LB0084, LB0085,
 };
 use crate::ctx::Ctx;
 
@@ -176,11 +177,78 @@ pub(crate) fn route(
         .iter()
         .filter_map(|r| via_rule(&t, r, &vias, ctx))
         .collect();
+    let non_default_rules = tech
+        .non_default_rules
+        .iter()
+        .map(|n| non_default(&t, n, ctx))
+        .collect();
     RouteRules {
         vias,
         via_rules,
         layers: layer_rules,
+        non_default_rules,
     }
+}
+
+/// A non-default rule: lengths in DBU, layers by ID. Its `LAYER` blocks name routing layers
+/// and its `MINCUTS` cut layers (LEF/DEF 6.0 p76); another kind is `LB0085`.
+fn non_default(
+    t: &Tech<'_>,
+    n: &sc_io::lef::NonDefault,
+    ctx: &mut Ctx,
+) -> sc_db::library::NonDefaultRule {
+    let owner = format!("non-default rule {}", n.rule.name);
+    let wants = n
+        .rule
+        .layers
+        .iter()
+        .map(|l| (&l.layer, LayerKind::Routing, "routing"))
+        .chain(
+            n.rule
+                .min_cuts
+                .iter()
+                .map(|m| (&m.0, LayerKind::Cut, "cut")),
+        );
+    for (name, kind, word) in wants {
+        if let Some(id) = t.need_layer(name, &owner, n.span, ctx)
+            && t.kind(id) != kind
+        {
+            ctx.emit(
+                LB0085,
+                format!("{owner}: layer `{name}` is not a {word} layer"),
+                Some(n.span.loc(t.file)),
+            );
+        }
+    }
+    let what = format!("{owner} value");
+    n.rule
+        .map(&mut |v| t.d(v, n.span, &what, ctx), &mut |name: &String| {
+            t.layer(name).unwrap_or(LayerId::new(0))
+        })
+}
+
+/// A `LEF58_*` property length in DBU: exact when it is whole, else the nearest DBU with
+/// halves away from zero, the rounding of the reference router's LEF reader
+/// (`lefinReader::dbdist`). `rounded` counts the values that were not whole; a value beyond the
+/// DBU range sets `overflow` and gives 0.
+fn round58(
+    dbu: DbuPerMicron,
+    v: f64,
+    rounded: &std::cell::Cell<u32>,
+    overflow: &std::cell::Cell<bool>,
+) -> Dbu {
+    if let Ok(d) = dbu.to_dbu(v) {
+        return d;
+    }
+    let r = (v * f64::from(dbu.get())).round();
+    if !r.is_finite() || r < f64::from(Dbu::MIN) || r > f64::from(Dbu::MAX) {
+        overflow.set(true);
+        return 0;
+    }
+    rounded.set(rounded.get() + 1);
+    #[allow(clippy::cast_possible_truncation, reason = "range checked above")]
+    let d = r as Dbu;
+    d
 }
 
 fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules {
@@ -200,14 +268,38 @@ fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules
             }
         }
     }
-    let mut rules = src.map(&mut |v| t.d(v, l.span, &what, ctx), &mut |name: &String| {
-        t.layer(name).unwrap_or(LayerId::new(0))
-    });
+    let rounded = std::cell::Cell::new(0);
+    let overflow = std::cell::Cell::new(false);
+    let mut rules = src.map_split(
+        &mut |v| t.d(v, l.span, &what, ctx),
+        &mut |v| round58(t.dbu, v, &rounded, &overflow),
+        &mut |name: &String| t.layer(name).unwrap_or(LayerId::new(0)),
+    );
+    if overflow.get() {
+        ctx.emit(
+            LB0002,
+            format!("{what}: a LEF58 property length is out of the DBU range"),
+            Some(l.span.loc(t.file)),
+        );
+    }
+    if rounded.get() > 0 {
+        ctx.emit(
+            LB0084,
+            format!(
+                "{owner}: {} LEF58 property length(s) off the DBU grid rounded to the nearest DBU",
+                rounded.get()
+            ),
+            Some(l.span.loc(t.file)),
+        );
+    }
     rules.area_um2 = rules.area_um2.map(clean);
     rules.max_density_pct = rules.max_density_pct.map(clean);
     rules.min_density_pct = rules.min_density_pct.map(clean);
     for m in &mut rules.min_enclosed_area {
         m.area_um2 = clean(m.area_um2);
+    }
+    for a in &mut rules.antenna {
+        *a = a.without_negative_zero();
     }
     for (name, v) in rules.reals() {
         if !v.is_finite() {
@@ -897,6 +989,75 @@ END LIBRARY
         assert_eq!(
             rects_of_polygon(&[p(0, 0), p(2, 0), p(2, 2), p(1, 3)]),
             None
+        );
+    }
+
+    const PROPS: &str = "\
+VERSION 5.8 ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
+  PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.01825 EXTENSION 0.0125 -0.0125 0.031 ;\" ;
+  MINSIZE 0.037 0.018 ;
+END m1
+LAYER v1 TYPE CUT ;
+  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.024 ;\" ;
+  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE LAYER v1 CUTCLASS a a 0.034 - ;\" ;
+END v1
+LAYER m2 TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 1 ; WIDTH 0.2 ; END m2
+NONDEFAULTRULE clk
+  LAYER m1 WIDTH 0.4 ; SPACING 0.3 ; END m1
+  LAYER v1 WIDTH 0.4 ; END v1
+  MINCUTS m2 2 ;
+END clk
+END LIBRARY
+";
+
+    /// A property length off the grid is rounded to the nearest DBU, halves away from zero,
+    /// with one note per layer; a whole one is exact; a classic statement is not rounded.
+    #[test]
+    fn property_lengths_are_rounded_and_non_default_rules_resolved() {
+        let (rr, d) = run(PROPS);
+        let k = &rr.layers[0].eol_keepout[0];
+        assert_eq!(
+            (k.eol_width, k.backward, k.side, k.forward),
+            (18, 13, -13, 31)
+        );
+        assert_eq!(
+            (
+                rr.layers[0].min_size[0].width,
+                rr.layers[0].min_size[0].length
+            ),
+            (37, 18)
+        );
+        assert!(
+            has(&d, "LB0084", "layer m1: 3 LEF58 property length(s)"),
+            "{d:?}"
+        );
+        assert!(!has(&d, "LB0084", "layer v1"), "{d:?}");
+        let t = &rr.layers[1].cut_spacing_tables[0];
+        assert_eq!(t.layer.as_ref().unwrap().layer, LayerId::new(1));
+        assert_eq!(t.entries[0].spacing1, Some(34));
+        let n = &rr.non_default_rules[0];
+        assert_eq!(
+            (n.layers[0].layer, n.layers[0].width, n.layers[0].spacing),
+            (LayerId::new(0), 400, Some(300))
+        );
+        assert_eq!(n.min_cuts, [(LayerId::new(2), 2)]);
+        assert!(
+            has(
+                &d,
+                "LB0085",
+                "non-default rule clk: layer `v1` is not a routing layer"
+            ),
+            "{d:?}"
+        );
+        assert!(
+            has(
+                &d,
+                "LB0085",
+                "non-default rule clk: layer `m2` is not a cut layer"
+            ),
+            "{d:?}"
         );
     }
 }

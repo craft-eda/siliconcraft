@@ -1,6 +1,6 @@
 //! The LEF model. Lengths are microns, as written in the file.
 
-use sc_db::library::LayerRules;
+use sc_db::library::{LayerRules, NonDefaultRule};
 
 use crate::{Span, Spanned};
 
@@ -50,6 +50,8 @@ pub struct Lef {
     pub vias: Vec<Via>,
     /// Via rules, in file order.
     pub via_rules: Vec<ViaRule>,
+    /// Non-default rules, in file order.
+    pub non_default_rules: Vec<NonDefault>,
     /// The length of the file in bytes, which bounds what may be made from it.
     pub bytes: u64,
 }
@@ -120,6 +122,8 @@ pub struct Layer {
     pub cut_resistance: Option<f64>,
     /// The routing rules, in microns, with layers by name.
     pub rules: LayerRules<f64, String>,
+    /// The oxide model of the last `ANTENNAMODEL` statement, 1 to 32.
+    pub antenna_model: Option<u8>,
     /// From the `LAYER` keyword to the end of `END <name>`.
     pub span: Span,
     /// The statements of the block, by keyword.
@@ -310,5 +314,14 @@ pub struct ViaRuleLayer {
     /// `RESISTANCE resistancePerCut` in ohms.
     pub resistance: Option<f64>,
     /// The `LAYER` statement.
+    pub span: Span,
+}
+
+/// A non-default rule (LEF/DEF 6.0 p76, Nondefault Rule), in microns with layers by name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NonDefault {
+    /// The rule.
+    pub rule: NonDefaultRule<f64, String>,
+    /// From the `NONDEFAULTRULE` keyword to the end of `END <name>`.
     pub span: Span,
 }

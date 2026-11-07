@@ -3,12 +3,13 @@
 //! Layer (Cut); p332, Layer (Routing); LEF/DEF 5.8 p318, Layer (Routing)).
 
 use sc_db::library::{
-    CutSpacing, Enclosure, EnclosureSide, LayerRules, MinEnclosedArea, MinStep, MinStepKind,
-    ParallelEdge, RangeThen, Spacing, SpacingRule, SpacingTable, TwoWidthsRow,
+    CutSpacing, Enclosure, EnclosureSide, LayerRules, MinEnclosedArea, MinSize, MinStep,
+    MinStepKind, MinimumCut, ParallelEdge, RangeThen, Spacing, SpacingRule, SpacingTable,
+    TwoWidthsRow,
 };
 
 use super::{Bad, Frame, Reader, bad, clip};
-use crate::codes::LEF0004;
+use crate::codes::{LEF0003, LEF0004};
 use crate::lef::constructs;
 use crate::lef::model::{Via, ViaGen, ViaLayer, ViaRule, ViaRuleLayer};
 use crate::lef::scan::Tok;
@@ -30,6 +31,8 @@ pub(super) const RULES: &[&str] = &[
     "MINIMUMDENSITY",
     "DENSITYCHECKWINDOW",
     "DENSITYCHECKSTEP",
+    "MINSIZE",
+    "MINIMUMCUT",
 ];
 
 /// True when the statement `kw` of `ctx` is a layer rule.
@@ -43,6 +46,11 @@ enum Fail {
     Bad(Bad),
     /// A clause the construct table does not know: context, name and span (`LEF0004`).
     Unknown(&'static str, String, Span),
+    /// A clause the construct table ignores, so the rule is lost: context, the row and the
+    /// span (`LEF0003`).
+    Lost(&'static str, &'static crate::coverage::Construct, Span),
+    /// A clause the construct table rejects: context, name and span (`LEF0002`).
+    Rejected(&'static str, &'static str, Span),
 }
 
 impl From<Bad> for Fail {
@@ -80,6 +88,12 @@ type SetGen = Box<dyn FnOnce(&mut ViaGen)>;
 #[cfg(test)]
 #[path = "rules_tests.rs"]
 mod tests;
+
+#[path = "lef58.rs"]
+mod lef58;
+
+#[path = "antenna.rs"]
+mod antenna;
 
 impl Reader<'_> {
     /// The next token as text, without moving.
@@ -168,6 +182,15 @@ impl Reader<'_> {
     /// is a number, else an unknown construct.
     fn c_stray(&self, c: &Cur<'_>, ctx: &'static str, kw: &str) -> Fail {
         let w = self.c_peek(c).unwrap_or("?").to_owned();
+        match constructs::find(ctx, &w) {
+            Some(row) if row.support == crate::coverage::Support::Ignored => {
+                return Fail::Lost(ctx, row, c.here());
+            }
+            Some(row) if row.support == crate::coverage::Support::Error => {
+                return Fail::Rejected(ctx, row.name, c.here());
+            }
+            _ => {}
+        }
         if constructs::find(ctx, &w).is_some() || num::parse_f64(&w).is_some() {
             Fail::Bad(bad(
                 format!("`{}` does not fit here in `{kw}`", clip(&w)),
@@ -194,11 +217,25 @@ impl Reader<'_> {
         if let Some(Frame::Layer(l)) = self.stack.last_mut() {
             l.rules = rules;
         }
+        self.settle(res)
+    }
+
+    /// Reports a failed rule statement: a bad value is returned, the other failures are
+    /// recorded here.
+    fn settle(&mut self, res: Result<(), Fail>) -> Result<(), Bad> {
         match res {
             Ok(()) => Ok(()),
             Err(Fail::Bad(b)) => Err(b),
             Err(Fail::Unknown(ctx, name, at)) => {
                 self.tally.unknown(LEF0004, ctx, &name, at);
+                Ok(())
+            }
+            Err(Fail::Lost(ctx, row, at)) => {
+                self.tally.ignored(LEF0003, ctx, row.name, at, row.note);
+                Ok(())
+            }
+            Err(Fail::Rejected(ctx, name, at)) => {
+                self.not_supported(ctx, name, at);
                 Ok(())
             }
         }
@@ -227,6 +264,56 @@ impl Reader<'_> {
             "MAXIMUMDENSITY" => r.max_density_pct = Some(one(self, c)?),
             "MINIMUMDENSITY" => r.min_density_pct = Some(one(self, c)?),
             "DENSITYCHECKSTEP" => r.density_step = Some(one(self, c)?),
+            "MINSIZE" => {
+                let at = c.here();
+                let v = self.c_nums(c)?;
+                self.c_end(c, kw)?;
+                if v.is_empty() || v.len() % 2 != 0 {
+                    return Err(bad("`MINSIZE` needs pairs of a width and a length", at).into());
+                }
+                r.min_size.extend(v.chunks(2).map(|p| MinSize {
+                    width: p[0],
+                    length: p[1],
+                }));
+            }
+            "MINIMUMCUT" => {
+                let at = c.here();
+                let cuts = self.c_int(c)?;
+                if cuts == 0 {
+                    return Err(bad("`MINIMUMCUT` needs a positive number of cuts", at).into());
+                }
+                self.c_want(c, "WIDTH")?;
+                let width = self.c_num(c)?;
+                let within = if self.c_eat(c, "WITHIN") {
+                    Some(self.c_num(c)?)
+                } else {
+                    None
+                };
+                let from = if self.c_eat(c, "FROMABOVE") {
+                    Some(EnclosureSide::Above)
+                } else if self.c_eat(c, "FROMBELOW") {
+                    Some(EnclosureSide::Below)
+                } else {
+                    None
+                };
+                let length = if self.c_eat(c, "LENGTH") {
+                    let l = self.c_num(c)?;
+                    self.c_want(c, "WITHIN")?;
+                    Some((l, self.c_num(c)?))
+                } else {
+                    None
+                };
+                if !c.done() {
+                    return Err(self.c_stray(c, "LAYER MINIMUMCUT", kw));
+                }
+                r.minimum_cut.push(MinimumCut {
+                    cuts,
+                    width,
+                    within,
+                    from,
+                    length,
+                });
+            }
             "DENSITYCHECKWINDOW" => {
                 let a = self.c_num(c)?;
                 let b = self.c_num(c)?;

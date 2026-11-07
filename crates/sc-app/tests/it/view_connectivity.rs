@@ -380,6 +380,7 @@ fn library() -> sc_db::LibSet {
             vias: vec![],
             via_rules: vec![],
             layers: vec![],
+            ..Default::default()
         },
         footprints: vec![Footprint {
             members: vec![LibCellId::new(0)],

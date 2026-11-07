@@ -89,6 +89,9 @@ pub const DB0038: Code = Code::warning("DB0038");
 pub const DB0039: Code = Code::error("DB0039");
 /// Code `DB0040`: a net to delete still has a route segment or via.
 pub const DB0040: Code = Code::error("DB0040");
+/// Code `DB0041`: a property, size, cut or antenna rule of a layer that the router does not
+/// honour.
+pub const DB0041: Code = Code::warning("DB0041");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -657,6 +660,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`Txn::delete_nets` deletes nets that nothing is on any more. A live route segment or via is still on one of them, and a checkpoint with routing on a deleted net cannot be read. The message names the net and one segment or via. The call had no effect. Delete the routing of the net first. Severity: error.",
     },
     CodeInfo {
+        code: DB0041,
+        summary: "layer property rule the router does not honour",
+        explanation: "A layer of the technology LEF has a stored rule from a `LEF58_*` property (end of line spacing, end of line keep-out, corner spacing, width table, pitch, right way on grid, rectangles only, cut class spacing table, cut class enclosure), a `MINSIZE` or `MINIMUMCUT` statement or an antenna statement, and neither the router nor the rule checker of the routing design uses it yet. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule, after the `DB0038` warnings of the layer. The message names the layer and the rule. Severity: warning.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -890,6 +898,10 @@ mod tests {
             Diagnostic::new(
                 DB0038,
                 "layer met1: the router does not honour the rule MAXWIDTH",
+            ),
+            Diagnostic::new(
+                DB0041,
+                "layer M2: the router does not honour the rule LEF58_RECTONLY",
             ),
         ];
         let bad_def = crate::ext::ExtensionDef {

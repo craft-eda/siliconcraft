@@ -87,20 +87,21 @@ fn sky130_diagnostics() {
         ("LB0034", Warning, 1),
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
-        ("LEF0003", Note, 16),
+        ("LEF0003", Note, 12),
+        ("LEF0011", Note, 1),
         ("LIB0005", Note, 57),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
     assert_eq!(summary(&built().diags), expected);
-    // Folding across files keeps the total: 3578 occurrences in 16 notes.
+    // Folding across files keeps the total: 3559 occurrences in 12 notes.
     let total: u64 = built()
         .diags
         .iter()
         .filter(|d| d.code().as_str() == "LEF0003")
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
-    assert_eq!(total, 3578);
+    assert_eq!(total, 3559);
 }
 
 /// The R0 routing data: the 25 vias and 25 generate rules of the tech LEF, their resistance
@@ -183,7 +184,11 @@ fn sky130_vias_and_rules() {
 fn sky130_unhonoured_rules_are_warned() {
     let lib = &built().library;
     let warnings = sc_db::library::unhonoured_rule_warnings(lib);
-    assert!(warnings.iter().all(|w| w.code().as_str() == "DB0038"));
+    assert!(
+        warnings
+            .iter()
+            .all(|w| ["DB0038", "DB0041"].contains(&w.code().as_str()))
+    );
     let met1: Vec<&str> = warnings
         .iter()
         .map(|w| w.message.as_str())
@@ -195,10 +200,22 @@ fn sky130_unhonoured_rules_are_warned() {
             "layer met1: the router does not honour the rule MAXIMUMDENSITY",
             "layer met1: the router does not honour the rule DENSITYCHECKWINDOW",
             "layer met1: the router does not honour the rule DENSITYCHECKSTEP",
+            "layer met1: the router does not honour the rule antenna rules",
         ]
     );
-    // A layer without such a rule gives none.
-    assert!(!warnings.iter().any(|w| w.message.starts_with("layer li1:")));
+    // A layer without a density rule gives only its antenna rules (`DB0041`).
+    let li1: Vec<(&str, &str)> = warnings
+        .iter()
+        .filter(|w| w.message.starts_with("layer li1:"))
+        .map(|w| (w.code().as_str(), w.message.as_str()))
+        .collect();
+    assert_eq!(
+        li1,
+        [(
+            "DB0041",
+            "layer li1: the router does not honour the rule antenna rules"
+        )]
+    );
 }
 
 #[test]
@@ -400,7 +417,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "afdd5b51b1c3633ee1f2dcf9cd308740c02d5213fc846ce9c72e358c04d99135";
+const SKY130_BODY_DIGEST: &str = "4f3a4f2f943095fb4d9c790c63203eb2d21bfd2225a1bb99ea6138a7c2fc8007";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

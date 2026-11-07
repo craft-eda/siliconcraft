@@ -780,6 +780,7 @@ fn tiny_library(path: &std::path::Path) {
             vias: vec![],
             via_rules: vec![],
             layers: vec![],
+            ..Default::default()
         },
         footprints: vec![Footprint {
             members: vec![sc_core::id::LibCellId::new(0)],

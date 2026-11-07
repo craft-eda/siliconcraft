@@ -13,11 +13,13 @@ use crate::codes::{
 };
 use crate::coverage::{Folds, Support, Tally};
 use crate::lef::constructs;
-use crate::lef::model::{Layer, Lef, Macro, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaRule};
+use crate::lef::model::{
+    Layer, Lef, Macro, NonDefault, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaRule,
+};
 use crate::lef::scan::{Kind, Scanner, Tok};
 use crate::lefdef::Version;
 use crate::{ReadResult, Span, Spanned, check_len, num};
-use sc_db::library::LayerRules;
+use sc_db::library::{LayerRules, NdrLayer, NonDefaultRule};
 
 #[path = "rules.rs"]
 mod rules;
@@ -79,6 +81,7 @@ fn opens(ctx: &str, kw: &str) -> bool {
         ),
         "MACRO" => matches!(kw, "PIN" | "OBS" | "DENSITY" | "TIMING"),
         "PIN" => kw == "PORT",
+        "NONDEFAULTRULE" => matches!(kw, "LAYER" | "VIA"),
         _ => false,
     }
 }
@@ -86,14 +89,31 @@ fn opens(ctx: &str, kw: &str) -> bool {
 /// A block under construction.
 enum Frame {
     Units(usize),
-    Site { site: Site, has_size: bool },
-    Layer(Layer),
+    Site {
+        site: Site,
+        has_size: bool,
+    },
+    Layer(Box<Layer>),
     Macro(Macro),
     Pin(Pin),
-    Port { layer: Option<String>, start: usize },
-    Obs { layer: Option<String>, start: usize },
+    Port {
+        layer: Option<String>,
+        start: usize,
+    },
+    Obs {
+        layer: Option<String>,
+        start: usize,
+    },
     Via(Via),
     ViaRule(ViaRule),
+    Ndr(Box<NonDefault>),
+    NdrLayer {
+        name: String,
+        width: Option<f64>,
+        spacing: Option<f64>,
+        wire_extension: Option<f64>,
+        span: Span,
+    },
 }
 
 impl Frame {
@@ -110,6 +130,8 @@ impl Frame {
             Frame::Via(_) => "VIA",
             Frame::ViaRule(r) if r.generate => "VIARULE GENERATE",
             Frame::ViaRule(_) => "VIARULE",
+            Frame::Ndr(_) => "NONDEFAULTRULE",
+            Frame::NdrLayer { .. } => "NONDEFAULTRULE LAYER",
         }
     }
 
@@ -122,6 +144,8 @@ impl Frame {
             Frame::Pin(p) => p.span.start as usize,
             Frame::Via(v) => v.span.start as usize,
             Frame::ViaRule(r) => r.span.start as usize,
+            Frame::Ndr(n) => n.span.start as usize,
+            Frame::NdrLayer { span, .. } => span.start as usize,
         }
     }
 }
@@ -571,6 +595,32 @@ impl<'a> Reader<'a> {
         let span = Span::from_range(start, k.end);
         let frame = match kw {
             "UNITS" => Frame::Units(start),
+            "NONDEFAULTRULE" => {
+                let t = self.header_name(k)?;
+                let name = self.name_of(t);
+                Frame::Ndr(Box::new(NonDefault {
+                    rule: NonDefaultRule {
+                        name,
+                        hard_spacing: false,
+                        layers: Vec::new(),
+                        use_vias: Vec::new(),
+                        use_via_rules: Vec::new(),
+                        min_cuts: Vec::new(),
+                    },
+                    span,
+                }))
+            }
+            "LAYER" if ctx == "NONDEFAULTRULE" => {
+                let t = self.header_name(k)?;
+                let name = self.name_of(t);
+                Frame::NdrLayer {
+                    name,
+                    width: None,
+                    spacing: None,
+                    wire_extension: None,
+                    span,
+                }
+            }
             "SITE" => {
                 let t = self.header_name(k)?;
                 let name = self.name_of(t);
@@ -589,7 +639,7 @@ impl<'a> Reader<'a> {
             "LAYER" => {
                 let t = self.header_name(k)?;
                 let name = self.name_of(t);
-                Frame::Layer(Layer {
+                Frame::Layer(Box::new(Layer {
                     name,
                     kind: String::new(),
                     direction: None,
@@ -601,9 +651,10 @@ impl<'a> Reader<'a> {
                     edge_capacitance: None,
                     cut_resistance: None,
                     rules: LayerRules::default(),
+                    antenna_model: None,
                     span,
                     stmts: Stmts::default(),
-                })
+                }))
             }
             "MACRO" => {
                 let t = self.header_name(k)?;
@@ -772,6 +823,8 @@ impl<'a> Reader<'a> {
             Some(Frame::Pin(p)) => p.name.as_bytes().to_vec(),
             Some(Frame::Via(v)) => v.name.as_bytes().to_vec(),
             Some(Frame::ViaRule(r)) => r.name.as_bytes().to_vec(),
+            Some(Frame::Ndr(n)) => n.rule.name.as_bytes().to_vec(),
+            Some(Frame::NdrLayer { name, .. }) => name.as_bytes().to_vec(),
         };
         match self.next()? {
             Some(t)
@@ -815,7 +868,7 @@ impl<'a> Reader<'a> {
                 if layer.kind.is_empty() {
                     self.report(bad("`LAYER` has no `TYPE`", layer.span));
                 }
-                self.lef.layers.push(layer);
+                self.lef.layers.push(*layer);
             }
             Frame::Macro(mut m) => {
                 m.span.end = end;
@@ -836,6 +889,35 @@ impl<'a> Reader<'a> {
                 r.span.end = end;
                 self.close_via_rule(&r);
                 self.lef.via_rules.push(r);
+            }
+            Frame::Ndr(mut n) => {
+                n.span.end = end;
+                if n.rule.layers.is_empty() {
+                    self.report(bad("`NONDEFAULTRULE` has no `LAYER`", n.span));
+                }
+                self.lef.non_default_rules.push(*n);
+            }
+            Frame::NdrLayer {
+                name,
+                width,
+                spacing,
+                wire_extension,
+                mut span,
+            } => {
+                span.end = end;
+                // Every layer of a non-default rule has a `WIDTH` (LEF/DEF 6.0 p76).
+                let Some(width) = width else {
+                    self.report(bad("a `NONDEFAULTRULE` `LAYER` has no `WIDTH`", span));
+                    return;
+                };
+                if let Some(Frame::Ndr(n)) = self.stack.last_mut() {
+                    n.rule.layers.push(NdrLayer {
+                        layer: name,
+                        width,
+                        spacing,
+                        wire_extension,
+                    });
+                }
             }
         }
     }
@@ -1008,6 +1090,8 @@ impl<'a> Reader<'a> {
             ("VIARULE" | "VIARULE GENERATE" | "VIARULE LAYER", _) => {
                 self.via_rule_stmt(kw, args, span)?;
             }
+            ("NONDEFAULTRULE", _) => self.ndr_stmt(kw, args, span)?,
+            ("NONDEFAULTRULE LAYER", _) => self.ndr_layer_stmt(kw, args, span)?,
             _ => {}
         }
         Ok(())
@@ -1060,6 +1144,12 @@ impl<'a> Reader<'a> {
         if rules::RULES.contains(&kw) {
             return self.layer_rule(kw, is_cut, args, span);
         }
+        if kw == "PROPERTY" {
+            return self.layer_property(args, span);
+        }
+        if kw.starts_with("ANTENNA") {
+            return self.antenna_stmt(kw, args, span);
+        }
         let set = match kw {
             "TYPE" => Set::Kind(self.text(*Self::one(args, span)?)?.to_owned()),
             "DIRECTION" => Set::Direction(self.text(*Self::one(args, span)?)?.to_owned()),
@@ -1091,6 +1181,70 @@ impl<'a> Reader<'a> {
                 Set::Edge(v) => l.edge_capacitance = Some(v),
                 Set::Cut(v) => l.cut_resistance = Some(v),
             }
+        }
+        Ok(())
+    }
+
+    /// A statement of a `NONDEFAULTRULE` block (LEF/DEF 6.0 p76).
+    fn ndr_stmt(&mut self, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        match kw {
+            "HARDSPACING" => {
+                if !args.is_empty() {
+                    return Err(bad("`HARDSPACING` takes no value", span));
+                }
+                if let Some(Frame::Ndr(n)) = self.stack.last_mut() {
+                    n.rule.hard_spacing = true;
+                }
+            }
+            "USEVIA" | "USEVIARULE" => {
+                let name = self.text(*Self::one(args, span)?)?.to_owned();
+                if let Some(Frame::Ndr(n)) = self.stack.last_mut() {
+                    if kw == "USEVIA" {
+                        n.rule.use_vias.push(name);
+                    } else {
+                        n.rule.use_via_rules.push(name);
+                    }
+                }
+            }
+            _ => {
+                let [layer, cuts] = args else {
+                    return Err(bad("expected `MINCUTS cutLayerName numCuts`", span));
+                };
+                let layer = self.text(*layer)?.to_owned();
+                let s = self.text(*cuts)?;
+                let cuts = match s.parse::<u32>() {
+                    Ok(v) if v > 0 && s.bytes().all(|b| b.is_ascii_digit()) => v,
+                    _ => {
+                        return Err(bad(
+                            format!("`{}` is not a positive integer", clip(s)),
+                            span,
+                        ));
+                    }
+                };
+                if let Some(Frame::Ndr(n)) = self.stack.last_mut() {
+                    n.rule.min_cuts.push((layer, cuts));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A statement of a `LAYER` block of a non-default rule (LEF/DEF 6.0 p76).
+    fn ndr_layer_stmt(&mut self, kw: &str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        let v = self.float(*Self::one(args, span)?)?;
+        if let Some(Frame::NdrLayer {
+            width,
+            spacing,
+            wire_extension,
+            ..
+        }) = self.stack.last_mut()
+        {
+            let slot = match kw {
+                "WIDTH" => width,
+                "SPACING" => spacing,
+                _ => wire_extension,
+            };
+            *slot = Some(v);
         }
         Ok(())
     }
@@ -1744,12 +1898,10 @@ END m
     #[test]
     fn ignored_block_skips_to_matching_end() {
         let src = "\
-NONDEFAULTRULE rule
-  LAYER met1
-    WIDTH 0.2 ;
-  END met1
-  VIA v1 ;
-END rule
+ARRAY arr
+  FLOORPLAN fp
+  END fp
+END arr
 VIA v DEFAULT
   LAYER mcon ;
   RECT 0 0 1 1 ;
@@ -1763,7 +1915,7 @@ END s
 ";
         let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(lef.sites.len(), 1);
-        // The via is read now; the rule and the extension are noted.
+        // The via is read; the array and the extension are noted.
         assert_eq!(lef.vias.len(), 1);
         assert_eq!(diags.len(), 2, "{diags:?}");
     }
@@ -2107,9 +2259,15 @@ END m
 
     #[test]
     fn lef58_and_cdn_properties_match_by_prefix() {
-        let src = "LAYER l\n TYPE ROUTING ;\n PROPERTY LEF58_SPACING \"x\" ;\n PROPERTY LEF_CDN_X \"y\" ;\nEND l\n";
+        let src = "LAYER l\n TYPE ROUTING ;\n PROPERTY LEF58_NOSUCHRULE \"x\" ;\n PROPERTY LEF_CDN_X \"y\" ;\nEND l\n";
         let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
-        assert_eq!(codes(&d), vec!["LEF0003"]);
+        assert_eq!(
+            constructs_of(&d, &LEF0003),
+            pairs(&[
+                ("LAYER PROPERTY", "LEF58_NOSUCHRULE"),
+                ("LAYER PROPERTY", "LEF_CDN_X")
+            ])
+        );
     }
 
     /// The `(context, construct)` of every diagnostic with `code`, from the payload.
@@ -2378,7 +2536,6 @@ END m
         for want in [
             ("top", "PROPERTYDEFINITIONS"),
             ("SITE", "PROPERTY"),
-            ("LAYER", "PROPERTY"),
             ("PORT LAYER", "PROPERTY"),
             ("PORT", "VIA"),
             ("PIN", "PROPERTY"),

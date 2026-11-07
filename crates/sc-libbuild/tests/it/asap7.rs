@@ -265,3 +265,47 @@ fn output_related_pin_arcs_have_a_fit() {
         d[0].message
     );
 }
+
+/// The `LEF58_*` property rules reach the library in DBU. A length off the grid is rounded to
+/// the nearest DBU, halves away from zero (`LB0084`, one note per layer): M1 `EOLKEEPOUT
+/// 0.01825` is 18, M2 `EXTENSION 0.0 0.0125 0.031` is 0, 13 and 31, V3 `EOL 0.02425` is 24.
+#[test]
+fn the_property_rules_are_in_dbu() {
+    let b = seq();
+    let lib = &b.library;
+    let at = |name: &str| {
+        let i = lib.layers.iter().position(|l| l.name == name).unwrap();
+        &lib.route.layers[i]
+    };
+    assert_eq!(at("M1").eol_keepout[0].eol_width, 18);
+    let k = &at("M2").eol_keepout[0];
+    assert_eq!((k.backward, k.side, k.forward), (0, 13, 31));
+    let e = &at("M2").eol_spacing[0];
+    assert_eq!((e.space, e.eol_width, e.within), (18, 25, 20));
+    assert_eq!(
+        at("M2").width_tables[0].widths,
+        [18, 90, 162, 234, 306, 378]
+    );
+    assert_eq!(at("M2").pitch.as_ref().unwrap().first_last, Some(45));
+    let sc_db::library::CutEnclosureKind::Eol { eol_width, .. } = at("V3").cut_enclosure[1].kind
+    else {
+        panic!()
+    };
+    assert_eq!(eol_width, 24);
+    assert_eq!(at("V4").cut_classes[2].length, Some(216));
+    assert_eq!(at("M8").minimum_cut[0].width, 1805);
+    let notes: Vec<&str> = b
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "LB0084")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        notes.iter().any(|m| m.starts_with("layer M1: 1 LEF58")),
+        "{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|m| m.starts_with("layer V4:")),
+        "{notes:?}"
+    );
+}

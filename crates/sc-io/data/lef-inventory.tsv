@@ -4,7 +4,7 @@
 # version: the Language Reference that has the construct: 6.0, or 5.8 for a construct that the 6.0 reference does not have; `extra` for a row the table keeps on purpose. The reader accepts VERSION 5.7, 5.8 and 6.0. The 5.8 What's New lists only additions since 5.7, so a 5.7 file is read with the 5.8 rules without them.
 # reference: documents, printed pages and section headings, separated by `; `. LEF/DEF 6.0 and LEF/DEF 5.8 are the LEF/DEF Language Reference 6.0 (April 2023) and 5.8 (March 2020); LEF/DEF 6.0 What's New and LEF/DEF 5.8 What's New are What's New in LEF/DEF 6.0 (January 2023) and 5.8 (March 2020). A parser only entry cites the Si2 5.8 parser grammar (lef.y, Apache-2.0) by rule name, because the Language References do not describe it.
 # note: `new in 5.8` and `new in 6.0` name the version that adds the construct and `removed in 6.0` marks one that 6.0 removes, each with its What's New page; sc_io::lef::constructs::INTRODUCED holds the same ranges. `not in the 6.0 reference` marks a 5.8 construct that the 6.0 reference leaves out without a What's New entry. `parser only` = in the Si2 5.8 parser grammar but not in the 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference. `renamed from` gives the 5.8 name of a property.
-# END terminators and value keywords (such as NWELL or INPUT) are not listed. The rules inside LEF_CDN_ and LEF58_ property strings are not listed; the two prefix entries cover them.
+# END terminators and value keywords (such as NWELL or INPUT) are not listed. The layer properties the reader reads (context `LAYER PROPERTY`) have one entry each, and the clauses of their strings have entries under the property name as context; the grammar of a property the references do not define is that of the OpenROAD odb LEF parser at the commit of nix/openroad-rev.nix (an `extra` entry naming the parser file). The rules inside other LEF_CDN_ and LEF58_ property strings are not listed; the prefix entries cover them.
 name	context	version	reference	note
 VERSION	top	6.0	LEF/DEF 6.0 p88, Version	
 BUSBITCHARS	top	6.0	LEF/DEF 6.0 p13, Bus Bit Characters	
@@ -387,3 +387,178 @@ PORTOBS	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions; LEF/DEF 6
 SITE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions; LEF/DEF 6.0 What's New p9, New objectTypes in PROPERTYDEFINITIONS	new in 6.0
 LEF58_*	PROPERTY	6.0	LEF/DEF 6.0 p16, Library; LEF/DEF 6.0 What's New p9, Property Name Prefixes Changed to LEF_CDN_xxx	the 5.8 prefix of the LEF_CDN_ properties
 sc_abstract	PROPERTY	extra	the MACRO property that marks an abstract, estimated view (design page sram-abstract-views); custom property names are free text in the reference, this one the reader gives a meaning	
+WIDTH	LAYER MINIMUMCUT	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+WITHIN	LAYER MINIMUMCUT	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+FROMABOVE	LAYER MINIMUMCUT	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+FROMBELOW	LAYER MINIMUMCUT	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+LENGTH	LAYER MINIMUMCUT	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PWL	LAYER ANTENNA	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+DIFFUSEONLY	LAYER ANTENNA	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+LEF58_WIDTHTABLE	LAYER PROPERTY	5.8	LEF/DEF 5.8 p374, Layer (Routing)	
+LEF_CDN_WIDTHTABLE	LAYER PROPERTY	6.0	LEF/DEF 6.0 p334, Layer (Routing)	renamed from LEF58_WIDTHTABLE in 6.0
+LEF58_RECTONLY	LAYER PROPERTY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
+LEF_CDN_RECTONLY	LAYER PROPERTY	6.0	LEF/DEF 6.0 p386, Layer (Routing)	renamed from LEF58_RECTONLY in 6.0
+LEF58_TYPE	LAYER PROPERTY	5.8	LEF/DEF 5.8 p312, Layer (Masterslice or Overlap)	
+LEF_CDN_TYPE	LAYER PROPERTY	6.0	LEF/DEF 6.0 p109, Layer (Cut)	renamed from LEF58_TYPE in 6.0
+LEF58_SPANLENGTHTABLE	LAYER PROPERTY	5.8	LEF/DEF 5.8 p370, Layer (Routing)	
+LEF_CDN_SPANLENGTHTABLE	LAYER PROPERTY	6.0	LEF/DEF 6.0 p333, Layer (Routing)	renamed from LEF58_SPANLENGTHTABLE in 6.0
+LEF58_TRIMMEDMETAL	LAYER PROPERTY	5.8	LEF/DEF 5.8 p315, Layer (Masterslice or Overlap)	
+LEF_CDN_TRIMMEDMETAL	LAYER PROPERTY	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	renamed from LEF58_TRIMMEDMETAL in 6.0
+LEF58_WIDTH	LAYER PROPERTY	5.8	LEF/DEF 5.8 p306, Layer (Implant)	
+LEF_CDN_WIDTH	LAYER PROPERTY	6.0	LEF/DEF 6.0 p314, Layer (Implant)	renamed from LEF58_WIDTH in 6.0
+LEF58_SPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+LEF58_EOLKEEPOUT	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerEolKeepOutRuleParser.cpp at the pinned commit; no published reference defines it	
+LEF58_CORNERSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+LEF58_PITCH	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRuleParser.cpp at the pinned commit; no published reference defines it	
+LEF58_RIGHTWAYONGRIDONLY	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
+LEF58_CUTCLASS	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
+LEF58_SPACINGTABLE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+LEF58_ENCLOSURE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+LEF58_MINSTEP	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerMinStepParser.cpp at the pinned commit; no published reference defines it	
+LEF58_EOLEXTENSIONSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerEolExtensionParser.cpp at the pinned commit; no published reference defines it	
+LEF58_MINIMUMCUT	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser MinCutParser.cpp at the pinned commit; no published reference defines it	
+LEF58_AREA	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerAreaRuleParser.cpp at the pinned commit; no published reference defines it	
+LEF58_FORBIDDENSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerForbiddenSpacingRuleParser.cpp at the pinned commit; no published reference defines it	
+LEF58_TWOWIRESFORBIDDENSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerTwoWiresForbiddenSpcRuleParser.cpp at the pinned commit; no published reference defines it	
+LEF58_MINWIDTH	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerMinWidthParser.cpp at the pinned commit; no published reference defines it	
+LEF58_ANTENNAGATEPLUSDIFF	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser AntennaGatePlusDiffParser.cpp at the pinned commit; no published reference defines it	
+LEF58_VOLTAGESPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerVoltageSpacing.cpp at the pinned commit; no published reference defines it	
+LEF58_BACKSIDE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerBacksideParser.cpp at the pinned commit; no published reference defines it	
+LEF58_ENCLOSURETABLE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureTableParser.cpp at the pinned commit; no published reference defines it	
+LEF58_ARRAYSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser ArraySpacingParser.cpp at the pinned commit; no published reference defines it	
+LEF58_KEEPOUTZONE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser KeepOutZoneParser.cpp at the pinned commit; no published reference defines it	
+LEF58_MAXSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser MaxSpacingParser.cpp at the pinned commit; no published reference defines it	
+LEF58_REGION	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefin.cpp (lefinReader::layer) at the pinned commit; no published reference defines it	
+LEF58_*	LAYER PROPERTY	6.0	LEF/DEF 6.0 p16, Library; LEF/DEF 6.0 What's New p9, Property Name Prefixes Changed to LEF_CDN_xxx	the 5.8 prefix of the LEF_CDN_ properties
+LEF_CDN_*	LAYER PROPERTY	6.0	LEF/DEF 6.0 p16, Library	
+LEF57_*	LAYER PROPERTY	extra	an older property prefix that the OpenROAD odb reader still accepts; its rules are not modelled	
+*	LAYER PROPERTY	extra	any other layer property is a custom property declared in PROPERTYDEFINITIONS, free text in the reference	
+SPACING	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+ENDOFLINE	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+EXACTWIDTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+WRONGDIRSPACING	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+OPPOSITEWIDTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+WITHIN	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+SAMEMASK	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+ENDPRLSPACING	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+PRL	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+ENDTOEND	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+EXTENSION	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+OTHERENDWIDTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+MAXLENGTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+MINLENGTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+TWOSIDES	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+PARALLELEDGE	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+SUBTRACTEOLWIDTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+TWOEDGES	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+SAMEMETAL	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+NONEOLCORNERONLY	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+PARALLELSAMEMASK	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+ENCLOSECUT	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+ABOVE	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+BELOW	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+CUTSPACING	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+ALLCUTS	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTEXACTWIDTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+FILLCONCAVECORNER	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+WITHCUT	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+EQUALRECTWIDTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+TOCONCAVECORNER	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+TONOTCHLENGTH	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingEolParser.cpp at the pinned commit; no published reference defines it	
+WRONGDIRECTION	LEF58_SPACING	extra	grammar of the OpenROAD odb parser lefTechLayerWrongDirSpacingParser.cpp at the pinned commit; no published reference defines it	
+SPACING	LEF58_SPACING CUT	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingParser.cpp at the pinned commit; no published reference defines it	
+EOLKEEPOUT	LEF58_EOLKEEPOUT	extra	grammar of the OpenROAD odb parser lefTechLayerEolKeepOutRuleParser.cpp at the pinned commit; no published reference defines it	
+EXTENSION	LEF58_EOLKEEPOUT	extra	grammar of the OpenROAD odb parser lefTechLayerEolKeepOutRuleParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTWITHIN	LEF58_EOLKEEPOUT	extra	grammar of the OpenROAD odb parser lefTechLayerEolKeepOutRuleParser.cpp at the pinned commit; no published reference defines it	
+CORNERONLY	LEF58_EOLKEEPOUT	extra	grammar of the OpenROAD odb parser lefTechLayerEolKeepOutRuleParser.cpp at the pinned commit; no published reference defines it	
+CLASS	LEF58_EOLKEEPOUT	extra	grammar of the OpenROAD odb parser lefTechLayerEolKeepOutRuleParser.cpp at the pinned commit; no published reference defines it	
+CORNERSPACING	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+CONVEXCORNER	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+CONCAVECORNER	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+SAMEMASK	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+CORNERONLY	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+CORNERTOCORNER	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTEOL	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTJOGLENGTH	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+EDGELENGTH	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+INCLUDELSHAPE	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+MINLENGTH	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTNOTCH	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTSAMENET	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTSAMEMETAL	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+WIDTH	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+SPACING	LEF58_CORNERSPACING	extra	grammar of the OpenROAD odb parser lefTechLayerCornerSpacingParser.cpp at the pinned commit; no published reference defines it	
+WIDTHTABLE	LEF58_WIDTHTABLE	5.8	LEF/DEF 5.8 p374, Layer (Routing)	
+WRONGDIRECTION	LEF58_WIDTHTABLE	5.8	LEF/DEF 5.8 p374, Layer (Routing)	
+ORTHOGONAL	LEF58_WIDTHTABLE	5.8	LEF/DEF 5.8 p374, Layer (Routing)	
+PITCH	LEF58_PITCH	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRuleParser.cpp at the pinned commit; no published reference defines it	
+FIRSTLASTPITCH	LEF58_PITCH	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRuleParser.cpp at the pinned commit; no published reference defines it	
+RIGHTWAYONGRIDONLY	LEF58_RIGHTWAYONGRIDONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
+CHECKMASK	LEF58_RIGHTWAYONGRIDONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
+RECTONLY	LEF58_RECTONLY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
+EXCEPTNONCOREPINS	LEF58_RECTONLY	extra	grammar of the OpenROAD odb parser lefTechLayerRectOnlyParser.cpp at the pinned commit; no published reference defines it	
+TYPE	LEF58_TYPE	5.8	LEF/DEF 5.8 p312, Layer (Masterslice or Overlap)	
+CUTCLASS	LEF58_CUTCLASS	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
+WIDTH	LEF58_CUTCLASS	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
+LENGTH	LEF58_CUTCLASS	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
+CUTS	LEF58_CUTCLASS	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
+ORIENT	LEF58_CUTCLASS	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
+SPACINGTABLE	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+DEFAULT	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SAMENET	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SAMEMETAL	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SAMEVIA	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+LAYER	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+NOSTACK	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+NONZEROENCLOSURE	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+CENTERTOCENTER	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+CENTERANDEDGE	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+NOPRL	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+TO	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+PRL	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+HORIZONTAL	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+VERTICAL	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+MAXXY	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+CUTCLASS	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SIDE	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+END	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+ORTHOGONAL	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+WITHIN	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SAMEMASK	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+PRLFORALIGNEDCUT	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+ENDEXTENSION	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SIDEEXTENSION	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+EXACTALIGNEDSPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+NONOPPOSITEENCLOSURESPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+OPPOSITEENCLOSURERESIZESPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+SPACINGTABLE	LEF58_SPACINGTABLE ROUTING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingTablePrlParser.cpp at the pinned commit; no published reference defines it	
+ENCLOSURE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+CUTCLASS	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+ABOVE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+BELOW	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+EOL	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+MINLENGTH	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+EOLONLY	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+SHORTEDGEONEOL	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+END	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+SIDE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+WIDTH	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+EXCEPTEXTRACUT	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+PRL	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+NOSHAREDEDGE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+OFFCENTERLINE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+HORIZONTAL	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+VERTICAL	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+SIDESPACING	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+ENDSPACING	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+INCLUDEABUTTED	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+LENGTH	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+EXTRACUT	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+REDUNDANTCUT	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+PARALLEL	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+CONCAVECORNERS	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
+LAYER	LEF58_TYPE	6.0	LEF/DEF 6.0 p109, Layer (Cut)	
+VIRTUAL	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
+BOUNDARYTAP	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
+RCBLOCKAGE	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	

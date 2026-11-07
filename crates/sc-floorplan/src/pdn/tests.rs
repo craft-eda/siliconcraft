@@ -168,6 +168,7 @@ fn libset_rules(extra: Vec<Master>, via_rules: Vec<ViaRule>) -> LibSet {
             vias: Vec::new(),
             via_rules,
             layers: Vec::new(),
+            ..Default::default()
         },
         name: "t".into(),
         dbu_per_micron: 1000,

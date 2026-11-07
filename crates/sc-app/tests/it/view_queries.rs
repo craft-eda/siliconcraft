@@ -394,6 +394,7 @@ fn library_master_identity_is_not_a_module_identity() {
             vias: vec![],
             via_rules: vec![],
             layers: vec![],
+            ..Default::default()
         },
         footprints: vec![Footprint {
             members: vec![LibCellId::new(0)],

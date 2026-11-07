@@ -274,6 +274,12 @@ pub const LB0082: Code = Code::warning("LB0082");
 /// An arc from an output pin has no gain unit: the cell has no input with capacitance.
 pub const LB0083: Code = Code::warning("LB0083");
 
+/// A length of a `LEF58_*` property rule is off the DBU grid and is rounded.
+pub const LB0084: Code = Code::note("LB0084");
+
+/// A layer of a non-default rule has the wrong kind.
+pub const LB0085: Code = Code::error("LB0085");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -944,6 +950,25 @@ pub const CODES: &[CodeInfo] = &[
                       has no unit. The arc gets no delay fit. One warning with a count, \
                       naming the first arc. Severity: warning.",
     },
+    CodeInfo {
+        code: LB0084,
+        summary: "property rule length rounded to the DBU grid",
+        explanation: "A length of a rule read from a `LEF58_*` layer property (end of line \
+                      spacing, keep-out, corner spacing, width table, pitch, cut class, cut \
+                      spacing table or cut enclosure) is not a whole number of database \
+                      units. The library stores lengths in DBU, so the build rounds it to the \
+                      nearest DBU, halves away from zero, as the reference router's LEF reader \
+                      does for these properties. One note per layer, with the count. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: LB0085,
+        summary: "non-default rule layer of the wrong kind",
+        explanation: "A `LAYER` of a `NONDEFAULTRULE` names a layer that is not a routing \
+                      layer, or a `MINCUTS` statement names a layer that is not a cut layer \
+                      (LEF/DEF 6.0 p76). The message names the rule and the layer. Severity: \
+                      error.",
+    },
 ];
 
 #[cfg(test)]
@@ -960,7 +985,7 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
         // LB0001 to LB0083 with no gap.
-        assert_eq!(CODES.len(), 83);
+        assert_eq!(CODES.len(), 85);
         for n in 1..=83 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),

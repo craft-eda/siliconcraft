@@ -4,6 +4,7 @@ pub mod format;
 pub mod intern;
 pub mod model;
 pub mod route;
+pub mod rules;
 
 pub use format::{
     FORMAT_VERSION, HEADER_FIELDS, LibraryError, MAGIC, Meta, decode, encode, input_hash,
@@ -22,4 +23,12 @@ pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
     MinStepKind, ParallelEdge, RangeThen, RouteRules, Spacing, SpacingRule, SpacingTable,
     TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer, unhonoured_rule_warnings,
+};
+pub use rules::{
+    AntennaFactor, AntennaRatio, AntennaRules, ConvexOnly, CornerKind, CornerSpacing,
+    CornerSpacingRow, CutClass, CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind,
+    CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl,
+    EolEncloseCut, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing, ExceptEol,
+    ExceptSame, MinSize, MinimumCut, NdrLayer, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly,
+    WidthTable,
 };
