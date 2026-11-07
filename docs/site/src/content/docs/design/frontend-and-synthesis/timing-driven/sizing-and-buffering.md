@@ -77,7 +77,7 @@ After the trees the command repairs the violations that are left, in at most `op
 
 ### Repair on the placement
 
-The trees of `opt.buffer` are built on the trial placement of synthesis. Placement then places the design again, and the stages of those trees no longer hold. So the trees are taken out before placement and the design rules are repaired on the placement, the order of [@alpert07]: buffers out, place, electrical correction, legalise. Legalisation moves cells by up to tens of micrometres and breaks some of the repaired stages again, so the corpus flow repairs a second time on the legal placement and legalises only the cells that are then illegal (the new buffers) before detailed placement. The reference flow does the same: it removes the buffers of synthesis before global placement [@orfs-global-place] and repairs the design rules after it on the placement parasitics [@orfs-resize], with commands that take out buffers inserted by synthesis and insert buffers and resize gates for slew, capacitance and fanout [@openroad-rsz].
+The trees of `opt.buffer` are built on the trial placement of synthesis. Placement then places the design again, and the stages of those trees no longer hold. So the trees are taken out before placement and the design rules are repaired on the placement, the order of [@alpert07]: buffers out, place, electrical correction, legalise. Legalisation moves cells by up to hundreds of micrometres and breaks some of the repaired stages again, so the corpus flow repairs a second time on the legal placement and legalises only the cells that are then illegal (the new buffers) before detailed placement. The reference flow does the same: it removes the buffers of synthesis before global placement [@orfs-global-place] and repairs the design rules after it on the placement parasitics [@orfs-resize], with commands that take out buffers inserted by synthesis and insert buffers and resize gates for slew, capacitance and fanout [@openroad-rsz].
 
 **Mark.** Every buffer that `opt.buffer` and `opt.repair_design` insert has the instance origin `Repair` (`InstTable.origin`, set by `sc_opt::apply` in the transaction that adds it; clock trees pass `Netlist`, the clock tree record owns their repeaters). The mark is a column of the database, so it lives in the checkpoints and through `design.flatten`, `design.uniquify` and compaction; no name pattern is read. A netlist file does not carry it: a design read from Verilog has no inserted cells.
 
@@ -92,7 +92,7 @@ The trees of `opt.buffer` are built on the trial placement of synthesis. Placeme
 
 A second run on its own output changes nothing when the first left no violation on a net of an inserted tree: no marked tree is taken out, no net is at the threshold, the repair has nothing it can move, and the last recovery pass of the first run tried every candidate on that same design and took nothing out. A violation the first run could not repair on a net of an inserted tree makes the second take that tree out and build it again. The upsizes of the first run stay; a removal does not undo a resize. Both commands invalidate the global routes.
 
-**Serial part.** The recovery decides one try after the other, because each reads the timing after the last; it is ordered by nature. Its work is the candidates the estimate keeps. Inside a try the forward pass of the timer and the limits and slews of the watched nets are parallel; the sync of the timer, the edit, the undo and one slack query per buffer are serial. Each pass builds the hierarchy index and the list of routed nets once. The candidate test, the grouping and the planning of the removal are parallel. The units of a parallel step are single nets and buffers under work stealing, so the only long tail is a single net: one tree build takes most of the first round of `propose` (see the evidence).
+**Serial part.** The recovery decides one try after the other, because each reads the timing after the last; it is ordered by nature. Its work is the candidates the estimate keeps. Inside a try the forward pass of the timer and the limits and slews of the watched nets are parallel; the sync of the timer, the edit, the undo and one slack query per buffer are serial. Each pass builds the hierarchy index and the list of routed nets once. The candidate test, the grouping and the planning of the removal are parallel. The units of a parallel step are single nets and buffers under work stealing, so the only long tail is a single net: one unit takes most of the first round of `propose` (see the evidence).
 
 **What is ours.** The column for the mark, the grouping into trees by root, the rule of what stays, the removal of violating trees only, the candidate test, the slack rule and the retry rule of the recovery are our own; the order of the flow is that of [@alpert07].
 
@@ -231,18 +231,33 @@ The run is the replay from `opt.buffer` to the placed check. On cva6 the placed 
 
 #### Repair on the placement
 
-Inputs: `cvfpu.full` (297,408 cells in the netlist of synthesis) through the corpus placement flow (`cargo xtask bench corpus pnr --kit sky130 --variant cvfpu.full`, 8 threads, default knobs; `opt.repair_design` and `timing.drc` with `timing.delay_calc = correlate`, `timing.wire = steiner` and the kit wire RC). `cva6.default` and `snitch_cluster.minimal` have memory macros and no placement target in the corpus, so they are not in this table.
+Inputs: `cvfpu.full` (303,298 cells in the netlist of synthesis) through the corpus placement flow (`cargo xtask bench corpus pnr --kit sky130 --variant cvfpu.full`, 8 threads, default knobs; `opt.repair_design` and `timing.drc` with `timing.delay_calc = correlate`, `timing.wire = steiner` and the kit wire RC).
 
 | Step | Result |
 |---|---|
-| Stage C (`opt.buffer` on the trial) | 7,736 inserted buffers: 1,934 in trees, 5,802 by the repair |
-| `opt.remove_buffers` before placement | 914 trees, 7,736 buffers out, 55,963 pins moved, none kept; 1.1 s |
-| On the global placement, no buffer | 137,873 transition pins, 2,085 capacitance nets |
-| `opt.repair_design` | 2,402 tree buffers, 6,980 repair buffers, 2,322 upsizes; recovery: 816 candidates, 5 tries, 25 buffers out; 9,357 inserted buffers left; 35.3 s wall, 166 s CPU, 1,293 MiB |
-| `timing.drc` after legalisation, detailed placement and clock trees | 0 of 1,051,123 transition pins, 0 of 298,699 capacitance drivers; fanout not checked (no limit) |
-| `opt.repair_design` again on its own output | 0 trees, 0 repair buffers, 0 upsizes, 0 out (790 candidates, 2 tries); 11.7 s |
+| Stage C (`opt.buffer` on the trial) | 13,626 inserted buffers: 2,630 in trees, 10,996 by the repair |
+| `opt.remove_buffers` before placement | 2,240 trees, 13,486 buffers out, 70,393 pins moved, 70 trees kept (a port on the net) |
+| On the global placement, no buffer | 118,032 transition pins, 1,091 capacitance nets |
+| `opt.repair_design` | 2,468 tree buffers, 10,346 repair buffers, 487 upsizes; recovery: 1,600 candidates, 12 tries, 1,177 buffers out; 0 transition, 0 capacitance by its own count |
+| `place.legalize`, `scope = all` | largest move 261 um, HPWL 8.424e9 DBU; 4,115 transition, 161 capacitance |
+| `opt.repair_design` on the legal placement | 2 trees out (43 buffers), 103 repair buffers, 156 upsizes; recovery: 560 candidates, 9 tries, 63 buffers out; 0 transition, 0 capacitance |
+| `place.legalize`, `scope = illegal` | largest move 245 um, HPWL 8.505e9 DBU; 108 transition, 11 capacitance |
+| `place.detailed` | HPWL 7.744e9 DBU; 387 transition, 36 capacitance |
+| `cts.build` | 1,801 clock buffers, HPWL 8.153e9 DBU; 615 of 1,055,957 transition pins, 51 of 301,116 capacitance nets; fanout not checked (no limit) |
 
-The repair step alone on one global placement: 8 threads 28.9 s wall, 139 s CPU, 1,271 MiB; 1 thread 124.3 s, 124 s CPU, 1,222 MiB; the checkpoints are equal byte for byte (load 7 to 9, 8 cores with 16 hardware threads).
+The transition and capacitance counts are `timing.drc` after each step, with the knobs above. The final placement does not meet the rules: cells move after the last repair. Parallel work, on the repair steps alone from the same checkpoints, 8 cores with 16 hardware threads, with the rest of the host on about 1 thread at 8 threads:
+
+| Step or phase | Wall 8 threads, s | Wall 1 thread, s | CPU 8 threads, s | Efficiency | One thread busy |
+|---|---|---|---|---|---|
+| `opt.repair_design`, whole step | 61.2 | 336.3 | 338 | 0.69 | 0.23 |
+| repair rounds | 7.8 | 23.4 | 26 | 0.41 | 0.57 |
+| `propose` of the rounds | 2.8 | 3.8 | 3.9 | 0.17 | 0.94 |
+| recovery | 50.0 | 298.2 | 297 | 0.74 | 0.17 |
+| recovery, timer sync | 10.0 | 22.5 | 21 | 0.27 | 0.76 |
+| recovery, forward pass and watched nets | 39.0 | 274.4 | 274 | 0.88 | 0.01 |
+| `opt.repair_design` on the legal placement, whole step | 50.3 | 300.4 | 308 | 0.77 | 0.16 |
+
+Efficiency is CPU over wall times threads. One thread busy is the share of 10 ms samples in which at most one thread gained more than half a sample of CPU. The serial part of the recovery is the timer sync with the edit and the slack queries, about 10 s of its 50 s, 16 % of the wall time of the step. `propose` is one thread for most of its time: one unit takes most of the first round. The checkpoints at 1 and 8 threads are equal byte for byte. Peak memory of the step is 1,350 MiB at 8 threads.
 
 ## Revisit when
 

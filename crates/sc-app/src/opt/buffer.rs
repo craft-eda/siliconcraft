@@ -398,7 +398,6 @@ pub fn repair_design_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnos
     run(ctx, true, true, None)
 }
 
-
 /// The command; `per_round` is the reference path of [`run_timer_per_round`], `def_out` the
 /// trial placement file. `committed` is `opt.repair_design`: the committed placement instead
 /// of a trial, new cells placed where the trees put them, and the recovery after the repair.

@@ -129,8 +129,10 @@ pub(crate) enum StageC {
 }
 
 /// The step knobs of `drc_before` and `drc_after`: the delays and slews from the Liberty
-/// tables.
-pub(crate) const DRC_KNOBS: &str = "knobs = { \"timing.delay_calc\" = \"correlate\" }\n";
+/// tables, no wires (the view of the `no_wire` columns). Step knobs, never a `--set`: a `--set`
+/// replaces the knob in every step, step knobs included.
+pub(crate) const DRC_KNOBS: &str =
+    "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
 
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the least
 /// stage C mode that runs it. `drc_before` and `drc_after` count the violations of the design
@@ -706,8 +708,6 @@ fn set_args(
     ));
     if let Some(k) = stage_c {
         out.extend(k.sets()?);
-        // The count without wires is the view of the `no_wire` columns.
-        out.extend(["--set".to_owned(), "timing.wire=\"none\"".to_owned()]);
     }
     if let Some(e) = equiv {
         let entry = e
@@ -2627,11 +2627,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         }
         assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
         // Both design-rule steps read the Liberty tables, and only they.
-        assert_eq!(
-            full.matches("knobs = { \"timing.delay_calc\" = \"correlate\" }")
-                .count(),
-            2
-        );
+        assert_eq!(full.matches(DRC_KNOBS.trim()).count(), 2);
         let parsed: toml::Value = toml::from_str(&full).unwrap();
         for s in parsed["step"].as_array().unwrap() {
             let drc = s["command"].as_str() == Some("timing.drc");
@@ -2640,6 +2636,13 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                     .and_then(|k| k.get("timing.delay_calc"))
                     .and_then(toml::Value::as_str),
                 drc.then_some("correlate"),
+                "{s}"
+            );
+            assert_eq!(
+                s.get("knobs")
+                    .and_then(|k| k.get("timing.wire"))
+                    .and_then(toml::Value::as_str),
+                drc.then_some("none"),
                 "{s}"
             );
         }
@@ -2682,8 +2685,9 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         ] {
             assert!(sets.contains(&k.to_owned()), "{k}: {sets:?}");
         }
+        // No wire model for the whole flow: a `--set` would replace the knob of every step.
         assert!(
-            sets.contains(&r#"timing.wire="none""#.to_owned()),
+            !sets.iter().any(|s| s.starts_with("timing.wire")),
             "{sets:?}"
         );
         let none = set_args(&broken_variant("a.b"), &[], None, None).unwrap();

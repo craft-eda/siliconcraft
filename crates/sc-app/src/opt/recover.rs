@@ -227,19 +227,15 @@ fn excess(
 ) -> Result<BTreeMap<NetId, [f64; 3]>, Diagnostic> {
     let tm = Ready::of(tm, job)?;
     let ix = tm.drc_index();
-    let found = try_map(nets, |_, &n| {
-        Ok(net_excess(&tm, &ix, at, n).map(|e| (n, e)))
-    })?;
+    let found = try_map(
+        nets,
+        |_, &n| Ok(net_excess(&tm, &ix, at, n).map(|e| (n, e))),
+    )?;
     Ok(found.into_iter().flatten().collect())
 }
 
 /// The excess of one net, see [`excess`]; `None` for a net the timer does not check.
-fn net_excess(
-    tm: &Timer,
-    ix: &DrcIndex<'_>,
-    at: &dyn PlacementView,
-    n: NetId,
-) -> Option<[f64; 3]> {
+fn net_excess(tm: &Timer, ix: &DrcIndex<'_>, at: &dyn PlacementView, n: NetId) -> Option<[f64; 3]> {
     let f = tm.flat_net(n)?;
     let fo = tm.net_stage(f, at)?.fanout_load;
     let nl = tm.net_limits(ix, f)?;
