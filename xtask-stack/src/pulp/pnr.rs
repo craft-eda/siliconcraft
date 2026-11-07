@@ -104,9 +104,11 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// assignment design page).
 /// The buffers of stage C come out before the first global placement (`opt.remove_buffers`),
 /// the design rules are repaired on the second (`opt.repair_design`), legalisation places the
-/// new buffers, the rules are repaired again on the legal placement (`repair_legal`: the
-/// moves of legalisation break some stages again) and legalisation of the illegal cells places
-/// the buffers of that repair (`legalize_new`).
+/// new buffers, detailed placement shortens the wires, the rules are repaired again on that
+/// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
+/// stages again, and detailed placement does not see the rules) and legalisation of the illegal
+/// cells places the buffers of that repair (`legalize_new`; measured on the detailed placement
+/// design page).
 const PLACE_STEPS: [(&str, &str); 13] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
@@ -118,9 +120,9 @@ const PLACE_STEPS: [(&str, &str); 13] = [
     ("pins_again", "floorplan.place_pins"),
     ("repair", "opt.repair_design"),
     ("legalize", "place.legalize"),
+    ("detailed", "place.detailed"),
     ("repair_legal", "opt.repair_design"),
     ("legalize_new", "place.legalize"),
-    ("detailed", "place.detailed"),
 ];
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
@@ -2001,7 +2003,7 @@ mod tests {
         let with = steps(true, true);
         assert_eq!(with.len(), steps(true, false).len() + 2);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
-        assert_eq!(at("cts_check"), at("detailed") + 1);
+        assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("cts_report"), at("cts") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
@@ -2404,9 +2406,9 @@ mod tests {
         assert_eq!(at("legalize_halo"), at("taps") + 1);
         assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
         // The second repair sees the macros fixed, the halos blocked and the tap cells.
-        assert_eq!(at("repair_legal"), at("legalize_halo") + 1);
+        assert_eq!(at("detailed"), at("legalize_halo") + 1);
+        assert_eq!(at("repair_legal"), at("detailed") + 1);
         assert_eq!(at("legalize_new"), at("repair_legal") + 1);
-        assert_eq!(at("detailed"), at("legalize_new") + 1);
         assert_eq!(at("pins"), at("global_first") + 1);
         assert_eq!(at("global"), at("pins") + 1);
         assert_eq!(at("repair"), at("pins_again") + 1);
@@ -2519,9 +2521,9 @@ mod tests {
                 "pins_again",
                 "repair",
                 "legalize",
+                "detailed",
                 "repair_legal",
                 "legalize_new",
-                "detailed",
                 "cts_check",
                 "cts",
                 "cts_report",
