@@ -1425,6 +1425,8 @@ fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
             ("sweep-calls", r.sweep_calls),
             ("merges", r.merges),
             ("sweep-ms", r.sweep_ms),
+            ("retries", r.retries),
+            ("retried", r.retried),
         ] {
             st.counts
                 .push((format!("induct-{stage}-{}-{field}", k + 1), v));

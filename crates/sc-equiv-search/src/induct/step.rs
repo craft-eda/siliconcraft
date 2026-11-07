@@ -33,6 +33,8 @@
 //!    [`GROUP_VARS`] variables), so learned clauses serve the group; a learned clause
 //!    follows from the clauses, and every component added is a set of true hypotheses, so
 //!    a model still extends to all hypotheses. The call costs the cone, not the design.
+//! 4. A step call that runs out is called once more when its group ends, in the same solver,
+//!    if another call ran there after it ([`retry_group`]); otherwise its item is dropped.
 //!
 //! The step from the reset state (`first` set at frame 0) does not depend on the round: the
 //! frame-0 state is the reset state, where every live bad property holds (the base case
@@ -45,8 +47,9 @@
 //! takes a hypothesis and each call is the plain query of its item, swept. There is no reset
 //! round, and the plain base case, which does not sweep, is skipped (`fixed_point`).
 //!
-//! The fixed point is the one of the plain encoding. Every drop is a real counterexample to
-//! induction: a model of a call extends to all hypotheses, because the hypotheses outside the
+//! The fixed point is the one of the plain encoding, but for items whose call runs out for
+//! good, which only weakens the set. Every other drop is a real counterexample to induction:
+//! a model of a call extends to all hypotheses, because the hypotheses outside the
 //! call share no variable with it and all of them hold together in every state one step after
 //! reset (the reset check dropped every item that does not hold there, and `first` is 0
 //! there). A call that is unsatisfiable on fewer hypotheses is unsatisfiable on all of them.
@@ -1325,6 +1328,17 @@ pub(super) fn run_round(
     let mut added = vec![false; nodes];
     let mut added_list: Vec<u32> = Vec::new();
     let mut used = false;
+    // The items of the group whose step call ran out: item, solver literal, the calls made
+    // before the end of that call.
+    let mut retry: Vec<(usize, SLit, u64)> = Vec::new();
+    let refute = Refute {
+        aig,
+        lanes,
+        mode,
+        latch_g: &latch_g,
+        input_g: &input_g,
+        round,
+    };
     for (i, v) in viol {
         if !alive[i] {
             continue;
@@ -1361,6 +1375,8 @@ pub(super) fn run_round(
             seen[k] = false;
         }
         if used && (!shares || s.num_vars() > GROUP_VARS) {
+            retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out)?;
+            retry.clear();
             s = BatSolver::new();
             t = Tseitin::new();
             for r in added_list.drain(..) {
@@ -1389,39 +1405,12 @@ pub(super) fn run_round(
         log.conflicts += s.stats().conflicts - c0;
         match res? {
             SatResult::Unsat(_) => {}
-            SatResult::Sat(model) => {
-                log.sat += 1;
-                alive[i] = false;
-                out.drops.by_model += 1;
-                log.dropped += 1;
-                // Only the step from a free state is a CTI; the reset step is a reachable one.
-                let rec = if matches!(mode, Mode::Step) {
-                    lanes.rec
-                } else {
-                    None
-                };
-                let wanted = rec.is_some_and(|r| r.borrow().wants(i));
-                if lanes.on || wanted {
-                    let state: Vec<bool> = latch_g.iter().map(|&l| t.value(&model, l)).collect();
-                    let ins: Vec<bool> = input_g.iter().map(|&l| t.value(&model, l)).collect();
-                    if let (true, Some(r)) = (wanted, rec) {
-                        r.borrow_mut().record(aig, i, &state, &ins);
-                    }
-                    if lanes.on {
-                        let d = super::lanes_drop(
-                            lanes.aig,
-                            lanes.items,
-                            alive,
-                            &state,
-                            &ins,
-                            round,
-                            rec,
-                        );
-                        out.drops.by_lanes += d;
-                        log.dropped += d;
-                    }
-                }
+            SatResult::Sat(model) => refute.drop_item(i, &t, &model, alive, log, out),
+            SatResult::Exhausted if matches!(mode, Mode::Step) => {
+                retry.push((i, sv, log.calls));
             }
+            // A call of the reset round has no hypothesis, and no design has needed a second
+            // call there: the item goes.
             SatResult::Exhausted => {
                 log.exhausted += 1;
                 log.dropped += 1;
@@ -1430,5 +1419,259 @@ pub(super) fn run_round(
             }
         }
     }
+    retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out)
+}
+
+/// What a model of an item call drops: the item, and what the lanes around it refute.
+struct Refute<'r, 'a> {
+    aig: &'a Aig,
+    lanes: &'r Lanes<'a>,
+    mode: Mode,
+    /// The frame-0 latches and inputs in the swept model.
+    latch_g: &'r [G],
+    input_g: &'r [G],
+    round: u64,
+}
+
+impl Refute<'_, '_> {
+    /// Drops item `i`, violated in `model` (a model of a call encoded by `t`), and every item
+    /// the lanes around the model refute, and records the CTI of an x claim.
+    fn drop_item(
+        &self,
+        i: usize,
+        t: &Tseitin,
+        model: &Model,
+        alive: &mut [bool],
+        log: &mut RoundLog,
+        out: &mut Induction,
+    ) {
+        log.sat += 1;
+        alive[i] = false;
+        out.drops.by_model += 1;
+        log.dropped += 1;
+        // Only the step from a free state is a CTI; the reset step is a reachable one.
+        let rec = if matches!(self.mode, Mode::Step) {
+            self.lanes.rec
+        } else {
+            None
+        };
+        let wanted = rec.is_some_and(|r| r.borrow().wants(i));
+        if self.lanes.on || wanted {
+            let state: Vec<bool> = self.latch_g.iter().map(|&l| t.value(model, l)).collect();
+            let ins: Vec<bool> = self.input_g.iter().map(|&l| t.value(model, l)).collect();
+            if let (true, Some(r)) = (wanted, rec) {
+                r.borrow_mut().record(self.aig, i, &state, &ins);
+            }
+            if self.lanes.on {
+                let d = super::lanes_drop(
+                    self.lanes.aig,
+                    self.lanes.items,
+                    alive,
+                    &state,
+                    &ins,
+                    self.round,
+                    rec,
+                );
+                out.drops.by_lanes += d;
+                log.dropped += d;
+            }
+        }
+    }
+}
+
+/// The step calls of a group that ran out of conflicts (`retry`: item, solver literal, the
+/// calls of the round when it ran out), once more at the end of the group, in item order, in
+/// the group's solver with the same conflict limit. A call is made again only if another
+/// call ran in this solver after it, so that the solver holds clauses the call has not seen;
+/// otherwise, and when it runs out again, the item is dropped, which only weakens the set. A
+/// learned clause follows from the clauses, and the solver now also holds hypotheses of later
+/// calls, all true of the same frame-0 states: an answer of the second call is the answer of
+/// the plain encoding, and a model extends to all hypotheses as for any call. An item spends
+/// the limit of a call at most twice per round. It runs inside the serial loop of the round's
+/// calls and costs its calls.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the solver of the group, the items and the results of the round"
+)]
+fn retry_group(
+    run: &Run,
+    conflicts: u64,
+    s: &mut BatSolver,
+    t: &Tseitin,
+    refute: &Refute<'_, '_>,
+    retry: &[(usize, SLit, u64)],
+    alive: &mut [bool],
+    log: &mut RoundLog,
+    out: &mut Induction,
+) -> Result<(), SearchStop> {
+    let check = StepCheck::Each {
+        conflicts,
+        lanes: false,
+    };
+    for &(i, sv, calls) in retry {
+        // A later call's lanes may have dropped it already.
+        if !alive[i] {
+            continue;
+        }
+        let res = if log.calls > calls {
+            let c0 = s.stats().conflicts;
+            let r = run.solve_within(s, &[sv], check);
+            log.retries += 1;
+            log.calls += 1;
+            log.assumed += 1;
+            log.conflicts += s.stats().conflicts - c0;
+            Some(r?)
+        } else {
+            None
+        };
+        match res {
+            Some(SatResult::Unsat(_)) => log.retried += 1,
+            Some(SatResult::Sat(model)) => refute.drop_item(i, t, &model, alive, log, out),
+            Some(SatResult::Exhausted) | None => {
+                log.exhausted += 1;
+                log.dropped += 1;
+                alive[i] = false;
+                out.exhausted_now.push(i);
+            }
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::SearchBudget;
+
+    /// The one item of [`retry_group`], with the solver `s` holding the query `sv`, a call
+    /// made after it (`later`) or not, and the conflict limit `conflicts`.
+    fn retry_one(
+        s: &mut BatSolver,
+        sv: SLit,
+        later: bool,
+        conflicts: u64,
+    ) -> (bool, RoundLog, Induction) {
+        let run = Run::new(SearchBudget {
+            conflicts: None,
+            work: u64::MAX,
+            backstop: Duration::from_secs(60),
+            rounds: 100,
+        });
+        let aig = Aig::builder().finish().unwrap_or_else(|e| panic!("{e}"));
+        let lanes = Lanes {
+            on: false,
+            aig: &aig,
+            items: &[],
+            latch0: &[],
+            input0: &[],
+            rec: None,
+        };
+        let refute = Refute {
+            aig: &aig,
+            lanes: &lanes,
+            mode: Mode::Step,
+            latch_g: &[],
+            input_g: &[],
+            round: 1,
+        };
+        let mut alive = vec![true];
+        let mut log = RoundLog {
+            calls: u64::from(later),
+            ..RoundLog::default()
+        };
+        let mut out = Induction {
+            lemmas: Vec::new(),
+            proves: Vec::new(),
+            rounds: 0,
+            drops: super::super::Drops::default(),
+            stopped: None,
+            log: Vec::new(),
+            work: 0,
+            dropped: Vec::new(),
+            raw_drops: Vec::new(),
+            exhausted_now: Vec::new(),
+        };
+        let t = Tseitin::new();
+        let r = retry_group(
+            &run,
+            conflicts,
+            s,
+            &t,
+            &refute,
+            &[(0, sv, 0)],
+            &mut alive,
+            &mut log,
+            &mut out,
+        );
+        assert_eq!(r, Ok(()));
+        (alive[0], log, out)
+    }
+
+    #[test]
+    fn a_second_call_that_is_unsatisfiable_keeps_the_item() {
+        let mut s = BatSolver::new();
+        let x = SLit::pos(s.new_var());
+        s.add_clause(&[!x]);
+        let (alive, log, out) = retry_one(&mut s, x, true, 1000);
+        assert!(alive);
+        assert_eq!((log.retries, log.retried, log.dropped), (1, 1, 0));
+        assert_eq!(out.drops.by_model, 0);
+    }
+
+    #[test]
+    fn a_second_call_with_a_model_drops_the_item_as_a_counterexample() {
+        let mut s = BatSolver::new();
+        let x = SLit::pos(s.new_var());
+        let (alive, log, out) = retry_one(&mut s, x, true, 1000);
+        assert!(!alive);
+        assert_eq!((log.retries, log.sat, log.retried), (1, 1, 0));
+        assert_eq!((log.exhausted, out.drops.by_model), (0, 1));
+        // Not an item that ran out: `note_drops` logs it as a counterexample.
+        assert_eq!(out.exhausted_now, Vec::<usize>::new());
+    }
+
+    /// Six pigeons in five holes under the assumption `x`: no call settles it in one conflict.
+    fn pigeons(s: &mut BatSolver) -> SLit {
+        let x = SLit::pos(s.new_var());
+        let p: Vec<Vec<SLit>> = (0..6)
+            .map(|_| (0..5).map(|_| SLit::pos(s.new_var())).collect())
+            .collect();
+        for row in &p {
+            let mut c: Vec<SLit> = row.clone();
+            c.push(!x);
+            s.add_clause(&c);
+        }
+        for h in 0..5 {
+            let hole: Vec<SLit> = p.iter().map(|row| row[h]).collect();
+            for (a, &pa) in hole.iter().enumerate() {
+                for &pb in &hole[a + 1..] {
+                    s.add_clause(&[!pa, !pb]);
+                }
+            }
+        }
+        x
+    }
+
+    #[test]
+    fn a_second_call_that_runs_out_again_drops_the_item() {
+        let mut s = BatSolver::new();
+        let x = pigeons(&mut s);
+        let (alive, log, out) = retry_one(&mut s, x, true, 1);
+        assert!(!alive);
+        assert_eq!((log.retries, log.exhausted, log.dropped), (1, 1, 1));
+        assert_eq!(out.exhausted_now, vec![0]);
+    }
+
+    #[test]
+    fn a_call_with_no_later_call_gets_no_second_call() {
+        let mut s = BatSolver::new();
+        let x = SLit::pos(s.new_var());
+        s.add_clause(&[!x]);
+        let (alive, log, out) = retry_one(&mut s, x, false, 1000);
+        assert!(!alive);
+        assert_eq!((log.retries, log.exhausted), (0, 1));
+        assert_eq!(out.exhausted_now, vec![0]);
+    }
 }

@@ -115,7 +115,8 @@ pub enum DropCause {
     Base,
     /// The item is violated one step after the reset state (round 1 of the reduced model).
     Reset,
-    /// The step call of the item ran out of conflicts; no counterexample was found.
+    /// The call of the item in a step round (the second one, for a step call) ran out of
+    /// conflicts; no counterexample was found.
     Exhausted,
     /// A counterexample to induction: a solver model or a lane around one violates it.
     Cti,
@@ -237,6 +238,10 @@ pub struct RoundLog {
     /// The wall time of building and sweeping the reduced models in milliseconds (part of
     /// `ms`; a measurement, not part of the result).
     pub sweep_ms: u64,
+    /// The step calls that ran out and were made again at the end of their group.
+    pub retries: u64,
+    /// The calls made again that were unsatisfiable: their items stay.
+    pub retried: u64,
 }
 
 /// How the step case looks for a counterexample to induction.
@@ -251,7 +256,7 @@ pub enum StepCheck {
     /// the model makes the constant 0 needs no call, every other one gets a call of its own
     /// on its cone with this conflict budget. Otherwise the calls share a solver of the round
     /// that holds the hypotheses as clauses. A drop takes effect in the next round; a call
-    /// that runs out drops its item. Dropping only weakens the set, and the round that drops
+    /// that runs out for good (`step::retry_group`) drops its item. Dropping only weakens the set, and the round that drops
     /// nothing has checked every survivor against the final set.
     Each {
         /// The conflicts of one call.
@@ -956,7 +961,7 @@ pub fn induct_covered(
 }
 
 /// [`induct`] with the step case of `check`. With [`StepCheck::Each`] the result is an
-/// inductive subset, not always the largest: an item whose call runs out is dropped.
+/// inductive subset, not always the largest: an item whose call runs out for good is dropped.
 #[must_use]
 #[allow(
     clippy::needless_pass_by_value,
@@ -2355,28 +2360,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_that_ran_out_is_logged_as_exhausted() {
-        let mut out = induct_with(
-            &lanes_design().0,
-            &RailMap::new(),
-            Lit::FALSE,
-            Vec::new(),
-            &budget(),
-            StepCheck::Any,
-        );
-        out.dropped.clear();
-        let before = vec![true; 4];
-        let after = vec![true, false, false, true];
-        out.exhausted_now = vec![2];
-        note_drops(&mut out, &before, &after, 3, DropCause::Cti);
-        assert_eq!(
-            out.raw_drops,
-            vec![(3, DropCause::Cti, 1), (3, DropCause::Exhausted, 2)]
-        );
-        assert_eq!(out.exhausted_now, Vec::<usize>::new());
-    }
-
-    #[test]
     fn each_check_reaches_the_same_fixed_point() {
         let d = two_counters(false, false);
         let mut c = good(&d);
@@ -2491,6 +2474,154 @@ mod tests {
         );
         assert!(tight.lemmas.len() < c.len());
         assert!(is_inductive(&wit(&aig, &tight, &RailMap::new(), first)));
+    }
+
+    /// `a * b` and `b * a` of `n` bits, `a` loaded from inputs (held when `init` is free) and `b`
+    /// held, both starting at `init`: the design, `first` and the equalities of the high bits.
+    fn commuted(n: usize, init: Init) -> (Aig, Lit, Vec<Candidate>) {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut reg = |name: &str, load: bool| -> Vec<Lit> {
+            (0..n)
+                .map(|i| {
+                    let id = b.latch(format!("{name}{i}"), init);
+                    let l = b.latch_lit(id);
+                    let next = if load { b.input(format!("d{i}")) } else { l };
+                    b.set_next(id, next);
+                    l
+                })
+                .collect()
+        };
+        let (x, y) = (reg("a", init != Init::Free), reg("b", false));
+        let p = multiply(&mut b, &x, &y);
+        let q = multiply(&mut b, &y, &x);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c = (n..2 * n).map(|k| Candidate::Equal(p[k], q[k])).collect();
+        (aig, first, c)
+    }
+
+    fn each(conflicts: u64) -> StepCheck {
+        StepCheck::Each {
+            conflicts,
+            lanes: true,
+        }
+    }
+
+    #[test]
+    fn a_call_that_runs_out_settles_after_the_later_calls_of_its_group() {
+        let (aig, first, c) = commuted(4, Init::Zero);
+        let r = induct_with(
+            &aig,
+            &RailMap::new(),
+            first,
+            c.clone(),
+            &budget(),
+            each(100),
+        );
+        assert_eq!(r.lemmas, c, "{:?}", r.log);
+        let sum = |f: fn(&RoundLog) -> u64| r.log.iter().map(f).sum::<u64>();
+        assert_eq!(sum(|l| l.retries), 3, "{:?}", r.log);
+        assert_eq!(sum(|l| l.retried), 3, "{:?}", r.log);
+        assert_eq!(sum(|l| l.exhausted), 0, "{:?}", r.log);
+        assert_eq!(r.dropped, Vec::new());
+        assert!(is_inductive(&wit(&aig, &r, &RailMap::new(), first)));
+    }
+
+    #[test]
+    fn calls_that_run_out_are_made_again_in_the_solver_of_their_own_group() {
+        // Two copies with no variable in common and of different sizes: two groups, two solvers.
+        // A second call of the first group after the solver is replaced would read a literal
+        // that is another query of the second solver, or none.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut c = Vec::new();
+        for (copy, n) in [5usize, 4].into_iter().enumerate() {
+            let mut reg = |name: &str, load: bool| -> Vec<Lit> {
+                (0..n)
+                    .map(|i| {
+                        let id = b.latch(format!("{name}{copy}_{i}"), Init::Zero);
+                        let l = b.latch_lit(id);
+                        let next = if load {
+                            b.input(format!("d{copy}_{i}"))
+                        } else {
+                            l
+                        };
+                        b.set_next(id, next);
+                        l
+                    })
+                    .collect()
+            };
+            let (x, y) = (reg("a", true), reg("b", false));
+            let p = multiply(&mut b, &x, &y);
+            let q = multiply(&mut b, &y, &x);
+            c.extend((n..2 * n).map(|k| Candidate::Equal(p[k], q[k])));
+        }
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let r = induct_with(
+            &aig,
+            &RailMap::new(),
+            first,
+            c.clone(),
+            &budget(),
+            each(500),
+        );
+        assert_eq!(r.lemmas, c, "{:?}", r.log);
+        let groups: u64 = r.log.iter().map(|l| l.groups).max().unwrap_or(0);
+        assert!(groups >= 2, "{:?}", r.log);
+        let sum = |f: fn(&RoundLog) -> u64| r.log.iter().map(f).sum::<u64>();
+        let tries = sum(|l| l.retries);
+        assert!(tries >= 2, "{:?}", r.log);
+        assert_eq!(sum(|l| l.retried), tries, "{:?}", r.log);
+        assert!(is_inductive(&wit(&aig, &r, &RailMap::new(), first)));
+    }
+
+    #[test]
+    fn a_call_with_no_later_call_in_its_group_is_dropped_without_a_retry() {
+        let (aig, first, c) = commuted(4, Init::Zero);
+        let one = vec![c[1]];
+        let r = induct_with(
+            &aig,
+            &RailMap::new(),
+            first,
+            one.clone(),
+            &budget(),
+            each(5),
+        );
+        assert_eq!(r.lemmas, Vec::new());
+        let retries: u64 = r.log.iter().map(|l| l.retries).sum();
+        let exhausted: u64 = r.log.iter().map(|l| l.exhausted).sum();
+        assert_eq!((retries, exhausted), (0, 1), "{:?}", r.log);
+        assert_eq!(
+            r.dropped,
+            vec![Dropped {
+                round: 1,
+                cause: DropCause::Exhausted,
+                item: DropItem::Cand(one[0]),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_call_of_the_reset_round_that_runs_out_is_never_made_again() {
+        // Free starts: `first` excuses the base case, and the step from reset compares the
+        // two products over free values, which no call settles in one conflict.
+        let (aig, first, c) = commuted(6, Init::Free);
+        let r = induct_with(&aig, &RailMap::new(), first, c, &budget(), each(1));
+        assert_eq!(r.lemmas, Vec::new());
+        let retries: u64 = r.log.iter().map(|l| l.retries).sum();
+        assert_eq!(retries, 0, "{:?}", r.log);
+        let in_reset = r
+            .dropped
+            .iter()
+            .filter(|d| d.round == 1 && d.cause == DropCause::Exhausted)
+            .count();
+        assert!(in_reset >= 2, "{:?}", r.dropped);
     }
 
     /// Gold `a` and impl `c` (`a' = a ^ p`, `c' = c ^ r`) with the bad `j & (a != c)`, and `p`,

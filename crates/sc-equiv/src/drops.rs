@@ -40,8 +40,9 @@ pub(crate) fn table(
             Candidate::Equal(a, b) => format!("eq {} {}", lit(a), lit(b)),
             Candidate::Inverse(a, b) => format!("inv {} {}", lit(a), lit(b)),
             Candidate::Const(a, v) => format!("holds {}", lit(if v { a } else { !a })),
-            // `lemma` gives an `Equal` or a `Const` for the other kinds.
-            other => format!("{other:?}"),
+            Candidate::EqualWhen(..) | Candidate::Or2(..) | Candidate::Or3(..) => {
+                unreachable!("`lemma` gives these as an `Equal` or a `Const` with excuses")
+            }
         };
         (ex, rel)
     };
