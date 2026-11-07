@@ -2674,7 +2674,6 @@ year = 2007
 doi = "10.1109/TCAD.2007.906477"
 
 [alpert06]
-uncited = true
 authors = ["Charles J. Alpert", "Jiang Hu", "Sachin S. Sapatnekar", "C. N. Sze"]
 title = "Accurate Estimation of Global Buffer Delay Within a Floorplan"
 venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 25, no. 6"
@@ -2683,7 +2682,6 @@ year = 2006
 doi = "10.1109/TCAD.2005.855889"
 
 [li08]
-uncited = true
 authors = [
   "Zhuo Li",
   "Charles J. Alpert",

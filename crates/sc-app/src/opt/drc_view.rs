@@ -21,22 +21,22 @@ use sc_api::diag::Diagnostic;
 use sc_db::{Db, PlacementView, Snapshot};
 use sc_kernel::{Ctx, Job};
 use sc_timing::cons::DrcClass;
+use sc_timing::drc::DrcReady;
 use sc_timing::drc::{DrcNets, DrcReport};
 use sc_timing::incr::IncrStats;
-use sc_timing::{Estimator, HfnKnobs, ParaStats, Timer, TimingKnobs, WireKnobs};
+use sc_timing::{Estimator, ParaStats, Timer, TimingKnobs, WireKnobs};
 
-/// The timer knobs of the stage: no cap, a wire model only when positions exist, and the delays
+/// The timer knobs of the stage: no buffered-net model (the timer is built without one), a wire
+/// model only when positions exist, and the delays
 /// and slews from the Liberty tables (`correlate`): estimate mode clamps the gain to the range
 /// of its fit and so the slew of an overloaded driver, which a design-rule check must see. The
 /// stage calculation of the trees and the repair (`Timer::stage_calc`) takes the mode of the
 /// timer.
-pub(super) fn knobs(tk: &TimingKnobs, hk: &HfnKnobs, placed: bool) -> (TimingKnobs, HfnKnobs) {
+pub(super) fn knobs(tk: &TimingKnobs, placed: bool) -> TimingKnobs {
     let mut tk = tk.clone();
     if placed { "steiner" } else { "none" }.clone_into(&mut tk.wire);
     "correlate".clone_into(&mut tk.delay_calc);
-    let mut hk = hk.clone();
-    "off".clone_into(&mut hk.mode);
-    (tk, hk)
+    tk
 }
 
 /// A timer on `snap` at the positions of `at` (the trial overlay, or the committed placement),
@@ -53,7 +53,7 @@ fn per_call_timer(
     job: &Job,
 ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
     let (mut t, mut notes) =
-        Timer::new_placed(snap, at, &mut like.fresh(), cfg.tk, cfg.wk, cfg.hk, job)?;
+        Timer::new_placed(snap, at, &mut like.fresh(), cfg.tk, cfg.wk, None, job)?;
     t.set_fanout_fallback(cfg.fanout_fallback);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());
@@ -64,7 +64,6 @@ fn per_call_timer(
 pub(super) struct TimerCfg<'a> {
     pub tk: &'a TimingKnobs,
     pub wk: &'a WireKnobs,
-    pub hk: &'a HfnKnobs,
     pub fanout_fallback: Option<f64>,
 }
 
@@ -105,7 +104,7 @@ fn obtain<'t>(
         t.sync(db, at, para, job)?;
         return Ok((t, Vec::new()));
     }
-    let (mut t, mut notes) = Timer::from_db_hfn(db, at, para, cfg.tk, cfg.wk, cfg.hk, job)?;
+    let (mut t, mut notes) = Timer::from_db(db, at, para, cfg.tk, cfg.wk, job)?;
     t.set_fanout_fallback(cfg.fanout_fallback);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());
@@ -127,7 +126,7 @@ impl Timers {
 
     /// The timer at the latest snapshot of `db` and the positions of `at`, and the notes of a
     /// build (of the build and of its full update); none after a sync. Values may be pending
-    /// after a sync: read them through [`Ready`] or `Timer::design_rules`. The work of the call
+    /// after a sync: read them through [`Ready`]. The work of the call
     /// is not recorded (the trees).
     ///
     /// # Errors
@@ -190,7 +189,7 @@ impl Timers {
         )?;
         drop(timing);
         let rules = ctx.env.live.phase("rules");
-        let rep = tm.design_rules(DrcNets::All)?;
+        let rep = tm.drc_ready()?.design_rules(DrcNets::All);
         drop(rules);
         let now = (tm.incr_stats(), self.para.stats());
         let (was, is) = (&self.seen.0, &now.0);
@@ -248,28 +247,28 @@ impl Timers {
 /// forward pass to the end; it holds the timer borrowed, so no sync or edit comes between it and
 /// the reads (`net_limits`, `net_stage`, the stage estimates), in a release build too.
 #[derive(Clone, Copy)]
-pub(super) struct Ready<'a>(&'a Timer);
+pub(super) struct Ready<'a>(DrcReady<'a>);
 
 impl<'a> Ready<'a> {
     /// Runs `Timer::forward_ready` and lends the timer for reading.
     ///
     /// # Errors
-    /// The errors of `Timer::forward_ready`.
+    /// The errors of `Timer::forward_ready` and `Timer::drc_ready`.
     pub(super) fn of(tm: &'a mut Timer, job: &Job) -> Result<Ready<'a>, Diagnostic> {
         tm.forward_ready(job)?;
-        Ok(Ready(tm))
+        Ok(Ready(tm.drc_ready()?))
     }
 
     /// The timer, for as long as it is lent.
     pub(super) fn timer(self) -> &'a Timer {
-        self.0
+        self.0.timer()
     }
 }
 
-impl Deref for Ready<'_> {
-    type Target = Timer;
-    fn deref(&self) -> &Timer {
-        self.0
+impl<'a> Deref for Ready<'a> {
+    type Target = DrcReady<'a>;
+    fn deref(&self) -> &DrcReady<'a> {
+        &self.0
     }
 }
 

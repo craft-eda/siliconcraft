@@ -4314,6 +4314,7 @@ dependencies = [
  "sc-alloc-probe",
  "sc-api",
  "sc-bit",
+ "sc-buffer",
  "sc-check",
  "sc-core",
  "sc-db",

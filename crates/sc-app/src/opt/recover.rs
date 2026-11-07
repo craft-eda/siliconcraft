@@ -29,6 +29,7 @@ use sc_core::id::{InstId, NetId};
 use sc_db::{Design, LibSet, MasterRef, PlacementView, Snapshot};
 use sc_kernel::{Ctx, try_map};
 use sc_opt::{Hier, buffer_pins};
+use sc_timing::drc::DrcReady;
 use sc_timing::drc::{DrcIndex, NetKind, SinkLimit};
 use sc_timing::{El, Rf, Scenario, Timer};
 use schemars::JsonSchema;
@@ -113,7 +114,7 @@ fn sink_transition(sinks: &[SinkLimit]) -> f64 {
 /// safe side).
 #[allow(clippy::too_many_arguments, reason = "the reads of one estimate")]
 fn candidate(
-    tm: &Timer,
+    tm: DrcReady<'_>,
     ix: &DrcIndex<'_>,
     d: &Design,
     libs: &LibSet,
@@ -229,13 +230,18 @@ fn excess(
     let ix = tm.drc_index();
     let found = try_map(
         nets,
-        |_, &n| Ok(net_excess(&tm, &ix, at, n).map(|e| (n, e))),
+        |_, &n| Ok(net_excess(*tm, &ix, at, n).map(|e| (n, e))),
     )?;
     Ok(found.into_iter().flatten().collect())
 }
 
 /// The excess of one net, see [`excess`]; `None` for a net the timer does not check.
-fn net_excess(tm: &Timer, ix: &DrcIndex<'_>, at: &dyn PlacementView, n: NetId) -> Option<[f64; 3]> {
+fn net_excess(
+    tm: DrcReady<'_>,
+    ix: &DrcIndex<'_>,
+    at: &dyn PlacementView,
+    n: NetId,
+) -> Option<[f64; 3]> {
     let f = tm.flat_net(n)?;
     let fo = tm.net_stage(f, at)?.fanout_load;
     let nl = tm.net_limits(ix, f)?;
@@ -455,7 +461,7 @@ pub(super) fn recover(
             let tm = Ready::of(tm, &ctx.env.job)?;
             let ix = tm.drc_index();
             let found = try_map(&marked, |_, &b| {
-                candidate(&tm, &ix, d, libs, &at, inp.fallback, inp.share, inp.gain, b)
+                candidate(*tm, &ix, d, libs, &at, inp.fallback, inp.share, inp.gain, b)
             })?;
             found.into_iter().flatten().collect()
         };

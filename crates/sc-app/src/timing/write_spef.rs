@@ -20,7 +20,7 @@ use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::KNOBS;
+use super::KNOBS_NO_MODEL;
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -196,7 +196,7 @@ impl Command<Ctx> for WriteSpefCmd {
             "Write the wires of the timer as SPEF",
             CommandKind::Mutation,
             Stability::Experimental,
-            KNOBS,
+            KNOBS_NO_MODEL,
             &[],
         )
         .with_description(

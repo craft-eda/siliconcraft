@@ -18,7 +18,7 @@ use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::{Ctx, run_at};
 use sc_synth::codes::{SYN0705, SYN0706, SYN0707};
 use sc_synth::{DelayMode, LitNets, NoWire, TimingProvider as _, TrialWire, WireTrialKnobs};
-use sc_timing::{El, HfnKnobs, Scenario, TimingKnobs, VertexId, WireKnobs};
+use sc_timing::{El, Scenario, TimingKnobs, VertexId, WireKnobs};
 use serde_json::json;
 
 use crate::timing_driven::{generated, new_ctx, run, sclib, set, standard};
@@ -343,7 +343,6 @@ fn provider(ctx: &mut Ctx, trial: bool, share: f64) -> NetlistTiming {
     let snap = ctx.db.snapshot();
     let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
-    let hk = HfnKnobs::from_values(&ctx.env.knobs).unwrap();
     let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
     let opts = ProviderOpts {
         delay: DelayMode::Nldm,
@@ -354,7 +353,7 @@ fn provider(ctx: &mut Ctx, trial: bool, share: f64) -> NetlistTiming {
             &snap,
             &tk,
             &wk,
-            &hk,
+            None,
             opts,
             Box::new(TrialWire),
             LitNets::default(),
@@ -367,7 +366,7 @@ fn provider(ctx: &mut Ctx, trial: bool, share: f64) -> NetlistTiming {
             &snap,
             &tk,
             &wk,
-            &hk,
+            None,
             opts,
             Box::new(NoWire),
             LitNets::default(),
@@ -426,7 +425,7 @@ fn a_placed_model_without_a_trial_is_syn0705() {
         &snap,
         &tk,
         &wk,
-        &HfnKnobs::default(),
+        None,
         ProviderOpts {
             delay: DelayMode::Nldm,
         },
@@ -670,7 +669,6 @@ fn measure_trial() {
     // Endpoint slacks of the timings.
     let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
-    let hk = HfnKnobs::from_values(&ctx.env.knobs).unwrap();
     let unit = UnitRc::explicit(
         "signal",
         wk.signal_r_kohm_per_um,
@@ -709,7 +707,7 @@ fn measure_trial() {
             &snap,
             &tk,
             &wk,
-            &hk,
+            None,
             opts,
             Box::new(NoWire),
             LitNets::default(),
@@ -728,7 +726,7 @@ fn measure_trial() {
             &snap,
             &tk,
             &wk,
-            &hk,
+            None,
             opts,
             Box::new(TrialWire),
             LitNets::default(),

@@ -64,6 +64,8 @@ pub struct CheckEnv<'a> {
     pub vals: &'a Values,
     /// The output delays of each port: the range in `res.io_delays`, by port vertex.
     pub out_delays: &'a std::collections::BTreeMap<VertexId, std::ops::Range<usize>>,
+    /// The timer has a buffered-net model: no hold row is timed ([`required_at`]).
+    pub hold_off: bool,
 }
 
 impl CheckEnv<'_> {
@@ -217,7 +219,9 @@ fn collect(
 
 /// The required times at `ep`, per slot of its vertex: `(slot, [el][rf])`. Late holds the
 /// setup side and takes the minimum over the checks, early the hold side and takes the
-/// maximum.
+/// maximum. With a buffered-net model no hold row is given. The filter is here and not in
+/// [`captures`]: the time borrowing of latches seeds its pulse ends from the hold captures, so
+/// a filter there would change the latch departures and with them setup.
 #[must_use]
 pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
     let vertex = ep.vertex.0 as usize;
@@ -231,6 +235,9 @@ pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
         let Some(tag) = tag else { continue };
         let mut req = [[f64::NAN; 2]; 2];
         for (el, rf, c) in captures(env, ep, &tag, slot) {
+            if env.hold_off && el == El::Early {
+                continue;
+            }
             merge_req(el, &mut req[el.idx()][rf.idx()], c.required);
         }
         if req.iter().flatten().any(|x| !x.is_nan()) {
@@ -238,6 +245,24 @@ pub fn required_at(env: &CheckEnv<'_>, ep: &Endpoint) -> Vec<(usize, Arr)> {
         }
     }
     out
+}
+
+/// Whether endpoint `ep` has a hold check for a tag that reaches it, whatever
+/// [`CheckEnv::hold_off`] says.
+#[must_use]
+pub fn has_hold_check(env: &CheckEnv<'_>, ep: &Endpoint) -> bool {
+    let vertex = ep.vertex.0 as usize;
+    let (lo, hi) = (
+        env.vals.tag_lo[vertex] as usize,
+        env.vals.tag_hi[vertex] as usize,
+    );
+    (lo..hi).any(|slot| {
+        env.tags.get(env.vals.tag_slots[slot]).is_some_and(|tag| {
+            captures(env, ep, &tag, slot)
+                .iter()
+                .any(|(el, _, _)| *el == El::Early)
+        })
+    })
 }
 
 /// The required times of an output port for one launch tag: the capture clock and edge are

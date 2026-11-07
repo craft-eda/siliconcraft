@@ -247,12 +247,11 @@ pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs)
         0 => (1, c_ref),
         n => (n, f64::from(s.logic) * c_ref + s.cap_ff),
     };
-    // A high-fanout node has no wire, and the cap only lowers its load
-    // (`timing.hfn.mode = cap`).
-    if let Some(h) = wire.hfn()
-        && s.logic.saturating_add(s.points) >= h.threshold
+    // A node the buffered-net model selects has its load and its worst hop.
+    if let Some(m) = wire.buffered()
+        && let Some((load, hop)) = crate::timing::buffered_load(m, sinks, pin_cap)
     {
-        return (pin_cap.min(h.load_ff()), 0);
+        return (load, fs_of_ps(hop).unwrap_or(0).max(0));
     }
     let shape = NetShape {
         sinks,
@@ -406,34 +405,22 @@ mod tests {
     }
 
     #[test]
-    fn a_node_at_the_high_fanout_threshold_gets_the_capped_load() {
-        use crate::timing::{CappedWire, HfnCap, NoWire};
-        let wire = CappedWire::new(
-            Box::new(NoWire),
-            HfnCap {
-                threshold: 4,
-                pin_cap_ff: 1.5,
-            },
-        );
+    fn a_node_the_buffered_model_selects_takes_its_load_and_hop() {
+        use crate::timing::{BufferedWire, FromSinks, NoWire};
+        let wire = BufferedWire::new(Box::new(NoWire), std::sync::Arc::new(FromSinks(4)));
         let sinks = |logic, points| Sinks {
             logic,
             points,
             cap_ff: f64::from(points) * 2.0,
         };
-        // Below the threshold: the structural load (C_ref 3 per logic fanin, 2 per demand).
+        // Not selected: the structural load (C_ref 3 per logic fanin, 2 per demand).
         assert_eq!(node_load(sinks(2, 1), 3.0, &wire), (8.0, 0));
-        // At it, in logic fanins, demands or both: 4 * 1.5, whatever the sinks are.
+        // Selected, in logic fanins, demands or both: the larger edge of the load and the hop
+        // of 2 ps, in femtoseconds.
         for (l, p) in [(4, 0), (0, 4), (2, 2)] {
-            assert_eq!(node_load(sinks(l, p), 3.0, &wire), (6.0, 0), "{l} {p}");
+            assert_eq!(node_load(sinks(l, p), 3.0, &wire), (6.0, 2000), "{l} {p}");
         }
-        // The cap only lowers a load: demands of 1 fF each (4 fF) stay below 6 fF.
-        let small = Sinks {
-            logic: 0,
-            points: 4,
-            cap_ff: 4.0,
-        };
-        assert_eq!(node_load(small, 3.0, &wire), (4.0, 0));
-        // Without a cap the same node keeps its structural load.
+        // Without the model the same node keeps its structural load.
         assert_eq!(node_load(sinks(4, 0), 3.0, &NoWire), (12.0, 0));
     }
 }

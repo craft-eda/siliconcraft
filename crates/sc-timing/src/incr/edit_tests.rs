@@ -799,7 +799,7 @@ fn an_undo_of_a_buffer_insert_leaves_slots_beyond_the_design_and_the_overlay_tim
         &mut crate::para::Estimator::new(),
         &k,
         &WireKnobs::default(),
-        &crate::HfnKnobs::default(),
+        None,
         &Job::new(None),
     )
     .unwrap();

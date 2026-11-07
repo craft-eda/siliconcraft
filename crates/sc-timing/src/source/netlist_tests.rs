@@ -1037,7 +1037,7 @@ fn the_timer_build_names_only_the_pins_its_notes_list() {
         &snap.design.constraints,
         &crate::knobs::TimingKnobs::default(),
         &crate::knobs::WireKnobs::default(),
-        &crate::knobs::HfnKnobs::default(),
+        None,
         &Job::new(None),
     )
     .unwrap();

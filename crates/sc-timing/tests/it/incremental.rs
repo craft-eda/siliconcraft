@@ -1410,7 +1410,7 @@ fn locations_changed_equals_a_fresh_timer() {
             &snap.design.constraints,
             &k,
             &WireKnobs::default(),
-            &sc_timing::HfnKnobs::default(),
+            None,
             &Job::new(None),
         )
         .unwrap()

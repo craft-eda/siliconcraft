@@ -17,14 +17,13 @@ use sc_core::names::NameLookup;
 use sc_db::{MasterRef, Snapshot};
 use sc_kernel::Env;
 use sc_synth::codes::{SYN0414, SYN0415, SYN0417, SYN0418};
-use sc_synth::timing::{CappedWire, HfnCap, WireModel, wire_model};
+use sc_synth::timing::{BufferedWire, WireModel, wire_model};
 use sc_synth::{Bounds, ModIndex, copies_by_origin, copy_nets, copy_origins};
 use sc_synth::{
     CellLine, Critical, CutRank, DelayMode, LIT_NETS, LitNets, MAP_RECORD, MapKnobs, MapOpts,
     MapRecord, MatchLib, ModuleNets, ModuleTimes, ProviderKnobs, Region, RegionRun, Relax,
     StoredLitNets, cover_region, is_buffer, next_names, region, seq_work, splice,
 };
-use sc_timing::HfnKnobs;
 
 use super::provider::NetlistTiming;
 
@@ -77,24 +76,21 @@ pub(super) fn provider(
     super::provider::build_provider(env, snap, nets, delay, wire)
 }
 
-/// `wire` with the cap of high-fanout nets of `timing.hfn.*` on top, as the timer of the
-/// provider has it.
-fn capped_wire(
+/// `wire` with the buffered-net model of `timing.buffered` on top, as the timer of the provider
+/// has it.
+fn buffered_wire(
     env: &Env,
     libs: &sc_db::LibSet,
     wire: Box<dyn WireModel>,
 ) -> Result<Box<dyn WireModel>, Diagnostic> {
-    let hk = HfnKnobs::from_values(&env.knobs)?;
-    Ok(match sc_timing::hfn::Hfn::from_knobs(&hk, libs)?.0 {
-        Some(h) => Box::new(CappedWire::new(
-            wire,
-            HfnCap {
-                threshold: h.threshold,
-                pin_cap_ff: h.pin_cap_ff,
-            },
-        )),
-        None => wire,
-    })
+    let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
+    let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
+    Ok(
+        match crate::timing::buffered::of_knobs(env, libs, &tk, &wk)? {
+            Some((b, _)) => Box::new(BufferedWire::new(wire, b.model)),
+            None => wire,
+        },
+    )
 }
 
 /// Each module of `nets` with its copies (`design.uniquify`): the entry of the table first,
@@ -500,7 +496,7 @@ pub(super) fn plan(
         clippy::expect_used,
         reason = "the knob registry keeps synth.provider.wire to its values"
     )]
-    let wire = capped_wire(
+    let wire = buffered_wire(
         env,
         lib_set,
         wire_model(&pk.wire).expect("a wire model of the knob"),

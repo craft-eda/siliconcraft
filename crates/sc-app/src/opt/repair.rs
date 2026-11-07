@@ -37,7 +37,7 @@ use sc_opt::{BufferPlan, Entry, Hier, Names, ResizePlan, apply, build_net, port_
 use sc_synth::DontUse;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcRecord, DrcReport};
-use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
+use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -120,7 +120,6 @@ pub(super) struct RepairIn<'a> {
     pub rounds: u32,
     pub tk: &'a TimingKnobs,
     pub wk: &'a WireKnobs,
-    pub hk: &'a HfnKnobs,
     pub fanout_fallback: Option<f64>,
     pub ids: &'a [LibCellId],
     pub dont_use: &'a DontUse,
@@ -771,7 +770,7 @@ const GAIN_NAMED: usize = 10;
 /// The drivers of data nets whose load is left above the gain range of the fit of one of their
 /// arcs: their count, and one warning (`OPT0033`) with the count and the [`GAIN_NAMED`] worst
 /// (the largest gain over the top of the range, net order on a tie); none when there is none.
-fn gain_notes(tm: &Timer) -> (u64, Option<Diagnostic>) {
+fn gain_notes(tm: sc_timing::drc::DrcReady<'_>) -> (u64, Option<Diagnostic>) {
     let mut all = tm.gain_overloads();
     let n = all.len() as u64;
     if all.is_empty() {
@@ -908,7 +907,6 @@ pub(super) fn repair(
         let cfg = TimerCfg {
             tk: inp.tk,
             wk: inp.wk,
-            hk: inp.hk,
             fanout_fallback: inp.fanout_fallback,
         };
         let (tm, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
@@ -930,7 +928,7 @@ pub(super) fn repair(
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
                 ctx.env.emit(n);
             }
-            let (n, d) = gain_notes(&tm);
+            let (n, d) = gain_notes(*tm);
             out.gain_overloads = n;
             if let Some(d) = d {
                 ctx.env.emit(d);
@@ -962,7 +960,7 @@ pub(super) fn repair(
                 ctx.env.emit(n);
             }
         }
-        let inputs = tm.timer().driver_inputs();
+        let inputs = tm.driver_inputs();
         let model = tm
             .timer()
             .stage_calc(StageWire::of(inp.logical || !tm.has_wire_model()))?
@@ -1007,7 +1005,7 @@ pub(super) fn repair(
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
                 ctx.env.emit(n);
             }
-            let (n, d) = gain_notes(&tm);
+            let (n, d) = gain_notes(*tm);
             out.gain_overloads = n;
             if let Some(d) = d {
                 ctx.env.emit(d);
@@ -1090,7 +1088,7 @@ pub(super) fn repair(
             if let Some(n) = no_fanout_limit_note(&tm, &rep) {
                 ctx.env.emit(n);
             }
-            let (n, d) = gain_notes(&tm);
+            let (n, d) = gain_notes(*tm);
             out.gain_overloads = n;
             if let Some(d) = d {
                 ctx.env.emit(d);

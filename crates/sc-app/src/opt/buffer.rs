@@ -489,7 +489,7 @@ fn run(
     let hier0 = Hier::new(design, libs)?;
     // The trial placement.
     let ov = overlay(ctx, &snap, !logical && !committed)?;
-    let (tk2, hk2) = timer_knobs(&tk, &hk, !logical);
+    let tk2 = timer_knobs(&tk, !logical);
     let fallback = (ok.max_fanout > 0).then(|| {
         #[allow(clippy::cast_precision_loss, reason = "a limit")]
         let v = ok.max_fanout as f64;
@@ -509,7 +509,6 @@ fn run(
     let cfg = TimerCfg {
         tk: &tk2,
         wk: &wk,
-        hk: &hk2,
         fanout_fallback: fallback,
     };
     // The inserted trees that violate a design rule go before any tree is built again.
@@ -538,7 +537,6 @@ fn run(
         tk2: &tk2,
         wk: &wk,
         hk: &hk,
-        hk2: &hk2,
         fallback,
         map_gain,
         logical,
@@ -557,7 +555,6 @@ fn run(
         rounds: u32::try_from(bk.rounds).unwrap_or(u32::MAX),
         tk: &tk2,
         wk: &wk,
-        hk: &hk2,
         fanout_fallback: fallback,
         ids: &ids,
         dont_use: &dont_use,
@@ -634,7 +631,7 @@ fn stale(
     for n in notes {
         ctx.env.emit(n);
     }
-    let rep = tm.design_rules(sc_timing::drc::DrcNets::All)?;
+    let rep = tm.drc_ready()?.design_rules(sc_timing::drc::DrcNets::All);
     let viol: BTreeSet<sc_core::id::NetId> = rep
         .records
         .iter()
@@ -651,7 +648,6 @@ struct TreeIn<'a> {
     tk2: &'a TimingKnobs,
     wk: &'a WireKnobs,
     hk: &'a HfnKnobs,
-    hk2: &'a HfnKnobs,
     fallback: Option<f64>,
     map_gain: f64,
     logical: bool,
@@ -703,7 +699,7 @@ fn trees(
 ) -> Result<bool, Diagnostic> {
     let design = &snap.design;
     let (libs, ids, logical, hk) = (t.libs, t.ids, t.logical, t.hk);
-    let (tk2, hk2, wk) = (t.tk2, t.hk2, t.wk);
+    let (tk2, wk) = (t.tk2, t.wk);
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
         Some(o) => o,
@@ -715,7 +711,6 @@ fn trees(
     let cfg = TimerCfg {
         tk: tk2,
         wk,
-        hk: hk2,
         fanout_fallback: t.fallback,
     };
     let (tm, notes) = st.timers.get(&ctx.db, at, &cfg, &ctx.env.job)?;
@@ -723,7 +718,7 @@ fn trees(
         ctx.env.emit(n);
     }
     let before = sc_timing::drc::DrcNets::All;
-    let rep = tm.design_rules(before)?;
+    let rep = tm.drc_ready()?.design_rules(before);
     out.drc_before = Some(DrcCounts::of(&rep));
     // The required times of the sinks, in mode `full`.
     let slacks = if t.bk.mode == "full" && !logical {
@@ -781,7 +776,7 @@ fn trees(
     drop(ix);
     jobs.sort_by_key(|j| j.root);
     drop(classify);
-    let inputs = tm.timer().driver_inputs();
+    let inputs = tm.driver_inputs();
     let model = tm
         .timer()
         .stage_calc(StageWire::of(logical || !tm.has_wire_model()))?

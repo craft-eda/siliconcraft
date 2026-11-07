@@ -1,4 +1,4 @@
-//! The design-rule check: [`Timer::design_rules`] (`timing.drc`).
+//! The design-rule check: [`DrcReady::design_rules`] (`timing.drc`).
 //!
 //! Three classes, each against a limit that is the tighter of the SDC limits that apply to the
 //! pin and the Liberty limit of the pin:
@@ -10,9 +10,9 @@
 //! - fanout: the fanout load of the sinks of a driver pin against `set_max_fanout` and
 //!   `max_fanout`, else `default_max_fanout`; a driver with no fanout limit is not checked.
 //!
-//! The check ignores `timing.hfn.mode`: a capped net is checked with its real pin and port load
-//! (a timer built with the cap has no wire model for such a net; `timing.drc` builds its timer
-//! with the cap off, so it has the wire). Nets of ideal networks (`set_ideal_network`) are
+//! The check never reads the buffered-net model: it exists to check real nets, so a query goes
+//! through [`DrcReady`], which [`Timer::drc_ready`] refuses (`TIM0721`) on a timer with the model,
+//! and `timing.drc` and `opt.buffer` build with the model off. Nets of ideal networks (`set_ideal_network`) are
 //! skipped and counted, and so are the nets of the ideal clock network (`DrcNets::All`) and constant nets (a tied net or a tie cell output does not
 //! switch and has no slew). The result is in net order, the driver first, then the sinks in
 //! the order of the graph; it holds the violations only and its size is that of the violations.
@@ -26,12 +26,13 @@ use sc_db::constraints::PathClass;
 use sc_kernel::Job;
 
 use crate::codes::{
-    DRC_ASSUMED_FANOUT_LOAD, DRC_CAP_ON, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED, DRC_CONSTANT_SKIPPED,
-    DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT, DRC_NO_SLEW, DRC_TRANSITION, DRC_UNSETTLED,
-    DRC_UNTIMED_SLEW, OUT_OF_FIT_RANGE,
+    DRC_ASSUMED_FANOUT_LOAD, DRC_BUFFERED, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED,
+    DRC_CONSTANT_SKIPPED, DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT, DRC_NO_SLEW,
+    DRC_TRANSITION, DRC_UNSETTLED, DRC_UNTIMED_SLEW, OUT_OF_FIT_RANGE,
 };
 use crate::cons::{DrcClass, DrcLimit, DrcScope};
 use crate::graph::NONE;
+use crate::prop::NetHop;
 use crate::prop::untimed::{Untimed, untimed_slews};
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, VertexId};
@@ -154,7 +155,7 @@ pub struct DriverLimits {
     pub max_transition: Option<f64>,
 }
 
-/// Everything that limits one net of the graph, resolved once by [`Timer::net_limits`].
+/// Everything that limits one net of the graph, resolved once by [`DrcReady::net_limits`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetLimits {
     /// The net, an index of the graph's nets.
@@ -195,7 +196,7 @@ impl NetLimits {
 
 /// A driver whose load lies above the gain range of the fit of one of its arcs: estimate mode
 /// clamps the gain of that arc (`TIM0303`), so its delay and slew are below what the tables
-/// give (see [`Timer::gain_overloads`]).
+/// give (see [`DrcReady::gain_overloads`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GainOverload {
     /// The net.
@@ -304,7 +305,7 @@ impl Tightest {
     }
 }
 
-/// The SDC limits, indexed for the check: [`Timer::drc_index`].
+/// The SDC limits, indexed for the check: [`DrcReady::drc_index`].
 pub struct DrcIndex<'a> {
     design: Vec<&'a DrcLimit>,
     clock: Vec<&'a DrcLimit>,
@@ -518,34 +519,20 @@ impl Timer {
     }
 
     /// Sets the fanout limit that a driver gets when neither the constraints nor the library
-    /// give one (`None`: no limit, the default). It counts for [`Timer::design_rules`] and
-    /// [`Timer::net_limits`]; the timer has none until the caller sets it.
+    /// give one (`None`: no limit, the default). It counts for [`DrcReady::design_rules`] and
+    /// [`DrcReady::net_limits`]; the timer has none until the caller sets it.
     pub fn set_fanout_fallback(&mut self, limit: Option<f64>) {
         self.fanout_fallback = limit;
     }
 
-    /// The late load in fF that the driver of net `n` sees, the larger edge, with the real
-    /// pin and port load whether or not the net is capped.
+    /// The late load in fF that the driver of net `n` sees, the larger edge: the pi model of
+    /// its wire, else the pin and port load. A design-rule timer has no buffered-net row.
     fn real_load(&self, n: usize) -> f64 {
-        let l = &self.loads[n];
         let mut worst = 0.0_f64;
         for rf in Rf::ALL {
-            let c = match &self.wire {
-                Some(w) if !l.capped => w.nets[n]
-                    .as_ref()
-                    .map_or(l.pin[rf.idx()] + l.port[El::Late.idx()], |nw| {
-                        nw.pi[rf.idx()].total()
-                    }),
-                _ => {
-                    let real = crate::timer::sinks_load(
-                        &self.lib,
-                        &self.res,
-                        &self.info,
-                        self.graph.nets.sinks.row(n).iter().copied(),
-                        None,
-                    );
-                    real.pin[rf.idx()] + real.port[El::Late.idx()]
-                }
+            let c = match self.net_hop(n) {
+                NetHop::Wire(Some(nw)) => nw.pi[rf.idx()].total(),
+                _ => NetHop::Lumped.load(&self.loads[n], El::Late, rf),
             };
             worst = worst.max(c);
         }
@@ -574,9 +561,9 @@ impl Timer {
         (sum, assumed)
     }
 
-    /// The index of the SDC limits, for [`Timer::net_limits`] and [`Timer::design_rules`].
+    /// The index of the SDC limits, for [`DrcReady::net_limits`] and [`DrcReady::design_rules`].
     #[must_use]
-    pub fn drc_index(&self) -> DrcIndex<'_> {
+    pub(crate) fn drc_index(&self) -> DrcIndex<'_> {
         let mut ix = DrcIndex::new(&self.res.drc);
         ix.redirect(&self.graph);
         ix
@@ -596,7 +583,7 @@ impl Timer {
         clippy::many_single_char_names,
         reason = "g the graph, n a net, d its driver, a an arc, f a fit"
     )]
-    pub fn gain_overloads(&self) -> Vec<GainOverload> {
+    pub(crate) fn gain_overloads(&self) -> Vec<GainOverload> {
         let g = &self.graph;
         let mut out = Vec::new();
         for n in 0..g.nets.driver.len() {
@@ -695,9 +682,9 @@ impl Timer {
     /// never inside one; a debug build asserts that no forward work is pending. `None` when the
     /// net has no driver.
     ///
-    /// [`Timer::design_rules`] is made from this function, so a limit has one resolution.
+    /// [`DrcReady::design_rules`] is made from this function, so a limit has one resolution.
     #[must_use]
-    pub fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
+    pub(crate) fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
         debug_assert!(
             !self.forward_pending(),
             "net_limits: forward work pending, call forward_ready first"
@@ -768,13 +755,18 @@ impl Timer {
     /// output pin `out_pin` (an index of the pins of the cell) with the Liberty limits of that
     /// pin, tightened by the SDC limits that apply to every driver of the net.
     #[must_use]
-    pub fn driver_limits(&self, nl: &NetLimits, cell: LibCellId, out_pin: u16) -> DriverLimits {
+    pub(crate) fn driver_limits(
+        &self,
+        nl: &NetLimits,
+        cell: LibCellId,
+        out_pin: u16,
+    ) -> DriverLimits {
         self.pin_limits(&nl.generic, cell, out_pin)
     }
 
     /// The limits of pin `pin` of `cell` (an input or an output) under the SDC limits `g`.
     #[must_use]
-    pub fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
+    pub(crate) fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
         let lim = self
             .lib
             .pins_of(cell)
@@ -924,22 +916,27 @@ impl Timer {
         rep.records.extend(worst);
     }
 
-    /// Checks the design rules of the nets `nets`. It reads arrivals and slews only, so it runs
-    /// the forward frontier to the end ([`Timer::forward_ready`]) and leaves the backward one
-    /// pending.
+    /// The token of the design-rule queries: it runs the forward frontier to the end
+    /// ([`Timer::forward_ready`]), leaves the backward one pending and borrows the timer shared.
+    /// There is no other way to these queries, so none reads the buffered-net model.
     ///
     /// # Errors
-    /// `TIM0717` for a timer built with the cap of high-fanout nets on; the errors of the
-    /// update ([`Timer::forward_ready`]).
-    pub fn design_rules(&mut self, nets: DrcNets) -> Result<DrcReport, Diagnostic> {
-        if self.hfn.is_some() {
+    /// `TIM0721` for a timer with the buffered-net model; the errors of the update
+    /// ([`Timer::forward_ready`]).
+    pub fn drc_ready(&mut self) -> Result<DrcReady<'_>, Diagnostic> {
+        if self.buffered.is_some() {
             return Err(Diagnostic::new(
-                DRC_CAP_ON,
-                "the design-rule check needs a timer with `timing.hfn.mode = off`: a capped \
-                 net has capped slews and no wire model",
+                DRC_BUFFERED,
+                "the design-rule check needs a timer without the buffered-net model \
+                 (`timing.buffered`): the check exists to check real nets",
             ));
         }
         self.forward_ready(&Job::new(None))?;
+        Ok(DrcReady { t: self })
+    }
+
+    /// Checks the design rules of the nets `nets`. It reads arrivals and slews only.
+    pub(crate) fn design_rules(&self, nets: DrcNets) -> DrcReport {
         let slews = untimed_slews(&self.env(), &self.vals, self.grain);
         let ix = self.drc_index();
         let mut rep = DrcReport {
@@ -1012,7 +1009,7 @@ impl Timer {
                 None => rep.no_fanout_limit += 1,
             }
         }
-        Ok(rep)
+        rep
     }
 
     /// The fallbacks of the slews of the check that the timer did not find itself: one per
@@ -1196,5 +1193,80 @@ impl Timer {
         }
         out.extend(self.drc_skip_notes(rep));
         out
+    }
+}
+
+/// The design-rule queries of a timer without the buffered-net model, up to date to the end of
+/// the forward frontier ([`Timer::drc_ready`]). Holds the timer shared, so the queries run in
+/// parallel and nothing can leave the values pending.
+#[derive(Clone, Copy)]
+pub struct DrcReady<'a> {
+    t: &'a Timer,
+}
+
+impl std::ops::Deref for DrcReady<'_> {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        self.t
+    }
+}
+
+impl<'a> DrcReady<'a> {
+    /// The timer, for reading.
+    #[must_use]
+    pub fn timer(&self) -> &'a Timer {
+        self.t
+    }
+
+    /// Checks the design rules of the nets `nets`.
+    #[must_use]
+    pub fn design_rules(&self, nets: DrcNets) -> DrcReport {
+        self.t.design_rules(nets)
+    }
+
+    /// The index of the SDC limits, for `net_limits` and `design_rules`.
+    #[must_use]
+    pub fn drc_index(&self) -> DrcIndex<'a> {
+        self.t.drc_index()
+    }
+
+    /// The limits of net `n`, each resolved once; `None` for a net with no driver.
+    #[must_use]
+    pub fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
+        self.t.net_limits(ix, n)
+    }
+
+    /// The limits of pin `out_pin` of `cell` as a driver of the net of `nl`.
+    #[must_use]
+    pub fn driver_limits(&self, nl: &NetLimits, cell: LibCellId, out_pin: u16) -> DriverLimits {
+        self.t.driver_limits(nl, cell, out_pin)
+    }
+
+    /// The limits of pin `pin` of `cell` under the limits `g` of a net.
+    #[must_use]
+    pub fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
+        self.t.pin_limits(g, cell, pin)
+    }
+
+    /// The drivers of data nets whose real load lies above the gain range of the fit of an arc, in net order.
+    #[must_use]
+    pub fn gain_overloads(&self) -> Vec<GainOverload> {
+        self.t.gain_overloads()
+    }
+
+    /// The input slews of the driver stages, for `StageCalc::with_inputs`.
+    #[must_use]
+    pub fn driver_inputs(&self) -> crate::stage::DriverInputs<'a> {
+        self.t.driver_inputs()
+    }
+
+    /// The driver cell and the sinks of net `n` as a stage, at the positions of `placement`.
+    #[must_use]
+    pub fn net_stage(
+        &self,
+        n: u32,
+        placement: &dyn sc_db::PlacementView,
+    ) -> Option<crate::stage::NetStage> {
+        self.t.net_stage(n, placement)
     }
 }

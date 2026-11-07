@@ -171,14 +171,15 @@ pub fn gain_model(libs: &LibSet, packed: &PackedLib, target: f64, buffer: LibCel
 #[derive(Clone, Copy, Debug)]
 pub struct Gain;
 
-impl DelayCalc for Gain {
-    fn arc(
-        &self,
+impl Gain {
+    /// The arc in gain mode, with the ideal tree of `tree` above its target.
+    fn eval(
         lib: &PackedLib,
         a: &ArcRec,
         in_slew: f64,
         load_ff: f64,
         out: Rf,
+        tree: Option<&GainModel>,
     ) -> Option<ArcOut> {
         if a.unit_ps.is_some() {
             return table_arc(lib, a, in_slew, load_ff, out);
@@ -196,7 +197,7 @@ impl DelayCalc for Gain {
         } else {
             0.0
         };
-        if let Some(g) = &lib.gain {
+        if let Some(g) = tree {
             let n = g.buffer_stages(h_raw);
             if n > 0 {
                 let stage = g.stage[out.idx()];
@@ -224,6 +225,30 @@ impl DelayCalc for Gain {
             gain_clamped: false,
         });
         Some(r)
+    }
+}
+
+impl DelayCalc for Gain {
+    fn arc(
+        &self,
+        lib: &PackedLib,
+        a: &ArcRec,
+        in_slew: f64,
+        load_ff: f64,
+        out: Rf,
+    ) -> Option<ArcOut> {
+        Gain::eval(lib, a, in_slew, load_ff, out, lib.gain.as_ref())
+    }
+
+    fn arc_no_tree(
+        &self,
+        lib: &PackedLib,
+        a: &ArcRec,
+        in_slew: f64,
+        load_ff: f64,
+        out: Rf,
+    ) -> Option<ArcOut> {
+        Gain::eval(lib, a, in_slew, load_ff, out, None)
     }
 
     fn check(
@@ -278,6 +303,33 @@ mod tests {
             buffer: "BUF".to_owned(),
             stage: [stage; 2],
         }
+    }
+
+    /// A net of the buffered-net model never has the ideal tree: the fit at the actual gain, the
+    /// same query as without a gain model, against `102` of the tree in the test below.
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the names of the hand test above"
+    )]
+    fn a_buffered_net_has_no_ideal_tree() {
+        let (set, mut p) = inv_lib();
+        let id = set.cell("INV").unwrap();
+        let a = p.arcs_of(id)[0].clone();
+        p.gain = Some(model(4.0));
+        let g = calc(DelayMode::Gain);
+        let r = g.arc_no_tree(&p, &a, 100.0, 100.0, Rf::Rise).unwrap();
+        assert!(
+            near(r.delay, 180.0) && near(r.slew, 107.0) && !r.clamped,
+            "{r:?}"
+        );
+        // The other modes have no tree to skip: the same as their plain query.
+        let e = calc(DelayMode::Estimate);
+        let (x, y) = (
+            e.arc(&p, &a, 100.0, 100.0, Rf::Rise).unwrap(),
+            e.arc_no_tree(&p, &a, 100.0, 100.0, Rf::Rise).unwrap(),
+        );
+        assert_eq!(x.delay.to_bits(), y.delay.to_bits());
     }
 
     #[test]

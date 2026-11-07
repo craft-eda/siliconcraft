@@ -339,7 +339,17 @@ fn timing_report_meta_classifies_strings() {
     assert_eq!(m.outputs, ["out_dir"]);
     assert!(m.inputs.is_empty());
     assert!(m.plain_strings.is_empty());
-    assert_eq!(m.knobs, ["timing", "wire", "kernel.backend.sta"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "timing",
+            "wire",
+            "opt",
+            "map",
+            "synth",
+            "kernel.backend.sta"
+        ]
+    );
     assert_eq!(
         m.requires,
         [Fact::Library, Fact::Netlist, Fact::Constraints]
@@ -1154,8 +1164,10 @@ fn timing_drc_takes_the_liberty_default_when_the_sdc_has_no_limit() {
     }
 }
 
+/// `timing.drc` never reads the model: its output equals the output with the model off, and the
+/// report of the same design with the model on has the model's note and the hold warning.
 #[test]
-fn timing_drc_checks_a_capped_net_with_its_real_load() {
+fn timing_drc_is_equal_with_the_buffered_model_on_and_off() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let sdc = sdc_with(dir.path(), "set_max_capacitance 0.001 [current_design]");
@@ -1163,16 +1175,21 @@ fn timing_drc_checks_a_capped_net_with_its_real_load() {
     let plain = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
     ctx.env
         .knobs
-        .insert("timing.hfn.mode".to_owned(), KnobValue::Str("cap".into()));
-    ctx.env
-        .knobs
-        .insert("timing.hfn.threshold".to_owned(), KnobValue::Int(2));
-    ctx.env
-        .knobs
-        .insert("timing.hfn.pin_cap".to_owned(), KnobValue::Float(0.0001));
-    let capped = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
-    assert_eq!(plain["violations"], capped["violations"]);
+        .insert("timing.buffered".to_owned(), KnobValue::Str("on".into()));
+    let on = run(&reg, "timing.drc", &mut ctx, json!({})).unwrap();
+    assert_eq!(plain["violations"], on["violations"]);
+    assert_eq!(plain["capacitance"], on["capacitance"]);
     assert!(plain["capacitance"]["violations"].as_u64().unwrap() > 0);
+}
+
+/// The retired knobs are not registered, so they are unknown knobs; the threshold stays.
+#[test]
+fn the_retired_knobs_of_the_cap_are_not_registered() {
+    let reg = standard();
+    let names: Vec<&str> = reg.knobs().map(|k| k.name.as_str()).collect();
+    assert!(names.contains(&"timing.hfn.threshold"));
+    assert!(!names.contains(&"timing.hfn.mode"));
+    assert!(!names.contains(&"timing.hfn.pin_cap"));
 }
 
 #[test]
@@ -1704,4 +1721,112 @@ fn a_nominal_design_with_driving_cells_has_no_tim0718() {
             assert_eq!(r["walks"], 0);
         }
     }
+}
+
+/// The model of the buffer list of the session `ctx` under the knobs of `set`, with
+/// `timing.wire = none`.
+fn model_with(ctx: &mut Ctx, set: &[(&str, KnobValue)]) -> sc_timing::Buffered {
+    use sc_api::knob::Knobs as _;
+    for d in sc_opt::OptKnobs::defs()
+        .into_iter()
+        .chain(sc_opt::knobs::OptBufferKnobs::defs())
+        .chain(sc_synth::MapKnobs::defs())
+        .chain(sc_synth::SynthKnobs::defs())
+    {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    for (k, v) in set {
+        ctx.env.knobs.insert((*k).to_owned(), v.clone());
+    }
+    ctx.env.knobs.insert(
+        "opt.buffers".to_owned(),
+        KnobValue::List(vec![
+            "sky130_fd_sc_hd__buf_1".into(),
+            "sky130_fd_sc_hd__buf_4".into(),
+        ]),
+    );
+    ctx.env
+        .knobs
+        .insert("timing.buffered".to_owned(), KnobValue::Str("on".into()));
+    let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
+    let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
+    assert_eq!(tk.wire, "none");
+    let snap = ctx.db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    super::buffered::of_knobs(&ctx.env, libs, &tk, &wk)
+        .unwrap_or_else(|d| panic!("{d:?}"))
+        .expect("the model is on")
+        .0
+}
+
+/// With `timing.wire = none` the characterisation reads the `wire.*` unit RC, and a change of it
+/// gives another model. Mutation: a stage calculation without its wire context gives one
+/// fingerprint for every RC.
+#[test]
+fn the_characterisation_reads_the_wire_knobs_without_a_wire_context() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = session(&reg, dir.path());
+    let rc = |r: f64| {
+        [
+            ("wire.signal_r_kohm_per_um", KnobValue::Float(r)),
+            ("wire.signal_c_ff_per_um", KnobValue::Float(0.2)),
+        ]
+    };
+    let a = model_with(&mut c, &rc(0.01)).model.fingerprint();
+    let b = model_with(&mut c, &rc(0.02)).model.fingerprint();
+    let again = model_with(&mut c, &rc(0.01)).model.fingerprint();
+    assert_ne!(a, b);
+    assert_eq!(a, again);
+}
+
+/// `timing.buffered_wire` reaches the hook, and the proposed forms the model.
+#[test]
+fn the_proposed_knobs_reach_the_model() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = session(&reg, dir.path());
+    let rc = [
+        ("wire.signal_r_kohm_per_um", KnobValue::Float(0.01)),
+        ("wire.signal_c_ff_per_um", KnobValue::Float(0.2)),
+    ];
+    let a = model_with(&mut c, &rc);
+    assert_eq!(a.wire, sc_timing::BufWireKind::Tree);
+    let mut with = rc.to_vec();
+    with.push(("timing.buffered_wire", KnobValue::Str("bound".into())));
+    with.push(("timing.buffered_depth", KnobValue::Str("continuous".into())));
+    let b = model_with(&mut c, &with);
+    assert_eq!(b.wire, sc_timing::BufWireKind::Bound);
+    assert_ne!(a.model.fingerprint(), b.model.fingerprint());
+}
+
+/// A cell the stage calculation does not see as a buffer leaves the list of the characterisation.
+#[test]
+fn only_buffers_become_cells_of_the_model() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let c = session(&reg, dir.path());
+    let snap = c.db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    let (lib, _) = sc_timing::delay::PackedLib::build(libs).unwrap();
+    let calc = sc_timing::stage::StageCalc::lumped(&lib, sc_timing::delay::DelayMode::Correlate);
+    let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
+    let (cells, notes) = super::buffered::buffer_cells(
+        libs,
+        &[cell("buf_1"), cell("inv_1"), cell("buf_2")],
+        &lib,
+        &calc,
+    );
+    let names: Vec<&str> = cells.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["sky130_fd_sc_hd__buf_1", "sky130_fd_sc_hd__buf_2"]);
+    assert!(cells[0].in_cap_ff > 0.0 && cells[0].out_max_cap.is_finite());
+    let [note] = notes.as_slice() else {
+        panic!("{notes:?}");
+    };
+    assert_eq!(note.code().as_str(), "APP1213");
+    assert!(
+        note.message.contains("`sky130_fd_sc_hd__inv_1`"),
+        "{}",
+        note.message
+    );
 }

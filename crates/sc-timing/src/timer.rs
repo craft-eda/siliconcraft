@@ -25,9 +25,9 @@ use crate::checks::latch::{
 };
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
-    ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, EXC_STATES, FALSE_ONLY, GROUPS_ONLY,
-    HFN_CAPPED, INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH,
-    NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
+    ARC_MODEL_BAD, BUFFERED_HOLD_NOT_TIMED, BUFFERED_NETS, CHECK_KIND_MISSING, CHECK_NOT_DONE,
+    EXC_STATES, FALSE_ONLY, GROUPS_ONLY, INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED,
+    LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved};
@@ -36,28 +36,24 @@ use crate::delay::{
     ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
 };
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
-use crate::hfn::Hfn;
 use crate::incr::{IncrStats, Pending};
-use crate::knobs::{HfnKnobs, TimingKnobs, WireKnobs};
-use crate::para::{Estimator, Placed, WireCtx};
+use crate::knobs::{TimingKnobs, WireKnobs};
+use crate::para::{BufTable, Estimator, Placed, WireCtx};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::delays::ArcDelays;
 use crate::prop::fwd::{VFallbacks, forward};
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
-use crate::prop::wire::{Parasitics, WireIn, WireModel, any_placed, parasitics};
-use crate::prop::{Arr, Env, NetLoad, VInfo};
+use crate::prop::wire::{
+    Buffered, DriveClasses, NoWireIn, Parasitics, WireIn, WireModel, any_placed, parasitics,
+    rows_without_wire,
+};
+use crate::prop::{Arr, Env, NetHop, NetLoad, VInfo, hop_of};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, ObjRef, PinKind, QueryKind, SrcPin, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
-use crate::wire::unit_rc::{UnitRc, layer_range, routing_layers};
 use crate::wire::{FallbackLog, require_placed};
 use sc_steiner::Lut;
-
-/// The knob of the routing layers of signal nets.
-const SIGNAL_RANGE: &str = "wire.signal_layer_range";
-/// The knob of the routing layers of clock nets.
-const CLOCK_RANGE: &str = "wire.clock_layer_range";
 
 /// Values by tag: `[el][rf]` for each tag that reaches a vertex.
 pub type PerTag = Vec<(TagId, Arr)>;
@@ -159,12 +155,15 @@ pub struct Timer {
     pub(crate) knobs: TimingKnobs,
     /// The wire knobs the timer was made with, for a rebuild.
     pub(crate) wire_knobs: WireKnobs,
-    /// The high-fanout knobs the timer was made with, for a rebuild.
-    pub(crate) hfn_knobs: HfnKnobs,
+    /// The buffered-net model the timer was made with, for a rebuild; `None` with the model off.
+    pub(crate) buffered: Option<Buffered>,
+    /// The drive classes of the library for the model.
+    pub(crate) classes: Option<DriveClasses>,
+    /// The nets the model times, in one flat table; empty with the model off. Read through
+    /// [`Timer::net_hop`] and `Env::net_hop` only.
+    pub(crate) bufnets: BufTable,
     /// The fanout limit of a driver that has none from the constraints or the library.
     pub(crate) fanout_fallback: Option<f64>,
-    /// The cap of high-fanout nets, when `timing.hfn.mode` is `cap`.
-    pub(crate) hfn: Option<Hfn>,
     /// What the wire model needs to build a net again.
     pub(crate) wire_ctx: Option<WireCtx>,
     /// The database (`Db::id`) and the epoch the state is of.
@@ -328,7 +327,9 @@ pub(crate) struct Wires<'a> {
 pub(crate) struct Config {
     pub(crate) knobs: TimingKnobs,
     pub(crate) wire: WireKnobs,
-    pub(crate) hfn: HfnKnobs,
+    /// The buffered-net model, or `None`. Not in `WireCtx`: with `timing.wire = none` there is
+    /// no wire context.
+    pub(crate) buffered: Option<Buffered>,
     pub(crate) fanout_fallback: Option<f64>,
 }
 
@@ -362,21 +363,21 @@ impl Timer {
         wire: &WireKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        Timer::new_hfn(snap, knobs, wire, &HfnKnobs::default(), job)
+        Timer::new_buffered(snap, knobs, wire, None, job)
     }
 
-    /// As [`Timer::new`], with the high-fanout knobs `hfn` (`new` has mode `off`). The wire
+    /// As [`Timer::new`], with the buffered-net model `buffered` (`new` has none). The wire
     /// model is on the committed placement of `snap`, from an estimator of its own that the
     /// timer does not keep: a timer for one query. A timer that follows edits is made with
     /// [`Timer::new_placed`] or [`Timer::from_db`].
     ///
     /// # Errors
-    /// As [`Timer::new`]; `TIM0311` for `timing.hfn.mode = effort`.
-    pub fn new_hfn(
+    /// As [`Timer::new`].
+    pub fn new_buffered(
         snap: &Snapshot,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
-        hfn: &HfnKnobs,
+        buffered: Option<&Buffered>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         Timer::new_placed(
@@ -385,25 +386,25 @@ impl Timer {
             &mut Estimator::new(),
             knobs,
             wire,
-            hfn,
+            buffered,
             job,
         )
     }
 
-    /// As [`Timer::new_hfn`], with the pin locations of `placement` (the committed placement,
-    /// or a trial placement that the design does not hold, which needs no `placed` fact) and
-    /// the wire models from `para`. The timer keeps neither: a later [`Timer::sync`] is given
-    /// both again.
+    /// As [`Timer::new_buffered`], with the pin locations of `placement` (the committed
+    /// placement, or a trial placement that the design does not hold, which needs no `placed`
+    /// fact) and the wire models from `para`. The timer keeps neither: a later [`Timer::sync`]
+    /// is given both again.
     ///
     /// # Errors
-    /// As [`Timer::new_hfn`]; `TIM0411` for a placement of another generation of the design.
+    /// As [`Timer::new`]; `TIM0411` for a placement of another generation of the design.
     pub fn new_placed(
         snap: &Snapshot,
         placement: &dyn PlacementView,
         para: &mut Estimator,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
-        hfn: &HfnKnobs,
+        buffered: Option<&Buffered>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
@@ -422,7 +423,7 @@ impl Timer {
             &Config {
                 knobs: knobs.clone(),
                 wire: wire.clone(),
-                hfn: hfn.clone(),
+                buffered: buffered.cloned(),
                 fanout_fallback: None,
             },
             job,
@@ -443,7 +444,7 @@ impl Timer {
         Config {
             knobs: self.knobs.clone(),
             wire: self.wire_knobs.clone(),
-            hfn: self.hfn_knobs.clone(),
+            buffered: self.buffered.clone(),
             fanout_fallback: self.fanout_fallback,
         }
     }
@@ -472,7 +473,7 @@ impl Timer {
         cons: &sc_db::constraints::Constraints,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
-        hfn_knobs: &HfnKnobs,
+        buffered: Option<&Buffered>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         Timer::build(
@@ -483,7 +484,7 @@ impl Timer {
             &Config {
                 knobs: knobs.clone(),
                 wire: wire.clone(),
-                hfn: hfn_knobs.clone(),
+                buffered: buffered.cloned(),
                 fanout_fallback: None,
             },
             job,
@@ -504,7 +505,7 @@ impl Timer {
         cfg: &Config,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        let (knobs, wire, hfn_knobs) = (&cfg.knobs, &cfg.wire, &cfg.hfn);
+        let (knobs, wire) = (&cfg.knobs, &cfg.wire);
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
         let (mut lib, mut diags) = PackedLib::build_with_job(libs, job)?;
@@ -626,35 +627,9 @@ impl Timer {
             NONE => NONE,
             m => NONE - 1 - m,
         });
-        let (hfn, hn) = Hfn::from_knobs(hfn_knobs, libs)?;
-        diags.extend(hn);
         // Per net in parallel; the sums inside a net run in sink order.
-        let loads: Vec<NetLoad> = sc_kernel::map_range(nn, |n| {
-            net_load(&graph, &lib, &res, &info, (&clk, hfn.as_ref()), n)
-        });
-        // One note per capped net, in net order.
-        for n in sc_kernel::compact(nn, |n| loads[n].capped) {
-            let (n, l) = (n as usize, &loads[n as usize]);
-            let own = sinks_load(
-                &lib,
-                &res,
-                &info,
-                graph.nets.sinks.row(n).iter().copied(),
-                None,
-            );
-            let real_ff = own.pin[0].max(own.pin[1]) + own.port[El::Late.idx()];
-            diags.push(Diagnostic::new(
-                HFN_CAPPED,
-                format!(
-                    "net `{}` has {} load terminals and is timed with the capped load {} fF \
-                     (real load {} fF) and no wire load",
-                    src.names().net(graph.nets.name_id[n]),
-                    graph.nets.sinks.row(n).len(),
-                    l.pin[0],
-                    real_ff
-                ),
-            ));
-        }
+        let loads: Vec<NetLoad> =
+            sc_kernel::map_range(nn, |n| net_load(&graph, &lib, &res, &info, n));
 
         // The I/O delays of each port.
         let mut in_delays: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
@@ -727,6 +702,19 @@ impl Timer {
             Some((endpoints[i].vertex.0, u32::try_from(i).unwrap_or(NONE)))
         });
 
+        // The drive classes of the library and the table of the buffered-net model.
+        let classes = match &cfg.buffered {
+            Some(b) => Some(DriveClasses::build(
+                &*b.model,
+                &crate::stage::StageCalc::lumped(&lib, mode),
+                &lib,
+            )?),
+            None => None,
+        };
+        let mut bufnets = match &cfg.buffered {
+            Some(_) => BufTable::on(nn),
+            None => BufTable::default(),
+        };
         // The wire model.
         let mut wire_ctx = None;
         let mut para_at = None;
@@ -735,51 +723,8 @@ impl Timer {
         let place_at = Some((placement.id(), placement.version()));
         let wire_model = if knobs.wire == "steiner" {
             require_placed(any_placed(&graph, &*src, &Placed::of(placement)))?;
-            let first = libs
-                .libs
-                .first()
-                .ok_or_else(|| invariant("the library set has no library"))?
-                .library
-                .clone();
-            // The signal estimate: an explicit RC, or the mean over `wire.signal_layer_range`.
-            let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
-            let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
-            let signal = UnitRc::explicit(
-                "signal",
-                wire.signal_r_kohm_per_um,
-                wire.signal_c_ff_per_um,
-                signal_range.is_some(),
-            )?;
-            let clock = UnitRc::explicit(
-                "clock",
-                wire.clock_r_kohm_per_um,
-                wire.clock_c_ff_per_um,
-                clock_range.is_some(),
-            )?;
-            // The names of both ranges are checked first, whether a net uses them or not.
-            let signal_layers = routing_layers(&first.layers, signal_range, SIGNAL_RANGE)?;
-            let clock_in_use = clock_range
-                .map(|r| routing_layers(&first.layers, Some(r), CLOCK_RANGE))
-                .transpose()?;
-            let unit = match signal {
-                Some(u) => u,
-                None => UnitRc::from_layers(&signal_layers)?,
-            };
-            // The clock mean is made lazily: a layer without RC is an error only when a net of
-            // the clock network has a wire model. Without a range or an explicit RC it is the
-            // signal estimate.
-            let clock_unit = match (clock, clock_in_use) {
-                (Some(u), _) => Ok(u),
-                (None, None) => Ok(unit),
-                (None, Some(l)) => UnitRc::from_layers(&l),
-            };
             let lut = Lut::load()?;
-            let ctx = WireCtx {
-                unit,
-                clock_unit,
-                dbu_per_um: f64::from(first.dbu_per_micron),
-                knobs: crate::wire::steiner_knobs(knobs),
-            };
+            let ctx = crate::para::wire_ctx(libs, knobs, wire)?;
             let w = WireIn {
                 graph: &graph,
                 lib: &lib,
@@ -791,18 +736,40 @@ impl Timer {
                 names: src.names(),
                 ctx: &ctx,
                 lut,
-                hfn: hfn.as_ref(),
+                buffered: cfg.buffered.as_ref().zip(classes.as_ref()),
             };
             let nets: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
-            let built = crate::prop::wire::request(&w, para, &nets)?;
+            let (built, pieces) = crate::prop::wire::request(&w, para, &nets, &bufnets)?;
+            if cfg.buffered.is_some() {
+                bufnets.install(nn, &pieces);
+            }
             para_at = Some((para.id(), para.version()));
             let mut model = WireModel::default();
             model.set(&nets, built);
             wire_ctx = Some(ctx);
             Some(model)
         } else {
+            if let (Some(b), Some(c)) = (&cfg.buffered, &classes) {
+                let nets: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
+                let pieces = rows_without_wire(
+                    &NoWireIn {
+                        graph: &graph,
+                        lib: &lib,
+                        clk: &clk,
+                        info: &info,
+                        res: &res,
+                        model: &*b.model,
+                        classes: c,
+                    },
+                    &nets,
+                )?;
+                bufnets.install(nn, &pieces);
+            }
             None
         };
+        if cfg.buffered.is_some() {
+            diags.push(buffered_note(&bufnets, &graph, src.names()));
+        }
 
         let values = Values::new(&graph);
         let timer = Timer {
@@ -848,9 +815,10 @@ impl Timer {
             stats: IncrStats::default(),
             knobs: knobs.clone(),
             wire_knobs: wire.clone(),
-            hfn_knobs: hfn_knobs.clone(),
+            buffered: cfg.buffered.clone(),
+            classes,
+            bufnets,
             fanout_fallback: cfg.fanout_fallback,
-            hfn,
             wire_ctx,
             bound: None,
             para_at,
@@ -997,6 +965,7 @@ impl Timer {
             tags,
             vals,
             out_delays: &self.out_delays,
+            hold_off: self.buffered.is_some(),
         }
     }
 
@@ -1059,6 +1028,7 @@ impl Timer {
             loads: &self.loads,
             drives: &self.drives,
             wire: self.wire.as_ref(),
+            bufnets: &self.bufnets,
             ceff: self.ceff,
             iters: self.iters,
             names: self.src.names(),
@@ -1143,6 +1113,10 @@ impl Timer {
         let (mut unreached, mut grouped, mut falsed): (Vec<String>, Vec<String>, Vec<String>) =
             (Vec::new(), Vec::new(), Vec::new());
         let mut loose: Vec<String> = Vec::new();
+        // With a buffered-net model: the endpoints with a hold check and no setup check. Launches
+        // reach them; with the model off they have a hold slack and `TIM0503`.
+        let mut hold_only: Vec<String> = Vec::new();
+        let hold_env = self.check_env_of(&self.tags, &self.vals);
         for i in ends.iter().copied().filter(|&i| timed(i)) {
             let v = self.endpoints[i].vertex;
             if El::ALL.iter().any(|&el| self.slack_of(v, el).is_some()) {
@@ -1150,6 +1124,12 @@ impl Timer {
             }
             let name = format!("`{}`", names.pin(self.graph.vertex_src[v.0 as usize]));
             let ep = &self.endpoints[i];
+            if self.buffered.is_some() && crate::checks::flop::has_hold_check(&hold_env, ep) {
+                if !self.dropped(i, El::Late) {
+                    hold_only.push(name);
+                }
+                continue;
+            }
             if self.groups_only(i) {
                 grouped.push(name);
             } else if El::ALL.iter().any(|&el| self.dropped(i, el)) {
@@ -1163,12 +1143,32 @@ impl Timer {
                 unreached.push(name);
             }
         }
+        // With a buffered-net model no hold is timed: one warning with the count, in place of
+        // the hold side of the loop below, which would name every endpoint.
+        if self.buffered.is_some() {
+            let held = sc_kernel::compact(self.endpoints.len(), |i| {
+                timed(i) && crate::checks::flop::has_hold_check(&hold_env, &self.endpoints[i])
+            });
+            if !held.is_empty() {
+                notes.push(Diagnostic::new(
+                    BUFFERED_HOLD_NOT_TIMED,
+                    format!(
+                        "the hold checks of {} endpoints are not timed: `timing.buffered` is on, and \
+                         hold is not timed on a timer with the buffered-net model",
+                        held.len()
+                    ),
+                ));
+            }
+        }
         // An endpoint with a slack for one kind only.
         for (el, name, other) in [
             (El::Late, "setup", El::Early),
             (El::Early, "hold", El::Late),
         ] {
-            let missing: Vec<String> = ends
+            if el == El::Early && self.buffered.is_some() {
+                continue;
+            }
+            let mut missing: Vec<String> = ends
                 .iter()
                 .copied()
                 .filter(|&i| timed(i))
@@ -1185,6 +1185,9 @@ impl Timer {
                     )
                 })
                 .collect();
+            if el == El::Late {
+                missing.append(&mut hold_only);
+            }
             if !missing.is_empty() {
                 notes.push(Diagnostic::new(
                     CHECK_KIND_MISSING,
@@ -1462,16 +1465,25 @@ impl Timer {
         l.pin[0].max(l.pin[1]) + l.port[El::Late.idx()]
     }
 
-    /// The late load in fF that the sink vertices `sinks` of net `n` put on it, as the timer
-    /// times it: [`Timer::sinks_load_ff`], lowered to the capped load when the net is capped
-    /// (`timing.hfn.mode = cap`) by the sinks of the whole net.
+    /// How net `n` is read: the one accessor of the loads and net hops, as `Env::net_hop`.
     #[must_use]
-    pub fn net_sinks_load_ff(&self, n: usize, sinks: &[u32]) -> f64 {
-        let real = self.sinks_load_ff(sinks);
-        match self.loads.get(n) {
-            Some(l) if l.capped => real.min(l.pin[0].max(l.pin[1])),
-            _ => real,
-        }
+    pub(crate) fn net_hop(&self, n: usize) -> NetHop<'_> {
+        hop_of(&self.bufnets, self.wire.as_ref(), &self.graph.nets.tie, n)
+    }
+
+    /// The nets the buffered-net model times, in net order: empty with the model off.
+    #[must_use]
+    pub fn buffered_nets(&self) -> Vec<u32> {
+        self.bufnets.nets()
+    }
+
+    /// The buffers and their area in um^2 the buffered-net model counts on net `n`; `None` for
+    /// a net it does not time.
+    #[must_use]
+    pub fn buffered_cost(&self, n: u32) -> Option<(u32, f64)> {
+        self.bufnets
+            .get(n as usize)
+            .map(|b| (b.buffers(), b.area_um2()))
     }
 
     /// The clock network.
@@ -1599,7 +1611,7 @@ impl Timer {
             names: self.src.names(),
             ctx,
             lut,
-            hfn: self.hfn.as_ref(),
+            buffered: self.buffered.as_ref().zip(self.classes.as_ref()),
         }
     }
 
@@ -1880,27 +1892,8 @@ pub(crate) fn net_load(
     lib: &PackedLib,
     res: &Resolved,
     info: &[VInfo],
-    capping: (&ClockNet, Option<&Hfn>),
     n: usize,
 ) -> NetLoad {
-    if let (clk, Some(h)) = capping
-        && h.caps(graph, clk, n)
-    {
-        // The cap only lowers a load: the real late load, or the capped one if that is less.
-        let real = sinks_load(
-            lib,
-            res,
-            info,
-            graph.nets.sinks.row(n).iter().copied(),
-            None,
-        );
-        let late_port = real.port[El::Late.idx()];
-        return NetLoad {
-            pin: [0, 1].map(|i| (real.pin[i] + late_port).min(h.load())),
-            port: [0.0; 2],
-            capped: true,
-        };
-    }
     sinks_load(
         lib,
         res,
@@ -1938,6 +1931,43 @@ pub(crate) fn sinks_load(
         }
     }
     load
+}
+
+/// The note of the nets the buffered-net model times: the count and the ten with the most sinks,
+/// in net order (ties to the lower net).
+fn buffered_note(
+    bufnets: &BufTable,
+    graph: &Graph,
+    names: &dyn crate::source::Names,
+) -> Diagnostic {
+    let nets = bufnets.nets();
+    let mut largest = nets.clone();
+    // In parallel: the selected nets grow with the design.
+    sc_kernel::sort_by_key(&mut largest, |&n| {
+        (std::cmp::Reverse(graph.nets.sinks.row(n as usize).len()), n)
+    });
+    largest.truncate(LISTED);
+    largest.sort_unstable();
+    let listed: Vec<String> = largest
+        .iter()
+        .map(|&n| {
+            format!(
+                "`{}` ({} sinks)",
+                names.net(graph.nets.name_id[n as usize]),
+                graph.nets.sinks.row(n as usize).len()
+            )
+        })
+        .collect();
+    let message = if listed.is_empty() {
+        "no net is timed with the buffered-net model".to_owned()
+    } else {
+        format!(
+            "{} nets are timed with the buffered-net model; the largest: {}",
+            nets.len(),
+            listed.join(", ")
+        )
+    };
+    Diagnostic::new(BUFFERED_NETS, message)
 }
 
 /// The first [`LISTED`] names of `names`, joined.
@@ -2037,8 +2067,8 @@ mod exc_tests;
 mod reg_tests;
 
 #[cfg(test)]
-#[path = "hfn_tests.rs"]
-mod hfn_tests;
+#[path = "buffered_tests.rs"]
+mod buffered_tests;
 
 #[cfg(test)]
 #[path = "drc_tests.rs"]

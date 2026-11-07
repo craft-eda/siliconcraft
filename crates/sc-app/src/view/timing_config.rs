@@ -181,8 +181,14 @@ impl FrozenTimingConfig {
         }
     }
 }
+/// Whether a timing knob selects the buffered-net model. A view times real nets: its timer never
+/// builds the model, so these knobs are not part of its configuration and take their defaults.
+fn buffered_knob(name: &str) -> bool {
+    name.starts_with("timing.buffered")
+}
 fn definitions() -> Vec<KnobDef> {
     let mut defs = TimingKnobs::defs();
+    defs.retain(|d| !buffered_knob(&d.name));
     defs.extend(WireKnobs::defs());
     defs.push(sc_kernel::backend_knob("sta"));
     defs
@@ -257,6 +263,11 @@ impl ResolvedTimingConfig {
         }
         let canonical = serde_json::json!({"domain":"siliconcraft.view.timing.configuration", "schema":1, "knobs":values});
         let digest = Digest32(*blake3::hash(&sc_api::json::canonical_bytes(&canonical)).as_bytes());
+        for def in TimingKnobs::defs() {
+            if buffered_knob(&def.name) {
+                values.insert(def.name.clone(), def.default.clone());
+            }
+        }
         let wire = WireKnobs::from_values(&values)?;
         Ok(Self {
             timing: TimingKnobs::from_values(&values)?,

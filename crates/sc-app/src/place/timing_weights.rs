@@ -205,7 +205,7 @@ impl TimerWeigher {
             &snap.design.constraints,
             &timing,
             wire,
-            &sc_timing::HfnKnobs::default(),
+            None,
             job,
         )?;
         let work = job.progress().done.saturating_sub(before);

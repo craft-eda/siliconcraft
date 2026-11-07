@@ -108,6 +108,20 @@ pub trait DelayCalc: Sync {
         out: Rf,
     ) -> Option<ArcOut>;
 
+    /// [`DelayCalc::arc`] for a driver whose net is a row of the buffered-net model, whose
+    /// buffers the model already counts: gain mode takes the fit at the actual gain with no ideal
+    /// tree, so the tree is never counted twice; the other modes have no tree.
+    fn arc_no_tree(
+        &self,
+        lib: &PackedLib,
+        a: &ArcRec,
+        in_slew: f64,
+        load_ff: f64,
+        out: Rf,
+    ) -> Option<ArcOut> {
+        self.arc(lib, a, in_slew, load_ff, out)
+    }
+
     /// The constraint value in ps of a check arc `a` (setup, hold) for a data edge `data` on
     /// the constrained pin, from the data slew and the clock slew. Both modes read the table.
     /// `None` when the arc has no constraint table for that edge. The result can be negative.

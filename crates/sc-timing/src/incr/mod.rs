@@ -44,7 +44,7 @@ use crate::checks::latch::{Seeds, behind, changed, initial};
 use crate::codes::{CACHE_MISMATCH, GRAPH_MISMATCH, INCR_MISMATCH};
 use crate::delay::{ArcModel, DelayCalc, calc};
 use crate::graph::{ArcKind, NONE, Values};
-use crate::knobs::{HfnKnobs, TimingKnobs, WireKnobs};
+use crate::knobs::{TimingKnobs, WireKnobs};
 use crate::para::{Estimator, Placed};
 use crate::prop::bwd::{carries_required, fanout_required, merge_req};
 use crate::prop::fwd::{eval, id_row};
@@ -205,25 +205,25 @@ impl Timer {
         wire: &WireKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
-        Timer::from_db_hfn(db, placement, para, knobs, wire, &HfnKnobs::default(), job)
+        Timer::from_db_buffered(db, placement, para, knobs, wire, None, job)
     }
 
-    /// As [`Timer::from_db`], with the high-fanout knobs `hfn` (`from_db` has mode `off`).
+    /// As [`Timer::from_db`], with the buffered-net model `buffered` (`from_db` has none).
     ///
     /// # Errors
-    /// As [`Timer::from_db`]; `TIM0311` for `timing.hfn.mode = effort`.
-    pub fn from_db_hfn(
+    /// As [`Timer::from_db`].
+    pub fn from_db_buffered(
         db: &Db,
         placement: &dyn PlacementView,
         para: &mut Estimator,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
-        hfn: &HfnKnobs,
+        buffered: Option<&crate::prop::wire::Buffered>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         para.sync(db, placement, job)?;
         let snap = db.snapshot();
-        let (mut t, diags) = Timer::new_placed(&snap, placement, para, knobs, wire, hfn, job)?;
+        let (mut t, diags) = Timer::new_placed(&snap, placement, para, knobs, wire, buffered, job)?;
         t.bound = Some((db.id(), snap.epoch));
         t.para_at = Some((para.id(), para.version()));
         t.place_at = Some((placement.id(), placement.version()));
@@ -390,25 +390,42 @@ impl Timer {
             return Ok(());
         };
         let lut = Lut::load()?;
-        let built = request(&self.wire_in(&ctx, lut, Placed::of(placement)), para, &all)?;
+        let (built, pieces) = request(
+            &self.wire_in(&ctx, lut, Placed::of(placement)),
+            para,
+            &all,
+            &self.bufnets,
+        )?;
         let model = self
             .wire
             .as_mut()
             .ok_or_else(|| invariant("a wire context without a wire model"))?;
+        let mut rows = crate::para::BufPiece::all(&pieces).peekable();
+        let bufnets = &self.bufnets;
         let changed: Vec<u32> = all
             .iter()
             .zip(&built)
             .filter(|&(&n, b)| {
                 let old = model.nets.get(n as usize).and_then(Option::as_ref);
-                match (old, b) {
+                let wire = match (old, b) {
                     (None, None) => false,
                     (Some(a), Some((b, _))) => !(Arc::ptr_eq(a, b) || a.same_bits(b)),
                     _ => true,
+                };
+                let row = rows.next_if(|r| r.0 == n);
+                let was = bufnets.get(n as usize).is_some();
+                wire || match row {
+                    Some((_, r, s)) => !bufnets.same(n as usize, r, s),
+                    None => was,
                 }
             })
             .map(|(&n, _)| n)
             .collect();
+        drop(rows);
         model.set(&all, built);
+        if self.buffered.is_some() {
+            self.bufnets.install(all.len(), &pieces);
+        }
         self.mark_nets(&changed, BTreeSet::new(), BTreeSet::new(), None)
     }
 
@@ -909,6 +926,7 @@ impl Timer {
                 tags: &self.tags,
                 vals: &self.vals,
                 out_delays: &self.out_delays,
+                hold_off: self.buffered.is_some(),
             };
             let mut rows = vec![Vec::new(); ends.len()];
             for_chunks_mut(&mut rows, self.grain, |start, chunk| {
@@ -1208,14 +1226,8 @@ impl Timer {
         wires: Option<(&dyn PlacementView, &mut Estimator)>,
     ) -> Result<(), Diagnostic> {
         for &n in list {
-            self.loads[n as usize] = net_load(
-                &self.graph,
-                &self.lib,
-                &self.res,
-                &self.info,
-                (&self.clk, self.hfn.as_ref()),
-                n as usize,
-            );
+            self.loads[n as usize] =
+                net_load(&self.graph, &self.lib, &self.res, &self.info, n as usize);
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // clock arrival whatever the net: nothing on it changes. A net of the network of a
@@ -1235,6 +1247,8 @@ impl Timer {
         }
         if let Some((placement, para)) = wires {
             self.rebuild_wire(list, placement, para)?;
+        } else if self.wire_ctx.is_none() {
+            self.rebuild_rows_without_wire(list, true)?;
         }
         if !self.stale && (!verts.is_empty() || !ends.is_empty()) {
             for v in verts {
@@ -1259,13 +1273,60 @@ impl Timer {
         para: &mut Estimator,
     ) -> Result<(), Diagnostic> {
         let Some(ctx) = self.wire_ctx.clone() else {
-            return Ok(());
+            return self.rebuild_rows_without_wire(list, true);
         };
         let lut = Lut::load()?;
-        let built = request(&self.wire_in(&ctx, lut, Placed::of(placement)), para, list)?;
+        let (built, pieces) = request(
+            &self.wire_in(&ctx, lut, Placed::of(placement)),
+            para,
+            list,
+            &self.bufnets,
+        )?;
         if let Some(model) = self.wire.as_mut() {
             model.set(list, built);
         }
+        if self.buffered.is_some() {
+            self.put_rows(list, &pieces, true);
+        }
+        Ok(())
+    }
+
+    /// Puts the rows of `list` in the table: every net in one parallel pass, as a build does
+    /// (the path of a bulk placement), else a patch whose work is the edit's.
+    fn put_rows(&mut self, list: &[u32], pieces: &[crate::para::BufPiece], may_compact: bool) {
+        if may_compact && list.len() == self.graph.nets.driver.len() {
+            self.bufnets.install(list.len(), pieces);
+        } else {
+            self.bufnets.patch(list, pieces, may_compact);
+        }
+    }
+
+    /// With `timing.wire = none` and a buffered-net model: the rows of `list` (ascending), made
+    /// again by the marks of `net_load`. `may_compact` as in `BufTable::patch`.
+    ///
+    /// # Errors
+    /// As `prop::wire::rows_without_wire`.
+    pub(crate) fn rebuild_rows_without_wire(
+        &mut self,
+        list: &[u32],
+        may_compact: bool,
+    ) -> Result<(), Diagnostic> {
+        let (Some(b), Some(classes)) = (&self.buffered, &self.classes) else {
+            return Ok(());
+        };
+        let pieces = crate::prop::wire::rows_without_wire(
+            &crate::prop::wire::NoWireIn {
+                graph: &self.graph,
+                lib: &self.lib,
+                clk: &self.clk,
+                info: &self.info,
+                res: &self.res,
+                model: &*b.model,
+                classes,
+            },
+            list,
+        )?;
+        self.put_rows(list, &pieces, may_compact);
         Ok(())
     }
 
@@ -1281,15 +1342,18 @@ impl Timer {
         para: &Estimator,
     ) -> Result<(), Diagnostic> {
         let Some(ctx) = self.wire_ctx.clone() else {
-            return Ok(());
+            return self.rebuild_rows_without_wire(list, false);
         };
         let lut = Lut::load()?;
-        let built = {
+        let (built, pieces) = {
             let w = self.wire_in(&ctx, lut, para.placed(placement));
-            para.scratch(&ctx, lut, list, |n| crate::prop::wire::spec_for(&w, n))?
+            crate::prop::wire::scratch(&w, para, list, &self.bufnets)?
         };
         if let Some(model) = self.wire.as_mut() {
             model.set(list, built);
+        }
+        if self.buffered.is_some() {
+            self.bufnets.patch(list, &pieces, false);
         }
         Ok(())
     }
@@ -1761,6 +1825,12 @@ impl Timer {
             );
             if la != lb {
                 return both(format!("the load of {}", name()), &la, &lb);
+            }
+            if let Some(d) = self.bufnets.difference(n, &full.bufnets, m) {
+                return Some(format!(
+                    "the buffered-net row of {}: {d} in the patched timer and a fresh one",
+                    name()
+                ));
             }
             if let (Some(wa), Some(wb)) = (&self.wire, &full.wire) {
                 let (xa, xb) = (format!("{:?}", wa.nets[n]), format!("{:?}", wb.nets[m]));

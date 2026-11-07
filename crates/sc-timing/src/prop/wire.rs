@@ -25,7 +25,10 @@ use crate::cons::clocks::ClockNet;
 use crate::delay::PackedLib;
 use crate::graph::{Graph, NONE};
 use crate::para::estimator::Models;
-use crate::para::{self, Estimator, NetSpec, ParaEnv, Placed, WireCtx, net_parasitics};
+use crate::para::{
+    self, BufPiece, BufReq, BufTable, BufWireKind, Estimator, NetSpec, ParaEnv, Placed, WireCtx,
+    net_parasitics,
+};
 use crate::source::{Names, SrcPin, TimingSource};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::{Fallback, NetPin};
@@ -71,8 +74,105 @@ pub struct WireIn<'a> {
     pub ctx: &'a WireCtx,
     /// The FLUTE tables.
     pub lut: &'a Lut,
-    /// The cap of high-fanout nets: a capped net has no wire model.
-    pub hfn: Option<&'a crate::hfn::Hfn>,
+    /// The buffered-net model and the drive class of the drivers, when it is on.
+    pub buffered: Option<(&'a Buffered, &'a DriveClasses)>,
+}
+
+/// A buffered-net model and how the wire of a selected net reaches it.
+#[derive(Clone, Debug)]
+pub struct Buffered {
+    /// The model.
+    pub model: std::sync::Arc<dyn sc_buffer::buffered::BufferedModel>,
+    /// `timing.buffered_wire`.
+    pub wire: BufWireKind,
+}
+
+/// The drive class of every output pin of the library for the buffered-net model, and of a source
+/// without a drive. `None` for a pin with no delay slope in the load: its net is not offered.
+/// Made once per timer build, 2 stage queries per pin; memory: 2 bytes per pin of the library.
+#[derive(Clone, Debug, Default)]
+pub struct DriveClasses {
+    /// By library cell, then by pin.
+    cells: Vec<Box<[Option<u8>]>>,
+    ideal: Option<u8>,
+}
+
+impl DriveClasses {
+    /// The classes of the output pins of `lib`, read through the stage calculation of
+    /// `stage`. One task per cell of the library.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn build(
+        model: &dyn sc_buffer::buffered::BufferedModel,
+        stage: &dyn sc_buffer::StageModel,
+        lib: &PackedLib,
+    ) -> Result<DriveClasses, Diagnostic> {
+        let ids: Vec<u32> = (0..u32::try_from(lib.cells.len()).unwrap_or(NONE)).collect();
+        let cells = try_map(&ids, |_, &c| {
+            let id = sc_core::id::LibCellId::new(c);
+            let arcs = lib.arcs_of(id);
+            lib.pins_of(id)
+                .iter()
+                .enumerate()
+                .map(|(p, _)| {
+                    let p = u16::try_from(p).unwrap_or(u16::MAX);
+                    if arcs.iter().any(|a| a.to_pin == p) {
+                        model.drive_class_of(stage, 0, id, p, sc_core::geom::Point::default())
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .collect::<Result<Box<[Option<u8>]>, Diagnostic>>()
+        })?;
+        Ok(DriveClasses {
+            cells,
+            ideal: model.ideal_drive_class(0),
+        })
+    }
+
+    /// The class of pin `pin` of `cell`.
+    #[must_use]
+    pub fn of(&self, cell: sc_core::id::LibCellId, pin: u16) -> Option<u8> {
+        self.cells
+            .get(cell.raw() as usize)
+            .and_then(|c| c.get(usize::from(pin)))
+            .copied()
+            .flatten()
+    }
+
+    /// The class of a source without a drive.
+    #[must_use]
+    pub fn ideal(&self) -> Option<u8> {
+        self.ideal
+    }
+}
+
+/// The drive class of driver vertex `d`: that of its cell pin, for an input port that of its
+/// driving cell (the first of its drives) or of a source without a drive.
+fn drive_class(res: &Resolved, info: &[VInfo], classes: &DriveClasses, d: u32) -> Option<u8> {
+    let i = &info[d as usize];
+    if let Some(c) = i.cell {
+        return classes.of(c, i.pin);
+    }
+    let k = res.port_drive.partition_point(|p| p.port < VertexId(d));
+    match res.port_drive.get(k) {
+        Some(p) if p.port == VertexId(d) => classes.of(p.cell, p.to_pin),
+        _ => classes.ideal(),
+    }
+}
+
+/// Whether a buffered-net model may time net `n`: a data net with a driver and a sink. Never a
+/// net whose driver is in the clock network (the propagated clock nets and the data nets driven
+/// by clock members behind a generated clock), an ideal net or a constant net.
+#[must_use]
+pub fn offered(graph: &Graph, clk: &ClockNet, n: u32) -> bool {
+    let driver = graph.nets.driver[n as usize];
+    if driver == NONE || graph.nets.sinks.row(n as usize).is_empty() || graph.nets.tie[n as usize] {
+        return false;
+    }
+    let d = VertexId(driver);
+    !(clk.is_member(d) || clk.is_ideal(d) || clk.in_ideal_net(d))
 }
 
 /// Whether any pin of the design has a location at `at`.
@@ -85,12 +185,132 @@ pub fn any_placed(graph: &Graph, src: &dyn TimingSource, at: &Placed<'_>) -> boo
 }
 
 /// The models of `nets` from `para` (shared where the estimator has an entry of the same spec,
-/// built and stored otherwise), in their order.
+/// built and stored otherwise), in their order, and with a buffered-net model the rows of the
+/// selected nets, which have no model; `old` is the table of the timer that asks.
 ///
 /// # Errors
 /// `TIM0401` for the lowest of `nets` that has a pin without a location.
-pub fn request(w: &WireIn<'_>, para: &mut Estimator, nets: &[u32]) -> Result<Models, Diagnostic> {
-    para.request(w.ctx, w.lut, nets, |n| spec_for(w, n))
+pub fn request(
+    w: &WireIn<'_>,
+    para: &mut Estimator,
+    nets: &[u32],
+    old: &BufTable,
+) -> Result<(Models, Vec<BufPiece>), Diagnostic> {
+    let spec = |n| spec_for(w, n);
+    match w.buffered {
+        None => Ok((para.request(w.ctx, w.lut, nets, spec)?, Vec::new())),
+        Some((b, _)) => para.request_buffered(
+            w.ctx,
+            w.lut,
+            nets,
+            spec,
+            &BufReq {
+                model: &*b.model,
+                wire: b.wire,
+                old,
+            },
+            |n| pins_of(w.graph, n),
+        ),
+    }
+}
+
+/// As [`request`], for the scratch models of the cone of a move: nothing of `para` changes.
+///
+/// # Errors
+/// As [`request`].
+pub fn scratch(
+    w: &WireIn<'_>,
+    para: &Estimator,
+    nets: &[u32],
+    old: &BufTable,
+) -> Result<(Models, Vec<BufPiece>), Diagnostic> {
+    let spec = |n| spec_for(w, n);
+    match w.buffered {
+        None => Ok((para.scratch(w.ctx, w.lut, nets, spec)?, Vec::new())),
+        Some((b, _)) => para.scratch_buffered(
+            w.ctx,
+            w.lut,
+            nets,
+            spec,
+            &BufReq {
+                model: &*b.model,
+                wire: b.wire,
+                old,
+            },
+            |n| pins_of(w.graph, n),
+        ),
+    }
+}
+
+/// The pins of net `n` (the driver and the sinks): its cost in a split.
+fn pins_of(graph: &Graph, n: u32) -> u32 {
+    u32::try_from(graph.nets.sinks.row(n as usize).len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(1)
+}
+
+/// What the buffered-net rows of `timing.wire = none` read: no estimator and no position.
+pub struct NoWireIn<'a> {
+    /// The graph.
+    pub graph: &'a Graph,
+    /// The packed library.
+    pub lib: &'a PackedLib,
+    /// The clock network.
+    pub clk: &'a ClockNet,
+    /// What each vertex is.
+    pub info: &'a [VInfo],
+    /// The resolved constraints.
+    pub res: &'a Resolved,
+    /// The model and the drive classes.
+    pub model: &'a dyn sc_buffer::buffered::BufferedModel,
+    /// The drive classes.
+    pub classes: &'a DriveClasses,
+}
+
+/// The rows of the selected nets of `nets` with `timing.wire = none` (`BufWire::None`), one piece
+/// per task of a split by cost, in net order; each task writes its own piece, so the rows are the
+/// same at any thread count. Nothing positional is read or cached.
+///
+/// # Errors
+/// An invariant error when the pins of `nets` do not fit the prefix sum of the split.
+pub fn rows_without_wire(w: &NoWireIn<'_>, nets: &[u32]) -> Result<Vec<BufPiece>, Diagnostic> {
+    use sc_buffer::buffered::{BufNetIn, BufSink, BufWire};
+    let prefix =
+        sc_kernel::row_offsets(nets.len(), |i| pins_of(w.graph, nets[i]).saturating_mul(8))
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    crate::codes::INVARIANT,
+                    "the pins of the nets of one request do not fit 32 bits",
+                )
+            })?;
+    let tasks = sc_kernel::cost_ranges(&prefix);
+    Ok(sc_kernel::map_range(tasks.len(), |t| {
+        let mut piece = BufPiece::default();
+        let mut sinks: Vec<BufSink> = Vec::new();
+        for &n in &nets[tasks[t].clone()] {
+            if !offered(w.graph, w.clk, n) {
+                continue;
+            }
+            let driver = w.graph.nets.driver[n as usize];
+            let Some(drive) = drive_class(w.res, w.info, w.classes, driver) else {
+                continue;
+            };
+            sinks.clear();
+            sinks.extend(w.graph.nets.sinks.row(n as usize).iter().map(|&s| BufSink {
+                at: None,
+                cap_ff: caps_of(w.lib, w.res, w.info, s),
+            }));
+            let q = BufNetIn {
+                group: 0,
+                drive,
+                driver_at: None,
+                sinks: &sinks,
+                wire: BufWire::None,
+            };
+            let _ = piece.eval(n, [0; 2], w.model, &q);
+        }
+        piece
+    }))
 }
 
 /// The key and the spec of net `n` for the estimator, `None` for a net with no wire model.
@@ -107,35 +327,35 @@ pub fn key_of(graph: &Graph, n: u32) -> NetId {
 }
 
 /// Whether net `n` has a wire model: a driver and a sink, not a net of the ideal clock network
-/// (a net of a clock the clock pre-pass times has one) or an ideal data net, not a capped high-fanout net and not a constant net (a tied net or a tie
-/// cell output: its net arcs are disabled and the design-rule check skips the net, so nothing
-/// behind it reads the model; a driver with enabled cell arcs is timed with the pin load).
+/// (a net of a clock the clock pre-pass times has one) or an ideal data net, and not a constant
+/// net (a tied net or a tie cell output: its net arcs are disabled and the design-rule check
+/// skips the net, so nothing behind it reads the model; a driver with enabled cell arcs is timed
+/// with the pin load).
 #[must_use]
-pub fn wired(graph: &Graph, clk: &ClockNet, hfn: Option<&crate::hfn::Hfn>, n: u32) -> bool {
-    !graph.nets.tie[n as usize] && routed(graph, clk, hfn, n)
+pub fn wired(graph: &Graph, clk: &ClockNet, n: u32) -> bool {
+    !graph.nets.tie[n as usize] && routed(graph, clk, n)
 }
 
 /// [`wired`] without the rule of constant nets: the nets the parasitics writer gives trees.
-fn routed(graph: &Graph, clk: &ClockNet, hfn: Option<&crate::hfn::Hfn>, n: u32) -> bool {
+fn routed(graph: &Graph, clk: &ClockNet, n: u32) -> bool {
     let driver = graph.nets.driver[n as usize];
     !(driver == NONE
         || graph.nets.sinks.row(n as usize).is_empty()
         || (clk.is_ideal(VertexId(driver)) && !clk.is_propagated(VertexId(driver)))
-        || clk.in_ideal_net(VertexId(driver))
-        || hfn.is_some_and(|h| h.caps(graph, clk, n as usize)))
+        || clk.in_ideal_net(VertexId(driver)))
 }
 
 /// What the estimator is told about net `n`: the driver and the sinks in sink order with their
 /// locations, the sink capacitances and the unit RC class. `None` for a net that has no wire
 /// model ([`wired`]).
 fn spec_of(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
-    wired(w.graph, w.clk, w.hfn, n).then(|| spec_any(w, n))
+    wired(w.graph, w.clk, n).then(|| spec_any(w, n))
 }
 
 /// The spec of net `n` for the parasitics writer: also a constant net. `None` for a net
 /// [`routed`] leaves out.
 fn spec_written(w: &WireIn<'_>, n: u32) -> Option<NetSpec> {
-    routed(w.graph, w.clk, w.hfn, n).then(|| spec_any(w, n))
+    routed(w.graph, w.clk, n).then(|| spec_any(w, n))
 }
 
 /// The spec of net `n`, whatever its kind.
@@ -152,11 +372,20 @@ fn spec_any(w: &WireIn<'_>, n: u32) -> NetSpec {
             name: w.names.pin(pin_of(v)),
         })
         .collect();
+    let drive = w.buffered.and_then(|(_, classes)| {
+        if offered(g, w.clk, n) {
+            drive_class(w.res, w.info, classes, driver)
+        } else {
+            None
+        }
+    });
     NetSpec {
         name: w.names.net(g.nets.name_id[n as usize]),
         pins,
         sink_caps: Rf::ALL.map(|rf| sinks.iter().map(|&s| sink_caps(w, s)[rf.idx()]).collect()),
         clock_unit: w.uses_clock_unit(driver),
+        buffered_ok: drive.is_some(),
+        drive: drive.unwrap_or(0),
     }
 }
 
@@ -188,14 +417,18 @@ pub fn parasitics(w: &WireIn<'_>) -> Result<Vec<NetParasitics>, Diagnostic> {
 /// capacitance of a cell pin, or the largest load the constraints give an output port.
 #[must_use]
 pub fn sink_caps(w: &WireIn<'_>, s: u32) -> [f64; 2] {
-    let i = &w.info[s as usize];
+    caps_of(w.lib, w.res, w.info, s)
+}
+
+/// [`sink_caps`] from its tables.
+fn caps_of(lib: &PackedLib, res: &Resolved, info: &[VInfo], s: u32) -> [f64; 2] {
+    let i = &info[s as usize];
     Rf::ALL.map(|rf| match i.cell {
-        Some(c) => w.lib.pin_cap_ff(c, i.pin, rf),
-        None => w
-            .res
+        Some(c) => lib.pin_cap_ff(c, i.pin, rf),
+        None => res
             .out_load
             .binary_search_by_key(&VertexId(s), |l| l.0)
-            .map_or(0.0, |k| w.res.out_load[k].1[El::Late.idx()]),
+            .map_or(0.0, |k| res.out_load[k].1[El::Late.idx()]),
     })
 }
 

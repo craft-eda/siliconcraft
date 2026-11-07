@@ -29,7 +29,6 @@ pub mod constants;
 pub mod delay;
 pub mod drc;
 pub mod graph;
-pub mod hfn;
 #[cfg(test)]
 mod ideal_tests;
 pub mod incr;
@@ -51,8 +50,9 @@ pub use codes::CODES;
 pub use graph::Graph;
 pub use incr::cone::{ConeStats, Delta, Move};
 pub use knobs::{HfnKnobs, TimingKnobs, WireKnobs};
-pub use para::{Estimator, ParaStats};
+pub use para::{BufWireKind, Estimator, ParaStats};
 pub use path::{Path, PathFilter};
+pub use prop::wire::Buffered;
 pub use source::TimingSource;
 pub use timer::Timer;
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

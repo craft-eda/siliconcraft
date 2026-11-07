@@ -125,7 +125,7 @@ impl Timer {
     /// `placement`. `None` when nothing drives the net. A debug build asserts that no forward
     /// work is pending: run [`Timer::forward_ready`] first.
     #[must_use]
-    pub fn net_stage(&self, n: u32, placement: &dyn PlacementView) -> Option<NetStage> {
+    pub(crate) fn net_stage(&self, n: u32, placement: &dyn PlacementView) -> Option<NetStage> {
         debug_assert!(
             !self.forward_pending(),
             "net_stage: forward work pending, call forward_ready first"
@@ -351,7 +351,7 @@ impl Timer {
         });
         let env = self.env();
         let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
-            crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, || load)
+            crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, false, || load)
                 .map(|(d, s, _, _)| (d, s))
                 .into_iter()
                 .collect()
@@ -420,7 +420,7 @@ pub struct StageCalc<'a> {
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
 /// instance, the late slew the timer has there, else the transition limit the check applies
-/// there (`Timer::driver_in_slew`). Made by [`Timer::driver_inputs`]; the forward pass of the
+/// there (`Timer::driver_in_slew`). Made by [`DrcReady::driver_inputs`](crate::drc::DrcReady::driver_inputs); the forward pass of the
 /// timer must be up to date.
 pub struct DriverInputs<'a> {
     timer: &'a Timer,
@@ -437,7 +437,7 @@ impl Timer {
     /// The input slews of the driver stages of this timer, for [`StageCalc::with_inputs`]. A
     /// debug build asserts that no forward work is pending: run [`Timer::forward_ready`] first.
     #[must_use]
-    pub fn driver_inputs(&self) -> DriverInputs<'_> {
+    pub(crate) fn driver_inputs(&self) -> DriverInputs<'_> {
         debug_assert!(
             !self.forward_pending(),
             "driver_inputs: forward work pending, call forward_ready first"

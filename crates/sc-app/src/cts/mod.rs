@@ -414,7 +414,8 @@ fn tree_latency(
         ));
         return Ok(None);
     }
-    let mut t = match crate::timing::timer(ctx) {
+    // The latency of real trees: a report never reads the buffered-net model.
+    let mut t = match crate::timing::timer_without_model(ctx) {
         Ok(t) => t,
         Err(e) => {
             ctx.env.emit(Diagnostic::new(

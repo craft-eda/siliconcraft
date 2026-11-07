@@ -616,7 +616,7 @@ pub(crate) fn timer_with(
         &parse(sdc),
         k,
         &WireKnobs::default(),
-        &crate::HfnKnobs::default(),
+        None,
         &Job::new(None),
     )
 }
@@ -1381,7 +1381,7 @@ fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
             &cons,
             &knobs(),
             &WireKnobs::default(),
-            &crate::HfnKnobs::default(),
+            None,
             &Job::new(None),
         )
         .err()
@@ -1871,7 +1871,7 @@ fn a_cell_arc_given_as_a_line_in_gain_is_tim0109() {
         &parse(HEAD),
         &knobs(),
         &WireKnobs::default(),
-        &crate::HfnKnobs::default(),
+        None,
         &Job::new(None),
     )
     .err()
@@ -2310,7 +2310,7 @@ fn a_waveform_that_does_not_fit_the_period_is_tim0277() {
             &cons,
             &knobs(),
             &WireKnobs::default(),
-            &crate::HfnKnobs::default(),
+            None,
             &Job::new(None),
         )
         .err()
@@ -2436,7 +2436,7 @@ fn an_overlay_times_like_the_committed_placement() {
         &parse(&sdc),
         &k,
         &WireKnobs::default(),
-        &crate::HfnKnobs::default(),
+        None,
         &Job::new(None),
     )
     .unwrap();
@@ -2493,7 +2493,7 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
             &mut crate::para::Estimator::new(),
             &k,
             &WireKnobs::default(),
-            &crate::HfnKnobs::default(),
+            None,
             &job,
         )
     };

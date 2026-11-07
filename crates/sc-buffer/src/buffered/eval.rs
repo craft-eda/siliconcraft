@@ -718,4 +718,20 @@ impl BufferedModel for Characterised {
     fn fingerprint(&self) -> u64 {
         self.fp()
     }
+
+    fn drive_class_of(
+        &self,
+        m: &dyn crate::StageModel,
+        group: u8,
+        cell: sc_core::id::LibCellId,
+        out_pin: u16,
+        at: sc_core::geom::Point,
+    ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+        Characterised::drive_class_of(self, m, group, cell, out_pin, at)
+    }
+
+    fn ideal_drive_class(&self, group: u8) -> Option<u8> {
+        // The ratio to the smallest positive slope: the class of the lowest drive resistance.
+        self.drive_class(group, f64::MIN_POSITIVE)
+    }
 }

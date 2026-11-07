@@ -24,7 +24,12 @@ use sc_db::{Db, Design, Epoch, MasterRef, PlacementView};
 use sc_kernel::{Job, try_map};
 use sc_steiner::Lut;
 
-use super::{NetSpec, NetWire, WireCtx, bounded_wire, wire_of_spec};
+use sc_buffer::buffered::{BufNetIn, BufSink, BufWire, BufferedModel};
+
+use super::buftable::{BufPiece, BufTable, BufWireKind};
+use super::{
+    NetSpec, NetWire, ParaEnv, WireCtx, bounded_wire, net_tree, wire_of_spec, wire_of_tree,
+};
 use crate::wire::Fallback;
 
 /// The most marks the log of [`Estimator::dirty_since`] keeps. One mark is a 4-byte net ID, so
@@ -72,11 +77,50 @@ pub type Models = Vec<Option<(Arc<NetWire>, Vec<Fallback>)>>;
 /// The 128-bit fingerprint of a spec, as two words so an entry needs no 16-byte alignment.
 pub type Fingerprint = [u64; 2];
 
-/// One entry: the model and the fingerprint of the spec it was built with. 24 bytes.
+/// One entry: the model and the fingerprint of the spec it was built with. 24 bytes. A net a
+/// buffered-net model selected has none: its row, with that fingerprint, is the timer's.
 #[derive(Clone, Debug)]
 struct Entry {
     wire: Arc<NetWire>,
     spec: Fingerprint,
+}
+
+/// What a request with a buffered-net model reads besides the specs.
+#[derive(Clone, Copy, Debug)]
+pub struct BufReq<'a> {
+    /// The model.
+    pub model: &'a dyn BufferedModel,
+    /// How the wire of a selected net reaches it.
+    pub wire: BufWireKind,
+    /// The table of the timer that asks: a row of the same spec stays as it is.
+    pub old: &'a BufTable,
+}
+
+/// The cost of a net in a split by cost of the requests with a model: a tree and an evaluation
+/// per net, then the work per sink. The units are a data constant; only the split reads them.
+const COST_PER_PIN: u32 = 8;
+
+/// One answer of a request with a model.
+enum Answer {
+    /// No wire model.
+    Nothing,
+    /// The wire model of an unselected net.
+    Wire {
+        key: NetId,
+        spec: Fingerprint,
+        wire: Arc<NetWire>,
+        fallbacks: Vec<Fallback>,
+        new: bool,
+    },
+    /// The net is selected: its row is in the piece of its task. `kept`: the row of the timer
+    /// that asks, of the same spec.
+    Selected { key: NetId, kept: bool },
+}
+
+/// What one task of a request with a model made.
+struct TaskOut {
+    answers: Vec<Answer>,
+    piece: BufPiece,
 }
 
 /// What the estimator did. Counts of work, never time.
@@ -115,6 +159,9 @@ pub struct Estimator {
     place: Option<(u64, u64)>,
     /// What the entries were built with besides their spec.
     ctx: Option<WireCtx>,
+    /// The fingerprint of the buffered-net model and its wire path the entries were decided
+    /// with; a new model gives every net a new decision.
+    model: Option<(u64, BufWireKind)>,
     /// By root net ID.
     entries: Vec<Option<Entry>>,
     /// The fallbacks of the entries that have any, by root net ID.
@@ -145,6 +192,7 @@ impl Estimator {
             db: None,
             place: None,
             ctx: None,
+            model: None,
             entries: Vec::new(),
             fallbacks: BTreeMap::new(),
             masters: BTreeMap::new(),
@@ -390,11 +438,7 @@ impl Estimator {
         nets: &[u32],
         spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
     ) -> Result<Models, Diagnostic> {
-        if self.ctx.as_ref() != Some(ctx) {
-            self.entries.clear();
-            self.fallbacks.clear();
-            self.ctx = Some(ctx.clone());
-        }
+        self.enter(ctx, None);
         let built = self.answer(ctx, lut, nets, spec_of)?;
         let mut out = Vec::with_capacity(built.len());
         for b in built {
@@ -422,6 +466,247 @@ impl Estimator {
             out.push(Some((wire, fb)));
         }
         Ok(out)
+    }
+
+    /// Drops the entries when they were made in another context or with another model.
+    fn enter(&mut self, ctx: &WireCtx, model: Option<(u64, BufWireKind)>) {
+        if self.ctx.as_ref() != Some(ctx) || self.model != model {
+            self.entries.clear();
+            self.fallbacks.clear();
+            self.ctx = Some(ctx.clone());
+            self.model = model;
+        }
+    }
+
+    /// As [`Estimator::request`] with the buffered-net model of `req`: per net the tree (or the
+    /// strip bound) first, once, then the model on it. A selected net gets its row in the pieces
+    /// (in net order, one piece per task of a split by cost) and no wire model; any other net
+    /// its wire model from the same tree. A selected net has no entry: its row is the timer's. `pins_of` is the pins of a net, for the split.
+    ///
+    /// # Errors
+    /// As [`Estimator::request`].
+    pub fn request_buffered(
+        &mut self,
+        ctx: &WireCtx,
+        lut: &Lut,
+        nets: &[u32],
+        spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
+        req: &BufReq<'_>,
+        pins_of: impl Fn(u32) -> u32 + Sync,
+    ) -> Result<(Models, Vec<BufPiece>), Diagnostic> {
+        self.enter(ctx, Some((req.model.fingerprint(), req.wire)));
+        let tasks = self.answer_buffered(ctx, lut, nets, spec_of, req, pins_of)?;
+        let mut out = Vec::with_capacity(nets.len());
+        let mut pieces = Vec::with_capacity(tasks.len());
+        for t in tasks {
+            for a in t.answers {
+                match a {
+                    Answer::Nothing => out.push(None),
+                    Answer::Selected { key, kept } => {
+                        if kept {
+                            self.stats.nets_reused += 1;
+                        } else {
+                            self.stats.nets_rebuilt += 1;
+                        }
+                        self.drop_entry(key);
+                        out.push(None);
+                    }
+                    Answer::Wire {
+                        key,
+                        spec,
+                        wire,
+                        fallbacks,
+                        new,
+                    } => {
+                        if new {
+                            self.stats.nets_rebuilt += 1;
+                            self.store(key, Arc::clone(&wire), spec, &fallbacks);
+                        } else {
+                            self.stats.nets_reused += 1;
+                        }
+                        out.push(Some((wire, fallbacks)));
+                    }
+                }
+            }
+            pieces.push(t.piece);
+        }
+        Ok((out, pieces))
+    }
+
+    /// As [`Estimator::request_buffered`], for scratch models (the cone of a move): nothing of
+    /// the estimator changes.
+    ///
+    /// # Errors
+    /// As [`Estimator::request`].
+    pub fn scratch_buffered(
+        &self,
+        ctx: &WireCtx,
+        lut: &Lut,
+        nets: &[u32],
+        spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
+        req: &BufReq<'_>,
+        pins_of: impl Fn(u32) -> u32 + Sync,
+    ) -> Result<(Models, Vec<BufPiece>), Diagnostic> {
+        let tasks = self.answer_buffered(ctx, lut, nets, spec_of, req, pins_of)?;
+        let mut out = Vec::with_capacity(nets.len());
+        let mut pieces = Vec::with_capacity(tasks.len());
+        for t in tasks {
+            out.extend(t.answers.into_iter().map(|a| match a {
+                Answer::Wire {
+                    wire, fallbacks, ..
+                } => Some((wire, fallbacks)),
+                Answer::Nothing | Answer::Selected { .. } => None,
+            }));
+            pieces.push(t.piece);
+        }
+        Ok((out, pieces))
+    }
+
+    /// Stores the model of net `key`.
+    fn store(&mut self, key: NetId, wire: Arc<NetWire>, spec: Fingerprint, fallbacks: &[Fallback]) {
+        if key.index() >= self.entries.len() {
+            self.entries.resize(key.index() + 1, None);
+        }
+        self.entries[key.index()] = Some(Entry { wire, spec });
+        if fallbacks.is_empty() {
+            self.fallbacks.remove(&key.raw());
+        } else {
+            self.fallbacks.insert(key.raw(), fallbacks.to_vec());
+        }
+    }
+
+    /// Net `key` has no model any more.
+    fn drop_entry(&mut self, key: NetId) {
+        if let Some(e) = self.entries.get_mut(key.index()) {
+            *e = None;
+        }
+        self.fallbacks.remove(&key.raw());
+    }
+
+    /// The tasks of a request with a model: nets cut by [`COST_PER_PIN`] per pin (`cost_ranges`),
+    /// so a net of ten thousand sinks is a task of its own and short nets share one; errors from
+    /// the lowest net; each task writes its own piece, so the rows are the same at any thread
+    /// count. Peak memory: the tree of one net per thread, plus the sinks of the selected nets
+    /// in the pieces until the table has copied them.
+    fn answer_buffered(
+        &self,
+        ctx: &WireCtx,
+        lut: &Lut,
+        nets: &[u32],
+        spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
+        req: &BufReq<'_>,
+        pins_of: impl Fn(u32) -> u32 + Sync,
+    ) -> Result<Vec<TaskOut>, Diagnostic> {
+        let same_ctx = self.ctx.as_ref() == Some(ctx)
+            && self.model == Some((req.model.fingerprint(), req.wire));
+        let env = ctx.env(lut);
+        let prefix = sc_kernel::row_offsets(nets.len(), |i| {
+            pins_of(nets[i]).saturating_mul(COST_PER_PIN)
+        })
+        .ok_or_else(|| {
+            Diagnostic::new(
+                crate::codes::INVARIANT,
+                "the pins of the nets of one request do not fit 32 bits",
+            )
+        })?;
+        let tasks = sc_kernel::cost_ranges(&prefix);
+        try_map(&tasks, |_, r| {
+            let mut t = TaskOut {
+                answers: Vec::with_capacity(r.len()),
+                piece: BufPiece::default(),
+            };
+            let mut sinks = Vec::new();
+            for &n in &nets[r.clone()] {
+                let Some((key, spec)) = spec_of(n) else {
+                    t.answers.push(Answer::Nothing);
+                    continue;
+                };
+                let a = self.answer_one(
+                    &env,
+                    same_ctx,
+                    (n, key, &spec),
+                    req,
+                    &mut t.piece,
+                    &mut sinks,
+                )?;
+                t.answers.push(a);
+            }
+            Ok(t)
+        })
+    }
+
+    /// The answer for net `n` with the key `key` and the spec `spec`.
+    fn answer_one(
+        &self,
+        env: &ParaEnv<'_>,
+        same_ctx: bool,
+        (n, key, spec): (u32, NetId, &NetSpec),
+        req: &BufReq<'_>,
+        piece: &mut BufPiece,
+        sinks: &mut Vec<BufSink>,
+    ) -> Result<Answer, Diagnostic> {
+        let fp = fingerprint(spec);
+        if same_ctx
+            && let Some(Some(e)) = self.entries.get(key.index())
+            && e.spec == fp
+        {
+            let fallbacks = self.fallbacks.get(&key.raw()).cloned().unwrap_or_default();
+            return Ok(Answer::Wire {
+                key,
+                spec: fp,
+                wire: Arc::clone(&e.wire),
+                fallbacks,
+                new: false,
+            });
+        }
+        let bounded = self
+            .bound
+            .is_some_and(|b| spec.pins.len().saturating_sub(1) >= b as usize);
+        let mut tree = None;
+        if spec.buffered_ok {
+            if piece.keep(n, fp, req.old) {
+                return Ok(Answer::Selected { key, kept: true });
+            }
+            sinks.clear();
+            sinks.extend(spec.pins[1..].iter().enumerate().map(|(i, p)| BufSink {
+                at: p.at,
+                cap_ff: [spec.sink_caps[0][i], spec.sink_caps[1][i]],
+            }));
+            let wire = match req.wire {
+                BufWireKind::Tree => BufWire::Tree(tree.insert(net_tree(env, spec)?)),
+                BufWireKind::Bound => {
+                    let strips = super::strips_of(env, spec)?;
+                    BufWire::Bound {
+                        total_um: strips.length(),
+                        path_um: strips.path_along + strips.path_across,
+                    }
+                }
+            };
+            let q = BufNetIn {
+                group: 0,
+                drive: spec.drive,
+                driver_at: spec.pins[0].at,
+                sinks,
+                wire,
+            };
+            if piece.eval(n, fp, req.model, &q) {
+                return Ok(Answer::Selected { key, kept: false });
+            }
+        }
+        let (w, fb) = if bounded {
+            bounded_wire(env, spec)?
+        } else if let Some(t) = &tree {
+            wire_of_tree(env, env.unit_of(spec.clock_unit)?, t, &spec.sink_caps)
+        } else {
+            wire_of_spec(env, spec)?
+        };
+        Ok(Answer::Wire {
+            key,
+            spec: fp,
+            wire: Arc::new(w),
+            fallbacks: fb,
+            new: true,
+        })
     }
 
     /// As [`Estimator::request`], for scratch models (the cone of a move): an entry of the same
@@ -454,7 +739,7 @@ impl Estimator {
         spec_of: impl Fn(u32) -> Option<(NetId, NetSpec)> + Sync,
     ) -> Result<Vec<Option<(NetId, Fingerprint, Arc<NetWire>, Vec<Fallback>, bool)>>, Diagnostic>
     {
-        let same_ctx = self.ctx.as_ref() == Some(ctx);
+        let same_ctx = self.ctx.as_ref() == Some(ctx) && self.model.is_none();
         let env = ctx.env(lut);
         try_map(nets, |_, &n| {
             let Some((key, spec)) = spec_of(n) else {
@@ -541,7 +826,8 @@ fn pin_nets(d: &Design, i: InstId, out: &mut Vec<NetId>) {
 }
 
 /// A 128-bit fingerprint of everything of `spec` the model reads: the pins (location and ID,
-/// in order), the sink capacitances (bits) and the unit class. The name is for messages only.
+/// in order), the sink capacitances (bits), the unit class and what a buffered-net model reads of
+/// the driver. The name is for messages only.
 /// Two SipHash-1-3 runs with fixed keys and different prefixes; compared within one process
 /// only, never stored.
 #[must_use]
@@ -561,6 +847,8 @@ pub fn fingerprint(spec: &NetSpec) -> Fingerprint {
             }
         }
         spec.clock_unit.hash(&mut h);
+        spec.buffered_ok.hash(&mut h);
+        spec.drive.hash(&mut h);
         h.finish()
     };
     [run(0), run(1)]

@@ -112,7 +112,7 @@ pub(super) fn fresh(db: &Db, o: &dyn PlacementView, ff: Option<f64>) -> Timer {
         &mut Estimator::new(),
         &k,
         &wire(),
-        &crate::HfnKnobs::default(),
+        None,
         &Job::new(None),
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
@@ -137,7 +137,7 @@ fn readout(t: &mut Timer) -> (Vec<u64>, String) {
         out.extend([w.map_or(u64::MAX, f64::to_bits), tns.to_bits()]);
     }
     // The design rules by name: a renumbered graph has other vertex and net IDs.
-    let rep = t.design_rules(DrcNets::All).unwrap();
+    let rep = t.drc_ready().unwrap().design_rules(DrcNets::All);
     let mut drc: Vec<String> = rep
         .records
         .iter()
@@ -438,7 +438,7 @@ fn resize_g1(db: &Db) -> crate::Move {
 }
 
 /// Without a wire model the timer reads no position: a sync that returns at once still
-/// brings it to the placement, and a timer built by `new_placed` or `new_hfn` evaluates.
+/// brings it to the placement, and a timer built by `new_placed` or `new_buffered` evaluates.
 #[test]
 fn a_timer_without_wires_evaluates_at_the_placement_it_was_given() {
     let (db, _) = chain();
@@ -463,14 +463,13 @@ fn a_timer_without_wires_evaluates_at_the_placement_it_was_given() {
     t.evaluate(&mv, u32::MAX, &o, &mut p, &job)
         .unwrap_or_else(|d| panic!("from_db: {d:?}"));
     let snap = db.snapshot();
-    let hfn = crate::HfnKnobs::default();
     let (mut f, _) =
-        Timer::new_placed(&snap, &o, &mut Estimator::new(), &k, &wire(), &hfn, &job).unwrap();
+        Timer::new_placed(&snap, &o, &mut Estimator::new(), &k, &wire(), None, &job).unwrap();
     f.evaluate(&mv, u32::MAX, &o, &mut Estimator::new(), &job)
         .unwrap_or_else(|d| panic!("new_placed: {d:?}"));
-    let (mut h, _) = Timer::new_hfn(&snap, &k, &wire(), &hfn, &job).unwrap();
+    let (mut h, _) = Timer::new_buffered(&snap, &k, &wire(), None, &job).unwrap();
     h.evaluate(&mv, u32::MAX, &o, &mut Estimator::new(), &job)
-        .unwrap_or_else(|d| panic!("new_hfn: {d:?}"));
+        .unwrap_or_else(|d| panic!("new_buffered: {d:?}"));
 }
 
 /// A move of an instance with no connected pin marks no net, so the sync returns at once; it
@@ -532,6 +531,8 @@ fn estimator_entries_are_compared_by_bits() {
             .collect(),
         sink_caps: [vec![1.0], vec![1.0]],
         clock_unit: false,
+        buffered_ok: false,
+        drive: 0,
     };
     let lut = sc_steiner::Lut::load().unwrap();
     let key = sc_core::id::NetId::new(3);

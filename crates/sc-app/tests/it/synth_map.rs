@@ -169,6 +169,7 @@ fn contract_and_knobs() {
             "hier",
             "check",
             "sat",
+            "opt",
             "timing",
             "wire",
             "place.global",

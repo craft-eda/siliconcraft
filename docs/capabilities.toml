@@ -2424,9 +2424,9 @@ area = "Timing"
 name = "Buffering-aware load-delay model"
 need = "Tabulate the delay of an optimally buffered load so early timing anticipates repeaters."
 reference = "none (rsz buffers for real)"
-status = "planned"
-issues = [318]
-note = "Expected impact: high. Published source: Logical effort (variant of)."
+status = "in-progress"
+issues = [318, 1063]
+note = "Expected impact: high. `timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default, and hold is not timed with it on; its error against real trees is unmeasured."
 
 [[capability]]
 area = "Timing"

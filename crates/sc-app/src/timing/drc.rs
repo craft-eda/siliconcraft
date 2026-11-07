@@ -1,8 +1,8 @@
 //! `timing.drc`: the design-rule check of the timer.
 //!
 //! Transition, capacitance and fanout per pin against the tighter of the SDC and the Liberty
-//! limit. The timer is built with the cap of high-fanout nets off, so a net above
-//! `timing.hfn.threshold` is checked with its real load and wire.
+//! limit. The timer is built without the buffered-net model whatever `timing.buffered` says, so
+//! every net is checked with its real load and wire.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
@@ -14,7 +14,7 @@ use sc_timing::{Rf, Timer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{KNOBS, timer_hfn_off};
+use super::{KNOBS_NO_MODEL, timer_without_model};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -139,12 +139,12 @@ impl Command<Ctx> for DrcCmd {
             "Check max transition, max capacitance and max fanout",
             CommandKind::Query,
             Stability::Experimental,
-            KNOBS,
+            KNOBS_NO_MODEL,
             &[],
         )
         .with_description(
             "Checks the slew of every pin, the load of every driver and the fanout of every driver against their limits and returns the pins that break one. The limit of a pin is the tighter of the SDC limits that apply to it (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`; a pin or port, a clock with `-clock_path` or `-data_path`, or the design) and the Liberty limit of the pin (`max_transition`, `max_capacitance`, `max_fanout`, else the `default_*` of the library). Each violation names the net, the pin, the class, the edge for a transition, the value, the limit and where the limit comes from.\n\n\
-            The transition is the late slew in ps at the driver and at each sink of a net. A slew needs no arrival: the check takes it from every source, also where no launch reaches (an input port without an input delay, through its driving cell or its input transition, and a register or latch behind one; `TIM0719`), and where such a slew meets the slew of the timer the larger one is checked; the timing of the design does not change. A pin with no slew from any source is not checked (`TIM0716`). An input port with `set_driving_cell` is checked against the limits of the output pin of that cell, and the warning names the cell. The capacitance is the load in fF that a driver sees, the larger edge. The fanout is the sum of the `fanout_load` of the sinks. A driver with no fanout limit is not checked for fanout (`TIM0711`). The check ignores `timing.hfn.mode`: a net above the high-fanout threshold is checked with its real load. Nets of ideal networks (`set_ideal_network`) are skipped and counted (`TIM0712`), and so are constant nets (`TIM0713`) and, with `nets = all`, the nets of the ideal clock network (`TIM0714`: a clock pin has the slew 0 and the load of an ideal clock net is not checked); `nets = clock` checks those nets and only those, with their real loads.\n\n\
+            The transition is the late slew in ps at the driver and at each sink of a net. A slew needs no arrival: the check takes it from every source, also where no launch reaches (an input port without an input delay, through its driving cell or its input transition, and a register or latch behind one; `TIM0719`), and where such a slew meets the slew of the timer the larger one is checked; the timing of the design does not change. A pin with no slew from any source is not checked (`TIM0716`). An input port with `set_driving_cell` is checked against the limits of the output pin of that cell, and the warning names the cell. The capacitance is the load in fF that a driver sees, the larger edge. The fanout is the sum of the `fanout_load` of the sinks. A driver with no fanout limit is not checked for fanout (`TIM0711`). The check ignores `timing.buffered`: every net is checked with its real load. Nets of ideal networks (`set_ideal_network`) are skipped and counted (`TIM0712`), and so are constant nets (`TIM0713`) and, with `nets = all`, the nets of the ideal clock network (`TIM0714`: a clock pin has the slew 0 and the load of an ideal clock net is not checked); `nets = clock` checks those nets and only those, with their real loads.\n\n\
             Violations are in net order. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
@@ -186,12 +186,12 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: DrcParams) -> Result<DrcOut, Diagnostic> {
-        let mut t = timer_hfn_off(ctx)?;
+        let mut t = timer_without_model(ctx)?;
         let nets = match p.nets {
             NetsParam::All => DrcNets::All,
             NetsParam::Clock => DrcNets::Clock,
         };
-        let rep = t.design_rules(nets)?;
+        let rep = t.drc_ready()?.design_rules(nets);
         for d in t.drc_diagnostics(&rep) {
             ctx.env.emit(d);
         }

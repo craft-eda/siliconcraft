@@ -48,6 +48,8 @@ pub const WIRE_RC_AND_RANGE: Code = Code::error("TIM0418");
 pub const WIRE_BOUND: Code = Code::note("TIM0419");
 /// The driving-point waveform of the effective-capacitance model could not be measured.
 pub const DRIVER_WAVE: Code = Code::note("TIM0420");
+/// Nets are timed with the buffered-net model.
+pub const BUFFERED_NETS: Code = Code::note("TIM0421");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -145,14 +147,8 @@ pub const IDEAL_CLOCK_SLEW: Code = Code::note("TIM0309");
 /// An arc kind that M1a does not time.
 pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 
-/// `timing.hfn.pin_cap` is 0 and the capped load takes the input capacitance of the smallest buffer.
-pub const HFN_PIN_CAP: Code = Code::note("TIM0310");
-/// `timing.hfn.mode = effort` is not available yet.
-pub const HFN_EFFORT: Code = Code::error("TIM0311");
-/// `timing.hfn.pin_cap` is 0 and the library set has no buffer to take the capacitance from.
-pub const HFN_NO_BUFFER: Code = Code::error("TIM0313");
-/// A net at or above `timing.hfn.threshold` terminals is timed with a capped load.
-pub const HFN_CAPPED: Code = Code::note("TIM0312");
+// `TIM0310` to `TIM0313` (the capped load of high-fanout nets) are retired and never reused: the
+// buffered-net model replaced the cap.
 
 /// A delay table has no transition table for the same edge.
 pub const TRANSITION_MISSING: Code = Code::error("TIM0305");
@@ -233,6 +229,8 @@ pub const EXC_STATES: Code = Code::note("TIM0513");
 pub const GATING_NOT_CHECKED: Code = Code::note("TIM0514");
 /// An ideal network reaches pins of sequential cells and stops there.
 pub const IDEAL_STOPS: Code = Code::note("TIM0515");
+/// Hold is not timed on a timer with the buffered-net model.
+pub const BUFFERED_HOLD_NOT_TIMED: Code = Code::warning("TIM0516");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -255,6 +253,8 @@ pub const RESOLUTION_KEPT: Code = Code::error("TIM0609");
 pub const EVAL_PLACEMENT: Code = Code::error("TIM0610");
 /// A move touches a net of the network of a propagated clock.
 pub const MOVE_PROPAGATED_CLOCK: Code = Code::error("TIM0611");
+/// A buffer move evaluated on a timer with the buffered-net model.
+pub const BUFFERED_BUFFER_MOVE: Code = Code::error("TIM0612");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -290,8 +290,8 @@ pub const DRC_CLOCK_SKIPPED: Code = Code::note("TIM0714");
 pub const DRC_ASSUMED_FANOUT_LOAD: Code = Code::note("TIM0715");
 /// Pins with a transition limit and no slew are not checked.
 pub const DRC_NO_SLEW: Code = Code::note("TIM0716");
-/// The design-rule check needs a timer without the cap of high-fanout nets.
-pub const DRC_CAP_ON: Code = Code::error("TIM0717");
+/// The design-rule check needs a timer without the buffered-net model.
+pub const DRC_BUFFERED: Code = Code::error("TIM0721");
 /// Reported paths pass pins that estimate mode computed with a clamped query.
 pub const CLAMPED_PATHS: Code = Code::warning("TIM0718");
 /// Pins checked for transition with a slew that a source no launch reaches gives.
@@ -668,39 +668,31 @@ pub const CODES: &[CodeInfo] = &[
                       variable. Correct the template in the library. Severity: error.",
     },
     CodeInfo {
-        code: HFN_PIN_CAP,
-        summary: "capped load of high-fanout nets uses the smallest buffer",
-        explanation: "`timing.hfn.mode = cap` with `timing.hfn.pin_cap` 0 takes the input \
-                      capacitance of the smallest buffer by area of the library set as the \
-                      capacitance of one sink of a capped net. The message names the cell and \
-                      the value in fF. Set `timing.hfn.pin_cap` to use another value. \
-                      Severity: note.",
+        code: BUFFERED_NETS,
+        summary: "nets timed with the buffered-net model",
+        explanation: "`timing.buffered` is on: the model selects the nets an optimal buffering \
+                      would buffer, and the timer gives them the driver load and the delay and \
+                      slew at each sink of the model, with no wire model of their own. The \
+                      message gives the count and the ten nets with the most sinks, in net \
+                      order. One note per build. Severity: note.",
     },
     CodeInfo {
-        code: HFN_EFFORT,
-        summary: "high-fanout mode effort is not available",
-        explanation: "`timing.hfn.mode = effort` would price a high-fanout net by the delay of \
-                      an ideal buffer tree of its fanout. It comes with the measurement of the \
-                      mode (experiment X-HFN1); until then use `cap` or `off`. \
-                      Severity: error.",
+        code: BUFFERED_HOLD_NOT_TIMED,
+        summary: "hold is not timed with the buffered-net model",
+        explanation: "With `timing.buffered` on the timer does not time hold at any endpoint: \
+                      the model serves setup-driven decisions, and hold is fixed later on real \
+                      trees. Every hold check leaves hold WNS and TNS and counts in \
+                      `timing.not_timed.hold`. The message gives the number of endpoints with a \
+                      hold check. One warning per update. Severity: warning.",
     },
     CodeInfo {
-        code: HFN_NO_BUFFER,
-        summary: "no buffer for the capacitance of a capped sink",
-        explanation: "`timing.hfn.mode = cap` with `timing.hfn.pin_cap` 0 takes the input \
-                      capacitance of the smallest buffer by area of the library set, and the \
-                      library set has no usable buffer. Set `timing.hfn.pin_cap` to a value in \
-                      fF. Severity: error.",
-    },
-    CodeInfo {
-        code: HFN_CAPPED,
-        summary: "net timed with a capped load",
-        explanation: "A net has at least `timing.hfn.threshold` load terminals (sink pins and \
-                      output ports), is not a clock net, and `timing.hfn.mode` is `cap`: it has \
-                      no wire load and a load of the threshold times the capacitance of one \
-                      sink. The message names the net, its terminals, its real load in fF and \
-                      the capped load in fF. One note per net and build, in net order. \
-                      Severity: note.",
+        code: BUFFERED_BUFFER_MOVE,
+        summary: "a buffer move on a timer with the buffered-net model",
+        explanation: "`Timer::evaluate` refuses a buffer move on a timer with the buffered-net \
+                      model: the cone times the split nets with their trees, and the commit \
+                      would select them, so the answer would not be that of the commit. Resizes \
+                      are accepted. Build the timer with `timing.buffered = off` to evaluate a \
+                      buffer. Severity: error.",
     },
     CodeInfo {
         code: GAIN_BUFFER_CHOSEN,
@@ -1242,7 +1234,7 @@ pub const CODES: &[CodeInfo] = &[
         code: DRC_CAPACITANCE,
         summary: "load above the capacitance limit",
         explanation: "The load that a driver pin sees (the input pins of the net, the port loads \
-                      and the wire, the real load whatever `timing.hfn.mode` is) is above the \
+                      and the wire) is above the \
                       limit of the pin: the tighter of the Liberty `max_capacitance` of the \
                       pin (else the `default_max_capacitance` of the library) and the SDC \
                       `set_max_capacitance` limits that apply to it. The message gives the \
@@ -1311,12 +1303,13 @@ pub const CODES: &[CodeInfo] = &[
                       message gives the number of pins. Severity: note.",
     },
     CodeInfo {
-        code: DRC_CAP_ON,
-        summary: "design rules need the high-fanout cap off",
-        explanation: "The design-rule check uses real loads and wires. A timer built with \
-                      `timing.hfn.mode = cap` times a high-fanout net with a capped load and no \
-                      wire model, so its slews are not the real ones. Build the timer with the \
-                      mode `off`; `timing.drc` does. Severity: error.",
+        code: DRC_BUFFERED,
+        summary: "a design-rule query on a timer with the buffered-net model",
+        explanation: "`Timer::drc_ready` refuses a timer built with the buffered-net model \
+                      (`timing.buffered = on`): the design-rule check exists to check real nets, \
+                      and such a timer gives the nets the model selects the load and slew of \
+                      buffers that do not exist. `timing.drc` and `opt.buffer` always build with \
+                      the model off. Severity: error.",
     },
     CodeInfo {
         code: DRC_UNTIMED_SLEW,
@@ -1521,16 +1514,16 @@ mod tests {
                 "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281", "TIM0282",
                 "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288", "TIM0302",
                 "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309",
-                "TIM0310", "TIM0311", "TIM0312", "TIM0313", "TIM0401", "TIM0403", "TIM0404",
-                "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411",
-                "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419",
-                "TIM0420", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0515", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0701", "TIM0702", "TIM0703",
-                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
-                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0717",
-                "TIM0718", "TIM0719", "TIM0720"
+                "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408",
+                "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416",
+                "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0501", "TIM0503",
+                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
+                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601",
+                "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609",
+                "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
+                "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711",
+                "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719",
+                "TIM0720", "TIM0721"
             ]
         );
     }

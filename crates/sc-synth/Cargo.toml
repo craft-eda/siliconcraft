@@ -16,6 +16,7 @@ path = "src/bin/sc_fake_abc.rs"
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
+sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }

@@ -13,6 +13,7 @@
 //! [`NetSpec`] (pins in its sink order, with their locations, and the sink capacitances) and
 //! the estimator never reads the graph, the constraints or the netlist source.
 
+pub mod buftable;
 pub mod cache;
 pub mod estimator;
 pub mod hypo;
@@ -28,8 +29,11 @@ use crate::wire::pi::{Pi, pi_model};
 use crate::wire::unit_rc::UnitRc;
 use crate::wire::{Fallback, NetPin, located_pins};
 
+pub use buftable::{BufMark, BufPiece, BufRef, BufRow, BufTable, BufWireKind, NO_ROW};
 pub use cache::{NetWire, WireModel};
-pub use estimator::{DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, fingerprint};
+pub use estimator::{
+    BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, fingerprint,
+};
 pub use hypo::{HypoPin, hypothetical_net, hypothetical_net_of};
 pub use write::{NetParasitics, Parasitics, net_parasitics};
 
@@ -45,6 +49,12 @@ pub struct NetSpec {
     pub sink_caps: [Vec<f64>; 2],
     /// Whether the net takes the unit RC of the clock network (its driver is a member).
     pub clock_unit: bool,
+    /// Whether a buffered-net model may time the net: false with the model off and for a net of
+    /// the clock network, an ideal net or a constant net.
+    pub buffered_ok: bool,
+    /// The drive class of the driver for the buffered-net model; 0 when `buffered_ok` is false.
+    /// A resize to another class changes the spec, so that one net is built again.
+    pub drive: u8,
 }
 
 /// What the models of a timer are built with besides the spec of a net: its wire knobs as unit
@@ -106,6 +116,70 @@ impl ParaEnv<'_> {
     }
 }
 
+/// What the wire models of a timer with the knobs `knobs` and `wire` are built with: the signal
+/// estimate (an explicit RC, or the mean over `wire.signal_layer_range`), the clock estimate and
+/// the tree parameters. The characterisation of the buffered-net model reads the same function,
+/// whatever `timing.wire` says.
+///
+/// # Errors
+/// `TIM0413` to `TIM0418` for the wire knobs; `TIM0403` or `TIM0408` for a signal estimate whose
+/// layers give no unit RC; an invariant error for a library set with no library.
+pub fn wire_ctx(
+    libs: &sc_db::LibSet,
+    knobs: &crate::knobs::TimingKnobs,
+    wire: &crate::knobs::WireKnobs,
+) -> Result<WireCtx, Diagnostic> {
+    use crate::wire::unit_rc::{layer_range, routing_layers};
+    /// The knob of the routing layers of signal nets.
+    const SIGNAL_RANGE: &str = "wire.signal_layer_range";
+    /// The knob of the routing layers of clock nets.
+    const CLOCK_RANGE: &str = "wire.clock_layer_range";
+    let first = libs
+        .libs
+        .first()
+        .ok_or_else(|| Diagnostic::new(crate::codes::INVARIANT, "the library set has no library"))?
+        .library
+        .clone();
+    // The signal estimate: an explicit RC, or the mean over `wire.signal_layer_range`.
+    let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
+    let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
+    let signal = UnitRc::explicit(
+        "signal",
+        wire.signal_r_kohm_per_um,
+        wire.signal_c_ff_per_um,
+        signal_range.is_some(),
+    )?;
+    let clock = UnitRc::explicit(
+        "clock",
+        wire.clock_r_kohm_per_um,
+        wire.clock_c_ff_per_um,
+        clock_range.is_some(),
+    )?;
+    // The names of both ranges are checked first, whether a net uses them or not.
+    let signal_layers = routing_layers(&first.layers, signal_range, SIGNAL_RANGE)?;
+    let clock_in_use = clock_range
+        .map(|r| routing_layers(&first.layers, Some(r), CLOCK_RANGE))
+        .transpose()?;
+    let unit = match signal {
+        Some(u) => u,
+        None => UnitRc::from_layers(&signal_layers)?,
+    };
+    // The clock mean is made lazily: a layer without RC is an error only when a net of
+    // the clock network has a wire model. Without a range or an explicit RC it is the
+    // signal estimate.
+    let clock_unit = match (clock, clock_in_use) {
+        (Some(u), _) => Ok(u),
+        (None, None) => Ok(unit),
+        (None, Some(l)) => UnitRc::from_layers(&l),
+    };
+    Ok(WireCtx {
+        unit,
+        clock_unit,
+        dbu_per_um: f64::from(first.dbu_per_micron),
+        knobs: crate::wire::steiner_knobs(knobs),
+    })
+}
+
 /// The Steiner tree of a net, with the driver as tree node 0 and the sinks, in sink order, as
 /// the nodes after it.
 ///
@@ -158,8 +232,30 @@ pub fn bounded_wire(
     env: &ParaEnv<'_>,
     spec: &NetSpec,
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
-    let located = located_pins(&spec.name, &spec.pins)?;
+    let strips = strips_of(env, spec)?;
     let unit = env.unit_of(spec.clock_unit)?;
+    // Every part of the strip tree takes the larger unit RC of the two directions: only the
+    // whole length is a bound of the minimum tree's, not its split between the directions.
+    let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
+    let c_wire = c * strips.length();
+    let r_path = r * (strips.path_along + strips.path_across);
+    let mut pi = [Pi::lumped(0.0); 2];
+    let mut el = [Vec::new(), Vec::new()];
+    for rf in Rf::ALL {
+        let caps = &spec.sink_caps[rf.idx()];
+        let total = c_wire + caps.iter().sum::<f64>();
+        pi[rf.idx()] = Pi::lumped(total);
+        el[rf.idx()] = vec![r_path * total; caps.len()];
+    }
+    Ok((NetWire::new(pi, el), vec![Fallback::Bound]))
+}
+
+/// The strip tree of [`bounded_wire`] for the pins of `spec`: one pass over the pins.
+///
+/// # Errors
+/// `TIM0401` for a pin without a location.
+pub(crate) fn strips_of(env: &ParaEnv<'_>, spec: &NetSpec) -> Result<Strips, Diagnostic> {
+    let located = located_pins(&spec.name, &spec.pins)?;
     let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
     for (p, _) in &located {
         x0 = x0.min(i64::from(p.x));
@@ -179,21 +275,7 @@ pub fn bounded_wire(
             (y1 - y0) as f64 / env.dbu_per_um,
         )
     };
-    let strips = Strips::best(w, h, spec.pins.len().saturating_sub(1));
-    // Every part of the strip tree takes the larger unit RC of the two directions: only the
-    // whole length is a bound of the minimum tree's, not its split between the directions.
-    let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
-    let c_wire = c * strips.length();
-    let r_path = r * (strips.path_along + strips.path_across);
-    let mut pi = [Pi::lumped(0.0); 2];
-    let mut el = [Vec::new(), Vec::new()];
-    for rf in Rf::ALL {
-        let caps = &spec.sink_caps[rf.idx()];
-        let total = c_wire + caps.iter().sum::<f64>();
-        pi[rf.idx()] = Pi::lumped(total);
-        el[rf.idx()] = vec![r_path * total; caps.len()];
-    }
-    Ok((NetWire::new(pi, el), vec![Fallback::Bound]))
+    Ok(Strips::best(w, h, spec.pins.len().saturating_sub(1)))
 }
 
 /// The strip tree of [`bounded_wire`], in um: the length along the strips (the lines) and

@@ -179,6 +179,10 @@ struct Journal {
     loads: Vec<(usize, NetLoad)>,
     wire: Vec<(usize, Option<Arc<NetWire>>)>,
     fallbacks: Option<Vec<(u32, Fallback)>>,
+    /// The table of the buffered-net model before a trial changed it, and the slots of the
+    /// nets of the trial.
+    bufnets: Option<crate::para::BufMark>,
+    buf_slots: Vec<(usize, u32)>,
     /// The scratch masters of the estimator, which a resize sets for the locations of the
     /// pins, as they were.
     masters: Vec<(InstId, Option<MasterRef>)>,
@@ -284,7 +288,8 @@ impl Timer {
     /// Charges `job` one unit per vertex of the cone, before the vertex is computed.
     ///
     /// # Errors
-    /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0605` for a resize to a cell of another
+    /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0612` for a [`Move::Buffer`] on a timer with
+    /// the buffered-net model; `TIM0605` for a resize to a cell of another
     /// shape; `TIM0606` for a move that names an instance, net, pin or cell it cannot use;
     /// `TIM0607` when the move changes the tags of a vertex; `TIM0610` with a wire model for a
     /// placement other than the one of the timer's last build or sync; `TIM0401` for a pin of a changed
@@ -305,6 +310,15 @@ impl Timer {
                     "candidate {candidate} of datapath region {region}: the timer has no \
                      datapath source to read it from"
                 ),
+            ));
+        }
+        // The cone times the split nets with their trees and the commit would select them, so
+        // the answer would not be that of the commit.
+        if self.buffered.is_some() && matches!(mv, Move::Buffer { .. }) {
+            return Err(Diagnostic::new(
+                crate::codes::BUFFERED_BUFFER_MOVE,
+                "a buffer move cannot be evaluated on a timer with the buffered-net model \
+                 (`timing.buffered`): the model stands for the buffers already",
             ));
         }
         // Without a wire model no position is read, so any placement gives the same answer.
@@ -509,14 +523,7 @@ impl Timer {
         for &net in &list {
             let ni = net as usize;
             j.loads.push((ni, self.loads[ni]));
-            self.loads[ni] = net_load(
-                &self.graph,
-                &self.lib,
-                &self.res,
-                &self.info,
-                (&self.clk, self.hfn.as_ref()),
-                ni,
-            );
+            self.loads[ni] = net_load(&self.graph, &self.lib, &self.res, &self.info, ni);
             let driver = self.graph.nets.driver[ni];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // arrival whatever the net.
@@ -535,6 +542,13 @@ impl Timer {
             j.fallbacks = Some(m.fallbacks.clone());
             for &net in &list {
                 j.wire.push((net as usize, m.nets[net as usize].clone()));
+            }
+        }
+        if self.buffered.is_some() {
+            j.bufnets = Some(self.bufnets.mark());
+            for &net in &list {
+                j.buf_slots
+                    .push((net as usize, self.bufnets.slot_of(net as usize)));
             }
         }
         self.scratch_wire(&list, placement, para)?;
@@ -1092,6 +1106,12 @@ impl Timer {
         }
         for (n, old) in j.loads.into_iter().rev() {
             self.loads[n] = old;
+        }
+        for (n, old) in j.buf_slots.into_iter().rev() {
+            self.bufnets.set_slot(n, old);
+        }
+        if let Some(m) = j.bufnets {
+            self.bufnets.rollback(m);
         }
         if let Some(model) = self.wire.as_mut() {
             for (n, old) in j.wire.into_iter().rev() {

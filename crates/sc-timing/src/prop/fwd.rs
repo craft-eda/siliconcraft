@@ -40,7 +40,7 @@ use super::delays::ArcDelays;
 use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
 use super::wire::NetWire;
-use super::{Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
+use super::{Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, NetHop, VOut, merge_into, out_edges};
 use crate::checks::first_edge;
 use crate::codes::INVARIANT;
 use crate::delay::{ArcOut, ArcRec, PinThr};
@@ -87,23 +87,13 @@ fn total_load(env: &Env<'_>, v: usize, el: El, rf: Rf) -> f64 {
     if n == NONE {
         return 0.0;
     }
-    let l = &env.loads[n as usize];
-    // A constant net has no wire model: its driver sees the pin and port load.
-    if let Some(w) = env.wire
-        && !l.capped
-        && !env.graph.nets.tie[n as usize]
-    {
-        w.nets[n as usize]
-            .as_ref()
-            .map_or(0.0, |nw| nw.pi[rf.idx()].total())
-    } else {
-        l.pin[rf.idx()] + l.port[el.idx()]
-    }
+    env.net_hop(n as usize).load(&env.loads[n as usize], el, rf)
 }
 
 /// One evaluation of a cell arc into vertex `v`, for output edge `out_rf` and input slew
 /// `in_slew`. With a wire model and the Ceff driver model the driver sees the effective
-/// capacitance of the pi model of its net.
+/// capacitance of the pi model of its net; a net of the buffered-net model is lumped, and in gain
+/// mode has no ideal tree, since the model already counts its buffers.
 pub(super) fn eval_cell(
     env: &Env<'_>,
     rec: &ArcRec,
@@ -114,10 +104,16 @@ pub(super) fn eval_cell(
     out: &mut VOut,
 ) -> Option<ArcOut> {
     let n = env.drives[v];
-    let pi = (n != NONE)
-        .then(|| env.wire.and_then(|w| w.nets[n as usize].as_deref()))
-        .flatten()
-        .map(|nw| nw.pi[out_rf.idx()]);
+    let hop = (n != NONE).then(|| env.net_hop(n as usize));
+    if let Some(NetHop::Buffered(b)) = hop {
+        return env
+            .calc
+            .arc_no_tree(env.lib, rec, in_slew, b.load_ff(out_rf), out_rf);
+    }
+    let pi = match hop {
+        Some(NetHop::Wire(Some(nw))) => Some(nw.pi[out_rf.idx()]),
+        _ => None,
+    };
     let (r, fb) = cell_hop(
         env,
         rec,
@@ -189,7 +185,14 @@ pub(super) fn net_eval(
     rf: Rf,
     drv_slew: f64,
 ) -> (f64, f64, Option<Fallback>) {
-    let nw = env.wire.and_then(|w| w.nets[n as usize].as_deref());
+    let nw = match env.net_hop(n as usize) {
+        NetHop::Buffered(b) => {
+            let (delay, slew) = b.hop(sink, rf, drv_slew);
+            return (delay, slew, None);
+        }
+        NetHop::Wire(nw) => nw,
+        NetHop::Lumped => None,
+    };
     sink_hop(
         env.ceff,
         nw,
@@ -242,17 +245,21 @@ pub(crate) fn sink_hop(
 /// `TIM0303`; the fourth the queries at the load whose gain lay above the range, for
 /// `TIM0718` (the query at load 0 lies below the range by construction and never counts).
 pub(crate) fn port_start(env: &Env<'_>, v: usize, el: El, rf: Rf) -> Option<(f64, f64, u32, u32)> {
-    port_start_at(env, v, el, rf, || total_load(env, v, el, rf))
+    let n = env.drives[v];
+    let buffered = n != NONE && matches!(env.net_hop(n as usize), NetHop::Buffered(_));
+    port_start_at(env, v, el, rf, buffered, || total_load(env, v, el, rf))
 }
 
 /// [`port_start`] at the load `load` gives (read only for a driving cell): the one rule of the
 /// drive of an input port, for the timed port and for a stage estimate of a hypothetical net
-/// (`Timer::port_stage_estimate`).
+/// (`Timer::port_stage_estimate`). `buffered`: the net is a row of the buffered-net model, so in
+/// gain mode the driving cell has no ideal tree.
 pub(crate) fn port_start_at(
     env: &Env<'_>,
     v: usize,
     el: El,
     rf: Rf,
+    buffered: bool,
     load: impl FnOnce() -> f64,
 ) -> Option<(f64, f64, u32, u32)> {
     let key = (VertexId(u32::try_from(v).unwrap_or(NONE)), rf, el);
@@ -273,10 +280,12 @@ pub(crate) fn port_start_at(
                     continue;
                 }
                 let s = pd.in_slew[in_rf.idx()];
-                if let (Some(r), Some(r0)) = (
-                    env.calc.arc(env.lib, rec, s, load, rf),
-                    env.calc.arc(env.lib, rec, s, 0.0, rf),
-                ) {
+                let at_load = if buffered {
+                    env.calc.arc_no_tree(env.lib, rec, s, load, rf)
+                } else {
+                    env.calc.arc(env.lib, rec, s, load, rf)
+                };
+                if let (Some(r), Some(r0)) = (at_load, env.calc.arc(env.lib, rec, s, 0.0, rf)) {
                     merge_into(el, &mut delay, r.delay - r0.delay);
                     merge_into(el, &mut slew, r.slew);
                     clamped += u32::from(r.clamped) + u32::from(r0.clamped);

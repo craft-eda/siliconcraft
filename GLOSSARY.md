@@ -16,6 +16,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Bit IR | The bit-level generic representation: an XAG with complemented edges plus `bit.dff`, `bit.latch`, `bit.clock_gate`, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state. | `sc_bit::BitIr` |
 | Blockage | A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing). | `db::BlockageTable` |
 | Buffer tree | The buffers inserted between the driver of a net and its sinks, in the module segments of the net: each buffer drives one cluster of sinks or the inputs of buffers below it. | `sc_opt::BufferPlan` |
+| Buffered net | A net the buffered-net model times as if an optimal buffering had buffered it (`timing.buffered`), without building the buffers. |
 | Build census | Checked row extents and conservative element and name-byte bounds for timing source, packed-library and graph construction. It counts inputs without reserving heap bytes. | `sc_timing::build::BuildCensus` |
 | Build id | The tool version: the crate version plus the git commit and a dirty flag, or `+unknown` when the commit is not known. `cargo xtask` passes the commit and flag to the cargo builds it runs. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
@@ -181,13 +182,13 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 
 ## Domain terms
 
+| Drive class | The repeater cell whose output resistance is nearest that of a net's driver: the row of the buffered-net model its first segment is read from. |
 | Term | Definition |
 |---|---|
 | Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). |
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
 | BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
-| Capped load | The fixed load of a high-fanout net before buffering: `timing.hfn.threshold` times the capacitance of one sink, with no wire load (`timing.hfn.mode = cap`). |
 | Ceff | Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net. | `sc_timing::wire::ceff` |
 | Clock group | A list of clocks in a `set_clock_groups`. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds. |
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |

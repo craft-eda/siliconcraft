@@ -16,7 +16,7 @@
 //! stage model and the closed forms only check the characterisation on a hand model. The
 //! slew-limited spacing is the greedy rule "as far as possible under the slew constraint" of
 //! \[@hu07, p. 2016\]; the fixed input slew equal to the slew constraint is that of
-//! \[@hu07, p. 2010\] (`timing.buffered.slew = limit`). The per-sink rule decouples every subtree
+//! \[@hu07, p. 2010\] (`timing.buffered_slew = limit`). The per-sink rule decouples every subtree
 //! off a sink's path by a buffer of zero input capacitance, so a side branch adds no delay
 //! \[@alpert06, p. 1141, assumption 4, and p. 1143, eq. 8\] (`free`). Ours: the steady slew
 //! (a repeater's output slew equal to its input slew; Lin et al., DATE 2024, to verify)
@@ -146,9 +146,26 @@ pub trait BufferedModel: Send + Sync + std::fmt::Debug {
     fn net(&self, q: &BufNetIn<'_>, out: &mut BufOut<'_>) -> Option<BufNetEst>;
     /// The identity: the model kind, the variant knobs and the bits of every table number.
     fn fingerprint(&self) -> u64;
+    /// The drive class of the driver `cell` with output pin `out_pin` at `at`, read through
+    /// `m`; `None` when the driver has no delay slope in the load or the group no class. A net
+    /// whose driver has no class is not offered to the model.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    fn drive_class_of(
+        &self,
+        m: &dyn crate::StageModel,
+        group: u8,
+        cell: sc_core::id::LibCellId,
+        out_pin: u16,
+        at: Point,
+    ) -> Result<Option<u8>, sc_api::diag::Diagnostic>;
+    /// The drive class of a source without a drive (a port with no driving cell): the class of
+    /// the strongest cell. `None` when the group has no class.
+    fn ideal_drive_class(&self, group: u8) -> Option<u8>;
 }
 
-/// What the model is made of (`timing.buffered.variant`, proposed).
+/// What the model is made of (`timing.buffered_variant`, proposed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     /// The repeater chain and the branch rule.
@@ -161,7 +178,7 @@ pub enum Variant {
     ClusterTree,
 }
 
-/// The cost of a side branch on a sink's path (`timing.buffered.branch`, proposed).
+/// The cost of a side branch on a sink's path (`timing.buffered_branch`, proposed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Branch {
     /// Decoupled at zero cost \[@alpert06, p. 1141, assumption 4\].
@@ -170,7 +187,7 @@ pub enum Branch {
     Isolate,
 }
 
-/// The input slew of a repeater (`timing.buffered.slew`, proposed).
+/// The input slew of a repeater (`timing.buffered_slew`, proposed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlewRule {
     /// The steady slew at the chosen spacing (ours).
@@ -179,7 +196,7 @@ pub enum SlewRule {
     Limit,
 }
 
-/// The levels of a gain tree (`timing.buffered.depth`, proposed).
+/// The levels of a gain tree (`timing.buffered_depth`, proposed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
     /// `ceil(log_g H)` levels.

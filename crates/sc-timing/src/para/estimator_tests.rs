@@ -81,6 +81,8 @@ fn spec(at: [(i32, i32); 2], cap: f64) -> NetSpec {
             .collect(),
         sink_caps: [vec![cap], vec![cap]],
         clock_unit: false,
+        buffered_ok: false,
+        drive: 0,
     }
 }
 
@@ -314,6 +316,8 @@ fn wide_spec(n: u32, at: impl Fn(u32) -> (i32, i32)) -> NetSpec {
         pins,
         sink_caps: [vec![1.0; n as usize], vec![1.0; n as usize]],
         clock_unit: false,
+        buffered_ok: false,
+        drive: 0,
     }
 }
 

@@ -14,6 +14,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, Lit};
+use sc_buffer::buffered::{BufNetIn, BufOut, BufSink, BufWire, BufferedModel, SinkEst};
 use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
 use sc_db::Db;
 use sc_kernel::Job;
@@ -88,9 +89,9 @@ pub trait WireModel: Send + Sync {
         None
     }
 
-    /// The cap of high-fanout nets (`timing.hfn.*`) that the delay pass applies to a node's
-    /// structural load, or `None` for no cap.
-    fn hfn(&self) -> Option<HfnCap> {
+    /// The buffered-net model (`timing.buffered`) the delay pass asks for a node's structural
+    /// sinks, or `None` with the model off.
+    fn buffered(&self) -> Option<&dyn BufferedModel> {
         None
     }
 }
@@ -102,40 +103,24 @@ pub enum PlacedWire {
     Steiner,
 }
 
-/// The cap of high-fanout nets: a node with at least `threshold` structural sinks has no wire
-/// and the load [`HfnCap::load_ff`]. The timer applies the same rule to the load terminals of
-/// its nets (`sc_timing::hfn`); a test in `sc-app` pins both to the same value.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HfnCap {
-    /// The sinks from which a node is capped.
-    pub threshold: u32,
-    /// The capacitance of one sink in fF.
-    pub pin_cap_ff: f64,
-}
-
-impl HfnCap {
-    /// The load in fF of a capped node: `threshold` sinks of `pin_cap_ff` each.
-    #[must_use]
-    pub fn load_ff(&self) -> f64 {
-        f64::from(self.threshold) * self.pin_cap_ff
-    }
-}
-
-/// A wire model with the cap of high-fanout nets on top of it.
-pub struct CappedWire {
+/// A wire model with a buffered-net model on top of it.
+pub struct BufferedWire {
     inner: Box<dyn WireModel>,
-    cap: HfnCap,
+    model: std::sync::Arc<dyn BufferedModel>,
 }
 
-impl CappedWire {
-    /// `inner` with the cap `cap`.
+impl BufferedWire {
+    /// `inner` with the model `model`.
     #[must_use]
-    pub fn new(inner: Box<dyn WireModel>, cap: HfnCap) -> CappedWire {
-        CappedWire { inner, cap }
+    pub fn new(
+        inner: Box<dyn WireModel>,
+        model: std::sync::Arc<dyn BufferedModel>,
+    ) -> BufferedWire {
+        BufferedWire { inner, model }
     }
 }
 
-impl WireModel for CappedWire {
+impl WireModel for BufferedWire {
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -148,9 +133,46 @@ impl WireModel for CappedWire {
         self.inner.placed()
     }
 
-    fn hfn(&self) -> Option<HfnCap> {
-        Some(self.cap)
+    fn buffered(&self) -> Option<&dyn BufferedModel> {
+        Some(&*self.model)
     }
+}
+
+/// The model's load and worst hop of a node with `sinks` structural sinks of `pin_cap_ff` fF in
+/// all, or `None` when the model does not select it. There are no places (`BufWire::None`, only
+/// the gain depth) and no cell yet: the driver class is that of a source without a drive, and the
+/// hop is the tangent's intercept, since the pass has no driver slew. The larger edge of each.
+#[must_use]
+pub fn buffered_load(model: &dyn BufferedModel, sinks: u32, pin_cap_ff: f64) -> Option<(f64, f64)> {
+    let n = sinks as usize;
+    let drive = model.ideal_drive_class(0)?;
+    let cap = pin_cap_ff / f64::from(sinks.max(1));
+    let terms = vec![
+        BufSink {
+            at: None,
+            cap_ff: [cap; 2],
+        };
+        n
+    ];
+    let q = BufNetIn {
+        group: 0,
+        drive,
+        driver_at: None,
+        sinks: &terms,
+        wire: BufWire::None,
+    };
+    let (mut rise, mut fall) = (vec![SinkEst::default(); n], vec![SinkEst::default(); n]);
+    let mut area = Vec::new();
+    let mut out = BufOut {
+        sink: [&mut rise, &mut fall],
+        area_at: &mut area,
+    };
+    let e = model.net(&q, &mut out)?;
+    let hop = rise
+        .iter()
+        .chain(&fall)
+        .fold(0.0_f64, |m, s| m.max(f64::from(s.delay0_ps)));
+    Some((e.driver_load_ff[0].max(e.driver_load_ff[1]), hop))
 }
 
 /// The wire model `none`: no wire on any net, the pin capacitances plus `set_load`.
@@ -369,15 +391,10 @@ mod tests {
             pin_cap_ff: 1.0,
         };
         assert_eq!(trial.net(&shape), None);
-        // The cap of high-fanout nets keeps the source.
-        let capped = CappedWire::new(
-            trial,
-            HfnCap {
-                threshold: 10,
-                pin_cap_ff: 1.0,
-            },
-        );
-        assert_eq!(capped.placed(), Some(PlacedWire::Steiner));
+        // The model on top keeps the source.
+        let on = BufferedWire::new(trial, std::sync::Arc::new(FromSinks(10)));
+        assert_eq!(on.placed(), Some(PlacedWire::Steiner));
+        assert!(on.buffered().is_some());
         assert!(wire_model("wlm").is_none());
     }
 
@@ -416,5 +433,59 @@ mod tests {
         let t = LitNets { modules: vec![m] };
         assert!(t.module(BModuleId::new(1)).is_some());
         assert!(t.module(BModuleId::new(0)).is_none());
+    }
+}
+
+#[cfg(test)]
+pub(crate) use mock::FromSinks;
+
+#[cfg(test)]
+mod mock {
+    use super::{BufNetIn, BufOut, BufferedModel, SinkEst};
+    use sc_buffer::buffered::BufNetEst;
+
+    /// A model that selects a node of at least this many sinks: load 6 fF by edge, hop 2 ps at
+    /// each sink.
+    #[derive(Debug)]
+    pub(crate) struct FromSinks(pub(crate) usize);
+
+    impl BufferedModel for FromSinks {
+        fn net(&self, q: &BufNetIn<'_>, out: &mut BufOut<'_>) -> Option<BufNetEst> {
+            if q.sinks.len() < self.0 {
+                return None;
+            }
+            let hop = SinkEst {
+                delay0_ps: 2.0,
+                per_slew: 0.0,
+                slew_ps: 1.0,
+                per_um: 0.0,
+            };
+            out.sink[0].fill(hop);
+            out.sink[1].fill(hop);
+            Some(BufNetEst {
+                driver_load_ff: [6.0, 5.0],
+                buffers: 1,
+                area_um2: 1.0,
+            })
+        }
+
+        fn fingerprint(&self) -> u64 {
+            self.0 as u64
+        }
+
+        fn drive_class_of(
+            &self,
+            _: &dyn sc_buffer::StageModel,
+            _: u8,
+            _: sc_core::id::LibCellId,
+            _: u16,
+            _: sc_core::geom::Point,
+        ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+            Ok(Some(0))
+        }
+
+        fn ideal_drive_class(&self, _: u8) -> Option<u8> {
+            Some(0)
+        }
     }
 }

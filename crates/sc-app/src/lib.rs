@@ -37,6 +37,8 @@ pub mod session;
 pub mod sink;
 pub mod store;
 pub(crate) mod synth;
+#[doc(hidden)]
+pub use timing::buffered::of_knobs as buffered_model;
 pub(crate) mod timing;
 pub mod trace;
 

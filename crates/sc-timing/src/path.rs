@@ -424,6 +424,7 @@ impl Timer {
             tags: &self.tags,
             vals: &self.vals,
             out_delays: &self.out_delays,
+            hold_off: self.buffered.is_some(),
         }
     }
 
@@ -601,16 +602,7 @@ impl Timer {
 
     /// The load on the net `n` for analysis kind `el` and edge `rf` at the driver, in fF.
     fn net_cap(&self, n: usize, el: El, rf: Rf) -> f64 {
-        let l = &self.loads[n];
-        // A constant net has no wire model: the pin and port load.
-        if let Some(w) = &self.wire
-            && !l.capped
-            && !self.graph.nets.tie[n]
-        {
-            w.nets[n].as_ref().map_or(0.0, |nw| nw.pi[rf.idx()].total())
-        } else {
-            l.pin[rf.idx()] + l.port[el.idx()]
-        }
+        self.net_hop(n).load(&self.loads[n], el, rf)
     }
 
     /// The name of clock `c` for reports: [`UNCLOCKED_NAME`] for a path or check with no clock.

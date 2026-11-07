@@ -484,6 +484,7 @@ impl Timer {
                 }
             })
             .collect();
+        self.bufnets.renumber(&from);
         if let Some(w) = &mut self.wire {
             w.nets = from
                 .iter()
@@ -656,6 +657,9 @@ impl Timer {
             g.nets.tie.resize(count, false);
             g.nets.val.resize(count, false);
             self.loads.resize(count, NetLoad::default());
+            if self.buffered.is_some() {
+                self.bufnets.resize(count);
+            }
             if let Some(w) = &mut self.wire
                 && !edit.dissolved.is_empty()
             {
@@ -677,6 +681,7 @@ impl Timer {
             g.nets.val[ji] = false;
             g.nets.sinks.set(ji, Vec::new());
             self.loads[ji] = NetLoad::default();
+            self.bufnets.clear_net(ji);
             if let Some(w) = &mut self.wire {
                 w.nets[ji] = None;
             }

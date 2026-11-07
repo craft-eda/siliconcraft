@@ -64,9 +64,55 @@ pub struct NetLoad {
     /// The sum of the loads of the output ports on the net, by analysis kind: early takes the
     /// minimum load, late the maximum.
     pub port: [f64; 2],
-    /// Whether the net is capped by `timing.hfn.mode = cap`: `pin` is then the capped load,
-    /// `port` is 0, and the net has no wire load.
-    pub capped: bool,
+}
+
+/// How the driver and the sinks of a net read it: the one answer to "what does this net cost",
+/// so every reader of a load or a net hop agrees ([`Env::net_hop`]).
+#[derive(Clone, Copy, Debug)]
+pub enum NetHop<'a> {
+    /// A row of the buffered-net model: the driver sees its lumped load (no effective
+    /// capacitance), each sink `delay0 + per_slew * driver slew` and the slew of the row, no
+    /// fallback.
+    Buffered(crate::para::BufRef<'a>),
+    /// Under a wire context, a net without a row: the pi model, effective capacitance and
+    /// Elmore delays of its model, or, for a net without one (ideal, unwired), 0 fF and no
+    /// wire delay.
+    Wire(Option<&'a wire::NetWire>),
+    /// No wire context, or a constant net: the pin and port load (`NetLoad`), no wire delay.
+    Lumped,
+}
+
+impl NetHop<'_> {
+    /// The total load the driver of this net sees for analysis kind `el` and edge `rf` at the
+    /// sinks, in fF; `l` is the pin and port load of the net.
+    #[must_use]
+    pub fn load(&self, l: &NetLoad, el: crate::types::El, rf: crate::types::Rf) -> f64 {
+        match self {
+            NetHop::Buffered(b) => b.load_ff(rf),
+            NetHop::Wire(w) => w.map_or(0.0, |nw| nw.pi[rf.idx()].total()),
+            NetHop::Lumped => l.pin[rf.idx()] + l.port[el.idx()],
+        }
+    }
+}
+
+/// How net `n` is read, in the order of the rule: a row, else a wire context with the exception
+/// of a constant net, else lumped. The one place that reads the wire models and the table.
+#[inline]
+#[must_use]
+pub(crate) fn hop_of<'a>(
+    bufnets: &'a crate::para::BufTable,
+    wire: Option<&'a wire::WireModel>,
+    tie: &[bool],
+    n: usize,
+) -> NetHop<'a> {
+    if let Some(b) = bufnets.get(n) {
+        return NetHop::Buffered(b);
+    }
+    match wire {
+        // A constant net has no wire model: its driver sees the pin and port load.
+        Some(w) if !tie[n] => NetHop::Wire(w.nets[n].as_deref()),
+        _ => NetHop::Lumped,
+    }
 }
 
 /// What both passes read. Everything is shared and read-only.
@@ -90,8 +136,11 @@ pub struct Env<'a> {
     pub loads: &'a [NetLoad],
     /// The net each vertex drives, or `graph::NONE`.
     pub drives: &'a [u32],
-    /// The wire model of `timing.wire = steiner`, if on.
+    /// The wire model of `timing.wire = steiner`, if on. Read through [`Env::net_hop`] only.
     pub wire: Option<&'a wire::WireModel>,
+    /// The rows of the buffered-net model; empty with the model off. Read through
+    /// [`Env::net_hop`] only.
+    pub bufnets: &'a crate::para::BufTable,
     /// `timing.net_model = ceff`.
     pub ceff: bool,
     /// `timing.ceff_iterations`.
@@ -108,6 +157,13 @@ pub struct Env<'a> {
 }
 
 impl Env<'_> {
+    /// How net `n` is read. Every reader of a load or a net hop goes through here.
+    #[inline]
+    #[must_use]
+    pub fn net_hop(&self, n: usize) -> NetHop<'_> {
+        hop_of(self.bufnets, self.wire, &self.graph.nets.tie, n)
+    }
+
     /// The clock side: constraints, network and propagated values.
     #[must_use]
     pub fn clocks(&self) -> clock::ClockView<'_> {

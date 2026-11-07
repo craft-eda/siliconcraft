@@ -33,6 +33,31 @@ sc_api::knobs! {
         /// many, with no early exit. Proposed; measured against a converged solve, see the
         /// design page.
         ceff_iterations: i64 = 8, range(1, 100), proposed, experimental, semantic;
+        /// Whether the timer times nets as an optimal buffering would leave them: `on` selects,
+        /// through the buffered-net model, the nets an optimal buffering would buffer and gives
+        /// them the delay and load of the model; hold is then not timed. Read where the timer is
+        /// built (`sc-app`); the design-rule check and `opt.buffer` always build with it off.
+        /// `off` until the model has been measured on a flow.
+        buffered: String = "off", one_of("off", "on"), proposed, experimental, semantic;
+        /// How the wire of a selected net reaches the buffered-net model: `tree` its Steiner
+        /// tree, `bound` the strip bound of the bounding box of its pins (one pass over the pins,
+        /// no tree), for frequent weight updates. Proposed until the harness has decided.
+        buffered_wire: String = "tree", one_of("tree", "bound"), proposed, experimental, semantic;
+        /// What the buffered-net model is made of: the repeater chain with the side-branch rule,
+        /// with the gain depth, with both, or the levels of the clustering of `opt.buffer`, each
+        /// timed with the chain. Proposed until the harness has decided.
+        buffered_variant: String = "chain_branch", one_of("chain_branch", "chain_gain", "all", "cluster_tree"), proposed, experimental, semantic;
+        /// The cost of a side branch on the path of a sink: `free` decouples it at no cost,
+        /// `isolate` adds one isolation term per side branch. Proposed until the harness has
+        /// decided.
+        buffered_branch: String = "free", one_of("free", "isolate"), proposed, experimental, semantic;
+        /// The input slew of a repeater of the model: `steady` the slew at which a repeater
+        /// repeats itself at its spacing, `limit` its transition limit. Proposed until the harness
+        /// has decided.
+        buffered_slew: String = "steady", one_of("steady", "limit"), proposed, experimental, semantic;
+        /// The levels of a gain tree of the model: `ceil` whole levels, `continuous` without the
+        /// jumps at the powers of the gain. Proposed until the harness has decided.
+        buffered_depth: String = "ceil", one_of("ceil", "continuous"), proposed, experimental, semantic;
         /// The wire model: `none` has no wire, `steiner` builds Steiner trees with unit RC and
         /// needs a placed design.
         wire: String = "none", one_of("none", "steiner"), proposed, experimental, semantic;
@@ -101,22 +126,9 @@ sc_api::knobs! {
     /// Knobs of the timing of high-fanout nets before buffering.
     pub struct HfnKnobs in "timing.hfn" {
         /// The number of load terminals (sink pins and output ports) from which a net is a
-        /// high-fanout net. In mode `cap` such a net has no wire load and a load of
-        /// `threshold` times `timing.hfn.pin_cap`. One value for the timer, the mapper and
-        /// the buffering of high-fanout nets. The value is the owner's choice, not a
-        /// measurement.
+        /// high-fanout net: `opt.buffer` builds a tree for it and its estimator gives it the
+        /// strip bound of its wire. The value is the owner's choice, not a measurement.
         threshold: i64 = 1000, range(2, i64::MAX), proposed, experimental, semantic;
-        /// The input capacitance in fF that one sink of a capped net puts on it. 0 takes the
-        /// input capacitance of the smallest buffer of the library set (the buffer of gain
-        /// mode; note `TIM0310` names it and the value). A placeholder until experiment X-HFN1
-        /// measures the value.
-        pin_cap: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
-        /// How a high-fanout net is timed: `cap` gives it zero wire load and the capped load,
-        /// `off` times it as any other net. `effort` (the delay of an ideal buffer tree of
-        /// its fanout) is refused (`TIM0311`) until X-HFN1 has measured it. Clock nets and
-        /// ideal nets are never capped. `timing.write_spef` and the correlation against the
-        /// reference timer run with `off`.
-        mode: String = "off", one_of("cap", "effort", "off"), proposed, experimental, semantic;
     }
 }
 

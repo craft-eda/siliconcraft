@@ -738,32 +738,71 @@ fn cut_points_cross_module_ports_and_instances() {
     assert_eq!(bits(&top.load), bits(&[1.0]));
 }
 
-/// The timer and the delay pass of the mapper apply one capped load: the knobs resolve to the
-/// same threshold and capacitance on both sides, and the loads agree at the threshold.
+/// The timer and the delay pass of the mapper read one model on the same net shape: a node with
+/// the sinks and capacitance of a net takes the load and hop of the same call.
 #[test]
-fn the_timer_and_the_mapper_cap_to_the_same_load() {
-    use sc_synth::timing::HfnCap;
-    use sc_timing::HfnKnobs;
-    use sc_timing::hfn::{Hfn, capped_load};
-    let libs = libs();
-    for (threshold, pin_cap) in [(2_i64, 0.5), (1000, 1.25), (7, 3.0)] {
-        let k = HfnKnobs {
-            threshold,
-            pin_cap,
-            mode: "cap".to_owned(),
-        };
-        let (h, _) = Hfn::from_knobs(&k, &libs).unwrap();
-        let h = h.unwrap();
-        let cap = HfnCap {
-            threshold: h.threshold,
-            pin_cap_ff: h.pin_cap_ff,
-        };
-        let t = u32::try_from(threshold).unwrap();
-        assert_eq!(cap.load_ff().to_bits(), h.load().to_bits());
-        assert_eq!(cap.load_ff().to_bits(), capped_load(t, pin_cap).to_bits());
-        assert_eq!(cap.threshold, t);
+fn the_timer_and_the_mapper_read_one_model() {
+    use sc_buffer::buffered::{BufNetEst, BufNetIn, BufOut, BufferedModel, SinkEst};
+    #[derive(Debug)]
+    struct Fixed;
+    impl BufferedModel for Fixed {
+        fn net(&self, q: &BufNetIn<'_>, out: &mut BufOut<'_>) -> Option<BufNetEst> {
+            let cap: f64 = q.sinks.iter().map(|s| s.cap_ff[0]).sum();
+            for e in &mut out.sink {
+                e.fill(SinkEst {
+                    #[allow(clippy::cast_possible_truncation, reason = "a small test value")]
+                    delay0_ps: cap as f32,
+                    per_slew: 0.0,
+                    slew_ps: 1.0,
+                    per_um: 0.0,
+                });
+            }
+            Some(BufNetEst {
+                driver_load_ff: [cap, cap],
+                buffers: 1,
+                area_um2: 1.0,
+            })
+        }
+        fn fingerprint(&self) -> u64 {
+            1
+        }
+        fn drive_class_of(
+            &self,
+            _: &dyn sc_buffer::StageModel,
+            _: u8,
+            _: sc_core::id::LibCellId,
+            _: u16,
+            _: sc_core::geom::Point,
+        ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+            Ok(Some(0))
+        }
+        fn ideal_drive_class(&self, _: u8) -> Option<u8> {
+            Some(0)
+        }
     }
-    // Mode off is no cap on either side.
-    let (h, _) = Hfn::from_knobs(&HfnKnobs::default(), &libs).unwrap();
-    assert!(h.is_none());
+    // Three sinks of 2 fF on both sides.
+    let (load, hop) = sc_synth::timing::buffered_load(&Fixed, 3, 6.0).unwrap();
+    let sinks = [sc_buffer::buffered::BufSink {
+        at: None,
+        cap_ff: [2.0; 2],
+    }; 3];
+    let (mut r, mut f) = ([SinkEst::default(); 3], [SinkEst::default(); 3]);
+    let mut area = Vec::new();
+    let e = Fixed
+        .net(
+            &BufNetIn {
+                group: 0,
+                drive: 0,
+                driver_at: None,
+                sinks: &sinks,
+                wire: sc_buffer::buffered::BufWire::None,
+            },
+            &mut BufOut {
+                sink: [&mut r, &mut f],
+                area_at: &mut area,
+            },
+        )
+        .unwrap();
+    assert_eq!(load.to_bits(), e.driver_load_ff[0].to_bits());
+    assert_eq!(hop.to_bits(), f64::from(r[0].delay0_ps).to_bits());
 }

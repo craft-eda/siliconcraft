@@ -18,13 +18,12 @@ use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0005, SYN0412, SYN0506, SYN0507};
-use sc_synth::timing::{CappedWire, HfnCap, wire_model};
+use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
     CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MAP_RECORD, MapKnobs,
     MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs,
     TimingProvider, WireModel, check_netlist_with, map_design_timed,
 };
-use sc_timing::HfnKnobs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -142,7 +141,6 @@ fn delay_inputs(
         ));
     };
     let pk = ProviderKnobs::from_values(&ctx.env.knobs)?;
-    let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
     #[allow(
         clippy::expect_used,
         reason = "the knob registry keeps synth.provider.delay and .wire to their values"
@@ -152,16 +150,11 @@ fn delay_inputs(
         wire_model(&pk.wire).expect("a wire model of the knob"),
         wire_model(&pk.wire).expect("a wire model of the knob"),
     );
-    // The same cap in the structural load of the delay pass as in the timer (`TIM0310` is
-    // raised once, by the timer of the provider).
-    if let (Some(h), _) = sc_timing::hfn::Hfn::from_knobs(&hk, libs)? {
-        wire_map = Box::new(CappedWire::new(
-            wire_map,
-            HfnCap {
-                threshold: h.threshold,
-                pin_cap_ff: h.pin_cap_ff,
-            },
-        ));
+    // The same model in the structural load of the delay pass as in the timer of the provider.
+    let tk = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
+    if let Some((b, _)) = crate::timing::buffered::of_knobs(&ctx.env, libs, &tk, &wk)? {
+        wire_map = Box::new(BufferedWire::new(wire_map, b.model));
     }
     let nets = stored.lit_nets();
     let modules: Vec<BModuleId> = bit
@@ -428,6 +421,7 @@ impl Command<Ctx> for MapCmd {
                 "hier",
                 "check",
                 "sat",
+                "opt",
                 "timing",
                 "wire",
                 "place.global",

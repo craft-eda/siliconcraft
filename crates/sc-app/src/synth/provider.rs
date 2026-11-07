@@ -52,7 +52,7 @@ use sc_synth::{
 use sc_timing::graph::NONE;
 use sc_timing::prop::tags::ExcState;
 use sc_timing::source::SrcPin;
-use sc_timing::{El, HfnKnobs, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+use sc_timing::{Buffered, El, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
 /// The settings of the provider besides the knobs of the timer. The target gain of the delay
 /// mode `gain` is the timer knob `timing.gain_target`.
@@ -194,7 +194,15 @@ pub(super) fn build_provider(
 ) -> Result<NetlistTiming, Diagnostic> {
     let tk = TimingKnobs::from_values(&env.knobs)?;
     let wk = WireKnobs::from_values(&env.knobs)?;
-    let hk = HfnKnobs::from_values(&env.knobs)?;
+    let model = match snap.design.libs.as_deref() {
+        Some(libs) => crate::timing::buffered::of_knobs(env, libs, &tk, &wk)?,
+        None => None,
+    };
+    if let Some((_, notes)) = &model {
+        for n in notes {
+            env.emit(n.clone());
+        }
+    }
     let trial = if wire.placed().is_some() {
         let k = WireTrialKnobs::from_values(&env.knobs)?;
         let t = trial_placement(snap, &k, env)?;
@@ -209,7 +217,7 @@ pub(super) fn build_provider(
         snap,
         &tk,
         &wk,
-        &hk,
+        model.as_ref().map(|m| &m.0),
         ProviderOpts { delay },
         wire,
         nets,
@@ -241,7 +249,7 @@ struct Trial {
     extended: usize,
     knobs: TimingKnobs,
     wire_knobs: WireKnobs,
-    hfn: HfnKnobs,
+    buffered: Option<Buffered>,
 }
 
 /// The sums of positions of the neighbours of a new instance.
@@ -450,46 +458,16 @@ impl NetlistTiming {
         nets: LitNets,
         job: &Job,
     ) -> Result<NetlistTiming, Diagnostic> {
-        NetlistTiming::new_hfn(
-            snap,
-            knobs,
-            wire_knobs,
-            &HfnKnobs::default(),
-            opts,
-            wire,
-            nets,
-            job,
-        )
+        NetlistTiming::new_placed(snap, knobs, wire_knobs, None, opts, wire, nets, None, job)
     }
 
-    /// As [`NetlistTiming::new`], with the high-fanout knobs `hfn` for the timer.
-    ///
-    /// # Errors
-    /// As [`NetlistTiming::new`]; `TIM0311` for `timing.hfn.mode = effort`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the knob sets of one timer build"
-    )]
-    pub fn new_hfn(
-        snap: &Snapshot,
-        knobs: &TimingKnobs,
-        wire_knobs: &WireKnobs,
-        hfn: &HfnKnobs,
-        opts: ProviderOpts,
-        wire: Box<dyn WireModel>,
-        nets: LitNets,
-        job: &Job,
-    ) -> Result<NetlistTiming, Diagnostic> {
-        NetlistTiming::new_placed(snap, knobs, wire_knobs, hfn, opts, wire, nets, None, job)
-    }
-
-    /// As [`NetlistTiming::new_hfn`], with the trial placement `trial` (the overlay and the
-    /// share of new instances from which it is out of date, `synth.wire.refresh_share`) for a
+    /// As [`NetlistTiming::new`], with the buffered-net model `buffered` and the trial placement
+    /// `trial` (the overlay and the share of new instances from which it is out of date, `synth.wire.refresh_share`) for a
     /// placed wire model: the timer times the nets on the Steiner trees of the overlay's
     /// positions. A lumped model ignores `trial`.
     ///
     /// # Errors
-    /// As [`NetlistTiming::new_hfn`]; `SYN0705` for a placed wire model and no trial; `TIM0411`
+    /// As [`NetlistTiming::new`]; `SYN0705` for a placed wire model and no trial; `TIM0411`
     /// for an overlay of another generation of the design.
     #[allow(
         clippy::too_many_arguments,
@@ -499,7 +477,7 @@ impl NetlistTiming {
         snap: &Snapshot,
         knobs: &TimingKnobs,
         wire_knobs: &WireKnobs,
-        hfn: &HfnKnobs,
+        buffered: Option<&Buffered>,
         opts: ProviderOpts,
         wire: Box<dyn WireModel>,
         nets: LitNets,
@@ -525,7 +503,7 @@ impl NetlistTiming {
                 extended: 0,
                 knobs: k.clone(),
                 wire_knobs: wire_knobs.clone(),
-                hfn: hfn.clone(),
+                buffered: buffered.cloned(),
             });
         let (mut timer, mut notes) = match &trial {
             Some(t) => Timer::new_placed(
@@ -534,10 +512,10 @@ impl NetlistTiming {
                 &mut sc_timing::Estimator::new(),
                 &k,
                 wire_knobs,
-                hfn,
+                buffered,
                 job,
             )?,
-            None => Timer::new_hfn(snap, &k, wire_knobs, hfn, job)?,
+            None => Timer::new_buffered(snap, &k, wire_knobs, buffered, job)?,
         };
         timer.update_full(job)?;
         notes.extend(timer.notes()?.iter().cloned());
@@ -748,7 +726,7 @@ impl TimingProvider for NetlistTiming {
             partial += u64::from(mixed);
             outputs.push(lit);
             required.push(req);
-            load.push(self.timer.net_sinks_load_ff(f, &outside));
+            load.push(self.timer.sinks_load_ff(&outside));
         }
         if partial > 0 && self.noted.insert(e.module.raw()) {
             self.notes.push(Diagnostic::new(
@@ -865,7 +843,7 @@ impl TimingProvider for NetlistTiming {
                 &mut sc_timing::Estimator::new(),
                 &tr.knobs,
                 &tr.wire_knobs,
-                &tr.hfn,
+                tr.buffered.as_ref(),
                 job,
             )?;
             timer.update_full(job)?;
@@ -982,7 +960,7 @@ impl NetlistTiming {
                 req = req.min(self.required(v)?.0);
             }
             required.push(req);
-            load.push(self.timer.net_sinks_load_ff(f, &sinks));
+            load.push(self.timer.sinks_load_ff(&sinks));
         }
         Ok(Bounds {
             scenarios: 1,

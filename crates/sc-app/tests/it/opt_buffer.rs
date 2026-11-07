@@ -808,3 +808,85 @@ fn ports_with_nothing_behind_them_are_not_punched() {
     assert!(cs.contains(&"OPT0024".to_owned()), "{cs:?}");
     assert!(!cs.contains(&"OPT0032".to_owned()), "{cs:?}");
 }
+
+/// `opt.buffer` never reads the buffered-net model: the netlist, the checkpoint and the output are
+/// equal with `timing.buffered` on and off.
+#[test]
+fn opt_buffer_is_equal_with_the_buffered_model_on_and_off() {
+    let run = |on: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = setup(dir.path(), &upward(2500), 1000);
+        if on {
+            c.env
+                .knobs
+                .insert("timing.buffered".to_owned(), KnobValue::Str("on".into()));
+        }
+        let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+        let v = dir.path().join("out.v");
+        call(
+            &reg,
+            &mut c,
+            "io.write_verilog",
+            json!({"out": v.display().to_string(), "hierarchy": "stored"}),
+        )
+        .unwrap();
+        (out, std::fs::read_to_string(&v).unwrap())
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// With the model on, `timing.report` gives its note and the hold warning, every hold check counts
+/// as not timed, and the step hash covers the knobs the model is characterised under.
+#[test]
+fn timing_report_with_the_model_gives_its_note_and_counts_hold_as_not_timed() {
+    let dir = tempfile::tempdir().unwrap();
+    let verilog = format!(
+        "module top (input clk, input a, output q);\n  wire w;\n  {BUF} d (.A(a), .X(w));\n  \
+         sky130_fd_sc_hd__dfxtp_1 f (.CLK(clk), .D(w), .Q(q));\nendmodule\n"
+    );
+    let (reg, mut c) = setup(dir.path(), &verilog, 1000);
+    let set = |c: &mut Ctx, k: &str, v: KnobValue| {
+        c.env.knobs.insert(k.to_owned(), v);
+    };
+    set(&mut c, "timing.buffered", KnobValue::Str("on".into()));
+    set(
+        &mut c,
+        "opt.buffers",
+        KnobValue::List(vec![
+            "sky130_fd_sc_hd__buf_1".into(),
+            "sky130_fd_sc_hd__buf_4".into(),
+        ]),
+    );
+    set(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.01));
+    set(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.2));
+    let _ = emitted(&mut c);
+    let out = call(
+        &reg,
+        &mut c,
+        "timing.report",
+        json!({
+            "out_dir": dir.path().display().to_string(),
+            "paths": 0, "paths_per_endpoint": 1, "digits": 3, "fanout": false, "cap": false, "nets": false,
+            "summary": true, "paths_txt": false, "paths_json": false, "points": false, "endpoint_slacks": "none",
+            "slack_bins": [0.0],
+        }),
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    let (d, metrics) = c.env.events.take_sorted();
+    let code = |k: &str| d.iter().any(|x| x.2.code().as_str() == k);
+    assert!(
+        code("TIM0421") && code("TIM0516") && !code("TIM0503"),
+        "{d:?}"
+    );
+    let endpoints = out["endpoints"].as_f64().unwrap();
+    assert!(endpoints > 0.0, "{out}");
+    let not_timed = metrics
+        .iter()
+        .find(|m| m.name == "timing.not_timed.hold")
+        .map(|m| m.value);
+    assert_eq!(not_timed, Some(endpoints));
+    let m = reg.command("timing.report").unwrap().meta();
+    for ns in ["opt", "map", "synth", "wire", "timing"] {
+        assert!(m.knobs.contains(&ns), "{ns}");
+    }
+}

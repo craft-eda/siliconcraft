@@ -302,11 +302,21 @@ pub const VIEW_UNAVAILABLE: Code = Code::error("APP1212");
 pub const VIEW_INTERNAL: Code = Code::error("APP1013");
 /// The view service selected omitted application policy values.
 pub const VIEW_DEFAULTS: Code = Code::note("APP1020");
+/// A repeater cell left out of the buffered-net model.
+pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
 /// A flow-only option was supplied to a view service command.
 pub const VIEW_OPTION: Code = Code::error("APP1021");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: BUFFERED_CELL_DROPPED,
+        summary: "repeater cell left out of the buffered-net model",
+        explanation: "The characterisation of the buffered-net model (`timing.buffered = on`) left \
+                      a cell of `opt.buffers` out: its steady slew and spacing did not settle, it \
+                      has no arc, it meets no limit, or nothing bounds its spacing. The message \
+                      names the cell and the reason. Severity: note.",
+    },
     CodeInfo {
         code: ACTION_NOTHING_TO_UNDO,
         summary: "No accepted command can be undone.",
