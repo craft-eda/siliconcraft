@@ -396,6 +396,9 @@ pub(crate) struct Options {
     pub stop_after: Option<String>,
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
     pub keep_steps: Vec<String>,
+    /// The clock period in ps of every variant (`--period-ps`), instead of the one of the
+    /// manifest: a measurement, refused with `--record`.
+    pub period_ps: Option<u64>,
 }
 
 /// One step of one run of one variant.
@@ -654,6 +657,12 @@ pub(crate) struct Row {
     pub loadavg_end: String,
     /// The folder of the logs, relative to the workspace root (under the ignored `out/`).
     pub log_dir: String,
+    /// The clock period in ps the run used (the constraint file of the flow) and where it comes
+    /// from. Absent: the variant has no period, or the file is from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_period_ps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_source: Option<String>,
 }
 
 /// One sweep of the pnr flow over the corpus.
@@ -1176,7 +1185,10 @@ struct Prepared {
 }
 
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
-fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
+///
+/// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
+/// from the file of the package (`Period::in_sdc`).
+fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepared> {
     let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
     let dir = env.pkg.join(family).join("variants").join(name);
     let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
@@ -1190,7 +1202,11 @@ fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
     // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads the copy of the
     // constraint file with the reference driving cell and load and the units of the kit.
-    let text = timing::with_kit_units(&read(&sdc)?, &env.stage_c_kit.sdc_units(env.o.kit))?;
+    let text = timing::kit_sdc(
+        &read(&sdc)?,
+        &env.stage_c_kit.sdc_units(env.o.kit),
+        sdc_period_ps,
+    )?;
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;
     let mut fp = FloorplanRecord::new(
@@ -1665,7 +1681,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    let prepared = match prepare(env, v) {
+    let period = v.period_ps(env.o.kit, env.o.period_ps);
+    let prepared = match &period {
+        Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    let period = period.ok().flatten();
+    let prepared = match prepared {
         Err(e) => {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
             let (step, status, first_error, error_code) = fail;
@@ -1700,6 +1722,8 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     .unwrap_or(&work)
                     .to_string_lossy()
                     .into_owned(),
+                clock_period_ps: period.as_ref().map(|p| p.ps),
+                period_source: period.map(|p| p.source),
             };
         }
         Ok(p) => p,
@@ -1796,6 +1820,8 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             .unwrap_or(&work)
             .to_string_lossy()
             .into_owned(),
+        clock_period_ps: period.as_ref().map(|p| p.ps),
+        period_source: period.map(|p| p.source),
     }
 }
 
@@ -1887,6 +1913,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
+    if o.record && o.period_ps.is_some() {
+        bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
     }
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
@@ -2993,6 +3022,8 @@ mod tests {
             cells,
             period: "1.0 ns".into(),
             asap7_period_ps: None,
+            sky130_period_ps: Some(8000),
+            sky130_period_source: Some("v0: test".into()),
             technologies: vec!["asap7".into()],
             slang_args: vec![],
             macros: macros.iter().map(|m| (*m).to_owned()).collect(),
@@ -3061,6 +3092,7 @@ mod tests {
             extra_sets: Vec::new(),
             stop_after: None,
             keep_steps: Vec::new(),
+            period_ps: None,
         };
         let mut o = base();
         o.extra_sets = vec!["run.threads=4".into()];
@@ -3077,6 +3109,128 @@ mod tests {
             e.to_string(),
             "--record does not take --set: a recorded run uses the default knobs"
         );
+    }
+
+    #[test]
+    fn record_with_a_period_override_is_refused() {
+        let mut o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 1,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: true,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            stop_after: None,
+            keep_steps: Vec::new(),
+            period_ps: Some(9000),
+        };
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--record does not take --period-ps: a recorded run uses the period of the manifest"
+        );
+        o.record = false;
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert!(!e.to_string().contains("--period-ps"), "{e}");
+    }
+
+    #[test]
+    fn the_flow_sdc_of_a_sky130_variant_has_its_period_and_the_ratios_of_its_clocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        let dir = pkg.join("a/variants/p");
+        std::fs::create_dir_all(dir.join("asap7")).unwrap();
+        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
+        std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
+        std::fs::write(
+            dir.join("asap7/default.sdc"),
+            "set clk_period 500\ncreate_clock -name m -period $clk_period a\n\
+             create_clock -name slow -period 8000 b\n",
+        )
+        .unwrap();
+        let logs = tmp.path().join("logs");
+        let kit = StageCKit {
+            buffers: vec![],
+            site: String::new(),
+            io_layers: crate::pulp::kit::IoLayers::default(),
+            wire: crate::place_eval::WireRc::default(),
+            tap: None,
+            reference: None,
+        };
+        let tap = TapKit {
+            master: "t".into(),
+            distance_um: 1.0,
+            endcap_master: None,
+        };
+        let areas = BTreeMap::new();
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 1,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            stop_after: None,
+            keep_steps: Vec::new(),
+            period_ps: None,
+        };
+        let env = Env {
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/sc"),
+            sclibs: &[],
+            pkg: &pkg,
+            logs: &logs,
+            dont_use: &[],
+            stage_c_kit: &kit,
+            tracks: &[],
+            tap: &tap,
+            cts: None,
+            route: None,
+            pdn: None,
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+            timer_knobs: "",
+        };
+        let mut v = crate::pulp::manifest::Variant {
+            id: "a.p".into(),
+            design: "D".into(),
+            description: "d".into(),
+            top: "t".into(),
+            size: "20k".into(),
+            cells: 20_000,
+            period: "1.0 ns".into(),
+            asap7_period_ps: Some(500),
+            sky130_period_ps: None,
+            sky130_period_source: None,
+            technologies: vec![],
+            slang_args: vec![],
+            macros: vec![],
+            targets: vec!["pnr".into()],
+        };
+        // The later steps of the preparation may fail in this stub environment; the constraint
+        // copy is written before them.
+        let _ = prepare(&env, &v, Some(8000));
+        let text = std::fs::read_to_string(logs.join("a.p").join(KEPT_SDC)).unwrap();
+        assert!(text.contains("set clk_period 8\n"), "{text}");
+        assert!(text.contains("-name slow -period 128 b"), "{text}");
+        // A variant without a period never reaches the copy.
+        v.sky130_period_ps = None;
+        let e = v.period_ps(Kit::Sky130, None).unwrap_err();
+        assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
     }
 
     fn step(name: &str, status: Status) -> StepRow {
@@ -3132,6 +3286,8 @@ mod tests {
                 hpwl_after_cts_dbu: Some(124_000.0),
                 cts: Some(cts_row(REPORT).unwrap()),
                 outputs: BTreeMap::new(),
+                clock_period_ps: Some(8000),
+                period_source: Some("v0: test".into()),
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 runs: vec![
                     ThreadRun {
@@ -3508,6 +3664,7 @@ mod tests {
             extra_sets: Vec::new(),
             stop_after: None,
             keep_steps: Vec::new(),
+            period_ps: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");

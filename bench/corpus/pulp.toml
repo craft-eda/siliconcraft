@@ -3,7 +3,8 @@
 # `cells` and `period` are the estimates of the package README. `targets`: elaborate
 # (a file list), synth (a Yosys script for a technology), full-flow (an SDC and no
 # memory macro) and pnr (an SDC, and no memory macro or views for the memory macros
-# in bench/corpus/pulp-macros.toml).
+# in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from
+# bench/corpus/pulp-periods.toml, not from the package.
 
 [[variant]]
 id = "ara.default"
@@ -14,6 +15,8 @@ size = "1M"
 cells = 1000000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 25000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 28.006 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 44 ns, a second at the target 25 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--ignore-assertions", "--unroll-limit=100000"]
 macros = ["tc_sram_blackbox$*"]
@@ -42,6 +45,8 @@ size = "20k"
 cells = 20000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 14000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []
@@ -70,6 +75,8 @@ size = "10k"
 cells = 10000
 period = "(I/O) 1.5 ns"
 asap7_period_ps = 1500
+sky130_period_ps = 28000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []
@@ -84,6 +91,8 @@ size = "200k"
 cells = 200000
 period = "2.0 ns"
 asap7_period_ps = 2000
+sky130_period_ps = 48000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 84 ns, a second at the target 48 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--ignore-assertions"]
 macros = []
@@ -98,6 +107,8 @@ size = "20k"
 cells = 20000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 13000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []
@@ -112,6 +123,8 @@ size = "500k"
 cells = 500000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 20000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.402 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 38 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []
@@ -140,6 +153,8 @@ size = "1M"
 cells = 1000000
 period = "3.0 ns"
 asap7_period_ps = 3000
+sky130_period_ps = 41000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 46.021 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; two runs, at 37 ns and at 46 ns, the second at the fixed point of its half-cycle path (achieved 41.521 ns at 37 ns, 46.021 ns at 46 ns); rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
 macros = ["tc_sram_blackbox$*"]
@@ -182,6 +197,8 @@ size = "1M"
 cells = 1000000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 21000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.781 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 35 ns, a second at the target 21 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--unroll-limit=100000"]
 macros = ["RAMDP_*", "RAMPDP_*"]
@@ -196,6 +213,8 @@ size = "500k"
 cells = 500000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 20000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.476 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 34 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []
@@ -210,6 +229,8 @@ size = "1M"
 cells = 1000000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 99000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 109.907 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 212 ns, a second at the target 99 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--ignore-timing"]
 macros = ["tc_sram_blackbox$*"]
@@ -238,6 +259,8 @@ size = "10k"
 cells = 10000
 period = "0.5 ns"
 asap7_period_ps = 500
+sky130_period_ps = 4800
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []
@@ -322,6 +345,8 @@ size = "20k"
 cells = 20000
 period = "0.5 ns"
 asap7_period_ps = 500
+sky130_period_ps = 11000
+sky130_period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 12.278 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 19 ns, a second at the target 11 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = []

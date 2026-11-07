@@ -142,6 +142,11 @@ pub enum Action {
         /// the harness. For experiments: the result is not recorded (`--record` is refused).
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// The clock period in ps of every variant, instead of the one of the manifest (a
+        /// measurement, for example the loose period of a first run). Refused with `--record`;
+        /// each row records its period and says it came from here.
+        #[arg(long, value_name = "PS")]
+        period_ps: Option<u64>,
         /// Keep the sign-off files of each variant in `signoff/` of its folder: the trial
         /// placement `opt.buffer` ends on as DEF (`def_out`), the netlist and the constraint
         /// file the flow read. Needs `--stage-c full`; refused with `--record`, because the file
@@ -194,6 +199,11 @@ pub enum Action {
         /// the harness. For experiments: the result is not recorded (`--record` is refused).
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// The clock period in ps of every variant, instead of the one of the manifest (a
+        /// measurement, for example the loose period of a first run). Refused with `--record`;
+        /// each row records its period and says it came from here.
+        #[arg(long, value_name = "PS")]
+        period_ps: Option<u64>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -218,6 +228,9 @@ pub enum Action {
         /// A knob for the steps of the flow, `NAME=VALUE`, as for `pnr`.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// The clock period in ps of every variant, as for `pnr`.
+        #[arg(long, value_name = "PS")]
+        period_ps: Option<u64>,
     },
     /// Checks with `OpenROAD` (`nix develop .#ref`) that the sign-off files of a variant
     /// (`netlist.v` and `design.def` in `--dir`, as `synth --signoff` keeps them) link: every
@@ -346,6 +359,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             stage_c,
             threads,
             set,
+            period_ps,
             signoff,
         } => synth::run(
             root,
@@ -375,6 +389,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stage_c: *stage_c,
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 extra_sets: set.clone(),
+                period_ps: *period_ps,
                 signoff: *signoff,
             },
         )
@@ -390,6 +405,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             kit,
             threads,
             set,
+            period_ps,
         } => pnr::run(
             root,
             &pnr::Options {
@@ -407,6 +423,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 extra_sets: set.clone(),
                 stop_after: None,
                 keep_steps: Vec::new(),
+                period_ps: *period_ps,
             },
         )
         .map(|_| ()),
@@ -417,6 +434,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             cpu_limit,
             mem_cap,
             set,
+            period_ps,
         } => pnr::run(
             root,
             &pnr::Options {
@@ -434,6 +452,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 extra_sets: set.clone(),
                 stop_after: None,
                 keep_steps: Vec::new(),
+                period_ps: *period_ps,
             },
         )
         .map(|_| ()),

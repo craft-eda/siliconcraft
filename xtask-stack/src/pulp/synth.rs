@@ -245,6 +245,9 @@ pub(crate) struct Options {
     pub stage_c: StageC,
     /// Knobs for the steps (`--set NAME=VALUE`); a run with them is not recorded.
     pub extra_sets: Vec<String>,
+    /// The clock period in ps of every variant (`--period-ps`), instead of the one of the
+    /// manifest: a measurement, refused with `--record`.
+    pub period_ps: Option<u64>,
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
     /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
@@ -432,6 +435,13 @@ pub(crate) struct Row {
     /// Absent: stage C was not in the flow (`--stage-c off`, or a file from before it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_c: Option<StageCRow>,
+    /// The clock period in ps the run used (the constraint file of the flow and the run at the
+    /// design period) and where it comes from. Absent: the variant has no period, or the file
+    /// is from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_period_ps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_source: Option<String>,
 }
 
 impl Row {
@@ -1208,6 +1218,7 @@ fn run_timing(
     work: &Path,
     sdc: &Path,
     spent: (f64, f64),
+    period_ps: Option<u64>,
 ) -> (Vec<StepRow>, TimingRow) {
     let mut rows: Vec<StepRow> = Vec::new();
     let mut codes: BTreeMap<String, String> = BTreeMap::new();
@@ -1222,10 +1233,9 @@ fn run_timing(
         ),
         ..TimingRow::default()
     };
-    // The period of the variant: its constraint file has it in ps, whatever the kit.
-    let design_period_ns = v
-        .asap7_period_ps
-        .map(|ps| f64::from(u32::try_from(ps).unwrap_or(u32::MAX)) / 1000.0);
+    // The period of the variant in ps, whatever the kit (`Variant::period_ps`).
+    let design_period_ns =
+        period_ps.map(|ps| f64::from(u32::try_from(ps).unwrap_or(u32::MAX)) / 1000.0);
     let units = env.stage_c_kit.sdc_units(env.o.kit);
     let timed = std::fs::read_to_string(sdc)
         .map_err(anyhow::Error::from)
@@ -1234,10 +1244,10 @@ fn run_timing(
                 work.join("timing.sdc"),
                 timing::timed_text(&t, timing::CLOCK_PERIOD, &units)?,
             )?;
-            if let Some(p) = design_period_ns {
+            if let Some(ps) = period_ps {
                 std::fs::write(
                     work.join("timing-design.sdc"),
-                    timing::timed_text(&t, p, &units)?,
+                    timing::timed_design_text(&t, ps, &units)?,
                 )?;
             }
             Ok(())
@@ -1479,7 +1489,10 @@ fn thread_set(threads: u32) -> [String; 2] {
 }
 
 /// The folder of the variant with its flow file, and the `--set` arguments.
-fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
+///
+/// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
+/// from the file of the package (`Period::in_sdc`).
+fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBuf, Vec<String>)> {
     let stage = (env.o.stage_c == StageC::Full).then_some(env.stage_c_kit);
     let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
     sets.extend(thread_set(env.o.threads));
@@ -1501,10 +1514,10 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     // not have it (`TIM0205`). A kit with a reference cell reads the constraint file with the
     // driving cell and the load of that cell and the other values in the units of the kit, as
     // the timing steps do, in every stage C mode, so the baselines read the same constraints.
-    let sdc = if env.stage_c_kit.reference.is_some() {
+    let sdc = if env.stage_c_kit.reference.is_some() || sdc_period_ps.is_some() {
         let copy = work.join("stage-c.sdc");
         let units = env.stage_c_kit.sdc_units(env.o.kit);
-        std::fs::write(&copy, timing::with_kit_units(&read(&sdc)?, &units)?)?;
+        std::fs::write(&copy, timing::kit_sdc(&read(&sdc)?, &units, sdc_period_ps)?)?;
         copy
     } else {
         sdc
@@ -1604,8 +1617,9 @@ fn read_equiv(env: &Env, work: &Path) -> Option<EquivRow> {
 /// named on the output.
 fn keep_signoff(env: &Env, v: &Variant, work: &Path) {
     let dir = work.join(SIGNOFF_DIR);
-    let sdc = if env.stage_c_kit.reference.is_some() {
-        work.join("stage-c.sdc")
+    let copy = work.join("stage-c.sdc");
+    let sdc = if copy.is_file() {
+        copy
     } else {
         variant_sdc(env, v)
     };
@@ -1645,11 +1659,21 @@ fn variant_sdc(env: &Env, v: &Variant) -> PathBuf {
 /// Runs one variant through the steps and makes its row. A harness error (the file list, the
 /// constraint file, the process measurement, the netlist) is a failed row of the step it hit,
 /// never an error of the sweep.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the setup, the steps, the timing and the row in one place"
+)]
 fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    let (steps, failed, totals, timing, stage) = match prepare(env, v) {
+    let period = v.period_ps(env.o.kit, env.o.period_ps);
+    let prepared = match &period {
+        Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    let period = period.ok().flatten();
+    let (steps, failed, totals, timing, stage) = match prepared {
         Err(e) => {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
             (vec![row], Some(fail), None, None, None)
@@ -1697,7 +1721,8 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                         steps.iter().map(|s| s.cpu_s).sum(),
                         steps.iter().map(|s| s.wall_s).sum(),
                     );
-                    let (rows, t) = run_timing(env, v, &work, &sdc, spent);
+                    let (rows, t) =
+                        run_timing(env, v, &work, &sdc, spent, period.as_ref().map(|p| p.ps));
                     steps.extend(rows);
                     timing = Some(t);
                 }
@@ -1747,6 +1772,8 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         equiv,
         timing,
         stage_c: stage,
+        clock_period_ps: period.as_ref().map(|p| p.ps),
+        period_source: period.map(|p| p.source),
     }
 }
 
@@ -1811,6 +1838,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.record && !o.extra_sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
+    if o.record && o.period_ps.is_some() {
+        bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
     }
     if o.signoff && (o.record || o.stage_c != StageC::Full) {
         bail!(
@@ -1976,6 +2006,8 @@ mod tests {
             equiv: None,
             timing: None,
             stage_c: None,
+            clock_period_ps: None,
+            period_source: None,
         }
     }
 
@@ -2268,6 +2300,8 @@ mod tests {
             cells: 20_000,
             period: "1.0 ns".into(),
             asap7_period_ps: None,
+            sky130_period_ps: Some(8000),
+            sky130_period_source: Some("v0: test".into()),
             technologies: vec![],
             slang_args: vec![],
             macros: vec![],
@@ -2276,6 +2310,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one fixture with three broken variants"
+    )]
     fn a_harness_error_is_a_failed_row_and_the_other_rows_survive() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg = tmp.path().join("pkg");
@@ -2287,7 +2325,7 @@ mod tests {
             std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
             std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
             if sdc {
-                std::fs::write(dir.join("asap7/default.sdc"), "").unwrap();
+                std::fs::write(dir.join("asap7/default.sdc"), "set clk_period 1000\n").unwrap();
             }
         }
         let logs = tmp.path().join("logs");
@@ -2307,6 +2345,7 @@ mod tests {
             stage_c: StageC::Off,
             threads: 8,
             extra_sets: Vec::new(),
+            period_ps: None,
             signoff: false,
         };
         let areas = BTreeMap::new();
@@ -2382,6 +2421,75 @@ mod tests {
     }
 
     #[test]
+    fn a_sky130_variant_without_a_period_is_a_failed_setup_with_the_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        let dir = pkg.join("a/variants/nop");
+        std::fs::create_dir_all(dir.join("asap7")).unwrap();
+        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
+        std::fs::write(dir.join("asap7/default.sdc"), "set clk_period 1000\n").unwrap();
+        let mk = |period_ps| Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 10,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            stage_c: StageC::Off,
+            threads: 1,
+            extra_sets: Vec::new(),
+            period_ps,
+            signoff: false,
+        };
+        let (o, o2) = (mk(None), mk(Some(9000)));
+        let areas = BTreeMap::new();
+        let logs = tmp.path().join("logs");
+        let kit = StageCKit {
+            buffers: vec![],
+            site: String::new(),
+            io_layers: crate::pulp::kit::IoLayers::default(),
+            wire: crate::place_eval::WireRc::default(),
+            tap: None,
+            reference: None,
+        };
+        let mke = |o| Env {
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/sc"),
+            sclibs: &[],
+            libertys: &[],
+            pkg: &pkg,
+            logs: &logs,
+            dont_use: &[],
+            stage_c_kit: &kit,
+            areas: &areas,
+            o,
+            mem_cap_mib: 1024,
+            opensta: None,
+        };
+        let mut v = broken_variant("a.nop");
+        v.sky130_period_ps = None;
+        v.sky130_period_source = None;
+        let row = run_variant(&mke(&o), &v);
+        assert_eq!(row.status, Status::Error);
+        assert_eq!(row.failed_step.as_deref(), Some("setup"));
+        let e = row.first_error.unwrap();
+        assert!(e.contains("a.nop has no sky130_period_ps"), "{e}");
+        assert_eq!(row.clock_period_ps, None);
+        // The override is a measurement: the flow goes on to the next failure (no `sc`), and
+        // the row records the period and that it came from the option.
+        let row = run_variant(&mke(&o2), &v);
+        assert_eq!(row.clock_period_ps, Some(9000));
+        assert!(row.period_source.unwrap().contains("--period-ps 9000"));
+    }
+
+    #[test]
     fn a_failed_timing_step_does_not_fail_the_row() {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
@@ -2424,10 +2532,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
-            kit: Kit::Sky130,
+            kit: Kit::Asap7,
             stage_c: StageC::Off,
             threads: 8,
             extra_sets: Vec::new(),
+            period_ps: None,
             signoff: false,
         };
         let areas = BTreeMap::new();
@@ -2549,11 +2658,41 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Full,
             threads: 8,
             extra_sets: vec!["opt.buffer.punch=false".into()],
+            period_ps: None,
             signoff: false,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("--record does not take --set"), "{text}");
+    }
+
+    #[test]
+    fn record_with_a_period_override_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 1,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: true,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            stage_c: StageC::Full,
+            threads: 1,
+            extra_sets: Vec::new(),
+            period_ps: Some(9000),
+            signoff: false,
+        };
+        let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
+        assert!(
+            text.contains("--record does not take --period-ps"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2575,6 +2714,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Full,
             threads: 8,
             extra_sets: vec!["run.threads=2".into()],
+            period_ps: None,
             signoff: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
@@ -2984,6 +3124,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             stage_c: StageC::Off,
             threads: 8,
             extra_sets: Vec::new(),
+            period_ps: None,
             signoff: false,
         };
         let areas = BTreeMap::new();
@@ -3009,7 +3150,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             mem_cap_mib: 1024,
             opensta: None,
         };
-        let (rows, t) = run_timing(&env, &broken_variant("a.x"), &work, &sdc, (0.0, 0.0));
+        let (rows, t) = run_timing(&env, &broken_variant("a.x"), &work, &sdc, (0.0, 0.0), None);
         let steps: Vec<&str> = rows.iter().map(|r| r.step.as_str()).collect();
         assert_eq!(steps, ["timing_estimate", "timing_correlate"]);
         assert!(rows.iter().all(|r| r.status == Status::Error));
@@ -3018,5 +3159,20 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(t.estimate.is_none() && t.correlate.is_none() && t.opensta.is_none());
         let written = std::fs::read_to_string(work.join("timing.sdc")).unwrap();
         assert!(written.contains("set clk_period 10000\n"), "{written}");
+        // No period: no run at the design period.
+        assert!(!work.join("timing-design.sdc").exists());
+        // The period of the row, in ns on sky130, is the one of the design run, whatever the
+        // file of the package says.
+        let (rows, _) = run_timing(
+            &env,
+            &broken_variant("a.x"),
+            &work,
+            &sdc,
+            (0.0, 0.0),
+            Some(8000),
+        );
+        let design = std::fs::read_to_string(work.join("timing-design.sdc")).unwrap();
+        assert!(design.contains("set clk_period 8\n"), "{design}");
+        assert!(rows.iter().any(|r| r.step == "timing_correlate_design"));
     }
 }

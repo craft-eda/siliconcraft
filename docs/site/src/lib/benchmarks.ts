@@ -43,6 +43,12 @@ export interface Row {
   cross_ours_in_opensta_agrees?: boolean;
   cross_opensta_in_ours_delta_relative?: number;
   cross_opensta_in_ours_agrees?: boolean;
+  // The clock period the run used, and the achieved period (that period minus the WNS of the
+  // timer at it: no wires; period dependent for half-cycle paths).
+  clock_period_ns?: number;
+  achieved_period_estimate_ns?: number;
+  achieved_period_correlate_ns?: number;
+  achieved_period_opensta_ns?: number;
   // The setup checks at the clock period of the variant.
   tns_at_design_period_estimate_ns?: number;
   tns_at_design_period_correlate_ns?: number;
@@ -152,6 +158,10 @@ const M = {
   cells: { key: "cells", label: "Cells", unit: "", digits: 0 },
   flops: { key: "flops", label: "Flip-flops", unit: "", digits: 0 },
   area: { key: "area_um2", label: "Area", unit: "um^2", digits: 1 },
+  period: { key: "clock_period_ns", label: "Clock period of the run", unit: "ns", digits: 3 },
+  achievedEstimate: { key: "achieved_period_estimate_ns", label: "Achieved period, estimate", unit: "ns", digits: 3 },
+  achievedCorrelate: { key: "achieved_period_correlate_ns", label: "Achieved period, correlate", unit: "ns", digits: 3 },
+  achievedOpensta: { key: "achieved_period_opensta_ns", label: "Achieved period, OpenSTA", unit: "ns", digits: 3 },
   setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path, estimate", unit: "ns", digits: 3 },
   setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path, correlate", unit: "ns", digits: 3 },
   setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path, OpenSTA", unit: "ns", digits: 3 },
@@ -223,8 +233,8 @@ export const STAGES: Stage[] = [
     title: "Synthesis",
     href: "/benchmarks/corpus-synth/",
     target: "sc-synth",
-    charts: [M.cells, M.area, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
-    columns: [M.cells, M.flops, M.area, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
+    charts: [M.area, M.achievedCorrelate, M.achievedOpensta, M.achievedEstimate, M.cells, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
+    columns: [M.cells, M.flops, M.area, M.period, M.achievedCorrelate, M.achievedOpensta, M.achievedEstimate, M.setupEstimate, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
     overview: [sum(M.cells), sum(M.area), sum(M.wall), max(M.rss)],
   },
   {
@@ -233,7 +243,7 @@ export const STAGES: Stage[] = [
     href: "/benchmarks/corpus-placement/",
     target: "sc-pnr",
     charts: [M.hpwl, M.cells, M.flowWall, M.flowCpu, M.flowRss],
-    columns: [M.cells, M.hpwl, M.flowWall, M.flowCpu, M.flowRss],
+    columns: [M.cells, M.period, M.hpwl, M.flowWall, M.flowCpu, M.flowRss],
     reached: "hpwl_dbu",
     overview: [sum(M.hpwl), sum(M.flowWall), max(M.flowRss)],
   },

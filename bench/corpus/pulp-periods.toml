@@ -1,0 +1,66 @@
+# The sky130 clock period of the PULP corpus variants, written by hand as corpus data. The
+# package has ASAP7 constraint files only, so these values are not from it
+# (`xtask-stack/src/pulp/manifest.rs` merges them into `pulp.toml` as `sky130_period_ps` and
+# `sky130_period_source`).
+#
+# One `
+
+[[period]]
+variant = "ara.default"
+sky130_period_ps = 25000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 28.006 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 44 ns, a second at the target 25 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "cv32e40p.default"
+sky130_period_ps = 14000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "cvfpu.fp32_fma"
+sky130_period_ps = 28000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "cvfpu.full"
+sky130_period_ps = 48000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 84 ns, a second at the target 48 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "ibex.full"
+sky130_period_ps = 20000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.402 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 38 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "ibex.minimal"
+sky130_period_ps = 13000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "mempool.minpool"
+sky130_period_ps = 41000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 46.021 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; two runs, at 37 ns and at 46 ns, the second at the fixed point of its half-cycle path (achieved 41.521 ns at 37 ns, 46.021 ns at 46 ns); rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "nvdla.top"
+sky130_period_ps = 21000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.781 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 35 ns, a second at the target 21 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "opope.default"
+sky130_period_ps = 20000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.476 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 34 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "pulp_c910.default"
+sky130_period_ps = 99000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 109.907 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 212 ns, a second at the target 99 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "serial_link.default"
+sky130_period_ps = 4800
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
+
+[[period]]
+variant = "spi_host.default"
+sky130_period_ps = 11000
+source = "v0, 2026-11-07, main 361458f47: 0.9 x 12.278 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 19 ns, a second at the target 11 ns gave the same achieved period; rounded to 2 significant digits; not from the package"

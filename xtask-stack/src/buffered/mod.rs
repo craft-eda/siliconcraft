@@ -377,6 +377,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             threads: u32::try_from(o.threads).unwrap_or(u32::MAX),
             compare: false,
             extra_sets: Vec::new(),
+            period_ps: None,
             stop_after: Some(stop.to_owned()),
             keep_steps: keep,
         },

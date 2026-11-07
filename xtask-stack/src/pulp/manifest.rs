@@ -5,7 +5,10 @@
 //! of `README.md`, the technologies from `<variant>/<technology>/default.sdc`, the Slang
 //! options from `yosys-slang.args`, the black-box cells (memory macros) from the `yosys
 //! blackbox` lines of `<technology>/yosys.tcl`, and the ASAP7 period from `set clk_period` in
-//! the SDC. The manifest holds no file list, version or hash: the file lists stay in the
+//! the SDC. The sky130 period is the one field that is not from the package: the package has no
+//! sky130 constraint file, so `sky130_period_ps` and its source per value come from the table
+//! `bench/corpus/pulp-periods.toml`, read at build time (a variant without an entry has none).
+//! The manifest holds no file list, version or hash: the file lists stay in the
 //! package and the nix file pins it.
 
 use std::collections::BTreeMap;
@@ -15,11 +18,59 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::kit::Kit;
+
 /// The manifest, relative to the workspace root.
 pub(crate) const MANIFEST: &str = "bench/corpus/pulp.toml";
 
 /// A benchmark target of the corpus.
 pub(crate) const TARGETS: [&str; 4] = ["elaborate", "synth", "full-flow", "pnr"];
+
+/// The periods file, read at build time so that the manifest is a function of the package and of
+/// this file only.
+const PERIODS_TOML: &str = include_str!("../../../bench/corpus/pulp-periods.toml");
+
+/// The periods file: one entry per variant that has a sky130 period.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Periods {
+    #[serde(default)]
+    pub period: Vec<PeriodEntry>,
+}
+
+/// The sky130 clock period of one variant and where the value comes from.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PeriodEntry {
+    pub variant: String,
+    pub sky130_period_ps: u64,
+    pub source: String,
+}
+
+impl Periods {
+    /// The table of the repository.
+    pub(crate) fn builtin() -> Result<Periods> {
+        Periods::parse(PERIODS_TOML)
+    }
+
+    /// Parses the table: a period is above 0, its source is not empty, a variant is listed once.
+    pub(crate) fn parse(text: &str) -> Result<Periods> {
+        let p: Periods = toml::from_str(text).context("parsing bench/corpus/pulp-periods.toml")?;
+        let mut seen = std::collections::BTreeSet::new();
+        for e in &p.period {
+            if !seen.insert(e.variant.as_str()) {
+                bail!("pulp-periods.toml: variant {} is listed twice", e.variant);
+            }
+            if e.sky130_period_ps == 0 {
+                bail!("pulp-periods.toml: variant {} has period 0", e.variant);
+            }
+            if e.source.trim().is_empty() {
+                bail!("pulp-periods.toml: variant {} has no source", e.variant);
+            }
+        }
+        Ok(p)
+    }
+}
 
 /// The manifest file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +101,13 @@ pub(crate) struct Variant {
     /// The period of the ASAP7 SDC (`set clk_period`), in ps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asap7_period_ps: Option<u64>,
+    /// The sky130 clock period in ps (`bench/corpus/pulp-periods.toml`; the package has no sky130
+    /// constraint file). Absent: the variant has no sky130 period yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky130_period_ps: Option<u64>,
+    /// Where `sky130_period_ps` comes from; present exactly when the period is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky130_period_source: Option<String>,
     /// The technologies that have an SDC for this variant.
     pub technologies: Vec<String>,
     /// The Slang options of `yosys-slang.args`.
@@ -58,6 +116,54 @@ pub(crate) struct Variant {
     pub macros: Vec<String>,
     /// The benchmark targets that apply.
     pub targets: Vec<String>,
+}
+
+impl Variant {
+    /// The clock period in ps the flow of `kit` runs at, and where it comes from. `over` is the
+    /// period of `--period-ps` (a measurement, say so where it is used).
+    ///
+    /// ASAP7: `over`, else `asap7_period_ps` (`None` when the SDC has none). sky130: `over`,
+    /// else `sky130_period_ps`; a variant without one is an error, never a default.
+    pub(crate) fn period_ps(&self, kit: Kit, over: Option<u64>) -> Result<Option<Period>> {
+        if over == Some(0) {
+            bail!("--period-ps 0: a clock period is above 0");
+        }
+        if let Some(ps) = over {
+            return Ok(Some(Period {
+                ps,
+                source: format!("--period-ps {ps} (a measurement, not a target)"),
+                in_sdc: true,
+            }));
+        }
+        match kit {
+            Kit::Asap7 => Ok(self.asap7_period_ps.map(|ps| Period {
+                ps,
+                source: "set clk_period of asap7/default.sdc of the package".to_owned(),
+                in_sdc: false,
+            })),
+            Kit::Sky130 => match (self.sky130_period_ps, &self.sky130_period_source) {
+                (Some(ps), Some(source)) => Ok(Some(Period {
+                    ps,
+                    source: source.clone(),
+                    in_sdc: true,
+                })),
+                _ => bail!(
+                    "{} has no sky130_period_ps in bench/corpus/pulp-periods.toml; the sky130 period is never taken from the ASAP7 file (measure with --period-ps)",
+                    self.id
+                ),
+            },
+        }
+    }
+}
+
+/// A clock period of a run and its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Period {
+    pub ps: u64,
+    pub source: String,
+    /// The constraint file of the package has another period, so the copy the flow reads must
+    /// be rewritten (`timing::kit_sdc`). False when the file already has this period.
+    pub in_sdc: bool,
 }
 
 impl Manifest {
@@ -75,6 +181,17 @@ impl Manifest {
             if let Some(t) = v.targets.iter().find(|t| !TARGETS.contains(&t.as_str())) {
                 bail!("variant {}: unknown target {t}", v.id);
             }
+            if v.sky130_period_ps == Some(0) {
+                bail!("variant {}: sky130_period_ps is 0", v.id);
+            }
+            match (&v.sky130_period_ps, &v.sky130_period_source) {
+                (Some(_), None) => bail!("variant {}: sky130_period_ps has no source", v.id),
+                (None, Some(_)) => bail!("variant {}: sky130_period_source has no period", v.id),
+                (Some(_), Some(s)) if s.trim().is_empty() => {
+                    bail!("variant {}: sky130_period_source is empty", v.id)
+                }
+                _ => {}
+            }
             if parse_cells(&v.size)? != v.cells {
                 bail!("variant {}: cells {} is not size {}", v.id, v.cells, v.size);
             }
@@ -91,7 +208,8 @@ impl Manifest {
              # `cells` and `period` are the estimates of the package README. `targets`: elaborate\n\
              # (a file list), synth (a Yosys script for a technology), full-flow (an SDC and no\n\
              # memory macro) and pnr (an SDC, and no memory macro or views for the memory macros\n\
-             # in bench/corpus/pulp-macros.toml).\n\n{body}"
+             # in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from\n\
+             # bench/corpus/pulp-periods.toml, not from the package.\n\n{body}"
         ))
     }
 }
@@ -302,6 +420,7 @@ fn subdirs(dir: &Path) -> Result<Vec<String>> {
 
 /// The manifest of the package at `pkg`.
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
+    let periods = Periods::builtin()?;
     let views = super::macros::MacroData::builtin()?;
     let targets = parse_targets_mk(&read(&pkg.join("targets.mk"))?)?;
     let readme = parse_readme(&read(&pkg.join("README.md"))?)?;
@@ -361,11 +480,31 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             size: row.size.clone(),
             period: row.period.clone(),
             asap7_period_ps,
+            sky130_period_ps: periods
+                .period
+                .iter()
+                .find(|e| e.variant == id)
+                .map(|e| e.sky130_period_ps),
+            sky130_period_source: periods
+                .period
+                .iter()
+                .find(|e| e.variant == id)
+                .map(|e| e.source.clone()),
             technologies,
             slang_args,
             macros,
             targets,
         });
+    }
+    if let Some(e) = periods
+        .period
+        .iter()
+        .find(|e| !variants.iter().any(|v| v.id == e.variant))
+    {
+        bail!(
+            "pulp-periods.toml: {} is not a variant of the package",
+            e.variant
+        );
     }
     Ok(Manifest { variant: variants })
 }
@@ -525,6 +664,8 @@ mod tests {
             cells: 20_000,
             period: "1.0 ns".into(),
             asap7_period_ps: Some(1000),
+            sky130_period_ps: None,
+            sky130_period_source: None,
             technologies: vec!["asap7".into()],
             slang_args: vec!["--ignore-assertions".into()],
             macros: vec![],
@@ -555,6 +696,102 @@ mod tests {
         assert_eq!(e.to_string(), "variant a.x: cells 1 is not size 20k");
         let e = Manifest::parse("[[variant]]\nid = \"a.x\"\nextra = 1\n").unwrap_err();
         assert!(format!("{e:#}").contains("unknown field `extra`"), "{e:#}");
+    }
+
+    #[test]
+    fn periods_come_from_the_kit_never_from_the_other_kit() {
+        let mut v = variant("a.x");
+        // ASAP7: the package value, already in the file.
+        let p = v.period_ps(Kit::Asap7, None).unwrap().unwrap();
+        assert_eq!((p.ps, p.in_sdc), (1000, false));
+        // sky130 without a value is an error that names the variant and the file.
+        let e = v.period_ps(Kit::Sky130, None).unwrap_err().to_string();
+        assert!(e.starts_with("a.x has no sky130_period_ps"), "{e}");
+        assert!(e.contains("pulp-periods.toml"), "{e}");
+        assert!(v.period_ps(Kit::Sky130, Some(0)).is_err());
+        // The override is a measurement and says so.
+        let p = v.period_ps(Kit::Sky130, Some(9000)).unwrap().unwrap();
+        assert_eq!((p.ps, p.in_sdc), (9000, true));
+        assert!(p.source.contains("measurement"), "{}", p.source);
+        v.sky130_period_ps = Some(8000);
+        v.sky130_period_source = Some("v0: test".into());
+        let p = v.period_ps(Kit::Sky130, None).unwrap().unwrap();
+        assert_eq!(
+            (p.ps, p.in_sdc, p.source.as_str()),
+            (8000, true, "v0: test")
+        );
+        // No period in the ASAP7 file: none, not a default.
+        v.asap7_period_ps = None;
+        assert_eq!(v.period_ps(Kit::Asap7, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_sky130_period_needs_its_source() {
+        let mut v = variant("a.x");
+        v.sky130_period_ps = Some(8000);
+        let text = Manifest {
+            variant: vec![v.clone()],
+        }
+        .text()
+        .unwrap();
+        let e = Manifest::parse(&text).unwrap_err();
+        assert_eq!(e.to_string(), "variant a.x: sky130_period_ps has no source");
+        v.sky130_period_ps = None;
+        v.sky130_period_source = Some("x".into());
+        let text = Manifest {
+            variant: vec![v.clone()],
+        }
+        .text()
+        .unwrap();
+        let e = Manifest::parse(&text).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "variant a.x: sky130_period_source has no period"
+        );
+        v.sky130_period_ps = Some(0);
+        let text = Manifest {
+            variant: vec![v.clone()],
+        }
+        .text()
+        .unwrap();
+        assert_eq!(
+            Manifest::parse(&text).unwrap_err().to_string(),
+            "variant a.x: sky130_period_ps is 0"
+        );
+        v.sky130_period_ps = Some(8000);
+        v.sky130_period_source = Some("v0: from a run".into());
+        let m = Manifest { variant: vec![v] };
+        assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn the_periods_table_is_checked() {
+        let t = "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 8000\nsource = \"v0\"\n";
+        assert_eq!(Periods::parse(t).unwrap().period.len(), 1);
+        assert_eq!(Periods::parse("# empty\n").unwrap().period.len(), 0);
+        let twice = format!("{t}{t}");
+        assert!(
+            Periods::parse(&twice)
+                .unwrap_err()
+                .to_string()
+                .contains("listed twice")
+        );
+        let zero = t.replace("8000", "0");
+        assert!(
+            Periods::parse(&zero)
+                .unwrap_err()
+                .to_string()
+                .contains("period 0")
+        );
+        let none = t.replace("\"v0\"", "\" \"");
+        assert!(
+            Periods::parse(&none)
+                .unwrap_err()
+                .to_string()
+                .contains("no source")
+        );
+        assert!(Periods::parse(&t.replace("source", "src")).is_err());
+        assert!(Periods::builtin().is_ok());
     }
 
     #[test]

@@ -170,6 +170,14 @@ pub(crate) struct TimingColumns {
     cross_opensta_in_ours_delta_relative: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cross_opensta_in_ours_agrees: Option<bool>,
+    /// The achieved period: the period of the run minus the WNS of the timer at it, so the
+    /// period minus WNS (no wires; depends on the period of the run for half-cycle paths). Absent with the WNS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    achieved_period_estimate_ns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    achieved_period_correlate_ns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    achieved_period_opensta_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tns_at_design_period_estimate_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,16 +210,45 @@ fn at_design_period(m: Option<&timing::ModeTiming>) -> Option<&timing::DesignPer
     m.and_then(|m| m.at_design_period.as_ref())
 }
 
-fn timing_columns(t: Option<&timing::TimingRow>) -> TimingColumns {
+/// The period minus the WNS of a timer at it, in ns, to the femtosecond.
+fn achieved(m: Option<&timing::ModeTiming>) -> Option<f64> {
+    at_design_period(m).map(|d| norm(((d.period_ns - d.wns_ns) * 1e6).round() / 1e6))
+}
+
+/// The columns of a timing row. `design_period` is false for a row whose period was not recorded
+/// with it (a sky130 run before `clock_period_ps`, which ran at the ASAP7 period of the variant): its
+/// columns at the period of the variant are left out.
+fn timing_columns(t: Option<&timing::TimingRow>, design_period: bool) -> TimingColumns {
     let Some(t) = t else {
         return TimingColumns::default();
     };
+    let mut c = timing_columns_all(t);
+    if !design_period {
+        c = TimingColumns {
+            setup_path_delay_estimate_ns: c.setup_path_delay_estimate_ns,
+            setup_path_delay_correlate_ns: c.setup_path_delay_correlate_ns,
+            setup_path_delay_opensta_ns: c.setup_path_delay_opensta_ns,
+            async_path_delay_opensta_ns: c.async_path_delay_opensta_ns,
+            cross_ours_in_opensta_delta_relative: c.cross_ours_in_opensta_delta_relative,
+            cross_ours_in_opensta_agrees: c.cross_ours_in_opensta_agrees,
+            cross_opensta_in_ours_delta_relative: c.cross_opensta_in_ours_delta_relative,
+            cross_opensta_in_ours_agrees: c.cross_opensta_in_ours_agrees,
+            ..TimingColumns::default()
+        };
+    }
+    c
+}
+
+fn timing_columns_all(t: &timing::TimingRow) -> TimingColumns {
     let delay =
         |m: &Option<timing::ModeTiming>| m.as_ref().map(|m| norm(m.setup_worst.path_delay_ns));
     let cross = t.cross.as_ref();
     let ours = cross.and_then(|c| c.ours_worst_endpoint_in_opensta.as_ref());
     let theirs = cross.and_then(|c| c.opensta_worst_endpoint_in_ours.as_ref());
     TimingColumns {
+        achieved_period_estimate_ns: achieved(t.estimate.as_ref()),
+        achieved_period_correlate_ns: achieved(t.correlate.as_ref()),
+        achieved_period_opensta_ns: achieved(t.opensta.as_ref()),
         setup_path_delay_estimate_ns: delay(&t.estimate),
         setup_path_delay_correlate_ns: delay(&t.correlate),
         // A file from before `setup_worst` has the delay of the least slack of any check,
@@ -360,6 +397,10 @@ pub(crate) struct Row {
     flops: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     area_um2: Option<f64>,
+    /// The clock period the run used, in ns (the constraint file of the flow; the period of the
+    /// columns at the design period). Absent in a file from before the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clock_period_ns: Option<f64>,
     /// The timing columns of a synthesis row (`pulp/timing.rs`); each is absent when its timer
     /// was not run or failed.
     #[serde(flatten)]
@@ -498,6 +539,7 @@ fn pnr_row(r: &pnr::Row) -> Row {
         failed_step: r.failed_step.clone(),
         error_code: r.error_code.clone(),
         cells: r.cells,
+        clock_period_ns: period_ns(r.clock_period_ps),
         pnr: PnrColumns {
             hpwl_dbu: r.hpwl_dbu.map(norm),
             hpwl_after_repair_dbu: r.hpwl_after_repair_dbu.map(norm),
@@ -525,7 +567,20 @@ fn pnr_row(r: &pnr::Row) -> Row {
     }
 }
 
-fn synth_row(r: &synth::Row) -> Row {
+/// A period in ps as ns.
+fn period_ns(ps: Option<u64>) -> Option<f64> {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a period in ps is far below 2^52"
+    )]
+    ps.map(|p| p as f64 / 1000.0)
+}
+
+/// `sky130`: the sweep is of the sky130 kit. Its rows from before the period was recorded ran at
+/// the ASAP7 period of the variant, where nearly every endpoint violates: their columns at the design
+/// period are not shown.
+fn synth_row(r: &synth::Row, sky130: bool) -> Row {
+    let design_period = !sky130 || r.clock_period_ps.is_some();
     let mut marks = Vec::new();
     // A file from before the timing steps had their own outcome names a timing step as the
     // failed step of a row whose flow finished: read it as the flow status and the mark.
@@ -553,7 +608,8 @@ fn synth_row(r: &synth::Row) -> Row {
         cells: r.cells,
         flops: r.flops,
         area_um2: r.area_um2.map(norm),
-        timing: timing_columns(r.timing.as_ref()),
+        clock_period_ns: period_ns(r.clock_period_ps),
+        timing: timing_columns(r.timing.as_ref(), design_period),
         stage_c: stage_c_columns(r),
         wall_s: norm(r.wall_s),
         cpu_s: Some(norm(r.cpu_s)),
@@ -577,6 +633,10 @@ struct Header {
 }
 
 /// Parses the file `rel` (relative to `bench/results`) with the type of its writer.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one reading per writer type, with the header of each"
+)]
 fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
     let parts: Vec<&str> = rel
         .iter()
@@ -614,6 +674,7 @@ fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
     } else if value.get("cpu_limit_s").is_some() {
         let s: synth::Sweep =
             serde_json::from_value(value).context("not a synth sweep (it has cpu_limit_s)")?;
+        let sky130 = s.target_id.contains("sky130");
         let h = Header {
             id: s.id,
             target: s.target_id,
@@ -624,7 +685,12 @@ fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
             machine: s.machine,
             load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
         };
-        ("synth", h, s.rows.iter().map(synth_row).collect::<Vec<_>>())
+        ("synth", h, {
+            s.rows
+                .iter()
+                .map(|r| synth_row(r, sky130))
+                .collect::<Vec<_>>()
+        })
     } else {
         let s: results::Sweep = serde_json::from_value(value).context("not an elaborate sweep")?;
         let h = Header {
@@ -1401,6 +1467,10 @@ mod tests {
         let pt = |x: f64| json!({"path_delay_ns": x, "slack_ns": 1.0, "startpoint": "a", "endpoint": "b"});
         let mode = |x: f64| json!({"setup_worst": pt(x), "setup_endpoints": 3});
         let mut timed = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
+        timed["clock_period_ps"] = json!(1000);
+        timed["period_source"] = json!("v0: test");
+        // The same timing in a sky130 row that did not record its period (it ran at the ASAP7 period).
+        let mut legacy = synth_row_json("pulp/d", "ok", Some(1.0), 1.0, "0.5 0 0");
         timed["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c", "estimate": mode(2.5),
             "opensta": {"setup_worst": pt(2.0), "setup_endpoints": 3, "async_worst": pt(9.0),
               "at_design_period": {"period_ns": 1.0, "tns_ns": -4.0, "wns_ns": -1.5,
@@ -1413,6 +1483,7 @@ mod tests {
               "tns_ours_ns": -1.0, "tns_opensta_ns": -0.9, "tns_only_ours_ns": -0.1,
               "tns_only_opensta_ns": 0.0, "tns_matched_delta_ns": 0.0, "worst": [],
               "file": "endpoint-slacks.tsv"}});
+        legacy["timing"] = timed["timing"].clone();
         // A file from before `setup_worst`.
         let mut old = synth_row_json("pulp/c", "ok", Some(1.0), 1.0, "0.5 0 0");
         old["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c",
@@ -1428,7 +1499,7 @@ mod tests {
                 "main",
                 false,
                 "hostA",
-                &[timed, plain, old],
+                &[timed, plain, old, legacy],
             ),
         );
         let v = render(&[f]);
@@ -1436,6 +1507,22 @@ mod tests {
         assert_eq!(rows[0]["setup_path_delay_estimate_ns"], 2.5);
         assert_eq!(rows[0]["setup_path_delay_opensta_ns"], 2.0);
         assert_eq!(rows[0]["async_path_delay_opensta_ns"], 9.0);
+        assert_eq!(rows[0]["clock_period_ns"], 1.0);
+        // The achieved period is the period minus the WNS of the timer.
+        assert_eq!(rows[0]["achieved_period_opensta_ns"], 2.5);
+        assert!(rows[0].get("achieved_period_estimate_ns").is_none());
+        // A sky130 row without a recorded period keeps its setup delay and loses the columns
+        // at the period it ran at.
+        assert_eq!(rows[3]["setup_path_delay_opensta_ns"], 2.0);
+        for k in [
+            "wns_at_design_period_opensta_ns",
+            "tns_at_design_period_opensta_ns",
+            "achieved_period_opensta_ns",
+            "violating_endpoints_at_design_period_opensta",
+            "clock_period_ns",
+        ] {
+            assert!(rows[3].get(k).is_none(), "{k}");
+        }
         assert_eq!(rows[0]["tns_at_design_period_opensta_ns"], -4.0);
         assert_eq!(rows[0]["wns_at_design_period_opensta_ns"], -1.5);
         assert_eq!(rows[0]["violating_endpoints_at_design_period_opensta"], 7);

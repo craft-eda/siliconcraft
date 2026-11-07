@@ -708,6 +708,8 @@ mod tests {
             cells,
             period: "1.0 ns".into(),
             asap7_period_ps: None,
+            sky130_period_ps: None,
+            sky130_period_source: None,
             technologies: vec![],
             slang_args: vec![],
             macros: vec![],

@@ -96,8 +96,8 @@ pub(crate) struct PathTiming {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DesignPeriod {
-    /// The period (ns) of every clock: the period of the variant, as written in its constraint
-    /// file in ps, converted to ns.
+    /// The period (ns) of every clock: the period of the variant (`Variant::period_ps`) in
+    /// ns.
     pub period_ns: f64,
     /// The sum (ns, not positive) of the negative setup slacks, one slack per endpoint.
     pub tns_ns: f64,
@@ -493,6 +493,53 @@ fn period_variables(sdc: &str) -> Vec<String> {
         }
     }
     vars
+}
+
+/// The constraint text with the main clock at `period_ps` and every other clock scaled by the
+/// same factor (the ratios between the clocks are the intent of the designer; the technology
+/// changes all of them alike). The main clock is the one of the `set clk_period N` line of the
+/// corpus files, in ps; the clock names and `-divide_by` of generated clocks stay.
+///
+/// # Errors
+/// A file without an integer `set clk_period`, or the errors of [`with_period`] (`-waveform`, a
+/// period that is neither a number nor a variable).
+pub(crate) fn scale_periods(sdc: &str, period_ps: u64) -> Result<String> {
+    let main = super::manifest::sdc_period(sdc)
+        .filter(|p| *p > 0)
+        .context("the constraint file has no `set clk_period N` (an integer above 0): the main clock is unknown")?;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "periods in ps are far below 2^52"
+    )]
+    let (main, new) = (main as f64, period_ps as f64);
+    // The main clock gets the period exactly; the others keep their ratio to it.
+    #[allow(
+        clippy::float_cmp,
+        reason = "p is the parsed text of the very number `main` is"
+    )]
+    map_periods(sdc, |p| if p == main { new } else { p * new / main })
+}
+
+/// [`with_kit_units`] of the constraint text with the clock periods scaled to `period_ps`
+/// ([`scale_periods`], in the ps of the corpus files, so the conversion gives the unit of the
+/// kit); `None` keeps the periods of the file.
+///
+/// # Errors
+/// Those of [`scale_periods`] and [`with_kit_units`].
+pub(crate) fn kit_sdc(sdc: &str, units: &SdcUnits, period_ps: Option<u64>) -> Result<String> {
+    match period_ps {
+        Some(ps) => with_kit_units(&scale_periods(sdc, ps)?, units),
+        None => with_kit_units(sdc, units),
+    }
+}
+
+/// The constraint text of the run at the period of the variant that both timers read: the clocks
+/// scaled to `period_ps` ([`scale_periods`]), the units of the kit, and the io delays 0.
+///
+/// # Errors
+/// Those of [`kit_sdc`].
+pub(crate) fn timed_design_text(sdc: &str, period_ps: u64, units: &SdcUnits) -> Result<String> {
+    Ok(with_zero_io_delays(&kit_sdc(sdc, units, Some(period_ps))?))
 }
 
 /// The constraint text for a kit. With a reference, the first number of every `set_load` is
@@ -1312,6 +1359,70 @@ mod tests {
             reference: None,
         };
         assert_eq!(with_kit_units(sdc, &same).unwrap(), sdc);
+    }
+
+    #[test]
+    fn the_kit_constraint_copy_takes_the_period_of_the_variant_in_ps() {
+        let sdc = "set clk_period 1000\ncreate_clock -name c -period $clk_period a\n\
+                   set_clock_uncertainty 50 [get_clocks c]\n";
+        let ns = SdcUnits {
+            time_ns: 1.0,
+            cap_pf: 1.0,
+            reference: None,
+        };
+        let t = kit_sdc(sdc, &ns, Some(12_500)).unwrap();
+        assert!(t.contains("set clk_period 12.5\n"), "{t}");
+        assert!(t.contains("set_clock_uncertainty 0.05 "), "{t}");
+        // No period: the file's own, converted.
+        let t = kit_sdc(sdc, &ns, None).unwrap();
+        assert!(t.contains("set clk_period 1\n"), "{t}");
+        // The units of the files: written in ps.
+        let ps = SdcUnits {
+            time_ns: 0.001,
+            cap_pf: 0.001,
+            reference: None,
+        };
+        assert!(
+            kit_sdc(sdc, &ps, Some(7_000))
+                .unwrap()
+                .contains("set clk_period 7000\n")
+        );
+        // A file whose period the copy cannot replace is an error.
+        assert!(
+            kit_sdc(
+                "set clk_period 5\ncreate_clock -waveform {0 1} -period $clk_period a\n",
+                &ns,
+                Some(1)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_other_clocks_keep_their_ratio_to_the_main_clock() {
+        let sdc = "set clk_period 500
+create_clock -name m -period $clk_period a
+\
+                   create_clock -name slow -period 8000 b
+\
+                   create_clock -name same -period $clk_period c
+";
+        let ns = SdcUnits {
+            time_ns: 1.0,
+            cap_pf: 1.0,
+            reference: None,
+        };
+        // 500 -> 5000 ps is a factor 10: the 8000 ps clock becomes 80 ns.
+        let t = kit_sdc(sdc, &ns, Some(5000)).unwrap();
+        assert!(t.contains("set clk_period 5\n"), "{t}");
+        assert!(t.contains("-name slow -period 80 b"), "{t}");
+        // The harness text keeps the same ratios and zero io delays.
+        let d = timed_design_text(sdc, 2000, &ns).unwrap();
+        assert!(d.contains("set clk_period 2\n"), "{d}");
+        assert!(d.contains("-name slow -period 32 b"), "{d}");
+        // The main clock is the `set clk_period` line; a file without one is refused.
+        let e = kit_sdc("create_clock -name m -period 500 a\n", &ns, Some(1000)).unwrap_err();
+        assert!(e.to_string().contains("no `set clk_period N`"), "{e}");
     }
 
     #[test]
