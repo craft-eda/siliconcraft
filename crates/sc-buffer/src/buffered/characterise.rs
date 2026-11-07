@@ -47,6 +47,10 @@ pub const STEPS: usize = 4;
 pub const MAX_SPACINGS: usize = 16;
 /// The longest spacing searched, in database units.
 pub const X_MAX: i64 = 1 << 30;
+/// The longest spacing a chain may have: `X_MAX / MAX_SPACINGS`, so every table length and
+/// first segment stays within `X_MAX`.
+pub const X_SPACING_MAX: i64 = X_MAX / 16;
+const _: () = assert!(MAX_SPACINGS == 16, "X_SPACING_MAX is X_MAX / MAX_SPACINGS");
 
 /// Why a cell was left out of the characterisation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +61,9 @@ pub enum DropWhy {
     Limit,
     /// The joint fixed point did not settle within [`MAX_ROUNDS`] rounds.
     NoSettle,
+    /// No bound holds the spacing within [`X_SPACING_MAX`] (a wire without
+    /// resistance or capacitance and no limit): its table would need lengths beyond `X_MAX`.
+    Unbounded,
 }
 
 /// A cell left out, for the note of the caller.
@@ -284,22 +291,21 @@ struct Probe<'m> {
 
 impl Probe<'_> {
     /// `cell` at the origin driving `sinks` (`(x, cap)`) on the line, edge `e` at input slew
-    /// `s[e]`; the path sink is the last.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "positions are clamped to X_MAX, below i32::MAX"
-    )]
-    fn seg(&self, cell: LibCellId, sinks: &[(i64, f64)], s: [f64; 2]) -> Result<Seg, Diagnostic> {
-        let ss: Vec<StageSink> = sinks
-            .iter()
-            .map(|&(x, cap_ff)| StageSink {
-                at: Point {
-                    x: x.clamp(0, X_MAX) as i32,
-                    y: 0,
-                },
+    /// `s[e]`; the path sink is the last. A position outside `0..=X_MAX` is
+    /// [`DropWhy::Unbounded`]: the cell whose stage asked for it is left out, never timed at
+    /// another length.
+    fn seg(&self, cell: LibCellId, sinks: &[(i64, f64)], s: [f64; 2]) -> R<Seg> {
+        let mut ss: Vec<StageSink> = Vec::with_capacity(sinks.len());
+        for &(x, cap_ff) in sinks {
+            if !(0..=X_MAX).contains(&x) {
+                return Err(Fail::Drop(DropWhy::Unbounded));
+            }
+            let x = i32::try_from(x).map_err(|_| Fail::Drop(DropWhy::Unbounded))?;
+            ss.push(StageSink {
+                at: Point { x, y: 0 },
                 cap_ff,
-            })
-            .collect();
+            });
+        }
         let origin = Point { x: 0, y: 0 };
         let one_call = |sl: f64| {
             self.calls.set(self.calls.get() + 1);
@@ -546,6 +552,11 @@ impl Build<'_, '_> {
         let mut x_prev = -1;
         for round in 1..=MAX_ROUNDS {
             let (x, bind) = self.spacing(b, s)?;
+            // The table runs to `MAX_SPACINGS` spacings and the first segment to four: both
+            // stay within `X_MAX` only for a spacing within `X_MAX / MAX_SPACINGS`.
+            if x > X_SPACING_MAX {
+                return Err(Fail::Drop(DropWhy::Unbounded));
+            }
             if self.k.slew == SlewRule::Limit {
                 return Ok((x, bind, s, 1));
             }

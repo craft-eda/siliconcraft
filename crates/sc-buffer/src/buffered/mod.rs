@@ -34,7 +34,7 @@ use sc_steiner::{SteinerKnobs, Tree};
 
 pub use characterise::{
     Bind, ChainInfo, Characterised, DropWhy, Dropped, GainInfo, MAX_ROUNDS, MAX_SPACINGS, RowInfo,
-    STEADY_TOL_PS, STEPS, X_MAX,
+    STEADY_TOL_PS, STEPS, X_MAX, X_SPACING_MAX,
 };
 pub use ctree::{Level, MAX_LEVELS};
 

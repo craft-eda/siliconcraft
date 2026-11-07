@@ -99,7 +99,14 @@ impl Elm {
         let p = self.cells[cell.raw() as usize];
         let line: Vec<(f64, f64)> = sinks.iter().map(|s| (dist(at, s.at), s.cap_ff)).collect();
         let span = line.iter().map(|s| s.0).fold(0.0, f64::max);
-        let load: f64 = line.iter().map(|s| s.1).sum::<f64>() + self.c * span;
+        // The wire load over the Steiner tree of the stage (on a line from the origin, the
+        // span), so a characterised stage reproduces it off the line too.
+        let mut pins = vec![(at, 0_u32)];
+        pins.extend(sinks.iter().enumerate().map(|(i, s)| (s.at, i as u32 + 1)));
+        let len = sc_steiner::steiner(&pins, &SteinerKnobs::new(12, 0.3), Lut::load().unwrap())
+            .length() as f64;
+        assert!(sinks.iter().any(|s| s.at.y != at.y || s.at.x < at.x) || len == span);
+        let load: f64 = line.iter().map(|s| s.1).sum::<f64>() + self.c * len;
         let mut d = StageDetail {
             load_ff: [load; 2],
             delay_ps: [0.0; 2],
@@ -387,6 +394,23 @@ fn the_capacitance_and_the_slew_limit_bind() {
     assert_eq!(model.dropped().len(), 1);
     assert_eq!(model.dropped()[0].why, sc_buffer::buffered::DropWhy::Limit);
     assert_eq!(model.tail(0), None);
+    // No wire and no limit: nothing bounds the spacing, so the cell is dropped, not timed at a
+    // clamped length.
+    let m0 = Elm::new(vec![lin(1.0, 5.0)], 0.0, 0.0);
+    let model = build(&m0, &[cell(0, 1.0, 1.0)], &knobs(Variant::ChainBranch));
+    assert_eq!(model.dropped().len(), 1);
+    assert_eq!(
+        model.dropped()[0].why,
+        sc_buffer::buffered::DropWhy::Unbounded
+    );
+    // A capacitance limit bounds it again.
+    let mut capped = cell(0, 1.0, 1.0);
+    capped.out_max_cap = 2.0;
+    let m1 = Elm::new(vec![lin(1.0, 5.0)], 0.0, 1e-4);
+    let model = build(&m1, &[capped], &knobs(Variant::ChainBranch));
+    assert_eq!(model.dropped(), []);
+    let ch = model.chain(0, LibCellId::new(0)).unwrap();
+    assert_eq!((ch.bind, ch.x_dbu), (Bind::Cap, 10_000));
     // A transition limit binds the same way.
     let (m, cells) = slewy(f64::INFINITY);
     let free = build(&m, &cells, &knobs(Variant::ChainBranch));
@@ -976,7 +1000,8 @@ fn buffers_are_counted_once_per_tree_edge() {
 
 #[test]
 fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
-    // Lumped stages and no wire, so the characterised stage is exact.
+    // Lumped cells with a wire, no wire slew: the characterised stage (linear fits, the wire
+    // capacitance over the Steiner length) is exact for the cut and the choice.
     let m = Elm::new(
         vec![
             Lin {
@@ -988,8 +1013,8 @@ fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
                 ..lin(0.4, 14.0)
             },
         ],
-        0.0,
-        0.0,
+        1e-4,
+        2e-5,
     );
     let mut cells = vec![cell(0, 1.0, 1.0), cell(1, 2.0, 2.0)];
     cells[0].out_max_cap = 8.0;
@@ -997,7 +1022,7 @@ fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
     let k = knobs(Variant::ClusterTree);
     let model = build(&m, &cells, &k);
     assert!(model.dropped().is_empty(), "{:?}", model.dropped());
-    let sinks: Vec<BufSink> = (0..60)
+    let sinks: Vec<BufSink> = (0..58)
         .map(|i| sink(p(1000 * (i % 8), 1000 * (i / 8)), 1.0))
         .collect();
     let levels = model.cluster_levels(0, p(0, 0), &sinks).unwrap().unwrap();
