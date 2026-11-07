@@ -1,0 +1,2518 @@
+{
+  "schema_version": 1,
+  "sweep_id": "20261107T081015Z-sc-pnr-asap7",
+  "target_id": "sc-pnr-asap7",
+  "corpus_version": "v0.1.0",
+  "corpus_commit": "03d3d0ee9331ac1c54a535b5f8b86738bcb9eca2",
+  "corpus_path": "/nix/store/k3l3wybm7y3l44357247b6lsxaj6j3v8-pulp-benchmarks-0.1.0",
+  "siliconcraft_commit": "2212dbce7c97127c85ea493fcd13456b78bd9e4e",
+  "siliconcraft_dirty": false,
+  "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
+  "tool_version": "workers /nix/store/rs6y54lqyry1326h0p3jvsrv62mq1znr-sc-workers/workers.json",
+  "library": "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122+asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120+asap7sc7p5t_AO_RVT_TT_nldm_211120+asap7sc7p5t_OA_RVT_TT_nldm_211120+asap7sc7p5t_SEQ_RVT_TT_nldm_220123",
+  "dont_use": [
+    "*x1p*_ASAP7*",
+    "*xp*_ASAP7*",
+    "SDF*"
+  ],
+  "cpu_limit_s": 7200,
+  "wall_limit_s": 28800,
+  "mem_cap_mib": 24576,
+  "threads": 16,
+  "machine": {
+    "host_id": "1a6663ae8b5a18a6",
+    "cpu_model": "Intel(R) Core(TM) i7-14700",
+    "cores": 28,
+    "mem_total_mib": 64068,
+    "kernel": "6.18.60"
+  },
+  "rows": [
+    {
+      "design_id": "pulp/cv32e40p.default",
+      "cells_estimate": 20000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 37827,
+      "hpwl_dbu": 102103702.0,
+      "overflow": 0.09976189931472665,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.5,
+              "max_rss_mib": 67,
+              "sampled_peak_mib": 100,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 0.4,
+              "cpu_s": 0.3,
+              "max_rss_mib": 59,
+              "sampled_peak_mib": 60,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 3.1,
+              "cpu_s": 6.8,
+              "max_rss_mib": 513,
+              "sampled_peak_mib": 232,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 59,
+              "sampled_peak_mib": 45,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 2.1,
+              "cpu_s": 4.1,
+              "max_rss_mib": 198,
+              "sampled_peak_mib": 196,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 70,
+              "sampled_peak_mib": 53,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 70,
+              "sampled_peak_mib": 52,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 0.4,
+              "cpu_s": 0.6,
+              "max_rss_mib": 125,
+              "sampled_peak_mib": 106,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 4.9,
+              "cpu_s": 33.7,
+              "max_rss_mib": 224,
+              "sampled_peak_mib": 227,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.5,
+              "max_rss_mib": 125,
+              "sampled_peak_mib": 119,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 3.3,
+              "max_rss_mib": 132,
+              "sampled_peak_mib": 134,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 0.7,
+              "max_rss_mib": 71,
+              "sampled_peak_mib": 71,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 1.2,
+              "cpu_s": 0.3,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 79,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.2,
+              "max_rss_mib": 89,
+              "sampled_peak_mib": 89,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.2,
+              "max_rss_mib": 89,
+              "sampled_peak_mib": 73,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 4.6,
+              "cpu_s": 16.3,
+              "max_rss_mib": 132,
+              "sampled_peak_mib": 134,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 88,
+              "sampled_peak_mib": 84,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 4.3,
+              "cpu_s": 17.4,
+              "max_rss_mib": 130,
+              "sampled_peak_mib": 134,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 89,
+              "sampled_peak_mib": 89,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 88,
+              "sampled_peak_mib": 82,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 3.1,
+              "cpu_s": 11.5,
+              "max_rss_mib": 97,
+              "sampled_peak_mib": 99,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.3,
+              "max_rss_mib": 88,
+              "sampled_peak_mib": 81,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.4,
+              "max_rss_mib": 103,
+              "sampled_peak_mib": 103,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 32.3,
+          "cpu_s": 98.3,
+          "max_rss_mib": 513,
+          "sampled_peak_mib": 232
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "45.32 34.58 39.28",
+      "loadavg_end": "39.16 34.08 38.96",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/cv32e40p.default"
+    },
+    {
+      "design_id": "pulp/cvfpu.fp32_fma",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 6218,
+      "hpwl_dbu": 12149314.5,
+      "overflow": 0.09880198798546039,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 36,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 35,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 43,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 38,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 2.1,
+              "max_rss_mib": 149,
+              "sampled_peak_mib": 94,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 13,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 1.5,
+              "cpu_s": 1.0,
+              "max_rss_mib": 69,
+              "sampled_peak_mib": 70,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.1,
+              "max_rss_mib": 60,
+              "sampled_peak_mib": 60,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.1,
+              "max_rss_mib": 60,
+              "sampled_peak_mib": 48,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.2,
+              "max_rss_mib": 64,
+              "sampled_peak_mib": 65,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 7.9,
+              "cpu_s": 3.8,
+              "max_rss_mib": 98,
+              "sampled_peak_mib": 100,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 64,
+              "sampled_peak_mib": 65,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 1.3,
+              "max_rss_mib": 60,
+              "sampled_peak_mib": 55,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 60,
+              "sampled_peak_mib": 39,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 60,
+              "sampled_peak_mib": 44,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 0.4,
+              "cpu_s": 1.8,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 50,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 2.3,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 51,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 1.2,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 48,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 45,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 62,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 18.5,
+          "cpu_s": 15.7,
+          "max_rss_mib": 149,
+          "sampled_peak_mib": 100
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "39.16 34.08 38.96",
+      "loadavg_end": "48.18 36.46 39.64",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/cvfpu.fp32_fma"
+    },
+    {
+      "design_id": "pulp/cvfpu.full",
+      "cells_estimate": 200000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 299704,
+      "hpwl_dbu": 908750874.5,
+      "overflow": 0.09929991821690348,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 3.7,
+              "cpu_s": 3.3,
+              "max_rss_mib": 225,
+              "sampled_peak_mib": 216,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 1.5,
+              "max_rss_mib": 133,
+              "sampled_peak_mib": 134,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 95.3,
+              "cpu_s": 78.9,
+              "max_rss_mib": 397,
+              "sampled_peak_mib": 458,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.2,
+              "max_rss_mib": 96,
+              "sampled_peak_mib": 74,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 11.8,
+              "cpu_s": 25.7,
+              "max_rss_mib": 468,
+              "sampled_peak_mib": 471,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 0.5,
+              "max_rss_mib": 154,
+              "sampled_peak_mib": 155,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.8,
+              "max_rss_mib": 155,
+              "sampled_peak_mib": 154,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 6.6,
+              "cpu_s": 3.9,
+              "max_rss_mib": 647,
+              "sampled_peak_mib": 651,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 57.8,
+              "cpu_s": 303.3,
+              "max_rss_mib": 997,
+              "sampled_peak_mib": 985,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 3.0,
+              "max_rss_mib": 596,
+              "sampled_peak_mib": 598,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 22.3,
+              "cpu_s": 43.1,
+              "max_rss_mib": 505,
+              "sampled_peak_mib": 508,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 7.4,
+              "cpu_s": 5.7,
+              "max_rss_mib": 196,
+              "sampled_peak_mib": 195,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 4.4,
+              "cpu_s": 2.7,
+              "max_rss_mib": 427,
+              "sampled_peak_mib": 428,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 3.1,
+              "cpu_s": 1.3,
+              "max_rss_mib": 577,
+              "sampled_peak_mib": 579,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 2.7,
+              "cpu_s": 1.4,
+              "max_rss_mib": 578,
+              "sampled_peak_mib": 580,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 45.9,
+              "cpu_s": 115.7,
+              "max_rss_mib": 766,
+              "sampled_peak_mib": 767,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 1.6,
+              "cpu_s": 1.5,
+              "max_rss_mib": 577,
+              "sampled_peak_mib": 581,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 14.1,
+              "cpu_s": 104.8,
+              "max_rss_mib": 767,
+              "sampled_peak_mib": 763,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 1.1,
+              "max_rss_mib": 579,
+              "sampled_peak_mib": 581,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 1.4,
+              "max_rss_mib": 579,
+              "sampled_peak_mib": 581,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 9.0,
+              "cpu_s": 79.4,
+              "max_rss_mib": 580,
+              "sampled_peak_mib": 581,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 1.1,
+              "max_rss_mib": 579,
+              "sampled_peak_mib": 581,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 3.0,
+              "cpu_s": 2.8,
+              "max_rss_mib": 1702,
+              "sampled_peak_mib": 1501,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 299.2,
+          "cpu_s": 783.3,
+          "max_rss_mib": 1702,
+          "sampled_peak_mib": 1501
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "48.18 36.46 39.64",
+      "loadavg_end": "97.74 105.86 72.15",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/cvfpu.full"
+    },
+    {
+      "design_id": "pulp/ibex.minimal",
+      "cells_estimate": 20000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 18144,
+      "hpwl_dbu": 54797341.0,
+      "overflow": 0.09821363879026038,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 56,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.4,
+              "max_rss_mib": 59,
+              "sampled_peak_mib": 98,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.3,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 51,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 3.6,
+              "max_rss_mib": 466,
+              "sampled_peak_mib": 201,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 59,
+              "sampled_peak_mib": 13,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 2.1,
+              "max_rss_mib": 110,
+              "sampled_peak_mib": 112,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 65,
+              "sampled_peak_mib": 52,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 65,
+              "sampled_peak_mib": 50,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.4,
+              "max_rss_mib": 95,
+              "sampled_peak_mib": 92,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 3.9,
+              "cpu_s": 17.3,
+              "max_rss_mib": 178,
+              "sampled_peak_mib": 182,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 0.3,
+              "max_rss_mib": 95,
+              "sampled_peak_mib": 97,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 3.7,
+              "cpu_s": 2.2,
+              "max_rss_mib": 99,
+              "sampled_peak_mib": 100,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.5,
+              "max_rss_mib": 65,
+              "sampled_peak_mib": 54,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 65,
+              "sampled_peak_mib": 53,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 59,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 77,
+              "sampled_peak_mib": 60,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 6.3,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 85,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 69,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 1.6,
+              "cpu_s": 7.2,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 85,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 68,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 59,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 7.6,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 74,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.1,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 79,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 87,
+              "sampled_peak_mib": 88,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 19.8,
+          "cpu_s": 50.1,
+          "max_rss_mib": 466,
+          "sampled_peak_mib": 201
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "97.74 105.86 72.15",
+      "loadavg_end": "81.44 101.61 71.47",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/ibex.minimal"
+    },
+    {
+      "design_id": "pulp/ibex.full",
+      "cells_estimate": 500000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 432802,
+      "hpwl_dbu": 1751155445.0,
+      "overflow": 0.09960182815226742,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 1.9,
+              "max_rss_mib": 87,
+              "sampled_peak_mib": 95,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 1.3,
+              "cpu_s": 1.2,
+              "max_rss_mib": 183,
+              "sampled_peak_mib": 157,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 28.7,
+              "cpu_s": 43.3,
+              "max_rss_mib": 416,
+              "sampled_peak_mib": 427,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 72,
+              "sampled_peak_mib": 53,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 7.6,
+              "cpu_s": 12.9,
+              "max_rss_mib": 570,
+              "sampled_peak_mib": 573,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.6,
+              "cpu_s": 0.4,
+              "max_rss_mib": 143,
+              "sampled_peak_mib": 144,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.8,
+              "max_rss_mib": 144,
+              "sampled_peak_mib": 141,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 2.2,
+              "cpu_s": 3.2,
+              "max_rss_mib": 764,
+              "sampled_peak_mib": 768,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 69.8,
+              "cpu_s": 367.2,
+              "max_rss_mib": 1483,
+              "sampled_peak_mib": 1433,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 3.7,
+              "cpu_s": 4.3,
+              "max_rss_mib": 834,
+              "sampled_peak_mib": 838,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 29.7,
+              "cpu_s": 68.4,
+              "max_rss_mib": 692,
+              "sampled_peak_mib": 691,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 3.9,
+              "cpu_s": 3.6,
+              "max_rss_mib": 212,
+              "sampled_peak_mib": 213,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 2.1,
+              "cpu_s": 1.7,
+              "max_rss_mib": 425,
+              "sampled_peak_mib": 426,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.8,
+              "max_rss_mib": 526,
+              "sampled_peak_mib": 527,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 1.5,
+              "cpu_s": 1.3,
+              "max_rss_mib": 527,
+              "sampled_peak_mib": 528,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 20.2,
+              "cpu_s": 131.0,
+              "max_rss_mib": 903,
+              "sampled_peak_mib": 903,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 1.3,
+              "cpu_s": 1.1,
+              "max_rss_mib": 535,
+              "sampled_peak_mib": 529,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 45.0,
+              "cpu_s": 178.1,
+              "max_rss_mib": 902,
+              "sampled_peak_mib": 905,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 1.0,
+              "max_rss_mib": 534,
+              "sampled_peak_mib": 536,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 1.5,
+              "cpu_s": 1.3,
+              "max_rss_mib": 534,
+              "sampled_peak_mib": 536,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 12.6,
+              "cpu_s": 91.9,
+              "max_rss_mib": 700,
+              "sampled_peak_mib": 703,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 1.0,
+              "max_rss_mib": 535,
+              "sampled_peak_mib": 528,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 2.2,
+              "cpu_s": 2.0,
+              "max_rss_mib": 1142,
+              "sampled_peak_mib": 927,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 240.3,
+          "cpu_s": 918.8,
+          "max_rss_mib": 1483,
+          "sampled_peak_mib": 1433
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "81.44 101.61 71.47",
+      "loadavg_end": "33.24 64.71 63.42",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/ibex.full"
+    },
+    {
+      "design_id": "pulp/opope.default",
+      "cells_estimate": 500000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 522679,
+      "hpwl_dbu": 1708489275.0,
+      "overflow": 0.09982502724349489,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 37,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.8,
+              "max_rss_mib": 87,
+              "sampled_peak_mib": 59,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 0.8,
+              "cpu_s": 0.7,
+              "max_rss_mib": 79,
+              "sampled_peak_mib": 80,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 1.5,
+              "cpu_s": 6.6,
+              "max_rss_mib": 513,
+              "sampled_peak_mib": 238,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 59,
+              "sampled_peak_mib": 52,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 3.5,
+              "max_rss_mib": 251,
+              "sampled_peak_mib": 254,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 91,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 0.8,
+              "max_rss_mib": 143,
+              "sampled_peak_mib": 145,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 1.6,
+              "cpu_s": 3.1,
+              "max_rss_mib": 864,
+              "sampled_peak_mib": 868,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 50.6,
+              "cpu_s": 402.6,
+              "max_rss_mib": 1697,
+              "sampled_peak_mib": 1666,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 2.7,
+              "cpu_s": 4.2,
+              "max_rss_mib": 877,
+              "sampled_peak_mib": 879,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 9.1,
+              "cpu_s": 31.5,
+              "max_rss_mib": 386,
+              "sampled_peak_mib": 389,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 5.0,
+              "cpu_s": 4.8,
+              "max_rss_mib": 225,
+              "sampled_peak_mib": 227,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 2.4,
+              "cpu_s": 2.2,
+              "max_rss_mib": 519,
+              "sampled_peak_mib": 522,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 1.2,
+              "cpu_s": 1.0,
+              "max_rss_mib": 646,
+              "sampled_peak_mib": 648,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 1.2,
+              "cpu_s": 1.1,
+              "max_rss_mib": 647,
+              "sampled_peak_mib": 641,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 19.6,
+              "cpu_s": 156.7,
+              "max_rss_mib": 1031,
+              "sampled_peak_mib": 1028,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 1.4,
+              "cpu_s": 1.3,
+              "max_rss_mib": 649,
+              "sampled_peak_mib": 651,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 22.3,
+              "cpu_s": 172.6,
+              "max_rss_mib": 1039,
+              "sampled_peak_mib": 1035,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 1.5,
+              "max_rss_mib": 649,
+              "sampled_peak_mib": 646,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 2.7,
+              "cpu_s": 2.2,
+              "max_rss_mib": 650,
+              "sampled_peak_mib": 651,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 17.9,
+              "cpu_s": 164.1,
+              "max_rss_mib": 820,
+              "sampled_peak_mib": 824,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 1.7,
+              "max_rss_mib": 650,
+              "sampled_peak_mib": 651,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 3.2,
+              "cpu_s": 3.0,
+              "max_rss_mib": 1555,
+              "sampled_peak_mib": 1246,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 150.9,
+          "cpu_s": 966.5,
+          "max_rss_mib": 1697,
+          "sampled_peak_mib": 1666
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "33.24 64.71 63.42",
+      "loadavg_end": "20.64 46.17 56.56",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/opope.default"
+    },
+    {
+      "design_id": "pulp/serial_link.default",
+      "cells_estimate": 10000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 14841,
+      "hpwl_dbu": 34922930.0,
+      "overflow": 0.09921902406581151,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.3,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 49,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 43,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 0.4,
+              "cpu_s": 2.3,
+              "max_rss_mib": 511,
+              "sampled_peak_mib": 423,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 0.4,
+              "cpu_s": 0.8,
+              "max_rss_mib": 85,
+              "sampled_peak_mib": 76,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 63,
+              "sampled_peak_mib": 48,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 63,
+              "sampled_peak_mib": 46,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.3,
+              "max_rss_mib": 84,
+              "sampled_peak_mib": 60,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 2.9,
+              "cpu_s": 9.8,
+              "max_rss_mib": 143,
+              "sampled_peak_mib": 145,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 84,
+              "sampled_peak_mib": 61,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.6,
+              "max_rss_mib": 76,
+              "sampled_peak_mib": 75,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 63,
+              "sampled_peak_mib": 45,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.1,
+              "max_rss_mib": 63,
+              "sampled_peak_mib": 57,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 52,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 57,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 4.9,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 73,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 49,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 3.0,
+              "cpu_s": 4.9,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 73,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 57,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 57,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 2.0,
+              "cpu_s": 9.2,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 63,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.1,
+              "max_rss_mib": 74,
+              "sampled_peak_mib": 57,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 78,
+              "sampled_peak_mib": 78,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 15.1,
+          "cpu_s": 35.5,
+          "max_rss_mib": 511,
+          "sampled_peak_mib": 423
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "20.64 46.17 56.56",
+      "loadavg_end": "21.93 45.17 56.06",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/serial_link.default"
+    },
+    {
+      "design_id": "pulp/spi_host.default",
+      "cells_estimate": 20000,
+      "status": "ok",
+      "failed_step": null,
+      "first_error": null,
+      "error_code": null,
+      "cells": 26724,
+      "hpwl_dbu": 56644977.0,
+      "overflow": 0.09912176640785364,
+      "hpwl_after_cts_dbu": null,
+      "cts": null,
+      "runs": [
+        {
+          "threads": 16,
+          "steps": [
+            {
+              "step": "load",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "read",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 11,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "elaborate",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.3,
+              "max_rss_mib": 57,
+              "sampled_peak_mib": 48,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "lower",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.2,
+              "max_rss_mib": 60,
+              "sampled_peak_mib": 60,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "opt",
+              "status": "ok",
+              "wall_s": 1.1,
+              "cpu_s": 3.2,
+              "max_rss_mib": 513,
+              "sampled_peak_mib": 352,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "constraints",
+              "status": "ok",
+              "wall_s": 0.1,
+              "cpu_s": 0.1,
+              "max_rss_mib": 58,
+              "sampled_peak_mib": 9,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "map",
+              "status": "ok",
+              "wall_s": 0.7,
+              "cpu_s": 1.1,
+              "max_rss_mib": 118,
+              "sampled_peak_mib": 98,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "ties",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 66,
+              "sampled_peak_mib": 54,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "uniquify",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 66,
+              "sampled_peak_mib": 49,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_before",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.3,
+              "max_rss_mib": 105,
+              "sampled_peak_mib": 79,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "buffer",
+              "status": "ok",
+              "wall_s": 2.3,
+              "cpu_s": 17.9,
+              "max_rss_mib": 195,
+              "sampled_peak_mib": 199,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "drc_after",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.3,
+              "max_rss_mib": 103,
+              "sampled_peak_mib": 79,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "check",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 1.4,
+              "max_rss_mib": 104,
+              "sampled_peak_mib": 106,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "verilog",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.3,
+              "max_rss_mib": 67,
+              "sampled_peak_mib": 51,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "flatten",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 67,
+              "sampled_peak_mib": 67,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "floorplan",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.2,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 67,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "taps",
+              "status": "ok",
+              "wall_s": 0.2,
+              "cpu_s": 0.1,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 57,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global_first",
+              "status": "ok",
+              "wall_s": 0.9,
+              "cpu_s": 6.9,
+              "max_rss_mib": 93,
+              "sampled_peak_mib": 93,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 67,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "global",
+              "status": "ok",
+              "wall_s": 1.7,
+              "cpu_s": 9.5,
+              "max_rss_mib": 92,
+              "sampled_peak_mib": 95,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "pins_again",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.2,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 69,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "legalize",
+              "status": "ok",
+              "wall_s": 0.3,
+              "cpu_s": 0.2,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 68,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "detailed",
+              "status": "ok",
+              "wall_s": 2.4,
+              "cpu_s": 13.2,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 82,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "place_check",
+              "status": "ok",
+              "wall_s": 0.5,
+              "cpu_s": 0.3,
+              "max_rss_mib": 82,
+              "sampled_peak_mib": 69,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            },
+            {
+              "step": "def",
+              "status": "ok",
+              "wall_s": 1.0,
+              "cpu_s": 0.4,
+              "max_rss_mib": 90,
+              "sampled_peak_mib": 91,
+              "exit_code": 0,
+              "signal": null,
+              "first_error": null
+            }
+          ],
+          "wall_s": 15.8,
+          "cpu_s": 56.9,
+          "max_rss_mib": 513,
+          "sampled_peak_mib": 352
+        }
+      ],
+      "kept_step": "def",
+      "loadavg_start": "21.93 45.17 56.06",
+      "loadavg_end": "26.28 44.49 55.60",
+      "log_dir": "out/corpus/pulp/20261107T081015Z-sc-pnr-asap7/spi_host.default"
+    }
+  ],
+  "skipped": [
+    {
+      "design_id": "pulp/mempool.mempool",
+      "reason": "10M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/mempool.terapool",
+      "reason": "50M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/redmule.default",
+      "reason": "5M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/snitch_cluster.default",
+      "reason": "2M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/snitch_cluster.default_latch",
+      "reason": "2M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/snitch_cluster.occamy",
+      "reason": "100M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/spatz.default",
+      "reason": "2M cells is above --max-size 1000000"
+    },
+    {
+      "design_id": "pulp/ara.default",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/cheshire.default",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/cva6.default",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/ita.default",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/mempool.minpool",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/nvdla.top",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/pulp_c910.default",
+      "reason": "the pnr target does not apply"
+    },
+    {
+      "design_id": "pulp/snitch_cluster.minimal",
+      "reason": "the pnr target does not apply"
+    }
+  ],
+  "issues": {}
+}
