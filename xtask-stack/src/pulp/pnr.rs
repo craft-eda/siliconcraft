@@ -287,7 +287,8 @@ fn cts_knobs(k: &CtsKit, step: &str) -> serde_json::Value {
 }
 
 /// The clock tree figures of the JSON output of `cts.report`. A report without a latency, or
-/// with a clock that is not propagated, is an error: the figures would not be the timer's.
+/// with a clock that is not propagated at the sinks it has, is an error: the figures would not
+/// be the timer's. A latency entry with no sink (a tree of gates only) has nothing to read.
 fn cts_row(json: &str) -> Result<CtsRow> {
     let v: serde_json::Value = serde_json::from_str(json).context("cts.report output")?;
     let trees = v["trees"].as_array().context("cts.report has no trees")?;
@@ -305,6 +306,10 @@ fn cts_row(json: &str) -> Result<CtsRow> {
         area += t["repeater_area_um2"].as_f64().unwrap_or(0.0);
         wire += t["steiner_wire_dbu"].as_i64().unwrap_or(0);
         for l in t["latency"].as_array().map_or(&[][..], Vec::as_slice) {
+            // A tree of gates only has no register sink, so no latency to read.
+            if l["sinks"].as_u64() == Some(0) {
+                continue;
+            }
             if l["propagated"].as_bool() != Some(true) {
                 bail!(
                     "clock {} is not propagated in cts.report",
@@ -1836,6 +1841,67 @@ mod tests {
         );
         assert!(cts_row(r#"{"trees": []}"#).is_err());
         assert!(cts_row("{}").is_err());
+    }
+
+    /// A tree below a clock gate that drives only further gates, as `cts.report` gives it: no
+    /// register sink, so its clock has no latency and is not propagated at any sink.
+    const GATES_ONLY: &str = r#"{"sinks": 0, "gates": 128, "levels": 4, "buffers": 67, "inverters": 0,
+       "repeater_area_um2": 500.0, "steiner_wire_dbu": 7000,
+       "latency": [{"clock": "clk", "propagated": false, "sinks": 0, "rise": null, "fall": null}]}"#;
+
+    #[test]
+    fn a_tree_of_gates_only_has_no_latency_and_counts_in_the_rest_of_the_row() {
+        let with = REPORT.replacen(
+            r#"{"trees": ["#,
+            &format!(r#"{{"trees": [{GATES_ONLY},"#),
+            1,
+        );
+        let r = cts_row(&with).unwrap();
+        let plain = cts_row(REPORT).unwrap();
+        // Its structure counts.
+        assert_eq!(r.trees, plain.trees + 1);
+        assert_eq!(r.sinks, plain.sinks);
+        assert_eq!(r.levels, plain.levels.max(4));
+        assert_eq!(r.buffers, plain.buffers + 67);
+        assert_eq!(r.wire_dbu, plain.wire_dbu + 7000);
+        assert!((r.buffer_area_um2 - (plain.buffer_area_um2 + 500.0)).abs() < 1e-9);
+        // The latency and the skew are those of the trees with sinks, bit for bit.
+        assert_eq!(r.latency_min_ps.to_bits(), plain.latency_min_ps.to_bits());
+        assert_eq!(r.latency_max_ps.to_bits(), plain.latency_max_ps.to_bits());
+        assert_eq!(r.skew_ps.to_bits(), plain.skew_ps.to_bits());
+    }
+
+    #[test]
+    fn a_report_where_no_tree_has_a_sink_is_refused() {
+        let e = cts_row(&format!(r#"{{"trees": [{GATES_ONLY}]}}"#)).unwrap_err();
+        assert_eq!(format!("{e}"), "cts.report has no latency");
+    }
+
+    #[test]
+    fn only_an_entry_that_says_it_has_no_sink_is_skipped() {
+        // The same entry without the count is an ideal clock as far as the row can tell.
+        let no_count = GATES_ONLY.replacen(
+            r#""propagated": false, "sinks": 0,"#,
+            r#""propagated": false,"#,
+            1,
+        );
+        let e = cts_row(&format!(r#"{{"trees": [{no_count}]}}"#)).unwrap_err();
+        assert!(
+            format!("{e}").contains("clock clk is not propagated"),
+            "{e}"
+        );
+        // An ideal clock with sinks beside a tree of gates only is still refused.
+        let ideal = REPORT.replacen("\"propagated\": true", "\"propagated\": false", 1);
+        let both = ideal.replacen(
+            r#"{"trees": ["#,
+            &format!(r#"{{"trees": [{GATES_ONLY},"#),
+            1,
+        );
+        let e = cts_row(&both).unwrap_err();
+        assert!(
+            format!("{e}").contains("clock clk is not propagated"),
+            "{e}"
+        );
     }
 
     #[test]
