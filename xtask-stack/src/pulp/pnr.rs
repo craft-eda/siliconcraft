@@ -103,18 +103,19 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// `place_pins` between the two `place.global` steps, the order of the reference flow), and the
 /// pins once more by the cells of the second placement (`pins_again`, measured on the pin
 /// assignment design page).
-/// The buffers of stage C come out before the first global placement (`opt.remove_buffers`),
-/// the design rules are repaired on the second (`opt.repair_design`), legalisation places the
+/// The buffers of stage C stay through global placement: without them the placer pulls the sinks
+/// of the large nets together and the repair then adds them all back (measured on the sizing and
+/// buffering design page). The design rules are repaired on the second placement
+/// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
 /// new buffers, detailed placement shortens the wires, the rules are repaired again on that
 /// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules) and legalisation of the illegal
 /// cells places the buffers of that repair (`legalize_new`; measured on the detailed placement
 /// design page).
-const PLACE_STEPS: [(&str, &str); 13] = [
+const PLACE_STEPS: [(&str, &str); 12] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("taps", "floorplan.tapcells"),
-    ("remove", "opt.remove_buffers"),
     ("global_first", "place.global"),
     ("pins", "floorplan.place_pins"),
     ("global", "place.global"),
@@ -272,11 +273,10 @@ pub(crate) fn steps_with(cts: bool, route: bool, halo: bool, grid: bool) -> Vec<
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 13] = [
+const OUTPUT_STEPS: [&str; 12] = [
     "drc_before",
     "buffer",
     "drc_after",
-    "remove",
     "global",
     "repair",
     "repair_legal",
@@ -586,7 +586,7 @@ pub(crate) struct Row {
     /// The global route of `groute`. Only when the flow routes and the step finished.
     #[serde(default)]
     pub route: Option<RouteRow>,
-    /// The summaries of the steps `remove`, `repair`, `repair_legal` and `drc`
+    /// The summaries of the steps `repair`, `repair_legal` and `drc`
     /// (`step_summary`), by step.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, serde_json::Value>,
@@ -1172,7 +1172,7 @@ struct ThreadOutcome {
     cts: Option<CtsRow>,
     /// The global route of `groute`.
     route: Option<RouteRow>,
-    /// The summaries of `remove`, `repair`, `repair_legal` and `drc`, by step.
+    /// The summaries of `repair`, `repair_legal` and `drc`, by step.
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
@@ -1208,12 +1208,11 @@ fn read_after_repair(step: &str, status: Status, log: &str) -> Option<f64> {
     v.get("hpwl_dbu").and_then(serde_json::Value::as_f64)
 }
 
-/// The summary of a step's `--print-output` JSON for the row: the whole output of `remove`;
-/// of `repair` the buffers, the trees taken out, the recovery and the violations before and
+/// The summary of a step's `--print-output` JSON for the row: of `repair` the buffers, the trees taken out, the recovery and the violations before and
 /// after on the placement; of `drc` the counts per class (the list of violations stays in the
 /// log).
 fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Value> {
-    if status != Status::Ok || !matches!(step, "remove" | "repair" | "repair_legal" | "drc") {
+    if status != Status::Ok || !matches!(step, "repair" | "repair_legal" | "drc") {
         return None;
     }
     let v: serde_json::Value = serde_json::from_str(timing::first_json(log).ok()?).ok()?;
@@ -1224,7 +1223,6 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
             .into()
     };
     Some(match step {
-        "remove" => v.clone(),
         "repair" | "repair_legal" => pick(&[
             "nets_selected",
             "nets_buffered",
@@ -2086,8 +2084,6 @@ mod tests {
         );
         assert!(at("floorplan.pdn_plan") < at("floorplan.pdn"), "{t}");
         assert!(at("floorplan.pdn_check") < at("place.global"), "{t}");
-        // The grid stands before the buffers of stage C come out and before any placement.
-        assert!(at("floorplan.pdn_check") < at("opt.remove_buffers"), "{t}");
         // With memory macros it follows the tap cells after the halos, before the second
         // legalisation and the repair on the legal placement.
         let all = steps_with(false, false, true, true);
@@ -2433,8 +2429,7 @@ mod tests {
         let all = steps_with(true, true, true, false);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
         // No tap step between the floorplan and the first global placement.
-        assert_eq!(at("remove"), at("floorplan") + 1);
-        assert_eq!(at("global_first"), at("remove") + 1);
+        assert_eq!(at("global_first"), at("floorplan") + 1);
         assert_eq!(at("halos"), at("legalize") + 1);
         assert_eq!(at("taps"), at("halos") + 1);
         assert_eq!(at("legalize_halo"), at("taps") + 1);
@@ -2548,7 +2543,6 @@ mod tests {
                 "flatten",
                 "floorplan",
                 "taps",
-                "remove",
                 "global_first",
                 "pins",
                 "global",
@@ -2752,11 +2746,9 @@ mod tests {
         let knobs = "knobs = { \"timing.wire\" = \"steiner\" }\n";
         let text = back_steps_timed(Path::new("/x/s.sdc"), &fp, &tap(), None, None, knobs).unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
-        assert!(
-            at("floorplan.tapcells") < at("opt.remove_buffers"),
-            "{text}"
-        );
-        assert!(at("opt.remove_buffers") < at("place.global"), "{text}");
+        // The buffers of stage C stay through global placement.
+        assert!(!text.contains("opt.remove_buffers"), "{text}");
+        assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
         assert!(at("place.global") < at("opt.repair_design"), "{text}");
         assert!(at("opt.repair_design") < at("place.legalize"), "{text}");
         let drc = text.find("path = \"drc\"").unwrap();
