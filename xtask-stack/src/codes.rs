@@ -126,6 +126,7 @@ mod tests {
             ("sc-floorplan", vec!["FLP"]),
             ("sc-grid", vec!["GRD"]),
             ("sc-route", vec!["RTE"]),
+            ("sc-drc", vec!["DRC"]),
             ("sc-place", vec!["PLC"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),

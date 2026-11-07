@@ -14,6 +14,7 @@ mod coverage;
 mod cts_compare;
 mod def_roundtrip;
 mod docs;
+mod drc_compare;
 mod equiv;
 mod frontend;
 mod fuzz;

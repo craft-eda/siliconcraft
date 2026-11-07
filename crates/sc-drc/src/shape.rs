@@ -1,0 +1,92 @@
+//! The shapes the checker reads: rectangles on a layer with an owner and a class.
+//!
+//! The owner decides which shapes form one polygon and which pairs are shorts: a net, the
+//! obstructions of one instance, one routing blockage, one unconnected signal pin, or all
+//! unconnected power or ground pins (each of those two groups is one owner, the rule of the
+//! reference checker (`TritonRoute`)). The class decides the scope of a check (see
+//! [`Scope`]).
+
+use sc_core::geom::{Dbu, Rect};
+
+/// Who a shape belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Owner {
+    /// A net, by its row.
+    Net(u32),
+    /// The unconnected power pins of the design.
+    FloatingPower,
+    /// The unconnected ground pins of the design.
+    FloatingGround,
+    /// An unconnected signal pin: instance row and master pin index, or `u32::MAX` and the row
+    /// of an I/O pin.
+    Pin(u32, u32),
+    /// The obstructions of an instance, by its row.
+    Obstruction(u32),
+    /// A routing blockage, by its row.
+    Blockage(u32),
+}
+
+impl Owner {
+    /// True for an obstruction or a blockage.
+    #[must_use]
+    pub fn is_blockage(self) -> bool {
+        matches!(self, Owner::Obstruction(_) | Owner::Blockage(_))
+    }
+}
+
+/// What made a shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    /// Regular wiring: segments and vias of `NETS`.
+    Routed,
+    /// Special wiring: segments and vias of `SPECIALNETS`.
+    Special,
+    /// Shapes of cells and the floorplan: pins, I/O pins, obstructions and routing blockages.
+    Fixed,
+}
+
+/// The shapes a check treats as its own. A shape outside the scope is fixed: a pair of two
+/// fixed shapes is not checked, and a shape rule needs a part of the polygon in the scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    /// Regular wiring only: the scope of the reference checker (`TritonRoute`).
+    Routed,
+    /// Regular and special wiring.
+    Wiring,
+    /// Every shape.
+    All,
+}
+
+impl Scope {
+    /// True when shapes of `c` are in the scope.
+    #[must_use]
+    pub fn active(self, c: Class) -> bool {
+        match self {
+            Scope::Routed => c == Class::Routed,
+            Scope::Wiring => c != Class::Fixed,
+            Scope::All => true,
+        }
+    }
+}
+
+/// One rectangle of the layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Shape {
+    /// The layer, an index into the library layers.
+    pub layer: u16,
+    /// The owner.
+    pub owner: Owner,
+    /// The rectangle, `lo` below and left of `hi`.
+    pub rect: Rect,
+    /// What made it.
+    pub class: Class,
+}
+
+/// A rectangle from four coordinates.
+#[must_use]
+pub fn rect(x0: Dbu, y0: Dbu, x1: Dbu, y1: Dbu) -> Rect {
+    Rect::new(
+        sc_core::geom::Point { x: x0, y: y0 },
+        sc_core::geom::Point { x: x1, y: y1 },
+    )
+}

@@ -57,7 +57,7 @@ flowchart TD
 - a horizontal and a vertical shape of one net on different layers that overlap need a via of the net inside the overlap for each pair of adjacent routing layers between them, unless a blocker covers the stack (`FLP0029`); the blockers are the routing blockages and placed block shapes of the design; the blockages of a strategy are not, because they cut that strategy's own shapes when it is built (so no crossing of its shapes lies in them) and say nothing about the shapes of other strategies;
 - the shapes of a net, joined where they touch on one layer and through vias, are one piece; every piece but the largest is floating (`FLP0030`).
 
-With `require = "report"`, one note `FLP0038` gives the counts. The design rules of the PG shapes (width, spacing, enclosure, minimum area of the via metal on the intermediate layers) are not checked; that is the work of the design rule checker of the routing milestone.
+With `require = "report"`, one note `FLP0038` gives the counts. The design rules of the PG shapes are the work of `route.check` with `scope = "wiring"`; its [page](/design/routing/rule-checker/#power-grid) has the result on sky130 and ASAP7.
 
 **Decision: plan and execution are separate; the plan is stored data.** Evidence: a strategy that is data can be removed, rebuilt, compared and extended without a new executor. Revisit when: a flow needs a pattern the executor cannot express, for example a ring around a macro with its own pitch.
 

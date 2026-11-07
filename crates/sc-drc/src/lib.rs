@@ -1,0 +1,76 @@
+//! The design rule engine: rule queries for the router and checks of routed shapes, one
+//! implementation of every rule for both (extension point E7 of the routing design).
+//!
+//! - [`rules`]: [`Tech`], the rules of each layer compiled from the library, and the queries
+//!   (spacing by width and parallel run length, end of line, cut spacing, enclosure, minimum
+//!   width, area and step).
+//! - [`shape`]: the shapes with their owner and class, and the check [`Scope`].
+//! - [`extract`]: the shapes of a design.
+//! - [`poly`]: the exact union of touching rectangles: area, maximal rectangles, slices,
+//!   boundary loops and holes.
+//! - [`engine`]: [`Engine`], the polygons and the region index, built in parallel and changed
+//!   by edits.
+//! - [`check`]: the checks of a region ([`Engine::check_region`]).
+//! - [`partition`]: the windows of a full check, sized by cost.
+//! - [`violation`]: [`Violation`] and [`Rule`], one diagnostic code per rule kind.
+//! - [`codes`]: the diagnostic codes (`DRC`).
+//!
+//! A full check ([`check_full`]) runs the windows in parallel and merges the results in a
+//! canonical order, so it is the same at any thread count. An incremental check is
+//! [`Engine::edit`] followed by [`Engine::check_region`] on the changed region grown by
+//! the halo ([`Tech::max_halo`]).
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "geometry: the sides l, r, b, t, the rectangles a, b and the polygon p"
+)]
+
+pub mod check;
+pub mod codes;
+pub mod engine;
+pub mod extract;
+pub mod index;
+pub mod partition;
+pub mod poly;
+pub mod rules;
+pub mod shape;
+pub mod violation;
+
+pub use codes::CODES;
+pub use engine::Engine;
+pub use partition::Partition;
+pub use rules::Tech;
+pub use shape::{Class, Owner, Scope, Shape};
+pub use violation::{Rule, Violation};
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Rect;
+
+/// Every violation of `e`, by windows of `how` in parallel; sorted.
+///
+/// # Errors
+/// The first error of a task (none today).
+pub fn check_full(e: &Engine, how: Partition) -> Result<Vec<Violation>, Diagnostic> {
+    check_windows(e, &partition::windows(e, how)?, &sc_kernel::Job::default())
+}
+
+/// Every violation of `e` whose owning point lies in one of `windows`, which run in parallel;
+/// sorted. Work stealing over many windows of about equal cost evens out the tail. Peak memory
+/// beyond the engine: threads times the items of the largest window, plus the violations.
+///
+/// # Errors
+/// `KRN0003` when `job` is cancelled.
+pub fn check_windows(
+    e: &Engine,
+    windows: &[Rect],
+    job: &sc_kernel::Job,
+) -> Result<Vec<Violation>, Diagnostic> {
+    let parts = sc_kernel::try_map(windows, |_, w| {
+        job.check()?;
+        Ok(e.check_region(*w))
+    })?;
+    let mut out: Vec<Violation> = parts.into_iter().flatten().collect();
+    violation::canonical(&mut out);
+    Ok(out)
+}

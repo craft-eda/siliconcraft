@@ -239,6 +239,7 @@ export default defineConfig({
                 "design/routing/global-routing",
                 "design/routing/estimate",
                 "design/routing/detailed-routing",
+                "design/routing/rule-checker",
                 "design/routing/verification",
                 "design/routing/extension-points",
               ],

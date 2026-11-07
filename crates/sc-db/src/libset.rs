@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
+use sc_core::geom::Dbu;
 use sc_core::id::{LayerId, LibCellId, SiteId};
 
 use crate::error::{DB0201, DB0202, DB0203, DB0204, DB0206};
@@ -299,6 +300,21 @@ impl LibSet {
     #[must_use]
     pub fn sites(&self) -> &[Site] {
         self.libs.first().map_or(&[], |l| &l.library.sites)
+    }
+
+    /// The routing rules of each layer (`Library.route.layers`) of the first library, like
+    /// [`LibSet::vias`]: one entry per layer, or none for a library without a technology LEF.
+    #[must_use]
+    pub fn layer_rules(&self) -> &[crate::library::LayerRules] {
+        self.libs.first().map_or(&[], |l| &l.library.route.layers)
+    }
+
+    /// The manufacturing grid in DBU of the first library; 0 for a set without libraries.
+    #[must_use]
+    pub fn manufacturing_grid(&self) -> Dbu {
+        self.libs
+            .first()
+            .map_or(0, |l| l.library.manufacturing_grid)
     }
 
     /// Database units per micron, shared by all libraries. 0 for a set without libraries.

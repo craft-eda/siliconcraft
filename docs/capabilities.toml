@@ -656,7 +656,7 @@ need = "Generate the power grid"
 reference = "pdn"
 status = "done"
 issues = [75, 215]
-note = "`floorplan.supply_nets` and the `floorplan.pdn` commands (strategies, execution, check, removal), sc-floorplan: rails and straps with generated stacked vias; no rings, macro connections or design rule check of the shapes"
+note = "`floorplan.supply_nets` and the `floorplan.pdn` commands (strategies, execution, check, removal), sc-floorplan: rails and straps with generated stacked vias; no rings or macro connections; design rules of the shapes by `route.check`"
 
 [[capability]]
 area = "Floorplanning"
@@ -1288,8 +1288,9 @@ area = "Routing, DRC, antenna, filler"
 name = "Design-rule data and checker on routed shapes"
 need = "Spacing, width, via, cut rules"
 reference = "drt (internal DRC engine)"
-status = "planned"
+status = "in-progress"
 issues = [82, 35]
+note = "`route.check` (sc-drc): shorts, width, spacing by width and run length, end of line, cut spacing, enclosure, area, enclosed area, step, grid and non-sufficient metal, full and by region after edits, with the rule queries of the router; same list as the reference checker on routed sky130 and ASAP7 designs for these rules; the `LEF58` rules are not in the library"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

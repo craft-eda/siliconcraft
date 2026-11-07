@@ -33,7 +33,6 @@ const MAX_NAME: usize = 64;
 /// Sections that end with `END name` and are skipped as a whole.
 const SKIPPED_SECTIONS: &[&str] = &[
     "STYLES",
-    "NONDEFAULTRULES",
     "PINPROPERTIES",
     "SLOTS",
     "FILLS",
@@ -372,6 +371,7 @@ struct Reader<'a> {
     special_wiring: Vec<crate::def::model::SpecialNet>,
     vias: Vec<crate::def::model::DefVia>,
     gcell_grid: Vec<Spanned<crate::def::model::GcellLine>>,
+    nondefault_rules: Vec<crate::def::model::NonDefaultRule>,
     sections: HashSet<&'static str>,
     /// The Supported rows of the construct table that the text used, as (context, name).
     met: BTreeSet<(&'static str, &'static str)>,
@@ -453,6 +453,7 @@ impl<'a> Reader<'a> {
             special_wiring: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),
+            nondefault_rules: Vec::new(),
             sections: HashSet::new(),
             met: BTreeSet::new(),
             done: false,
@@ -642,6 +643,7 @@ impl<'a> Reader<'a> {
                     "VIAS" => self.section(k, "VIAS", Self::via_entry),
                     "SPECIALNETS" => self.section(k, "SPECIALNETS", Self::special_net),
                     "GCELLGRID" => self.gcellgrid(k),
+                    "NONDEFAULTRULES" => self.section(k, "NONDEFAULTRULES", Self::nondefault_rule),
                     _ => self.skip_stmt(k).map(|_| ()),
                 }
             }
@@ -1590,7 +1592,7 @@ impl<'a> Reader<'a> {
         }
         let mut use_ = None;
         let mut wiring = Vec::new();
-        let mut ndr = false;
+        let mut ndr = None;
         for g in &groups {
             let kw = self.kw(toks[g.start]);
             let gspan = group_span(&toks, g);
@@ -1601,7 +1603,14 @@ impl<'a> Reader<'a> {
                     let r = self.regular_wiring(&toks[g.start..g.end], gspan, &mut wiring);
                     failed |= !self.taken(r);
                 }
-                Class::Ignored if kw == "NONDEFAULTRULE" => ndr = true,
+                Class::Supported if kw == "NONDEFAULTRULE" => {
+                    let mut gc = Cur::new(src, &toks[g.range()], gspan);
+                    let r = gc.name("a rule name").and_then(|n| gc.finish().map(|()| n));
+                    match self.entry(r) {
+                        Some(n) => ndr = Some(n),
+                        None => failed = true,
+                    }
+                }
                 Class::Supported => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
                     let r = Self::use_value(&mut gc, "NETS USE");
@@ -2188,6 +2197,7 @@ impl Reader<'_> {
         def.special_wiring = std::mem::take(&mut self.special_wiring);
         def.vias = std::mem::take(&mut self.vias);
         def.gcell_grid = std::mem::take(&mut self.gcell_grid);
+        def.nondefault_rules = std::mem::take(&mut self.nondefault_rules);
         def.blockages = std::mem::take(&mut self.blockages);
         def.regions = std::mem::take(&mut self.regions);
         def.groups = std::mem::take(&mut self.groups);

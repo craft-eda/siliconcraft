@@ -15,7 +15,7 @@ use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, 
 
 use crate::Span;
 use crate::codes::{
-    DEF0013, DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141,
+    DEF0013, DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142,
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{DefOrient, DefTrackDir, Pt, Wire, WireItem, WireStatus};
@@ -347,11 +347,11 @@ impl Loader<'_> {
             .nets
             .iter()
             .flatten()
-            .map(|n| (&n.name, &n.wiring, false, n.ndr));
+            .map(|n| (&n.name, &n.wiring, false, n.ndr.as_ref()));
         let special = def
             .special_wiring
             .iter()
-            .map(|n| (&n.name, &n.wiring, true, false));
+            .map(|n| (&n.name, &n.wiring, true, None));
         for (name, wires, special, ndr) in special.chain(regular) {
             if wires.is_empty() {
                 continue;
@@ -375,13 +375,15 @@ impl Loader<'_> {
                 );
                 continue;
             }
-            if ndr {
+            if let Some(r) = ndr
+                && !def.nondefault_rules.iter().any(|x| x.name.value == r.value)
+            {
                 self.err(
                     DEF0138,
-                    name.span,
+                    r.span,
                     format!(
-                        "net `{}` has a NONDEFAULTRULE and wiring; its default widths are not known",
-                        name.value.name
+                        "net `{}` names the NONDEFAULTRULE `{}`, which the file does not define",
+                        name.value.name, r.value
                     ),
                 );
                 bad = true;
@@ -394,7 +396,10 @@ impl Loader<'_> {
             };
             for w in wires {
                 let before = self.diags.len();
-                if self.plan_wire(&k, kind, w, &vias, &mut plan).is_err() {
+                if self
+                    .plan_wire(&k, kind, w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
+                    .is_err()
+                {
                     bad = true;
                     // The messages of the wiring name its net.
                     for d in &mut self.diags[before..] {
@@ -418,6 +423,37 @@ impl Loader<'_> {
         if bad { Err(Bail) } else { Ok(plan) }
     }
 
+    /// The wire width of non-default rule `rule` on `layer`: every routing layer of a rule has
+    /// a `WIDTH` (LEF/DEF 6.0 p582, Nondefault Rules).
+    fn rule_width(&mut self, rule: &str, layer: LayerId, span: Span) -> Step<i32> {
+        let def = self.def;
+        let name = self.libs.layers()[layer.index()].name.clone();
+        let found = def
+            .nondefault_rules
+            .iter()
+            .find(|x| x.name.value == rule)
+            .map(|x| x.layers.iter().find(|(l, _)| l.value == name).map(|l| l.1));
+        match found {
+            Some(Some(w)) => self.route_scale(w, span),
+            Some(None) => {
+                self.err(
+                    DEF0142,
+                    span,
+                    format!("the NONDEFAULTRULE `{rule}` has no width for layer `{name}`"),
+                );
+                Err(Bail)
+            }
+            None => {
+                self.err(
+                    DEF0138,
+                    span,
+                    format!("the TAPERRULE `{rule}` is not defined in the file"),
+                );
+                Err(Bail)
+            }
+        }
+    }
+
     /// The rows of one wiring statement.
     #[allow(
         clippy::too_many_lines,
@@ -429,6 +465,7 @@ impl Loader<'_> {
         net: &NetKey,
         kind: RouteKind,
         w: &Wire,
+        ndr: Option<&str>,
         vias: &HashMap<String, ViaInfo>,
         plan: &mut RoutePlan,
     ) -> Step<()> {
@@ -518,6 +555,14 @@ impl Loader<'_> {
                     last: None,
                     width_next: None,
                 };
+                // The rule of the path: the rule of the net, unless `TAPER` or `TAPERRULE` says
+                // otherwise. The keywords come before the first wire of a path.
+                let mut rule = ndr;
+                for item in items {
+                    if let WireItem::Taper(t) = item {
+                        rule = t.as_ref().map(|n| n.value.as_str());
+                    }
+                }
                 for item in items {
                     match item {
                         WireItem::Point { at, ext, span } => {
@@ -531,7 +576,10 @@ impl Loader<'_> {
                             {
                                 let width = match walk.width_next.take().or(stmt_width) {
                                     Some(v) => v,
-                                    None => self.libs.layers()[walk.layer.index()].width,
+                                    None => match rule {
+                                        Some(r) => self.rule_width(r, walk.layer, *span)?,
+                                        None => self.libs.layers()[walk.layer.index()].width,
+                                    },
                                 };
                                 plan.segs.push((
                                     net.clone(),
@@ -552,6 +600,7 @@ impl Loader<'_> {
                         WireItem::Width(v) => {
                             walk.width_next = Some(self.route_scale(*v, layer.span)?);
                         }
+                        WireItem::Taper(_) => {}
                         WireItem::Via {
                             name,
                             orient: o,
@@ -777,7 +826,7 @@ mod tests {
             (
                 net("+ NONDEFAULTRULE wide + ROUTED M1 ( 0 0 ) ( 10 0 )"),
                 "DEF0138",
-                "net `n` has a NONDEFAULTRULE",
+                "names the NONDEFAULTRULE `wide`, which the file does not define",
             ),
             (
                 "VIAS 1 ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n".to_owned(),
@@ -816,6 +865,44 @@ mod tests {
                 "{rest}: {got:?}"
             );
         }
+    }
+
+    /// The wire widths of a net under a non-default rule: the rule, `TAPER` the default of the
+    /// layer, `TAPERRULE` the named rule.
+    #[test]
+    fn a_non_default_rule_sets_the_wire_widths() {
+        let src = body(
+            "NONDEFAULTRULES 2 ;\n - wide + LAYER M1 WIDTH 300 SPACING 900 + LAYER M2 WIDTH 400 ;\n - wider + LAYER M1 WIDTH 500 ;\nEND NONDEFAULTRULES\nNETS 1 ;\n - n + NONDEFAULTRULE wide + ROUTED M1 ( 0 0 ) ( 1000 0 ) NEW M1 TAPER ( 0 2000 ) ( 1000 2000 ) NEW M1 TAPERRULE wider ( 0 4000 ) ( 1000 4000 ) ;\nEND NETS\n",
+        );
+        let mut db = db_with_libs();
+        let default = db.snapshot().design.libs.as_ref().unwrap().layers()[0].width;
+        let mut txn = db.begin();
+        load(&parse(&src), opts(), &mut txn).unwrap();
+        let g = &txn.design().segs;
+        let widths: Vec<i32> = (0..g.len()).map(|r| *g.width.get(r)).collect();
+        // The file has half the database units of the library.
+        assert_eq!(widths, [600, default, 1000]);
+    }
+
+    #[test]
+    fn a_rule_without_a_width_on_the_layer_of_a_wire_is_refused() {
+        let got = load_codes(
+            "NONDEFAULTRULES 1 ;\n - wide + LAYER M2 WIDTH 400 ;\nEND NONDEFAULTRULES\nNETS 1 ;\n - n + NONDEFAULTRULE wide + ROUTED M1 ( 0 0 ) ( 1000 0 ) ;\nEND NETS\n",
+        );
+        assert!(
+            got.iter()
+                .any(|(c, m)| c == "DEF0142" && m.contains("`wide` has no width for layer `M1`")),
+            "{got:?}"
+        );
+        let undefined = load_codes(
+            "NONDEFAULTRULES 1 ;\n - wide + LAYER M1 WIDTH 400 ;\nEND NONDEFAULTRULES\nNETS 1 ;\n - n + ROUTED M1 TAPERRULE other ( 0 0 ) ( 1000 0 ) ;\nEND NETS\n",
+        );
+        assert!(
+            undefined
+                .iter()
+                .any(|(c, m)| c == "DEF0138" && m.contains("`other`")),
+            "{undefined:?}"
+        );
     }
 
     /// The published defaults of a generated via and of a special shape without a status

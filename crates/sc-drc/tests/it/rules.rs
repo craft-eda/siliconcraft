@@ -1,0 +1,478 @@
+//! One hand-made layout per rule kind with a violation, and its fixed version.
+
+use sc_db::library::{
+    CutSpacing, Enclosure, EnclosureSide, MinEnclosedArea, MinStep, ParallelEdge, RangeThen,
+    Spacing, SpacingRule, SpacingTable,
+};
+use sc_drc::shape::rect;
+use sc_drc::{Class, Owner, Rule, Scope, Shape};
+
+use crate::common::{check, check_in, tech, wire};
+
+const M1: u16 = 0;
+const V1: u16 = 1;
+const M2: u16 = 2;
+
+#[test]
+fn a_short_is_the_common_part() {
+    let t = tech(0, |_| {});
+    let bad = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 2, 500, 50, 1500, 150),
+    ];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::Short, M1, rect(500, 50, 1000, 100))]
+    );
+    let fixed = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 2, 500, 200, 1500, 300),
+    ];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn shapes_that_touch_are_a_short_one_unit_wide() {
+    let t = tech(0, |_| {});
+    let bad = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 2, 1000, 0, 2000, 100),
+    ];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::Short, M1, rect(999, 0, 1001, 100))]
+    );
+    let fixed = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 2, 1001, 0, 2000, 100),
+    ];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn two_fixed_shapes_are_checked_only_in_the_scope_all() {
+    let t = tech(0, |_| {});
+    let pin = |net, x0| Shape {
+        layer: M1,
+        owner: Owner::Net(net),
+        rect: rect(x0, 0, x0 + 1000, 100),
+        class: Class::Fixed,
+    };
+    let s = [pin(1, 0), pin(2, 500)];
+    assert_eq!(check_in(&t, &s, Scope::Routed), []);
+    assert_eq!(check_in(&t, &s, Scope::Wiring), []);
+    assert_eq!(
+        check_in(&t, &s, Scope::All),
+        [(Rule::Short, M1, rect(500, 0, 1000, 100))]
+    );
+}
+
+#[test]
+fn cuts_that_overlap_are_a_cut_short() {
+    let t = tech(0, |_| {});
+    let bad = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 50, 0, 150, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::CutShort, V1, rect(50, 0, 100, 100))]
+    );
+    let fixed = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 300, 0, 400, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_thin_slice_breaks_the_minimum_width() {
+    let t = tech(0, |_| {});
+    let bad = [wire(M1, 1, 0, 0, 1000, 60)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MinWidth, M1, rect(0, 0, 1000, 60))]
+    );
+    let fixed = [wire(M1, 1, 0, 0, 1000, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_small_overlap_of_one_net_is_non_sufficient_metal() {
+    let t = tech(0, |_| {});
+    let bad = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 1, 990, 90, 2000, 190),
+    ];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::NsMetal, M1, rect(990, 90, 1000, 100))]
+    );
+    let fixed = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 1, 900, 50, 2000, 150),
+    ];
+    assert_eq!(check(&t, &fixed), []);
+    // A third rectangle of the net bridges the two.
+    let bridged = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 1, 990, 90, 2000, 190),
+        wire(M1, 1, 800, 0, 1200, 190),
+    ];
+    assert_eq!(check(&t, &bridged), []);
+}
+
+fn prl(r: &mut [sc_db::library::LayerRules]) {
+    r[0].spacing_tables.push(SpacingTable::ParallelRunLength {
+        lengths: vec![0, 500],
+        widths: vec![0, 300],
+        spacing: vec![100, 100, 100, 200],
+    });
+}
+
+#[test]
+fn the_spacing_table_takes_the_wider_width_and_the_run_length() {
+    let t = tech(0, prl);
+    // A wire 400 wide and one 100 wide, 1000 side by side, 150 apart: the table asks 200.
+    let bad = [wire(M1, 1, 0, 0, 1000, 400), wire(M1, 2, 0, 550, 1000, 650)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MetalSpacing, M1, rect(0, 400, 1000, 550))]
+    );
+    let fixed = [wire(M1, 1, 0, 0, 1000, 400), wire(M1, 2, 0, 600, 1000, 700)];
+    assert_eq!(check(&t, &fixed), []);
+    // Two narrow wires 150 apart need 100 only.
+    let narrow = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 2, 0, 250, 1000, 350)];
+    assert_eq!(check(&t, &narrow), []);
+}
+
+#[test]
+fn corners_are_measured_as_euclidean_distance() {
+    let t = tech(0, prl);
+    let bad = [wire(M1, 1, 0, 0, 100, 100), wire(M1, 2, 150, 150, 250, 250)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MetalSpacing, M1, rect(100, 100, 150, 150))]
+    );
+    let fixed = [wire(M1, 1, 0, 0, 100, 100), wire(M1, 2, 175, 175, 275, 275)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_range_rule_applies_to_widths_in_its_range() {
+    let t = tech(0, |r| {
+        r[0].spacing.push(Spacing {
+            min: 300,
+            rule: SpacingRule::Range {
+                lo: 0,
+                hi: 150,
+                then: RangeThen::None,
+            },
+        });
+    });
+    let bad = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 2, 0, 250, 1000, 450)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MetalSpacing, M1, rect(0, 100, 1000, 250))]
+    );
+    // Both widths out of the range: no rule.
+    let wide = [wire(M1, 1, 0, 0, 1000, 200), wire(M1, 2, 0, 350, 1000, 550)];
+    assert_eq!(check(&t, &wide), []);
+    let fixed = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 2, 0, 400, 1000, 600)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn metal_in_front_of_a_line_end_breaks_the_end_of_line_rule() {
+    let t = tech(0, |r| {
+        r[0].spacing.push(Spacing {
+            min: 150,
+            rule: SpacingRule::EndOfLine {
+                width: 120,
+                within: 50,
+                parallel: None,
+            },
+        });
+    });
+    let bad = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1100, 100, 1200),
+    ];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::EolSpacing, M1, rect(0, 1000, 100, 1100))]
+    );
+    let fixed = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1150, 100, 1250),
+    ];
+    assert_eq!(check(&t, &fixed), []);
+    // An edge as wide as the rule is no line end.
+    let wide = [
+        wire(M1, 1, 0, 0, 120, 1000),
+        wire(M1, 2, 0, 1100, 120, 1200),
+    ];
+    assert_eq!(check(&t, &wide), []);
+    // The floor of a notch has concave corners: no line end, whatever stands on it.
+    let notch = [
+        wire(M1, 1, 0, 0, 500, 300),
+        wire(M1, 1, 0, 300, 190, 330),
+        wire(M1, 1, 300, 300, 500, 330),
+        wire(M1, 2, 100, 400, 400, 800),
+    ];
+    assert_eq!(check(&t, &notch), []);
+    // A step with one concave corner is no line end either.
+    let step = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 1, 0, 100, 500, 200),
+        wire(M1, 2, 600, 110, 1000, 400),
+    ];
+    assert_eq!(check(&t, &step), []);
+    // Beside the line end, within `WITHIN`: still in front.
+    let side = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 140, 1010, 300, 1110),
+    ];
+    assert_eq!(
+        check(&t, &side),
+        [(Rule::EolSpacing, M1, rect(100, 1000, 140, 1010))]
+    );
+}
+
+#[test]
+fn a_parallel_edge_clause_needs_metal_beside_the_line_end() {
+    let rule = |two_edges| {
+        move |r: &mut [sc_db::library::LayerRules]| {
+            r[0].spacing.push(Spacing {
+                min: 150,
+                rule: SpacingRule::EndOfLine {
+                    width: 120,
+                    within: 50,
+                    parallel: Some(ParallelEdge {
+                        space: 200,
+                        within: 300,
+                        two_edges,
+                    }),
+                },
+            });
+        }
+    };
+    let front = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 0, 1100, 100, 1200),
+    ];
+    // No metal beside the end: the rule does not apply.
+    assert_eq!(check(&tech(0, rule(false)), &front), []);
+    let mut beside = front.to_vec();
+    beside.push(wire(M1, 3, 250, 600, 350, 1000));
+    assert_eq!(
+        check(&tech(0, rule(false)), &beside),
+        [(Rule::EolSpacing, M1, rect(0, 1000, 100, 1100))]
+    );
+    // `TWOEDGES` needs metal on both sides.
+    assert_eq!(check(&tech(0, rule(true)), &beside), []);
+}
+
+#[test]
+fn the_edge_facing_a_short_wire_may_be_longer_than_the_space_between_them() {
+    let t = tech(0, prl);
+    let bad = [
+        wire(M1, 1, 0, 400, 100, 600),
+        wire(M1, 2, 150, 0, 250, 1000),
+    ];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MetalSpacing, M1, rect(100, 400, 150, 600))]
+    );
+    let swapped = [
+        wire(M1, 1, 0, 0, 100, 1000),
+        wire(M1, 2, 150, 400, 250, 600),
+    ];
+    assert_eq!(
+        check(&t, &swapped),
+        [(Rule::MetalSpacing, M1, rect(100, 400, 150, 600))]
+    );
+}
+
+fn cut_rule(min: i32, center_to_center: bool) -> impl FnOnce(&mut [sc_db::library::LayerRules]) {
+    move |r| {
+        r[1].spacing.push(Spacing {
+            min,
+            rule: SpacingRule::Cut {
+                center_to_center,
+                same_net: false,
+                kind: CutSpacing::Plain,
+            },
+        });
+    }
+}
+
+#[test]
+fn cuts_closer_than_the_cut_spacing() {
+    let t = tech(0, cut_rule(150, false));
+    let bad = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 200, 0, 300, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::CutSpacing, V1, rect(100, 0, 200, 100))]
+    );
+    // Without a `SAMENET` rule the rule holds for cuts of one net too.
+    let same = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 1, 200, 0, 300, 100)];
+    assert_eq!(
+        check(&t, &same),
+        [(Rule::CutSpacing, V1, rect(100, 0, 200, 100))]
+    );
+    let fixed = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 250, 0, 350, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_same_net_rule_replaces_the_rule_for_cuts_of_one_net() {
+    let t = tech(0, |r| {
+        cut_rule(150, false)(r);
+        r[1].spacing.push(Spacing {
+            min: 100,
+            rule: SpacingRule::Cut {
+                center_to_center: false,
+                same_net: true,
+                kind: CutSpacing::Plain,
+            },
+        });
+    });
+    let cuts = |a, b, x| [wire(V1, a, 0, 0, 100, 100), wire(V1, b, x, 0, x + 100, 100)];
+    assert_eq!(check(&t, &cuts(1, 1, 220)), []);
+    assert_eq!(
+        check(&t, &cuts(1, 1, 180)),
+        [(Rule::CutSpacing, V1, rect(100, 0, 180, 100))]
+    );
+    assert_eq!(
+        check(&t, &cuts(1, 2, 220)),
+        [(Rule::CutSpacing, V1, rect(100, 0, 220, 100))]
+    );
+}
+
+#[test]
+fn centre_to_centre_cut_spacing() {
+    let t = tech(0, cut_rule(250, true));
+    let bad = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 200, 0, 300, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::CutSpacing, V1, rect(100, 0, 200, 100))]
+    );
+    let fixed = [wire(V1, 1, 0, 0, 100, 100), wire(V1, 2, 250, 0, 350, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_cut_without_its_overhang_breaks_the_enclosure() {
+    let t = tech(0, |r| {
+        for side in [EnclosureSide::Below, EnclosureSide::Above] {
+            r[1].enclosure.push(Enclosure {
+                side: Some(side),
+                overhang1: 0,
+                overhang2: 50,
+                width: None,
+                except_extra_cut: None,
+                length: None,
+            });
+        }
+    });
+    let cut = wire(V1, 1, 0, 0, 100, 100);
+    let below = wire(M1, 1, -50, 0, 150, 100);
+    let bad = [cut, below, wire(M2, 1, 0, 0, 100, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::Enclosure, M2, rect(0, 0, 100, 100))]
+    );
+    let fixed = [cut, below, wire(M2, 1, 0, -50, 100, 150)];
+    assert_eq!(check(&t, &fixed), []);
+    // Metal of another net does not enclose.
+    let other = [cut, below, wire(M2, 2, 0, -50, 100, 150)];
+    assert_eq!(
+        check(&t, &other),
+        [(Rule::Enclosure, M2, rect(0, 0, 100, 100))]
+    );
+}
+
+#[test]
+fn a_small_polygon_breaks_the_minimum_area() {
+    let t = tech(0, |r| r[0].area_um2 = Some(0.05));
+    let bad = [wire(M1, 1, 0, 0, 200, 200)];
+    assert_eq!(check(&t, &bad), [(Rule::MinArea, M1, rect(0, 0, 200, 200))]);
+    // Exactly the area is enough.
+    assert_eq!(check(&t, &[wire(M1, 1, 0, 0, 250, 200)]), []);
+    // Two touching shapes are one polygon of enough area.
+    let fixed = [wire(M1, 1, 0, 0, 200, 200), wire(M1, 1, 200, 0, 300, 200)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn a_small_hole_breaks_the_minimum_enclosed_area() {
+    let t = tech(0, |r| {
+        r[0].min_enclosed_area.push(MinEnclosedArea {
+            area_um2: 0.04,
+            width: None,
+        });
+    });
+    let ring = |hole: i32| {
+        let s = hole + 200;
+        [
+            wire(M1, 1, 0, 0, s, 100),
+            wire(M1, 1, 0, s - 100, s, s),
+            wire(M1, 1, 0, 0, 100, s),
+            wire(M1, 1, s - 100, 0, s, s),
+        ]
+    };
+    assert_eq!(
+        check(&t, &ring(100)),
+        [(Rule::MinEnclosedArea, M1, rect(100, 100, 200, 200))]
+    );
+    // Exactly the area is enough.
+    assert_eq!(check(&t, &ring(200)), []);
+    assert_eq!(check(&t, &ring(300)), []);
+}
+
+#[test]
+fn a_short_step_breaks_the_minimum_step() {
+    let t = tech(0, |r| {
+        r[0].min_step.push(MinStep {
+            length: 50,
+            kind: None,
+            length_sum: None,
+            max_edges: None,
+        });
+    });
+    let bad = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 1, 0, 100, 500, 120)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::MinStep, M1, rect(500, 100, 500, 120))]
+    );
+    let fixed = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 1, 0, 100, 500, 150)];
+    assert_eq!(check(&t, &fixed), []);
+}
+
+#[test]
+fn max_edges_allows_short_edges_in_a_row() {
+    let t = tech(0, |r| {
+        r[0].min_step.push(MinStep {
+            length: 50,
+            kind: None,
+            length_sum: None,
+            max_edges: Some(1),
+        });
+    });
+    let one = [wire(M1, 1, 0, 0, 1000, 100), wire(M1, 1, 0, 100, 500, 120)];
+    assert_eq!(check(&t, &one), []);
+    // Two short edges in a row: a 20 high, 30 wide notch on top.
+    let two = [
+        wire(M1, 1, 0, 0, 1000, 100),
+        wire(M1, 1, 0, 100, 500, 120),
+        wire(M1, 1, 530, 100, 1000, 120),
+    ];
+    assert!(check(&t, &two).iter().any(|v| v.0 == Rule::MinStep));
+}
+
+#[test]
+fn a_corner_off_the_grid() {
+    let t = tech(5, |_| {});
+    let bad = [wire(M1, 1, 0, 0, 1003, 100)];
+    assert_eq!(
+        check(&t, &bad),
+        [(Rule::OffGrid, M1, rect(0, 0, 1003, 100))]
+    );
+    let fixed = [wire(M1, 1, 0, 0, 1005, 100)];
+    assert_eq!(check(&t, &fixed), []);
+}

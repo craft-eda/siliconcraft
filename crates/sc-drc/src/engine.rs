@@ -1,0 +1,628 @@
+//! The engine: shapes, their polygons and the region index, built once and changed by edits.
+//!
+//! Build: the shapes are sorted by (layer, owner, rectangle) with the stable parallel sort; each
+//! run of one layer and owner is split into polygons (touching rectangles, union-find over bins
+//! of the box of the run) and each polygon gets its geometry ([`crate::poly::build`]); the runs
+//! are processed in parallel in tasks of about equal shape count and the polygons numbered in
+//! run order, so polygon numbers do not depend on the thread count. The serial parts are the
+//! join of the polygons of the tasks (a move per polygon) and the list of tasks. A cut
+//! layer keeps every cut as its own polygon (equal cuts of one owner become one), the rule of
+//! the reference checker (`TritonRoute`). Memory: the shapes, the polygons and the index.
+//!
+//! Edits ([`Engine::edit`]) remove and add shapes. The polygons of the touched (layer, owner)
+//! runs that meet the edit are built again from their remaining shapes plus the new ones; the
+//! old polygons are dropped and the new ones appended, with their index items in the added
+//! list of the index. The work is that of the polygons touched, never the design.
+
+use std::collections::BTreeSet;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Point, Rect};
+use sc_kernel::{for_chunks_mut, sort_by_key, try_map};
+
+use crate::codes::POLYGON_TOO_LARGE;
+use crate::index::{Index, Item, ItemKind, meets};
+use crate::poly::{self, Geom, Piece};
+use crate::rules::Tech;
+use crate::shape::{Owner, Scope, Shape};
+use sc_db::library::LayerKind;
+
+/// A polygon: the touching shapes of one owner on one layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Poly {
+    /// The layer.
+    pub layer: u16,
+    /// The owner.
+    pub owner: Owner,
+    /// Its shapes.
+    pub shapes: Vec<u32>,
+    /// Its geometry. For a polygon that is too large ([`Poly::exact`] false) only the maximal
+    /// rectangles are set: its shapes.
+    pub geom: Geom,
+    /// The bounding box.
+    pub bbox: Rect,
+    /// The point that owns its shape rules in a region: the lower left corner of its first
+    /// maximal rectangle.
+    pub anchor: Point,
+    /// True when a shape of it is in the scope.
+    pub active: bool,
+    /// False when the geometry was too large to build.
+    pub exact: bool,
+    /// False once an edit replaced it.
+    pub alive: bool,
+}
+
+/// The engine.
+#[derive(Clone, Debug)]
+pub struct Engine {
+    /// The rules.
+    pub tech: Tech,
+    /// The scope.
+    pub scope: Scope,
+    /// Every shape, removed ones included.
+    pub shapes: Vec<Shape>,
+    /// False for removed shapes.
+    pub shape_alive: Vec<bool>,
+    /// The polygon of each shape.
+    pub shape_poly: Vec<u32>,
+    /// Every polygon, replaced ones included.
+    pub polys: Vec<Poly>,
+    /// The region index.
+    pub index: Index,
+    /// The area the index covers.
+    pub area: Rect,
+}
+
+/// The items per task of the parallel scans.
+const GRAIN: usize = 1 << 16;
+
+/// The cost per task of the polygon build, in shapes: tasks of about this cost (a larger unit
+/// stays whole), many more than threads so that work stealing evens out the tail.
+const COST_GRAIN: u64 = 1 << 12;
+
+/// The lists joined in order, copied in parallel; `fill` is any value of the type.
+pub(crate) fn join_lists<T: Copy + Send + Sync>(lists: &[Vec<T>], fill: T) -> Vec<T> {
+    let mut starts = Vec::with_capacity(lists.len());
+    let mut n = 0;
+    for l in lists {
+        starts.push(n);
+        n += l.len();
+    }
+    let mut out = vec![fill; n];
+    for_chunks_mut(&mut out, GRAIN, |start, chunk| {
+        let mut k = starts.partition_point(|&s| s <= start) - 1;
+        for (i, v) in chunk.iter_mut().enumerate() {
+            while start + i - starts[k] >= lists[k].len() {
+                k += 1;
+            }
+            *v = lists[k][start + i - starts[k]];
+        }
+    });
+    out
+}
+
+/// Consecutive ranges of `costs` of about [`COST_GRAIN`] each.
+fn balanced(costs: impl Iterator<Item = u64>) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut start, mut sum, mut n) = (0, 0u64, 0);
+    for (i, c) in costs.enumerate() {
+        sum += c.max(1);
+        n = i + 1;
+        if sum >= COST_GRAIN {
+            out.push((start, n));
+            start = n;
+            sum = 0;
+        }
+    }
+    if start < n {
+        out.push((start, n));
+    }
+    out
+}
+
+/// The union-find root of `i`.
+fn root(p: &mut [u32], mut i: u32) -> u32 {
+    while p[i as usize] != i {
+        let g = p[p[i as usize] as usize];
+        p[i as usize] = g;
+        i = g;
+    }
+    i
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a run has fewer than 2^32 shapes; bin indexes are clamped to 2^30"
+)]
+/// The polygons of one run of shapes (one layer and owner): groups of shape indexes, each
+/// sorted, in the order of their first shape.
+fn components(shapes: &[Shape], run: &[u32], cut: bool) -> Vec<Vec<u32>> {
+    if cut {
+        let mut v: Vec<u32> = run.to_vec();
+        v.sort_by_key(|&i| (shapes[i as usize].rect, i));
+        let mut out: Vec<Vec<u32>> = Vec::new();
+        for i in v {
+            match out.last_mut() {
+                Some(g) if shapes[g[0] as usize].rect == shapes[i as usize].rect => g.push(i),
+                _ => out.push(vec![i]),
+            }
+        }
+        out.sort_by_key(|g| g[0]);
+        return out;
+    }
+    let n = run.len();
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    let join = |parent: &mut Vec<u32>, a: u32, b: u32| {
+        let (x, y) = (root(parent, a), root(parent, b));
+        if x != y {
+            parent[x.max(y) as usize] = x.min(y);
+        }
+    };
+    let rect_of = |k: u32| shapes[run[k as usize] as usize].rect;
+    if n <= 32 {
+        for a in 0..n as u32 {
+            for b in a + 1..n as u32 {
+                if meets(rect_of(a), rect_of(b)) {
+                    join(&mut parent, a, b);
+                }
+            }
+        }
+    } else {
+        // Bins over the box of the run, about one shape per bin; shapes that meet share a bin.
+        let mut bbox = rect_of(0);
+        for k in 1..n as u32 {
+            bbox = bbox.union(&rect_of(k));
+        }
+        let (w, h) = (bbox.width().max(1), bbox.height().max(1));
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            reason = "a bin side, any value works"
+        )]
+        let side = (((w as f64) * (h as f64) / n as f64).sqrt() as i64).max(1);
+        let cols = (w / side + 1).min(1 << 15);
+        let rows = (h / side + 1).min(1 << 15);
+        let (sx, sy) = ((w / cols).max(1) + 1, (h / rows).max(1) + 1);
+        let mut keys: Vec<(u32, u32)> = Vec::with_capacity(n * 2);
+        for k in 0..n as u32 {
+            let r = rect_of(k);
+            let cx = |x: i32| ((i64::from(x) - i64::from(bbox.lo.x)) / sx).clamp(0, cols - 1);
+            let cy = |y: i32| ((i64::from(y) - i64::from(bbox.lo.y)) / sy).clamp(0, rows - 1);
+            for y in cy(r.lo.y)..=cy(r.hi.y) {
+                for x in cx(r.lo.x)..=cx(r.hi.x) {
+                    keys.push(((y * cols + x) as u32, k));
+                }
+            }
+        }
+        keys.sort_unstable();
+        let mut a = 0;
+        while a < keys.len() {
+            let mut b = a + 1;
+            while b < keys.len() && keys[b].0 == keys[a].0 {
+                b += 1;
+            }
+            for i in a..b {
+                for j in i + 1..b {
+                    if meets(rect_of(keys[i].1), rect_of(keys[j].1)) {
+                        join(&mut parent, keys[i].1, keys[j].1);
+                    }
+                }
+            }
+            a = b;
+        }
+    }
+    let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut slot: Vec<u32> = vec![u32::MAX; n];
+    for k in 0..n as u32 {
+        let r = root(&mut parent, k);
+        if slot[r as usize] == u32::MAX {
+            slot[r as usize] = groups.len() as u32;
+            groups.push((k, Vec::new()));
+        }
+        groups[slot[r as usize] as usize].1.push(run[k as usize]);
+    }
+    groups.into_iter().map(|(_, g)| g).collect()
+}
+
+/// The polygon of one group of shapes, and the warning when it is too large.
+fn make_poly(
+    shapes: &[Shape],
+    group: Vec<u32>,
+    scope: Scope,
+    cut: bool,
+) -> (Poly, Option<Diagnostic>) {
+    let first = shapes[group[0] as usize];
+    let rects: Vec<(Rect, bool)> = group
+        .iter()
+        .map(|&i| {
+            let s = shapes[i as usize];
+            (s.rect, !scope.active(s.class))
+        })
+        .collect();
+    let active = rects.iter().any(|r| !r.1);
+    let mut bbox = rects[0].0;
+    for r in &rects {
+        bbox = bbox.union(&r.0);
+    }
+    let fallback = |rects: &[(Rect, bool)]| {
+        let mut m: Vec<Piece> = rects
+            .iter()
+            .map(|&(rect, fixed)| Piece { rect, fixed })
+            .collect();
+        m.sort_unstable();
+        m.dedup_by(|a, b| {
+            a.rect == b.rect && {
+                b.fixed &= a.fixed;
+                true
+            }
+        });
+        Geom {
+            area: 0,
+            maxrects: m,
+            ..Geom::default()
+        }
+    };
+    let (geom, exact, warn) = if cut {
+        (fallback(&rects), true, None)
+    } else {
+        match poly::build(&rects) {
+            Ok(g) if !g.maxrects.is_empty() => (g, true, None),
+            Ok(_) => (fallback(&rects), false, None),
+            Err(cells) => (
+                fallback(&rects),
+                false,
+                Some(Diagnostic::new(
+                    POLYGON_TOO_LARGE,
+                    format!(
+                        "the {} shapes of {:?} on layer {} that touch need {cells} grid cells; checked as rectangles",
+                        rects.len(),
+                        first.owner,
+                        first.layer
+                    ),
+                )),
+            ),
+        }
+    };
+    let anchor = geom.maxrects.first().map_or(bbox.lo, |p| p.rect.lo);
+    (
+        Poly {
+            layer: first.layer,
+            owner: first.owner,
+            shapes: group,
+            geom,
+            bbox,
+            anchor,
+            active,
+            exact,
+            alive: true,
+        },
+        warn,
+    )
+}
+
+/// The index items of polygon `p` numbered `id`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "list lengths are below 2^32"
+)]
+fn poly_items(p: &Poly, id: u32, out: &mut Vec<Item>) {
+    for (k, m) in p.geom.maxrects.iter().enumerate() {
+        out.push(Item {
+            layer: p.layer,
+            rect: m.rect,
+            kind: ItemKind::MaxRect(id, k as u32),
+        });
+    }
+    for (li, l) in p.geom.loops.iter().enumerate() {
+        for (k, e) in l.iter().enumerate() {
+            let (a, b) = e.ends();
+            out.push(Item {
+                layer: p.layer,
+                rect: Rect { lo: a, hi: b },
+                kind: ItemKind::Edge(id, li as u32, k as u32),
+            });
+        }
+    }
+}
+
+impl Engine {
+    /// The engine of `shapes` under `tech` and `scope`, and the warnings `DRC0102`.
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::too_many_lines,
+        reason = "shape counts are below 2^32; the stages of the build in order"
+    )]
+    pub fn build(
+        tech: Tech,
+        shapes: Vec<Shape>,
+        scope: Scope,
+    ) -> Result<(Engine, Vec<Diagnostic>), Diagnostic> {
+        let mut order: Vec<u32> = (0..shapes.len() as u32).collect();
+        sort_by_key(&mut order, |&i| {
+            let s = &shapes[i as usize];
+            (s.layer, s.owner, s.rect, i)
+        });
+        let key = |i: usize| {
+            let x = &shapes[order[i] as usize];
+            (x.layer, x.owner)
+        };
+        // Run starts, found in parallel in fixed chunks.
+        let idx: Vec<(usize, usize)> = (0..order.len())
+            .step_by(GRAIN)
+            .map(|a| (a, (a + GRAIN).min(order.len())))
+            .collect();
+        let starts = try_map(&idx, |_, &(a, b)| {
+            Ok((a..b)
+                .filter(|&i| i == 0 || key(i) != key(i - 1))
+                .collect::<Vec<_>>())
+        })?;
+        let starts: Vec<usize> = starts.into_iter().flatten().collect();
+        let runs: Vec<(usize, usize)> = starts
+            .iter()
+            .enumerate()
+            .map(|(k, &a)| (a, starts.get(k + 1).copied().unwrap_or(order.len())))
+            .collect();
+        let is_cut = |l: u16| {
+            tech.layers
+                .get(l as usize)
+                .is_some_and(|t| t.kind == LayerKind::Cut)
+        };
+        // The polygons of each run and their geometry: tasks of runs of about equal shape count.
+        let chunks = balanced(runs.iter().map(|&(a, b)| (b - a) as u64));
+        let parts = try_map(&chunks, |_, &(a, b)| {
+            let mut out: Vec<(Poly, Option<Diagnostic>)> = Vec::new();
+            for &(s, e) in &runs[a..b] {
+                let run = &order[s..e];
+                let cut = is_cut(shapes[run[0] as usize].layer);
+                for g in components(&shapes, run, cut) {
+                    out.push(make_poly(&shapes, g, scope, cut));
+                }
+            }
+            Ok(out)
+        })?;
+        drop(order);
+        let mut polys: Vec<Poly> = Vec::new();
+        let mut warns = Vec::new();
+        for part in parts {
+            for (p, w) in part {
+                polys.push(p);
+                warns.extend(w);
+            }
+        }
+        let ranges: Vec<(usize, usize)> = (0..polys.len())
+            .step_by(GRAIN)
+            .map(|a| (a, (a + GRAIN).min(polys.len())))
+            .collect();
+        let pairs = try_map(&ranges, |_, &(a, b)| {
+            let mut v = Vec::new();
+            for (k, p) in polys[a..b].iter().enumerate() {
+                v.extend(p.shapes.iter().map(|&s| (s, (a + k) as u32)));
+            }
+            Ok(v)
+        })?;
+        let mut pairs = join_lists(&pairs, (0, 0));
+        sort_by_key(&mut pairs, |p| p.0);
+        let mut shape_poly = vec![0u32; pairs.len()];
+        for_chunks_mut(&mut shape_poly, GRAIN, |start, chunk| {
+            for (k, v) in chunk.iter_mut().enumerate() {
+                *v = pairs[start + k].1;
+            }
+        });
+        let boxes = try_map(&idx, |_, &(a, b)| {
+            Ok(shapes[a.min(shapes.len())..b.min(shapes.len())]
+                .iter()
+                .map(|s| s.rect)
+                .reduce(|x, y| x.union(&y)))
+        })?;
+        let area = boxes
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or_default();
+        let items = Self::items_of(&shapes, &polys)?;
+        let index = Index::build(items, area, i64::from(tech.max_halo()).max(1) * 2)?;
+        let n = shapes.len();
+        Ok((
+            Engine {
+                tech,
+                scope,
+                shapes,
+                shape_alive: vec![true; n],
+                shape_poly,
+                polys,
+                index,
+                area,
+            },
+            warns,
+        ))
+    }
+
+    #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
+    fn items_of(shapes: &[Shape], polys: &[Poly]) -> Result<Vec<Item>, Diagnostic> {
+        let slices: Vec<(usize, usize)> = (0..shapes.len())
+            .step_by(GRAIN)
+            .map(|a| (a, (a + GRAIN).min(shapes.len())))
+            .collect();
+        let mut parts = try_map(&slices, |_, &(a, b)| {
+            Ok((a..b)
+                .map(|i| Item {
+                    layer: shapes[i].layer,
+                    rect: shapes[i].rect,
+                    kind: ItemKind::Shape(i as u32),
+                })
+                .collect::<Vec<_>>())
+        })?;
+        let chunks = balanced(polys.iter().map(|p| p.shapes.len() as u64));
+        parts.extend(try_map(&chunks, |_, &(a, b)| {
+            let mut v = Vec::new();
+            for (k, p) in polys[a..b].iter().enumerate() {
+                if p.alive {
+                    poly_items(p, (a + k) as u32, &mut v);
+                }
+            }
+            Ok(v)
+        })?);
+        let first = parts.iter().flatten().next().copied();
+        Ok(first.map_or_else(Vec::new, |f| join_lists(&parts, f)))
+    }
+
+    /// Removes the shapes `remove` (indexes) and adds `add`; returns the indexes of the new
+    /// shapes, the region the edit changed (the old and new polygons and the shapes) and the
+    /// warnings `DRC0102` of the new polygons. A removed index that is not a live shape is
+    /// skipped.
+    #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
+    pub fn edit(
+        &mut self,
+        remove: &[u32],
+        add: &[Shape],
+    ) -> (Vec<u32>, Option<Rect>, Vec<Diagnostic>) {
+        let mut dirty: Option<Rect> = None;
+        let grow = |r: Rect, d: &mut Option<Rect>| {
+            *d = Some(d.map_or(r, |x| x.union(&r)));
+        };
+        let mut touched: BTreeSet<u32> = BTreeSet::new();
+        for &s in remove {
+            if self.shape_alive.get(s as usize) == Some(&true) {
+                self.shape_alive[s as usize] = false;
+                touched.insert(self.shape_poly[s as usize]);
+                grow(self.shapes[s as usize].rect, &mut dirty);
+            }
+        }
+        let mut new_ids = Vec::with_capacity(add.len());
+        for sh in add {
+            for it in self.index.query(sh.layer, sh.rect) {
+                if let ItemKind::MaxRect(p, _) = it.kind {
+                    let q = &self.polys[p as usize];
+                    if q.alive && q.owner == sh.owner {
+                        touched.insert(p);
+                    }
+                }
+            }
+            let id = self.shapes.len() as u32;
+            self.shapes.push(*sh);
+            self.shape_alive.push(true);
+            self.shape_poly.push(u32::MAX);
+            new_ids.push(id);
+            grow(sh.rect, &mut dirty);
+            self.index.add(Item {
+                layer: sh.layer,
+                rect: sh.rect,
+                kind: ItemKind::Shape(id),
+            });
+        }
+        let mut pool: Vec<u32> = new_ids.clone();
+        for &p in &touched {
+            let q = &mut self.polys[p as usize];
+            q.alive = false;
+            let b = q.bbox;
+            pool.extend(q.shapes.iter().copied());
+            grow(b, &mut dirty);
+        }
+        pool.retain(|&s| self.shape_alive[s as usize]);
+        pool.sort_unstable_by_key(|&i| {
+            let s = &self.shapes[i as usize];
+            (s.layer, s.owner, s.rect, i)
+        });
+        pool.dedup();
+        let mut warns = Vec::new();
+        let mut a = 0;
+        while a < pool.len() {
+            let key = |i: u32| (self.shapes[i as usize].layer, self.shapes[i as usize].owner);
+            let mut b = a + 1;
+            while b < pool.len() && key(pool[b]) == key(pool[a]) {
+                b += 1;
+            }
+            let layer = self.shapes[pool[a] as usize].layer;
+            let cut = self
+                .tech
+                .layers
+                .get(layer as usize)
+                .is_some_and(|t| t.kind == LayerKind::Cut);
+            for g in components(&self.shapes, &pool[a..b], cut) {
+                let (p, w) = make_poly(&self.shapes, g, self.scope, cut);
+                warns.extend(w);
+                let id = self.polys.len() as u32;
+                for &s in &p.shapes {
+                    self.shape_poly[s as usize] = id;
+                }
+                grow(p.bbox, &mut dirty);
+                let mut items = Vec::new();
+                poly_items(&p, id, &mut items);
+                for it in items {
+                    self.index.add(it);
+                }
+                self.polys.push(p);
+            }
+            a = b;
+        }
+        (new_ids, dirty, warns)
+    }
+
+    /// Builds the index again from the live shapes and polygons, folding the edits in.
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    pub fn compact(&mut self) -> Result<(), Diagnostic> {
+        let mut items = Self::items_of(&self.shapes, &self.polys)?;
+        items.retain(|it| match it.kind {
+            ItemKind::Shape(s) => self.shape_alive[s as usize],
+            _ => true,
+        });
+        let area = self
+            .shapes
+            .iter()
+            .zip(&self.shape_alive)
+            .filter(|(_, a)| **a)
+            .map(|(s, _)| s.rect)
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or_default();
+        self.area = area;
+        self.index = Index::build(items, area, i64::from(self.tech.max_halo()).max(1) * 2)?;
+        Ok(())
+    }
+
+    /// The live maximal rectangles on `layer` that meet `q`: (polygon, index, piece).
+    #[must_use]
+    pub fn maxrects(&self, layer: u16, q: Rect) -> Vec<(u32, u32, Piece)> {
+        self.index
+            .query(layer, q)
+            .into_iter()
+            .filter_map(|it| match it.kind {
+                ItemKind::MaxRect(p, k) if self.polys[p as usize].alive => {
+                    Some((p, k, self.polys[p as usize].geom.maxrects[k as usize]))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The live shapes on `layer` that meet `q`, by index.
+    #[must_use]
+    pub fn shapes_in(&self, layer: u16, q: Rect) -> Vec<u32> {
+        self.index
+            .query(layer, q)
+            .into_iter()
+            .filter_map(|it| match it.kind {
+                ItemKind::Shape(s) if self.shape_alive[s as usize] => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The live boundary edges on `layer` that meet `q`: (polygon, loop, index).
+    #[must_use]
+    pub fn edges_in(&self, layer: u16, q: Rect) -> Vec<(u32, u32, u32)> {
+        self.index
+            .query(layer, q)
+            .into_iter()
+            .filter_map(|it| match it.kind {
+                ItemKind::Edge(p, l, k) if self.polys[p as usize].alive => Some((p, l, k)),
+                _ => None,
+            })
+            .collect()
+    }
+}

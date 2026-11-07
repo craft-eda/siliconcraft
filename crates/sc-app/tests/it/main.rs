@@ -22,6 +22,7 @@ mod place_congestion;
 mod place_resume;
 mod place_sky130;
 mod query_steps;
+mod route_check;
 mod route_estimate;
 mod route_global;
 mod rtl_library_cell;

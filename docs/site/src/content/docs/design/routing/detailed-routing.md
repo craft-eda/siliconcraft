@@ -5,7 +5,7 @@ description: Pin access, track assignment, the sparse graph, windows, the rule c
 
 ## Decision
 
-Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. Nothing of it is built yet; this page is the design the code follows.
+Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker is built; the rest of this page is the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -69,23 +69,7 @@ One colour at a time, its windows route in parallel (`try_map`), each on a priva
 
 ## The rule checker (sc-drc)
 
-Rules, in this order, each a separate check with its own diagnostic code:
-
-1. Shorts (different nets overlap on a layer or through a cut) and opens (net shapes not connected, by union-find).
-2. Minimum width.
-3. Spacing from the width and parallel-run-length table, and plain spacing.
-4. Cut spacing and via enclosure.
-5. Minimum area and minimum enclosed area.
-6. End-of-line spacing (ISPD 2018 and 2019 [@ispd18dr; @ispd19dr]).
-7. Minimum step (ISPD 2018 and 2019).
-8. Off manufacturing grid, and off track for wires the router claims are on track.
-9. Antenna, in the repair stage.
-
-Geometry is Manhattan rectangles. A LEF polygon of a via, pin or obstruction is split into rectangles when the library is built. Shapes per layer are merged per net by a scanline into maximal rectangles for the width, area and step checks. Region queries use a uniform bin grid per layer per window (windows are small and rebuilt often) and a static R*-tree [@rstar90] (crate `rstar`, bulk-loaded in a fixed input order) for pins, obstructions and special wiring over the whole design.
-
-The checker has two uses with one code path: incremental inside the router (shapes in the window) and full in `route.check` (windows in parallel, each violation reported once by the window that owns its lower-left corner). `route.check` is a self-check; the verdict comes from external tools.
-
-**Rule queries.** Besides checks, `sc-drc` answers the queries the router needs during the search: the required spacing for a width and parallel run length, end-of-line spacing, and cut spacing and enclosure for a via. The router never copies rule logic; both use the same tables.
+The router asks [`sc-drc`](/design/routing/rule-checker/) for rule values during the search and for violations of a region after each pass; there is no second implementation of a rule. It also runs alone, as `route.check`, and its page has its rules, windows and gate.
 
 **Decision: `sc-drc` is its own crate, with queries as well as checks.** Evidence: the checker serves `route.check`, extraction tests and ECO without the router, and a single rule implementation cannot drift from the router's view. Revisit when: the crate boundary costs more than it gives.
 

@@ -1,0 +1,656 @@
+//! The checks of one region: every violation whose owning point lies in the region.
+//!
+//! The owning point of a violation decides which region reports it, so regions that tile the
+//! layout report each violation once: the lower left corner of the rectangle of a pair rule
+//! (short, spacing, cut spacing), the anchor of a polygon for its shape rules (width, area,
+//! enclosed area, step, grid), the lower end of a line end for end-of-line spacing and the
+//! lower left corner of a cut for its enclosure. A region reads shapes up to the largest rule
+//! distance of each layer beyond its edge (its halo).
+//!
+//! The rules follow the LEF/DEF 6.0 reference (see `rules.rs`); the way a violation is
+//! measured and drawn (the maximal rectangles of each polygon as the shapes of a spacing check,
+//! the corner distance, the rectangle between the two shapes, the true-edge and the fixed-part
+//! conditions) follows the reference checker (`TritonRoute`) so that the two can be compared.
+
+use sc_core::geom::{Point, Rect};
+
+use crate::engine::{Engine, Poly};
+use crate::poly::{self, Dir, Edge, Piece};
+use crate::rules::Side;
+use crate::shape::Owner;
+use crate::violation::{Rule, Violation};
+use sc_db::library::LayerKind;
+
+/// A maximal rectangle with its polygon.
+#[derive(Clone, Copy)]
+struct Mr {
+    poly: u32,
+    k: u32,
+    owner: Owner,
+    piece: Piece,
+}
+
+impl Mr {
+    fn width(&self) -> i64 {
+        self.piece.rect.width().min(self.piece.rect.height())
+    }
+    fn id(&self) -> (u32, u32) {
+        (self.poly, self.k)
+    }
+}
+
+fn grow(r: Rect, d: i64) -> Rect {
+    let c = |v: i32, s: i64| {
+        i32::try_from((i64::from(v) + s).clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
+            .unwrap_or(v)
+    };
+    Rect {
+        lo: Point {
+            x: c(r.lo.x, -d),
+            y: c(r.lo.y, -d),
+        },
+        hi: Point {
+            x: c(r.hi.x, d),
+            y: c(r.hi.y, d),
+        },
+    }
+}
+
+/// True when `p` lies in `region` (half open).
+fn owns(region: Rect, p: Point) -> bool {
+    region.contains(p)
+}
+
+/// The gap of two intervals (0 when they meet) and their overlap (negative gap when apart).
+fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
+    let lo = i64::from(a0.max(b0));
+    let hi = i64::from(a1.min(b1));
+    ((lo - hi).max(0), hi - lo)
+}
+
+/// The generalised intersection of two rectangles: their common part, or the space between
+/// them in a direction where they are apart.
+fn between(a: Rect, b: Rect) -> Rect {
+    let span = |a0: i32, a1: i32, b0: i32, b1: i32| {
+        let (lo, hi) = (a0.max(b0), a1.min(b1));
+        (lo.min(hi), lo.max(hi))
+    };
+    let (x0, x1) = span(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
+    let (y0, y1) = span(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
+    Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    }
+}
+
+/// True when two rectangles share area.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.lo.x < b.hi.x && b.lo.x < a.hi.x && a.lo.y < b.hi.y && b.lo.y < a.hi.y
+}
+
+fn clip(a: Rect, b: Rect) -> Option<Rect> {
+    overlaps(a, b).then(|| Rect {
+        lo: Point {
+            x: a.lo.x.max(b.lo.x),
+            y: a.lo.y.max(b.lo.y),
+        },
+        hi: Point {
+            x: a.hi.x.min(b.hi.x),
+            y: a.hi.y.min(b.hi.y),
+        },
+    })
+}
+
+fn pair(owners: (Owner, Owner)) -> [Option<Owner>; 2] {
+    let (a, b) = if owners.0 <= owners.1 {
+        owners
+    } else {
+        (owners.1, owners.0)
+    };
+    [Some(a), Some(b)]
+}
+
+impl Engine {
+    /// Every violation whose owning point lies in `region` (half open), sorted.
+    #[must_use]
+    pub fn check_region(&self, region: Rect) -> Vec<Violation> {
+        let mut out = Vec::new();
+        for (l, t) in self.tech.layers.iter().enumerate() {
+            let Ok(layer) = u16::try_from(l) else { break };
+            match t.kind {
+                LayerKind::Routing => self.check_metal(layer, region, &mut out),
+                LayerKind::Cut => self.check_cut(layer, region, &mut out),
+                _ => {}
+            }
+        }
+        crate::violation::canonical(&mut out);
+        out
+    }
+
+    fn mrs(&self, layer: u16, q: Rect) -> Vec<Mr> {
+        self.maxrects(layer, q)
+            .into_iter()
+            .map(|(p, k, piece)| Mr {
+                poly: p,
+                k,
+                owner: self.polys[p as usize].owner,
+                piece,
+            })
+            .collect()
+    }
+
+    /// The pairs of `mrs` closer than `halo` in both directions, each once.
+    fn pairs(mrs: &mut [Mr], halo: i64, mut f: impl FnMut(&Mr, &Mr)) {
+        mrs.sort_by_key(|m| (m.piece.rect.lo.x, m.id()));
+        for i in 0..mrs.len() {
+            let a = mrs[i];
+            for b in &mrs[i + 1..] {
+                if i64::from(b.piece.rect.lo.x) - i64::from(a.piece.rect.hi.x) > halo {
+                    break;
+                }
+                let (gy, _) = axis(
+                    a.piece.rect.lo.y,
+                    a.piece.rect.hi.y,
+                    b.piece.rect.lo.y,
+                    b.piece.rect.hi.y,
+                );
+                if gy <= halo {
+                    if a.id() < b.id() {
+                        f(&a, b);
+                    } else {
+                        f(b, &a);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_metal(&self, layer: u16, region: Rect, out: &mut Vec<Violation>) {
+        let l = layer as usize;
+        let halo = i64::from(self.tech.halo(l));
+        let q = grow(region, halo + 1);
+        let mut mrs = self.mrs(layer, q);
+        if mrs.is_empty() {
+            return;
+        }
+        let max_spc = i64::from(self.tech.max_spacing(l));
+        Self::pairs(&mut mrs, max_spc, |a, b| {
+            if let Some(v) = self.metal_pair(layer, a, b)
+                && owns(region, v.rect.lo)
+            {
+                out.push(v);
+            }
+        });
+        let mut polys: Vec<u32> = mrs.iter().map(|m| m.poly).collect();
+        polys.sort_unstable();
+        polys.dedup();
+        for p in polys {
+            let poly = &self.polys[p as usize];
+            if owns(region, poly.anchor) {
+                self.shape_rules(poly, out);
+            }
+        }
+        if !self.tech.eol(l).is_empty() {
+            for (p, li, k) in self.edges_in(layer, region) {
+                let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
+                if owns(region, e.ends().0) {
+                    self.eol(layer, p, e, out);
+                }
+            }
+        }
+    }
+
+    /// The fixed area of `owner` on `layer` inside `r`: the union of its shapes outside the
+    /// scope, clipped to `r`.
+    fn fixed_area(&self, layer: u16, owner: Owner, r: Rect) -> i64 {
+        let rects: Vec<(Rect, bool)> = self
+            .shapes_in(layer, r)
+            .into_iter()
+            .map(|s| self.shapes[s as usize])
+            .filter(|s| s.owner == owner && !self.scope.active(s.class))
+            .filter_map(|s| clip(s.rect, r).map(|c| (c, false)))
+            .collect();
+        if rects.is_empty() {
+            return 0;
+        }
+        poly::build(&rects).map_or(r.area(), |g| g.area)
+    }
+
+    /// True when a shape of `owner` in the scope shares area with `r`.
+    fn has_active(&self, layer: u16, owner: Owner, r: Rect) -> bool {
+        self.shapes_in(layer, r).into_iter().any(|s| {
+            let s = self.shapes[s as usize];
+            s.owner == owner && self.scope.active(s.class) && overlaps(s.rect, r)
+        })
+    }
+
+    /// The reference checker's "has route": the part of `m` within its width of `marker` is
+    /// not all fixed.
+    fn has_route(&self, layer: u16, m: &Mr, marker: Rect) -> bool {
+        let Some(wr) = clip(grow(marker, m.width()), m.piece.rect) else {
+            return false;
+        };
+        self.fixed_area(layer, m.owner, wr) < wr.area()
+    }
+
+    /// The reference checker's true-edge condition: the sides of `marker` that face the two
+    /// shapes are edges of their polygons.
+    fn has_poly_edge(&self, layer: u16, a: &Mr, b: &Mr, marker: Rect, kind: u8, prl: i64) -> bool {
+        let (mut fb, mut ft, mut fl, mut fr) = (false, false, false, false);
+        for (p, li, k) in self.edges_in(layer, marker) {
+            let o = self.polys[p as usize].owner;
+            if o != a.owner && o != b.owner {
+                continue;
+            }
+            let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
+            // The reference checker reads an edge by its start and end, not by its lower and upper
+            // end.
+            let (lo, hi) = (e.a, e.b);
+            let m = marker;
+            if prl <= 0 {
+                match e.dir {
+                    Dir::W if lo.y == m.lo.y => fb = true,
+                    Dir::E if lo.y == m.hi.y => ft = true,
+                    Dir::N if lo.x == m.lo.x => fl = true,
+                    Dir::S if lo.x == m.hi.x => fr = true,
+                    _ => {}
+                }
+            } else {
+                match e.dir {
+                    Dir::W if lo.y >= m.lo.y && lo.y < m.hi.y && lo.x > m.lo.x && hi.x < m.hi.x => {
+                        fb = true;
+                    }
+                    Dir::E if lo.y > m.lo.y && lo.y <= m.hi.y && hi.x > m.lo.x && lo.x < m.hi.x => {
+                        ft = true;
+                    }
+                    Dir::N if lo.x >= m.lo.x && lo.x < m.hi.x && hi.y > m.lo.y && lo.y < m.hi.y => {
+                        fl = true;
+                    }
+                    Dir::S if lo.x > m.lo.x && lo.x <= m.hi.x && lo.y > m.lo.y && hi.y < m.hi.y => {
+                        fr = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ((kind == 0 || kind == 2) && fb && ft) || ((kind == 1 || kind == 2) && fl && fr)
+    }
+
+    fn metal_pair(&self, layer: u16, a: &Mr, b: &Mr) -> Option<Violation> {
+        if a.piece.fixed && b.piece.fixed {
+            return None;
+        }
+        let l = layer as usize;
+        let (ra, rb) = (a.piece.rect, b.piece.rect);
+        let (dx, px) = axis(ra.lo.x, ra.hi.x, rb.lo.x, rb.hi.x);
+        let (dy, py) = axis(ra.lo.y, ra.hi.y, rb.lo.y, rb.hi.y);
+        let mut marker = between(ra, rb);
+        if dx == 0 && dy == 0 {
+            let abut = px == 0 || py == 0;
+            if a.owner.is_blockage() || b.owner.is_blockage() {
+                if a.owner.is_blockage() && b.owner.is_blockage() {
+                    return None;
+                }
+                if abut && self.tech.spacing(l, a.width(), b.width(), 0, true) == 0 {
+                    return None;
+                }
+            }
+            if px == 0 {
+                marker.lo.x -= 1;
+                marker.hi.x += 1;
+            }
+            if py == 0 {
+                marker.lo.y -= 1;
+                marker.hi.y += 1;
+            }
+            if !self.has_active(layer, a.owner, marker) && !self.has_active(layer, b.owner, marker)
+            {
+                return None;
+            }
+            if a.owner == b.owner {
+                return self.ns_metal(layer, a, b, marker).then_some(Violation {
+                    layer,
+                    rect: marker,
+                    rule: Rule::NsMetal,
+                    owners: [Some(a.owner), None],
+                });
+            }
+            return Some(Violation {
+                layer,
+                rect: marker,
+                rule: Rule::Short,
+                owners: pair((a.owner, b.owner)),
+            });
+        }
+        let prl = px.max(py);
+        let req = self
+            .tech
+            .spacing(l, a.width(), b.width(), prl, a.owner != b.owner);
+        if dx * dx + dy * dy >= req * req {
+            return None;
+        }
+        let kind = if prl <= 0 { 2 } else { u8::from(dx != 0) };
+        if !self.has_poly_edge(layer, a, b, marker, kind, prl) {
+            return None;
+        }
+        if !self.has_route(layer, a, marker) && !self.has_route(layer, b, marker) {
+            return None;
+        }
+        Some(Violation {
+            layer,
+            rect: marker,
+            rule: Rule::MetalSpacing,
+            owners: pair((a.owner, b.owner)),
+        })
+    }
+
+    /// The reference checker's non-sufficient overlap: `a` and `b`, both at least the minimum
+    /// width, overlap in `marker` with a diagonal below the minimum width, and no third
+    /// rectangle of the owner that holds `marker` overlaps both by that diagonal.
+    fn ns_metal(&self, layer: u16, a: &Mr, b: &Mr, marker: Rect) -> bool {
+        let Some(mw) = self.tech.min_width(layer as usize).map(i64::from) else {
+            return false;
+        };
+        let long = |r: Rect| r.width() * r.width() + r.height() * r.height() >= mw * mw;
+        if long(marker) || a.width() < mw || b.width() < mw {
+            return false;
+        }
+        let centre = Point {
+            x: i32::midpoint(marker.lo.x, marker.hi.x),
+            y: i32::midpoint(marker.lo.y, marker.hi.y),
+        };
+        let q = grow(
+            Rect {
+                lo: centre,
+                hi: centre,
+            },
+            mw,
+        );
+        !self.mrs(layer, q).iter().any(|m| {
+            let r = m.piece.rect;
+            m.owner == a.owner
+                && m.id() != a.id()
+                && m.id() != b.id()
+                && m.width() >= mw
+                && r.lo.x <= marker.lo.x
+                && r.lo.y <= marker.lo.y
+                && r.hi.x >= marker.hi.x
+                && r.hi.y >= marker.hi.y
+                && clip(r, a.piece.rect).is_some_and(long)
+                && clip(r, b.piece.rect).is_some_and(long)
+        })
+    }
+
+    /// Width, area, enclosed area, step and grid of one polygon.
+    #[allow(clippy::too_many_lines, reason = "one block per shape rule")]
+    fn shape_rules(&self, p: &Poly, out: &mut Vec<Violation>) {
+        if !p.exact || !p.active {
+            return;
+        }
+        let l = p.layer as usize;
+        let t = &self.tech.layers[l];
+        let one = [Some(p.owner), None];
+        let mut push = |rule: Rule, rect: Rect| {
+            out.push(Violation {
+                layer: p.layer,
+                rect,
+                rule,
+                owners: one,
+            });
+        };
+        if let Some(mw) = t.min_width.map(i64::from) {
+            for s in &p.geom.slices_h {
+                if s.rect.width() < mw && !s.fixed {
+                    push(Rule::MinWidth, s.rect);
+                }
+            }
+            for s in &p.geom.slices_v {
+                if s.rect.height() < mw && !s.fixed {
+                    push(Rule::MinWidth, s.rect);
+                }
+            }
+        }
+        let fixed_edge = p.geom.loops.iter().flatten().any(|e| e.fixed);
+        if let Some(a) = t.min_area
+            && p.geom.area < a
+            && !fixed_edge
+        {
+            push(Rule::MinArea, p.bbox);
+        }
+        for &req in &t.min_enclosed_area {
+            for h in &p.geom.holes {
+                if h.area < req {
+                    push(Rule::MinEnclosedArea, h.bbox);
+                }
+            }
+        }
+        for ms in &t.min_step {
+            for lp in &p.geom.loops {
+                min_step(lp, i64::from(ms.length), ms.max_edges, &mut |r| {
+                    push(Rule::MinStep, r);
+                });
+            }
+        }
+        let g = self.tech.grid;
+        if g > 1 {
+            for m in &p.geom.maxrects {
+                let r = m.rect;
+                if !m.fixed && [r.lo.x, r.lo.y, r.hi.x, r.hi.y].iter().any(|v| v % g != 0) {
+                    push(Rule::OffGrid, r);
+                }
+            }
+        }
+    }
+
+    /// End-of-line spacing of edge `e` of polygon `p`.
+    fn eol(&self, layer: u16, p: u32, e: Edge, out: &mut Vec<Violation>) {
+        let l = layer as usize;
+        let poly = &self.polys[p as usize];
+        if !e.convex_a || !e.convex_b {
+            return;
+        }
+        let (lo, hi) = e.ends();
+        for r in self.tech.eol(l) {
+            if e.len() >= i64::from(r.width) {
+                continue;
+            }
+            let (sp, wi) = (i64::from(r.space), i64::from(r.within));
+            // The box in front of the line end: (along lo, along hi, out near, out far) in the
+            // frame of the edge, and the outward sign.
+            let horizontal = matches!(e.dir, Dir::E | Dir::W);
+            let (a0, a1, base, sign) = if horizontal {
+                (
+                    i64::from(lo.x),
+                    i64::from(hi.x),
+                    i64::from(lo.y),
+                    if e.dir == Dir::W { 1 } else { -1 },
+                )
+            } else {
+                (
+                    i64::from(lo.y),
+                    i64::from(hi.y),
+                    i64::from(lo.x),
+                    if e.dir == Dir::N { 1 } else { -1 },
+                )
+            };
+            let to_rect = |s0: i64, s1: i64, o0: i64, o1: i64| {
+                let c =
+                    |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+                let (o0, o1) = (o0.min(o1), o0.max(o1));
+                if horizontal {
+                    Rect {
+                        lo: Point { x: c(s0), y: c(o0) },
+                        hi: Point { x: c(s1), y: c(o1) },
+                    }
+                } else {
+                    Rect {
+                        lo: Point { x: c(o0), y: c(s0) },
+                        hi: Point { x: c(o1), y: c(s1) },
+                    }
+                }
+            };
+            let front = to_rect(a0 - wi, a1 + wi, base, base + sign * sp);
+            if let Some((ps, pw, two)) = r.parallel {
+                let (ps, pw) = (i64::from(ps), i64::from(pw));
+                let side = |s0: i64, s1: i64| {
+                    let q = to_rect(s0, s1, base - sign * pw, base);
+                    self.mrs(layer, q)
+                        .iter()
+                        .any(|m| m.poly != p && overlaps(m.piece.rect, q))
+                };
+                let left = side(a0 - ps, a0);
+                let right = side(a1, a1 + ps);
+                if !(if two { left && right } else { left || right }) {
+                    continue;
+                }
+            }
+            for m in self.mrs(layer, front) {
+                if m.poly == p || !overlaps(m.piece.rect, front) {
+                    continue;
+                }
+                if e.fixed && m.piece.fixed {
+                    continue;
+                }
+                let edge = Rect { lo, hi };
+                out.push(Violation {
+                    layer,
+                    rect: between(edge, m.piece.rect),
+                    rule: Rule::EolSpacing,
+                    owners: pair((poly.owner, m.owner)),
+                });
+            }
+        }
+    }
+
+    fn check_cut(&self, layer: u16, region: Rect, out: &mut Vec<Violation>) {
+        let l = layer as usize;
+        let halo = i64::from(self.tech.halo(l));
+        let q = grow(region, halo + 1);
+        let mut cuts = self.mrs(layer, q);
+        if cuts.is_empty() {
+            return;
+        }
+        Self::pairs(&mut cuts, halo, |a, b| {
+            if a.piece.fixed && b.piece.fixed {
+                return;
+            }
+            let (ra, rb) = (a.piece.rect, b.piece.rect);
+            let (dx, _) = axis(ra.lo.x, ra.hi.x, rb.lo.x, rb.hi.x);
+            let (dy, _) = axis(ra.lo.y, ra.hi.y, rb.lo.y, rb.hi.y);
+            let marker = between(ra, rb);
+            if !owns(region, marker.lo) {
+                return;
+            }
+            let same = a.owner == b.owner;
+            if dx == 0 && dy == 0 {
+                // Two cuts of one owner that overlap or touch are a short too (equal cuts of
+                // one owner are one polygon), as in the reference checker.
+                out.push(Violation {
+                    layer,
+                    rect: marker,
+                    rule: Rule::CutShort,
+                    owners: pair((a.owner, b.owner)),
+                });
+                return;
+            }
+            for r in self.tech.cut_spacing(l, same) {
+                let s = i64::from(r.min);
+                let short = if r.center_to_center {
+                    let cx = i64::from(ra.lo.x) + i64::from(ra.hi.x)
+                        - i64::from(rb.lo.x)
+                        - i64::from(rb.hi.x);
+                    let cy = i64::from(ra.lo.y) + i64::from(ra.hi.y)
+                        - i64::from(rb.lo.y)
+                        - i64::from(rb.hi.y);
+                    cx * cx + cy * cy < 4 * s * s
+                } else {
+                    dx * dx + dy * dy < s * s
+                };
+                if short {
+                    out.push(Violation {
+                        layer,
+                        rect: marker,
+                        rule: Rule::CutSpacing,
+                        owners: pair((a.owner, b.owner)),
+                    });
+                }
+            }
+        });
+        let (below, above) = self.tech.cut_neighbours(l);
+        for (side, nb) in [(Side::Below, below), (Side::Above, above)] {
+            let Some(nb) = nb else { continue };
+            if self.tech.enclosure(l, side).next().is_none() {
+                continue;
+            }
+            let Ok(nbl) = u16::try_from(nb) else { continue };
+            for c in &cuts {
+                let cut = c.piece.rect;
+                if !owns(region, cut.lo) {
+                    continue;
+                }
+                let metals: Vec<Mr> = self
+                    .mrs(nbl, cut)
+                    .into_iter()
+                    .filter(|m| m.owner == c.owner)
+                    .collect();
+                let held = metals.iter().any(|m| {
+                    let r = m.piece.rect;
+                    r.lo.x <= cut.lo.x
+                        && r.lo.y <= cut.lo.y
+                        && r.hi.x >= cut.hi.x
+                        && r.hi.y >= cut.hi.y
+                        && self.tech.enclosed(l, side, cut, r)
+                });
+                if held || (c.piece.fixed && metals.iter().all(|m| m.piece.fixed)) {
+                    continue;
+                }
+                out.push(Violation {
+                    layer: nbl,
+                    rect: cut,
+                    rule: Rule::Enclosure,
+                    owners: [Some(c.owner), None],
+                });
+            }
+        }
+    }
+}
+
+/// The minimum step rule on one boundary loop, as the reference checker walks it: from an edge
+/// at least `length` long, each run of shorter edges up to the next such edge is a violation
+/// when it has more than `max_edges` edges (any edge when there is no limit) and an edge in the
+/// scope; the rectangle covers the end points of the short edges.
+fn min_step(lp: &[Edge], length: i64, max_edges: Option<u32>, push: &mut impl FnMut(Rect)) {
+    let n = lp.len();
+    let Some(first) = lp.iter().position(|e| e.len() >= length) else {
+        return;
+    };
+    let mut k = first;
+    loop {
+        // Edge k is long; walk the short edges after it.
+        let mut j = (k + 1) % n;
+        let mut count = 0u32;
+        let mut route = !lp[k].fixed;
+        let mut bbox = Rect {
+            lo: lp[k].b,
+            hi: lp[k].b,
+        };
+        while lp[j].len() < length {
+            count += 1;
+            route |= !lp[j].fixed;
+            bbox = bbox.union(&Rect {
+                lo: lp[j].b,
+                hi: lp[j].b,
+            });
+            j = (j + 1) % n;
+        }
+        route |= !lp[j].fixed;
+        let bad = count > 0 && route && max_edges.is_none_or(|m| count > m);
+        if bad {
+            push(bbox);
+        }
+        if j == first || j <= k {
+            break;
+        }
+        k = j;
+    }
+}

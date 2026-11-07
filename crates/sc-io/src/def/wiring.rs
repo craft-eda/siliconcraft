@@ -122,6 +122,8 @@ impl Reader<'_> {
                     match self.classify(ctx, &kw, t.span()) {
                         Class::Supported => match w.as_slice() {
                             b"WIDTH" => WireItem::Width(c.int("the wire width")?),
+                            b"TAPER" => WireItem::Taper(None),
+                            b"TAPERRULE" => WireItem::Taper(Some(c.name("a rule name")?)),
                             b"RECT" => {
                                 let open = c.expect("(")?;
                                 let x1 = c.int("a coordinate")?;
@@ -156,15 +158,9 @@ impl Reader<'_> {
                         },
                         Class::Error => return Err(skip_rest(c)),
                         _ => {
-                            match w.as_slice() {
-                                b"TAPERRULE" => {
-                                    c.word("a rule name")?;
-                                }
-                                b"PROPERTY" => {
-                                    c.word("a property name")?;
-                                    c.next();
-                                }
-                                _ => {}
+                            if w.as_slice() == b"PROPERTY" {
+                                c.word("a property name")?;
+                                c.next();
                             }
                             continue;
                         }
@@ -568,6 +564,59 @@ impl Reader<'_> {
     }
 
     /// `GCELLGRID {X | Y} start DO n STEP space ;`.
+    /// `- ruleName {+ LAYER layer WIDTH width ...} ... ;` of the `NONDEFAULTRULES` section. The
+    /// wire widths are read; everything else of a rule is classified and skipped.
+    pub(super) fn nondefault_rule(&mut self, dash: Tok) -> Flow {
+        let (toks, semi) = self.collect(dash)?;
+        let span = Span::from_range(dash.start, semi.end);
+        let src = self.src;
+        let (head, groups) = match split(src, &toks, &[]) {
+            Ok(x) => x,
+            Err(b) => {
+                self.report(b);
+                return Ok(());
+            }
+        };
+        let mut c = Cur::new(src, &toks[..head], span);
+        let name = c.name("a rule name").and_then(|n| c.finish().map(|()| n));
+        let Some(name) = self.entry(name) else {
+            return Ok(());
+        };
+        let mut layers = Vec::new();
+        for g in &groups {
+            let kw = self.kw(toks[g.start]);
+            let gspan = group_span(&toks, g);
+            if self.classify("NONDEFAULTRULES", &kw, gspan) != Class::Supported {
+                continue;
+            }
+            let mut gc = Cur::new(src, &toks[g.range()], gspan);
+            let r = (|| {
+                let layer = gc.name("a layer name")?;
+                let mut width = None;
+                while let Some(t) = gc.next() {
+                    let word = gc.text(t).to_ascii_uppercase();
+                    let word = String::from_utf8_lossy(&word).into_owned();
+                    match self.classify("NONDEFAULTRULES LAYER", &word, t.span()) {
+                        Class::Supported => width = Some(gc.int("the wire width")?),
+                        _ => {
+                            gc.next();
+                        }
+                    }
+                }
+                match width {
+                    Some(v) => Ok((layer, v)),
+                    None => Err(bad("a layer of a non-default rule needs `WIDTH`", gspan)),
+                }
+            })();
+            if let Some(l) = self.entry(r) {
+                layers.push(l);
+            }
+        }
+        self.nondefault_rules
+            .push(crate::def::model::NonDefaultRule { name, layers });
+        Ok(())
+    }
+
     pub(super) fn gcellgrid(&mut self, k: Tok) -> Flow {
         let (toks, semi) = self.collect(k)?;
         let span = Span::from_range(k.start, semi.end);

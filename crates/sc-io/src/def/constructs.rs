@@ -31,7 +31,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("top", "history text is lost"; "HISTORY");
     Ignored("top", "custom properties are lost"; "PROPERTYDEFINITIONS");
     Ignored("top", "styles are lost"; "STYLES");
-    Ignored("top", "non-default routing rules are lost"; "NONDEFAULTRULES");
+    Supported("top", ""; "NONDEFAULTRULES");
     Ignored("top", "component mask shifts are lost"; "COMPONENTMASKSHIFT");
     Ignored("top", "pin properties are lost"; "PINPROPERTIES");
     Ignored("top", "slots are lost"; "SLOTS");
@@ -73,9 +73,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PROPERTY");
     Ignored("PINPROPERTIES", "pin properties are lost"; "PIN", "PROPERTY");
     Supported("NETS", ""; "PIN", "USE");
-    Ignored("NETS", "net data is lost"; "SHIELDNET", "VPIN", "SUBNET", "XTALK", "NONDEFAULTRULE",
+    Ignored("NETS", "net data is lost"; "SHIELDNET", "VPIN", "SUBNET", "XTALK",
         "SOURCE", "FIXEDBUMP", "FREQUENCY", "ORIGINAL", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
         "SYNTHESIZED");
+    Supported("NETS", "the wire widths of the net"; "NONDEFAULTRULE");
     Supported("NETS", "regular wiring"; "COVER", "FIXED", "ROUTED", "NOSHIELD");
     Error("NETS", "must-join nets are not supported"; "MUSTJOIN");
     Error("NETS", "a wildcard connection is not supported"; "(* pin)");
@@ -84,7 +85,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("NETS wiring", ""; "NEW", "RECT", "VIRTUAL", "WIDTH");
     Error("NETS wiring", "multi-patterning masks are not supported"; "MASK");
     Error("NETS wiring", "non-Manhattan wire styles are not supported"; "STYLE");
-    Ignored("NETS wiring", "the taper rule is lost"; "TAPER", "TAPERRULE");
+    Supported("NETS wiring", "the wire width of the path"; "TAPER", "TAPERRULE");
     Ignored("NETS wiring", "the shield mark of the wiring is lost"; "SHIELD");
     Ignored("NETS wiring", "route properties are lost"; "PROPERTY");
     Supported("SPECIALNETS", "special wiring"; "COVER", "FIXED", "ROUTED");
@@ -123,10 +124,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("VIAS", "via properties are lost"; "PROPERTY");
     Ignored("VIAS", "the via pattern name is lost"; "PATTERNNAME");
     Ignored("STYLES", "styles are lost"; "STYLE");
-    Ignored("NONDEFAULTRULES", "non-default routing rules are lost"; "HARDSPACING", "LAYER", "VIA",
-        "VIARULE", "MINCUTS", "PROPERTY");
-    Ignored("NONDEFAULTRULES LAYER", "non-default routing rules are lost"; "WIDTH", "DIAGWIDTH",
-        "SPACING", "WIREEXT");
+    Supported("NONDEFAULTRULES", "the wire width per layer"; "LAYER");
+    Ignored("NONDEFAULTRULES", "the spacing and via parts of a non-default rule are lost";
+        "HARDSPACING", "VIA", "VIARULE", "MINCUTS", "PROPERTY");
+    Supported("NONDEFAULTRULES LAYER", "the wire width"; "WIDTH");
+    Ignored("NONDEFAULTRULES LAYER", "the spacing and extension of a non-default rule are lost";
+        "DIAGWIDTH", "SPACING", "WIREEXT");
     Ignored("SLOTS", "slots are lost"; "LAYER", "RECT", "POLYGON");
     Ignored("FILLS", "fill shapes are lost"; "LAYER", "VIA", "MASK", "OPC", "RECT", "POLYGON",
         "PROPERTY");

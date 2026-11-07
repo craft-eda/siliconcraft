@@ -228,8 +228,17 @@ pub struct Net {
     pub special: bool,
     /// The regular wiring, in file order.
     pub wiring: Vec<Wire>,
-    /// `NONDEFAULTRULE`: the net uses a non-default rule.
-    pub ndr: bool,
+    /// `NONDEFAULTRULE`: the name of the non-default rule of the net.
+    pub ndr: Option<Spanned<String>>,
+}
+
+/// A rule of the `NONDEFAULTRULES` section: the wire width per layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NonDefaultRule {
+    /// The rule name.
+    pub name: Spanned<String>,
+    /// The `LAYER name WIDTH width` statements, in file order.
+    pub layers: Vec<(Spanned<String>, i32)>,
 }
 
 /// A net of `SPECIALNETS` that has wiring.
@@ -310,6 +319,9 @@ pub enum WireItem {
     },
     /// `WIDTH width` of regular wiring: the width of the next wire.
     Width(i32),
+    /// `TAPER` (`None`: the default rule) or `TAPERRULE name` of regular wiring: the rule of the
+    /// wires of this path.
+    Taper(Option<Spanned<String>>),
     /// A via at the last point: name, orientation and a `DO numX BY numY STEP x y` array.
     Via {
         /// The via name.
@@ -446,6 +458,8 @@ pub struct Def {
     pub vias: Vec<DefVia>,
     /// `GCELLGRID` statements.
     pub gcell_grid: Vec<Spanned<GcellLine>>,
+    /// The `NONDEFAULTRULES` section.
+    pub nondefault_rules: Vec<NonDefaultRule>,
     /// `BLOCKAGES`.
     pub blockages: Vec<Blockage>,
     /// `REGIONS`.
@@ -475,6 +489,7 @@ impl Def {
             special_wiring: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),
+            nondefault_rules: Vec::new(),
             blockages: Vec::new(),
             regions: Vec::new(),
             groups: Vec::new(),

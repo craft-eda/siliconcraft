@@ -33,7 +33,7 @@ flowchart TD
   ann --> done
 ```
 
-A read that fails commits nothing. The wiring, `VIAS` and `GCELLGRID` are read into the route tables (see Route segments and the DEF format page); every check of the routing runs before the first database call, and the route rows are added after the netlist and the floorplan.
+A read that fails commits nothing. The wiring, `VIAS` and `GCELLGRID` are read into the route tables (see Route segments and the DEF format page); a net under `NONDEFAULTRULE` takes its wire widths per layer from the `NONDEFAULTRULES` section, `TAPER` the default of the layer and `TAPERRULE` the named rule, and the rest of a rule is ignored with a note; every check of the routing runs before the first database call, and the route rows are added after the netlist and the floorplan.
 
 The reference is LEF/DEF 6.0 [@lefdef60]. The reader accepts `VERSION` 5.7, 5.8 and 6.0 and takes the differences between them from the What's New documents:
 

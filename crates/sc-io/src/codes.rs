@@ -126,8 +126,11 @@ pub const DEF0136: Code = Code::error("DEF0136");
 /// The vias of DEF wiring are more than the file allows.
 pub const DEF0137: Code = Code::error("DEF0137");
 
-/// DEF wiring of a net with a non-default rule.
+/// DEF wiring names a non-default rule that the file does not define.
 pub const DEF0138: Code = Code::error("DEF0138");
+
+/// A non-default rule without a width on a layer that its wiring uses.
+pub const DEF0142: Code = Code::error("DEF0142");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -1001,8 +1004,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DEF0138,
-        summary: "DEF wiring of a net with a non-default rule",
-        explanation: "A net with `NONDEFAULTRULE` has wiring. Its default wire width comes from the rule, which the reader does not read, so the widths would be wrong. The message names the net. Severity: error.",
+        summary: "DEF wiring names an undefined non-default rule",
+        explanation: "A net with wiring (`NONDEFAULTRULE`) or a path (`TAPERRULE`) names a rule that the `NONDEFAULTRULES` section does not define, so its wire widths are not known. The message names the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0142,
+        summary: "DEF non-default rule without a width",
+        explanation: "Wiring under a rule of the `NONDEFAULTRULES` section runs on a layer for which the rule has no `WIDTH`; the reference asks for a width on every routing layer. The message names the rule and the layer. Severity: error.",
     },
     CodeInfo {
         code: DEF0139,
@@ -1843,6 +1851,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 200);
+        assert_eq!(CODES.len(), 201);
     }
 }

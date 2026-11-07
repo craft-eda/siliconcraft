@@ -259,6 +259,55 @@ pub enum Suite {
         #[arg(long, value_name = "F")]
         layer_adjustment: Option<f64>,
     },
+    /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
+    /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
+    /// kind, the time of both and our parallel efficiency with adaptive and uniform windows.
+    /// `--inject N` first adds `N` shapes to the DEF (seeded). Needs `nix develop .#ref`
+    /// unless `--ours-only`.
+    DrcCompare {
+        /// The routed DEF.
+        #[arg(long, value_name = "FILE")]
+        def: PathBuf,
+        /// The technology kit; its LEF files unless given.
+        #[arg(long, value_enum)]
+        kit: crate::drc_compare::Kit,
+        /// The technology LEF instead of the kit's.
+        #[arg(long, value_name = "FILE")]
+        tech_lef: Option<PathBuf>,
+        /// A cell LEF instead of the kit's; repeatable.
+        #[arg(long = "cell-lef", value_name = "FILE")]
+        cell_lefs: Vec<PathBuf>,
+        /// Shapes to add to the DEF before checking. Default 0.
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        inject: u32,
+        /// The seed of the added shapes. Default 1.
+        #[arg(long, value_name = "S", default_value_t = 1)]
+        seed: u64,
+        /// Threads of both checkers. Default 8.
+        #[arg(long, value_name = "N", default_value_t = 8)]
+        threads: u32,
+        /// The folder of the files. Default: `target/bench/drc-compare/<DEF stem>`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Run our checker only.
+        #[arg(long)]
+        ours_only: bool,
+        /// Wall time limit of each run of the reference, in seconds. Default 1800.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of each run of the reference, in GiB. Default 16.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+        /// The scope of our checker; `routed` is the reference checker's. Default `routed`.
+        #[arg(long, value_enum, default_value = "routed")]
+        scope: crate::drc_compare::ScopeArg,
+        /// Add one wire this many DBU beyond the die (a design with a large empty region).
+        #[arg(long, value_name = "DBU")]
+        far: Option<i64>,
+    },
+    /// `OpenROAD` routes a small generated ASAP7 netlist and replaces the committed fixture
+    /// `bench/reference/routed-def/asap7-routed.def`. Needs `nix develop .#ref`.
+    DrcAsap7Fixture,
     /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `sc` runs
     /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
     /// buffers; `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
@@ -853,6 +902,41 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             )
             .map(|_| ());
         }
+        Suite::DrcCompare {
+            def,
+            kit,
+            tech_lef,
+            cell_lefs,
+            inject,
+            seed,
+            threads,
+            out,
+            ours_only,
+            timeout,
+            mem_cap_gib,
+            scope,
+            far,
+        } => {
+            return crate::drc_compare::run(
+                root,
+                &crate::drc_compare::Options {
+                    def: def.clone(),
+                    kit: *kit,
+                    tech_lef: tech_lef.clone(),
+                    cell_lefs: cell_lefs.clone(),
+                    inject: *inject,
+                    seed: *seed,
+                    threads: *threads,
+                    out: out.clone(),
+                    ours_only: *ours_only,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                    scope: *scope,
+                    far: *far,
+                },
+            );
+        }
+        Suite::DrcAsap7Fixture => return crate::drc_compare::route_asap7_fixture(root),
         Suite::CtsCompare {
             defs,
             sdc,

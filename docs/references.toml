@@ -1920,6 +1920,52 @@ pages = "632-633"
 year = 1969
 doi = "10.1145/363269.363610"
 
+[ousterhout84]
+authors = ["John K. Ousterhout"]
+title = "Corner Stitching: A Data-Structuring Technique for VLSI Layout Tools"
+venue = "IEEE TCAD"
+volume = "3(1)"
+pages = "87-100"
+year = 1984
+doi = "10.1109/TCAD.1984.1270061"
+
+[xcheck22]
+authors = ["Zhuolun He", "Yuzhe Ma", "Bei Yu"]
+title = "X-Check: GPU-Accelerated Design Rule Checking via Parallel Sweepline Algorithms"
+venue = "ICCAD 2022"
+year = 2022
+doi = "10.1145/3508352.3549383"
+
+[opendrc23]
+authors = ["Zhuolun He", "Yihang Zuo", "Jiaxi Jiang", "Haisheng Zheng", "Yuzhe Ma", "Bei Yu"]
+title = "OpenDRC: An Efficient Open-Source Design Rule Checking Engine with Hierarchical GPU Acceleration"
+venue = "DAC 2023"
+year = 2023
+doi = "10.1109/DAC56929.2023.10247734"
+
+[bentley75]
+authors = ["Jon Louis Bentley"]
+title = "Multidimensional Binary Search Trees Used for Associative Searching"
+venue = "Communications of the ACM"
+volume = "18(9)"
+pages = "509-517"
+year = 1975
+doi = "10.1145/361002.361007"
+
+[i-overlay]
+title = "i_overlay 9.1.0"
+url = "https://docs.rs/crate/i_overlay/9.1.0"
+
+[geo-crate]
+title = "geo 0.33.1"
+url = "https://docs.rs/crate/geo/0.33.1"
+
+[openroad-drt-gc]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: detailed router checker, src/drt/src/gc/FlexGC_main.cpp and FlexGC_init.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/gc/FlexGC_main.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the conditions of short, spacing, width, area and step, read to compare markers rectangle by rectangle."
+
 [rstar90]
 authors = ["Norbert Beckmann", "Hans-Peter Kriegel", "Ralf Schneider", "Bernhard Seeger"]
 title = "The R*-tree: An Efficient and Robust Access Method for Points and Rectangles"

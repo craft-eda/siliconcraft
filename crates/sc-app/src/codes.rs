@@ -1158,6 +1158,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_route::CODES],
         },
         CrateCodes {
+            krate: "sc-drc",
+            about: "The design rule checker (`DRC`).",
+            codes: &[sc_drc::CODES],
+        },
+        CrateCodes {
             krate: "sc-opt",
             about: "The buffering stage (`OPT`).",
             codes: &[sc_opt::CODES],

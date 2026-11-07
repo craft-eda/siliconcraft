@@ -1,8 +1,9 @@
-//! The routing commands: `route.estimate`, `route.global` and `io.write_guides`, and the
+//! The routing commands: `route.check`, `route.estimate`, `route.global` and `io.write_guides`, and the
 //! `groute` extension.
 
 use crate::registry::Registry;
 
+mod check;
 mod estimate;
 mod global;
 pub(crate) mod groute;
@@ -14,6 +15,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteEstimateKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteGlobalKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteMazeKnobs::defs());
+    check::add(reg);
     estimate::add(reg);
     global::add(reg);
     guides::add(reg);

@@ -26,6 +26,7 @@ sc-aiger = { path = "../crates/sc-aiger" }
 sc-cli = { path = "../crates/sc-cli" }
 sc-core = { path = "../crates/sc-core" }
 sc-db = { path = "../crates/sc-db" }
+sc-drc = { path = "../crates/sc-drc" }
 sc-equiv-net = { path = "../crates/sc-equiv-net" }
 sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
 sc-equiv-search = { path = "../crates/sc-equiv-search" }

@@ -1,0 +1,152 @@
+---
+title: Rule checker
+description: The design rule engine sc-drc, its rule queries and checks, its windows, the survey behind them and its gate against the OpenROAD checker.
+---
+
+## Decision
+
+`sc-drc` is one rule engine with two faces: rule queries for the search of the detailed router, and checks over the shapes of a design, full or by region after edits. The router asks it for rule values and violations; there is no second implementation of any rule.
+
+```mermaid
+flowchart LR
+  lib["Library: LayerRules"] --> tech["Tech: rules per layer"]
+  tech --> q["Rule queries: spacing, end of line, cut, enclosure, step, area, width"]
+  q --> router["Detailed router"]
+  design["Design: wiring, pins, obstructions, blockages"] --> shapes["Shapes with owner and class"]
+  shapes --> eng["Engine: polygons and region index"]
+  tech --> eng
+  eng --> win["Windows by cost"]
+  win --> chk["check_region per window, in parallel"]
+  chk --> v["Violations in canonical order"]
+  edit["Edits"] --> eng
+  router --> edit
+```
+
+`route.check` is the query on top of it. `require` is `clean` or `report`, `scope` is `routed`, `wiring` or `all`, neither has a default, and `violations_out` writes every violation with its code, rule, layer, rectangle and owners.
+
+## Rules
+
+One code per rule kind. The meaning of each comes from the LEF/DEF reference [@lefdef60]; how a violation is measured and drawn follows the reference checker [@openroad-drt-gc] so that the two can be compared rectangle by rectangle.
+
+| Code | Rule | Statement | Rectangle |
+|---|---|---|---|
+| `DRC0001` | Short | Different owners overlap or touch on a routing layer | The common part, one unit wider where it has no extent |
+| `DRC0002` | Cut short | Two cuts overlap or touch | The common part |
+| `DRC0003` | Minimum width | `WIDTH`, `MINWIDTH`: the slices of the polygon in each direction | The slice |
+| `DRC0004` | Metal spacing | `SPACINGTABLE PARALLELRUNLENGTH`, `SPACING`, `SPACING RANGE` | The space between two maximal rectangles |
+| `DRC0005` | End of line | `SPACING ENDOFLINE`, with `PARALLELEDGE` | The space between the line end and the metal |
+| `DRC0006` | Cut spacing | Cut `SPACING`, with `CENTERTOCENTER` or `SAMENET` | The space between the cuts |
+| `DRC0007` | Via enclosure | `ENCLOSURE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
+| `DRC0008` | Minimum area | `AREA` | The box of the polygon |
+| `DRC0009` | Minimum enclosed area | `MINENCLOSEDAREA` | The box of the hole |
+| `DRC0010` | Minimum step | `MINSTEP` with `MAXEDGES` | The box of the end points of the short edges |
+| `DRC0011` | Manufacturing grid | `MANUFACTURINGGRID` | The maximal rectangle |
+| `DRC0012` | Non-sufficient metal | The reference checker's rule for a neck of one owner: the diagonal of an overlap below the minimum width | The overlap |
+
+A stored rule without a check gives the note `DRC0101` naming the layer and the statement: on the two kits, the density rules. `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH` and `MINSTEP` with a corner kind or a length sum are such rules. The `LEF58` rules of ASAP7 (end-of-line keep-out, corner spacing, rect only, cut classes) join when the library holds them: a new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs`, and the queries read the same field.
+
+An owner is a net, the obstructions of an instance, a routing blockage, an unconnected signal pin or the unconnected power or ground pins. A cell pin without a net takes the supply net of the rule of `floorplan.supply_nets`, since the supply connections are not pin rows. A cut keeps its own polygon, and equal cuts of one owner are one.
+
+**Scope.** A shape outside the scope is fixed: a pair of two fixed shapes is not checked, and a shape rule needs a part of the polygon in the scope. `routed` is regular wiring, the scope of the reference checker; `wiring` adds special wiring, so the power grid is checked against itself and against the pins; `all` adds the shapes of cells and I/O pins.
+
+**Decision: the scope is a required parameter.** Evidence: on a sky130 design the pairs of two cell shapes are the library's matter and the reference checker leaves out every fixed pair, while a check of the power grid needs them in. Neither is a safe default. Revisit when: a flow always asks for the same value.
+
+## Geometry
+
+Touching shapes of one owner on one layer form a polygon. Its rectangles go on a grid compressed to their own coordinates, counted by a two-dimensional difference array, which gives the exact area, the maximal rectangles (stack over the column heights), the slices and the boundary with convex and concave corners, at `O(cells + rectangles)`. A polygon of more than 2^22 cells is checked as its rectangles and gives the warning `DRC0102`.
+
+The maximal rectangles are what the spacing checks compare, as in the reference checker: the width of a shape is the width of its maximal rectangle.
+
+## Survey
+
+| Source | Method | Taken | Left |
+|---|---|---|---|
+| Corner stitching [@ousterhout84] | Every tile, empty space too, links its four neighbours per plane; neighbour walks and stretching in local time | The idea that a check should cost what is near it | Empty tiles at about three times the memory of the simplest structure, by its own measurement, and a structure that every edit writes while parallel windows read it |
+| TritonRoute and its checker [@tritonroute21; @openroad-drt-gc] | Region workers on a fixed grid of GCells, a bloated box per worker, polygons by Boost, maximal rectangles, an R-tree per worker | The measures and the marker rectangles; the short, spacing and shape rule conditions | Workers that see only the shapes in their box: polygons get cut, see below |
+| X-Check [@xcheck22] | Parallel sweep line per layer and per tile on a GPU; 45 and 61 times KLayout's eight threads on space and enclosure, 1.09 on width. It names the merge as the new bottleneck | The sweep over sorted rectangles inside a window | The GPU: no published detailed router uses one, and the merge is the serial part here too |
+| OpenDRC [@opendrc23] | Layer-wise bounding volume hierarchy, rows from merging intervals of cell boxes, sweep with an interval tree | Partitions from the layout, not from a fixed grid | The hierarchy: a routed design is flat for this purpose |
+| k-d tree [@bentley75] | Cut at the median along one axis | Cost median cuts on a grid | |
+| ISPD 2018 contest [@ispd18dr] | Rule definitions for end of line, cut and table spacing | A reading of the rules | |
+
+| Crate | Version, date | Fit | Decision |
+|---|---|---|---|
+| `rstar` [@rstar-013] | 0.13.0 in the repository, 0.14.0 of November 2026 | R*-tree [@rstar90], MIT or Apache-2.0, integer points. `bulk_load` runs on one thread and takes one tree per layer | Not used: a build on one thread over all the shapes is a serial part that grows with the design |
+| `i_overlay` [@i-overlay] | 9.1.0, October 2026 | MIT or Apache-2.0, general polygon booleans on integers | Not used: the shapes are Manhattan, and the grid gives area, rectangles and corners from one pass |
+| `geo` [@geo-crate] | 0.33.1, April 2026 | `f64` coordinates | Not used: integer rules must stay exact |
+
+**Decision: a sorted-key bin index, no tree.** The index is a list of (layer, bin row, bin column, item) keys, made per task and sorted by the parallel sort, and a query is one binary search per bin row. Memory follows the items and the bins they touch, not the area. Evidence: the build of a 1.6 M shape routed Ibex takes 0.46 to 1.4 s wall at 8 threads against 2.1 to 4.2 s at one thread, all of index and polygons together, and a tree build has no such split. Items of later edits sit in a short list that every query scans, until `Engine::compact`. Revisit when: a router profile shows that list costing more than a rebuild.
+
+## Windows
+
+A full check cuts the area into windows and runs `Engine::check_region` on each. Every violation has one owning point, so the windows report it once whatever their shape: the lower left corner of the rectangle of a pair rule, the anchor of a polygon for its shape rules, the lower end of a line end, the corner of a cut for its enclosure. A window reads up to the largest rule distance beyond its edge. Results join in window order and sort into a canonical order, so the list is the same at any thread count and for any set of windows. An incremental check is `Engine::edit`, which rebuilds only the polygons the edit touches, followed by `check_region` on the changed region grown by the halo; the tests compare it with a new build.
+
+The serial parts are the split of the cost grid (at most 256 by 256 cells, a fixed size), the list of tasks and one move per polygon when the tasks join. Peak memory is the engine plus threads times the items of the largest window.
+
+**Decision: windows by cost, on a grid of quantiles.** The cost is one per maximal rectangle at its corner plus the size of a polygon's geometry at its anchor, since its shape rules run there. The grid lines are quantiles of the polygon anchors, so the cells are small where shapes are dense, and a k-d split cuts at the cost median down to 1/1024 of the total. Evidence, on the routed Ibex of the table below at 8 threads, under a load average of about 50 from other jobs on the same 28-core host:
+
+| Design | Windows | Check efficiency | Check wall | One thread share of the check | Whole run efficiency | One thread share of the run |
+|---|---|---|---|---|---|---|
+| Ibex, adaptive | 1531 | 1.00 | 0.20 s | 0.00 | 0.82 | 0.18 |
+| Ibex, uniform | 1600 | 1.00 | 0.20 s | 0.00 | 0.79 | 0.23 |
+| Ibex and one far wire, adaptive | 1530 | 1.00 | 0.42 s | 0.00 | 0.86 | 0.15 |
+| Ibex and one far wire, uniform | 1600 | 0.87 | 0.57 s | 0.05 | 0.71 | 0.15 |
+
+Efficiency is CPU over wall times threads; the share is of samples of the running threads, one per millisecond. The far wire (`--far`, 100 mm past the die) leaves the shapes in a corner of the area, as a design with a large empty region does. On the even Ibex the two tie, and uniform pays nothing for its windows; adaptive holds up when the density is not even, and costs 0.04 s of parallel work per run for its grid. Revisit when: a measured design shows adaptive losing, or the far case stops mattering for a design of many macros.
+
+## Gate
+
+`cargo xtask bench drc-compare` runs both checkers on one DEF and one set of LEF files, and matches violations by rule kind, layer and exact rectangle. `--inject N` first adds `N` shapes by text from a seeded stream: wires of another net beside a wire, patches of odd sizes, vias of another net beside a via. OpenROAD is at the commit of `nix/openroad-rev.nix`, its run `drt::check_drc` at 8 threads, its check time the read and check run less a read run.
+
+| Design | Shapes | Injected | Kind | Matched | Ours only | Theirs only |
+|---|---|---|---|---|---|---|
+| sky130 fixture, routed | 3 201 | 0 | | 0 | 0 | 0 |
+| sky130 fixture, seeds 1 to 3 | | 300 each | Short | 1 654 | 0 | 0 |
+| | | | Cut short | 138 | 0 | 0 |
+| | | | Metal spacing | 1 653 | 0 | 0 |
+| | | | Cut spacing | 325 | 0 | 0 |
+| | | | Minimum area | 734 | 0 | 0 |
+| | | | Minimum width | 162 | 0 | 0 |
+| | | | Non-sufficient metal | 3 | 0 | 0 |
+| ASAP7 fixture, routed | 5 595 | 0 | | 0 | 0 | 0 |
+| ASAP7 fixture, seed 1 | | 300 | Short | 380 | 0 | 0 |
+| | | | Cut short | 47 | 0 | 0 |
+| | | | Metal spacing | 425 | 0 | 0 |
+| | | | Cut spacing | 107 | 0 | 0 |
+| | | | Minimum area | 225 | 0 | 0 |
+| | | | Minimum width | 59 | 0 | 0 |
+| | | | Non-sufficient metal | 1 | 0 | 0 |
+| | | | `LEF58` rules, counted apart | 0 | 0 | 933 |
+| Ibex, ORFS routed, sky130 | 1 589 742 | 0 | Non-sufficient metal | 0 | 0 | 7 |
+| Same, seed 7 | 1 594 742 | 3 000 | Short | 4 813 | 0 | 5 |
+| | | | Cut short | 243 | 0 | 0 |
+| | | | Metal spacing | 4 997 | 0 | 0 |
+| | | | Cut spacing | 771 | 0 | 0 |
+| | | | Minimum area | 2 376 | 0 | 0 |
+| | | | Minimum width | 518 | 0 | 1 |
+| | | | Non-sufficient metal | 1 | 0 | 7 |
+
+Theirs-only violations come from the reference checker's own windows. Its workers read the shapes in a box 7 GCells wide and bloated, and a shape just outside the box is not in the polygon that the worker merges, which makes false necks and false edges in a band along the box edge. The 7 markers of the clean Ibex all lie in one row at `y` near 237 900 DBU, the edge of the worker box from 241 500 DBU. Evidence: the same DEF with only the `GCELLGRID` lines changed to a step of 7500 keeps our 0 and moves the reference checker's list to 13 other places. Ours has no such band since polygons are built before the windows.
+
+| Design, 8 threads | Ours, extract to check | Reference, check | Load average |
+|---|---|---|---|
+| Ibex | 0.83 to 1.69 s wall, 4.8 to 6.6 s CPU | 4.28 to 6.40 s wall, 25 to 35 s CPU | 19 to 55 |
+| Ibex, 3 000 shapes added | 1.01 s wall, 6.2 s CPU | 6.15 s wall, 32 s CPU | 54 |
+
+Our one-thread run of the same Ibex takes 3.5 to 6.1 s. The reference reads its LEF and DEF in 1 s and ours in 0.5 to 0.9 s, measured apart. Peak resident set of `sc run` with `lib.load`, `io.read_placed_def` and `route.check` on the routed Ibex is 1147 MiB at 1 thread and 1321 MiB at 8 threads; the reference peaks at 2.6 GiB at 8.
+
+## Power grid
+
+`route.check` with scope `wiring` on our grid (`floorplan.pdn`):
+
+| Design | Shapes | `wiring` | `all` |
+|---|---|---|---|
+| sky130, ibex.minimal, default plan | 637 491 | 0 | 815 `DRC0008`: 294 `met2`, 380 `met3`, 141 `met4` |
+| ASAP7, 4 500 generated cells, rails on `M1`, straps on `M5` and `M6` | 129 583 | 0 | 4 `DRC0008`: 2 `M4`, 2 `M5` |
+
+The grid is clean under the rules the library holds. Every `DRC0008` under `all` is an I/O pin: 140 by 140 on `met2`, 300 by 300 on `met3` and `met4`, 24 by 24 on `M4` and `M5`, each below the area of its layer. A strap of 12 nm width and 10 nm gap on `M5` gives 14 `DRC0003` and 7 `DRC0004`, so the check of the grid does find what is there. ASAP7 stays open for the `LEF58` rules until the library holds them.
+
+## What would change this
+
+- A rule the library gains: a field, a check, a hand-made layout with its fixed version, and a row in the gate.
+- A checker result that differs from the reference checker outside its worker bands: a bug in ours until shown otherwise.
+- Sign-off decks: rules only they have are checked by the external tool and listed in [verification](/design/routing/verification/).

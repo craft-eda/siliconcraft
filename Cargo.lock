@@ -3830,6 +3830,7 @@ dependencies = [
  "sc-ctree",
  "sc-cts",
  "sc-db",
+ "sc-drc",
  "sc-equiv",
  "sc-floorplan",
  "sc-frontend",
@@ -3995,6 +3996,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sc-drc"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-kernel",
 ]
 
 [[package]]
@@ -6244,6 +6255,7 @@ dependencies = [
  "sc-cli",
  "sc-core",
  "sc-db",
+ "sc-drc",
  "sc-equiv-net",
  "sc-equiv-rtl",
  "sc-equiv-search",
