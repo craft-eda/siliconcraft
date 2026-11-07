@@ -85,6 +85,11 @@ const SYNTH_STEPS: [(&str, &str); 11] = [
     ("verilog", "io.write_verilog"),
 ];
 
+/// The step knobs of `drc_before` and `drc_after`: the Liberty tables and no wires, the view of
+/// the `no_wire` columns.
+const DRC_NO_WIRE_KNOBS: &str =
+    "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
+
 /// The flatten, floorplan and placement steps, after the netlist is written. `floorplan.init`
 /// refuses a design with a module instance (`FLP0006`); the synthesis steps keep the
 /// hierarchy (`io.write_verilog`, `hierarchy = "stored"`), so the flow flattens first, as
@@ -727,7 +732,7 @@ fn back_steps(
         };
         text += &crate::corpus::step_text(path, command, &params)?;
         if command == "timing.drc" {
-            text += super::synth::DRC_KNOBS;
+            text += DRC_NO_WIRE_KNOBS;
         }
         text.push('\n');
     }
@@ -822,8 +827,8 @@ fn set_args(v: &Variant, dont_use: &[String], stage_c: &StageCKit) -> Result<Vec
         serde_json::to_string(dont_use)?
     ));
     out.extend(stage_c.sets()?);
-    // The count without wires is the view of the `no_wire` columns, as in `synth.rs`.
-    out.extend(["--set".to_owned(), "timing.wire=\"none\"".to_owned()]);
+    // No `timing.wire` here: a `--set` overrides the step knobs of `cts_report`. The design-rule
+    // counts set `timing.wire = none` as step knobs ([`DRC_NO_WIRE_KNOBS`]).
     Ok(out)
 }
 
@@ -1846,6 +1851,44 @@ mod tests {
     }
 
     #[test]
+    fn timing_wire_is_a_step_knob_and_never_a_global_set() {
+        let kit = crate::pulp::kit::StageCKit::new(
+            "sky130_hd",
+            &["sky130_fd_sc_hd__buf_2".to_owned()],
+            Some("unithd"),
+            crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            crate::place_eval::kit_wire(&config_text(), Kit::Sky130).unwrap(),
+        )
+        .unwrap();
+        let v = variant("v", 10, "S", &[], &["pnr"]);
+        let sets = set_args(&v, &[], &kit).unwrap();
+        assert!(
+            !sets.iter().any(|s| s.contains("timing.wire")),
+            "a global --set overrides the knobs of cts_report: {sets:?}"
+        );
+        let steps = flow_steps(Some(&cts_data()), None);
+        let wire = |p: &str| {
+            steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()
+                .get("knobs")
+                .and_then(|k| k.get("timing.wire"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(wire("drc_before").as_deref(), Some("none"));
+        assert_eq!(wire("drc_after").as_deref(), Some("none"));
+        assert_eq!(wire("cts_report").as_deref(), Some("steiner"));
+        assert_eq!(wire("cts_check"), None);
+        assert_eq!(wire("cts"), None);
+        assert_eq!(wire("buffer"), None);
+    }
+
+    #[test]
     fn the_clock_tree_steps_run_the_cts_commands_with_the_kit_knobs() {
         let steps = flow_steps(Some(&cts_data()), None);
         let by = |p: &str| {
@@ -1917,9 +1960,10 @@ mod tests {
             Some(k) => {
                 s["path"].as_str() == Some("global_first")
                     || (s["command"].as_str() == Some("timing.drc")
-                        && k.len() == 1
+                        && k.len() == 2
                         && k.get("timing.delay_calc").and_then(toml::Value::as_str)
-                            == Some("correlate"))
+                            == Some("correlate")
+                        && k.get("timing.wire").and_then(toml::Value::as_str) == Some("none"))
             }
         }
     }
