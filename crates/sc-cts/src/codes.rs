@@ -37,6 +37,10 @@ pub const GENERATED: Code = Code::note("CTS0015");
 pub const REFINED: Code = Code::note("CTS0016");
 /// The timer gives no propagated latency at a buffer of a tree being refined.
 pub const REFINE_NO_LATENCY: Code = Code::error("CTS0017");
+/// The design has no register and no clock with a sink: no tree to build.
+pub const NOTHING_TO_BUILD: Code = Code::note("CTS0018");
+/// Inverters on a clock tree stay, so that their sinks keep their clock sense.
+pub const KEPT_INVERTERS: Code = Code::note("CTS0019");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -127,6 +131,16 @@ pub const CODES: &[CodeInfo] = &[
         code: REFINE_NO_LATENCY,
         summary: "a clock buffer has no propagated latency",
         explanation: "`cts.refine` reads the propagated latency and slew of the clock at the input pin of every buffer of the clock tree record, and the timer gives none at the buffer the message names: no clock of the constraints reaches it, for example because the record names a tree that no `create_clock` drives. Check the constraints or adopt the trees again with `cts.adopt`. Severity: error.",
+    },
+    CodeInfo {
+        code: NOTHING_TO_BUILD,
+        summary: "the design has no clock tree to build",
+        explanation: "The design has no register or latch clock pin, and no clock of the constraints reaches a sink: for example a combinational design timed against a virtual clock. `cts.build` records an empty list of trees and adds no buffer. A design with registers and no clock is `CTR0004` or `CTS0012` instead. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT_INVERTERS,
+        summary: "inverters on a clock tree stay for the clock sense of their sinks",
+        explanation: "Sinks behind an odd number of the inverters of a clock tree need the inverted clock, and the build inserts buffers only. The topmost inverter with such a sink below it stays and works as a gate: its output starts a tree of its own, whose latency plus the delay of the inverter is balanced in the tree above against the sinks of the true sense. The other repeaters are built again. The message gives the count and the first inverters. Severity: note.",
     },
     CodeInfo {
         code: INTERNAL,

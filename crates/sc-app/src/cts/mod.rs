@@ -209,12 +209,12 @@ impl Command<Ctx> for AdoptCmd {
         )
         .with_description(
             "Derives the clock tree record (the extension `ctree`) from the clock network of the netlist, for example a tree that another tool built. Each clock of the constraints that is defined on a pin or port starts a tree at the net it drives. The trace follows the net through buffers and inverters; every other load ends the tree: a register clock pin or any other pin or output port is a sink, and a clock gate or a plain gate is a gate, whose output starts a tree below. A repeater whose output is the source of another clock is a gate too. Each node keeps its role, parent, place (the centre of its pin) and the net it drives; repeaters are marked as owned, so `cts.remove` takes them out.\n\n\
-            The design must be flat (`CTR0001`). A clock without a source has no tree (note `CTR0005`); without any clock with a source the command fails (`CTR0004`). A source that drives no net is `CTR0002`, a trace that reaches a net twice `CTR0003`. Trees of one level are traced in parallel; the record is the same at any thread count. The skew groups, balance points and exceptions of a record before are kept. A failed run changes nothing.\n\n\
+            The design must be flat (`CTR0001`). A clock without a source has no tree (note `CTR0005`), nor has a clock on an output port, a load of its net (note `CTR0009`); without any clock with a source the command fails (`CTR0004`), and it fails when every source is an output port (`CTR0010`). A source that drives no net is `CTR0002`, a trace that reaches a net twice `CTR0003`. Trees of one level are traced in parallel; the record is the same at any thread count. The skew groups, balance points and exceptions of a record before are kept. A failed run changes nothing.\n\n\
             It provides the fact `clock_tree`. Transactions keep the record up to date: resizes, moves, repeaters added or taken out and sinks that come or go. An edit the record cannot follow drops the trees with the note `CTR0101`; global placement, detailed placement and legalisation of every cell drop them with `CTR0102`. The metrics are `cts.adopt.trees`, `cts.adopt.sinks` and `cts.adopt.repeaters`.",
         )
         .with_examples(const { &[Example::flow("Record the clock tree of a placed netlist", placed_flow!())] })
         .with_see_also(&["cts.report", "cts.remove", "cts.group"])
-        .with_diagnostics(&["CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006"])
+        .with_diagnostics(&["CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006", "CTR0009", "CTR0010"])
         .with_undoable(true)
         .with_summary(&["cts.adopt.trees", "cts.adopt.sinks"])
         .with_facts(
@@ -569,11 +569,11 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without live trees is `CTR0201`. The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
-        .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305"])
+        .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305", "CTR0306"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
@@ -586,7 +586,16 @@ impl Command<Ctx> for ReportCmd {
             .unwrap_or_default();
         let reps = sc_ctree::report::report(&snap.design, &rec)?;
         ctx.env.job.charge(rec.node_count())?;
-        let mut latency = tree_latency(ctx, &rec)?
+        let lat = if reps.is_empty() {
+            ctx.env.emit(Diagnostic::new(
+                sc_ctree::codes::REPORT_NO_TREES,
+                "the clock tree record holds no tree: the report has no latency or skew",
+            ));
+            None
+        } else {
+            tree_latency(ctx, &rec)?
+        };
+        let mut latency = lat
             .unwrap_or_else(|| reps.iter().map(|_| Vec::new()).collect())
             .into_iter();
         let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);

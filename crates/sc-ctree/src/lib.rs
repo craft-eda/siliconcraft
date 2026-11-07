@@ -19,7 +19,9 @@ pub mod user;
 
 use std::sync::Arc;
 
-pub use adopt::{Adopted, ClockSource, adopt, check_flat};
+pub use adopt::{
+    Adopted, ClockSource, adopt, adopt_stopping_at, adopt_to_rebuild, check_flat, kept_inverters,
+};
 pub use codes::CODES;
 pub use record::{
     BalancePoint, CTREE, ClockTreeRecord, DropReason, NodeData, NodeRef, Obj, Role, SkewGroup,

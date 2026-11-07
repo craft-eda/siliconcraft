@@ -28,7 +28,8 @@ The clock graph is built per command from the timer's clock network of each cloc
 
 - **Root**: the clock source pin, or the output of a generated clock's source cell.
 - **Gates**: integrated clock gates and fixed gate cells on the trace. A gate's clock pin is a sink of the tree above; its gated output is a root of the tree below.
-- **Existing buffers and inverters**: removed and rebuilt by default (`cts.existing = rebuild`); `keep` treats them as fixed internal nodes. A tree that must stay as it is goes through `cts.adopt` instead.
+- **Existing buffers and inverters**: removed and rebuilt, except an inverter that keeps the clock sense of a sink (below). A tree that must stay as it is goes through `cts.adopt` instead.
+- **Clocks without a tree**: a clock with no source (`CTR0005`) and a clock on an output port (`CTR0009`). An output port is a load of its net: the cell that drives the net is not behind the port, so a tree from there would move that driver onto a buffer output. Such a clock still times the paths that name it.
 - **Sinks**: register clock pins, latch enables, macro clock pins and gate clock pins. Each has a position, an input capacitance, a polarity and an offset: the latency it needs on top of the tree. The offset is 0 for a register, the built subtree latency for a gate, the macro's internal clock latency for a macro, and the target of the skew schedule when one exists.
 - **Skew groups**: the sinks balanced together. By default one group per clock per root. Skew groups, balance points (a pin treated as a sink with a given offset) and exceptions (pins left out of balancing) are user data from commands or a constraints file, recorded in the user data of the clock tree record.
 - **Limits**: per group the slew, capacitance and fan-out limits the builder must meet.
@@ -123,6 +124,24 @@ The tree is a checkpointed extension, `ctree`, like `hier` and `groute`. It live
 **Decision: zero skew per group.** Zero skew within one group per clock is the default target [@chao92]; a bounded skew is `cts.skew_target_ps` [@huang95; @cong98]. Revisit when: a measured trade-off of wire and power against slack favours a bound.
 
 **Decision: existing clock buffers are rebuilt.** Buffers and inverters on clock nets are removed and rebuilt; gates and user-instantiated cells stay. Revisit when: netlists arrive mostly with good trees, which `cts.adopt` already covers.
+
+**Decision: one kept inverter stage per inverted group.** The builders insert buffers only, so a sink at an odd number of inverters from its root (negative-edge logic, DDR receivers) needs an inverter that stays. In each tree the topmost inverter with a leaf below it at an odd count from the driver that stays is kept (note `CTS0019`, `sc_ctree::kept_inverters`), and counting starts again at its output; an inverter whose leaves are all even goes, so pairs of inverters disappear. A kept inverter is a gate to the builders: its output starts a tree, built first, and the latency of that tree plus the delay of the inverter is the offset of the inverter input in the tree above, whose delay buffers and level balancing bring the two senses to one latency target. Nothing else is new: the trace, the offsets, the commit and the hook are those of a clock gate. The sweep is linear in the tree's nodes, one task per tree. A netlist where a kept inverter has leaves at both counts below it keeps a second inverter for the even ones, one stage more than moving them to the net above would need; the case is not in the corpus.
+
+Published polarity work assigns the two senses to the buffers of an existing tree to oppose their switching currents [@samanta06]; here the netlist fixes the sense of each sink, so there is no assignment to make, and the method taken from that work is only that a tree can hold both senses in separate subtrees. OpenROAD treats an inverter as a non-register cell of the clock network, like a clock gate [@openroad-cts], and the same reading is used here. Revisit when: a netlist with many small inverted groups spends more on their separate trees than one inverted subtree over all of them would.
+
+**Measured: an inverted group on the corpus serial link.** Input: `serial_link.default` (sky130 hd), clock `slink_rcv_clk` with 530 sinks of the true sense and 8 DDR registers behind one `clkinv_1`, on the OpenROAD-flow-scripts placement with repair (`bench cts-compare --no-refine`, 8 threads, load average 16 to 32). Both tools keep that inverter and build a tree below it. Under the external timer, rising edge at the pins:
+
+| Figure | Ours | Reference |
+|---|---|---|
+| Inverted group latency (ns) | 0.837 to 0.839 | 0.754 to 0.757 |
+| True group latency (ns) | 0.761 to 0.800 | 0.788 to 1.130 |
+| Spread over both groups (ps) | 79 | 376 |
+| Clock buffers and inverters, whole design | 331 | 456 |
+| Clock wire, whole design (mm) | 28.9 | 29.7 |
+
+On our own placement (`bench corpus pnr`, our timer on Steiner wires) the true group has 536 to 562 ps and the inverted group 647 to 660 ps: the inverter input joins the tree above at the level nearest its offset, so the two groups can differ by up to half a buffer stage.
+
+**Decision: no clock tree is a result, not an error.** A design with no register or latch clock pin and no clock that reaches a sink, such as a combinational design timed against a virtual clock, has nothing to build: `cts.check` and `cts.build` give the note `CTS0018`, the build records an empty list of trees and `cts.report` gives that empty list with the note `CTR0306`. With registers, the same constraints stay the errors `CTR0004` and `CTS0012`: there the constraints are wrong. No knob decides this; the design does. Revisit when: a design needs a tree for a clock with ports as its only sinks and no registers, which already builds, since its clock reaches a sink.
 
 **Decision: no clustering or buffering code of the optimiser.** The optimiser's clustering (a Steiner order cut by stage estimates) and van Ginneken buffering serve data nets with required times; the clock builders need zero-skew subtrees and balanced levels. They share the edit API (`sc_opt::BufferPlan`, `apply`, `Names`) through `sc-app`. `sc-cts` cannot use `sc-opt` (same layer). The shared buffering crate the optimiser's buffering moves to must offer, for the builders to move onto it: the stage model of one buffer driving a set of sinks at a given input slew (delay, output slew, load) and of any cell's arc, the buffer cell record with its limits and pin offsets, and the cell list check; the builders keep their own `DelayModel` until then. Revisit when: that crate exists.
 

@@ -13,11 +13,14 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{NetId, PinId};
 use sc_core::names::NameLookup;
-use sc_db::{Design, MasterRef};
+use sc_db::{Design, MasterRef, PortDir};
 
-use crate::codes::{NO_CLOCK, NO_LIBRARY, NOT_FLAT, ROOT_NO_NET, VIRTUAL_CLOCK};
-use crate::netlist::{View, obj_name, pin_live, pin_net};
-use crate::record::{ClockTreeRecord, Obj, Tree, TreeMeta, UserData};
+use crate::codes::{
+    NO_CLOCK, NO_LIBRARY, NOT_FLAT, ONLY_OUTPUT_PORTS, OUTPUT_PORT_CLOCK, ROOT_NO_NET,
+    VIRTUAL_CLOCK,
+};
+use crate::netlist::{Load, View, obj_name, pin_live, pin_net};
+use crate::record::{ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
 use crate::trace::{AllLoads, Keep, Traced, trace};
 
 /// A clock and its source, as the caller resolved it from the constraints.
@@ -34,7 +37,7 @@ pub struct ClockSource {
 pub struct Adopted {
     /// The live record.
     pub record: ClockTreeRecord,
-    /// Notes: virtual clocks.
+    /// Notes: virtual clocks and clocks on output ports.
     pub notes: Vec<Diagnostic>,
 }
 
@@ -89,31 +92,58 @@ fn root_net(v: &View<'_>, obj: Obj) -> Option<NetId> {
     }
 }
 
+/// Whether `obj` is an output port of `d`. Such a port is a load of its net, so a clock defined
+/// on it starts no tree.
+fn is_output_port(d: &Design, obj: Obj) -> bool {
+    matches!(obj, Obj::Port(p)
+        if p.raw() < d.ports.len() && *d.ports.dir.get(p.raw()) == PortDir::Output)
+}
+
 /// Derives the record of the trees in `d` from the clock `sources`, keeping `user`.
 ///
 /// # Errors
 /// `CTR0001` for a design that is not flat, `CTR0006` without a library set, `CTR0004`
-/// without a clock source, `CTR0002` for a source that drives no net, `CTR0003` for a trace
-/// that reaches a net twice, `CTR0007` for a trace that gives no tree, `CTR0008` for trees
-/// that share a node or a net.
+/// without a clock source, `CTR0010` when every clock source is an output port, `CTR0002` for
+/// a source that drives no net, `CTR0003` for a trace that reaches a net twice, `CTR0007` for a
+/// trace that gives no tree, `CTR0008` for trees that share a node or a net.
 pub fn adopt(
     d: &Design,
     sources: &[ClockSource],
     user: Arc<UserData>,
 ) -> Result<Adopted, Diagnostic> {
-    check_flat(d)?;
-    if d.libs.is_none() {
-        return Err(Diagnostic::new(NO_LIBRARY, "the design has no library set"));
-    }
+    adopt_stopping_at(d, sources, user, &[])
+}
+
+/// The source object and the clocks of each source, by object key.
+type Roots = BTreeMap<u64, (Obj, Vec<String>)>;
+
+/// The clocks of each source by object key, in source order, and the notes of the clocks that
+/// have no tree.
+fn clock_roots(
+    d: &Design,
+    sources: &[ClockSource],
+) -> Result<(Roots, Vec<Diagnostic>), Diagnostic> {
     let mut notes = Vec::new();
     // The clocks of each source, in source order of the key.
-    let mut roots: BTreeMap<u64, (Obj, Vec<String>)> = BTreeMap::new();
+    let mut roots: Roots = BTreeMap::new();
+    let mut on_output_port = false;
     for s in sources {
         match s.obj {
             None => notes.push(Diagnostic::new(
                 VIRTUAL_CLOCK,
                 format!("clock `{}` has no source, so it has no tree", s.clock),
             )),
+            Some(o) if is_output_port(d, o) => {
+                on_output_port = true;
+                notes.push(Diagnostic::new(
+                    OUTPUT_PORT_CLOCK,
+                    format!(
+                        "clock `{}` is defined on output port `{}`, which drives nothing in the design, so it has no tree",
+                        s.clock,
+                        obj_name(d, o)
+                    ),
+                ));
+            }
             Some(o) => {
                 let Some(k) = o.key() else { continue };
                 roots
@@ -124,13 +154,43 @@ pub fn adopt(
             }
         }
     }
+    if roots.is_empty() && on_output_port {
+        return Err(Diagnostic::new(
+            ONLY_OUTPUT_PORTS,
+            "every clock of the constraints with a source is defined on an output port",
+        ));
+    }
     if roots.is_empty() {
         return Err(Diagnostic::new(
             NO_CLOCK,
             "no clock of the constraints is defined on a pin or port",
         ));
     }
-    let view = View::new(d, roots.keys().copied().collect())
+    Ok((roots, notes))
+}
+
+/// [`adopt`] with the repeaters whose output pins are `stops` as gates: each ends the tree above
+/// and its output starts a tree below, as the source of another clock does.
+///
+/// # Errors
+/// As [`adopt`].
+pub fn adopt_stopping_at(
+    d: &Design,
+    sources: &[ClockSource],
+    user: Arc<UserData>,
+    stops: &[PinId],
+) -> Result<Adopted, Diagnostic> {
+    check_flat(d)?;
+    if d.libs.is_none() {
+        return Err(Diagnostic::new(NO_LIBRARY, "the design has no library set"));
+    }
+    let (roots, notes) = clock_roots(d, sources)?;
+    let view_roots = roots
+        .keys()
+        .copied()
+        .chain(stops.iter().filter_map(|&p| Obj::Pin(p).key()))
+        .collect();
+    let view = View::new(d, view_roots)
         .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
     let mut wave: Vec<(Obj, NetId, TreeMeta)> = Vec::with_capacity(roots.len());
     for (o, clocks) in roots.values() {
@@ -193,4 +253,86 @@ pub fn adopt(
     let record = ClockTreeRecord::live(trees.into_iter().map(Arc::new).collect(), user)
         .map_err(|e| Diagnostic::new(crate::codes::TREES_MEET, format!("the trees {e}")))?;
     Ok(Adopted { record, notes })
+}
+
+/// The output pins of the inverters a rebuild must keep, ascending: without them a sink would
+/// see the inverted clock. In each tree, the topmost inverter with a leaf below it at an odd
+/// number of inverters from the driver that stays is kept, and counting starts again at its
+/// output. An inverter whose leaves are all even goes, with those below it.
+///
+/// One sweep per tree, leaves up and root down: memory is one array per tree, sized by the
+/// tree. The trees run in parallel, each its own task, placed in tree order. The work per tree
+/// is in proportion to its nodes, and is small against the trace that made them.
+///
+/// # Errors
+/// `CTR0006` without a library set.
+pub fn kept_inverters(d: &Design, rec: &ClockTreeRecord) -> Result<Vec<PinId>, Diagnostic> {
+    let view = View::new(d, Vec::new())
+        .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
+    let parts = sc_kernel::try_map(rec.trees(), |_, t| Ok(kept_in_tree(&view, t)))?;
+    let mut out: Vec<PinId> = parts.into_iter().flatten().collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+fn kept_in_tree(view: &View<'_>, t: &Tree) -> Vec<PinId> {
+    let len = t.len() as usize;
+    // Per node: a leaf below it with an even and with an odd number of inverters from its
+    // input, the node itself included.
+    let mut below = vec![[false; 2]; len];
+    for i in (0..t.len()).rev() {
+        let ix = i as usize;
+        let role = t.role(i);
+        if matches!(role, Role::Sink | Role::Gate) {
+            below[ix][0] = true;
+        }
+        if role == Role::Inverter {
+            below[ix].swap(0, 1);
+        }
+        if let Some(q) = t.parent(i) {
+            let [even, odd] = below[ix];
+            below[q as usize][0] |= even;
+            below[q as usize][1] |= odd;
+        }
+    }
+    let mut out = Vec::new();
+    // Per node: an odd number of inverters that go between the driver that stays and its output.
+    let mut odd = vec![false; len];
+    for i in 1..t.len() {
+        let ix = i as usize;
+        let up = t.parent(i).is_some_and(|q| odd[q as usize]);
+        odd[ix] = up;
+        if t.role(i) != Role::Inverter {
+            continue;
+        }
+        odd[ix] = !up;
+        if up || !below[ix][1] {
+            continue;
+        }
+        odd[ix] = false;
+        if let Obj::Pin(p) = t.obj(i)
+            && let Load::Repeater(_, Some(o)) = view.load(p)
+        {
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// [`adopt`] for a rebuild of the trees: the record has the inverters of [`kept_inverters`] as
+/// gates, so every repeater left in it can go. Returns the record and those output pins.
+///
+/// # Errors
+/// As [`adopt`].
+pub fn adopt_to_rebuild(
+    d: &Design,
+    sources: &[ClockSource],
+    user: Arc<UserData>,
+) -> Result<(Adopted, Vec<PinId>), Diagnostic> {
+    let a = adopt(d, sources, Arc::clone(&user))?;
+    let kept = kept_inverters(d, &a.record)?;
+    if kept.is_empty() {
+        return Ok((a, kept));
+    }
+    Ok((adopt_stopping_at(d, sources, user, &kept)?, kept))
 }

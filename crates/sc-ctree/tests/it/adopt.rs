@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sc_core::geom::Point;
 use sc_ctree::{ClockSource, Obj, Role, UserData};
 
-use crate::common::pin_of;
+use crate::common::{World, cell, pin_of};
 use crate::sample::{adopted, build, sources};
 
 #[test]
@@ -249,4 +249,178 @@ fn two_clock_ports_on_one_net_meet() {
     let err = sc_ctree::adopt(&d, &src, Arc::new(UserData::default())).unwrap_err();
     assert_eq!(err.code().as_str(), "CTR0008");
     assert!(err.message.contains("two nodes"), "{}", err.message);
+}
+
+/// A clock port with chains of inverters; each `(name, input net index, output net index)`
+/// and registers `(name, clock net index)`. Net 0 is the clock net.
+fn chains(
+    invs: &[(&str, usize, usize)],
+    regs: &[(&str, usize)],
+) -> (World, Vec<sc_core::id::InstId>) {
+    let mut w = World::new();
+    let top = w.top;
+    let n = invs.iter().map(|i| i.2).max().unwrap_or(0);
+    let mut t = w.db.begin();
+    let mut nets = vec![w.clk];
+    for k in 1..=n {
+        nets.push(t.add_net(&format!("n{k}"), top).unwrap());
+    }
+    let mut out = Vec::new();
+    for (name, a, x) in invs {
+        out.push(cell(
+            &mut t,
+            top,
+            name,
+            "INV",
+            &[("A", Some(nets[*a])), ("X", Some(nets[*x]))],
+            (10, 10),
+        ));
+    }
+    for (name, c) in regs {
+        cell(
+            &mut t,
+            top,
+            name,
+            "DFF",
+            &[("CLK", Some(nets[*c])), ("D", None), ("Q", None)],
+            (20, 20),
+        );
+    }
+    let _ = t.commit("chains");
+    (w, out)
+}
+
+fn kept_names(w: &World) -> Vec<String> {
+    let d = w.db.snapshot().design;
+    let src = vec![ClockSource {
+        clock: "clk".into(),
+        obj: Some(Obj::Port(w.clk_port)),
+    }];
+    let a = sc_ctree::adopt(&d, &src, Arc::new(UserData::default())).unwrap();
+    sc_ctree::kept_inverters(&d, &a.record)
+        .unwrap()
+        .into_iter()
+        .map(|p| sc_ctree::netlist::obj_name(&d, Obj::Pin(p)))
+        .collect()
+}
+
+// The cases below are worked by hand: an inverter stays when it is the topmost with a leaf at
+// an odd count from the driver that stays.
+
+#[test]
+fn a_pair_of_inverters_goes() {
+    let (w, _) = chains(&[("i0", 0, 1), ("i1", 1, 2)], &[("r", 2)]);
+    assert_eq!(kept_names(&w), Vec::<String>::new());
+}
+
+#[test]
+fn one_inverter_stays() {
+    let (w, _) = chains(&[("i0", 0, 1)], &[("r0", 1), ("r1", 0)]);
+    assert_eq!(kept_names(&w), ["i0/X"]);
+}
+
+#[test]
+fn of_three_inverters_in_a_row_the_top_one_stays() {
+    let (w, _) = chains(&[("i0", 0, 1), ("i1", 1, 2), ("i2", 2, 3)], &[("r", 3)]);
+    assert_eq!(kept_names(&w), ["i0/X"]);
+}
+
+#[test]
+fn a_leaf_at_each_count_keeps_both_inverters() {
+    // r0 is odd and r1 is even from the port: i0 stays for r0, then r1 is odd from i0, so i1
+    // stays too.
+    let (w, _) = chains(&[("i0", 0, 1), ("i1", 1, 2)], &[("r0", 1), ("r1", 2)]);
+    assert_eq!(kept_names(&w), ["i0/X", "i1/X"]);
+}
+
+#[test]
+fn two_branches_keep_one_inverter_each() {
+    let (w, _) = chains(&[("i0", 0, 1), ("i1", 0, 2)], &[("r0", 1), ("r1", 2)]);
+    assert_eq!(kept_names(&w), ["i0/X", "i1/X"]);
+}
+
+/// The record for a rebuild has `i0` of the sample as a gate with a tree below, the plan of
+/// removal finds no inverted sink, and a move of a sink keeps the record.
+#[test]
+fn the_record_for_a_rebuild_has_the_kept_inverter_as_a_gate() {
+    let mut s = build();
+    let d = s.db.snapshot().design;
+    let (a, kept) =
+        sc_ctree::adopt_to_rebuild(&d, &sources(&s), Arc::new(UserData::default())).unwrap();
+    let out = pin_of(&s.db, s.i0, "X");
+    let input = pin_of(&s.db, s.i0, "A");
+    assert_eq!(kept, [out]);
+    let rec = a.record;
+    assert_eq!(rec.trees().len(), 3);
+    let below = rec
+        .trees()
+        .iter()
+        .find(|t| t.root() == Obj::Pin(out))
+        .unwrap();
+    assert_eq!(below.meta().parent_gate, Some(input.raw()));
+    assert_eq!(below.meta().clocks, ["clk"]);
+    let r = rec.find(Obj::Pin(input)).unwrap();
+    assert_eq!(rec.trees()[r.tree as usize].role(r.node), Role::Gate);
+    let plan = sc_ctree::remove::plan(&d, &rec).unwrap();
+    assert_eq!(plan.insts, [s.b0]);
+
+    let mut t = s.db.begin();
+    t.set_extension(Arc::new(rec)).unwrap();
+    let _ = t.commit("adopt");
+    let mut t = s.db.begin();
+    t.place(
+        s.r[0],
+        Point { x: 400, y: 20 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = t.commit("move");
+    let d = s.db.snapshot().design;
+    let rec = sc_ctree::ClockTreeRecord::of(&d).unwrap();
+    assert!(rec.is_live());
+    assert_eq!(rec.trees().len(), 3);
+    let again = sc_ctree::adopt_stopping_at(&d, &sources(&s), Arc::new(UserData::default()), &kept)
+        .unwrap();
+    assert_eq!(*rec, again.record);
+}
+
+#[test]
+fn a_clock_on_an_output_port_has_no_tree() {
+    let s = build();
+    let d = s.db.snapshot().design;
+    let mut src = sources(&s);
+    src.push(ClockSource {
+        clock: "out".into(),
+        obj: Some(Obj::Port(s.clk_out)),
+    });
+    let a = sc_ctree::adopt(&d, &src, Arc::new(UserData::default())).unwrap();
+    assert_eq!(a.record.trees().len(), 2);
+    assert!(
+        a.record
+            .trees()
+            .iter()
+            .all(|t| t.root() != Obj::Port(s.clk_out))
+    );
+    assert_eq!(a.notes.len(), 1);
+    assert_eq!(a.notes[0].code().as_str(), "CTR0009");
+    assert!(
+        a.notes[0].message.contains("clock `out`"),
+        "{}",
+        a.notes[0].message
+    );
+    assert!(
+        a.notes[0].message.contains("clk_out"),
+        "{}",
+        a.notes[0].message
+    );
+    // The port stays a sink of the tree that drives its net.
+    assert!(a.record.find(Obj::Port(s.clk_out)).is_some());
+
+    let only = vec![ClockSource {
+        clock: "out".into(),
+        obj: Some(Obj::Port(s.clk_out)),
+    }];
+    let e = sc_ctree::adopt(&d, &only, Arc::new(UserData::default())).unwrap_err();
+    assert_eq!(e.code().as_str(), "CTR0010");
 }

@@ -20,6 +20,10 @@ pub const NO_LIBRARY: Code = Code::error("CTR0006");
 pub const NOT_A_TREE: Code = Code::error("CTR0007");
 /// Two adopted trees share a node or a driven net.
 pub const TREES_MEET: Code = Code::error("CTR0008");
+/// A clock on an output port has no tree.
+pub const OUTPUT_PORT_CLOCK: Code = Code::note("CTR0009");
+/// Every clock with a source is on an output port.
+pub const ONLY_OUTPUT_PORTS: Code = Code::error("CTR0010");
 
 /// The record was dropped: an edit that the hooks cannot express.
 pub const DROPPED_EDIT: Code = Code::note("CTR0101");
@@ -45,6 +49,8 @@ pub const UNKNOWN_PIN: Code = Code::error("CTR0301");
 pub const BAD_NUMBER: Code = Code::error("CTR0302");
 /// The report has no latency or skew: the design has no constraints.
 pub const NO_LATENCY: Code = Code::note("CTR0303");
+/// The report has no tree: the record holds none.
+pub const REPORT_NO_TREES: Code = Code::note("CTR0306");
 /// A skew group name is empty or a group lists no pin.
 pub const BAD_GROUP: Code = Code::error("CTR0304");
 /// The report has no latency or skew: the timer cannot be built or updated.
@@ -91,6 +97,16 @@ pub const CODES: &[CodeInfo] = &[
         code: TREES_MEET,
         summary: "two clock trees share a node or a net",
         explanation: "`cts.adopt` traced two trees that share a pin, a port or a driven net, for example a buffer of one clock that drives the net of another. A record holds each object in one tree. The message names the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: OUTPUT_PORT_CLOCK,
+        summary: "a clock on an output port has no tree",
+        explanation: "A clock of the constraints is defined on an output port, for example a generated clock that names the clock pin of an off-chip device. The port is a load of its net: the cell that drives the net is not behind the port, so the port starts no tree. The clock still times the paths that name it. The message names the clock and the port. Severity: note.",
+    },
+    CodeInfo {
+        code: ONLY_OUTPUT_PORTS,
+        summary: "every clock with a source is on an output port",
+        explanation: "`cts.adopt` derives a tree for each clock that is defined on a pin or port that drives a net. Every clock of the constraints that has a source is defined on an output port, so no tree starts anywhere. Read constraints with `create_clock` on the input port or the pin that drives the clock network. Severity: error.",
     },
     CodeInfo {
         code: DROPPED_EDIT,
@@ -151,6 +167,11 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_TIMER,
         summary: "the report has no latency or skew: no timer",
         explanation: "Latency and skew of a clock tree come from the timer. The timer of the committed design cannot be built or updated with the `timing` and `wire` knobs (for example Steiner wires on a design that is not placed); the message gives its error. `cts.report` gives the figures of the record alone: levels, sinks, repeaters and wire. Severity: note.",
+    },
+    CodeInfo {
+        code: REPORT_NO_TREES,
+        summary: "the report has no tree: the record holds none",
+        explanation: "The clock tree record is live and holds no tree, because `cts.build` found no clock tree to build (`CTS0018`). `cts.report` gives an empty list of trees, with no latency or skew. Severity: note.",
     },
     CodeInfo {
         code: BAD_GROUP,

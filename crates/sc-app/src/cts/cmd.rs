@@ -175,14 +175,15 @@ impl Command<Ctx> for CheckCmd {
             &[],
         )
         .with_description(
-            "Runs the checks of `cts.build` and changes nothing. Each finding is a coded diagnostic: an empty `cts.cells` (`CTS0001`), a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`) or is `dont_use` (`CTS0004`), no slew limit (`CTS0005`), a cell without a capacitance limit (`CTS0006`) or area (`CTS0007`), register clock pins on no clock tree (warning `CTS0008`), repeaters already on the trees that the build takes out (note `CTS0009`), a generated clock that gets its own tree (note `CTS0015`), no sink (`CTS0012`), and the errors of the trace of the trees (`CTR` codes, as `cts.adopt` gives them). The note `CTS0010` gives the slew limit and its source, the clock wire and the straight-line delay and slew of each cell in its load, fitted to the timer's tables at the slew limit.\n\n\
+            "Runs the checks of `cts.build` and changes nothing. Each finding is a coded diagnostic: an empty `cts.cells` (`CTS0001`), a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`) or is `dont_use` (`CTS0004`), no slew limit (`CTS0005`), a cell without a capacitance limit (`CTS0006`) or area (`CTS0007`), register clock pins on no clock tree (warning `CTS0008`), repeaters already on the trees that the build takes out (note `CTS0009`), a generated clock that gets its own tree (note `CTS0015`), a clock without a source (note `CTR0005`) or on an output port (note `CTR0009`), which has no tree, inverters that stay for the clock sense of their sinks (note `CTS0019`), no sink (`CTS0012`), a design with no register and no clock with a sink, which has no tree to build (note `CTS0018`), and the errors of the trace of the trees (`CTR` codes, as `cts.adopt` gives them). The note `CTS0010` gives the slew limit and its source, the clock wire and the straight-line delay and slew of each cell in its load, fitted to the timer's tables at the slew limit.\n\n\
             The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the signal estimate. The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
         )
         .with_examples(const { &[Example::flow("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check"))] })
         .with_see_also(&["cts.build", "cts.adopt"])
         .with_diagnostics(&[
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
-            "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015",
+            "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018",
+            "CTS0019", "CTR0005", "CTR0009",
         ])
         .with_summary(&["cts.check.errors", "cts.check.sinks"])
         .with_facts(
@@ -280,7 +281,7 @@ impl Command<Ctx> for BuildCmd {
         )
         .with_description(
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
-            The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`). The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate is built first; its latency plus the delay of the gate is the offset of the gate input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
+            The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
             The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and legalised with the cells that are already legal as obstacles. The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`.",
         )
@@ -289,7 +290,7 @@ impl Command<Ctx> for BuildCmd {
         .with_diagnostics(&[
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
-            "CTS0015", "CTS0101",
+            "CTS0015", "CTS0018", "CTS0019", "CTS0101", "CTR0005", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -320,6 +321,8 @@ impl Command<Ctx> for BuildCmd {
             sources,
             timer,
             existing,
+            kept,
+            nothing,
             ..
         } = s;
         let mut first_seen = false;
@@ -332,6 +335,16 @@ impl Command<Ctx> for BuildCmd {
         }
         if let Some(e) = first {
             return Err(e);
+        }
+        if nothing {
+            let rec = ClockTreeRecord::live(Vec::new(), super::record_of(ctx).user_arc())
+                .map_err(|why| Diagnostic::new(INTERNAL, why))?;
+            let mut t = ctx.db.begin();
+            t.set_extension(Arc::new(rec))?;
+            let _ = t.commit("cts.build");
+            let out = BuildOut::default();
+            build_metrics(ctx, &out);
+            return Ok(out);
         }
         let (Some(cells), Some(a)) = (cells, adopted) else {
             return Err(Diagnostic::new(
@@ -416,6 +429,7 @@ impl Command<Ctx> for BuildCmd {
                 made: &made,
                 cells: &cells,
                 sources: &sources,
+                kept: &kept,
                 user,
                 knobs: meta_knobs,
                 existing,
@@ -431,24 +445,27 @@ impl Command<Ctx> for BuildCmd {
             }
         }
         let _ = t.commit("cts.build");
-        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-        {
-            let ev = &mut ctx.env.events;
-            ev.metric(None, "cts.build.trees", out.trees as f64);
-            ev.metric(None, "cts.build.sinks", out.sinks as f64);
-            ev.metric(None, "cts.build.buffers", out.buffers as f64);
-            ev.metric(None, "cts.build.clusters", out.clusters as f64);
-            ev.metric(None, "cts.build.area_um2", out.area_um2);
-            ev.metric(None, "cts.build.wire_dbu", out.wire_dbu as f64);
-            ev.metric(None, "cts.build.model_skew_ps", out.model_skew_ps);
-            ev.metric(
-                None,
-                "cts.build.model_latency_max_ps",
-                out.model_latency_max_ps,
-            );
-        }
+        build_metrics(ctx, &out);
         Ok(out)
     }
+}
+
+/// The metrics of `cts.build`.
+#[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+fn build_metrics(ctx: &mut Ctx, out: &BuildOut) {
+    let ev = &mut ctx.env.events;
+    ev.metric(None, "cts.build.trees", out.trees as f64);
+    ev.metric(None, "cts.build.sinks", out.sinks as f64);
+    ev.metric(None, "cts.build.buffers", out.buffers as f64);
+    ev.metric(None, "cts.build.clusters", out.clusters as f64);
+    ev.metric(None, "cts.build.area_um2", out.area_um2);
+    ev.metric(None, "cts.build.wire_dbu", out.wire_dbu as f64);
+    ev.metric(None, "cts.build.model_skew_ps", out.model_skew_ps);
+    ev.metric(
+        None,
+        "cts.build.model_latency_max_ps",
+        out.model_latency_max_ps,
+    );
 }
 
 /// What the edit reads.
@@ -458,6 +475,7 @@ struct Edit<'a> {
     made: &'a [Made],
     cells: &'a Cells,
     sources: &'a [ClockSource],
+    kept: &'a [PinId],
     user: Arc<UserData>,
     knobs: Vec<(String, String)>,
     existing: u64,
@@ -596,7 +614,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         stats.max_disp
     };
     // The self-check: the netlist traced again gives the built trees.
-    let again = sc_ctree::adopt(t.design(), e.sources, e.user.clone())?;
+    let again = sc_ctree::adopt_stopping_at(t.design(), e.sources, e.user.clone(), e.kept)?;
     let want = {
         let mut w = BTreeMap::new();
         for m in e.made {

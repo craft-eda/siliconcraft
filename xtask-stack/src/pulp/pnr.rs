@@ -253,13 +253,14 @@ pub(crate) struct CtsRow {
     pub sinks: u64,
     /// The most repeaters and gates from a root to a leaf, of any tree.
     pub levels: u32,
-    /// The smallest latency over every register sink of every tree and both edges, in ps.
-    pub latency_min_ps: f64,
-    /// The largest latency, in ps.
-    pub latency_max_ps: f64,
+    /// The smallest latency over every register sink of every tree and both edges, in ps;
+    /// `None` for a design with no clock tree (`trees` is 0).
+    pub latency_min_ps: Option<f64>,
+    /// The largest latency, in ps; `None` as above.
+    pub latency_max_ps: Option<f64>,
     /// The larger, over the two edges, of the largest minus the smallest latency over all
-    /// trees, in ps.
-    pub skew_ps: f64,
+    /// trees, in ps; `None` as above.
+    pub skew_ps: Option<f64>,
     /// Clock buffers and inverters.
     pub buffers: u64,
     /// The library area of the clock buffers and inverters in um^2.
@@ -286,14 +287,25 @@ fn cts_knobs(k: &CtsKit, step: &str) -> serde_json::Value {
     v
 }
 
-/// The clock tree figures of the JSON output of `cts.report`. A report without a latency, or
-/// with a clock that is not propagated at the sinks it has, is an error: the figures would not
-/// be the timer's. A latency entry with no sink (a tree of gates only) has nothing to read.
+/// The clock tree figures of the JSON output of `cts.report`. An empty list of trees is a design
+/// with no clock tree to build, and its row says none. A tree list without a latency, or a clock
+/// that is not propagated at the sinks it has, is an error: the figures would not be the
+/// timer's. A latency entry with no sink (a tree of gates only) has nothing to read.
 fn cts_row(json: &str) -> Result<CtsRow> {
     let v: serde_json::Value = serde_json::from_str(json).context("cts.report output")?;
     let trees = v["trees"].as_array().context("cts.report has no trees")?;
     if trees.is_empty() {
-        bail!("cts.report has no tree");
+        return Ok(CtsRow {
+            trees: 0,
+            sinks: 0,
+            levels: 0,
+            latency_min_ps: None,
+            latency_max_ps: None,
+            skew_ps: None,
+            buffers: 0,
+            buffer_area_um2: 0.0,
+            wire_dbu: 0,
+        });
     }
     let (mut sinks, mut levels, mut buffers, mut wire) = (0_u64, 0_u64, 0_u64, 0_i64);
     let mut area = 0.0_f64;
@@ -340,9 +352,9 @@ fn cts_row(json: &str) -> Result<CtsRow> {
         trees: trees.len() as u64,
         sinks,
         levels: u32::try_from(levels).unwrap_or(u32::MAX),
-        latency_min_ps: lo,
-        latency_max_ps: hi,
-        skew_ps: skew,
+        latency_min_ps: Some(lo),
+        latency_max_ps: Some(hi),
+        skew_ps: Some(skew),
         buffers,
         buffer_area_um2: area,
         wire_dbu: wire,
@@ -555,7 +567,8 @@ impl Sweep {
                 flt(r.hpwl_after_cts_dbu),
                 r.cts
                     .as_ref()
-                    .map_or("-".to_owned(), |c| format!("{:.1}", c.skew_ps)),
+                    .and_then(|c| c.skew_ps)
+                    .map_or("-".to_owned(), |v| format!("{v:.1}")),
                 num(r.cts.as_ref().map(|c| c.buffers)),
                 last.map_or(0.0, |x| x.wall_s),
                 last.map_or(0.0, |x| x.cpu_s),
@@ -1822,10 +1835,10 @@ mod tests {
         assert_eq!(r.buffers, 143);
         assert_eq!(r.wire_dbu, 91_000);
         assert!((r.buffer_area_um2 - 4030.5).abs() < 1e-9);
-        assert!((r.latency_min_ps - 100.0).abs() < 1e-9);
-        assert!((r.latency_max_ps - 238.0).abs() < 1e-9);
+        assert!((r.latency_min_ps.unwrap() - 100.0).abs() < 1e-9);
+        assert!((r.latency_max_ps.unwrap() - 238.0).abs() < 1e-9);
         // Rise: 100 to 238; fall: 110 to 200. The skew is the larger.
-        assert!((r.skew_ps - 138.0).abs() < 1e-9);
+        assert!((r.skew_ps.unwrap() - 138.0).abs() < 1e-9);
     }
 
     #[test]
@@ -1839,8 +1852,16 @@ mod tests {
             format!("{e}").contains("clock clk is not propagated"),
             "{e}"
         );
-        assert!(cts_row(r#"{"trees": []}"#).is_err());
         assert!(cts_row("{}").is_err());
+    }
+
+    #[test]
+    fn a_report_with_no_tree_gives_a_row_that_says_none() {
+        let r = cts_row(r#"{"trees": []}"#).unwrap();
+        assert_eq!((r.trees, r.sinks, r.buffers, r.wire_dbu), (0, 0, 0, 0));
+        assert_eq!(r.skew_ps, None);
+        assert_eq!(r.latency_min_ps, None);
+        assert_eq!(r.latency_max_ps, None);
     }
 
     /// A tree below a clock gate that drives only further gates, as `cts.report` gives it: no
@@ -1866,9 +1887,10 @@ mod tests {
         assert_eq!(r.wire_dbu, plain.wire_dbu + 7000);
         assert!((r.buffer_area_um2 - (plain.buffer_area_um2 + 500.0)).abs() < 1e-9);
         // The latency and the skew are those of the trees with sinks, bit for bit.
-        assert_eq!(r.latency_min_ps.to_bits(), plain.latency_min_ps.to_bits());
-        assert_eq!(r.latency_max_ps.to_bits(), plain.latency_max_ps.to_bits());
-        assert_eq!(r.skew_ps.to_bits(), plain.skew_ps.to_bits());
+        let bits = |v: Option<f64>| v.unwrap().to_bits();
+        assert_eq!(bits(r.latency_min_ps), bits(plain.latency_min_ps));
+        assert_eq!(bits(r.latency_max_ps), bits(plain.latency_max_ps));
+        assert_eq!(bits(r.skew_ps), bits(plain.skew_ps));
     }
 
     #[test]

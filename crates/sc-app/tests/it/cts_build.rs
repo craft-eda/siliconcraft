@@ -61,9 +61,20 @@ fn lib_params(out: &Path) -> serde_json::Value {
 
 /// The flow: the generated design placed and legalised, then `tail`.
 fn flow_text(dir: &Path, knobs: &str, tail: &str) -> String {
+    flow_on(
+        dir,
+        &generated::verilog(1500, 742),
+        &generated::sdc(2000),
+        knobs,
+        tail,
+    )
+}
+
+/// The flow: netlist `verilog` with constraints `sdc`, placed and legalised, then `tail`.
+fn flow_on(dir: &Path, verilog: &str, sdc: &str, knobs: &str, tail: &str) -> String {
     let p = |n: &str| dir.join(n);
-    std::fs::write(p("d.v"), generated::verilog(1500, 742)).unwrap();
-    std::fs::write(p("d.sdc"), generated::sdc(2000)).unwrap();
+    std::fs::write(p("d.v"), verilog).unwrap();
+    std::fs::write(p("d.sdc"), sdc).unwrap();
     let sclib = p("hd.sclib");
     [
         format!(
@@ -112,6 +123,12 @@ const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd
 
 /// Runs the flow; the session, whether it passed and the sink.
 fn run(text: &str) -> (Session, bool, Memory) {
+    let (s, r, sink) = run_report(text);
+    (s, r.ok, sink)
+}
+
+/// Runs the flow; the session, its report and the sink.
+fn run_report(text: &str) -> (Session, sc_app::session::RunReport, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
     let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
@@ -129,7 +146,7 @@ fn run(text: &str) -> (Session, bool, Memory) {
     let r = s
         .run_flow(&flow, &opts, &mut [Box::new(sink.clone())])
         .unwrap();
-    (s, r.ok, sink)
+    (s, r, sink)
 }
 
 fn codes(sink: &Memory) -> Vec<String> {
@@ -526,4 +543,319 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
         drv.iter().zip(&clock).all(|(a, b)| a.delay_ps == b.0),
         "{drv:?}"
     );
+}
+
+/// The three clock tree steps, as the corpus flow runs them.
+fn check_build_report() -> String {
+    [
+        step("check", "cts.check", &serde_json::json!({})),
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("report", "cts.report", &serde_json::json!({})),
+    ]
+    .concat()
+}
+
+fn output<'a>(r: &'a sc_app::session::RunReport, path: &str) -> &'a serde_json::Value {
+    &r.outputs.iter().find(|o| o.0 == path).unwrap().1
+}
+
+/// Eight registers: `f0` to `f3` on the clock port, `f4` to `f7` behind the inverter `ci`.
+/// Worked by hand: `f4` to `f7` have the clock sense `Fall` (one inverter from the port), `f0`
+/// to `f3` have `Rise`. The tree of the port has five leaves (four registers and the input of
+/// `ci`), the tree of `ci/Y` has four, and `ci` is the only inverter left.
+const INVERTED: &str = "module top (clk, d, q);
+  input clk; input [7:0] d; output [7:0] q; wire nclk;
+  sky130_fd_sc_hd__clkinv_1 ci (.A(clk), .Y(nclk));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.D(d[0]), .CLK(clk), .Q(q[0]));
+  sky130_fd_sc_hd__dfxtp_1 f1 (.D(d[1]), .CLK(clk), .Q(q[1]));
+  sky130_fd_sc_hd__dfxtp_1 f2 (.D(d[2]), .CLK(clk), .Q(q[2]));
+  sky130_fd_sc_hd__dfxtp_1 f3 (.D(d[3]), .CLK(clk), .Q(q[3]));
+  sky130_fd_sc_hd__dfxtp_1 f4 (.D(d[4]), .CLK(nclk), .Q(q[4]));
+  sky130_fd_sc_hd__dfxtp_1 f5 (.D(d[5]), .CLK(nclk), .Q(q[5]));
+  sky130_fd_sc_hd__dfxtp_1 f6 (.D(d[6]), .CLK(nclk), .Q(q[6]));
+  sky130_fd_sc_hd__dfxtp_1 f7 (.D(d[7]), .CLK(nclk), .Q(q[7]));
+endmodule
+";
+
+const INVERTED_SDC: &str = "set_units -time ns -capacitance pF
+create_clock -name clk -period 2 [get_ports clk]
+set_input_transition 0.1 [all_inputs]
+set_input_delay 0.2 -clock clk [get_ports {d[*]}]
+set_output_delay 0.2 -clock clk [get_ports {q[*]}]
+set_load 0.01 [all_outputs]
+";
+
+/// The clock pins with their sense and their latest latency of the edge at the pin that is a
+/// rising one, by the timer on propagated clocks with Steiner wires.
+fn senses(s: &Session) -> Vec<(String, sc_timing::types::Rf, f64)> {
+    let snap = s.db().snapshot();
+    let mut tk = sc_timing::TimingKnobs::default();
+    "steiner".clone_into(&mut tk.wire);
+    "propagated".clone_into(&mut tk.clocks);
+    let wk = sc_timing::WireKnobs::default();
+    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let mut para = sc_timing::Estimator::new();
+    let job = sc_kernel::Job::new(None);
+    let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
+    let sinks = t.clock_latency(&job).unwrap();
+    let mut out: Vec<_> = sinks
+        .iter()
+        .map(|x| (t.name(x.pin), x.pol, x.network[1][0]))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of the session, report and codes"
+)]
+fn sinks_behind_an_inverter_keep_their_sense_and_are_balanced() {
+    use sc_timing::types::Rf;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, r, sink) = run_report(&flow_on(
+        dir.path(),
+        INVERTED,
+        INVERTED_SDC,
+        CELLS,
+        &check_build_report(),
+    ));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let c = codes(&sink);
+    assert!(c.contains(&"CTS0019".to_owned()), "{c:?}");
+
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    assert_eq!(rec.trees().len(), 2);
+    // Pins sort before ports: the tree of the inverter output comes first.
+    let (below, top) = (&rec.trees()[0], &rec.trees()[1]);
+    let name = |o: Obj| sc_ctree::netlist::obj_name(d, o);
+    assert_eq!(name(below.root()), "ci/Y");
+    assert_eq!(name(top.root()), "clk");
+    let leaves = |t: &sc_ctree::Tree, role: Role| -> Vec<String> {
+        let mut v: Vec<String> = (0..t.len())
+            .filter(|&i| t.role(i) == role)
+            .map(|i| name(t.obj(i)))
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        leaves(below, Role::Sink),
+        ["f4/CLK", "f5/CLK", "f6/CLK", "f7/CLK"]
+    );
+    assert_eq!(
+        leaves(top, Role::Sink),
+        ["f0/CLK", "f1/CLK", "f2/CLK", "f3/CLK"]
+    );
+    assert_eq!(leaves(top, Role::Gate), ["ci/A"]);
+
+    let got = senses(&s);
+    let names: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "f0/CLK", "f1/CLK", "f2/CLK", "f3/CLK", "f4/CLK", "f5/CLK", "f6/CLK", "f7/CLK"
+        ]
+    );
+    for (n, pol, _) in &got {
+        let want = if ["f4/CLK", "f5/CLK", "f6/CLK", "f7/CLK"].contains(&n.as_str()) {
+            Rf::Fall
+        } else {
+            Rf::Rise
+        };
+        assert_eq!(*pol, want, "{n}");
+    }
+    // One latency target: the two groups meet within a buffer stage (about 100 ps on sky130),
+    // although the inverted group has one cell more on its path.
+    let lat = |lo: usize, hi: usize| {
+        let v: Vec<f64> = got[lo..hi].iter().map(|g| g.2).collect();
+        (
+            v.iter().copied().fold(f64::INFINITY, f64::min),
+            v.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    let (t_lo, t_hi) = lat(0, 4);
+    let (i_lo, i_hi) = lat(4, 8);
+    assert!(t_lo > 0.0 && i_lo > 0.0, "{got:?}");
+    let spread = t_hi.max(i_hi) - t_lo.min(i_lo);
+    assert!(spread < 100.0, "{spread} ps: {got:?}");
+
+    // The report has both groups, each its own tree.
+    let rep = output(&r, "report");
+    let trees = rep["trees"].as_array().unwrap();
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[0]["root"], "ci/Y");
+    assert_eq!(trees[0]["parent_gate"], "ci/A");
+    assert_eq!(trees[0]["sinks"], 4);
+    assert_eq!(trees[1]["sinks"], 4);
+    assert_eq!(trees[1]["gates"], 1);
+}
+
+#[test]
+fn the_inverted_case_is_the_same_at_1_and_8_threads() {
+    let at = |threads: u32| {
+        let dir = tempfile::tempdir().unwrap();
+        let knobs = format!("{CELLS}\"run.threads\" = {threads}\n");
+        let (s, r, sink) = run_report(&flow_on(
+            dir.path(),
+            INVERTED,
+            INVERTED_SDC,
+            &knobs,
+            &check_build_report(),
+        ));
+        assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+        let d = s.db().snapshot().design;
+        let rec = ClockTreeRecord::of(&d).unwrap().clone();
+        (sc_db::view::view(&d, sc_db::view::ViewOpts::default()), rec)
+    };
+    let (a, b) = (at(1), at(8));
+    assert!(a.0 == b.0, "the netlist differs");
+    assert!(a.1 == b.1, "the record differs");
+}
+
+/// The kept inverter stays when the trees are taken out: it is no repeater of the record.
+#[test]
+fn remove_after_the_build_keeps_the_inverter() {
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("remove", "cts.remove", &serde_json::json!({})),
+    ]
+    .concat();
+    let (s, r, sink) = run_report(&flow_on(dir.path(), INVERTED, INVERTED_SDC, CELLS, &tail));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let got = senses(&s);
+    assert_eq!(
+        got.iter()
+            .filter(|g| g.1 == sc_timing::types::Rf::Fall)
+            .count(),
+        4
+    );
+}
+
+/// No register and only a virtual clock: nothing to build, and each step says so.
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of the session, report and codes"
+)]
+fn a_design_with_no_register_has_no_tree_to_build() {
+    let v = "module top (a, y); input a; output y;
+  sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y));
+endmodule
+";
+    let sdc = "set_units -time ns -capacitance pF
+create_clock -name v -period 2
+set_input_delay 0.1 -clock v [get_ports a]
+set_output_delay 0.1 -clock v [get_ports y]
+";
+    let dir = tempfile::tempdir().unwrap();
+    let (s, r, sink) = run_report(&flow_on(dir.path(), v, sdc, CELLS, &check_build_report()));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let c = codes(&sink);
+    assert_eq!(c.iter().filter(|x| *x == "CTS0018").count(), 2, "{c:?}");
+    assert!(c.contains(&"CTR0306".to_owned()), "{c:?}");
+    assert!(!c.contains(&"CTR0004".to_owned()), "{c:?}");
+    assert_eq!(output(&r, "check")["trees"], 0);
+    assert_eq!(output(&r, "cts")["buffers"], 0);
+    assert_eq!(output(&r, "report")["trees"], serde_json::json!([]));
+    let d = s.db().snapshot().design;
+    assert!(ClockTreeRecord::of(&d).unwrap().is_live());
+}
+
+/// No register and the only clock on an output port: nothing to build either.
+#[test]
+fn a_design_with_no_register_and_a_clock_on_an_output_port_has_no_tree_to_build() {
+    let v = "module top (a, y); input a; output y;
+  sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y));
+endmodule
+";
+    let sdc = "set_units -time ns -capacitance pF
+create_clock -name c -period 2 [get_ports y]
+";
+    let dir = tempfile::tempdir().unwrap();
+    let (_, r, sink) = run_report(&flow_on(dir.path(), v, sdc, CELLS, &check_build_report()));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let c = codes(&sink);
+    assert_eq!(c.iter().filter(|x| *x == "CTS0018").count(), 2, "{c:?}");
+    assert!(!c.contains(&"CTR0010".to_owned()), "{c:?}");
+    assert_eq!(output(&r, "report")["trees"], serde_json::json!([]));
+}
+
+/// Registers and only a virtual clock: the constraints are wrong, so the error stays.
+#[test]
+fn registers_with_only_a_virtual_clock_stay_an_error() {
+    let sdc = "set_units -time ns -capacitance pF
+create_clock -name v -period 2
+";
+    let dir = tempfile::tempdir().unwrap();
+    let (_, ok, sink) = run(&flow_on(
+        dir.path(),
+        INVERTED,
+        sdc,
+        CELLS,
+        &step("check", "cts.check", &serde_json::json!({})),
+    ));
+    assert!(!ok);
+    let c = codes(&sink);
+    assert!(c.contains(&"CTR0004".to_owned()), "{c:?}");
+    assert!(!c.contains(&"CTS0018".to_owned()), "{c:?}");
+}
+
+/// A generated clock on an output port driven by a register: the port is a load, so the clock
+/// has no tree and the register output stays the only driver of its net.
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of the session, report and codes"
+)]
+fn a_generated_clock_on_an_output_port_has_no_tree() {
+    let v = "module top (clk, d, sck, q);
+  input clk, d; output sck; output [1:0] q;
+  sky130_fd_sc_hd__dfxtp_1 fs (.D(d), .CLK(clk), .Q(sck));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.D(d), .CLK(clk), .Q(q[0]));
+  sky130_fd_sc_hd__dfxtp_1 f1 (.D(sck), .CLK(clk), .Q(q[1]));
+endmodule
+";
+    let sdc = "set_units -time ns -capacitance pF
+create_clock -name clk -period 2 [get_ports clk]
+create_generated_clock -name spi -source [get_ports clk] -divide_by 2 [get_ports sck]
+set_input_delay 0.2 -clock clk [get_ports d]
+set_output_delay 0.2 -clock clk [get_ports q*]
+";
+    let knobs = format!("{CELLS}\"timing.clocks\" = \"propagated\"\n");
+    let dir = tempfile::tempdir().unwrap();
+    let (s, r, sink) = run_report(&flow_on(dir.path(), v, sdc, &knobs, &check_build_report()));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let c = codes(&sink);
+    assert!(c.contains(&"CTR0009".to_owned()), "{c:?}");
+    assert!(!c.contains(&"CTS0015".to_owned()), "{c:?}");
+    assert!(!c.contains(&"CTR0305".to_owned()), "{c:?}");
+    let rep = output(&r, "report");
+    let trees = rep["trees"].as_array().unwrap();
+    assert_eq!(trees.len(), 1);
+    assert_eq!(trees[0]["root"], "clk");
+    assert_eq!(trees[0]["clocks"], serde_json::json!(["clk"]));
+    let l = &trees[0]["latency"][0];
+    assert_eq!(
+        (&l["propagated"], &l["sinks"]),
+        (&serde_json::json!(true), &serde_json::json!(3))
+    );
+    assert!(l["rise"]["max_latency"].as_f64().unwrap() > 0.0);
+    // `fs/Q` stays on the net of the port and of `f1/D`.
+    let d = s.db().snapshot().design;
+    let mut drivers = 0;
+    for p in 0..d.pins.len() {
+        let pin = sc_core::id::PinId::new(p);
+        if d.pins.is_alive(pin)
+            && sc_ctree::netlist::obj_name(&d, Obj::Pin(pin)) == "fs/Q"
+            && (*d.pins.net.get(p)).is_some()
+        {
+            drivers += 1;
+        }
+    }
+    assert_eq!(drivers, 1);
 }

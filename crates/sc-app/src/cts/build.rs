@@ -16,8 +16,8 @@ use sc_core::id::{InstId, LibCellId, PinId};
 use sc_core::names::NameLookup;
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role};
 use sc_cts::codes::{
-    DONT_USE, GENERATED, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS, NO_SINKS, NO_SLEW_LIMIT, NO_WIRE,
-    NOT_A_BUFFER, REBUILT, UNCLOCKED, UNKNOWN_CELL,
+    DONT_USE, GENERATED, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS, NO_SINKS,
+    NO_SLEW_LIMIT, NO_WIRE, NOT_A_BUFFER, NOTHING_TO_BUILD, REBUILT, UNCLOCKED, UNKNOWN_CELL,
 };
 use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, Linear, WireRc};
 use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind};
@@ -49,6 +49,10 @@ pub(super) struct Setup {
     pub existing: u64,
     /// Register clock pins on no tree.
     pub unclocked: u64,
+    /// The output pins of the inverters that stay for the clock sense of their sinks.
+    pub kept: Vec<PinId>,
+    /// The design has no clock tree to build (`CTS0018`).
+    pub nothing: bool,
 }
 
 impl Setup {
@@ -430,23 +434,55 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
     })?;
     let rc = clock_rc(&libs, &wire)?;
     let cells = cells(&libs, &timer, &k, rc, &mut findings)?;
-    for c in &timer.resolved().clocks {
-        if c.generated.is_some() {
-            findings.push(Diagnostic::new(
-                GENERATED,
-                format!(
-                    "generated clock `{}` gets its own tree from its source pin; it is not balanced against its master",
-                    c.name
-                ),
-            ));
-        }
-    }
     let sources = super::sources_of(&snap, &timer);
     let user = super::record_of(ctx).user_arc();
     let mut existing = 0;
     let mut unclocked_count = 0;
-    let adopted = match sc_ctree::adopt(&snap.design, &sources, user) {
-        Ok(a) => {
+    let mut kept = Vec::new();
+    let mut nothing = false;
+    // A design with no register clock pin: one pass, only on the paths that find no tree.
+    let no_registers = || unclocked(&snap.design, &ClockTreeRecord::default()).0 == 0;
+    let nothing_note = || {
+        Diagnostic::new(
+            NOTHING_TO_BUILD,
+            "the design has no register or latch clock pin and no clock reaches a sink: there is no clock tree to build",
+        )
+    };
+    let adopted = match sc_ctree::adopt_to_rebuild(&snap.design, &sources, user) {
+        Ok((mut a, stay)) => {
+            findings.append(&mut a.notes);
+            for c in &timer.resolved().clocks {
+                let on_tree = a
+                    .record
+                    .trees()
+                    .iter()
+                    .any(|t| t.meta().clocks.contains(&c.name));
+                if c.generated.is_some() && on_tree {
+                    findings.push(Diagnostic::new(
+                        GENERATED,
+                        format!(
+                            "generated clock `{}` gets its own tree from its source pin; it is not balanced against its master",
+                            c.name
+                        ),
+                    ));
+                }
+            }
+            if !stay.is_empty() {
+                let first: Vec<String> = stay
+                    .iter()
+                    .take(5)
+                    .map(|&p| sc_ctree::netlist::obj_name(&snap.design, Obj::Pin(p)))
+                    .collect();
+                findings.push(Diagnostic::new(
+                    KEPT_INVERTERS,
+                    format!(
+                        "{} inverters stay on the clock trees, for the clock sense of the sinks behind them; first outputs: {}",
+                        stay.len(),
+                        first.join(", ")
+                    ),
+                ));
+            }
+            kept = stay;
             let mut sinks = 0u64;
             for t in a.record.trees() {
                 for i in 0..t.len() {
@@ -458,10 +494,15 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
                 }
             }
             if sinks == 0 {
-                findings.push(Diagnostic::new(
-                    NO_SINKS,
-                    "the clocks of the constraints reach no register, gate or port",
-                ));
+                if no_registers() {
+                    nothing = true;
+                    findings.push(nothing_note());
+                } else {
+                    findings.push(Diagnostic::new(
+                        NO_SINKS,
+                        "the clocks of the constraints reach no register, gate or port",
+                    ));
+                }
             }
             if existing > 0 {
                 findings.push(Diagnostic::new(
@@ -481,6 +522,15 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
                 ));
             }
             Some(a)
+        }
+        Err(e)
+            if (e.code() == sc_ctree::codes::NO_CLOCK
+                || e.code() == sc_ctree::codes::ONLY_OUTPUT_PORTS)
+                && no_registers() =>
+        {
+            nothing = true;
+            findings.push(nothing_note());
+            None
         }
         Err(e) => {
             findings.push(e);
@@ -514,5 +564,7 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
         timer,
         existing,
         unclocked: unclocked_count,
+        kept,
+        nothing,
     })
 }

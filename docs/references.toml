@@ -2327,6 +2327,19 @@ pages = "333-342"
 year = 1997
 doi = "10.1109/43.602470"
 
+[samanta06]
+authors = ["Rupak Samanta", "Ganesh Venkataraman", "Jiang Hu"]
+title = "Clock Buffer Polarity Assignment for Power Noise Reduction"
+venue = "Proc. ICCAD 2006"
+pages = "558-562"
+year = 2006
+
+[openroad-cts]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: clock tree synthesis, README"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/ab2683a96cfc9e9fecc959d2bbd12a9e1615580d/src/cts/README.md"
+note = "src/cts/README.md at commit ab2683a96cfc9e9fecc959d2bbd12a9e1615580d: -balance_levels attempts to keep a similar number of levels in the clock tree across non-register cells (e.g., clock-gate or inverter)."
+
 [vanginneken90]
 authors = ["Lukas P. P. P. van Ginneken"]
 title = "Buffer Placement in Distributed RC-Tree Networks for Minimal Elmore Delay"

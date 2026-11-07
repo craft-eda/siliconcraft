@@ -498,9 +498,9 @@ fn pnr_row(r: &pnr::Row) -> Row {
         pnr: PnrColumns {
             hpwl_dbu: r.hpwl_dbu.map(norm),
             hpwl_after_cts_dbu: r.hpwl_after_cts_dbu.map(norm),
-            cts_skew_ps: c.map(|c| norm(c.skew_ps)),
-            cts_latency_min_ps: c.map(|c| norm(c.latency_min_ps)),
-            cts_latency_max_ps: c.map(|c| norm(c.latency_max_ps)),
+            cts_skew_ps: c.and_then(|c| c.skew_ps).map(norm),
+            cts_latency_min_ps: c.and_then(|c| c.latency_min_ps).map(norm),
+            cts_latency_max_ps: c.and_then(|c| c.latency_max_ps).map(norm),
             cts_buffers: c.map(|c| c.buffers),
             cts_buffer_area_um2: c.map(|c| norm(c.buffer_area_um2)),
             cts_wire_dbu: c.map(|c| c.wire_dbu),
