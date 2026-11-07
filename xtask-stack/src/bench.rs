@@ -293,6 +293,23 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// Stages (a driver cell, its input ramp and an RC load: one capacitor, a pi or a net of a
+    /// SPEF file) in ngspice with the PDK transistor models, against our wire model and
+    /// `OpenSTA`. Needs `nix develop .#ref`.
+    Spice {
+        /// The stage list. Default: `bench/reference/spice/stages.toml`.
+        #[arg(long, value_name = "FILE")]
+        stages: Option<PathBuf>,
+        /// Only the stages whose name contains this text.
+        #[arg(long, value_name = "TEXT")]
+        only: Option<String>,
+        /// The folder of the decks and `rows.json`. Default: `target/bench/spice`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Leave out `OpenSTA`.
+        #[arg(long)]
+        no_opensta: bool,
+    },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
     /// kind, the time of both and our parallel efficiency with adaptive and uniform windows.
@@ -1040,6 +1057,24 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             );
         }
         Suite::DrcAsap7Fixture => return crate::drc_compare::route_asap7_fixture(root),
+        Suite::Spice {
+            stages,
+            only,
+            out,
+            no_opensta,
+        } => {
+            return crate::spice::run(
+                root,
+                &crate::spice::Options {
+                    stages: stages
+                        .clone()
+                        .unwrap_or_else(|| root.join("bench/reference/spice/stages.toml")),
+                    only: only.clone(),
+                    out: out.clone(),
+                    no_opensta: *no_opensta,
+                },
+            );
+        }
         Suite::CtsCompare {
             defs,
             sdc,

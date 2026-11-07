@@ -54,6 +54,9 @@
         # checked against. Only the `ref` shell uses them.
         ric3 = pkgs.callPackage ./nix/ric3.nix { };
         sky130-models = pkgs.callPackage ./nix/sky130-models.nix { };
+        # The transistor netlists and models of `cargo xtask bench spice`, with ngspice in the
+        # `ref` shell.
+        sky130-spice = pkgs.callPackage ./nix/sky130-spice.nix { };
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
@@ -140,6 +143,8 @@
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_SKY130_MODELS = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-models;
+          SC_SKY130_SPICE = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-spice;
+          SC_NGSPICE = pkgs.ngspice;
           SC_IVERILOG = pkgs.iverilog;
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;

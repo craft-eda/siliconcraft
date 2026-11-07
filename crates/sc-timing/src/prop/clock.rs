@@ -543,7 +543,7 @@ impl Pass<'_> {
                             if !s_in.is_finite() {
                                 continue;
                             }
-                            let (d, s, fb) = net_eval(env, n.0, sink, u as usize, vi, rf, s_in);
+                            let (d, s, fb) = net_eval(env, n.0, sink, u as usize, vi, el, rf, s_in);
                             ad[el.idx()][rf.idx()][rf.idx()] = d;
                             merge_into(el, &mut slew[el.idx()][rf.idx()], s);
                             if let Some(f) = fb {

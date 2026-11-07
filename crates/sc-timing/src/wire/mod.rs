@@ -21,8 +21,8 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 
 use crate::codes::{
-    CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVER_WAVE, PI_FALLBACK, PIN_UNPLACED,
-    SINK_FALLBACK, WIRE_BOUND, WIRE_NOT_PLACED,
+    CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
+    PIN_UNPLACED, SINK_FALLBACK, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -49,10 +49,13 @@ pub enum Fallback {
     /// The driving-point waveform of the effective-capacitance model could not be measured:
     /// the driver slew is the table at the effective capacitance (`TIM0420`).
     DriverWave = 6,
+    /// No arc of the driver gave a usable driver resistance: the driving point of the sink
+    /// waveform is the ramp of the driver slew (`TIM0422`).
+    DriveRes = 7,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 7] = [
+    const ALL: [Fallback; 8] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -60,6 +63,7 @@ impl Fallback {
         Fallback::CeffNoTable,
         Fallback::Bound,
         Fallback::DriverWave,
+        Fallback::DriveRes,
     ];
 
     fn idx(self) -> usize {
@@ -72,8 +76,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 7],
-    first: [Vec<String>; 7],
+    counts: [u64; 8],
+    first: [Vec<String>; 8],
 }
 
 /// How many net names a note carries.
@@ -105,7 +109,7 @@ impl FallbackLog {
     }
 
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
-    /// no table, strip bound, driving-point waveform.
+    /// no table, strip bound, driving-point waveform, driver resistance.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -136,6 +140,10 @@ impl FallbackLog {
                     Fallback::DriverWave => (
                         DRIVER_WAVE,
                         "nets have a driving-point waveform that is not usable and keep the table slew at the effective capacitance",
+                    ),
+                    Fallback::DriveRes => (
+                        DRIVE_RES,
+                        "nets have a driver with no usable driver resistance and their sinks see the ramp of the driver slew",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,
@@ -277,7 +285,13 @@ mod tests {
         };
         // A NaN Elmore delay is not below the limits of the shortcut, so the waveform is
         // solved and refused: the sink keeps its Elmore delay and the driver slew.
-        let o = sink::sink_ceff(f64::NAN, 30.0, &thr, &thr, Rf::Rise);
+        let ramp = || {
+            Ok(sink::Drive {
+                rd: 0.0,
+                pi: pi::Pi::lumped(0.0),
+            })
+        };
+        let o = sink::sink_ceff(f64::NAN, 30.0, ramp, &thr, &thr, Rf::Rise);
         assert_eq!(o.fallback, Some(Fallback::Sink));
         let mut log = FallbackLog::default();
         log.record(o.fallback.unwrap(), "net_a");
@@ -289,6 +303,20 @@ mod tests {
             notes[0].message,
             "2 nets have a sink waveform that is not usable and were timed at their Elmore \
              delay; first: net_a, net_b"
+        );
+    }
+
+    #[test]
+    fn a_driver_with_no_resistance_is_its_own_note() {
+        let mut log = FallbackLog::default();
+        log.record(Fallback::DriveRes, "net_a");
+        let notes = log.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "TIM0422");
+        assert_eq!(
+            notes[0].message,
+            "1 nets have a driver with no usable driver resistance and their sinks see the ramp \
+             of the driver slew; first: net_a"
         );
     }
 

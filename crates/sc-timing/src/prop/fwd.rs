@@ -47,9 +47,10 @@ use crate::delay::{ArcOut, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::types::{ArcId, El, Rf, TagId, VertexId};
 use crate::wire::Fallback;
+use crate::wire::ceff::arc_resistance;
 use crate::wire::ceff::ceff;
 use crate::wire::pi::Pi;
-use crate::wire::sink::{SinkOut, sink_ceff, sink_lumped};
+use crate::wire::sink::{Drive, SinkOut, sink_ceff, sink_lumped};
 
 /// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
 /// of a solve.
@@ -175,13 +176,18 @@ pub(crate) fn cell_hop(
 }
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
-/// for edge `rf`, when the driver slew is `drv_slew`.
+/// for analysis kind `el` and edge `rf`, when the driver slew is `drv_slew`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the net, its two ends, the edge and the slew"
+)]
 pub(super) fn net_eval(
     env: &Env<'_>,
     n: u32,
     sink: usize,
     u: usize,
     v: usize,
+    el: El,
     rf: Rf,
     drv_slew: f64,
 ) -> (f64, f64, Option<Fallback>) {
@@ -201,13 +207,89 @@ pub(super) fn net_eval(
         env.thresholds(v),
         rf,
         drv_slew,
+        |c| drive_resistance(env, u, el, rf, drv_slew, c),
     )
+}
+
+/// The driver resistance in kOhm (eq. 22 of DMP96, `wire::ceff::arc_resistance`) of the driver
+/// at vertex `u` for output edge `rf` and analysis kind `el`, at the total load `ctot` of its
+/// net: over the enabled library arcs into `u` that give `rf`, the largest for late and the
+/// smallest for early, each queried with the driver slew `slew` as its input slew (the sink sees
+/// only the merged slew of the pin, so the resistance is a function of that slew, the arcs and
+/// the load). An input port takes the arcs of its driving cell at the input slew of the
+/// constraint, and is an ideal ramp (0) without one. `Err` when no arc gives a finite positive
+/// value.
+pub(crate) fn drive_resistance(
+    env: &Env<'_>,
+    u: usize,
+    el: El,
+    rf: Rf,
+    slew: f64,
+    ctot: f64,
+) -> Result<f64, Fallback> {
+    let mut rd = f64::NAN;
+    let mut take = |x: Option<f64>| {
+        if let Some(x) = x.filter(|x| x.is_finite() && *x > 0.0) {
+            merge_into(el, &mut rd, x);
+        }
+    };
+    if env.info[u].cell.is_none() {
+        let key = (VertexId(u32::try_from(u).unwrap_or(NONE)), rf, el);
+        let Ok(i) = env
+            .res
+            .port_drive
+            .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
+        else {
+            return Ok(0.0);
+        };
+        let pd = &env.res.port_drive[i];
+        let thr = &env.lib.pins_of(pd.cell)[usize::from(pd.to_pin)].thresholds;
+        for rec in env.lib.arcs_of(pd.cell) {
+            if rec.from_pin != pd.from_pin || rec.to_pin != pd.to_pin {
+                continue;
+            }
+            for in_rf in Rf::ALL {
+                if out_edges(rec.sense, in_rf).contains(&rf) {
+                    let s = pd.in_slew[in_rf.idx()];
+                    take(arc_resistance(env.lib, rec, thr, rf, s, ctot, env.calc));
+                }
+            }
+        }
+    } else if let Some(thr) = env.thresholds(u) {
+        let g = env.graph;
+        for &a in g.fanin.row(u) {
+            let ai = a.0 as usize;
+            let ArcKind::Cell(m) = g.arcs.kind[ai] else {
+                continue;
+            };
+            if g.arcs.disabled[ai] {
+                continue;
+            }
+            let Some(rec) = env.rec(m) else { continue };
+            if Rf::ALL
+                .iter()
+                .any(|&i| out_edges(rec.sense, i).contains(&rf))
+            {
+                take(arc_resistance(env.lib, rec, thr, rf, slew, ctot, env.calc));
+            }
+        }
+    }
+    if rd.is_nan() {
+        Err(Fallback::DriveRes)
+    } else {
+        Ok(rd)
+    }
 }
 
 /// The delay and slew of the sink `sink` (its place in the sink order of the net) of a net
 /// with the wire model `nw`, for edge `rf`, when the driver slew is `drv_slew` and the driver
-/// and sink pins have the thresholds `dthr` and `sthr`. Without a wire model the net has no
-/// delay and passes the slew on.
+/// and sink pins have the thresholds `dthr` and `sthr`; `rd` gives the driver resistance at the
+/// total load of the net, asked for only when the waveform of the sink needs it. Without a wire
+/// model the net has no delay and passes the slew on.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the net, its ends, the edge, the slew and Rd"
+)]
 pub(crate) fn sink_hop(
     ceff: bool,
     nw: Option<&NetWire>,
@@ -216,6 +298,7 @@ pub(crate) fn sink_hop(
     sthr: Option<&PinThr>,
     rf: Rf,
     drv_slew: f64,
+    rd: impl FnOnce(f64) -> Result<f64, Fallback>,
 ) -> (f64, f64, Option<Fallback>) {
     let Some(nw) = nw else {
         return (0.0, drv_slew, None);
@@ -226,7 +309,12 @@ pub(crate) fn sink_hop(
         return (t, drv_slew, Some(Fallback::Sink));
     };
     let r: SinkOut = if ceff {
-        sink_ceff(t, drv_slew, b, a, rf)
+        let pi = nw.pi[rf.idx()];
+        let drive = || match rd(pi.total()) {
+            Ok(rd) => Ok(Drive { rd, pi }),
+            Err(f) => Err((Drive { rd: 0.0, pi }, f)),
+        };
+        sink_ceff(t, drv_slew, drive, b, a, rf)
     } else {
         sink_lumped(t, drv_slew, a, rf)
     };
@@ -439,7 +527,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                         let (d, s, fb) = if ideal_arc(env, u, vi) {
                             (0.0, 0.0, None)
                         } else {
-                            net_eval(env, n.0, sink, u, vi, rf, s_in)
+                            net_eval(env, n.0, sink, u, vi, el, rf, s_in)
                         };
                         ad[el.idx()][rf.idx()][rf.idx()] = d;
                         merge_into(el, &mut out.slew[el.idx()][rf.idx()], s);

@@ -50,6 +50,8 @@ pub const WIRE_BOUND: Code = Code::note("TIM0419");
 pub const DRIVER_WAVE: Code = Code::note("TIM0420");
 /// Nets are timed with the buffered-net model.
 pub const BUFFERED_NETS: Code = Code::note("TIM0421");
+/// Sinks behind a driver with no usable driver resistance: the driving point is the ramp.
+pub const DRIVE_RES: Code = Code::note("TIM0422");
 
 /// A module has more than one instance, so the flat netlist is not unique.
 pub const SHARED_MODULE: Code = Code::error("TIM0101");
@@ -725,6 +727,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WIRE_BOUND,
         summary: "high-fanout nets with a strip bound of their wire instead of a Steiner tree",
         explanation: "The parasitics estimator was made with a terminal bound (`opt.buffer` makes its estimator with `timing.hfn.threshold`), and these nets have at least that many load terminals. Each one has no Steiner tree: its wire is the strip tree over the bounding box of its pins (lines along the direction that gives the shorter tree, a trunk at the driver and a stub from each sink across to the nearest line), whose length bounds that of a minimum rectilinear Steiner tree from above, priced at the larger unit RC of the two directions. The driver sees the wire and pin capacitance lumped, and every sink the Elmore bound of the longest path of that tree times the whole capacitance. The cost is linear in the pins. The message gives the count and names the first nets. Severity: note.",
+    },
+    CodeInfo {
+        code: DRIVE_RES,
+        summary: "sinks timed without the driver resistance: the driver's tables give none",
+        explanation: "On a net whose sink waveform is solved (an Elmore delay of the sink of at least a thousandth of the driver slew), the waveform at a sink is the ramp of the driver model behind its driver resistance, through the driving point and the pole of the sink. The resistance comes from the tail of the table of the driver arcs at the total load of the net. For these nets no arc of the driver gave a finite positive resistance (no table for the edge, or a table extrapolated far beyond its axes), so the waveform at the driving point is the ramp of the driver slew itself, which leaves out the tail that the resistance of the net gives it: the sink slew is lower. The message gives the count and names the first nets. Severity: note.",
     },
     CodeInfo {
         code: DRIVER_WAVE,
@@ -1516,14 +1523,14 @@ mod tests {
                 "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309",
                 "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408",
                 "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416",
-                "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0501", "TIM0503",
-                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601",
-                "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609",
-                "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
-                "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711",
-                "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719",
-                "TIM0720", "TIM0721"
+                "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0501",
+                "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509",
+                "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516",
+                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
+                "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718",
+                "TIM0719", "TIM0720", "TIM0721"
             ]
         );
     }

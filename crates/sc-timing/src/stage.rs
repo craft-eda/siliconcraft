@@ -733,7 +733,7 @@ impl<'a> StageCalc<'a> {
                 d.out_slew_ps[i] = d.out_slew_ps[i].max(out_slew);
                 for (k, s) in d.sink[i].iter_mut().enumerate() {
                     let (delay, slew, _) =
-                        sink_hop(false, wire.as_ref(), k, thr, thr, rf, out_slew);
+                        sink_hop(false, wire.as_ref(), k, thr, thr, rf, out_slew, |_| Ok(0.0));
                     s.delay_ps = s.delay_ps.max(delay);
                     s.slew_ps = s.slew_ps.max(slew);
                 }

@@ -36,6 +36,7 @@ mod sat_budget;
 mod sec;
 mod slang_settings;
 mod spef_roundtrip;
+mod spice;
 mod sram;
 mod stats;
 mod synth_area;

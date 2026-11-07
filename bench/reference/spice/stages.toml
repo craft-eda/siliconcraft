@@ -1,0 +1,216 @@
+# The stages of `cargo xtask bench spice` (page "Delay calculation"). Each stage: a sky130_fd_sc_hd
+# driver, the pin that switches, its input edge and slew (ps), the other inputs at a rail, and one
+# load: `cap_ff`, `pi` ([C2 fF, R kOhm, C1 fF], its far node measured) or a net of a SPEF file here.
+#
+# Sources of the SPEF files (the `*D_NET` sections of the named nets cut unmodified, header kept):
+# - ibex-openroad.spef: `estimate_parasitics -placement` of OpenROAD 6556255 with the sky130hd
+#   `setRC.tcl` of the pinned ORFS, on the placement of `ibex.full` (corpus flow `pnr`, sky130,
+#   main 361458f47 with the repair of #851, sweep 20261107T201336Z).
+# - ibex-ours.spef: `timing.write_spef` of `sc` (main f37817a24, `timing.wire = steiner`, the kit
+#   wire RC) on the same placement.
+# - cvfpu-openroad.spef: as the first, on the placement of `cvfpu.full` (sweep 20261107T200152Z).
+# The input slews are those OpenSTA gives the driver input on OpenROAD's wires.
+
+# Pi stages of the driver slew rows (#1015; the first four from serial_link).
+[[stage]]
+name = "clkinv_2 fall 1365"
+source = "serial_link driver, pi of our SPEF"
+cell = "sky130_fd_sc_hd__clkinv_2"
+from = "A"
+to = "Y"
+in_edge = "rise"
+in_slew_ps = 1365.4
+pi = [78.2, 0.0622, 415.6]
+
+[[stage]]
+name = "clkinv_2 rise 627"
+source = "serial_link driver, pi of our SPEF"
+cell = "sky130_fd_sc_hd__clkinv_2"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 626.5
+pi = [79.2, 0.0621, 421.1]
+
+[[stage]]
+name = "clkinv_2 fall 326"
+source = "serial_link driver, pi of our SPEF"
+cell = "sky130_fd_sc_hd__clkinv_2"
+from = "A"
+to = "Y"
+in_edge = "rise"
+in_slew_ps = 325.8
+pi = [21.9, 0.2917, 195.2]
+
+[[stage]]
+name = "clkinv_2 rise 347"
+source = "serial_link driver, pi of our SPEF"
+cell = "sky130_fd_sc_hd__clkinv_2"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 347.0
+pi = [22.4, 0.2924, 211.0]
+
+[[stage]]
+name = "buf_1 rise"
+source = "usual load"
+cell = "sky130_fd_sc_hd__buf_1"
+from = "A"
+to = "X"
+in_edge = "rise"
+in_slew_ps = 100.0
+pi = [5.0, 0.5, 20.0]
+
+[[stage]]
+name = "buf_1 fall"
+source = "usual load"
+cell = "sky130_fd_sc_hd__buf_1"
+from = "A"
+to = "X"
+in_edge = "fall"
+in_slew_ps = 100.0
+pi = [5.0, 0.5, 20.0]
+
+[[stage]]
+name = "buf_4 rise 1k"
+source = "a strong driver behind a large resistance"
+cell = "sky130_fd_sc_hd__buf_4"
+from = "A"
+to = "X"
+in_edge = "rise"
+in_slew_ps = 100.0
+pi = [30.0, 1.0, 100.0]
+
+[[stage]]
+name = "buf_4 fall 1k"
+source = "a strong driver behind a large resistance"
+cell = "sky130_fd_sc_hd__buf_4"
+from = "A"
+to = "X"
+in_edge = "fall"
+in_slew_ps = 100.0
+pi = [30.0, 1.0, 100.0]
+
+[[stage]]
+name = "inv_1 fall"
+source = "usual load"
+cell = "sky130_fd_sc_hd__inv_1"
+from = "A"
+to = "Y"
+in_edge = "rise"
+in_slew_ps = 50.0
+pi = [2.0, 0.2, 10.0]
+
+[[stage]]
+name = "inv_1 rise"
+source = "usual load"
+cell = "sky130_fd_sc_hd__inv_1"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 50.0
+pi = [2.0, 0.2, 10.0]
+
+# The nets of ibex.full that OpenSTA flags after the repair: bank selects of 256 sinks.
+[[stage]]
+name = "ibex tag_bank/n1 rise, OpenROAD tree"
+source = "ibex-openroad.spef; in slew of OpenSTA at g1/A"
+cell = "sky130_fd_sc_hd__clkinv_8"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 70.37
+spef = "ibex-openroad.spef"
+net = "i_ibex/i_ibex_top/gen_rams.gen_rams_inner[1].gen_noscramble_rams.tag_bank/n1"
+
+[[stage]]
+name = "ibex tag_bank/n1 fall, OpenROAD tree"
+source = "ibex-openroad.spef; in slew of OpenSTA at g1/A"
+cell = "sky130_fd_sc_hd__clkinv_8"
+from = "A"
+to = "Y"
+in_edge = "rise"
+in_slew_ps = 124.16
+spef = "ibex-openroad.spef"
+net = "i_ibex/i_ibex_top/gen_rams.gen_rams_inner[1].gen_noscramble_rams.tag_bank/n1"
+
+[[stage]]
+name = "ibex tag_bank/n1 rise, our tree"
+source = "ibex-ours.spef; in slew of OpenSTA at g1/A"
+cell = "sky130_fd_sc_hd__clkinv_8"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 70.37
+spef = "ibex-ours.spef"
+net = "i_ibex/i_ibex_top/gen_rams.gen_rams_inner[1].gen_noscramble_rams.tag_bank/n1"
+
+[[stage]]
+name = "ibex data_bank/n23 rise, OpenROAD tree"
+source = "ibex-openroad.spef; in slew of OpenSTA at g23/A"
+cell = "sky130_fd_sc_hd__inv_16"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 425.7
+spef = "ibex-openroad.spef"
+net = "i_ibex/i_ibex_top/gen_rams.gen_rams_inner[1].gen_noscramble_rams.data_bank/n23"
+
+[[stage]]
+name = "ibex data_bank/n23 rise, our tree"
+source = "ibex-ours.spef; in slew of OpenSTA at g23/A"
+cell = "sky130_fd_sc_hd__inv_16"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 425.7
+spef = "ibex-ours.spef"
+net = "i_ibex/i_ibex_top/gen_rams.gen_rams_inner[1].gen_noscramble_rams.data_bank/n23"
+
+[[stage]]
+name = "ibex data_bank/n81 rise, OpenROAD tree"
+source = "ibex-openroad.spef; in slew of OpenSTA at g81/A"
+cell = "sky130_fd_sc_hd__inv_12"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 316.6
+spef = "ibex-openroad.spef"
+net = "i_ibex/i_ibex_top/gen_rams.gen_rams_inner[1].gen_noscramble_rams.data_bank/n81"
+
+# A gate on a short net and a buffer on a long one.
+[[stage]]
+name = "ibex alu g4251 rise, OpenROAD tree"
+source = "ibex-openroad.spef; in slew of OpenSTA at g4251/A1"
+cell = "sky130_fd_sc_hd__a2111oi_1"
+from = "A1"
+to = "Y"
+side = { A2 = 1, B1 = 0, C1 = 0, D1 = 0 }
+in_edge = "fall"
+in_slew_ps = 590.45
+spef = "ibex-openroad.spef"
+net = "i_ibex/i_ibex_top/u_ibex_core/ex_block_i/alu_i/n4251"
+
+[[stage]]
+name = "ibex g132 rise, OpenROAD tree"
+source = "ibex-openroad.spef; in slew of OpenSTA at g132/A"
+cell = "sky130_fd_sc_hd__buf_2"
+from = "A"
+to = "X"
+in_edge = "rise"
+in_slew_ps = 35.53
+spef = "ibex-openroad.spef"
+net = "i_ibex/i_ibex_top/gen_lockstep.u_signals_prim_buf_out_o_304"
+
+# The net of cvfpu.full that OpenSTA flags after the repair.
+[[stage]]
+name = "cvfpu coeff_selector/n296 rise, OpenROAD tree"
+source = "cvfpu-openroad.spef; in slew of OpenSTA at g296/A"
+cell = "sky130_fd_sc_hd__clkinv_8"
+from = "A"
+to = "Y"
+in_edge = "fall"
+in_slew_ps = 42.07
+spef = "cvfpu-openroad.spef"
+net = "i_fpnew_top/gen_operation_groups[0].i_opgroup_block/gen_merged_slice.i_multifmt_slice/gen_num_lanes[1].active_lane.gen_lane_instance.gen_pace_instance.i_fpnew_pace_fma_multi/i_coeff_selector/n296"

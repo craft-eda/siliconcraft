@@ -403,7 +403,7 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -137.639_819_337_794_17),
+        close(stats[0].wns, -137.639_844_716_371_73),
         "{}",
         stats[0].wns
     );
@@ -426,17 +426,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-165.6335 ps).
-    // The path of c has the ratio 137.6398 / 165.6335 = 0.8310, so the weight 1.8310; the nets
+    // Output delay 600 ps on y adds a second violating path, now the worst (-165.6359 ps).
+    // The path of c has the ratio 137.6398 / 165.6359 = 0.8310, so the weight 1.8310; the nets
     // on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -165.633_487_410_412_16),
+        close(stats[0].wns, -165.635_941_538_488_5),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 137.639_819_337_794_17 / 165.633_487_410_412_16;
+    let ratio = 137.639_844_716_371_73 / 165.635_941_538_488_5;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }

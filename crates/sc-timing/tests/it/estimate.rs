@@ -678,10 +678,16 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
         // A wire of 3 mm loads `buf_2` beyond its fit range: reported.
         assert!(run(3000.0, "steiner", model).2 > 0, "{model}");
     }
-    // On a short net the Ceff sink ramp is the driver slew: the Elmore delay is small against
-    // it.
+    // On a short net the Ceff sink slew is the driver slew to a hundredth of a ps: the Elmore
+    // delay is small against it.
     let (drv, sink, _) = run(100.0, "steiner", "ceff");
-    assert_bits(sink, drv, "ceff, 100 um");
+    for rf in Rf::ALL {
+        let i = rf.idx();
+        assert!(
+            sink[i] >= drv[i] && sink[i] - drv[i] < 0.01,
+            "ceff, 100 um: {sink:?} {drv:?}"
+        );
+    }
     // A vertical net of 300 um on the lowest two routing layers (`wire.signal_layer_range`
     // from li1 to met1): its vertical layer is the local interconnect, far more resistive than the mean of all
     // layers, so the Elmore delay is a sizeable part of the driver ramp and the Ceff sink slew

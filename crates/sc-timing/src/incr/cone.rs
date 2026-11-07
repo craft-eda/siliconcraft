@@ -61,7 +61,7 @@ use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
 use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
-use crate::prop::fwd::{cell_hop, eval, id_row, sink_hop, slots};
+use crate::prop::fwd::{cell_hop, drive_resistance, eval, id_row, sink_hop, slots};
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
 use crate::source::netlist::NetlistSource;
@@ -69,6 +69,7 @@ use crate::source::{PinKind, SrcPin};
 use crate::timer::{Timer, invariant, net_load, sinks_load};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::Fallback;
+use crate::wire::ceff::arc_resistance;
 use sc_db::PlacementView;
 use sc_steiner::Lut;
 use std::sync::Arc;
@@ -1015,6 +1016,7 @@ impl Timer {
                     Some(&hop.in_thr),
                     rf,
                     s_in,
+                    |c| drive_resistance(&env, d, el, rf, s_in, c),
                 );
                 // The buffer is positive unate: the edge is the same behind it.
                 for &out_rf in out_edges(hop.rec.sense, rf) {
@@ -1027,6 +1029,21 @@ impl Timer {
                     };
                     let (r, _) = cell_hop(&env, &hop.rec, Some(&hop.out_thr), pi, load, s1, out_rf);
                     let Some(r) = r else { continue };
+                    // The buffer drives the net behind it with its one arc: the resistance the
+                    // committed graph finds over the arcs into the buffer output.
+                    let back_rd = |c| {
+                        let x = arc_resistance(
+                            env.lib,
+                            &hop.rec,
+                            &hop.out_thr,
+                            out_rf,
+                            r.slew,
+                            c,
+                            env.calc,
+                        );
+                        x.filter(|x| x.is_finite() && *x > 0.0)
+                            .ok_or(Fallback::DriveRes)
+                    };
                     let (b, s2, _) = sink_hop(
                         env.ceff,
                         hop.back.as_ref(),
@@ -1035,6 +1052,7 @@ impl Timer {
                         env.thresholds(mi),
                         out_rf,
                         r.slew,
+                        back_rd,
                     );
                     t1[el.idx()][out_rf.idx()] = a;
                     rd[el.idx()][out_rf.idx()] = r.delay;

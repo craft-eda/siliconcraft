@@ -179,6 +179,26 @@ pub fn parse_spef(text: &str) -> Result<Vec<Net>> {
     Ok(nets)
 }
 
+/// The Liberty cell of every instance pin of a `*CONN` section that names one with `*D`, by pin
+/// name as [`parse_spef`] gives it. A file with a name map is not read here.
+pub fn sink_cells(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if let ["*I", pin, _dir, rest @ ..] = w.as_slice()
+            && let Some(i) = rest.iter().position(|x| *x == "*D")
+        {
+            let cell = rest
+                .get(i + 1)
+                .with_context(|| format!("bad line {line}"))?;
+            let at = last_delimiter(pin).with_context(|| format!("bad pin {pin}"))?;
+            let name = format!("{}/{}", unescape(&pin[..at]), unescape(&pin[at + 1..]));
+            out.insert(name, (*cell).to_owned());
+        }
+    }
+    Ok(out)
+}
+
 /// The largest Elmore delay in ps from the driver to a sink, with `pin_cap` (fF by pin name)
 /// at the sinks that have one. `None` when the resistors do not form a tree from the driver
 /// that reaches every sink, or the net has no driver or no sink.

@@ -470,21 +470,35 @@ const CROSSING_WIDTH: f64 = 1e-12;
 /// A response this close to the threshold (a fraction of the swing) is the crossing.
 const CROSSING_SETTLED: f64 = 1e-15;
 
-/// The step response `1 + a[0] e^{-q[0] t} + a[1] e^{-q[1] t}` (the first `n` terms) of the
-/// voltage at a node of a linear RC load behind `Rd`, for a unit step of the source.
+/// The step response `1 + sum a[k] e^{-q[k] t}` (the first `n` terms) of the voltage at a node
+/// of a linear RC load behind `Rd`, for a unit step of the source.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Response {
-    a: [f64; 2],
-    q: [f64; 2],
+    a: [f64; 3],
+    q: [f64; 3],
     n: usize,
 }
 
 impl Response {
+    /// The source itself: a node with no pole (`Rd` of 0 into the load).
+    pub(super) fn source() -> Response {
+        Response {
+            a: [0.0; 3],
+            q: [0.0; 3],
+            n: 0,
+        }
+    }
+
+    /// The number of poles.
+    pub(super) fn poles(&self) -> usize {
+        self.n
+    }
+
     /// The capacitor `c` behind `Rd`: one pole at `1/(Rd c)`.
     pub(super) fn capacitor(rd: f64, c: f64) -> Response {
         Response {
-            a: [-1.0, 0.0],
-            q: [1.0 / (rd * c), 0.0],
+            a: [-1.0, 0.0, 0.0],
+            q: [1.0 / (rd * c), 0.0, 0.0],
             n: 1,
         }
     }
@@ -500,8 +514,8 @@ impl Response {
             let q = 1.0 / ((pi.r + rd) * pi.c1);
             let a = -rd / (pi.r + rd);
             return (q.is_finite() && q > 0.0 && a.is_finite()).then_some(Response {
-                a: [a, 0.0],
-                q: [q, 0.0],
+                a: [a, 0.0, 0.0],
+                q: [q, 0.0, 0.0],
                 n: 1,
             });
         }
@@ -513,10 +527,36 @@ impl Response {
             .iter()
             .all(|v| v.is_finite())
             .then_some(Response {
-                a: [a1, a2],
-                q: [q1, q2],
+                a: [a1, a2, 0.0],
+                q: [q1, q2, 0.0],
                 n: 2,
             })
+    }
+
+    /// The response of a node behind this one through a pole with time constant `tau`: the
+    /// transfer of this node times `1 / (1 + s tau)`, one pole more by partial fractions. A pole
+    /// that meets one of the others is moved by a relative `1e-6`.
+    pub(super) fn through(&self, tau: f64) -> Response {
+        debug_assert!(
+            self.n < 3,
+            "a response of three poles has no room for a fourth"
+        );
+        let mut p = 1.0 / tau;
+        for k in 0..self.n {
+            if (p - self.q[k]).abs() < 1e-6 * self.q[k] {
+                p = self.q[k] * (1.0 + 1e-6);
+            }
+        }
+        let mut r = *self;
+        let mut last = -1.0;
+        for k in 0..self.n {
+            r.a[k] = self.a[k] * p / (p - self.q[k]);
+            last -= r.a[k];
+        }
+        r.a[self.n] = last;
+        r.q[self.n] = p;
+        r.n = self.n + 1;
+        r
     }
 
     /// The response at time `u` after the start of a ramp of slope `1/dt` (no saturation).
@@ -598,6 +638,22 @@ impl Response {
         }
         t
     }
+}
+
+/// The driver resistance of eq. (22) (`driver_resistance` of this module) for arc `arc`, edge
+/// `out`, input slew `in_slew` at the total load `ctot`: `None` without a table there.
+#[must_use]
+pub fn arc_resistance(
+    lib: &PackedLib,
+    arc: &ArcRec,
+    thr: &PinThr,
+    out: Rf,
+    in_slew: f64,
+    ctot: f64,
+    calc: &dyn DelayCalc,
+) -> Option<f64> {
+    let t = calc.arc(lib, arc, in_slew, ctot, out)?;
+    Some(driver_resistance(t, ctot, &progress(thr, out), thr.derate))
 }
 
 /// `Rd` from the exponential tail of the table, eq. (22): the time from the output threshold

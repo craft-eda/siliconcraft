@@ -7,8 +7,9 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 use sc_timing::wire::Fallback;
-use sc_timing::wire::ceff::{Case, ceff};
+use sc_timing::wire::ceff::{Case, arc_resistance, ceff};
 use sc_timing::wire::pi::Pi;
+use sc_timing::wire::sink::{Drive, sink_ceff};
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {
@@ -224,6 +225,184 @@ fn the_driver_slew_on_a_pi_follows_spice() {
         } else {
             assert!(model.abs() < 0.045, "{what}");
             assert!(model.abs() < table.abs(), "{what}");
+        }
+    }
+}
+
+/// The sink of a resistive net in SPICE: the run of `cargo xtask bench spice` on
+/// `bench/reference/spice/stages.toml` (ngspice 45 and the PDK netlists as above). The reference
+/// is the netlist with every transistor `k` times in parallel, `k` found so that the slew on one
+/// capacitor of the total load equals the table (the delay on that capacitor is then within
+/// 3 percent of the table too); the sink is the one with the largest slew there. `elmore` is the
+/// Elmore delay of that sink on the RC network of its SPEF; delay (from the 50 percent point of
+/// the input) and slew in ps.
+struct SinkRow {
+    name: &'static str,
+    cell: &'static str,
+    out: Rf,
+    in_slew: f64,
+    pi: Pi,
+    elmore: f64,
+    delay: f64,
+    slew: f64,
+}
+
+#[allow(clippy::too_many_arguments, reason = "one row of data")]
+const fn sink_row(
+    name: &'static str,
+    cell: &'static str,
+    out: Rf,
+    in_slew: f64,
+    pi: Pi,
+    elmore: f64,
+    delay: f64,
+    slew: f64,
+) -> SinkRow {
+    SinkRow {
+        name,
+        cell,
+        out,
+        in_slew,
+        pi,
+        elmore,
+        delay,
+        slew,
+    }
+}
+
+const SINK_ROWS: [SinkRow; 9] = [
+    sink_row(
+        "buf_4 rise 1k",
+        BUF_4,
+        Rf::Rise,
+        100.0,
+        pi(30.0, 1.0, 100.0),
+        100.0,
+        381.3,
+        417.5,
+    ),
+    sink_row(
+        "buf_4 fall 1k",
+        BUF_4,
+        Rf::Fall,
+        100.0,
+        pi(30.0, 1.0, 100.0),
+        100.0,
+        307.4,
+        219.1,
+    ),
+    sink_row(
+        "ibex tag_bank/n1 rise, OpenROAD tree",
+        "sky130_fd_sc_hd__clkinv_8",
+        Rf::Rise,
+        70.37,
+        pi(167.6815, 1.0522, 750.0628),
+        958.47,
+        1245.2,
+        1690.4,
+    ),
+    sink_row(
+        "ibex tag_bank/n1 fall, OpenROAD tree",
+        "sky130_fd_sc_hd__clkinv_8",
+        Rf::Fall,
+        124.16,
+        pi(164.8662, 1.0522, 738.4241),
+        943.69,
+        1197.2,
+        1529.3,
+    ),
+    sink_row(
+        "ibex tag_bank/n1 rise, our tree",
+        "sky130_fd_sc_hd__clkinv_8",
+        Rf::Rise,
+        70.37,
+        pi(259.7497, 0.657, 725.8007),
+        609.55,
+        1133.6,
+        1433.8,
+    ),
+    sink_row(
+        "ibex data_bank/n23 rise, OpenROAD tree",
+        "sky130_fd_sc_hd__inv_16",
+        Rf::Rise,
+        425.7,
+        pi(78.9374, 0.7634, 1041.0804),
+        922.96,
+        1330.6,
+        1742.2,
+    ),
+    sink_row(
+        "ibex data_bank/n23 rise, our tree",
+        "sky130_fd_sc_hd__inv_16",
+        Rf::Rise,
+        425.7,
+        pi(89.4636, 0.6138, 1059.3269),
+        756.2,
+        1258.0,
+        1588.4,
+    ),
+    sink_row(
+        "ibex data_bank/n81 rise, OpenROAD tree",
+        "sky130_fd_sc_hd__inv_12",
+        Rf::Rise,
+        316.6,
+        pi(224.0159, 0.4672, 907.2161),
+        603.76,
+        1338.9,
+        1535.1,
+    ),
+    sink_row(
+        "cvfpu coeff_selector/n296 rise, OpenROAD tree",
+        "sky130_fd_sc_hd__clkinv_8",
+        Rf::Rise,
+        42.07,
+        pi(177.7001, 0.6503, 917.7617),
+        709.87,
+        1194.0,
+        1632.8,
+    ),
+];
+
+/// The sink of a net behind a large resistance against SPICE: the driving-point waveform of the
+/// driver model through the Elmore pole of the sink is never more than 3 percent fast and at
+/// most 30 percent slow on the slew, and within 6 percent on the delay. A ramp of the driver slew
+/// through the same pole (no driver resistance) is 4 to 13 percent fast on the slew and on the
+/// nets of the designs 11 to 19 percent fast on the delay.
+#[test]
+fn the_sink_behind_a_large_resistance_follows_spice() {
+    let set = set();
+    let (lib, _) = PackedLib::build(&set).unwrap();
+    let correlate = calc(DelayMode::Correlate);
+    for s in &SINK_ROWS {
+        let id = set.cell(s.cell).unwrap();
+        let arc = &lib.arcs_of(id)[0];
+        let thr = lib.pins_of(id)[usize::from(arc.to_pin)].thresholds;
+        let o = ceff(&lib, arc, &thr, s.out, s.in_slew, s.pi, correlate, 8).unwrap();
+        let rd =
+            arc_resistance(&lib, arc, &thr, s.out, o.drv_slew, s.pi.total(), correlate).unwrap();
+        let at = |rd: f64| {
+            let w = sink_ceff(
+                s.elmore,
+                o.drv_slew,
+                || Ok(Drive { rd, pi: s.pi }),
+                &thr,
+                &thr,
+                s.out,
+            );
+            assert_eq!(w.fallback, None, "{}", s.name);
+            ((o.drv_delay + w.delay) / s.delay, w.slew / s.slew)
+        };
+        let (delay, slew) = at(rd);
+        assert!((0.97..=1.30).contains(&slew), "{}: slew {slew:.3}", s.name);
+        assert!(
+            (0.94..=1.06).contains(&delay),
+            "{}: delay {delay:.3}",
+            s.name
+        );
+        let (ramp_delay, ramp_slew) = at(0.0);
+        assert!(ramp_slew < 0.96, "{}: ramp slew {ramp_slew:.3}", s.name);
+        if s.cell != BUF_4 {
+            assert!(ramp_delay < 0.90, "{}: ramp delay {ramp_delay:.3}", s.name);
         }
     }
 }

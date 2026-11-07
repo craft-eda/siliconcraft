@@ -148,7 +148,7 @@ impl Sweep<'_> {
                         let (_, slew, fb) = if ideal_arc(env, u, v) {
                             (0.0, 0.0, None)
                         } else {
-                            net_eval(env, n.0, sink, u, v, rf, s_in)
+                            net_eval(env, n.0, sink, u, v, El::Late, rf, s_in)
                         };
                         merge_into(El::Late, &mut s[rf.idx()], slew);
                         if let Some(f) = fb
