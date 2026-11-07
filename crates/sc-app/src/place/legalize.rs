@@ -21,7 +21,8 @@ pub(super) fn add(reg: &mut Registry) {
 pub enum LegalizeScope {
     /// Every movable cell that is not taller than a row.
     All,
-    /// Only the cells that are not legal; the legal ones stay as obstacles.
+    /// Only the cells that are not legal; the legal ones, and the repeaters and gates of a live
+    /// clock tree, stay as obstacles.
     Illegal,
 }
 
@@ -63,7 +64,7 @@ impl Command<Ctx> for PlaceLegalizeCmd {
         )
         .with_description(
             "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The run is serial, so the result depends only on the input.\n\n\
-            `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones stay as obstacles). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
+            `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
             Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.\n\n\
             The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
         )
@@ -115,9 +116,18 @@ params = { scope = "all" }
         for n in notes {
             ctx.env.emit(n);
         }
+        // The clock tree stays as it was built: its repeaters and gates keep their place, and a
+        // cell that overlaps one moves. Each object is read once, so the cost is the model's.
+        let cells = sc_ctree::tree_cells(&snap.design);
+        let held: Vec<bool> = model
+            .objs
+            .src
+            .iter()
+            .map(|src| matches!(src, ObjSrc::Inst(i) if cells.binary_search(i).is_ok()))
+            .collect();
         let scope = match p.scope {
             LegalizeScope::All => Scope::All,
-            LegalizeScope::Illegal => Scope::Illegal,
+            LegalizeScope::Illegal => Scope::IllegalHolding(&held),
         };
         let (pos, orient, stats) = legalize(&model, &model.objs.at, scope, &ctx.env.job)?;
         let wire = hpwl(&model, &pos, &orient);
@@ -130,9 +140,15 @@ params = { scope = "all" }
                 if p.scope == LegalizeScope::All {
                     sc_ctree::drop_for_placement(&mut t, "place.legalize scope = all")?;
                 }
+                // An illegal scope writes only what moved: a cell written is a move, and a move of
+                // a node of a clock tree traces that tree again, without its Steiner points.
+                let only_moved = p.scope == LegalizeScope::Illegal;
                 for (i, src) in model.objs.src.iter().enumerate() {
                     if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
-                        t.place(*inst, pos[i], orient[i], PlaceStatus::Placed)?;
+                        let same = pos[i] == model.objs.at[i] && orient[i] == model.objs.orient[i];
+                        if !(only_moved && same) {
+                            t.place(*inst, pos[i], orient[i], PlaceStatus::Placed)?;
+                        }
                     }
                 }
                 Ok::<(), sc_db::DbError>(())

@@ -241,6 +241,97 @@ fn build_reaches_every_register_once_and_keeps_the_placement_legal() {
     assert!(!c.iter().any(|x| x == "CTS0008" || x == "CTS0011"), "{c:?}");
 }
 
+/// A later edit puts a data cell on a clock buffer: the legalisation of the illegal cells moves
+/// the data cell and keeps the clock buffer where it is, so the record stays true. A register
+/// that is not legal may move: the repair can give it a larger cell.
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the design, the snapshot and the cells of the test"
+)]
+fn legalising_the_illegal_cells_keeps_the_clock_tree_cells() {
+    use sc_db::{MasterRef, PlaceStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        step("check", "cts.check", &serde_json::json!({})),
+        step("cts", "cts.build", &serde_json::json!({})),
+    ]
+    .concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    let inst_of = |o: Obj| match o {
+        Obj::Pin(p) => Some(*d.pins.inst.get(p.raw())),
+        _ => None,
+    };
+    let tree = &rec.trees()[0];
+    let node = |role: Role| {
+        (0..tree.len())
+            .filter(|&i| tree.role(i) == role)
+            .find_map(|i| inst_of(tree.obj(i)))
+            .unwrap()
+    };
+    let (buffer, flop) = (node(Role::Buffer), node(Role::Sink));
+    let clock_cells: std::collections::BTreeSet<_> = (0..tree.len())
+        .filter_map(|i| inst_of(tree.obj(i)))
+        .collect();
+    // Two small movable cells that are no part of the tree.
+    let others: Vec<_> = (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .filter(|&i| {
+            d.insts.is_alive(i)
+                && !clock_cells.contains(&i)
+                && *d.insts.status.get(i.raw()) == PlaceStatus::Placed
+                && matches!(*d.insts.master.get(i.raw()), MasterRef::LibCell(_))
+        })
+        .take(2)
+        .collect();
+    assert_eq!(others.len(), 2);
+    let reg = crate::synth_check::registry();
+    let mut c = crate::synth_check::ctx(&reg, None, false);
+    c.db = s.db().fork();
+    let place_of = |d: &Design, i: sc_core::id::InstId| sc_core::geom::Point {
+        x: *d.insts.x.get(i.raw()),
+        y: *d.insts.y.get(i.raw()),
+    };
+    let at = |i: sc_core::id::InstId| place_of(d, i);
+    let orient = |i: sc_core::id::InstId| *d.insts.orient.get(i.raw());
+    let mut t = c.db.begin();
+    t.place(
+        others[0],
+        at(buffer),
+        orient(others[0]),
+        PlaceStatus::Placed,
+    )
+    .unwrap();
+    t.place(others[1], at(flop), orient(others[1]), PlaceStatus::Placed)
+        .unwrap();
+    let _ = t.commit("a data cell on each");
+    crate::synth_check::call(
+        &reg,
+        &mut c,
+        "place.legalize",
+        serde_json::json!({"scope": "illegal"}),
+    )
+    .unwrap();
+    let after = c.db.snapshot();
+    let a = &after.design;
+    assert_eq!(place_of(a, buffer), at(buffer));
+    // The register is no cell of the tree: it moves with the cell on it.
+    assert_ne!(place_of(a, flop), at(flop));
+    assert_ne!(place_of(a, others[0]), at(buffer));
+    assert!(ClockTreeRecord::of(a).unwrap().is_live());
+    crate::synth_check::call(
+        &reg,
+        &mut c,
+        "place.check",
+        serde_json::json!({"require": "legal"}),
+    )
+    .unwrap();
+}
+
 /// The netlist view, the places of the instances and the record.
 type Built = (
     std::collections::BTreeMap<String, Vec<String>>,

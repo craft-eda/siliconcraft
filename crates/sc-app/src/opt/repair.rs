@@ -121,6 +121,7 @@ pub(super) struct RepairIn<'a> {
     pub tk: &'a TimingKnobs,
     pub wk: &'a WireKnobs,
     pub fanout_fallback: Option<f64>,
+    pub margin: sc_timing::drc::LimitMargin,
     pub ids: &'a [LibCellId],
     pub dont_use: &'a DontUse,
     pub logical: bool,
@@ -908,6 +909,7 @@ pub(super) fn repair(
             tk: inp.tk,
             wk: inp.wk,
             fanout_fallback: inp.fanout_fallback,
+            margin: inp.margin,
         };
         let (tm, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
         let counts = DrcCounts::of(&rep);

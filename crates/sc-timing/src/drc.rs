@@ -367,6 +367,43 @@ fn path_applies(path: PathClass, on_clock: bool) -> bool {
     }
 }
 
+/// What a repair multiplies the transition and capacitance limits by, so that it overfixes: the
+/// `-slew_margin` and `-cap_margin` of the reference repair command, here as factors. A fanout
+/// limit has no margin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitMargin {
+    /// The factor of a transition limit, above 0 and at most 1.
+    pub transition: f64,
+    /// The factor of a capacitance limit, above 0 and at most 1.
+    pub capacitance: f64,
+}
+
+impl LimitMargin {
+    /// No margin: every limit as it is.
+    pub const NONE: Self = Self {
+        transition: 1.0,
+        capacitance: 1.0,
+    };
+
+    /// The margin of the percentages `transition` and `capacitance`.
+    #[must_use]
+    pub fn of_percent(transition: f64, capacitance: f64) -> Self {
+        Self {
+            transition: 1.0 - transition / 100.0,
+            capacitance: 1.0 - capacitance / 100.0,
+        }
+    }
+
+    /// The limit `value` of `class` under the margin.
+    fn of(self, class: DrcClass, value: f64) -> f64 {
+        match class {
+            DrcClass::Transition => value * self.transition,
+            DrcClass::Capacitance => value * self.capacitance,
+            DrcClass::Fanout => value,
+        }
+    }
+}
+
 impl Timer {
     /// The clocks whose launch reaches pin `v` as data: the clocks of the tags at `v`.
     fn data_clocks(&self, v: VertexId) -> Vec<ClockId> {
@@ -501,7 +538,7 @@ impl Timer {
         {
             best.offer(f, LimitSource::Fallback);
         }
-        best.0
+        best.0.map(|(v, s)| (self.limit_margin.of(class, v), s))
     }
 
     /// The driving cell of input port `v` for the late analysis and edge `rf` at the port
@@ -523,6 +560,14 @@ impl Timer {
     /// [`DrcReady::net_limits`]; the timer has none until the caller sets it.
     pub fn set_fanout_fallback(&mut self, limit: Option<f64>) {
         self.fanout_fallback = limit;
+    }
+
+    /// Sets what the transition and capacitance limits are multiplied by (the default is 1), for
+    /// a repair that overfixes. It counts for [`DrcReady::design_rules`] and [`DrcReady::net_limits`]
+    /// and for a rebuild of this timer; a timer of its own, as in `timing.drc`, reads the limits
+    /// as they are.
+    pub fn set_limit_margin(&mut self, margin: LimitMargin) {
+        self.limit_margin = margin;
     }
 
     /// The late load in fF that the driver of net `n` sees, the larger edge: the pi model of
@@ -696,10 +741,11 @@ impl Timer {
         let dv = VertexId(d);
         let both = |v: VertexId| Rf::ALL.map(|rf| self.limit_of(ix, DrcClass::Transition, v, rf));
         let mut cd = None;
+        let m = self.limit_margin;
         let cap = self
             .sdc_limit(ix, DrcClass::Capacitance, dv, Rf::Rise, &mut cd, false)
             .0
-            .map(|l| l.0);
+            .map(|l| m.of(DrcClass::Capacitance, l.0));
         let fanout = self
             .sdc_limit(ix, DrcClass::Fanout, dv, Rf::Rise, &mut cd, false)
             .0
@@ -709,12 +755,14 @@ impl Timer {
             .filter_map(|&rf| {
                 self.sdc_limit(ix, DrcClass::Transition, dv, rf, &mut cd, false)
                     .0
-                    .map(|l| l.0)
+                    .map(|l| m.of(DrcClass::Transition, l.0))
             })
             .reduce(f64::min);
         let mut cd2 = None;
         let pin = |class: DrcClass, rf: Rf, cd: &mut Option<Vec<ClockId>>| {
-            self.sdc_limit(ix, class, dv, rf, cd, true).0.map(|l| l.0)
+            self.sdc_limit(ix, class, dv, rf, cd, true)
+                .0
+                .map(|l| m.of(class, l.0))
         };
         let driver_sdc = GenericLimits {
             cap: pin(DrcClass::Capacitance, Rf::Rise, &mut cd2),
@@ -777,11 +825,16 @@ impl Timer {
             (a, b) => a.or(b),
         };
         DriverLimits {
-            max_cap: min(g.cap, lim.and_then(|l| l.max_cap).map(|l| l.value)),
+            max_cap: min(
+                g.cap,
+                lim.and_then(|l| l.max_cap)
+                    .map(|l| self.limit_margin.of(DrcClass::Capacitance, l.value)),
+            ),
             max_fanout: min(g.fanout, lim.and_then(|l| l.max_fanout).map(|l| l.value)),
             max_transition: min(
                 g.transition,
-                lim.and_then(|l| l.max_transition).map(|l| l.value),
+                lim.and_then(|l| l.max_transition)
+                    .map(|l| self.limit_margin.of(DrcClass::Transition, l.value)),
             ),
         }
     }
@@ -1268,5 +1321,20 @@ impl<'a> DrcReady<'a> {
         placement: &dyn sc_db::PlacementView,
     ) -> Option<crate::stage::NetStage> {
         self.t.net_stage(n, placement)
+    }
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use super::{DrcClass, LimitMargin};
+
+    /// The margin scales transition and capacitance limits by their own factor, never fanout.
+    #[test]
+    fn the_margin_leaves_a_fanout_limit() {
+        let m = LimitMargin::of_percent(10.0, 50.0);
+        assert!((m.of(DrcClass::Transition, 100.0) - 90.0).abs() < 1e-12);
+        assert!((m.of(DrcClass::Capacitance, 100.0) - 50.0).abs() < 1e-12);
+        assert!((m.of(DrcClass::Fanout, 100.0) - 100.0).abs() < 1e-12);
+        assert_eq!(LimitMargin::of_percent(0.0, 0.0), LimitMargin::NONE);
     }
 }

@@ -555,6 +555,7 @@ fn run_inner(
         tk: &tk2,
         wk: &wk,
         fanout_fallback: fallback,
+        margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
     // The inserted trees that violate a design rule go before any tree is built again.
     let mut commits = 0_u32;
@@ -590,6 +591,7 @@ fn run_inner(
         wk: &wk,
         hk: &hk,
         fallback,
+        margin: cfg.margin,
         map_gain,
         logical,
         libs,
@@ -615,6 +617,7 @@ fn run_inner(
         tk: &tk2,
         wk: &wk,
         fanout_fallback: fallback,
+        margin: cfg.margin,
         ids: &ids,
         dont_use: &dont_use,
         logical,
@@ -626,7 +629,7 @@ fn run_inner(
         Ok(r) => r,
         Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
     };
-    if committed {
+    if committed && bk.recover {
         let cin = RecoverIn {
             cfg: &cfg,
             fallback,
@@ -714,6 +717,7 @@ struct TreeIn<'a> {
     wk: &'a WireKnobs,
     hk: &'a HfnKnobs,
     fallback: Option<f64>,
+    margin: sc_timing::drc::LimitMargin,
     map_gain: f64,
     logical: bool,
     libs: &'a LibSet,
@@ -777,6 +781,7 @@ fn trees(
         tk: tk2,
         wk,
         fanout_fallback: t.fallback,
+        margin: t.margin,
     };
     let (tm, notes) = st.timers.get(&ctx.db, at, &cfg, &ctx.env.job)?;
     for n in notes {

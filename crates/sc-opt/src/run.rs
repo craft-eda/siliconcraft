@@ -147,6 +147,19 @@ impl std::fmt::Display for Over {
     }
 }
 
+/// The terminals a solution leaves on its input net: unbuffered terminals and top buffers.
+fn tops(sol: &Solution) -> usize {
+    let mut stack = vec![sol.root];
+    let mut n = 0;
+    while let Some(i) = stack.pop() {
+        match sol.arena[i as usize] {
+            Node::Join(a, b) => stack.extend([a, b]),
+            Node::Leaf(_) | Node::Buf { .. } => n += 1,
+        }
+    }
+    n
+}
+
 /// What `Builder::pull_for_repeaters` gives: the terminals left on the input net and the depth
 /// of the repeaters, or why not (`None` when it was not tried).
 type PulledRepeaters = Result<(Vec<Term>, u32), Option<String>>;
@@ -526,6 +539,9 @@ impl Builder<'_> {
                 "the logical topology has no distances to bridge".to_owned()
             ));
         }
+        if k.dp_sinks >= 2 && terms.len() > k.dp_sinks {
+            return Ok(Ok(self.split_repeaters(module, entry, terms)?));
+        }
         if terms.len() > k.dp_sinks {
             return Ok(Err(format!(
                 "{} terminals are more than `opt.buffer.dp_sinks` = {}",
@@ -570,6 +586,94 @@ impl Builder<'_> {
             )),
             Some(sol) => Ok(Ok(self.apply_vg(module, &sol, terms))),
         }
+    }
+
+    /// Repeaters for more terminals than `opt.buffer.dp_sinks`: the terminals are cut along their
+    /// Steiner order into runs of at most `dp_sinks`, so the dynamic program stays bounded, and
+    /// each run is covered by [`Builder::cover_run`]. Returns the terminals left and the depth; as
+    /// many terminals as `terms` when no run could be covered. Ours.
+    fn split_repeaters(
+        &mut self,
+        module: ModuleId,
+        entry: Point,
+        terms: &[Term],
+    ) -> Result<(Vec<Term>, u32), Diagnostic> {
+        let order = self.cx.order(entry, terms);
+        let mut out = Vec::new();
+        let mut deepest = 0_u32;
+        for run in order.chunks(self.input.knobs.dp_sinks) {
+            let group: Vec<Term> = run.iter().map(|&i| terms[i].clone()).collect();
+            deepest = deepest.max(self.cover_run(module, &group, &mut out)?);
+        }
+        Ok((out, deepest))
+    }
+
+    /// Covers the run `group`: one buffer when it is one stage by the gain (the capacitance limit
+    /// of `Cx`), else repeaters from the dynamic program, entered at its centroid. The program
+    /// reads the limits only, so when it leaves the run unbuffered, the run is halved along the
+    /// order: one buffer over it could carry a wire far above the gain of a stage, where the
+    /// timers agree least. Two terminals that neither fit one stage nor get repeaters stay as they
+    /// are: no stage above its limits is built. The terminals left go to `out`; returns the depth.
+    /// The recursion halves, so its depth is the logarithm of `dp_sinks`.
+    fn cover_run(
+        &mut self,
+        module: ModuleId,
+        group: &[Term],
+        out: &mut Vec<Term>,
+    ) -> Result<u32, Diagnostic> {
+        if let [one] = group {
+            out.push(one.clone());
+            return Ok(0);
+        }
+        let at = centroid(group.iter().map(|t| t.at));
+        let members: Vec<&Term> = group.iter().collect();
+        if self.one_stage(at, &members)? {
+            out.push(self.buffer_for(module, &members, None)?);
+            return Ok(1);
+        }
+        let none = Extra {
+            sinks: Vec::new(),
+            fanout: 0.0,
+            mt: f64::INFINITY,
+        };
+        let solved = self.run_vg(Source::Stage, at, group, &none)?.sol;
+        if let Some(sol) = solved
+            && sol.cost > 0.0
+            && tops(&sol) < group.len()
+        {
+            let (left, depth) = self.apply_vg(module, &sol, group);
+            out.extend(left);
+            return Ok(depth);
+        }
+        if group.len() == 2 {
+            out.extend(group.iter().cloned());
+            return Ok(0);
+        }
+        let (a, b) = group.split_at(group.len() / 2);
+        let da = self.cover_run(module, a, out)?;
+        let db = self.cover_run(module, b, out)?;
+        Ok(da.max(db))
+    }
+
+    /// Whether the repeaters may run again after they took `before` terminals to `after`: only a
+    /// level split above `dp_sinks` that left fewer, so the loops end.
+    fn split_reduced(&self, before: usize, after: usize) -> bool {
+        let d = self.input.knobs.dp_sinks;
+        d >= 2 && before > d && after < before
+    }
+
+    /// Whether `members` at `at` are one stage of the largest buffer by the gain and the limits.
+    fn one_stage(&self, at: Point, members: &[&Term]) -> Result<bool, Diagnostic> {
+        let b = &self.input.buffers[self.big];
+        let sinks = stage_sinks(members.iter().copied(), &[]);
+        let est = self
+            .cx
+            .model
+            .estimate(b.cell, b.out_at(at), &sinks, self.cx.in_slew(b))?;
+        let mt = min_trans(members.iter().map(|t| &t.max_trans));
+        Ok(est.load_ff <= self.cx.cap_limit()
+            && est.worst_slew_ps <= self.cx.trans_limit(mt)
+            && members.iter().map(|t| t.fanout).sum::<f64>() <= self.cx.fanout_limit())
     }
 
     /// A buffer that drives the fixed loads of a segment from their centroid, for loads within
@@ -684,9 +788,9 @@ impl Builder<'_> {
             let why = if repeated {
                 "the repeaters were built and the loads still do not fit".to_owned()
             } else {
-                repeated = true;
                 match self.repeaters(outer_module, at, &group, &[], Top::Stage)? {
                     Ok((next, deepest)) => {
+                        repeated = !self.split_reduced(group.len(), next.len());
                         group = next;
                         depth += deepest;
                         continue;
@@ -890,9 +994,9 @@ impl Builder<'_> {
                             "the repeaters were built and the loads still do not fit".to_owned(),
                         );
                     }
-                    repeated = true;
                     match self.repeaters(module, entry, &group, &[], Top::Stage)? {
                         Ok((next, deepest)) => {
+                            repeated = !self.split_reduced(group.len(), next.len());
                             group = next;
                             depth += deepest;
                         }
@@ -1344,6 +1448,9 @@ impl Builder<'_> {
                         repeated = true;
                         match self.repeaters(seg.module, entry_at, &terms, &fixed, top)? {
                             Ok((next, deepest)) => {
+                                // A level split above `dp_sinks` that left fewer terminals: the
+                                // levels and the repeaters may go on from its roots.
+                                repeated = !self.split_reduced(terms.len(), next.len());
                                 terms = next;
                                 depth += deepest;
                                 continue;

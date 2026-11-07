@@ -38,6 +38,15 @@ sc_api::knobs! {
         dp_step_um: f64 = 20.0, range(0.001, 1.0e9), proposed, experimental, semantic;
         /// The most repair rounds.
         rounds: i64 = 4, range(1, 1000), proposed, experimental, semantic;
+        /// The percent by which the repair stays below a transition limit, so that it overfixes
+        /// (`-slew_margin` of the reference repair command, default 0).
+        slew_margin: f64 = 0.0, range(0.0, 99.0), proposed, experimental, semantic;
+        /// The percent by which the repair stays below a capacitance limit, so that it overfixes
+        /// (`-cap_margin` of the reference repair command, default 0).
+        cap_margin: f64 = 0.0, range(0.0, 99.0), proposed, experimental, semantic;
+        /// Whether `opt.repair_design` takes out the inserted buffers it does not need. A later
+        /// repair of a flow can leave it off: it adds few buffers, and the tries cost the most.
+        recover: bool = true, any, proposed, experimental, semantic;
         /// The share of a limit that a built stage may use.
         limit_share: f64 = 0.9, range(0.01, 1.0), proposed, experimental, semantic;
         /// Whether a net whose fixed module-port boundaries exceed one buffer stage gets a new
@@ -73,6 +82,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 9);
+        assert_eq!(defs.len(), 12);
     }
 }

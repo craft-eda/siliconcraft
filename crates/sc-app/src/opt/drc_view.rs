@@ -55,6 +55,7 @@ fn per_call_timer(
     let (mut t, mut notes) =
         Timer::new_placed(snap, at, &mut like.fresh(), cfg.tk, cfg.wk, None, job)?;
     t.set_fanout_fallback(cfg.fanout_fallback);
+    t.set_limit_margin(cfg.margin);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());
     Ok((t, notes))
@@ -65,6 +66,8 @@ pub(super) struct TimerCfg<'a> {
     pub tk: &'a TimingKnobs,
     pub wk: &'a WireKnobs,
     pub fanout_fallback: Option<f64>,
+    /// What the repair multiplies the limits by.
+    pub margin: sc_timing::drc::LimitMargin,
 }
 
 /// The estimator and the timer of one command.
@@ -106,6 +109,7 @@ fn obtain<'t>(
     }
     let (mut t, mut notes) = Timer::from_db(db, at, para, cfg.tk, cfg.wk, job)?;
     t.set_fanout_fallback(cfg.fanout_fallback);
+    t.set_limit_margin(cfg.margin);
     t.update_full(job)?;
     notes.extend(t.notes()?.iter().cloned());
     Ok((timer.insert(t), notes))

@@ -94,6 +94,12 @@ The published order is another one: buffers out, place, electrical correction, l
 
 A second run on its own output changes nothing when the first left no violation on a net of an inserted tree: no marked tree is taken out, no net is at the threshold, the repair has nothing it can move, and the last recovery pass of the first run tried every candidate on that same design and took nothing out. A violation the first run could not repair on a net of an inserted tree makes the second take that tree out and build it again. The upsizes of the first run stay; a removal does not undo a resize. Both commands invalidate the global routes.
 
+**Levels above `opt.buffer.dp_sinks`.** A level that does not reduce its terminals gets repeaters from the dynamic program, which stays bounded by `opt.buffer.dp_sinks` terminals. Above that the terminals are cut along their Steiner order into runs of at most `dp_sinks`. A run that is one stage by the gain gets one buffer; else it gets repeaters, entered at its centroid; and when the program leaves it unbuffered it is halved, because one buffer over it could carry a wire far above the gain of a stage. Two terminals that neither fit one stage nor get repeaters stay as they are. The levels go on from what is left while it is fewer terminals. The cut is ours.
+
+**After the clock tree.** Detailed placement and the clock tree move cells, so the corpus flow repairs last after them, in four rounds of `opt.repair_design` then `place.legalize` with `scope = illegal`: each legalisation moves a few cells far, and each round has less to do. Only the first repair of the flow runs the recovery (`opt.buffer.recover`); the later ones add few buffers, and the tries are most of their cost. The repair does not touch the nets of the clock network. The legalisation keeps the repeaters and gates of a live clock tree in place and moves a cell that overlaps one, and it writes only the cells that move. A register is not held: the repair can give it a larger cell, and then it may have to move, and that tree is traced again without its Steiner points. Both steps keep the clock tree record.
+
+**Margins.** `opt.buffer.slew_margin` and `opt.buffer.cap_margin` make the repair stay that percentage below the transition and capacitance limits, the `-slew_margin` and `-cap_margin` of the reference repair command [@openroad-rsz]. The default is 0 in the tool. `timing.drc` reads the limits as they are. The corpus flow sets 5 % on its repairs after the clock tree, from the spread between our timer and OpenSTA near a limit: the stated agreement on `serial_link` is none missed above 1.05 of the limit once tree differences are left out, and 1 / 0.95 is 1.053. The margin is not fitted to a design; the table below shows what more would buy.
+
 **Serial part.** The recovery decides one try after the other, because each reads the timing after the last; it is ordered by nature. Its work is the candidates the estimate keeps. Inside a try the forward pass of the timer and the limits and slews of the watched nets are parallel; the sync of the timer, the edit, the undo and one slack query per buffer are serial. Each pass builds the hierarchy index and the list of routed nets once. The candidate test, the grouping and the planning of the removal are parallel. The units of a parallel step are single nets and buffers under work stealing, so the only long tail is a single net: one unit takes most of the first round of `propose` (see the evidence).
 
 **What is ours.** The column for the mark, the grouping into trees by root, the rule of what stays, the removal of violating trees only, the candidate test, the slack rule and the retry rule of the recovery are our own; the order of the flow is that of [@alpert07].
@@ -128,6 +134,8 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 | `opt.buffer.dp_step_um` | 20 | ours |
 | `opt.critical_slack` | 0 | mode `full` |
 | `opt.buffer.rounds` | 4 | ours, proposed |
+| `opt.buffer.recover` | true | ours; the corpus flow turns it off after its first repair |
+| `opt.buffer.slew_margin`, `opt.buffer.cap_margin` | 0 | the default of the reference repair command [@openroad-rsz]; the corpus flow sets 5 on its last repairs (see Margins) |
 | `opt.buffer.limit_share` | 0.9 | ours, proposed; the margin covers the spread of the driver slew against SPICE and OpenSTA, not the spread of the tree before routing ([Delay calculation](/design/library-and-delay/delay-calculation/), "Measurement: design-rule agreement with OpenSTA after placement") |
 | `opt.buffer.punch` | true | ours, proposed |
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
@@ -244,6 +252,26 @@ Inputs: `ibex.full` (63,628 clock sinks, default knobs, 8 threads), one flow fil
 
 With the trees out, 35,486 buffers leave before placement and the repair starts from 248,073 transition pins and inserts 9,324 tree buffers (247,142 um2) and 26,521 repair buffers. With the trees kept it starts from 29,555 pins, inserts 1,291 tree buffers (34,467 um2) and 3,276 repair buffers, and its recovery takes out 3,965. Global placement alone looks better without the trees (5.49 against 9.16), and that is the wire the repair has to add back. In the first flow `cts.build` also moves 18,964 existing cells, 6,475 of them registers, by up to 349 um when it legalises its buffers, which accounts for most of its 5.84 of wire: the clock tree itself is 1.17. Skew does not follow the wire.
 
+The corpus flow with its repairs after the clock tree, sky130, the default `--cpu-limit` of 2,200 s and default `opt.buffer.dp_sinks`. HPWL in 1e9 DBU; violations are transition pins / capacitance pins of the final placement; OpenSTA runs on OpenROAD's `estimate_parasitics -placement` of the written DEF. The inserted buffers at the end are counted from the outputs of the repairs (stage C's, less those taken out, plus those added):
+
+| Design | Global | Detailed | After the clock trees and the repairs | `timing.drc` | OpenSTA | Skew, ps | Buffers of stage C, inserted at the end | Flow CPU, s |
+|---|---|---|---|---|---|---|---|---|
+| `cvfpu.full` | 7.82 | 8.30 | 8.67 | 0 / 0 | 157 / 1 | 814.9 | 13,559, 13,011 | 1,466 |
+| `ibex.full` | 9.16 | 10.33 | 12.21 | 0 / 0 | 1,719 / 1 | 1236.4 | 35,955, 35,091 | 1,851 |
+
+No buffers accumulate. The rounds after the clock tree start from 5,869, 938, 342 and 14 transition pins on `ibex.full` (5,366, 192, 25 and 0 on `cvfpu.full`) and add 547, 39, 24 and 0 buffers there. Near-limit agreement with OpenSTA is not reached on nets of many sinks, and the 1.05 of the stated spread does not hold on them: on `ibex.full` the flagged pins lie on 20 nets, among them bank selects of about 100 to 190 sinks, where OpenSTA reads up to 1.29 of the limit although our wire capacitance is the larger (1.02 to 1.11 times OpenROAD's). The difference is not the wire length.
+
+The margin, from one placement of `cvfpu.full` before the clock tree repairs were the last step (OpenSTA violators, in brackets without one stage of 3 pF on a `buf_12`, which no margin reaches: OpenSTA reads 1.15 of the limit there at a margin of 15 %):
+
+| Margin | OpenSTA | HPWL against no margin |
+|---|---|---|
+| 0 % | 113 (90) | |
+| 2 % | 28 (5) | +0.14 % |
+| 5 % | 27 (4) | +0.41 % |
+| 10 % | 26 (1) | +1.04 % |
+
+A bound of the gain on every stage of the dynamic program, as the cluster builder has, is not taken: stage C on `ibex.full` went from 252 s of CPU to more than 1,500 s of wall time, without finishing, and on `cvfpu.full` the work of the program went up 15 times and OpenSTA from 157 to 232 violators, with HPWL 7.81 against 8.66.
+
 Parallel work, on the repair steps alone from the same checkpoints, 8 cores with 16 hardware threads, with the rest of the host on about 1 thread at 8 threads:
 
 | Step or phase | Wall 8 threads, s | Wall 1 thread, s | CPU 8 threads, s | Efficiency | One thread busy |
@@ -279,6 +307,8 @@ Trial placement, repair column. The model counts the buffers of a whole net, the
 - Port punching and the pull leave most `OPT0024` nets open on a design where the ports lead to segments that cannot move (cycles, ports that leave the design, input or far buffers on the way): a second grouping rule or a pin-level rebinding is needed.
 - Stages whose estimate changes by hundreds of picoseconds when a pin moves by a micrometre (a Steiner tree near a change of shape) are left above their limit after legalization or a later move: the stage check needs a margin against small moves of its pins, or a tree whose shape does not depend on them.
 - Global placement sees the buffers a net will need (a buffered wire model in its wire length or density): the trees of synthesis can come out before placement, as in the published order, and `opt.buffer` in synthesis can move to mode `drc`, or to the timing of the trial only.
+- The dynamic program gets a cheaper search: the bound of the gain on its stages can be tried again, for the stages of about 3 pF where the timers differ most.
+- Agreement with OpenSTA holds on nets of many sinks: the margin can be argued lower. A flow that repairs on global routing replaces the estimate this margin covers.
 - The recovery tries enough candidates that its serial passes dominate the run time of `opt.repair_design`: tries in parallel on buffers whose fanout cones do not meet, or a what-if of a removal in `Timer::evaluate`.
 - A library offers inverters but few buffer sizes: inverter pairs join the tree builders.
 - A buffer at an input port is left above its own limits (a port net beyond the largest buffer, such as a reset of the whole design): the net of that buffer gets a tree, or the tree of the port starts from the drive of the port instead of one stage of the largest buffer.

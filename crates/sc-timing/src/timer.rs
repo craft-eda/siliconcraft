@@ -164,6 +164,8 @@ pub struct Timer {
     pub(crate) bufnets: BufTable,
     /// The fanout limit of a driver that has none from the constraints or the library.
     pub(crate) fanout_fallback: Option<f64>,
+    /// What the design-rule limits are multiplied by (`Timer::set_limit_margin`).
+    pub(crate) limit_margin: crate::drc::LimitMargin,
     /// What the wire model needs to build a net again.
     pub(crate) wire_ctx: Option<WireCtx>,
     /// The database (`Db::id`) and the epoch the state is of.
@@ -334,6 +336,7 @@ pub(crate) struct Config {
     /// Wire models on the nets of the propagated clock network only
     /// (`skew::ClockNetworkTimer`).
     pub(crate) clock_only: bool,
+    pub(crate) limit_margin: crate::drc::LimitMargin,
 }
 
 /// `TIM0411` when `placement` is of another generation of the design than `d`.
@@ -442,6 +445,7 @@ impl Timer {
                 buffered: buffered.cloned(),
                 fanout_fallback: None,
                 clock_only,
+                limit_margin: crate::drc::LimitMargin::NONE,
             },
             job,
         )?;
@@ -465,6 +469,7 @@ impl Timer {
             fanout_fallback: self.fanout_fallback,
             // A rebuild comes from an update, and only a timer with a data path has one.
             clock_only: false,
+            limit_margin: self.limit_margin,
         }
     }
 
@@ -506,6 +511,7 @@ impl Timer {
                 buffered: buffered.cloned(),
                 fanout_fallback: None,
                 clock_only: false,
+                limit_margin: crate::drc::LimitMargin::NONE,
             },
             job,
         )
@@ -846,6 +852,7 @@ impl Timer {
             classes,
             bufnets,
             fanout_fallback: cfg.fanout_fallback,
+            limit_margin: cfg.limit_margin,
             wire_ctx,
             bound: None,
             para_at,

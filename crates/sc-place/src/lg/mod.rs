@@ -45,11 +45,15 @@ pub const LG_CHARGE_BATCH: u64 = 4096;
 
 /// Which cells [`legalize`] places.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub enum Scope {
+pub enum Scope<'a> {
     /// Every movable cell that is not taller than a row.
     All,
     /// Only the cells that are not legal; the legal ones stay where they are and are obstacles.
     Illegal,
+    /// As [`Scope::Illegal`], and the objects marked here (one flag per object) stay and are
+    /// obstacles, legal or not: a cell that overlaps one moves. Two marked objects that overlap
+    /// fail the check of the result (`PLC0604`).
+    IllegalHolding(&'a [bool]),
 }
 
 /// What a legalisation moved.
@@ -298,7 +302,7 @@ impl Search<'_> {
 pub fn legalize(
     m: &PlaceModel,
     start: &[Point],
-    scope: Scope,
+    scope: Scope<'_>,
     job: &Job,
 ) -> Result<(Vec<Point>, Vec<Orient>, LgStats), Diagnostic> {
     let objs = &m.objs;
@@ -328,11 +332,19 @@ pub fn legalize(
         .collect();
     let (layout, mut todo) = match scope {
         Scope::All => (layout, singles),
-        Scope::Illegal => {
+        Scope::Illegal | Scope::IllegalHolding(_) => {
             // The cells that `check` does not report stay: each is inside a segment, on a
             // site, in the orientation of its row and clear of every other object.
             let flagged = violating_objects(m, start, &objs.orient);
-            let kept: Vec<usize> = singles.iter().copied().filter(|&i| !flagged[i]).collect();
+            let held = |i: usize| match scope {
+                Scope::IllegalHolding(h) => h[i],
+                Scope::All | Scope::Illegal => false,
+            };
+            let kept: Vec<usize> = singles
+                .iter()
+                .copied()
+                .filter(|&i| !flagged[i] || held(i))
+                .collect();
             let blocks: Vec<Blk> = kept
                 .iter()
                 .map(|&i| {

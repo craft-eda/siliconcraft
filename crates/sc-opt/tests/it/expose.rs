@@ -924,6 +924,98 @@ fn a_pull_that_does_not_help_the_repeaters_is_taken_back() {
     );
 }
 
+/// A level of more terminals than `dp_sinks`, each too far from the next for one stage: the
+/// terminals are split along the tree, each run gets its repeaters, and the levels go on from
+/// their roots. No `OPT0018`, every terminal is reached and every stage meets its limit.
+#[test]
+fn a_level_above_dp_sinks_on_a_net_across_the_die_is_built() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let n = t.add_net("n", top).unwrap();
+    let i = t.add_net("i", top).unwrap();
+    inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i), ("Y", n)]);
+    // 14 with runs of 4: the last run holds two terminals too far apart for one stage.
+    let names: Vec<String> = (0..14).map(|k| format!("s{k}")).collect();
+    for s in &names {
+        inst(&w.libs, &mut t, top, s, "INV1", &[("A", n)]);
+    }
+    let _ = t.commit("a net across the die");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(n).unwrap();
+    assert_eq!(segs.segs[0].sinks.len(), 14);
+    let place = |k: i32| Point {
+        x: (k + 1) * 60_000,
+        y: 0,
+    };
+    let at = |_: usize, k: usize| place(i32::try_from(k).unwrap());
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 5_000;
+    kn.dp_sinks = 4;
+    let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
+    let b = build_net(&input).unwrap();
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    assert_ne!(b.plan.buffers.len(), 0);
+    let places: Vec<(&str, Point)> = names
+        .iter()
+        .zip(0_i32..)
+        .map(|(s, k)| (s.as_str(), place(k)))
+        .collect();
+    applies(&mut w, &b, &[top], Point { x: 0, y: 0 }, &places);
+}
+
+/// A run of a split level that meets the limits as one stage but not the gain of a stage gets
+/// no buffer over all of it: it is halved, and here, where one sink already fills the gain of
+/// the largest buffer, the sinks stay as they are. No new buffer drives more than two sinks.
+#[test]
+fn a_run_above_the_gain_of_a_stage_is_halved() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let n = t.add_net("n", top).unwrap();
+    let i = t.add_net("i", top).unwrap();
+    inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i), ("Y", n)]);
+    let names: Vec<String> = (0..8).map(|k| format!("s{k}")).collect();
+    for s in &names {
+        inst(&w.libs, &mut t, top, s.as_str(), "INV1", &[("A", n)]);
+    }
+    let _ = t.commit("a net with close sinks");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(n).unwrap();
+    let at = |_: usize, k: usize| Point {
+        x: (i32::try_from(k).unwrap() + 1) * 1_000,
+        y: 0,
+    };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 5_000;
+    kn.dp_sinks = 4;
+    kn.gain = 0.1;
+    let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
+    let b = build_net(&input).unwrap();
+    let mut drives = std::collections::BTreeMap::<u32, u32>::new();
+    for mv in &b.plan.moves {
+        if let NetRef::New(k) = mv.to {
+            *drives.entry(k).or_default() += 1;
+        }
+    }
+    // The sinks of each new net; the levels above them are the ordinary levels.
+    let most = drives.values().copied().max().unwrap_or(0);
+    assert!(most <= 2, "{drives:?} {:?}", b.plan.buffers);
+}
+
 /// Above `dp_sinks` the repeaters fail whatever the fixed loads are, so no pull is tried: no
 /// buffer reads `a1`, and the `OPT0018` names only the count.
 #[test]

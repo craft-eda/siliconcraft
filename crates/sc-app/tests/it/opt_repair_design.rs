@@ -374,6 +374,102 @@ fn a_kept_tree_that_violates_gets_a_tree_of_its_own() {
     );
 }
 
+/// With `opt.buffer.recover` off the buffer that is not needed stays, and the output has no
+/// recovery; the same flow with it on takes the buffer out.
+#[test]
+fn recovery_runs_only_when_the_knob_asks_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, on) = flow(dir.path(), 1);
+    assert_eq!(on["recovery"]["removed"], 1, "{on}");
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    knob(&mut c, "opt.buffer.recover", KnobValue::Bool(false));
+    let k = inst(&c.db.snapshot().design, "k");
+    let mut t = c.db.begin();
+    t.set_inst_origin(k, InstOrigin::Repair).unwrap();
+    let _ = t.commit("mark k");
+    place(&reg, &mut c);
+    let off = run(&reg, &mut c, "opt.repair_design", 1);
+    assert!(off["recovery"].is_null(), "{off}");
+    assert!(marked(&c.db.snapshot().design).contains(&k));
+}
+
+/// The margin makes the repair fix a net that meets its limit; `timing.drc` reads the limits as
+/// they are, so it finds nothing before or after. Without the margin the repair has no work.
+#[test]
+fn a_slew_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
+    let build = |margin: f64| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = String::from(
+            "module top (input clk, input a);\n  wire w;\n  \
+             sky130_fd_sc_hd__buf_4 d (.A(a), .X(w));\n",
+        );
+        for i in 0..30 {
+            writeln!(v, "  wire q{i};\n  {INV} f{i} (.A(w), .Y(q{i}));").unwrap();
+        }
+        v.push_str("endmodule\n");
+        let sdc = "set_input_transition 0.02 [get_ports a]\n\
+                   set_max_transition 0.5 [current_design]\n";
+        let (reg, mut c) = setup_with(dir.path(), &v, 50, sdc);
+        knob(&mut c, "opt.buffer.slew_margin", KnobValue::Float(margin));
+        place(&reg, &mut c);
+        let drc = |reg: &sc_app::Registry, c: &mut Ctx| {
+            knob(c, "timing.wire", KnobValue::Str("steiner".into()));
+            knob(c, "timing.delay_calc", KnobValue::Str("correlate".into()));
+            call(reg, c, "timing.drc", json!({"nets": "all"})).unwrap()["transition"]["violations"]
+                .clone()
+        };
+        assert_eq!(drc(&reg, &mut c), 0);
+        let out = run(&reg, &mut c, "opt.repair_design", 1);
+        assert_eq!(drc(&reg, &mut c), 0);
+        out
+    };
+    let plain = build(0.0);
+    assert_eq!(plain["drc_before"]["transition"], 0, "{plain}");
+    assert_eq!(
+        plain["repair"]["rounds"].as_array().unwrap().len(),
+        0,
+        "{plain}"
+    );
+    let tight = build(90.0);
+    assert_ne!(tight["drc_before"]["transition"], 0, "{tight}");
+    assert_ne!(
+        tight["repair"]["rounds"].as_array().unwrap().len(),
+        0,
+        "{tight}"
+    );
+    assert_eq!(tight["drc_after"]["transition"], 0, "{tight}");
+}
+
+/// The capacitance margin works as the slew margin does: a net well inside its limit is above
+/// the tightened one, the repair works on it, and `timing.drc` still finds nothing.
+#[test]
+fn a_cap_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from(
+        "module top (input clk, input a);\n  wire w;\n  \
+         sky130_fd_sc_hd__buf_4 d (.A(a), .X(w));\n",
+    );
+    for i in 0..30 {
+        writeln!(v, "  wire q{i};\n  {INV} f{i} (.A(w), .Y(q{i}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    let sdc = "set_input_transition 0.02 [get_ports a]\n";
+    let (reg, mut c) = setup_with(dir.path(), &v, 50, sdc);
+    knob(&mut c, "opt.buffer.cap_margin", KnobValue::Float(99.0));
+    place(&reg, &mut c);
+    let out = run(&reg, &mut c, "opt.repair_design", 1);
+    assert_ne!(out["drc_before"]["capacitance"], 0, "{out}");
+    knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
+    knob(
+        &mut c,
+        "timing.delay_calc",
+        KnobValue::Str("correlate".into()),
+    );
+    let drc = call(&reg, &mut c, "timing.drc", json!({"nets": "all"})).unwrap();
+    assert_eq!(drc["capacitance"]["violations"], 0, "{drc}");
+}
+
 /// A run stopped by the work budget after it committed (the trees, a recovery try) takes all
 /// its commits back: the netlist, the marks and the placement are those before the command.
 #[test]

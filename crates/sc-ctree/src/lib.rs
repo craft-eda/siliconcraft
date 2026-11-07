@@ -31,6 +31,32 @@ pub use record::{
 use sc_api::diag::Diagnostic;
 use sc_db::{Design, Txn};
 
+/// The instances the live clock trees of `design` are made of: the repeaters and gates, sorted.
+/// A register sink is not one: a repair may give it a larger cell, so it may have to move. Empty
+/// without a live record.
+#[must_use]
+pub fn tree_cells(design: &Design) -> Vec<sc_core::id::InstId> {
+    let Some(rec) = ClockTreeRecord::of(design).filter(|r| r.is_live()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<sc_core::id::InstId> = rec
+        .trees()
+        .iter()
+        .flat_map(|t| {
+            (0..t.len())
+                .filter(|&i| t.role(i).is_repeater() || t.role(i) == Role::Gate)
+                .map(move |i| t.obj(i))
+        })
+        .filter_map(|o| match o {
+            Obj::Pin(p) => Some(*design.pins.inst.get(p.raw())),
+            Obj::Port(_) | Obj::Point => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Drops the trees of the record of `txn`'s design, if it has live ones, because placement
 /// command `command` moves the sinks. Returns the note `CTR0102`, or `None` when there was
 /// nothing to drop.

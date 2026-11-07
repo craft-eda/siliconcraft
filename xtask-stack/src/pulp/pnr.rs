@@ -14,7 +14,8 @@
 //! [`FIRST_PLACEMENT_KNOBS`]), `floorplan.place_pins` (the pins by the cells of that first
 //! placement), `place.global` again from those cells ([`SECOND_PLACEMENT_INIT`]),
 //! `floorplan.place_pins` again (by the cells of the second placement), the placement steps of
-//! [`PLACE_STEPS`] up to `legalize_new` (then the clock tree steps on a kit with clock tree data)
+//! [`PLACE_STEPS`] up to `legalize_new` (then the clock tree steps on a kit with clock tree data,
+//! with the last repair of [`LAST_REPAIR_STEPS`] before `cts.report`)
 //! and `place.check` (`require = "legal"`), each the same way. The flow runs once per variant, at
 //! `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak resident set.
 //!
@@ -111,7 +112,8 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules) and legalisation of the illegal
 /// cells places the buffers of that repair (`legalize_new`; measured on the detailed placement
-/// design page).
+/// design page). The clock tree moves cells again, so the last repair comes after it
+/// ([`LAST_REPAIR_STEPS`]).
 const PLACE_STEPS: [(&str, &str); 12] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
@@ -127,9 +129,49 @@ const PLACE_STEPS: [(&str, &str); 12] = [
     ("legalize_new", "place.legalize"),
 ];
 
+/// The last repair: after every step that moves cells (detailed placement and the clock tree),
+/// so that what the design-rule check reads is what the repair left. `opt.repair_design` does not
+/// touch the nets of the clock network, and `place.legalize` with `scope = illegal` keeps the
+/// clock tree record: the legal cells stay where they are and the new buffers find a place among
+/// them. Each round repairs what the legalisation before it moved, and adds less: four rounds
+/// close `ibex.full`, where the third still leaves a net (measured on the sizing and buffering
+/// design page). A round with nothing to do costs one check.
+const LAST_REPAIR_STEPS: [(&str, &str); 8] = [
+    ("repair_last", "opt.repair_design"),
+    ("legalize_last", "place.legalize"),
+    ("repair_again", "opt.repair_design"),
+    ("legalize_again", "place.legalize"),
+    ("repair_third", "opt.repair_design"),
+    ("legalize_third", "place.legalize"),
+    ("repair_fourth", "opt.repair_design"),
+    ("legalize_fourth", "place.legalize"),
+];
+
+/// The repairs of [`LAST_REPAIR_STEPS`].
+const LAST_REPAIRS: [&str; 4] = [
+    "repair_last",
+    "repair_again",
+    "repair_third",
+    "repair_fourth",
+];
+
+/// The margin of the last repair, in percent of the transition and capacitance limits. It covers
+/// the spread between our timer and the sign-off timer near a limit: none missed above 1.05 of
+/// the limit once the tree differences are left out, and 1 / 0.95 is 1.053 (argued on the sizing
+/// and buffering design page). The default of the knobs stays 0.
+const LAST_REPAIR_MARGIN: f64 = 5.0;
+
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 3] = ["repair", "repair_legal", "drc"];
+const TIMED_STEPS: [&str; 7] = [
+    "repair",
+    "repair_legal",
+    "repair_last",
+    "repair_again",
+    "repair_third",
+    "repair_fourth",
+    "drc",
+];
 
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
 /// assignment rough places of the nets, so it stops at a density overflow of 0.5 instead of the
@@ -233,7 +275,12 @@ fn place_steps(
         v.splice(at..at, PDN_STEPS);
     }
     if cts {
-        v.extend(CTS_STEPS);
+        let (build, report) = CTS_STEPS.split_at(CTS_STEPS.len() - 1);
+        v.extend(build);
+        v.extend(LAST_REPAIR_STEPS);
+        v.extend(report);
+    } else {
+        v.extend(LAST_REPAIR_STEPS);
     }
     v.extend(FINAL_STEPS);
     if route {
@@ -273,7 +320,7 @@ pub(crate) fn steps_with(cts: bool, route: bool, halo: bool, grid: bool) -> Vec<
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 12] = [
+const OUTPUT_STEPS: [&str; 16] = [
     "drc_before",
     "buffer",
     "drc_after",
@@ -282,6 +329,10 @@ const OUTPUT_STEPS: [&str; 12] = [
     "repair_legal",
     "legalize_new",
     "detailed",
+    "repair_last",
+    "repair_again",
+    "repair_third",
+    "repair_fourth",
     "cts_report",
     "place_check",
     "drc",
@@ -591,7 +642,7 @@ pub(crate) struct Row {
     /// The global route of `groute`. Only when the flow routes and the step finished.
     #[serde(default)]
     pub route: Option<RouteRow>,
-    /// The summaries of the steps `repair`, `repair_legal` and `drc`
+    /// The summaries of the steps `repair`, `repair_legal`, `repair_last`, `repair_again`, `repair_third`, `repair_fourth` and `drc`
     /// (`step_summary`), by step.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, serde_json::Value>,
@@ -886,7 +937,18 @@ fn back_steps_timed(
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
-            "place.legalize" if path == "legalize_new" => serde_json::json!({"scope": "illegal"}),
+            "place.legalize"
+                if matches!(
+                    path,
+                    "legalize_new"
+                        | "legalize_last"
+                        | "legalize_again"
+                        | "legalize_third"
+                        | "legalize_fourth"
+                ) =>
+            {
+                serde_json::json!({"scope": "illegal"})
+            }
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "timing.drc" => serde_json::json!({"nets": "all"}),
             "floorplan.macro_halos" => serde_json::json!({
@@ -907,7 +969,22 @@ fn back_steps_timed(
         };
         let mut one = crate::corpus::step_text(path, command, &params)?;
         if TIMED_STEPS.contains(&path) {
-            one += knobs;
+            // Recovery in the first repair only: the later ones add few buffers, and its tries
+            // are the larger part of their cost.
+            let extra = match path {
+                "repair_legal" => "\"opt.buffer.recover\" = false, ".to_owned(),
+                p if LAST_REPAIRS.contains(&p) => format!(
+                    "\"opt.buffer.cap_margin\" = {LAST_REPAIR_MARGIN:?}, \
+                     \"opt.buffer.recover\" = false, \
+                     \"opt.buffer.slew_margin\" = {LAST_REPAIR_MARGIN:?}, "
+                ),
+                _ => String::new(),
+            };
+            if knobs.is_empty() {
+                one += knobs;
+            } else {
+                one += &knobs.replacen("knobs = { ", &format!("knobs = {{ {extra}"), 1);
+            }
         }
         if path == "global_first" {
             let macro_knobs: &[(&str, f64)] = if fp.macros.is_some() {
@@ -1177,7 +1254,7 @@ struct ThreadOutcome {
     cts: Option<CtsRow>,
     /// The global route of `groute`.
     route: Option<RouteRow>,
-    /// The summaries of `repair`, `repair_legal` and `drc`, by step.
+    /// The summaries of `repair`, `repair_legal`, `repair_last`, `repair_again`, `repair_third`, `repair_fourth` and `drc`, by step.
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
@@ -1217,7 +1294,18 @@ fn read_after_repair(step: &str, status: Status, log: &str) -> Option<f64> {
 /// after on the placement; of `drc` the counts per class (the list of violations stays in the
 /// log).
 fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Value> {
-    if status != Status::Ok || !matches!(step, "repair" | "repair_legal" | "drc") {
+    if status != Status::Ok
+        || !matches!(
+            step,
+            "repair"
+                | "repair_legal"
+                | "repair_last"
+                | "repair_again"
+                | "repair_third"
+                | "repair_fourth"
+                | "drc"
+        )
+    {
         return None;
     }
     let v: serde_json::Value = serde_json::from_str(timing::first_json(log).ok()?).ok()?;
@@ -1228,7 +1316,8 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
             .into()
     };
     Some(match step {
-        "repair" | "repair_legal" => pick(&[
+        "repair" | "repair_legal" | "repair_last" | "repair_again" | "repair_third"
+        | "repair_fourth" => pick(&[
             "nets_selected",
             "nets_buffered",
             "buffers",
@@ -2047,7 +2136,8 @@ mod tests {
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
-        assert_eq!(at("cts_report"), at("cts") + 1);
+        assert_eq!(at("repair_last"), at("cts") + 1);
+        assert_eq!(at("cts_report"), at("legalize_fourth") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
         assert_eq!(at("def"), at("drc") + 1);
@@ -2212,13 +2302,13 @@ mod tests {
         assert!(plain.iter().all(no_flow_knobs));
     }
 
-    /// A step without knobs, the first placement, or a design-rule check of synthesis whose
+    /// A step without knobs, a global placement, or a design-rule check of synthesis whose
     /// only knobs are its delay mode and no wires.
     fn no_flow_knobs(s: &toml::Value) -> bool {
         match s.get("knobs").and_then(toml::Value::as_table) {
             None => true,
             Some(k) => {
-                s["path"].as_str() == Some("global_first")
+                matches!(s["path"].as_str(), Some("global_first" | "global"))
                     || (s["command"].as_str() == Some("timing.drc")
                         && k.len() == 2
                         && k.get("timing.delay_calc").and_then(toml::Value::as_str)
@@ -2582,6 +2672,14 @@ mod tests {
                 "legalize_new",
                 "cts_check",
                 "cts",
+                "repair_last",
+                "legalize_last",
+                "repair_again",
+                "legalize_again",
+                "repair_third",
+                "legalize_third",
+                "repair_fourth",
+                "legalize_fourth",
                 "cts_report",
                 "place_check",
                 "drc",
@@ -2761,6 +2859,7 @@ mod tests {
     /// legalisation, the check after the placement check; only the repair and the check carry
     /// the timing knobs.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one flow text, checked step by step")]
     fn the_repair_runs_on_the_global_placement_with_the_timing_knobs() {
         let fp = FloorplanRecord::new(
             "unithd",
@@ -2799,6 +2898,10 @@ mod tests {
                 ("drc_after", "none"),
                 ("repair", "steiner"),
                 ("repair_legal", "steiner"),
+                ("repair_last", "steiner"),
+                ("repair_again", "steiner"),
+                ("repair_third", "steiner"),
+                ("repair_fourth", "steiner"),
                 ("drc", "steiner")
             ],
             "{text}"
@@ -2814,7 +2917,49 @@ mod tests {
                 .map(str::to_owned)
         };
         assert_eq!(legal("legalize").as_deref(), Some("all"));
+        // Only the last repair overfixes; the default of the knob stays 0.
+        let margin = |p: &str| {
+            flow0["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()["knobs"]
+                .get("opt.buffer.slew_margin")
+                .and_then(toml::Value::as_float)
+        };
+        assert_eq!(margin("repair"), None);
+        assert_eq!(margin("repair_legal"), None);
+        assert_eq!(margin("repair_last"), Some(LAST_REPAIR_MARGIN));
+        for p in LAST_REPAIRS {
+            assert_eq!(margin(p), Some(LAST_REPAIR_MARGIN), "{p}");
+        }
+        // The recovery runs in the first repair only.
+        let recover = |p: &str| {
+            flow0["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()["knobs"]
+                .get("opt.buffer.recover")
+                .and_then(toml::Value::as_bool)
+        };
+        assert_eq!(recover("repair"), None);
+        for p in [
+            "repair_legal",
+            "repair_last",
+            "repair_again",
+            "repair_third",
+            "repair_fourth",
+        ] {
+            assert_eq!(recover(p), Some(false), "{p}");
+        }
         assert_eq!(legal("legalize_new").as_deref(), Some("illegal"));
+        assert_eq!(legal("legalize_last").as_deref(), Some("illegal"));
+        for p in ["legalize_again", "legalize_third", "legalize_fourth"] {
+            assert_eq!(legal(p).as_deref(), Some("illegal"), "{p}");
+        }
         let flow: toml::Value = toml::from_str(&text).unwrap();
         let drc = flow["step"]
             .as_array()
