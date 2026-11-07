@@ -2229,16 +2229,34 @@ mod tests {
     }
 
     #[test]
-    fn the_kit_data_has_clock_tree_knobs_for_sky130_and_none_for_asap7() {
+    fn the_kit_data_has_clock_tree_knobs_for_both_kits() {
         let cfg = config_text();
         let k = cts_data();
         assert_eq!(k.max_slew_ps, Some(400.0));
         assert!(k.cells.iter().all(|c| c.contains("clkbuf")));
-        assert!(
-            crate::pulp::kit::cts_kit(&cfg, Kit::Asap7)
-                .unwrap()
-                .is_none()
+        let a = crate::pulp::kit::cts_kit(&cfg, Kit::Asap7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.max_slew_ps, Some(100.0));
+        assert_eq!(
+            a.cells,
+            [
+                "BUFx3_ASAP7_75t_R",
+                "BUFx6f_ASAP7_75t_R",
+                "BUFx12_ASAP7_75t_R"
+            ]
         );
+        // The clock cells are buffers the kit may use: none is out by the `x1p`, `xp` or `SDF`
+        // patterns of `dont_use`.
+        let e = crate::pulp::kit::entry(&cfg, "asap7").unwrap();
+        assert_eq!(e.dont_use, ["*x1p*_ASAP7*", "*xp*_ASAP7*", "SDF*"]);
+        for c in &a.cells {
+            assert!(e.buffers.contains(c), "{c}");
+            assert!(
+                !c.contains("x1p") && !c.contains("xp") && !c.starts_with("SDF"),
+                "{c}"
+            );
+        }
         // A slew limit with no cells, or one that is not above 0, is refused.
         let no_cells = cfg.replace("cts_cells = [", "cts_cells_x = [");
         let e = crate::pulp::kit::cts_kit(&no_cells, Kit::Sky130);

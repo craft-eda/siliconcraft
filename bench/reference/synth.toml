@@ -101,8 +101,7 @@ tap_distance_um = 14.0
 # library, weakest first, which the reference tool's `clock_tree_synthesis` got in the same
 # comparison, and 400 ps, the best of the sweep of 200, 300, 400, 600 and 800 ps on the corpus
 # Ibex (the Liberty `max_transition` of the cells, 1.5 ns, is far above what a clock net
-# should see). ASAP7 has no such measurement, so `kit.asap7` has no `cts_cells` and its flow
-# stops after placement.
+# should see).
 cts_cells = ["sky130_fd_sc_hd__clkbuf_4", "sky130_fd_sc_hd__clkbuf_8", "sky130_fd_sc_hd__clkbuf_16"]
 cts_max_slew_ps = 400.0
 # The global routing of `bench corpus pnr` (`route.global`, after the clock tree): the GCell side
@@ -233,6 +232,17 @@ route_max_layer = "M7"
 tap_master = "TAPCELL_ASAP7_75t_R"
 tap_distance_um = 25.0
 tap_endcap_master = "TAPCELL_ASAP7_75t_R"
+# The clock tree of `bench corpus pnr` (`cts.build`): our choice, from the measurement on the
+# design page `design/cts/tree-building` ("Measured: clock buffers and slew limit on ASAP7"). The
+# library marks no cell for clock use (no Liberty clock attribute; LEF `USE CLOCK` only on the
+# clock pins of flops, latches and clock gates) and the reference platform gives no clock buffer
+# list, so its tool picks by name. Of the `BUF` cells outside `dont_use`, weakest first, these
+# three have the smallest rise and fall difference in delay and transition of their drive range
+# in the INVBUF Liberty and gave the lowest skew of the five sets compared on ibex.minimal.
+# 100 ps is the best of the sweep of 25, 40, 60, 80, 100 and 140 ps (skew 35 ps, no `CTS0011`);
+# the Liberty `max_transition` of the cells is 320 ps.
+cts_cells = ["BUFx3_ASAP7_75t_R", "BUFx6f_ASAP7_75t_R", "BUFx12_ASAP7_75t_R"]
+cts_max_slew_ps = 100.0
 # The routing track rules of `floorplan.init` (`tracks`) in `bench corpus pnr`: the
 # `make_tracks` lines of flow/platforms/asap7/openRoad/make_tracks.tcl of
 # OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (the `MAKE_TRACKS`

@@ -348,7 +348,7 @@ pub enum Suite {
     DrcAsap7Fixture,
     /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `sc` runs
     /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
-    /// buffers; `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
+    /// buffers (sky130) or the buffers it infers (ASAP7, as the pinned flow scripts); `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
     /// and pair skew, worst slacks), `sc` adopts both (buffers, area, clock wire), both check
     /// the placement, and each run is measured (wall, CPU, peak memory). Writes one row per
     /// placement (needs `nix develop .#ref`).
@@ -359,10 +359,10 @@ pub enum Suite {
         /// The SDC of the placements.
         #[arg(long, value_name = "FILE")]
         sdc: PathBuf,
-        /// The technology kit (sky130 only).
+        /// The technology kit (with `cts_cells`).
         #[arg(long, value_enum)]
         kit: crate::pulp::kit::Kit,
-        /// The result file. Default: `target/bench/cts-compare/<UTC time>-cts-compare-sky130.json`.
+        /// The result file. Default: `target/bench/cts-compare/<UTC time>-cts-compare-<kit>.json`.
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
         /// `run.threads` of `sc` and the threads of `OpenROAD`. Default: the physical cores.

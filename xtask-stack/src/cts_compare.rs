@@ -8,9 +8,9 @@
 //!    placement it moves nothing), `cts.check`, `cts.build`, `cts.refine` (left out with
 //!    `--no-refine`) and `io.write_def` (`sc-cts`).
 //! 2. `OpenROAD` (`SC_OPENROAD`) reads the same files (`or-read`), then reads them again and runs
-//!    `clock_tree_synthesis` with the same buffers, `-sink_clustering_enable` and
-//!    `-repair_clock_nets` (the arguments of the pinned flow scripts' CTS stage), then
-//!    `detailed_placement` and `write_def` (`or-cts`).
+//!    `clock_tree_synthesis` with `-sink_clustering_enable` and `-repair_clock_nets` (the
+//!    arguments of the pinned flow scripts' CTS stage), then `detailed_placement` and `write_def`
+//!    (`or-cts`). See [`OrTree`] for its buffers on each kit.
 //! 3. Both trees are timed by the timer inside `OpenROAD` (`OpenSTA`) in propagated mode on its own
 //!    placement parasitics (`estimate_parasitics -placement`, the platform `setRC.tcl`): the
 //!    arrival and slew of every edge-triggered register clock pin, rise and fall (latency,
@@ -32,24 +32,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::pulp::kit::Kit;
+use crate::pulp::kit::{CtsKit, Kit};
 use crate::pulp::proctree::Measured;
 
 /// The version of the result file.
 const SCHEMA_VERSION: u32 = 1;
-
-/// The clock buffers both tools may use: the `clkbuf` cells of sky130 hd of the adoption
-/// measurement on the design page (`design/cts/tree-building`), weakest first.
-pub(crate) const SKY130_CELLS: [&str; 3] = [
-    "sky130_fd_sc_hd__clkbuf_4",
-    "sky130_fd_sc_hd__clkbuf_8",
-    "sky130_fd_sc_hd__clkbuf_16",
-];
-
-/// The slew limit of our build in ps for sky130 hd: measured on the corpus Ibex (the sweep of
-/// 200, 300, 350, 400 and 600 ps on the design page); the Liberty `max_transition` of the
-/// cells (1.5 ns) is far above what a clock net should see.
-pub(crate) const SKY130_MAX_SLEW_PS: f64 = 400.0;
 
 /// The command line.
 pub struct Options {
@@ -169,12 +156,20 @@ pub(crate) struct ResultFile {
     pub rows: Vec<Row>,
 }
 
-/// The `[knobs]` table of our flows.
-fn knobs_text(w: &crate::place_eval::WireRc, set: &[String]) -> Result<String> {
+/// The `[knobs]` table of our flows: the clock tree data of the kit, the wire of the kit and
+/// `set`. A `--set cts.max_slew_ps` takes the place of the slew limit of the kit.
+fn knobs_text(cts: &CtsKit, set: &[String]) -> Result<String> {
+    let w = &cts.wire;
     let mut t = String::from("[knobs]\n");
-    let cells: Vec<String> = SKY130_CELLS.iter().map(|c| format!("\"{c}\"")).collect();
+    let cells: Vec<String> = cts.cells.iter().map(|c| format!("\"{c}\"")).collect();
     let _ = writeln!(t, "\"cts.cells\" = [{}]", cells.join(", "));
-    let _ = writeln!(t, "\"cts.max_slew_ps\" = {SKY130_MAX_SLEW_PS:?}");
+    let slew_set = set.iter().any(|s| {
+        s.split_once('=')
+            .is_some_and(|(k, _)| k.trim() == "cts.max_slew_ps")
+    });
+    if let (Some(slew), false) = (cts.max_slew_ps, slew_set) {
+        let _ = writeln!(t, "\"cts.max_slew_ps\" = {slew:?}");
+    }
     let _ = writeln!(t, "\"timing.delay_calc\" = \"correlate\"");
     let _ = writeln!(
         t,
@@ -385,14 +380,32 @@ fn or_read(files: &OrFiles, def: &Path, sdc: &Path) -> String {
     t
 }
 
-/// The reference tree: the clock tree command with our cells, legalisation, the DEF.
-fn or_cts(files: &OrFiles, def: &Path, sdc: &Path, out: &Path) -> String {
+/// The buffers of the reference tree.
+enum OrTree<'a> {
+    /// The buffers of our tree (sky130: the adoption measurement of the design page).
+    SameCells(&'a [String]),
+    /// The tool infers them, as the pinned flow scripts do on a platform with no `CTS_BUF_LIST`
+    /// (ASAP7): `scripts/cts.tcl` runs `repair_clock_inverters` and `set_dont_use` first.
+    Inferred { dont_use: &'a [String] },
+}
+
+/// The reference tree: the clock tree command, legalisation, the DEF.
+fn or_cts(files: &OrFiles, def: &Path, sdc: &Path, out: &Path, tree: &OrTree) -> String {
     let mut t = or_read(files, def, sdc);
-    let _ = writeln!(
-        t,
-        "clock_tree_synthesis -buf_list {{{}}} -sink_clustering_enable -repair_clock_nets",
-        SKY130_CELLS.join(" ")
-    );
+    match tree {
+        OrTree::SameCells(cells) => {
+            let _ = writeln!(
+                t,
+                "clock_tree_synthesis -buf_list {{{}}} -sink_clustering_enable -repair_clock_nets",
+                cells.join(" ")
+            );
+        }
+        OrTree::Inferred { dont_use } => {
+            t.push_str("repair_clock_inverters\n");
+            let _ = writeln!(t, "set_dont_use {{{}}}", dont_use.join(" "));
+            t.push_str("clock_tree_synthesis -sink_clustering_enable -repair_clock_nets\n");
+        }
+    }
     t.push_str("detailed_placement\n");
     let _ = writeln!(t, "write_def {}", out.display());
     t
@@ -423,6 +436,8 @@ struct OrFiles {
     lefs: Vec<PathBuf>,
     libertys: Vec<PathBuf>,
     set_rc: PathBuf,
+    /// The time unit of the reports of the tool, in ns (the unit of the Liberty files).
+    time_unit_ns: f64,
 }
 
 /// Runs a reference script under `measure`.
@@ -571,17 +586,18 @@ fn score(
         )?;
         let (n, lo, hi, med, fall, slew) =
             arrivals(&std::fs::read_to_string(&lat).with_context(|| lat.display().to_string())?)?;
-        s.sink_slew_max_ns = slew;
+        let u = files.time_unit_ns;
+        s.sink_slew_max_ns = slew * u;
         s.sinks = n;
-        s.latency_min_ns = lo;
-        s.latency_max_ns = hi;
-        s.latency_median_ns = med;
-        s.skew_ns = hi - lo;
-        s.skew_fall_ns = fall;
-        s.pair_skew_setup_ns = pair_skew(&text, "setup");
-        s.pair_skew_hold_ns = pair_skew(&text, "hold");
-        s.wns_setup_ns = after(&text, "WNS", "setup");
-        s.wns_hold_ns = after(&text, "WNS", "hold");
+        s.latency_min_ns = lo * u;
+        s.latency_max_ns = hi * u;
+        s.latency_median_ns = med * u;
+        s.skew_ns = (hi - lo) * u;
+        s.skew_fall_ns = fall * u;
+        s.pair_skew_setup_ns = pair_skew(&text, "setup").map(|x| x * u);
+        s.pair_skew_hold_ns = pair_skew(&text, "hold").map(|x| x * u);
+        s.wns_setup_ns = after(&text, "WNS", "setup").map(|x| x * u);
+        s.wns_hold_ns = after(&text, "WNS", "hold").map(|x| x * u);
         s.legal_reference = text.contains("PLACEMENT legal");
     }
     let read = read_steps(sclibs, def, sdc)?;
@@ -629,9 +645,6 @@ fn score(
     reason = "the steps of the comparison in order"
 )]
 pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
-    if o.kit != Kit::Sky130 {
-        bail!("bench cts-compare has clock cells and a slew limit for sky130 only");
-    }
     let sdc = std::fs::canonicalize(&o.sdc).with_context(|| o.sdc.display().to_string())?;
     let mut list = Vec::new();
     for d in &o.defs {
@@ -655,7 +668,12 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let limits = (timeout_s, mem_cap_gib);
     let config_text = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
-    let wire = crate::place_eval::kit_wire(&config_text, o.kit)?;
+    let kit_name = match o.kit {
+        Kit::Sky130 => "sky130",
+        Kit::Asap7 => "asap7",
+    };
+    let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
+        .with_context(|| format!("kit `{kit_name}` has no clock tree data (`cts_cells`)"))?;
     let sc = crate::ref_designs::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
@@ -675,20 +693,28 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 lefs: lefs.iter().map(|l| dir.join(l)).collect(),
                 libertys: kit.libertys.clone(),
                 set_rc: dir.join("setRC.tcl"),
+                time_unit_ns: o.kit.time_unit_ns(),
             }),
             Some(version),
         )
     };
-    let knobs = knobs_text(&wire, &o.set)?;
+    let knobs = knobs_text(&cts, &o.set)?;
+    let or_tree = match o.kit {
+        Kit::Sky130 => OrTree::SameCells(&cts.cells),
+        Kit::Asap7 => OrTree::Inferred {
+            dont_use: &kit.dont_use,
+        },
+    };
     let stamp = crate::place_eval::now_stamp();
     let work_root = root.join("out/cts-compare").join(&stamp);
     let load_start = crate::pulp::load_average();
     println!(
-        "inputs: sdc {}; threads {threads}; cells {}; slew limit {SKY130_MAX_SLEW_PS} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; refine {}; load average {load_start}",
+        "inputs: sdc {}; threads {threads}; cells {}; slew limit {:?} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; refine {}; load average {load_start}",
         sdc.display(),
-        SKY130_CELLS.join(" "),
-        wire.clock.resistance_kohm_per_um,
-        wire.clock.capacitance_ff_per_um,
+        cts.cells.join(" "),
+        cts.max_slew_ps,
+        cts.wire.clock.resistance_kohm_per_um,
+        cts.wire.clock.capacitance_ff_per_um,
         o.set,
         o.refine,
     );
@@ -750,7 +776,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 bin,
                 &work,
                 "or-cts",
-                &or_cts(f, def, &sdc, &or_def),
+                &or_cts(f, def, &sdc, &or_def, &or_tree),
                 threads,
                 limits,
             )?;
@@ -787,9 +813,9 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let file = ResultFile {
         schema_version: SCHEMA_VERSION,
-        kit: "sky130".to_owned(),
+        kit: kit_name.to_owned(),
         threads,
-        cells: SKY130_CELLS.iter().map(|c| (*c).to_owned()).collect(),
+        cells: cts.cells.clone(),
         knobs: o.set.clone(),
         refine: o.refine,
         openroad_version: version,
@@ -799,7 +825,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let out = o.out.clone().unwrap_or_else(|| {
         root.join("target/bench/cts-compare")
-            .join(format!("{stamp}-cts-compare-sky130.json"))
+            .join(format!("{stamp}-cts-compare-{kit_name}.json"))
     });
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p)?;
@@ -895,14 +921,18 @@ mod tests {
 
     #[test]
     fn knobs_quote_text_and_keep_numbers() {
-        let w = crate::place_eval::WireRc {
-            signal: crate::pulp::kit::WireRcRow {
-                resistance_kohm_per_um: 1.0,
-                capacitance_ff_per_um: 2.0,
-            },
-            clock: crate::pulp::kit::WireRcRow {
-                resistance_kohm_per_um: 3.0,
-                capacitance_ff_per_um: 4.0,
+        let w = CtsKit {
+            cells: vec!["buf".to_owned()],
+            max_slew_ps: Some(400.0),
+            wire: crate::place_eval::WireRc {
+                signal: crate::pulp::kit::WireRcRow {
+                    resistance_kohm_per_um: 1.0,
+                    capacitance_ff_per_um: 2.0,
+                },
+                clock: crate::pulp::kit::WireRcRow {
+                    resistance_kohm_per_um: 3.0,
+                    capacitance_ff_per_um: 4.0,
+                },
             },
         };
         let t = knobs_text(
@@ -917,5 +947,38 @@ mod tests {
         assert!(t.contains("\"cts.max_detour_um\" = 0\n"), "{t}");
         assert!(t.contains("\"cts.max_slew_ps\" = 400.0\n"), "{t}");
         assert!(knobs_text(&w, &["nonsense".to_owned()]).is_err());
+        // A swept slew limit replaces the limit of the kit: a second key is not TOML.
+        let t = knobs_text(&w, &["cts.max_slew_ps=80".to_owned()]).unwrap();
+        assert!(t.contains("\"cts.max_slew_ps\" = 80\n"), "{t}");
+        assert!(!t.contains("400.0"), "{t}");
+        t.parse::<toml::Table>().unwrap();
+    }
+
+    #[test]
+    fn the_reference_tree_takes_the_cells_of_the_kit_or_infers_them() {
+        let files = OrFiles {
+            lefs: vec![],
+            libertys: vec![],
+            set_rc: PathBuf::from("rc.tcl"),
+            time_unit_ns: 1.0,
+        };
+        let (d, s, o) = (Path::new("a.def"), Path::new("a.sdc"), Path::new("o.def"));
+        let cells = ["b1".to_owned(), "b2".to_owned()];
+        let t = or_cts(&files, d, s, o, &OrTree::SameCells(&cells));
+        assert!(
+            t.contains("-buf_list {b1 b2} -sink_clustering_enable"),
+            "{t}"
+        );
+        assert!(!t.contains("set_dont_use"), "{t}");
+        let no = ["*xp*".to_owned()];
+        let t = or_cts(&files, d, s, o, &OrTree::Inferred { dont_use: &no });
+        assert!(!t.contains("-buf_list"), "{t}");
+        let (repair, dont_use, build) = (
+            t.find("repair_clock_inverters").unwrap(),
+            t.find("set_dont_use {*xp*}").unwrap(),
+            t.find("clock_tree_synthesis -sink_clustering_enable -repair_clock_nets")
+                .unwrap(),
+        );
+        assert!(repair < dont_use && dont_use < build, "{t}");
     }
 }

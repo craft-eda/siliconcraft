@@ -162,6 +162,48 @@ On our own placement (`bench corpus pnr`, our timer on Steiner wires) the true g
 
 The `greedy_dme` column is the same command with `--set cts.builder=greedy_dme`. The run time is the run with the tree less the run that only reads the inputs, both whole processes; below a second it is within the noise of the two runs. The worst skew of a timed register pair (`report_clock_skew`) is 1.32 ns for ours and 1.20 ns for the reference; both are the internal latch of the clock gate against the registers behind it. Sweep of `cts.max_slew_ps` with `level_cluster` on the same input (rising-edge latency and global skew): 200 ps 1.715 to 1.914 ns and 199 ps, 300 ps 1.715 to 1.881 ns and 166 ps, 400 ps 1.529 to 1.617 ns and 88 ps, 600 ps and 800 ps 1.586 to 1.721 ns and 135 ps (the clusters are bounded by size and diameter there). `cts.max_detour_um` 0 at 400 ps: 299 ps of skew; 150: 201 ps. The figures move by tens of picoseconds with small knob changes. The same trees after `cts.refine` are on [Refinement and useful skew](/design/cts/refinement-and-useful-skew/).
 
+**Measured: clock buffers and slew limit on ASAP7.** Input: `ibex.minimal` (ASAP7 RVT TT, 2 051 clock sinks behind one integrated clock gate), placed by our flow (`bench corpus pnr`), clock at 1000 ps; `bench cts-compare --no-refine`, 8 threads, load average about 100. The library does not name its clock cells: no Liberty clock attribute in the INVBUF file, no cell name with `CLKBUF`, LEF `USE CLOCK` only on the clock pins of flops, latches, clock gates and scan flops. The reference platform sets no `CTS_BUF_LIST`, so the reference tool infers buffers from names. Its log lists `BUFx16f` and `BUFx24` for its tree. A name match is no evidence that a buffer suits a clock, so `cts_cells` is our choice from the Liberty and this measurement. The reference flow's dont-use patterns are `*x1p*_ASAP7*`, `*xp*_ASAP7*`, `SDF*` and `ICG*`; the first two remove the `HB*` delay cells and the fractional `BUF` cells, and the kit keeps `ICG*` for synthesis, which does not touch a buffer list.
+
+From the Liberty, at 20 ps input slew and the same table index of the load, in ps (rise minus fall):
+
+| Cell | Input (fF) | Area (um^2) | Delay difference | Transition difference |
+|---|---|---|---|---|
+| `BUFx2` | 0.53 | 0.073 | 1.2 | 11.3 |
+| `BUFx3` | 0.63 | 0.087 | 0.3 | 7.5 |
+| `BUFx4` | 0.54 | 0.102 | -0.1 | 10.8 |
+| `BUFx6f` | 1.20 | 0.146 | 0.4 | 7.3 |
+| `BUFx8` | 0.85 | 0.175 | 0.3 | 11.5 |
+| `BUFx12` | 1.20 | 0.233 | -1.1 | 6.6 |
+| `BUFx12f` | 2.34 | 0.262 | 0.7 | 8.0 |
+| `BUFx16f` | 2.34 | 0.321 | 1.5 | 11.1 |
+| `BUFx24` | 2.35 | 0.437 | 2.0 | 14.5 |
+
+`BUFx3`, `BUFx6f` and `BUFx12` have the smallest transition difference across the range of drive, so they are the balanced set. The `CKINVDCx*` inverters are the only cells named for the clock, and they pass the dont-use patterns, but they are less balanced (delay difference 3.7 to 7.5 ps, transition difference 8.9 to 19.1 ps) with 3.7 to 11.9 fF of input. `cts.build` refuses inverters, so they do not matter today, and these numbers give no reason to change that for this kit.
+
+Sets at a 60 ps limit, and the `BUFx16f`, `BUFx24` pair of the reference tool at 100 ps; latency and rising / falling global skew by OpenSTA, no `CTS0011` on any row:
+
+| Cells | Latency (ps) | Skew (ps) | Buffers | Area (um^2) |
+|---|---|---|---|---|
+| `BUFx2`, `x4`, `x8` | 190 to 247 | 56.6 / 46.9 | 87 | 14.0 |
+| `BUFx4`, `x8`, `x12` | 205 to 250 | 45.0 / 32.5 | 83 | 17.7 |
+| `BUFx3`, `x6f`, `x12` | 191 to 232 | 41.4 / 32.8 | 85 | 17.6 |
+| `BUFx6f`, `x12f`, `x24` | 162 to 208 | 45.8 / 38.2 | 85 | 21.8 |
+| All 12 `BUF` cells outside dont-use | 177 to 225 | 48.0 / 38.9 | 86 | 23.1 |
+| `BUFx16f`, `x24` (100 ps) | 158 to 204 | 46.2 / 36.6 | 79 | 25.7 |
+
+Sweep of `cts.max_slew_ps` with `BUFx3`, `x6f`, `x12`:
+
+| Limit (ps) | Latency (ps) | Skew (ps) | Sink slew (ps) | Buffers | `CTS0011` |
+|---|---|---|---|---|---|
+| 25 | 257 to 316 | 58.9 / 58.9 | 22.9 | 195 | 1 (worst 71.1 ps) |
+| 40 | 189 to 229 | 40.4 / 33.2 | 29.7 | 93 | 0 |
+| 60 | 191 to 232 | 41.4 / 32.8 | 40.0 | 85 | 0 |
+| 80 | 176 to 212 | 36.1 / 28.1 | 40.0 | 82 | 0 |
+| 100 | 176 to 211 | 35.0 / 21.4 | 41.2 | 81 | 0 |
+| 140 | 191 to 238 | 46.8 / 35.4 | 40.4 | 81 | 0 |
+
+The kit takes `BUFx3`, `BUFx6f` and `BUFx12` with 100 ps. The Liberty `max_transition` is 320 ps, so it does not bind. On the same placement the reference tree has latency 182 to 196 ps, skew 14.5 / 17.8 ps, sink slew 17.3 ps, 203 buffers, 63.0 um^2 and 2 874 um of clock wire, against 81 buffers, 16.6 um^2 and 2 487 um for ours: ours has about 2.4 times the skew at a quarter of the area. The differences between sets are of the same size as the knob noise above, and this is one design, so a measurement on more designs or a change to the builder could change the choice.
+
 **Measured: threads.** The same input at 1 and 8 threads, twice each, back to back, load average 5.4 to 5.6: the same trees (353 buffers, 28 247 um of wire, identical checkpoints in the property test); the run with the tree took 0.83 and 0.84 s wall at 1 thread, 0.62 and 0.92 s at 8, against 0.41 and 0.92 s for reading alone: the build is below the noise of a whole run on this design. Peak memory 126 to 130 MiB at 1 thread, 128 to 164 MiB at 8.
 
 ## Determinism and parallelism
@@ -189,7 +231,7 @@ The trees of a level are built at once, each with arrays sized by its own sinks,
 | Knob | Default | Source |
 |---|---|---|
 | `cts.cells` | none; an empty list is an error | flow files for sky130 |
-| `cts.max_slew_ps` | unset: the Liberty `max_transition` of the cells; the sky130 comparison sets 400 | [@liberty-rm], measured above |
+| `cts.max_slew_ps` | unset: the Liberty `max_transition` of the cells; the kit data sets 400 on sky130 and 100 on ASAP7 | [@liberty-rm], measured above |
 | `cts.limit_share` | 0.9 | proposed |
 | `cts.skew_target_ps` | 0 | [@chao92] |
 | `cts.max_detour_um` | 50 | proposed; measured above against 0 and 150 |
