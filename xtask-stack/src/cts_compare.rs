@@ -156,6 +156,11 @@ pub(crate) struct ResultFile {
     pub rows: Vec<Row>,
 }
 
+/// The `[knobs]` table with which `cts.adopt` and `cts.report` read a tree of the kit `cts`.
+pub(crate) fn adopt_knobs(cts: &CtsKit) -> Result<String> {
+    knobs_text(cts, &[])
+}
+
 /// The `[knobs]` table of our flows: the clock tree data of the kit, the wire of the kit and
 /// `set`. A `--set cts.max_slew_ps` takes the place of the slew limit of the kit.
 fn knobs_text(cts: &CtsKit, set: &[String]) -> Result<String> {
@@ -209,7 +214,7 @@ fn knobs_text(cts: &CtsKit, set: &[String]) -> Result<String> {
 }
 
 /// The steps that read the placement.
-fn read_steps(sclibs: &[PathBuf], def: &Path, sdc: &Path) -> Result<String> {
+pub(crate) fn read_steps(sclibs: &[PathBuf], def: &Path, sdc: &Path) -> Result<String> {
     use crate::corpus::step_text;
     use serde_json::json;
     let sclib: Vec<String> = sclibs.iter().map(|p| p.display().to_string()).collect();
@@ -311,7 +316,7 @@ fn timer_figures(text: &str) -> Result<(f64, f64, f64, f64, f64, f64)> {
 }
 
 /// The flow that adopts a tree and reports it.
-fn adopt_flow(knobs: &str, read: &str) -> Result<String> {
+pub(crate) fn adopt_flow(knobs: &str, read: &str) -> Result<String> {
     use crate::corpus::step_text;
     use serde_json::json;
     Ok([
@@ -326,7 +331,7 @@ fn adopt_flow(knobs: &str, read: &str) -> Result<String> {
 
 /// Runs `sc run <flow>` in `work` under `measure`; returns the cost and the log text.
 #[allow(clippy::too_many_arguments, reason = "the inputs of one run")]
-fn run_sc(
+pub(crate) fn run_sc(
     exe: &Path,
     sc: &Path,
     work: &Path,
@@ -413,7 +418,7 @@ fn or_cts(files: &OrFiles, def: &Path, sdc: &Path, out: &Path, tree: &OrTree) ->
 
 /// The timing of a tree: arrivals at every edge-triggered register clock pin, pair skew,
 /// worst slacks and the placement check.
-fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> String {
+pub(crate) fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> String {
     let mut t = or_read(files, def, sdc);
     t.push_str("set sta_recovery_removal_checks_enabled 0\n");
     t.push_str("set_propagated_clock [all_clocks]\n");
@@ -432,12 +437,12 @@ fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> String {
 }
 
 /// The reference tool's files.
-struct OrFiles {
-    lefs: Vec<PathBuf>,
-    libertys: Vec<PathBuf>,
-    set_rc: PathBuf,
+pub(crate) struct OrFiles {
+    pub(crate) lefs: Vec<PathBuf>,
+    pub(crate) libertys: Vec<PathBuf>,
+    pub(crate) set_rc: PathBuf,
     /// The time unit of the reports of the tool, in ns (the unit of the Liberty files).
-    time_unit_ns: f64,
+    pub(crate) time_unit_ns: f64,
 }
 
 /// Runs a reference script under `measure`.
@@ -475,7 +480,7 @@ fn run_or(
 
 /// The arrival figures of a latency file (`pin rise fall slew_rise slew_fall` per line, ns):
 /// count, smallest, largest and median rising arrival, the falling skew and the largest slew.
-fn arrivals(text: &str) -> Result<(u64, f64, f64, f64, f64, f64)> {
+pub(crate) fn arrivals(text: &str) -> Result<(u64, f64, f64, f64, f64, f64)> {
     let mut rise = Vec::new();
     let mut fall = Vec::new();
     let mut slew: f64 = 0.0;
@@ -529,7 +534,7 @@ fn after(text: &str, start: &str, key: &str) -> Option<f64> {
 }
 
 /// The skew lines of `report_clock_skew` (`<value> setup skew`, `<value> hold skew`).
-fn pair_skew(text: &str, kind: &str) -> Option<f64> {
+pub(crate) fn pair_skew(text: &str, kind: &str) -> Option<f64> {
     let tail = format!("{kind} skew");
     text.lines()
         .find(|l| l.trim_end().ends_with(&tail))
@@ -538,7 +543,7 @@ fn pair_skew(text: &str, kind: &str) -> Option<f64> {
 }
 
 /// The adoption figures of `cts.report` (its printed output).
-fn adopted(text: &str) -> Result<(u64, f64, f64, bool)> {
+pub(crate) fn adopted(text: &str) -> Result<(u64, f64, f64, bool)> {
     let v: serde_json::Value =
         serde_json::from_str(crate::pulp::timing::first_json(text).context("cts.report output")?)
             .context("cts.report output is not JSON")?;

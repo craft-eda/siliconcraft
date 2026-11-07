@@ -5,7 +5,9 @@
 # OpenROAD commits between the two touch routing, IR drop, multi-bit flops and the timer
 # update, none of the floorplan and placement commands ORFS calls. BSD-3-Clause (`LICENSE_BUILD_RUN_SCRIPTS`);
 # the platform files carry their own licences. Only the flow Makefile, its scripts and
-# utilities and the `asap7` and `sky130hd` platforms are fetched (sparse checkout in cone
+# utilities, the files all platforms share (`platforms/common`, which synthesis reads) and the
+# `asap7`, `sky130hd` and `sky130hs` platforms are fetched (`sky130hd` links its extraction rules
+# from `sky130hs`) (sparse checkout in cone
 # mode, which also keeps the files of the parent folders; no submodules). `SC_ORFS` points
 # at it; the files are read unmodified.
 { fetchFromGitHub }:
@@ -16,8 +18,10 @@ fetchFromGitHub {
   sparseCheckout = [
     "flow/scripts"
     "flow/util"
+    "flow/platforms/common"
     "flow/platforms/asap7"
     "flow/platforms/sky130hd"
+    "flow/platforms/sky130hs"
   ];
-  hash = "sha256-2ORlXr7gt7jNjHR7NUYTVfMBPnCXFPCY8TFKIVhw6is=";
+  hash = "sha256-DeE5xPdZ+j89jPs0UVFJy4W0cRd/y95G//v5N9nwyNE=";
 }

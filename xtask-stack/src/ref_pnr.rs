@@ -451,11 +451,34 @@ struct Tools {
     python: PathBuf,
 }
 
+/// The RTL of a run from the start: what `read_slang` of the ORFS synthesis reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RtlSources {
+    /// The source files, in the order of the file list.
+    pub files: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
+    /// The defines of the file list: `NAME` or `NAME=VALUE`.
+    pub defines: Vec<String>,
+    /// The further options of `read_slang`.
+    pub slang_args: Vec<String>,
+}
+
+/// What the ORFS flow starts from.
+enum Start {
+    /// Our netlist; ORFS skips synthesis.
+    Netlist(PathBuf),
+    /// The RTL; ORFS synthesises it with its own script.
+    Rtl(RtlSources),
+}
+
 /// Our inputs to the ORFS flow: one `config.mk` line each, with the reason it is ours.
 struct DesignConfig {
     platform: &'static str,
     top: String,
-    netlist: PathBuf,
+    source: Start,
+    /// `GPL_KEEP_OVERFLOW = 0`, the placement without repair of `bench ref-pnr`. A run of the
+    /// whole flow leaves the variable to ORFS.
+    no_gpl_repair: bool,
     sdc: PathBuf,
     utilisation: f64,
     floorplan: Floorplan,
@@ -472,6 +495,10 @@ struct DesignConfig {
 
 impl DesignConfig {
     /// `(name, value, reason)` of every variable `config.mk` sets, in file order.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one entry per variable, in file order"
+    )]
     fn entries(&self) -> Vec<(&'static str, String, &'static str)> {
         let p = |p: &Path| p.display().to_string();
         let mut e = vec![
@@ -481,12 +508,55 @@ impl DesignConfig {
                 "the platform of the kit",
             ),
             ("DESIGN_NAME", self.top.clone(), "the top module"),
-            (
+        ];
+        let words = |v: &[PathBuf]| {
+            v.iter()
+                .map(|f| f.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        match &self.source {
+            Start::Netlist(n) => e.push((
                 "SYNTH_NETLIST_FILES",
-                p(&self.netlist),
+                p(n),
                 "our netlist; ORFS skips synthesis",
-            ),
-            ("SDC_FILE", p(&self.sdc), "the SDC of the netlist"),
+            )),
+            Start::Rtl(r) => {
+                e.extend([
+                    (
+                        "SYNTH_HDL_FRONTEND",
+                        "slang".to_owned(),
+                        "the sources are SystemVerilog, read as the corpus reads them",
+                    ),
+                    (
+                        "VERILOG_FILES",
+                        words(&r.files),
+                        "the sources of the variant's file list",
+                    ),
+                    (
+                        "VERILOG_INCLUDE_DIRS",
+                        words(&r.include_dirs),
+                        "the include folders of the variant's file list",
+                    ),
+                    (
+                        "VERILOG_DEFINES",
+                        r.defines
+                            .iter()
+                            .map(|d| format!("-D{d}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        "the defines of the variant's file list",
+                    ),
+                    (
+                        "SYNTH_SLANG_ARGS",
+                        r.slang_args.join(" "),
+                        "the options the corpus gives read_slang",
+                    ),
+                ]);
+            }
+        }
+        e.extend([
+            ("SDC_FILE", p(&self.sdc), "the SDC of the design"),
             (
                 "CORE_UTILIZATION",
                 pct(self.utilisation),
@@ -512,24 +582,18 @@ impl DesignConfig {
                 self.pin_layers.1.join(" "),
                 "the vertical pin layers of our floorplan",
             ),
-        ];
-        let join = |v: &[PathBuf]| {
-            v.iter()
-                .map(|f| f.display().to_string())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
+        ]);
         if !self.macro_lefs.is_empty() {
             e.push((
                 "ADDITIONAL_LEFS",
-                join(&self.macro_lefs),
+                words(&self.macro_lefs),
                 "the generated LEF views of the memory macros of our run",
             ));
         }
         if !self.macro_libs.is_empty() {
             e.push((
                 "ADDITIONAL_LIBS",
-                join(&self.macro_libs),
+                words(&self.macro_libs),
                 "the generated Liberty views of the memory macros of our run",
             ));
         }
@@ -540,12 +604,14 @@ impl DesignConfig {
                 "the corner of the kit's Liberty files (TT)",
             ));
         }
-        e.extend([
-            (
+        if self.no_gpl_repair {
+            e.push((
                 "GPL_KEEP_OVERFLOW",
                 "0".to_owned(),
                 "global placement keeps no repair_design change, so 3_3_place_gp is a placement without repair",
-            ),
+            ));
+        }
+        e.extend([
             (
                 "NUM_CORES",
                 self.threads.to_string(),
@@ -564,7 +630,7 @@ impl DesignConfig {
             (
                 "YOSYS_EXE",
                 p(&self.tools.yosys),
-                "the Yosys of nix develop .#ref (copies the netlist)",
+                "the Yosys of nix develop .#ref",
             ),
             (
                 "PYTHON_EXE",
@@ -651,6 +717,35 @@ const STAGES: [Stage; 10] = [
     Stage {
         name: "3_5_place_dp",
         targets: &["do-3_5_place_dp", "do-3_place"],
+        variant: BASE,
+    },
+];
+
+/// The stages after detailed placement, in order.
+const LATE_STAGES: [Stage; 5] = [
+    Stage {
+        name: "4_1_cts",
+        targets: &["do-4_1_cts", "do-4_cts"],
+        variant: BASE,
+    },
+    Stage {
+        name: "5_1_grt",
+        targets: &["do-5_1_grt"],
+        variant: BASE,
+    },
+    Stage {
+        name: "5_2_route",
+        targets: &["do-5_2_route"],
+        variant: BASE,
+    },
+    Stage {
+        name: "5_3_fillcell",
+        targets: &["do-5_3_fillcell", "do-5_route", "do-5_route.sdc"],
+        variant: BASE,
+    },
+    Stage {
+        name: "6_finish",
+        targets: &["do-6_1_fill", "do-6_1_fill.sdc", "do-6_report"],
         variant: BASE,
     },
 ];
@@ -1086,6 +1181,356 @@ pub(crate) fn parse_metric(log: &str, tag: &str) -> Option<(u64, f64)> {
     })
 }
 
+/// Removes what an earlier run left in the output folder `out`.
+fn clean_outputs(out: &Path) -> Result<()> {
+    for d in ["results", "logs", "objects", "reports", "stages"] {
+        let p = out.join(d);
+        if p.exists() {
+            std::fs::remove_dir_all(&p)
+                .with_context(|| format!("cannot remove {}", p.display()))?;
+        }
+    }
+    for f in [DEF_REPAIR, DEF_NO_REPAIR, "settings.tsv", "config.mk"] {
+        let p = out.join(f);
+        if p.exists() {
+            std::fs::remove_file(&p).with_context(|| format!("cannot remove {}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A prepared ORFS flow: `config.mk` written, the settings resolved, checked and printed.
+pub(crate) struct OrfsRun {
+    pub(crate) out: PathBuf,
+    /// The folder of the logs of the stages under `measure`.
+    pub(crate) logs: PathBuf,
+    pub(crate) exe: PathBuf,
+    config: PathBuf,
+    flow: PathBuf,
+    make: PathBuf,
+    timeout_s: u64,
+    mem_cap_gib: u64,
+}
+
+impl OrfsRun {
+    /// Writes `config.mk` of `cfg` and resolves, checks and prints every setting.
+    fn prepare(
+        cfg: &DesignConfig,
+        files: &KitFiles,
+        flow: PathBuf,
+        make: PathBuf,
+        out: PathBuf,
+        (timeout_s, mem_cap_gib): (u64, u64),
+    ) -> Result<OrfsRun> {
+        let logs = out.join("stages");
+        std::fs::create_dir_all(&logs)?;
+        let config = out.join("config.mk");
+        std::fs::write(&config, cfg.text())?;
+        let top = &cfg.top;
+        // The settings: `make vars` writes every resolved variable (`flow/util/generate-vars.sh`;
+        // `PRESERVE_PATHS` keeps the paths under `WORK_HOME` as they are).
+        let vars_out = Command::new(&make)
+            .args(&make_argv(&make, &flow, &config, BASE, &["vars"])[1..])
+            .current_dir(&out)
+            .env("PRESERVE_PATHS", "1")
+            .env_remove("MAKEFLAGS")
+            .env_remove("MFLAGS")
+            .env_remove("MAKELEVEL")
+            .output()
+            .context("cannot run make vars")?;
+        if !vars_out.status.success() {
+            bail!(
+                "make vars failed:\n{}{}",
+                String::from_utf8_lossy(&vars_out.stdout),
+                String::from_utf8_lossy(&vars_out.stderr)
+            );
+        }
+        let vars_file = out
+            .join("objects")
+            .join(cfg.platform)
+            .join(top)
+            .join(BASE)
+            .join("vars.sh");
+        let vars = parse_vars(
+            &std::fs::read_to_string(&vars_file)
+                .with_context(|| format!("cannot read {}", vars_file.display()))?,
+        );
+        let entries = cfg.entries();
+        check_ours(&vars, &entries)?;
+        check_library(&vars, files, &cfg.macro_libs)?;
+        let mut ours: BTreeSet<String> = entries.iter().map(|(n, ..)| (*n).to_owned()).collect();
+        ours.extend(["FLOW_VARIANT".to_owned(), "DESIGN_CONFIG".to_owned()]);
+        let env_names: Vec<String> = std::env::vars_os()
+            .filter_map(|(k, _)| k.into_string().ok())
+            .collect();
+        let leaked = env_overrides(&vars, &ours, env_names.iter().map(String::as_str));
+        if !leaked.is_empty() {
+            bail!(
+                "the environment sets the ORFS variables {}, which would replace the platform and \
+             ORFS values; unset them",
+                leaked.join(", ")
+            );
+        }
+        let platform_cfg = flow.join("platforms").join(cfg.platform).join("config.mk");
+        let platform = assigned_names(
+            &std::fs::read_to_string(&platform_cfg)
+                .with_context(|| format!("cannot read {}", platform_cfg.display()))?,
+        );
+        let defaults = defaulted_names(
+            &std::fs::read_to_string(flow.join("scripts/variables.json"))
+                .context("cannot read flow/scripts/variables.json")?,
+        )?;
+        let words = script_words(&stage_script_texts(&flow, cfg.platform)?);
+        let mut shown = settings(&vars, &ours, &platform, &defaults, &words);
+        for (name, value, _) in &entries {
+            if !vars.contains_key(*name) {
+                shown.push(((*name).to_owned(), value.clone(), Source::Ours));
+            }
+        }
+        shown.sort_by(|a, b| a.0.cmp(&b.0));
+        println!("settings (FLOW_HOME = {}):", flow.display());
+        let mut tsv = String::from("name\tvalue\tsource\n");
+        for (name, value, source) in &shown {
+            let label = source.label(cfg.platform);
+            println!("  {name} = {value}  [{label}]");
+            let _ = writeln!(tsv, "{name}\t{value}\t{label}");
+        }
+        std::fs::write(out.join("settings.tsv"), tsv)?;
+
+        Ok(OrfsRun {
+            exe: std::env::current_exe().context("the xtask binary")?,
+            out,
+            logs,
+            config,
+            flow,
+            make,
+            timeout_s,
+            mem_cap_gib,
+        })
+    }
+
+    /// The file with the load average before a stage.
+    fn load_file(&self, s: &Stage) -> PathBuf {
+        self.logs
+            .join(format!("{}.load", s.name.replace([' ', '(', ')'], "_")))
+    }
+
+    /// The measurement of a stage that finished in an earlier run in this folder.
+    fn finished(&self, s: &Stage) -> Option<StageRun> {
+        let file = s.name.replace([' ', '(', ')'], "_");
+        let text = std::fs::read_to_string(self.logs.join(format!("{file}.measure.json"))).ok()?;
+        let measured: crate::pulp::proctree::Measured = serde_json::from_str(&text).ok()?;
+        (measured.exit_code == Some(0)).then(|| StageRun {
+            name: s.name,
+            measured,
+            load: std::fs::read_to_string(self.load_file(s)).unwrap_or_default(),
+        })
+    }
+
+    /// Runs one stage under `measure`; the caller reads the exit code.
+    fn stage(&self, s: &Stage) -> Result<(crate::pulp::proctree::Measured, PathBuf)> {
+        let argv = make_argv(&self.make, &self.flow, &self.config, s.variant, s.targets);
+        let file = s.name.replace([' ', '(', ')'], "_");
+        measure(
+            &self.exe,
+            &self.out,
+            &self.logs,
+            &file,
+            self.timeout_s,
+            self.mem_cap_gib,
+            &argv,
+        )
+    }
+
+    /// Writes the DEF of a database and measures it with [`HPWL_PROC`]: cells and wirelength.
+    pub(crate) fn export(
+        &self,
+        openroad: &Path,
+        odb: &Path,
+        def: &Path,
+        tag: &str,
+    ) -> Result<(u64, f64)> {
+        if !odb.is_file() {
+            bail!("the flow stopped before {}", odb.display());
+        }
+        let tcl = self.logs.join(format!("export_{tag}.tcl"));
+        std::fs::write(&tcl, export_script(odb, def, tag))?;
+        let argv = [
+            openroad.display().to_string(),
+            "-no_init".to_owned(),
+            "-no_splash".to_owned(),
+            "-exit".to_owned(),
+            tcl.display().to_string(),
+        ];
+        let (m, log) = measure(
+            &self.exe,
+            &self.out,
+            &self.logs,
+            &format!("export_{tag}"),
+            self.timeout_s,
+            self.mem_cap_gib,
+            &argv,
+        )?;
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        parse_metric(&text, tag)
+            .filter(|_| m.exit_code == Some(0))
+            .with_context(|| {
+                format!(
+                    "the export of {} failed ({m:?}):\n{}",
+                    odb.display(),
+                    tail(&log, 40)
+                )
+            })
+    }
+}
+
+/// One stage of a run of the whole ORFS flow.
+#[derive(Debug, Clone)]
+pub(crate) struct StageRun {
+    pub name: &'static str,
+    pub measured: crate::pulp::proctree::Measured,
+    /// The load average before the stage.
+    pub load: String,
+}
+
+/// The inputs of a run of the whole ORFS flow from RTL.
+pub(crate) struct FullJob {
+    pub kit: Kit,
+    pub top: String,
+    pub rtl: RtlSources,
+    pub sdc: PathBuf,
+    pub utilisation: f64,
+    pub aspect_ratio: f64,
+    pub core_margin_um: f64,
+    pub threads: u32,
+    /// The output folder; a run removes what an earlier run left in it.
+    pub out: PathBuf,
+    pub timeout_s: u64,
+    pub mem_cap_gib: u64,
+}
+
+/// A run of the whole ORFS flow, up to the stage that failed.
+pub(crate) struct FullRun {
+    pub run: OrfsRun,
+    pub openroad: PathBuf,
+    /// The ORFS results and logs of the flow.
+    pub results: PathBuf,
+    pub orfs_logs: PathBuf,
+    pub stages: Vec<StageRun>,
+    /// The stage that did not finish and its reason.
+    pub failed: Option<(&'static str, String)>,
+}
+
+impl FullJob {
+    /// The text of `config.mk`: what a cache key of the run reads.
+    pub(crate) fn config_text(&self, root: &Path) -> Result<String> {
+        Ok(self.config(root)?.0.text())
+    }
+
+    fn config(&self, root: &Path) -> Result<(DesignConfig, KitFiles)> {
+        let files = match self.kit {
+            Kit::Sky130 => sky130_files(root)?,
+            Kit::Asap7 => asap7_files(root)?,
+        };
+        let cfg = DesignConfig {
+            platform: self.kit.platform(),
+            top: self.top.clone(),
+            source: Start::Rtl(self.rtl.clone()),
+            no_gpl_repair: false,
+            sdc: self.sdc.clone(),
+            utilisation: self.utilisation,
+            floorplan: Floorplan {
+                aspect_ratio: self.aspect_ratio,
+                core_space_um: self.core_margin_um,
+            },
+            pin_layers: files.pin_layers.clone(),
+            corner: self.kit.corner(),
+            threads: self.threads,
+            work_home: self.out.clone(),
+            tools: Tools {
+                openroad: crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?,
+                yosys: crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?,
+                python: on_path("python3")?,
+            },
+            macro_lefs: Vec::new(),
+            macro_libs: Vec::new(),
+        };
+        Ok((cfg, files))
+    }
+
+    /// Runs every stage of the flow, each under `measure`, up to the first that fails. A stage
+    /// with a finished measurement in the output folder is not run again, unless `fresh`: the
+    /// folder belongs to one configuration.
+    ///
+    /// # Errors
+    /// A missing tool or input, or settings that are not ours. A stage that fails is not an
+    /// error: it is in [`FullRun::failed`].
+    pub(crate) fn run(&self, root: &Path, fresh: bool) -> Result<FullRun> {
+        let orfs = std::env::var_os("SC_ORFS")
+            .map(PathBuf::from)
+            .context("SC_ORFS is not set (run inside `nix develop .#ref`)")?;
+        if fresh {
+            clean_outputs(&self.out)?;
+        }
+        std::fs::create_dir_all(&self.out)?;
+        let (cfg, files) = self.config(root)?;
+        let openroad = cfg.tools.openroad.clone();
+        let run = OrfsRun::prepare(
+            &cfg,
+            &files,
+            orfs.join("flow"),
+            on_path("make")?,
+            self.out.clone(),
+            (self.timeout_s, self.mem_cap_gib),
+        )?;
+        let platform = cfg.platform;
+        let sub = |d: &str| self.out.join(d).join(platform).join(&self.top).join(BASE);
+        let mut out = FullRun {
+            openroad,
+            results: sub("results"),
+            orfs_logs: sub("logs"),
+            run,
+            stages: Vec::new(),
+            failed: None,
+        };
+        for s in STAGES.iter().chain(&LATE_STAGES) {
+            if let Some(done) = out.run.finished(s) {
+                println!("orfs: {} [kept]", stage_row(s.name, &done.measured));
+                out.stages.push(StageRun {
+                    name: s.name,
+                    ..done
+                });
+                continue;
+            }
+            let load = crate::pulp::load_average();
+            std::fs::write(out.run.load_file(s), &load)?;
+            let (m, log) = out.run.stage(s)?;
+            println!("orfs: {} [load {load}]", stage_row(s.name, &m));
+            let ok = m.exit_code == Some(0);
+            out.stages.push(StageRun {
+                name: s.name,
+                measured: m,
+                load,
+            });
+            if !ok {
+                out.failed = Some((s.name, tail(&log, 5)));
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The version of the ORFS pin, as `bench ref-pnr` prints it.
+pub(crate) fn orfs_version(root: &Path) -> String {
+    orfs_rev(root)
+}
+
+/// The commit of the `OpenROAD` pin.
+pub(crate) fn openroad_version(root: &Path) -> String {
+    openroad_rev(root)
+}
+
 /// Runs the flow and prints the tools, the settings, a row per stage and the wirelength of
 /// both placements.
 ///
@@ -1148,25 +1593,12 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     check_mem_cap(mem_cap_gib.value, mem_available_kib()?)?;
 
     let out = root.join("out/ref-pnr").join(&job.slug);
-    for d in ["results", "logs", "objects", "reports", "stages"] {
-        let p = out.join(d);
-        if p.exists() {
-            std::fs::remove_dir_all(&p)
-                .with_context(|| format!("cannot remove {}", p.display()))?;
-        }
-    }
-    for f in [DEF_REPAIR, DEF_NO_REPAIR, "settings.tsv", "config.mk"] {
-        let p = out.join(f);
-        if p.exists() {
-            std::fs::remove_file(&p).with_context(|| format!("cannot remove {}", p.display()))?;
-        }
-    }
-    let logs = out.join("stages");
-    std::fs::create_dir_all(&logs)?;
+    clean_outputs(&out)?;
     let cfg = DesignConfig {
         platform: o.kit.platform(),
         top: job.top.clone(),
-        netlist: job.netlist.clone(),
+        source: Start::Netlist(job.netlist.clone()),
+        no_gpl_repair: true,
         sdc: job.sdc.clone(),
         utilisation: utilisation.value,
         floorplan: job.floorplan,
@@ -1192,9 +1624,6 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             .map(|m| m.libertys.clone())
             .unwrap_or_default(),
     };
-    let config = out.join("config.mk");
-    std::fs::write(&config, cfg.text())?;
-
     println!(
         "tools: sc {} (this repository), OpenROAD {} (pinned commit {} of nix/openroad-rev.nix), \
          ORFS {} (nix/orfs.nix, {}), {}, {}",
@@ -1222,92 +1651,19 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         crate::pulp::load_average(),
     );
 
-    // The settings: `make vars` writes every resolved variable (`flow/util/generate-vars.sh`;
-    // `PRESERVE_PATHS` keeps the paths under `WORK_HOME` as they are).
-    let vars_out = Command::new(&make)
-        .args(&make_argv(&make, &flow, &config, BASE, &["vars"])[1..])
-        .current_dir(&out)
-        .env("PRESERVE_PATHS", "1")
-        .env_remove("MAKEFLAGS")
-        .env_remove("MFLAGS")
-        .env_remove("MAKELEVEL")
-        .output()
-        .context("cannot run make vars")?;
-    if !vars_out.status.success() {
-        bail!(
-            "make vars failed:\n{}{}",
-            String::from_utf8_lossy(&vars_out.stdout),
-            String::from_utf8_lossy(&vars_out.stderr)
-        );
-    }
-    let vars_file = out
-        .join("objects")
-        .join(cfg.platform)
-        .join(&job.top)
-        .join(BASE)
-        .join("vars.sh");
-    let vars = parse_vars(
-        &std::fs::read_to_string(&vars_file)
-            .with_context(|| format!("cannot read {}", vars_file.display()))?,
-    );
-    let entries = cfg.entries();
-    check_ours(&vars, &entries)?;
-    check_library(&vars, &files, &cfg.macro_libs)?;
-    let mut ours: BTreeSet<String> = entries.iter().map(|(n, ..)| (*n).to_owned()).collect();
-    ours.extend(["FLOW_VARIANT".to_owned(), "DESIGN_CONFIG".to_owned()]);
-    let env_names: Vec<String> = std::env::vars_os()
-        .filter_map(|(k, _)| k.into_string().ok())
-        .collect();
-    let leaked = env_overrides(&vars, &ours, env_names.iter().map(String::as_str));
-    if !leaked.is_empty() {
-        bail!(
-            "the environment sets the ORFS variables {}, which would replace the platform and \
-             ORFS values; unset them",
-            leaked.join(", ")
-        );
-    }
-    let platform_cfg = flow.join("platforms").join(cfg.platform).join("config.mk");
-    let platform = assigned_names(
-        &std::fs::read_to_string(&platform_cfg)
-            .with_context(|| format!("cannot read {}", platform_cfg.display()))?,
-    );
-    let defaults = defaulted_names(
-        &std::fs::read_to_string(flow.join("scripts/variables.json"))
-            .context("cannot read flow/scripts/variables.json")?,
+    let run = OrfsRun::prepare(
+        &cfg,
+        &files,
+        flow,
+        make,
+        out.clone(),
+        (timeout_s.value, mem_cap_gib.value),
     )?;
-    let words = script_words(&stage_script_texts(&flow, cfg.platform)?);
-    let mut shown = settings(&vars, &ours, &platform, &defaults, &words);
-    for (name, value, _) in &entries {
-        if !vars.contains_key(*name) {
-            shown.push(((*name).to_owned(), value.clone(), Source::Ours));
-        }
-    }
-    shown.sort_by(|a, b| a.0.cmp(&b.0));
-    println!("settings (FLOW_HOME = {}):", flow.display());
-    let mut tsv = String::from("name\tvalue\tsource\n");
-    for (name, value, source) in &shown {
-        let label = source.label(cfg.platform);
-        println!("  {name} = {value}  [{label}]");
-        let _ = writeln!(tsv, "{name}\t{value}\t{label}");
-    }
-    std::fs::write(out.join("settings.tsv"), tsv)?;
-
-    let exe = std::env::current_exe().context("the xtask binary")?;
     let base = results_dir(&out, cfg.platform, &job.top, BASE);
     let no_repair = results_dir(&out, cfg.platform, &job.top, NO_REPAIR);
     println!("{}", stage_header());
     let run_stage = |s: &Stage| -> Result<()> {
-        let argv = make_argv(&make, &flow, &config, s.variant, s.targets);
-        let file = s.name.replace([' ', '(', ')'], "_");
-        let (m, log) = measure(
-            &exe,
-            &out,
-            &logs,
-            &file,
-            timeout_s.value,
-            mem_cap_gib.value,
-            &argv,
-        )?;
+        let (m, log) = run.stage(s)?;
         println!("{}", stage_row(s.name, &m));
         if m.exit_code != Some(0) {
             bail!(
@@ -1344,39 +1700,15 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         ),
     ];
     for (tag, odb, def, what) in &exports {
-        let tcl = logs.join(format!("export_{tag}.tcl"));
-        std::fs::write(&tcl, export_script(odb, def, tag))?;
-        let argv = [
-            openroad.display().to_string(),
-            "-no_init".to_owned(),
-            "-no_splash".to_owned(),
-            "-exit".to_owned(),
-            tcl.display().to_string(),
-        ];
-        let (m, log) = measure(
-            &exe,
-            &out,
-            &logs,
-            &format!("export_{tag}"),
-            timeout_s.value,
-            mem_cap_gib.value,
-            &argv,
-        )?;
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        let Some((cells, hpwl)) = parse_metric(&text, tag).filter(|_| m.exit_code == Some(0))
-        else {
-            bail!(
-                "the export of {} failed ({m:?}):\n{}",
-                odb.display(),
-                tail(&log, 40)
-            );
-        };
+        let (cells, hpwl) = run.export(&openroad, odb, def, tag)?;
         println!(
             "{what}: cells {cells}, HPWL {hpwl:.0} dbu, DEF {}",
             def.display()
         );
     }
     if let Some(def) = &job.sc_def {
+        let exe = &run.exe;
+        let logs = &run.logs;
         let tcl = logs.join("sc_def.tcl");
         std::fs::write(&tcl, def_script(&files, &cfg.macro_lefs, def))?;
         let argv = [
@@ -1387,9 +1719,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             tcl.display().to_string(),
         ];
         let (m, log) = measure(
-            &exe,
+            exe,
             &out,
-            &logs,
+            logs,
             "sc_def",
             timeout_s.value,
             mem_cap_gib.value,
@@ -1441,7 +1773,8 @@ mod tests {
         DesignConfig {
             platform: kit.platform(),
             top: "ibex_top".to_owned(),
-            netlist: PathBuf::from("/r/netlist.v"),
+            source: Start::Netlist(PathBuf::from("/r/netlist.v")),
+            no_gpl_repair: true,
             sdc: PathBuf::from("/r/flow.sdc"),
             utilisation: 0.3,
             floorplan: Floorplan {
@@ -1463,6 +1796,50 @@ mod tests {
             macro_lefs: Vec::new(),
             macro_libs: Vec::new(),
         }
+    }
+
+    /// A run from RTL names the sources, the frontend and the options, keeps the repair of
+    /// global placement of ORFS and has no netlist.
+    #[test]
+    fn a_run_from_rtl_reads_the_sources_and_leaves_the_repair_to_orfs() {
+        let mut c = config(Kit::Sky130);
+        c.no_gpl_repair = false;
+        c.source = Start::Rtl(RtlSources {
+            files: vec![PathBuf::from("/p/a.sv"), PathBuf::from("/p/b.sv")],
+            include_dirs: vec![PathBuf::from("/p/inc")],
+            defines: vec!["SYNTHESIS".to_owned(), "W=3".to_owned()],
+            slang_args: vec!["--allow-use-before-declare".to_owned()],
+        });
+        let t = c.text();
+        for line in [
+            "export SYNTH_HDL_FRONTEND = slang\n",
+            "export VERILOG_FILES = /p/a.sv /p/b.sv\n",
+            "export VERILOG_INCLUDE_DIRS = /p/inc\n",
+            "export VERILOG_DEFINES = -DSYNTHESIS -DW=3\n",
+            "export SYNTH_SLANG_ARGS = --allow-use-before-declare\n",
+        ] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        assert!(!t.contains("SYNTH_NETLIST_FILES"), "{t}");
+        assert!(!t.contains("GPL_KEEP_OVERFLOW"), "{t}");
+    }
+
+    /// The stages of the whole flow go on from detailed placement to the final report.
+    #[test]
+    fn the_late_stages_run_in_orfs_order_from_the_clock_tree_to_the_final_report() {
+        let names: Vec<&str> = LATE_STAGES.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            [
+                "4_1_cts",
+                "5_1_grt",
+                "5_2_route",
+                "5_3_fillcell",
+                "6_finish"
+            ]
+        );
+        assert!(LATE_STAGES.iter().all(|s| s.variant == BASE));
+        assert!(LATE_STAGES[4].targets.contains(&"do-6_report"));
     }
 
     /// The views of the macros go to ORFS, and its Liberty list must then hold them.

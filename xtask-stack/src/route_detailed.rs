@@ -119,7 +119,7 @@ fn route_tcl(
 }
 
 /// The checker of one routed DEF, tile by tile, each report in `prefix-<i>-<j>.rpt`.
-fn check_tcl(lefs: &[PathBuf], def: &Path, threads: u32, prefix: &Path) -> String {
+pub(crate) fn check_tcl(lefs: &[PathBuf], def: &Path, threads: u32, prefix: &Path) -> String {
     let mut t = String::new();
     for l in lefs {
         let _ = writeln!(t, "read_lef {{{}}}", l.display());
@@ -145,7 +145,7 @@ fn check_tcl(lefs: &[PathBuf], def: &Path, threads: u32, prefix: &Path) -> Strin
 }
 
 /// The markers per type of the reports with `prefix`, summed.
-fn counts(dir: &Path, prefix: &str) -> Result<BTreeMap<String, u64>> {
+pub(crate) fn counts(dir: &Path, prefix: &str) -> Result<BTreeMap<String, u64>> {
     let mut out = BTreeMap::new();
     for e in std::fs::read_dir(dir)? {
         let p = e?.path();
@@ -171,7 +171,7 @@ fn counts(dir: &Path, prefix: &str) -> Result<BTreeMap<String, u64>> {
     Ok(out)
 }
 
-fn run_tool(
+pub(crate) fn run_tool(
     work: &Path,
     name: &str,
     argv: &[String],
@@ -185,7 +185,7 @@ fn run_tool(
     Ok((m, text))
 }
 
-fn openroad(
+pub(crate) fn openroad(
     bin: &Path,
     work: &Path,
     name: &str,

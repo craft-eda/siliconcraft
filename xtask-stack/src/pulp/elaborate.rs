@@ -276,7 +276,7 @@ fn cells_of_stat_line(t: &str) -> Option<u64> {
 // ---------------------------------------------------------------------------------------
 // The sweep
 
-pub(super) fn read(path: &Path) -> Result<String> {
+pub(crate) fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
 }
 
@@ -297,7 +297,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
-pub(super) fn git(root: &Path, args: &[&str]) -> String {
+pub(crate) fn git(root: &Path, args: &[&str]) -> String {
     Command::new("git")
         .arg("-C")
         .arg(root)
@@ -340,7 +340,7 @@ pub(crate) fn physical_cores() -> u32 {
         .unwrap_or_else(|| u32::try_from(machine().cores).unwrap_or(1).max(1))
 }
 
-pub(super) fn machine() -> Machine {
+pub(crate) fn machine() -> Machine {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let cpu_model = cpuinfo
         .lines()

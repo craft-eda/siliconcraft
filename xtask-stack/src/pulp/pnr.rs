@@ -214,10 +214,17 @@ const FINAL_STEPS: [(&str, &str); 3] = [
     ("def", "io.write_def"),
 ];
 
-/// The global routing steps, after the final steps (so the DEF is written whether or not the
-/// router finishes), for a kit with routing data (`RouteGrid`): `route.global` and the route
-/// guides it stored.
-const ROUTE_STEPS: [(&str, &str); 2] = [("groute", "route.global"), ("guides", "io.write_guides")];
+/// The routing steps, after the final steps (so the placed DEF is written whether or not a
+/// router finishes), for a kit with routing data (`RouteGrid`): `route.global`, the route guides
+/// it stored, `route.detailed` on that route and the routed DEF. `route.detailed` takes its layers
+/// and grid from the stored route, and its knobs keep their registered defaults; rule violations
+/// and open nets are results, not failures.
+const ROUTE_STEPS: [(&str, &str); 4] = [
+    ("groute", "route.global"),
+    ("guides", "io.write_guides"),
+    ("droute", "route.detailed"),
+    ("routed_def", "io.write_def"),
+];
 
 /// The macro halo steps, after the legalisation, for a variant with memory macros:
 /// `floorplan.macro_halos` fixes the placed macros and blocks the halo of the kit around each,
@@ -353,7 +360,7 @@ pub(crate) fn steps_with(
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 16] = [
+const OUTPUT_STEPS: [&str; 17] = [
     "drc_before",
     "buffer",
     "drc_after",
@@ -370,6 +377,7 @@ const OUTPUT_STEPS: [&str; 16] = [
     "place_check",
     "drc",
     "groute",
+    "droute",
 ];
 
 /// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
@@ -384,6 +392,11 @@ pub(crate) const KEPT_SDC: &str = "flow.sdc";
 pub(crate) const KEPT_DEF: &str = "placed.def";
 /// The route guides the flow wrote (`io.write_guides`), kept beside the netlist.
 pub(crate) const KEPT_GUIDES: &str = "design.guide";
+/// The map of `route.global` (`map_out`): demand and free track length per `GCell` and layer.
+pub(crate) const KEPT_ROUTE_MAP: &str = "groute-map.tsv";
+/// The routed design the flow wrote (`io.write_def` after `route.detailed`), kept beside the
+/// netlist.
+pub(crate) const KEPT_ROUTED_DEF: &str = "routed.def";
 /// The floorplan settings the run used ([`FloorplanRecord`] as JSON), kept beside the netlist.
 pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
 
@@ -646,6 +659,92 @@ fn route_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<Ro
     })
 }
 
+#[cfg(test)]
+impl Row {
+    /// A row of a flow that failed at `step`, with nothing measured.
+    pub(crate) fn failed_for_test(step: &str) -> Row {
+        Row {
+            design_id: "pulp/x.y".to_owned(),
+            cells_estimate: 1,
+            status: Status::Error,
+            failed_step: Some(step.to_owned()),
+            first_error: None,
+            error_code: None,
+            cells: None,
+            hpwl_dbu: None,
+            hpwl_after_repair_dbu: None,
+            overflow: None,
+            hpwl_after_cts_dbu: None,
+            cts: None,
+            route: None,
+            detailed: None,
+            outputs: BTreeMap::new(),
+            runs: Vec::new(),
+            kept_step: None,
+            loadavg_start: String::new(),
+            loadavg_end: String::new(),
+            log_dir: String::new(),
+            clock_period_ps: None,
+            period_source: None,
+        }
+    }
+}
+
+/// The first routing pass of a variant, from the output of `route.detailed` and the measurement
+/// of its step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DetailedRow {
+    /// The violations left over regular wiring, by the check of `route.check` (`scope = routed`).
+    pub violations: u64,
+    /// Those violations per rule kind.
+    pub violations_by_rule: BTreeMap<String, u64>,
+    /// The wire length in database units, centre lines.
+    pub wire_dbu: u64,
+    /// The vias stored.
+    pub vias: u64,
+    /// The nets left not connected.
+    pub opens: u64,
+    /// The pins with a net and no access.
+    pub pins_without_access: u64,
+    /// Wall time of the `droute` step, in s.
+    pub wall_s: f64,
+    /// CPU time of the `droute` step, in s.
+    pub cpu_s: f64,
+    /// Peak resident set of the `droute` step, in MiB.
+    pub max_rss_mib: u64,
+}
+
+/// The figures of the JSON output of `route.detailed` and the step's measurement. A report with a
+/// missing field is an error: the row would not be the router's.
+fn detailed_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<DetailedRow> {
+    let v: serde_json::Value = serde_json::from_str(json).context("route.detailed output")?;
+    let n = |k: &str| {
+        v[k].as_u64()
+            .with_context(|| format!("route.detailed has no `{k}`"))
+    };
+    let rules = v["rules"]
+        .as_array()
+        .context("route.detailed has no `rules`")?;
+    let mut violations_by_rule = BTreeMap::new();
+    for r in rules {
+        let rule = r["rule"].as_str().context("a rule without a name")?;
+        let count = r["count"].as_u64().context("a rule without a count")?;
+        violations_by_rule.insert(rule.to_owned(), count);
+    }
+    Ok(DetailedRow {
+        violations: n("violations")?,
+        violations_by_rule,
+        wire_dbu: n("wire_dbu")?,
+        vias: n("vias")?,
+        opens: n("opens")?,
+        pins_without_access: n("pins_without_access")?,
+        wall_s,
+        cpu_s,
+        max_rss_mib,
+    })
+}
+
 /// One variant through the flow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -682,6 +781,9 @@ pub(crate) struct Row {
     /// The global route of `groute`. Only when the flow routes and the step finished.
     #[serde(default)]
     pub route: Option<RouteRow>,
+    /// The first routing pass of `droute`. Only when the flow routes and the step finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detailed: Option<DetailedRow>,
     /// The summaries of the steps `repair`, `repair_legal`, `repair_last`, `repair_again`, `repair_third`, `repair_fourth` and `drc`
     /// (`step_summary`), by step.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1021,13 +1123,19 @@ fn back_steps_timed(
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
             "place.check" => serde_json::json!({"require": "legal"}),
-            "io.write_def" => serde_json::json!({"out": "out/placed.def", "def_version": "5.8",
-                "special_via_form": "path"}),
+            "io.write_def" => {
+                let out = if path == "routed_def" {
+                    "out/routed.def"
+                } else {
+                    "out/placed.def"
+                };
+                serde_json::json!({"out": out, "def_version": "5.8", "special_via_form": "path"})
+            }
             "route.global" => route.map_or_else(
                 || serde_json::json!({}),
                 |g| {
                     serde_json::json!({"tile_um": g.tile_um, "min_layer": g.min_layer,
-                        "max_layer": g.max_layer})
+                        "max_layer": g.max_layer, "map_out": "out/groute-map.tsv"})
                 },
             ),
             "io.write_guides" => serde_json::json!({"out": "out/design.guide"}),
@@ -1202,6 +1310,7 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
         exit_code: None,
         signal: None,
         first_error: Some(why.clone()),
+        loadavg: None,
     };
     (row, (step.to_owned(), status, Some(why), None))
 }
@@ -1328,6 +1437,8 @@ struct ThreadOutcome {
     cts: Option<CtsRow>,
     /// The global route of `groute`.
     route: Option<RouteRow>,
+    /// The first routing pass of `droute`.
+    detailed: Option<DetailedRow>,
     /// The summaries of `repair`, `repair_legal`, `repair_last`, `repair_again`, `repair_third`, `repair_fourth` and `drc`, by step.
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
@@ -1436,6 +1547,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     let mut cts = None;
     let mut outputs = BTreeMap::new();
     let mut route = None;
+    let mut detailed = None;
     let mut last_ok = None;
     let mut failure = None;
     for (i, step) in all.iter().enumerate() {
@@ -1453,6 +1565,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
             failure = Some(fail);
             break;
         };
+        let load = load_average();
         let mut argv = step_argv(env.sc, &p.flow, &all, i, &sets);
         if OUTPUT_STEPS.contains(step) {
             argv.push("--print-output".into());
@@ -1512,6 +1625,22 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
                 }
             }
         }
+        if status == Status::Ok && *step == "droute" {
+            match timing::first_json(&log).and_then(|j| {
+                detailed_row(
+                    j,
+                    round1(got.wall_s),
+                    round1(got.cpu_s),
+                    got.max_rss_kib / 1024,
+                )
+            }) {
+                Ok(r) => detailed = Some(r),
+                Err(e) => {
+                    status = Status::Error;
+                    read_err = Some(format!("{e:#}"));
+                }
+            }
+        }
         if status == Status::Ok && *step == "place_check" && env.cts.is_some() {
             hpwl_after_cts_dbu = timing::first_json(&log)
                 .ok()
@@ -1553,6 +1682,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
             exit_code: got.exit_code,
             signal: got.signal,
             first_error: first_error.clone(),
+            loadavg: Some(load),
         });
         if status != Status::Ok {
             failure = Some(((*step).to_owned(), status, first_error, code));
@@ -1576,6 +1706,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         hpwl_after_cts_dbu,
         cts,
         route,
+        detailed,
         outputs,
         last_ok,
     }
@@ -1763,6 +1894,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 hpwl_after_cts_dbu: None,
                 cts: None,
                 route: None,
+                detailed: None,
                 outputs: BTreeMap::new(),
                 runs: vec![ThreadRun {
                     threads: 1,
@@ -1803,7 +1935,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         .flatten();
     let kept = outcomes.len() - 1;
     let kept_step = outcomes[kept].last_ok.clone();
-    for name in [KEPT_NETLIST, KEPT_DEF, KEPT_GUIDES] {
+    for name in [
+        KEPT_NETLIST,
+        KEPT_DEF,
+        KEPT_GUIDES,
+        KEPT_ROUTE_MAP,
+        KEPT_ROUTED_DEF,
+    ] {
         if let Err(e) = keep_output(&dirs[kept].1, &work, name) {
             println!("{}: cannot keep {name}: {e}", v.id);
         }
@@ -1868,6 +2006,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         hpwl_after_cts_dbu: outcomes[kept].hpwl_after_cts_dbu,
         cts: outcomes[kept].cts.clone(),
         route: outcomes[kept].route.clone(),
+        detailed: outcomes[kept].detailed.clone(),
         outputs: outcomes[kept].outputs.clone(),
         runs,
         kept_step,
@@ -1884,7 +2023,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
 }
 
 /// The commit and whether the tree has changes, from `git` run with the given arguments.
-fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
+pub(crate) fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
     let dirty = !git(&DIRTY_ARGS).is_empty();
     (git(&["rev-parse", "HEAD"]), dirty)
 }
@@ -2222,7 +2361,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 2);
+        assert_eq!(with.len(), steps(true, false).len() + 4);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -2827,6 +2966,8 @@ mod tests {
                 "def",
                 "groute",
                 "guides",
+                "droute",
+                "routed_def",
             ]
         );
         assert_eq!(steps(true, false).last(), Some(&"def"));
@@ -2846,6 +2987,8 @@ mod tests {
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("groute"), at("def") + 1);
         assert_eq!(at("guides"), at("groute") + 1);
+        assert_eq!(at("droute"), at("guides") + 1);
+        assert_eq!(at("routed_def"), at("droute") + 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));
         let by = |p: &str| {
@@ -2859,17 +3002,50 @@ mod tests {
         assert_eq!(p["tile_um"].as_float(), Some(6.9));
         assert_eq!(p["min_layer"].as_str(), Some("met1"));
         assert_eq!(p["max_layer"].as_str(), Some("met5"));
+        assert_eq!(p["map_out"].as_str(), Some("out/groute-map.tsv"));
         assert_eq!(by("guides")["command"].as_str(), Some("io.write_guides"));
         assert_eq!(
             by("guides")["params"]["out"].as_str(),
             Some("out/design.guide")
         );
-        // Without routing data the flow has neither step.
+        assert_eq!(by("droute")["command"].as_str(), Some("route.detailed"));
+        assert_eq!(by("routed_def")["command"].as_str(), Some("io.write_def"));
+        let p = &by("routed_def")["params"];
+        assert_eq!(p["out"].as_str(), Some("out/routed.def"));
+        assert_eq!(p["special_via_form"].as_str(), Some("path"));
+        // The placed DEF stays the one before routing.
+        assert_eq!(by("def")["params"]["out"].as_str(), Some("out/placed.def"));
+        // Without routing data the flow has none of the steps.
         let plain = flow_steps(Some(&cts_data()), None);
+        assert!(plain.iter().all(|s| {
+            !["groute", "guides", "droute", "routed_def"].contains(&s["path"].as_str().unwrap())
+        }));
+    }
+
+    /// The output of `route.detailed` on a routed design, as `--print-output` shows it.
+    const DETAILED_OUT: &str = r#"{"nets": 9, "windows": 4, "colours": 3, "pieces": 20,
+        "searches": 25, "crossings": 2, "max_nodes": 100, "max_states": 120, "wires": 40,
+        "vias": 31, "wire_dbu": 123456, "extended": 1, "opens": 2, "pins_without_access": 1,
+        "violations": 7, "rules": [
+          {"code": "DRC0001", "rule": "short", "count": 5, "layers": {"met1": 5}},
+          {"code": "DRC0002", "rule": "spacing", "count": 2, "layers": {"met2": 2}}]}"#;
+
+    #[test]
+    fn the_detailed_route_row_is_read_from_the_output_and_the_step() {
+        let r = detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap();
+        assert_eq!(r.violations, 7);
+        assert_eq!(r.violations_by_rule.get("short"), Some(&5));
+        assert_eq!(r.violations_by_rule.get("spacing"), Some(&2));
+        assert_eq!(r.wire_dbu, 123_456);
+        assert_eq!(r.vias, 31);
+        assert_eq!(r.opens, 2);
+        assert_eq!(r.pins_without_access, 1);
+        assert_eq!((r.wall_s, r.cpu_s, r.max_rss_mib), (4.5, 20.0, 310));
+        // A report without a figure is an error: the row would not be the router's.
+        let e = detailed_row(&DETAILED_OUT.replace("\"opens\": 2,", ""), 1.0, 1.0, 1).unwrap_err();
         assert!(
-            plain
-                .iter()
-                .all(|s| !["groute", "guides"].contains(&s["path"].as_str().unwrap()))
+            format!("{e:#}").contains("route.detailed has no `opens`"),
+            "{e:#}"
         );
     }
 
@@ -3367,6 +3543,7 @@ mod tests {
             exit_code: Some(i32::from(status != Status::Ok)),
             signal: None,
             first_error: None,
+            loadavg: None,
         }
     }
 
@@ -3412,6 +3589,7 @@ mod tests {
                 clock_period_ps: Some(8000),
                 period_source: Some("v0: test".into()),
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
+                detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),
                 runs: vec![
                     ThreadRun {
                         threads: 1,
@@ -3608,6 +3786,7 @@ mod tests {
             outputs: BTreeMap::new(),
             cts: None,
             route: None,
+            detailed: None,
             last_ok: None,
         }
     }

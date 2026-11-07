@@ -334,6 +334,17 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
     map_periods(sdc, |_| period)
 }
 
+/// Every clock period of a constraint text, in file order and in the units of the text; the
+/// forms and the errors are those of [`with_period`].
+pub(crate) fn periods(sdc: &str) -> Result<Vec<f64>> {
+    let found = std::cell::RefCell::new(Vec::new());
+    map_periods(sdc, |p| {
+        found.borrow_mut().push(p);
+        p
+    })?;
+    Ok(found.into_inner())
+}
+
 /// The constraint text with every clock period replaced by `f(period)`; the forms and the
 /// errors are those of [`with_period`].
 fn map_periods(sdc: &str, f: impl Fn(f64) -> f64) -> Result<String> {

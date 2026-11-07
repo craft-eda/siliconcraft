@@ -310,6 +310,38 @@ pub enum Suite {
         #[arg(long)]
         no_opensta: bool,
     },
+    /// Our whole flow against OpenROAD-flow-scripts, side by side, each from the same RTL and
+    /// constraints at the same clock period and on the same kit: synthesis, placement, clock
+    /// tree, global and detailed route and final timing, with the cost of each stage. Every row
+    /// states how far it is like for like, a step a tool does not have is shown as absent.
+    /// Writes one record. Needs `nix develop .#ref`.
+    FlowCompare {
+        /// The corpus variant, `ibex.minimal`.
+        #[arg(long, value_name = "ID")]
+        variant: String,
+        /// The technology kit of both flows.
+        #[arg(long, value_enum)]
+        kit: crate::pulp::kit::Kit,
+        /// `run.threads` of `sc` and `NUM_CORES` of ORFS.
+        #[arg(long, value_name = "N")]
+        threads: u32,
+        /// Wall time limit of each ORFS stage, in seconds. Default 7200.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of each ORFS stage, in GiB. Default 32.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+        /// CPU limit of our whole flow, in seconds. Default 20000.
+        #[arg(long, value_name = "SECONDS")]
+        cpu_limit: Option<u64>,
+        /// Run ORFS again even if a kept run has the same tools, configuration and constraints.
+        #[arg(long)]
+        fresh: bool,
+        /// Write the record to `bench/results/flow-compare/` (a tree without changes and a HEAD
+        /// reachable from `origin/main`); else to `target/bench/flow-compare/`.
+        #[arg(long)]
+        record: bool,
+    },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
     /// kind, the time of both and our parallel efficiency with adaptive and uniform windows.
@@ -994,6 +1026,31 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     layer_adjustment: *layer_adjustment,
                     macros: macros.clone(),
                     openroad_iterations: *openroad_iterations,
+                },
+            )
+            .map(|_| ());
+        }
+        Suite::FlowCompare {
+            variant,
+            kit,
+            threads,
+            timeout,
+            mem_cap_gib,
+            cpu_limit,
+            fresh,
+            record,
+        } => {
+            return crate::flow_compare::run(
+                root,
+                &crate::flow_compare::Options {
+                    variant: variant.clone(),
+                    kit: *kit,
+                    threads: *threads,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                    cpu_limit_s: *cpu_limit,
+                    fresh: *fresh,
+                    record: *record,
                 },
             )
             .map(|_| ());

@@ -125,27 +125,28 @@ type Pt = (i32, i32);
 
 /// What one net of a `NETS` section holds, as sets.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct NetRouting {
+pub(crate) struct NetRouting {
     /// `(instance or PIN, pin)`.
     conns: BTreeSet<(String, String)>,
     /// `(layer, from, to, extension at from, extension at to)` with the ends ordered.
     wires: BTreeSet<(String, Pt, Pt, Option<i32>, Option<i32>)>,
     /// `(via, point, orientation)`.
-    vias: BTreeSet<(String, Pt, String)>,
+    pub(crate) vias: BTreeSet<(String, Pt, String)>,
     /// `(layer, low corner, high corner)` of a `RECT` patch.
     rects: BTreeSet<(String, Pt, Pt)>,
 }
 
 /// The nets of a `NETS` section by name.
-type Routing = BTreeMap<String, NetRouting>;
+pub(crate) type Routing = BTreeMap<String, NetRouting>;
 
 const ORIENTS: [&str; 8] = ["N", "S", "W", "E", "FN", "FS", "FW", "FE"];
 
 /// The `NETS` section of `text`, read by a small parser of its own that knows only what
 /// `OpenROAD` and the writer emit: `( inst pin )`, `+ USE`, `+ ROUTED`, `NEW`,
-/// `( x y [ext] )` with `*`, via names with an optional orientation, and `RECT`. A path point
+/// `( x y [ext] )` with `*`, via names with an optional orientation, `RECT`, `TAPER` and
+/// `TAPERRULE`, and the net attributes `+ NONDEFAULTRULE`, `+ SOURCE` and `+ WEIGHT`. A path point
 /// that equals the one before it is a via position, not a wire.
-fn parse_nets(text: &str) -> Result<Routing> {
+pub(crate) fn parse_nets(text: &str) -> Result<Routing> {
     let toks: Vec<&str> = text.split_whitespace().collect();
     let Some(start) = toks
         .windows(2)
@@ -164,7 +165,7 @@ fn parse_nets(text: &str) -> Result<Routing> {
         while toks[i] != ";" {
             match toks[i] {
                 "+" => match toks[i + 1] {
-                    "USE" => i += 3,
+                    "USE" | "NONDEFAULTRULE" | "SOURCE" | "WEIGHT" => i += 3,
                     "ROUTED" | "FIXED" | "COVER" | "NOSHIELD" => {
                         layer = Some(toks[i + 2]);
                         cur = None;
@@ -177,6 +178,9 @@ fn parse_nets(text: &str) -> Result<Routing> {
                     cur = None;
                     i += 2;
                 }
+                // The width rule of the wire that follows: the default, or a named one.
+                "TAPER" => i += 1,
+                "TAPERRULE" => i += 2,
                 "(" => {
                     let close = (i..toks.len())
                         .find(|&k| toks[k] == ")")
@@ -675,7 +679,7 @@ fn read_script(hd: &Path, def_in: &Path, def_out: &Path) -> String {
 
 /// The wire length per layer of the `GRT-0279` table of `report_wire_length`, as printed
 /// (`260.54` for `260.54um`).
-fn layer_lengths(log: &str) -> Result<BTreeMap<String, String>> {
+pub(crate) fn layer_lengths(log: &str) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let mut in_table = false;
     for l in log.lines() {
@@ -905,6 +909,22 @@ mod tests {
         assert!(r.segs > 100 && r.vias > 100, "{r:?}");
         assert!(r.via_defs == 3 && r.gcell_lines == 2, "{r:?}");
         assert_eq!(parse_nets(FIXTURE).unwrap().len(), 36);
+    }
+
+    #[test]
+    fn parser_steps_over_the_attributes_of_a_net_with_a_nondefault_rule() {
+        let text = "NETS 1 ;\n- clk ( a CLK ) + NONDEFAULTRULE CTS_NDR + USE CLOCK + WEIGHT 2 \
+                    + ROUTED met1 ( 0 0 ) ( 10 0 ) via1 ;\nEND NETS\n";
+        let n = parse_nets(text).unwrap();
+        assert_eq!(n["clk"].wires.len(), 1);
+        assert_eq!(n["clk"].vias.len(), 1);
+        let text = "NETS 1 ;\n- clk ( a CLK ) + NONDEFAULTRULE R + ROUTED M4 TAPER ( 0 0 ) ( 10 0 ) \
+                    NEW M5 TAPERRULE T ( 10 0 ) ( 10 9 ) via1 ;\nEND NETS\n";
+        let n = parse_nets(text).unwrap();
+        assert_eq!(n["clk"].wires.len(), 2, "{:?}", n["clk"]);
+        assert_eq!(n["clk"].vias.len(), 1);
+        let e = parse_nets("NETS 1 ;\n- x + NOSUCH y ;\nEND NETS\n").unwrap_err();
+        assert!(e.to_string().contains("unexpected `+ NOSUCH`"), "{e}");
     }
 
     #[test]

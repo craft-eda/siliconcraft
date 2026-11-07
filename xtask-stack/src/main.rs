@@ -17,6 +17,7 @@ mod def_roundtrip;
 mod docs;
 mod drc_compare;
 mod equiv;
+mod flow_compare;
 mod frontend;
 mod fuzz;
 mod fuzz_synth;

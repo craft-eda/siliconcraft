@@ -150,6 +150,8 @@
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
+          # The pinned workers: `cargo xtask bench flow-compare` runs our flow from RTL too.
+          SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
         # The default shell plus the pinned workers (slang and abc): `SC_WORKERS` is the manifest. The
         # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS`, `SC_COMMON_CELLS` and the PULP suite

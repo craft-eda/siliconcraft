@@ -388,6 +388,9 @@ pub(crate) struct StepRow {
     pub signal: Option<i32>,
     /// The first error line of the step's output, when it did not end well.
     pub first_error: Option<String>,
+    /// The load average before the step, when the harness read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadavg: Option<String>,
 }
 
 /// One variant through the flow.
@@ -862,6 +865,7 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
         exit_code: None,
         signal: None,
         first_error: Some(why.clone()),
+        loadavg: None,
     };
     (row, (step.to_owned(), status, Some(why), None))
 }
@@ -990,6 +994,7 @@ fn run_steps(
             exit_code: got.exit_code,
             signal: got.signal,
             first_error: first_error.clone(),
+            loadavg: None,
         });
         println!(
             "{}: {step} {} {:.1} s wall {:.1} s CPU {} MiB {}",
@@ -1461,6 +1466,7 @@ fn run_timing(
             exit_code: got.exit_code,
             signal: got.signal,
             first_error: why.clone(),
+            loadavg: None,
         });
     }
     result.steps = outcomes(&rows, &codes);
@@ -1978,6 +1984,7 @@ mod tests {
             exit_code: Some(i32::from(status != Status::Ok)),
             signal: None,
             first_error: None,
+            loadavg: None,
         }
     }
 
