@@ -1,7 +1,4 @@
-//! 3D maze routing of one net inside a box: A* (P. E. Hart, N. J. Nilsson, B. Raphael, "A
-//! Formal Basis for the Heuristic Determination of Minimum Cost Paths", IEEE TSSC 1968, doi
-//! 10.1109/TSSC.1968.300136) over integer costs with a bucket queue (R. B. Dial, "Algorithm
-//! 360: Shortest-Path Forest with Topological Ordering", CACM 1969, doi 10.1145/363269.363610).
+//! 3D maze routing of one net inside a box, on the search of [`crate::search`].
 //!
 //! **Graph.** The nodes are the `GCell`s of the box on every routing layer; no graph is built,
 //! the neighbours of a node come from its index. A wire step goes from the centre of a `GCell`
@@ -40,22 +37,22 @@
 //! pops the last pushed node of a bucket first. The route is a pure function of the net, the
 //! box and the costs.
 //!
-//! **Memory.** Per node of the box 24 bytes (cost, parent, two epochs, tree mark) plus 8 per
-//! `GCell` of the box for the pin marks, kept per task and reused by epoch counters, never
-//! cleared; the ring of the queue (at most 4096 buckets, a reset clears only the buckets it
-//! used) and the queue entries of the search.
+//! **Memory.** Per node of the box 24 bytes (20 in the search, tree mark) plus 8 per `GCell` of the
+//! box for the pin marks, kept per task and reused by epoch counters, never cleared; the ring of
+//! the queue (at most 4096 buckets, a reset clears only the buckets it used) and the queue entries
+//! of the search.
 
 #![allow(
     clippy::many_single_char_names,
     reason = "the notation of the search: nodes, layers, costs and the work"
 )]
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::cell::Cell;
 
 use crate::cost::{CostModel, UNIT};
 use crate::grid::{GIdx, Leg, RouteGrid};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, push_splits, union_runs};
+use crate::search::{RING_MAX, SearchGraph, SearchWork};
 
 /// A via of a route between routing layers: from `layer` to `layer + 1` in `GCell` `(x, y)`.
 /// 6 bytes.
@@ -136,9 +133,6 @@ pub struct MazeUnits {
 
 /// The aim of the shift: an empty `GCell` step costs about this much.
 const STEP_UNITS: u64 = 16;
-
-/// The most buckets of the queue's ring.
-const RING_MAX: u64 = 1 << 12;
 
 /// The pins of a net up to which each search aims at the unconnected pin nearest to the pin
 /// connected last; above it, at the first unconnected pin in column, row order (the cost of the
@@ -266,114 +260,29 @@ pub struct MazeStats {
     pub saturated: u64,
 }
 
-/// The bucket queue: a ring of `ring` buckets over the keys `cur .. cur + ring`, and a heap
-/// for the keys beyond it (the start nodes of a search, which may lie far apart).
-#[derive(Debug, Default)]
-struct Dial {
-    ring: Vec<Vec<u32>>,
-    cur: u64,
-    len: usize,
-    far: BinaryHeap<Reverse<(u64, u32)>>,
-    /// The buckets that got an entry since the last reset, so a reset clears only them.
-    touched: Vec<usize>,
-}
-
-impl Dial {
-    fn reset(&mut self, size: usize) {
-        if self.ring.len() == size {
-            for &s in &self.touched {
-                self.ring[s].clear();
-            }
-        } else {
-            self.ring = (0..size).map(|_| Vec::new()).collect();
-        }
-        self.touched.clear();
-        self.len = 0;
-        self.cur = 0;
-        self.far.clear();
-    }
-
-    fn put(&mut self, s: usize, v: u32) {
-        if self.ring[s].is_empty() {
-            self.touched.push(s);
-        }
-        self.ring[s].push(v);
-        self.len += 1;
-    }
-
-    fn slot(&self, f: u64) -> usize {
-        // The ring size is a power of two.
-        usize::try_from(f % self.ring.len() as u64).unwrap_or(0)
-    }
-
-    /// A key at or above the current one.
-    fn push(&mut self, f: u64, v: u32) {
-        let f = f.max(self.cur);
-        if self.len > 0 && f - self.cur < self.ring.len() as u64 {
-            let s = self.slot(f);
-            self.put(s, v);
-        } else {
-            self.far.push(Reverse((f, v)));
-        }
-    }
-
-    fn pop(&mut self) -> Option<(u64, u32)> {
-        loop {
-            if self.len == 0 {
-                let Reverse((f, _)) = *self.far.peek()?;
-                self.cur = f;
-            }
-            let end = self.cur + self.ring.len() as u64;
-            while let Some(&Reverse((f, v))) = self.far.peek() {
-                if f >= end {
-                    break;
-                }
-                self.far.pop();
-                let s = self.slot(f);
-                self.put(s, v);
-            }
-            let s = self.slot(self.cur);
-            if let Some(v) = self.ring[s].pop() {
-                self.len -= 1;
-                return Some((self.cur, v));
-            }
-            self.cur += 1;
-        }
-    }
-}
-
-/// No parent: a start node.
+/// The end of a path in the list of paths.
 const NONE: u32 = u32::MAX;
-/// The flag of a queue entry that ends the search at its node.
-const STOP: u32 = 1 << 31;
 
 /// The working memory of [`route_net`], kept per thread: see the module docs for its size.
 #[derive(Debug, Default)]
 pub struct MazeWork {
-    g: Vec<u64>,
-    parent: Vec<u32>,
-    seen: Vec<u32>,
-    closed: Vec<u32>,
+    search: SearchWork,
     tree: Vec<u32>,
     /// Per `GCell` of the box: the epoch at which it is an unconnected pin, and its pin.
     target: Vec<u32>,
     pin: Vec<u32>,
     epoch: u32,
     net: u32,
-    queue: Dial,
     nodes: Vec<u32>,
     path: Vec<u32>,
     pins: Vec<(GIdx, GIdx)>,
     done: Vec<bool>,
+    sources: Vec<(u32, u64)>,
 }
 
 impl MazeWork {
     fn grow(&mut self, n: usize, cells: usize) {
-        if self.g.len() < n {
-            self.g.resize(n, 0);
-            self.parent.resize(n, NONE);
-            self.seen.resize(n, 0);
-            self.closed.resize(n, 0);
+        if self.tree.len() < n {
             self.tree.resize(n, 0);
         }
         if self.target.len() < cells {
@@ -384,8 +293,6 @@ impl MazeWork {
 
     fn next_epoch(&mut self) -> u32 {
         if self.epoch == u32::MAX {
-            self.seen.iter_mut().for_each(|x| *x = 0);
-            self.closed.iter_mut().for_each(|x| *x = 0);
             self.target.iter_mut().for_each(|x| *x = 0);
             self.epoch = 0;
         }
@@ -400,6 +307,123 @@ impl MazeWork {
         }
         self.net += 1;
         self.net
+    }
+}
+
+/// The nodes of a box as a graph of one search: `layer * cells + row * columns + column`.
+struct BoxGraph<'a> {
+    ctx: &'a DpCtx<'a>,
+    units: &'a MazeUnits,
+    origin: (usize, usize),
+    /// Columns, rows, `GCell`s of the box.
+    size: (usize, usize, usize),
+    layers: usize,
+    /// The area of this search in columns and rows of the box: low x, low y, high x, high y.
+    lim: (usize, usize, usize, usize),
+    aim: MazeBox,
+    /// Per `GCell` of the box the epoch at which it is an unconnected pin.
+    target: &'a [u32],
+    epoch: u32,
+    /// Wire steps whose multiplier was held at the cost model's largest.
+    saturated: Cell<u64>,
+}
+
+impl BoxGraph<'_> {
+    #[inline]
+    fn cell_of(&self, v: usize) -> (usize, usize, usize) {
+        let (bw, _, cells) = self.size;
+        (v % cells % bw, v % cells / bw, v / cells)
+    }
+
+    #[inline]
+    fn unit(&self, l: usize, t: usize) -> u64 {
+        let u = self.ctx.unit(l, t);
+        if u >= self.units.max_unit {
+            self.saturated.set(self.saturated.get() + 1);
+        }
+        u64::from(u)
+    }
+}
+
+/// The cost of the via stack from the pin layer up to layer `l`.
+#[inline]
+fn stack_cost(ctx: &DpCtx<'_>, units: &MazeUnits, l: usize) -> u64 {
+    let d = i64::try_from(l).unwrap_or(i64::MAX) - i64::from(ctx.pin_layer);
+    d.max(0).unsigned_abs() * units.via
+}
+
+impl SearchGraph for BoxGraph<'_> {
+    fn nodes(&self) -> usize {
+        self.size.2 * self.layers
+    }
+
+    fn ring(&self) -> usize {
+        self.units.ring
+    }
+
+    #[inline]
+    fn heuristic(&self, v: u32) -> u64 {
+        let (x, y, _) = self.cell_of(v as usize);
+        self.units.h(self.origin.0 + x, self.origin.1 + y, self.aim)
+    }
+
+    #[inline]
+    fn stop(&self, v: u32) -> Option<u64> {
+        let (x, y, l) = self.cell_of(v as usize);
+        (self.target[y * self.size.0 + x] == self.epoch)
+            .then(|| stack_cost(self.ctx, self.units, l))
+    }
+
+    #[inline]
+    fn edges(&self, v: u32, mut f: impl FnMut(u32, u64)) {
+        let e = v as usize;
+        let (x, y, l) = self.cell_of(e);
+        let (bw, _, cells) = self.size;
+        let (x0, y0) = self.origin;
+        let units = self.units;
+        let grid = self.ctx.grid;
+        let tg = grid.tiles();
+        let tile = |x: usize, y: usize| tg.index(x0 + x, y0 + y);
+        let lim = self.lim;
+        // Wire steps along the layer's direction.
+        let hz = grid.horizontal(l);
+        let (a, pos, min, max) = if hz {
+            (0, x, lim.0, lim.2)
+        } else {
+            (1, y, lim.1, lim.3)
+        };
+        let here = if hz { x0 + x } else { y0 + y };
+        let t0 = tile(x, y);
+        for up in [false, true] {
+            if (!up && pos <= min) || (up && pos >= max) {
+                continue;
+            }
+            let (nx, ny) = match (hz, up) {
+                (true, false) => (x - 1, y),
+                (true, true) => (x + 1, y),
+                (false, false) => (x, y - 1),
+                (false, true) => (x, y + 1),
+            };
+            let there = if up { here + 1 } else { here - 1 };
+            let (da, db) = if up {
+                (units.above[a][here], units.below[a][there])
+            } else {
+                (units.below[a][here], units.above[a][there])
+            };
+            let t1 = tile(nx, ny);
+            let c = (da.max(0).unsigned_abs() * self.unit(l, t0)
+                + db.max(0).unsigned_abs() * self.unit(l, t1))
+                >> units.shift;
+            let u = l * cells + ny * bw + nx;
+            f(u32::try_from(u).unwrap_or(0), c);
+        }
+        // Vias.
+        if l + 1 < self.layers {
+            f(u32::try_from(e + cells).unwrap_or(0), units.via);
+        }
+        if l > 0 {
+            f(u32::try_from(e - cells).unwrap_or(0), units.via);
+        }
     }
 }
 
@@ -455,19 +479,8 @@ pub fn route_net(
     w.path.clear();
     let (x0, y0) = (usize::from(bx.lo.0), usize::from(bx.lo.1));
     let cell_of = |v: usize| (v % cells % bw, v % cells / bw, v / cells);
-    let tg = grid.tiles();
-    let tile = |x: usize, y: usize| tg.index(x0 + x, y0 + y);
-    let stack = |l: usize| {
-        let d = i64::try_from(l).unwrap_or(i64::MAX) - i64::from(ctx.pin_layer);
-        d.max(0).unsigned_abs() * units.via
-    };
-    let unit = |l: usize, t: usize, stats: &mut MazeStats| {
-        let u = ctx.unit(l, t);
-        if u >= units.max_unit {
-            stats.saturated += 1;
-        }
-        u64::from(u)
-    };
+    let stack = |l: usize| stack_cost(ctx, units, l);
+    let pops_before = w.search.pops;
     let mut first = true;
     // The pin connected last; the next search aims at the unconnected pin nearest to it.
     let mut last = root;
@@ -497,10 +510,10 @@ pub fn route_net(
             break;
         };
         let tbox = MazeBox { lo: aim, hi: aim };
-        w.queue.reset(units.ring);
         let h = |x: usize, y: usize| units.h(x0 + x, y0 + y, tbox);
         // The area of this search, in columns and rows of the box.
         let (ax, ay) = (usize::from(aim.0) - x0, usize::from(aim.1) - y0);
+        w.sources.clear();
         let mut lim = (ax, ay, ax, ay);
         let mut hold = |x: usize, y: usize| {
             lim = (lim.0.min(x), lim.1.min(y), lim.2.max(x), lim.3.max(y));
@@ -510,11 +523,7 @@ pub fn route_net(
             hold(x, y);
             for l in 0..nl {
                 let v = l * cells + y * bw + x;
-                w.g[v] = stack(l);
-                w.parent[v] = NONE;
-                w.seen[v] = epoch;
-                w.queue
-                    .push(w.g[v] + h(x, y), u32::try_from(v).unwrap_or(0));
+                w.sources.push((u32::try_from(v).unwrap_or(0), stack(l)));
             }
         } else {
             // The tree nodes near the aim start the search: those within `reach` of the
@@ -536,10 +545,7 @@ pub fn route_net(
                     continue;
                 }
                 hold(x, y);
-                w.g[vu] = 0;
-                w.parent[vu] = NONE;
-                w.seen[vu] = epoch;
-                w.queue.push(hv, v);
+                w.sources.push((v, 0));
             }
         }
         first = false;
@@ -549,81 +555,25 @@ pub fn route_net(
             lim.2.saturating_add(margin).min(bw - 1),
             lim.3.saturating_add(margin).min(bh - 1),
         );
-        let mut found = None;
-        while let Some((_, e)) = w.queue.pop() {
-            if e & STOP != 0 {
-                found = Some((e & !STOP) as usize);
-                break;
-            }
-            let v = e as usize;
-            if w.closed[v] == epoch {
-                continue;
-            }
-            w.closed[v] = epoch;
-            stats.pops += 1;
-            let g = w.g[v];
-            let (x, y, l) = cell_of(v);
-            if w.target[y * bw + x] == epoch {
-                w.queue.push(g + stack(l), e | STOP);
-            }
-            let relax = |w: &mut MazeWork, u: usize, ng: u64, hu: u64| {
-                if w.closed[u] == epoch {
-                    return;
-                }
-                let fresh = w.seen[u] != epoch || ng < w.g[u];
-                if fresh || (ng == w.g[u] && e < w.parent[u]) {
-                    w.seen[u] = epoch;
-                    w.g[u] = ng;
-                    w.parent[u] = e;
-                    if fresh {
-                        w.queue.push(ng + hu, u32::try_from(u).unwrap_or(0));
-                    }
-                }
-            };
-            // Wire steps along the layer's direction.
-            let hz = grid.horizontal(l);
-            let (a, pos, min, max) = if hz {
-                (0, x, lim.0, lim.2)
-            } else {
-                (1, y, lim.1, lim.3)
-            };
-            let here = if hz { x0 + x } else { y0 + y };
-            let t0 = tile(x, y);
-            for up in [false, true] {
-                if (!up && pos <= min) || (up && pos >= max) {
-                    continue;
-                }
-                let (nx, ny) = match (hz, up) {
-                    (true, false) => (x - 1, y),
-                    (true, true) => (x + 1, y),
-                    (false, false) => (x, y - 1),
-                    (false, true) => (x, y + 1),
-                };
-                let there = if up { here + 1 } else { here - 1 };
-                let (da, db) = if up {
-                    (units.above[a][here], units.below[a][there])
-                } else {
-                    (units.below[a][here], units.above[a][there])
-                };
-                let t1 = tile(nx, ny);
-                let c = (da.max(0).unsigned_abs() * unit(l, t0, &mut stats)
-                    + db.max(0).unsigned_abs() * unit(l, t1, &mut stats))
-                    >> units.shift;
-                let u = l * cells + ny * bw + nx;
-                relax(w, u, g + c, h(nx, ny));
-            }
-            // Vias.
-            if l + 1 < nl {
-                relax(w, v + cells, g + units.via, h(x, y));
-            }
-            if l > 0 {
-                relax(w, v - cells, g + units.via, h(x, y));
-            }
-        }
-        let Some(t) = found else {
+        let graph = BoxGraph {
+            ctx,
+            units,
+            origin: (x0, y0),
+            size: (bw, bh, cells),
+            layers: nl,
+            lim,
+            aim: tbox,
+            target: &w.target,
+            epoch,
+            saturated: Cell::new(0),
+        };
+        let found = w.search.run(&graph, w.sources.iter().copied());
+        stats.saturated += graph.saturated.get();
+        let Some(found) = found else {
             // Unreachable: every node of the box connects to every other.
             break;
         };
+        let t = found.node as usize;
         // The path back to the tree; it joins the tree and connects the pins it crosses.
         let mut v = t;
         loop {
@@ -640,14 +590,14 @@ pub fn route_net(
                 }
                 w.done[k] = true;
             }
-            let p = w.parent[v];
-            if p == NONE {
+            let Some(p) = w.search.parent(u32::try_from(v).unwrap_or(0)) else {
                 break;
-            }
+            };
             v = p as usize;
         }
         w.path.push(NONE);
     }
+    stats.pops = w.search.pops - pops_before;
     // The steps of the paths into runs and vias.
     let gidx = |v: usize| GIdx::try_from(v).unwrap_or(GIdx::MAX);
     for k in 1..w.path.len() {
