@@ -293,22 +293,44 @@ pub struct TreeOut {
     pub latency: Vec<TreeLatency>,
 }
 
-/// The Steiner wire of the nets of `t` and the area of its repeaters.
+/// The nodes of one unit of the parallel passes of the report over the trees.
+const UNIT_NODES: u32 = 1024;
+
+/// The units of work of the passes over the nodes of the trees: `(tree, first node, end)`,
+/// at most [`UNIT_NODES`] nodes each and never across a tree, in tree and node order. A node
+/// is a pin of one net, so the cost of a unit follows its node count whatever the size of the
+/// tree: a large tree is many units and the threads share it.
+fn node_units(rec: &ClockTreeRecord) -> Vec<(u32, u32, u32)> {
+    let mut out = Vec::new();
+    for (k, t) in (0_u32..).zip(rec.trees()) {
+        let mut lo = 0;
+        while lo < t.len() {
+            let hi = t.len().min(lo.saturating_add(UNIT_NODES));
+            out.push((k, lo, hi));
+            lo = hi;
+        }
+    }
+    out
+}
+
+/// The Steiner wire of the nets driven by the nodes `nodes` of `t` and the areas of the
+/// repeaters among them, in node order.
 fn tree_extra(
     d: &sc_db::Design,
     t: &sc_ctree::Tree,
+    nodes: std::ops::Range<u32>,
     knobs: &sc_steiner::SteinerKnobs,
     lut: &sc_steiner::Lut,
-) -> (i64, f64) {
+) -> (i64, Vec<f64>) {
     let mut wire = 0;
-    let mut area = 0.0;
-    for i in 0..t.len() {
+    let mut area = Vec::new();
+    for i in nodes {
         let role = t.role(i);
         if role.is_repeater()
             && let sc_ctree::Obj::Pin(p) = t.obj(i)
             && let Some((m, _, _)) = build::master_pin(d, p)
         {
-            area += m.area_um2.unwrap_or(0.0);
+            area.push(m.area_um2.unwrap_or(0.0));
         }
         if !role.drives() {
             continue;
@@ -330,6 +352,34 @@ fn tree_extra(
     (wire, area)
 }
 
+/// The Steiner wire and the repeater area of each tree of `rec`, in tree order. The units are
+/// those of [`node_units`]; the areas of a tree are summed in node order, so the sum does not
+/// depend on the units or the threads. Memory: the areas of the repeaters.
+///
+/// # Errors
+/// The error of the parallel map.
+fn trees_extra(
+    d: &sc_db::Design,
+    rec: &ClockTreeRecord,
+    knobs: &sc_steiner::SteinerKnobs,
+    lut: &sc_steiner::Lut,
+) -> Result<Vec<(i64, f64)>, Diagnostic> {
+    let trees = rec.trees();
+    let units = node_units(rec);
+    let parts = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
+        Ok(tree_extra(d, &trees[k as usize], lo..hi, knobs, lut))
+    })?;
+    let mut out = vec![(0_i64, 0.0_f64); trees.len()];
+    for (&(k, _, _), (wire, area)) in units.iter().zip(parts) {
+        let o = &mut out[k as usize];
+        o.0 += wire;
+        for a in area {
+            o.1 += a;
+        }
+    }
+    Ok(out)
+}
+
 /// The latency of one clock over the sinks of one tree.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TreeLatency {
@@ -349,14 +399,20 @@ pub struct TreeLatency {
 /// The latency of the clocks of each tree of `rec` over its sinks, by the timer of the
 /// committed design; `None` when the design has no constraints (note `CTR0303`) or the timer
 /// cannot be built or updated (note `CTR0305`).
-fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLatency>>> {
+///
+/// # Errors
+/// The error of the parallel map over the trees.
+fn tree_latency(
+    ctx: &mut Ctx,
+    rec: &ClockTreeRecord,
+) -> Result<Option<Vec<Vec<TreeLatency>>>, Diagnostic> {
     let snap = ctx.db.snapshot();
     if snap.design.constraints.cmds.is_empty() {
         ctx.env.emit(Diagnostic::new(
             sc_ctree::codes::NO_LATENCY,
             "the report gives no latency or skew: the design has no constraints",
         ));
-        return None;
+        return Ok(None);
     }
     let mut t = match crate::timing::timer(ctx) {
         Ok(t) => t,
@@ -369,7 +425,7 @@ fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLate
                     e.message
                 ),
             ));
-            return None;
+            return Ok(None);
         }
     };
     let sinks = match t.clock_latency(&ctx.env.job) {
@@ -383,46 +439,110 @@ fn tree_latency(ctx: &mut Ctx, rec: &ClockTreeRecord) -> Option<Vec<Vec<TreeLate
                     e.message
                 ),
             ));
-            return None;
+            return Ok(None);
         }
     };
-    let d = &snap.design;
-    let mut out = Vec::with_capacity(rec.trees().len());
-    for tree in rec.trees() {
-        let mut pins: Vec<sc_timing::VertexId> = (0..tree.len())
+    tree_latencies(&t, &sinks, rec).map(Some)
+}
+
+/// The vertex of record object `obj`: a pin of a cell or a port of the top module, by its ID.
+fn obj_vertex(t: &sc_timing::Timer, obj: sc_ctree::Obj) -> Option<sc_timing::VertexId> {
+    match obj {
+        sc_ctree::Obj::Pin(p) => t.pin_vertex(p),
+        sc_ctree::Obj::Port(p) => t.port_vertex(p).map(sc_timing::VertexId),
+        sc_ctree::Obj::Point => None,
+    }
+}
+
+/// The latency of each clock of each tree of `rec` over the register sinks of the tree, from
+/// `sinks` (sorted by vertex, as `Timer::clock_latency` gives them), in tree order.
+///
+/// The work is split by cost, never by tree: the sink pins of all trees are found in the units
+/// of [`node_units`], sorted by (tree, vertex) in parallel, matched with `sinks` in units of
+/// [`UNIT_NODES`] pins (a binary search each), and the global skew of a tree and clock is a
+/// fixed-tree reduction over its sinks. What stays serial is the loop over the trees and their
+/// clocks, a few steps each. Memory: the sink pins and the matched sinks of all trees, at most
+/// the nodes of the record and the entries of `sinks`.
+///
+/// # Errors
+/// The error of the parallel map.
+fn tree_latencies(
+    t: &sc_timing::Timer,
+    sinks: &[sc_timing::skew::SinkLatency],
+    rec: &ClockTreeRecord,
+) -> Result<Vec<Vec<TreeLatency>>, Diagnostic> {
+    use sc_timing::skew::{SinkKind, SinkLatency};
+    let trees = rec.trees();
+    let units = node_units(rec);
+    let found = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
+        let tree = &trees[k as usize];
+        Ok((lo..hi)
             .filter(|&i| tree.role(i) == sc_ctree::record::Role::Sink)
-            .filter_map(|i| t.vertex(&sc_ctree::netlist::obj_name(d, tree.obj(i))))
-            .collect();
-        pins.sort_unstable();
+            .filter_map(|i| obj_vertex(t, tree.obj(i)).map(|v| (k, v)))
+            .collect::<Vec<_>>())
+    })?;
+    let mut pins: Vec<(u32, sc_timing::VertexId)> = found.concat();
+    sc_kernel::sort_by_key(&mut pins, |&p| p);
+    pins.dedup();
+    // The register sinks at each pin, as (tree, index in `sinks`): sorted by tree, and within
+    // a tree in the order of `sinks`, which is by vertex.
+    let starts: Vec<usize> = (0..pins.len()).step_by(UNIT_NODES as usize).collect();
+    let matched = sc_kernel::try_map(&starts, |_, &lo| {
+        let hi = pins.len().min(lo + UNIT_NODES as usize);
+        let mut out = Vec::new();
+        for &(k, v) in &pins[lo..hi] {
+            let a = sinks.partition_point(|s| s.pin < v);
+            let b = sinks.partition_point(|s| s.pin <= v);
+            out.extend(
+                (a..b)
+                    .filter(|&i| sinks[i].kind == SinkKind::Register)
+                    .map(|i| (k, i)),
+            );
+        }
+        Ok(out)
+    })?;
+    let at: Vec<(u32, usize)> = matched.concat();
+    let mut out = Vec::with_capacity(trees.len());
+    for (k, tree) in (0_u32..).zip(trees) {
+        let range = at.partition_point(|x| x.0 < k)..at.partition_point(|x| x.0 <= k);
         let mut per = Vec::new();
         for name in &tree.meta().clocks {
-            let Ok(c) = crate::timing::clocks::clock_of(&t, name) else {
+            let Ok(c) = crate::timing::clocks::clock_of(t, name) else {
                 continue;
             };
-            let mine: Vec<&sc_timing::skew::SinkLatency> = sinks
-                .iter()
-                .filter(|s| {
-                    s.clock == c
-                        && s.kind == sc_timing::skew::SinkKind::Register
-                        && pins.binary_search(&s.pin).is_ok()
-                })
-                .collect();
+            let starts: Vec<usize> = range.clone().step_by(UNIT_NODES as usize).collect();
+            let mine: Vec<&SinkLatency> = sc_kernel::try_map(&starts, |_, &lo| {
+                let hi = range.end.min(lo + UNIT_NODES as usize);
+                Ok(at[lo..hi]
+                    .iter()
+                    .map(|&(_, i)| &sinks[i])
+                    .filter(|s| s.clock == c)
+                    .collect::<Vec<_>>())
+            })?
+            .concat();
+            let propagated = sc_kernel::tree_reduce(
+                &mine,
+                UNIT_NODES as usize,
+                |chunk| chunk.iter().all(|s| s.propagated),
+                |a, b| a && b,
+            )
+            .unwrap_or(false);
             let g = t.global_skew(&mine);
             per.push(TreeLatency {
                 clock: name.clone(),
-                propagated: !mine.is_empty() && mine.iter().all(|s| s.propagated),
+                propagated,
                 sinks: mine.len() as u64,
                 rise: g[0]
                     .as_ref()
-                    .map(|x| crate::timing::clocks::global_out(&t, x)),
+                    .map(|x| crate::timing::clocks::global_out(t, x)),
                 fall: g[1]
                     .as_ref()
-                    .map(|x| crate::timing::clocks::global_out(&t, x)),
+                    .map(|x| crate::timing::clocks::global_out(t, x)),
             });
         }
         out.push(per);
     }
-    Some(out)
+    Ok(out)
 }
 
 /// The output of `cts.report`.
@@ -466,7 +586,7 @@ impl Command<Ctx> for ReportCmd {
             .unwrap_or_default();
         let reps = sc_ctree::report::report(&snap.design, &rec)?;
         ctx.env.job.charge(rec.node_count())?;
-        let mut latency = tree_latency(ctx, &rec)
+        let mut latency = tree_latency(ctx, &rec)?
             .unwrap_or_else(|| reps.iter().map(|_| Vec::new()).collect())
             .into_iter();
         let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);
@@ -482,9 +602,7 @@ impl Command<Ctx> for ReportCmd {
         }
         let lut = sc_steiner::Lut::load()?;
         let sk = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
-        let extra: Vec<(i64, f64)> = sc_kernel::try_map(rec.trees(), |_, t| {
-            Ok(tree_extra(&snap.design, t, &sk, lut))
-        })?;
+        let extra = trees_extra(&snap.design, &rec, &sk, lut)?;
         Ok(ReportOut {
             trees: reps
                 .into_iter()

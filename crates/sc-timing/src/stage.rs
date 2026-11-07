@@ -353,10 +353,13 @@ impl Timer {
         ))
     }
 
-    /// The vertex of top-level port `port`, `None` when it is none of the graph.
-    fn port_vertex(&self, port: PortId) -> Option<u32> {
+    /// The vertex of top-level port `port`, by its ID: one array read. `None` when the source is
+    /// not the netlist source or the port is none of the graph.
+    #[must_use]
+    pub fn port_vertex(&self, port: PortId) -> Option<u32> {
         let nl = self.src.as_netlist()?;
-        self.graph.vertex(SrcPin(nl.pin_base() + port.raw()))
+        self.graph
+            .vertex(SrcPin(nl.pin_base().checked_add(port.raw())?))
     }
 
     /// The estimate of the stage of a driver that is any cell

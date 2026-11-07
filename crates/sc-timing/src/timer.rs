@@ -48,7 +48,7 @@ use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
 use crate::prop::wire::{Parasitics, WireIn, WireModel, any_placed, parasitics};
 use crate::prop::{Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
-use crate::source::{CellModel, PinKind, TimingSource};
+use crate::source::{CellModel, PinKind, SrcPin, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
 use crate::wire::unit_rc::{UnitRc, layer_range, routing_layers};
 use crate::wire::{FallbackLog, require_placed};
@@ -1523,6 +1523,19 @@ impl Timer {
             .iter()
             .position(|&p| p != NO_PIN && names.pin(p) == name)
             .map(|v| VertexId(u32::try_from(v).unwrap_or(NONE)))
+    }
+
+    /// The vertex of database pin `pin` of a leaf cell, by its ID: one array read, where
+    /// [`Timer::vertex`] scans every vertex. `None` when the source is not the netlist source
+    /// or the pin is not a vertex of the graph.
+    #[must_use]
+    pub fn pin_vertex(&self, pin: sc_core::id::PinId) -> Option<VertexId> {
+        let nl = self.src.as_netlist()?;
+        let p = pin.raw();
+        if p >= nl.pin_base() {
+            return None;
+        }
+        self.graph.vertex(SrcPin(p)).map(VertexId)
     }
 
     /// The name of vertex `v`; empty for a spare slot.

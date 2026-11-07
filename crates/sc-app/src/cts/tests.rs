@@ -31,6 +31,16 @@ fn help_data(name: &str) -> String {
 
 /// sky130 loaded, `clock_tree.v` and its constraints read.
 fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+    session_with(
+        reg,
+        dir,
+        &help_data("clock_tree.v"),
+        &help_data("clock_tree.sdc"),
+    )
+}
+
+/// sky130 loaded, the netlist `v` and the constraints `s` read.
+fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
     let hd = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -65,9 +75,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
         json!({"corner": "tt", "sclib": [sclib]}),
     )
     .unwrap();
-    let v = help_data("clock_tree.v");
     run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
-    let s = help_data("clock_tree.sdc");
     run(reg, "io.read_sdc", &mut ctx, json!({"files": [s]})).unwrap();
     let _ = ctx.env.events.take_sorted();
     ctx
@@ -271,5 +279,111 @@ fn the_report_gives_the_latency_of_the_timing_queries() {
         n[0].contains("the timer cannot be built: TIM0404"),
         "{}",
         n[0]
+    );
+}
+
+/// A clock gate splits the clock into two trees. Each tree of `cts.report` has the latencies of
+/// its own register sinks only, equal bit for bit to the smallest and largest latency that
+/// `timing.clock_latency` gives over the whole design for those sinks.
+#[test]
+fn each_tree_reports_the_latency_of_its_own_sinks() {
+    use sc_api::knob::KnobValue;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let v = dir.path().join("gated.v");
+    std::fs::write(
+        &v,
+        "module gated (clk, en, d, q);\n\
+         input clk, en;\n\
+         input [4:0] d;\n\
+         output [4:0] q;\n\
+         wire c0, g, c1;\n\
+         sky130_fd_sc_hd__clkbuf_4 cb0 (.A(clk), .X(c0));\n\
+         sky130_fd_sc_hd__dlclkp_1 cg (.CLK(c0), .GATE(en), .GCLK(g));\n\
+         sky130_fd_sc_hd__clkbuf_4 cb1 (.A(g), .X(c1));\n\
+         sky130_fd_sc_hd__dfxtp_1 f0 (.D(d[0]), .CLK(c0), .Q(q[0]));\n\
+         sky130_fd_sc_hd__dfxtp_1 f1 (.D(d[1]), .CLK(c0), .Q(q[1]));\n\
+         sky130_fd_sc_hd__dfxtp_1 f2 (.D(d[2]), .CLK(c1), .Q(q[2]));\n\
+         sky130_fd_sc_hd__dfxtp_1 f3 (.D(d[3]), .CLK(c1), .Q(q[3]));\n\
+         sky130_fd_sc_hd__dfxtp_1 f4 (.D(d[4]), .CLK(c1), .Q(q[4]));\n\
+         endmodule\n",
+    )
+    .unwrap();
+    let s = dir.path().join("gated.sdc");
+    std::fs::write(
+        &s,
+        "set_units -time ns -capacitance pF\n\
+         create_clock -name clk -period 2 -waveform {0 1} [get_ports clk]\n\
+         set_input_transition 0.1 [all_inputs]\n\
+         set_input_delay 0.2 -clock clk [get_ports {d[*] en}]\n\
+         set_output_delay 0.2 -clock clk [get_ports {q[*]}]\n\
+         set_load 0.01 [all_outputs]\n",
+    )
+    .unwrap();
+    let mut ctx = session_with(
+        &reg,
+        dir.path(),
+        &v.display().to_string(),
+        &s.display().to_string(),
+    );
+    let out = run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    assert_eq!((&out["trees"], &out["gates"]), (&json!(2), &json!(1)));
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        KnobValue::Str("propagated".to_owned()),
+    );
+    let rep = run(&reg, "cts.report", &mut ctx, json!({})).unwrap();
+    let lat = run(&reg, "timing.clock_latency", &mut ctx, json!({})).unwrap();
+    let all = lat["sinks"].as_array().unwrap();
+    let trees = rep["trees"].as_array().unwrap();
+    let mut regs: Vec<Vec<&str>> = Vec::new();
+    for t in trees {
+        let l = &t["latency"][0];
+        assert_eq!(l["propagated"], json!(true), "{t}");
+        // The register sinks under the root of this tree, by the names the latency query gives.
+        let names: &[&str] = if t["parent_gate"].is_null() {
+            &["f0/CLK", "f1/CLK"]
+        } else {
+            &["f2/CLK", "f3/CLK", "f4/CLK"]
+        };
+        let mine: Vec<&Value> = all
+            .iter()
+            .filter(|s| names.contains(&s["pin"].as_str().unwrap()))
+            .collect();
+        assert_eq!(l["sinks"], json!(mine.len()), "{t}");
+        regs.push(mine.iter().map(|s| s["pin"].as_str().unwrap()).collect());
+        for edge in ["rise", "fall"] {
+            let min = mine
+                .iter()
+                .map(|s| s["latency"][edge]["early"].as_f64().unwrap())
+                .fold(f64::INFINITY, f64::min);
+            let max = mine
+                .iter()
+                .map(|s| s["latency"][edge]["late"].as_f64().unwrap())
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert_eq!(
+                l[edge]["min_latency"].as_f64().unwrap().to_bits(),
+                min.to_bits(),
+                "{edge} {t}"
+            );
+            assert_eq!(
+                l[edge]["max_latency"].as_f64().unwrap().to_bits(),
+                max.to_bits(),
+                "{edge} {t}"
+            );
+        }
+    }
+    regs.sort();
+    assert_eq!(
+        regs,
+        [vec!["f0/CLK", "f1/CLK"], vec!["f2/CLK", "f3/CLK", "f4/CLK"]]
+    );
+    // The tree below the gate is later than the tree of the source: its sinks are behind the
+    // gate and a buffer.
+    let below = trees.iter().find(|t| !t["parent_gate"].is_null()).unwrap();
+    let above = trees.iter().find(|t| t["parent_gate"].is_null()).unwrap();
+    assert!(
+        below["latency"][0]["rise"]["min_latency"].as_f64().unwrap()
+            > above["latency"][0]["rise"]["max_latency"].as_f64().unwrap()
     );
 }

@@ -795,6 +795,62 @@ fn inverter_chain_arrival_hand_value() {
     close2(sl, [950.0 - (a2f + g3_rise), 950.0 - (a2r + g3_fall)]);
 }
 
+/// The vertex of a pin or port by its database ID is the vertex of its flat name.
+#[test]
+fn pin_and_port_vertices_by_id_are_those_by_name() {
+    use sc_core::names::NameLookup;
+    let snap = design(
+        &[
+            ("g1", "INV", &[("A", "n0"), ("Y", "n1")]),
+            ("g2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("dout", PortDir::Output, "n2"),
+        ],
+    );
+    let (t, _) = timer(&snap, HEAD);
+    let d = &snap.design;
+    let mut seen = 0;
+    for p in 0..d.pins.len() {
+        let id = sc_core::id::PinId::new(p);
+        let name = format!(
+            "{}/{}",
+            d.name(*d.insts.name.get(d.pins.inst.get(p).raw())),
+            d.name(*d.pins.port.get(p))
+        );
+        let v = t.vertex(&name);
+        assert!(v.is_some(), "{name}");
+        assert_eq!(t.pin_vertex(id), v, "{name}");
+        seen += 1;
+    }
+    assert_eq!(seen, 4);
+    let mut ports = Vec::new();
+    for p in 0..d.ports.len() {
+        let name = d.port_names(p).0;
+        let v = t
+            .port_vertex(sc_core::id::PortId::new(p))
+            .map(crate::types::VertexId);
+        assert_eq!(v, t.vertex(&name), "{name}");
+        ports.push(v.map(|v| t.name(v)));
+    }
+    assert_eq!(
+        ports,
+        [
+            Some("clk".to_owned()),
+            Some("din".to_owned()),
+            Some("dout".to_owned())
+        ]
+    );
+    // No pin of that ID: none, also for the first ID past the pins, which the source gives
+    // the first port.
+    let past = d.pins.len();
+    assert_eq!(t.pin_vertex(sc_core::id::PinId::new(past)), None);
+    assert_eq!(t.pin_vertex(sc_core::id::PinId::new(1_000)), None);
+    assert_eq!(t.port_vertex(sc_core::id::PortId::new(1_000)), None);
+}
+
 /// The arrival times of `reg_to_reg` that the setup and hold tests share.
 struct Hand {
     rise: f64,
