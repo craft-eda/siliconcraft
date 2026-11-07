@@ -64,6 +64,27 @@ pub(crate) fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
     timer_with(ctx, model.as_ref().map(|m| &m.0))
 }
 
+/// A timer of the clock network alone for the committed design, not updated, with the notes of
+/// the build emitted: for a query that needs only the latency and slew of the clocks.
+///
+/// # Errors
+/// The errors of `ClockNetworkTimer::new`, as of [`timer`].
+pub(crate) fn clock_network_timer(
+    ctx: &mut Ctx,
+) -> Result<sc_timing::skew::ClockNetworkTimer, Diagnostic> {
+    ctx.env.backend("sta", &[Backend::Cpu])?;
+    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+    let snap = ctx.db.snapshot();
+    let build = ctx.env.live.phase("build");
+    let (t, notes) = sc_timing::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+    drop(build);
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    Ok(t)
+}
+
 /// [`timer`] without the buffered-net model, whatever `timing.buffered` is: for the design-rule
 /// check, which exists to check real nets.
 pub(crate) fn timer_without_model(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {

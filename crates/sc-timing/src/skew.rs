@@ -62,6 +62,141 @@ pub enum SinkKind {
     Gate,
 }
 
+/// A timer for a query that needs only the latency and slew of the clocks: wire models on the
+/// nets of the propagated clock network and no others, and the clock pre-pass (parallel per
+/// level, with its barrier) as its one update. The values are those of a full timer bit for bit:
+/// the pre-pass reads only the clock network, and a full update runs the same pass.
+///
+/// Only the wires and the update are scoped. The build is that of a full timer: it finds the
+/// endpoints, computes the load of every net, allocates the slew array and gives all its notes,
+/// also those on data nets and endpoints (`TIM0275`, `TIM0501`, `TIM0509`). A data
+/// net with a pin that has no location does not stop it, where a full timer gives `TIM0401`; a
+/// net of the clock network still does. It has no buffered-net model, whatever
+/// `timing.buffered` is: the model never takes a net of the clock network and no clock value
+/// reads a data net, so a full timer with the model has the same latencies. It has no data pass
+/// and no data query. Memory: that of
+/// the build, and the arrays of `prop::clock::ClockTimes`.
+pub struct ClockNetworkTimer {
+    t: Timer,
+}
+
+impl ClockNetworkTimer {
+    /// The timer of the committed placement of `snap`, with the notes of the build.
+    ///
+    /// # Errors
+    /// As [`Timer::new`].
+    pub fn new(
+        snap: &sc_db::Snapshot,
+        knobs: &crate::knobs::TimingKnobs,
+        wire: &crate::knobs::WireKnobs,
+        job: &Job,
+    ) -> Result<(Self, Vec<Diagnostic>), Diagnostic> {
+        let (t, notes) = Timer::new_scoped(
+            snap,
+            &sc_db::DesignPlacement::new(snap),
+            &mut crate::para::Estimator::new(),
+            (knobs, wire, None),
+            true,
+            job,
+        )?;
+        Ok((Self { t }, notes))
+    }
+
+    /// The result of [`Timer::clock_latency`]: runs the clock pre-pass and reads the sinks.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job.
+    pub fn latency(&mut self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
+        let t = &mut self.t;
+        t.ct = crate::prop::clock::ClockTimes::default();
+        t.ct = crate::prop::clock::pre_pass(&t.env(), &t.modes, t.grain, job)?;
+        t.sink_latencies(job)
+    }
+
+    /// The notes of the update, in the order of a full update: `TIM0303` over the queries of the
+    /// pre-pass, the wire fallbacks of the nets of the clock network and of those queries, then
+    /// `TIM0286` and `TIM0287`. A full timer adds the queries and nets of its data pass. Empty
+    /// before [`ClockNetworkTimer::latency`].
+    #[must_use]
+    pub fn notes(&self) -> Vec<Diagnostic> {
+        let t = &self.t;
+        let names = t.src.names();
+        let mut log = crate::wire::FallbackLog::default();
+        if let Some(w) = &t.wire {
+            let mut done = std::collections::BTreeSet::new();
+            for &(n, f) in &w.fallbacks {
+                if done.insert((f as usize, n)) {
+                    log.record(f, &names.net(t.graph.nets.name_id[n as usize]));
+                }
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut clamped = 0_u64;
+        // In vertex order, as the data pass of a full update gives them.
+        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> =
+            t.ct.found
+                .iter()
+                .chain(&t.ct.counted_by_data)
+                .map(|(&v, f)| (v, f))
+                .collect();
+        by_vertex.sort_by_key(|x| x.0);
+        for (_, f) in by_vertex {
+            clamped += u64::from(f.clamped);
+            for &(k, net, resid) in &f.fallbacks {
+                if seen.insert((k as usize, net)) {
+                    let name = names.net(t.graph.nets.name_id[net as usize]);
+                    let detail = resid.map(|r| format!("residual {r} fF"));
+                    log.record_with(k, &name, detail.as_deref());
+                }
+            }
+        }
+        let mut notes = Vec::new();
+        notes.extend(crate::delay::out_of_range_note(clamped));
+        notes.extend(log.notes());
+        notes.extend(crate::prop::clock::value_notes(
+            &t.res, &t.clk, &t.ct, names, &t.graph,
+        ));
+        notes
+    }
+
+    /// The inner timer, for the tests of this crate.
+    #[cfg(test)]
+    pub(crate) fn timer_for_tests(&self) -> &Timer {
+        &self.t
+    }
+
+    /// The vertex of a pin, as [`Timer::pin_vertex`].
+    #[must_use]
+    pub fn pin_vertex(&self, pin: sc_core::id::PinId) -> Option<VertexId> {
+        self.t.pin_vertex(pin)
+    }
+
+    /// The vertex of a port of the top module, as [`Timer::port_vertex`].
+    #[must_use]
+    pub fn port_vertex(&self, port: sc_core::id::PortId) -> Option<VertexId> {
+        self.t.port_vertex(port).map(VertexId)
+    }
+
+    /// The clock of the constraints with this name.
+    #[must_use]
+    pub fn clock(&self, name: &str) -> Option<ClockId> {
+        let i = self.t.res.clocks.iter().position(|c| c.name == name)?;
+        u32::try_from(i).ok().map(ClockId)
+    }
+
+    /// The name of a vertex, as [`Timer::name`].
+    #[must_use]
+    pub fn name(&self, v: VertexId) -> String {
+        self.t.name(v)
+    }
+
+    /// The global skew over `sinks`, as [`Timer::global_skew`].
+    #[must_use]
+    pub fn global_skew(&self, sinks: &[&SinkLatency]) -> [Option<GlobalSkew>; 2] {
+        self.t.global_skew(sinks)
+    }
+}
+
 /// The latency of one clock at one clock pin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SinkLatency {
@@ -277,6 +412,11 @@ impl Timer {
     /// The errors of the update; `KRN0002` or `KRN0003` from the job.
     pub fn clock_latency(&mut self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
         self.forward_ready(job)?;
+        self.sink_latencies(job)
+    }
+
+    /// The latency of every clock at its clock pins from the clock values as they are.
+    fn sink_latencies(&self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
         job.charge(self.clk.pins.len() as u64)?;
         let cv = self.clocks();
         try_map(&self.clk.pins, |_, &(v, c, pol)| {

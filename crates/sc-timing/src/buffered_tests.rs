@@ -1336,3 +1336,67 @@ fn no_net_selected_times_setup_as_the_model_off() {
         }
     }
 }
+
+/// The latencies of a full timer with the buffered-net model on are those of the timer of the
+/// clock network, which has no model, bit for bit: the model selects data nets, never a net of
+/// the clock network, and no clock value reads a data net. On buffers and a generated clock whose
+/// net also carries data. Mutation: drop the member test of `offered`, and a clock net takes a
+/// row in the full timer.
+#[test]
+fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
+    let m = Arc::new(Mock::new(1, 3));
+    let k = TimingKnobs {
+        clocks: "propagated".to_owned(),
+        ..mode("steiner")
+    };
+    let mut generated = design_db_in(
+        gain_libs(),
+        &[
+            (
+                "u_g",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_gc")],
+            ),
+            ("u_f", "DFF", &[("CK", "n_gc"), ("D", "n_d2"), ("Q", "n_o")]),
+            ("u_i", "INV", &[("A", "n_gc"), ("Y", "n_d2")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    place_all(&mut generated);
+    let gen_sdc = format!(
+        "{HEAD}create_generated_clock -name g -source [get_pins u_g/CK] -divide_by 2 \
+         [get_pins u_g/Q]\n"
+    );
+    let job = Job::new(None);
+    for (name, mut db, sdc, selected) in [
+        ("mixed", mixed_design(), format!("{HEAD}{SDC}"), "n_o2"),
+        ("generated", generated, gen_sdc, "n_d2"),
+    ] {
+        let mut x = db.begin();
+        x.add_constraints("t.sdc", parse(&sdc).cmds).unwrap();
+        let _ = x.commit("sdc");
+        let snap = db.snapshot();
+        let (mut full, _) =
+            Timer::new_buffered(&snap, &k, &wire_knobs(), Some(&buffered(&m)), &job)
+                .unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        let names: Vec<String> = full
+            .buffered_nets()
+            .iter()
+            .map(|&n| full.net_name(n))
+            .collect();
+        assert!(names.iter().any(|x| x == selected), "{name}: {names:?}");
+        let with_model = full.clock_latency(&job).unwrap();
+        assert!(!with_model.is_empty(), "{name}");
+        let (mut only, _) =
+            crate::skew::ClockNetworkTimer::new(&snap, &k, &wire_knobs(), &job).unwrap();
+        assert_eq!(
+            format!("{:?}", only.latency(&job).unwrap()),
+            format!("{with_model:?}"),
+            "{name}"
+        );
+    }
+}

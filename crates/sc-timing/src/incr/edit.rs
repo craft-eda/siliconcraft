@@ -527,6 +527,12 @@ impl Timer {
             .v_fallbacks
             .values_mut()
             .chain(self.ct.found.values_mut().map(|f| &mut f.fallbacks))
+            .chain(
+                self.ct
+                    .counted_by_data
+                    .values_mut()
+                    .map(|f| &mut f.fallbacks),
+            )
         {
             for x in list {
                 if let Some(&j) = map.get(x.1 as usize)

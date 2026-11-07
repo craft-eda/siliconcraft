@@ -246,11 +246,19 @@ pub struct GlobalOut {
 }
 
 pub(crate) fn global_out(t: &Timer, g: &GlobalSkew) -> GlobalOut {
+    global_out_named(&|v| t.name(v), g)
+}
+
+/// [`global_out`] with the names of the pins from `name`.
+pub(crate) fn global_out_named(
+    name: &dyn Fn(sc_timing::VertexId) -> String,
+    g: &GlobalSkew,
+) -> GlobalOut {
     GlobalOut {
         min_latency: g.min.latency + 0.0,
-        min_pin: t.name(g.min.pin),
+        min_pin: name(g.min.pin),
         max_latency: g.max.latency + 0.0,
-        max_pin: t.name(g.max.pin),
+        max_pin: name(g.max.pin),
         skew: g.skew() + 0.0,
     }
 }

@@ -1933,3 +1933,93 @@ fn estimate_correlation_holds() {
         }
     }
 }
+
+/// The codes the update of a full timer shares with the timer of the clock network.
+const CLOCK_NOTES: &[&str] = &[
+    "TIM0286", "TIM0287", "TIM0303", "TIM0405", "TIM0406", "TIM0407", "TIM0409", "TIM0410",
+    "TIM0419", "TIM0420",
+];
+
+/// Notes as code and message.
+type NoteTexts = Vec<(String, String)>;
+
+/// The notes of the update: `(full timer, clock network timer)`.
+fn both_notes(db: &Db, k: &TimingKnobs) -> (NoteTexts, NoteTexts) {
+    let w = WireKnobs::default();
+    let job = Job::new(None);
+    let (mut full, _) = crate::from_db(db, k, &w, &job).unwrap_or_else(|d| panic!("{d:?}"));
+    full.update(&job).unwrap();
+    let text = |d: &Diagnostic| (d.code().as_str().to_owned(), d.message.clone());
+    let full: Vec<_> = full
+        .notes()
+        .unwrap()
+        .iter()
+        .filter(|d| CLOCK_NOTES.contains(&d.code().as_str()))
+        .map(text)
+        .collect();
+    let snap = db.snapshot();
+    let (mut c, _) = sc_timing::skew::ClockNetworkTimer::new(&snap, k, &w, &job).unwrap();
+    c.latency(&job).unwrap();
+    (full, c.notes().iter().map(text).collect())
+}
+
+/// Two dividers in a row: `u_div` on the port clock drives the generated clock `div` and an
+/// output port of `load` fF, and `u_ff` on `div` drives the generated clock `div2` and another
+/// output port. A large `load` overloads the clock-to-output arc of `u_div` and gives
+/// `u_ff` a slow clock.
+fn overloaded_dividers(load: u32) -> Db {
+    let libs = common::sky130();
+    let mut s = Spec::default();
+    s.port("clk", PortDir::Input, "clk", (0.0, 0.0));
+    s.port("d", PortDir::Input, "d", (0.0, 20.0));
+    s.port("o", PortDir::Output, "n_div", (60.0, 0.0));
+    s.port("q", PortDir::Output, "n_div2", (60.0, 20.0));
+    let ff = hd("dfxtp_1");
+    for (name, ck, q, x) in [
+        ("u_div", "clk", "n_div", 20.0),
+        ("u_ff", "n_div", "n_div2", 40.0),
+    ] {
+        s.inst(name, &ff, &[("CLK", ck), ("D", "d"), ("Q", q)], (x, 0.0));
+    }
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 40000 -waveform {{0 20000}} [get_ports clk]\n\
+         create_generated_clock -name div -source [get_pins u_div/CLK] -divide_by 2 \
+         [get_pins u_div/Q]\n\
+         create_generated_clock -name div2 -source [get_pins u_ff/CLK] -divide_by 2 \
+         [get_pins u_ff/Q]\n\
+         set_clock_latency 5 [get_clocks clk]\n\
+         set_clock_latency -source 7 [get_clocks div]\n\
+         set_input_transition 100 [get_ports {{clk d}}]\n\
+         set_input_delay 0 -clock clk [get_ports d]\n\
+         set_output_delay 0 -clock clk [get_ports {{o q}}]\n\
+         set_load {load} [get_ports o]\n\
+         set_load 2 [get_ports q]\n"
+    );
+    s.db(libs, &sdc)
+}
+
+/// The notes of the update of the timer of the clock network are those of a full timer, code and
+/// message, on designs whose data pass has no finding of its own. The findings come from the
+/// clock-to-output arcs of the source pins of the generated clocks, which the clock pre-pass
+/// evaluates for their source latency: an overloaded arc in estimate mode (`TIM0303`), and an
+/// effective capacitance that fails on the slow clock of `u_ff` (`TIM0406`).
+#[test]
+fn the_clock_network_notes_are_those_of_the_full_timer() {
+    let cases: [(&str, &str, &str, u32, &str); 3] = [
+        ("estimate", "none", "lumped", 2000, "TIM0303"),
+        ("estimate", "steiner", "ceff", 2000, "TIM0303"),
+        ("correlate", "steiner", "ceff", 20000, "TIM0406"),
+    ];
+    for (mode, wire, model, load, code) in cases {
+        let k = TimingKnobs {
+            clocks: "propagated".to_owned(),
+            ..knobs(mode, wire, model)
+        };
+        let (full, only) = both_notes(&overloaded_dividers(load), &k);
+        for want in ["TIM0286", "TIM0287", code] {
+            assert!(full.iter().any(|n| n.0 == want), "{mode}: {want} {full:?}");
+        }
+        assert_eq!(only, full, "{mode} {wire}");
+    }
+}

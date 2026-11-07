@@ -246,6 +246,7 @@ impl Timer {
             ct.st_prop = starts.iter().map(|&i| ct.st_prop[i]).collect();
         }
         ct.found = rekey(std::mem::take(&mut ct.found), new_of);
+        ct.counted_by_data = rekey(std::mem::take(&mut ct.counted_by_data), new_of);
         for v in &mut self.modes.pins {
             *v = vid(new_of, *v);
         }

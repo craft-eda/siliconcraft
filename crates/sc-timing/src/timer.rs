@@ -331,6 +331,9 @@ pub(crate) struct Config {
     /// no wire context.
     pub(crate) buffered: Option<Buffered>,
     pub(crate) fanout_fallback: Option<f64>,
+    /// Wire models on the nets of the propagated clock network only
+    /// (`skew::ClockNetworkTimer`).
+    pub(crate) clock_only: bool,
 }
 
 /// `TIM0411` when `placement` is of another generation of the design than `d`.
@@ -407,6 +410,19 @@ impl Timer {
         buffered: Option<&Buffered>,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_scoped(snap, placement, para, (knobs, wire, buffered), false, job)
+    }
+
+    /// [`Timer::new_placed`], with wire models on the nets of the propagated clock network only
+    /// when `clock_only`.
+    pub(crate) fn new_scoped(
+        snap: &Snapshot,
+        placement: &dyn PlacementView,
+        para: &mut Estimator,
+        (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
+        clock_only: bool,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
         same_generation(placement, &snap.design)?;
         let src = NetlistSource::new_with_job(snap, job)?;
@@ -425,6 +441,7 @@ impl Timer {
                 wire: wire.clone(),
                 buffered: buffered.cloned(),
                 fanout_fallback: None,
+                clock_only,
             },
             job,
         )?;
@@ -446,6 +463,8 @@ impl Timer {
             wire: self.wire_knobs.clone(),
             buffered: self.buffered.clone(),
             fanout_fallback: self.fanout_fallback,
+            // A rebuild comes from an update, and only a timer with a data path has one.
+            clock_only: false,
         }
     }
 
@@ -486,6 +505,7 @@ impl Timer {
                 wire: wire.clone(),
                 buffered: buffered.cloned(),
                 fanout_fallback: None,
+                clock_only: false,
             },
             job,
         )
@@ -738,13 +758,20 @@ impl Timer {
                 lut,
                 buffered: cfg.buffered.as_ref().zip(classes.as_ref()),
             };
-            let nets: Vec<u32> = (0..u32::try_from(nn).unwrap_or(NONE)).collect();
+            let nets: Vec<u32> = if cfg.clock_only {
+                crate::prop::clock::network_nets(&graph, &clk)?
+            } else {
+                (0..u32::try_from(nn).unwrap_or(NONE)).collect()
+            };
             let (built, pieces) = crate::prop::wire::request(&w, para, &nets, &bufnets)?;
             if cfg.buffered.is_some() {
                 bufnets.install(nn, &pieces);
             }
             para_at = Some((para.id(), para.version()));
-            let mut model = WireModel::default();
+            let mut model = WireModel {
+                nets: vec![None; nn],
+                ..WireModel::default()
+            };
             model.set(&nets, built);
             wire_ctx = Some(ctx);
             Some(model)

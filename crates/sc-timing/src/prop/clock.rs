@@ -36,14 +36,14 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{Job, for_chunks_mut};
+use sc_kernel::{GRAIN, Job, for_chunks_mut, try_map};
 
 use super::fwd::{VFallbacks, eval_cell, net_eval, port_start};
 use super::{Arr, Env, NAN_ARR, VOut, merge_into, out_edges};
 use crate::checks::{first_edge, has_own_source_latency, network_latency, source_latency};
 use crate::cons::clocks::{BitSet, ClockNet};
 use crate::cons::{Resolved, Target};
-use crate::graph::{ArcKind, NONE};
+use crate::graph::{ArcKind, Graph, NONE};
 use crate::source::PinKind;
 use crate::types::{ClockId, El, Rf, VertexId};
 
@@ -196,9 +196,24 @@ pub struct ClockTimes {
     pub prop_clock: Vec<bool>,
     /// What the pass found at each member, for the notes; members with nothing are left out.
     pub found: BTreeMap<u32, Found>,
+    /// What the pass found on the clock-to-output arcs of the source pins of generated clocks,
+    /// by source pin. The data pass computes those queries again and counts them itself, so only
+    /// a timer with no data pass reads this (`skew::ClockNetworkTimer`). A start has no entry:
+    /// its value feeds no clock latency.
+    pub counted_by_data: BTreeMap<u32, Found>,
 }
 
 impl ClockTimes {
+    /// Adds `f` to what vertex `v` has in [`ClockTimes::counted_by_data`].
+    fn count_by_data(&mut self, v: u32, f: Found) {
+        if f != Found::default() {
+            let e = self.counted_by_data.entry(v).or_default();
+            e.clamped += f.clamped;
+            e.overload += f.overload;
+            e.fallbacks.extend(f.fallbacks);
+        }
+    }
+
     /// Whether the pre-pass computed anything: some clock is propagated.
     #[must_use]
     pub fn active(&self) -> bool {
@@ -655,7 +670,6 @@ fn seed_generated(
 ) {
     let g = env.graph;
     let clk = env.clk;
-    let mut scratch = VOut::new();
     for (ci, c) in env.res.clocks.iter().enumerate() {
         if gens[ci] != generation {
             continue;
@@ -673,6 +687,8 @@ fn seed_generated(
         for &v in &c.sources {
             let mut slew = NAN_ARR;
             let mut found = false;
+            let mut scratch = VOut::new();
+            let mut arcs = Found::default();
             for i in range_at(&clk.reach, v) {
                 let (_, cm, _) = clk.reach[i];
                 if cm != m || ct.slew[i].iter().flatten().all(|x| x.is_nan()) {
@@ -729,12 +745,16 @@ fn seed_generated(
                             else {
                                 continue;
                             };
+                            arcs.clamped += u32::from(r.clamped);
+                            arcs.overload += u32::from(r.gain_clamped);
                             merge_into(el, &mut ins[el.idx()][out_rf.idx()], at + r.delay);
                             merge_into(el, &mut slew[el.idx()][out_rf.idx()], r.slew);
                         }
                     }
                 }
             }
+            arcs.fallbacks = scratch.fallbacks;
+            ct.count_by_data(v.0, arcs);
             if found {
                 any = true;
                 seeds.insert((u32::try_from(ci).unwrap_or(NONE), v.0), slew);
@@ -785,6 +805,7 @@ pub fn pre_pass(
         insertion: vec![None; nc],
         prop_clock: modes.clock.clone(),
         found: BTreeMap::new(),
+        counted_by_data: BTreeMap::new(),
     };
     // The vertices of the pass by generation, level and source pin.
     let mut work: Vec<(u32, (u32, crate::source::SrcPin), u32)> = clk
@@ -853,6 +874,30 @@ pub fn pre_pass(
         seed_generated(env, &involved, &gens, seeded, &mut ct, &mut seeds);
     }
     Ok(ct)
+}
+
+/// The nets the pre-pass reads a wire model of, ascending: those driven by a member of the
+/// network of the propagated clocks (`ClockNet::propagated`). A clock stops being a clock at a
+/// pin that drives no net (a data, check or gate input, an output port), so no other net is read:
+/// the load of a member comes from the sinks of its own net, whatever they are, and no clock
+/// value depends on a data net. One test of a bit per net, in parallel in units of [`GRAIN`]
+/// nets, then a concatenation of the units in net order.
+///
+/// # Errors
+/// `KRN0002` or `KRN0003` from the parallel map.
+pub fn network_nets(g: &Graph, clk: &ClockNet) -> Result<Vec<u32>, Diagnostic> {
+    let nn = u32::try_from(g.nets.driver.len()).unwrap_or(NONE);
+    let grain = u32::try_from(GRAIN).unwrap_or(NONE);
+    let units: Vec<u32> = (0..nn).step_by(GRAIN).collect();
+    let picked = try_map(&units, |_, &lo| {
+        Ok((lo..nn.min(lo.saturating_add(grain)))
+            .filter(|&n| {
+                let d = g.nets.driver[n as usize];
+                d != NONE && clk.is_propagated(VertexId(d))
+            })
+            .collect::<Vec<u32>>())
+    })?;
+    Ok(picked.concat())
 }
 
 /// The note of the clock modes at a build: `TIM0288` for a propagated clock defined on a pin

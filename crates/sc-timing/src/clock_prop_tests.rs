@@ -1083,3 +1083,203 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
         clock_at(&mut f, "u_ff/CK", Rf::Rise, El::Late).to_bits()
     );
 }
+
+/// The latencies as bits, so that NaN compares equal to NaN and `-0.0` differs from `0.0`.
+fn latency_bits(s: &[crate::skew::SinkLatency]) -> Vec<(u32, u32, Vec<u64>)> {
+    s.iter()
+        .map(|x| {
+            let bits = [x.source, x.network, x.slew]
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|v| v.to_bits())
+                .collect();
+            (x.pin.0, x.clock.0, bits)
+        })
+        .collect()
+}
+
+/// The latencies of the full timer and of the clock network alone, with Steiner wires, and the
+/// clock network timer.
+fn both_latencies(
+    insts: Insts<'_>,
+    ports: Ports<'_>,
+    sdc: &str,
+) -> (
+    Vec<crate::skew::SinkLatency>,
+    Vec<crate::skew::SinkLatency>,
+    crate::skew::ClockNetworkTimer,
+) {
+    let mut db = placed_db_of(insts, ports);
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", crate::timer::tests::parse(sdc).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let (w, job) = (
+        crate::knobs::WireKnobs::default(),
+        sc_kernel::Job::new(None),
+    );
+    let (mut f, _) = Timer::from_db_committed(&db, &k, &w, &job).unwrap();
+    let full = f.clock_latency(&job).unwrap();
+    let (mut c, _) = crate::skew::ClockNetworkTimer::new(&db.snapshot(), &k, &w, &job).unwrap();
+    let only = c.latency(&job).unwrap();
+    (full, only, c)
+}
+
+/// With Steiner wires the clock network alone gives the latencies and slews of the full timer
+/// bit for bit: buffers, a clock gate, a generated clock with a propagated and with an ideal
+/// master path, a clock used as data. Each case has a wire that moves the latency, so a clock
+/// net left without its model fails here.
+#[test]
+fn the_clock_network_alone_gives_the_latencies_of_the_full_timer() {
+    const GATED: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        (
+            "u_src",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_en")],
+        ),
+        (
+            "u_g",
+            "ICG",
+            &[("CLK", "n2"), ("GATE", "n_en"), ("GCLK", "n_gclk")],
+        ),
+        (
+            "u_ff",
+            "DFF",
+            &[("CK", "n_gclk"), ("D", "n_din"), ("Q", "n_o")],
+        ),
+    ];
+    const AS_DATA: Insts<'static> = &[
+        ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
+        ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
+        ("u_ff1", "DFF", &[("CK", "n2"), ("D", "n_d"), ("Q", "n_q")]),
+        (
+            "u_ff2",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n2"), ("Q", "n_o")],
+        ),
+    ];
+    let prop = "set_propagated_clock [get_clocks clk]\n";
+    let cases: [(&str, Insts<'_>, Ports<'_>, String); 5] = [
+        ("tree", INSTS, PORTS, format!("{HEAD}{CLK_SLEW}{prop}")),
+        ("gate", GATED, DIV_PORTS, format!("{HEAD}{CLK_SLEW}{prop}")),
+        ("as data", AS_DATA, PORTS, format!("{HEAD}{CLK_SLEW}{prop}")),
+        (
+            "generated",
+            DIV_INSTS,
+            DIV_PORTS,
+            format!("{HEAD}{CLK_SLEW}{DIV_SDC}set_propagated_clock [get_clocks {{clk div}}]\n"),
+        ),
+        (
+            "ideal generated",
+            DIV_INSTS,
+            DIV_PORTS,
+            format!("{HEAD}{CLK_SLEW}{DIV_SDC}{prop}"),
+        ),
+    ];
+    for (name, insts, ports, sdc) in cases {
+        let (full, only, _) = both_latencies(insts, ports, &sdc);
+        assert!(!full.is_empty(), "{name}");
+        assert_eq!(latency_bits(&full), latency_bits(&only), "{name}");
+        // The wires count: the same design with no wire has other latencies.
+        let snap = placed_db_of(insts, ports).snapshot();
+        let (mut bare, _) = timer(&snap, &sdc);
+        let none = bare.clock_latency(&sc_kernel::Job::new(None)).unwrap();
+        assert_ne!(latency_bits(&none), latency_bits(&full), "{name}");
+    }
+}
+
+/// The clock network timer has wire models on the nets of the clock network only and gives the
+/// same answer at any thread count.
+#[test]
+fn the_clock_network_timer_has_no_data_wire() {
+    let sdc = format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n");
+    let (_, only, c) = both_latencies(INSTS, PORTS, &sdc);
+    let c = c.timer_for_tests();
+    let mut wired: Vec<String> = c
+        .wire
+        .as_ref()
+        .unwrap()
+        .nets
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.is_some())
+        .map(|(n, _)| c.src.names().net(c.graph.nets.name_id[n]))
+        .collect();
+    wired.sort();
+    assert_eq!(wired, ["n1", "n2", "n_clk"], "{wired:?}");
+    for threads in [1, 8, 16] {
+        let got = sc_kernel::run_at(threads, || both_latencies(INSTS, PORTS, &sdc).1).unwrap();
+        assert_eq!(latency_bits(&got), latency_bits(&only), "{threads} threads");
+    }
+}
+
+/// [`tree`] with Steiner wires and I/O pins on the ports named `placed` only, and its
+/// constraints.
+fn tree_with_io_pins(placed: &[&str]) -> sc_db::Db {
+    use sc_core::geom::{Orient, Point, Rect};
+    let mut db = design_db(INSTS, PORTS);
+    let mut x = db.begin();
+    for (k, &(name, _, _)) in PORTS.iter().enumerate() {
+        if !placed.contains(&name) {
+            continue;
+        }
+        let pin = x
+            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .unwrap();
+        x.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        )
+        .unwrap();
+        let at = Point {
+            x: 0,
+            y: 3_000 * i32::try_from(k).unwrap(),
+        };
+        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+            .unwrap();
+    }
+    let sdc = format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n");
+    x.add_constraints("t.sdc", crate::timer::tests::parse(&sdc).cmds)
+        .unwrap();
+    let _ = x.commit("ports");
+    db
+}
+
+/// A pin on a data net with no location stops a full timer with `TIM0401` and not the timer of
+/// the clock network, which needs no wire there and gives the latency; a pin on a net of the
+/// clock network with no location stops both.
+#[test]
+fn an_unplaced_pin_stops_the_clock_network_timer_only_on_a_clock_net() {
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..knobs()
+    };
+    let (w, job) = (
+        crate::knobs::WireKnobs::default(),
+        sc_kernel::Job::new(None),
+    );
+    let clock_timer =
+        |db: &sc_db::Db| crate::skew::ClockNetworkTimer::new(&db.snapshot(), &k, &w, &job);
+    let data = tree_with_io_pins(&["clk", "dout"]);
+    let e = Timer::from_db_committed(&data, &k, &w, &job)
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0401", "{e:?}");
+    assert!(e.message.contains("din"), "{}", e.message);
+    let (mut c, _) = clock_timer(&data).unwrap();
+    let got = c.latency(&job).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|s| s.propagated && s.network[1][0] > 0.0));
+    let clock = tree_with_io_pins(&["din", "dout"]);
+    let e = clock_timer(&clock).map(|_| ()).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0401", "{e:?}");
+    assert!(e.message.contains("clk"), "{}", e.message);
+}

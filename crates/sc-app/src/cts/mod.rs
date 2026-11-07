@@ -415,7 +415,7 @@ fn tree_latency(
         return Ok(None);
     }
     // The latency of real trees: a report never reads the buffered-net model.
-    let mut t = match crate::timing::timer_without_model(ctx) {
+    let mut t = match crate::timing::clock_network_timer(ctx) {
         Ok(t) => t,
         Err(e) => {
             ctx.env.emit(Diagnostic::new(
@@ -429,7 +429,10 @@ fn tree_latency(
             return Ok(None);
         }
     };
-    let sinks = match t.clock_latency(&ctx.env.job) {
+    let update = ctx.env.live.phase("update");
+    let sinks = t.latency(&ctx.env.job);
+    drop(update);
+    let sinks = match sinks {
         Ok(s) => s,
         Err(e) => {
             ctx.env.emit(Diagnostic::new(
@@ -443,14 +446,20 @@ fn tree_latency(
             return Ok(None);
         }
     };
+    for n in t.notes() {
+        ctx.env.emit(n);
+    }
     tree_latencies(&t, &sinks, rec).map(Some)
 }
 
 /// The vertex of record object `obj`: a pin of a cell or a port of the top module, by its ID.
-fn obj_vertex(t: &sc_timing::Timer, obj: sc_ctree::Obj) -> Option<sc_timing::VertexId> {
+fn obj_vertex(
+    t: &sc_timing::skew::ClockNetworkTimer,
+    obj: sc_ctree::Obj,
+) -> Option<sc_timing::VertexId> {
     match obj {
         sc_ctree::Obj::Pin(p) => t.pin_vertex(p),
-        sc_ctree::Obj::Port(p) => t.port_vertex(p).map(sc_timing::VertexId),
+        sc_ctree::Obj::Port(p) => t.port_vertex(p),
         sc_ctree::Obj::Point => None,
     }
 }
@@ -468,7 +477,7 @@ fn obj_vertex(t: &sc_timing::Timer, obj: sc_ctree::Obj) -> Option<sc_timing::Ver
 /// # Errors
 /// The error of the parallel map.
 fn tree_latencies(
-    t: &sc_timing::Timer,
+    t: &sc_timing::skew::ClockNetworkTimer,
     sinks: &[sc_timing::skew::SinkLatency],
     rec: &ClockTreeRecord,
 ) -> Result<Vec<Vec<TreeLatency>>, Diagnostic> {
@@ -508,7 +517,7 @@ fn tree_latencies(
         let range = at.partition_point(|x| x.0 < k)..at.partition_point(|x| x.0 <= k);
         let mut per = Vec::new();
         for name in &tree.meta().clocks {
-            let Ok(c) = crate::timing::clocks::clock_of(t, name) else {
+            let Some(c) = t.clock(name) else {
                 continue;
             };
             let starts: Vec<usize> = range.clone().step_by(UNIT_NODES as usize).collect();
@@ -535,10 +544,10 @@ fn tree_latencies(
                 sinks: mine.len() as u64,
                 rise: g[0]
                     .as_ref()
-                    .map(|x| crate::timing::clocks::global_out(t, x)),
+                    .map(|x| crate::timing::clocks::global_out_named(&|v| t.name(v), x)),
                 fall: g[1]
                     .as_ref()
-                    .map(|x| crate::timing::clocks::global_out(t, x)),
+                    .map(|x| crate::timing::clocks::global_out_named(&|v| t.name(v), x)),
             });
         }
         out.push(per);
@@ -570,7 +579,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])

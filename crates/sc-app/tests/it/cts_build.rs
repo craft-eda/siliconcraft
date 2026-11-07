@@ -859,3 +859,40 @@ set_output_delay 0.2 -clock clk [get_ports q*]
     }
     assert_eq!(drivers, 1);
 }
+
+/// With Steiner wires on propagated clocks, the latency and skew of `cts.report`, which times the
+/// clock network alone, are those of `timing.clock_skew`, which runs the full timer, bit for bit.
+#[test]
+fn the_report_with_wires_equals_the_full_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let knobs = format!("{CELLS}\ntiming.wire = \"steiner\"\ntiming.clocks = \"propagated\"\n");
+    let tail = [
+        step("check", "cts.check", &serde_json::json!({})),
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("report", "cts.report", &serde_json::json!({})),
+        step("skew", "timing.clock_skew", &serde_json::json!({})),
+    ]
+    .concat();
+    let (_s, r, sink) = run_report(&flow_text(dir.path(), &knobs, &tail));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let report = output(&r, "report");
+    let trees = report["trees"].as_array().unwrap();
+    assert_eq!(trees.len(), 1, "{report}");
+    let latency = &trees[0]["latency"].as_array().unwrap()[0];
+    assert_eq!(latency["propagated"], serde_json::json!(true));
+    assert!(latency["sinks"].as_u64().unwrap() > 100, "{latency}");
+    let clock = &output(&r, "skew")["clocks"][0];
+    assert_eq!(clock["clock"], latency["clock"]);
+    for edge in ["rise", "fall"] {
+        assert!(clock[edge]["skew"].as_f64().unwrap() > 0.0, "{clock}");
+        for field in ["min_latency", "max_latency", "skew"] {
+            assert_eq!(
+                latency[edge][field].as_f64().unwrap().to_bits(),
+                clock[edge][field].as_f64().unwrap().to_bits(),
+                "{edge} {field}"
+            );
+        }
+        assert_eq!(latency[edge]["min_pin"], clock[edge]["min_pin"], "{edge}");
+        assert_eq!(latency[edge]["max_pin"], clock[edge]["max_pin"], "{edge}");
+    }
+}
