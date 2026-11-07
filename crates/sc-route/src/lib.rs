@@ -19,6 +19,7 @@
 pub mod access;
 pub mod codes;
 pub mod cost;
+pub mod detailed;
 pub mod grid;
 pub mod knobs;
 pub mod maze;
@@ -26,12 +27,15 @@ pub mod negotiate;
 pub mod pattern;
 pub mod router;
 pub mod schedule;
+pub mod search;
 pub mod topology;
 
 pub use codes::CODES;
 pub use cost::{CostModel, LogisticCost, NegotiatedCost};
 pub use grid::{DemandMap, GIdx, Leg, RouteGrid};
-pub use knobs::{RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs};
+pub use knobs::{
+    RouteDetailedKnobs, RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs,
+};
 pub use maze::{GVia, MazeBox};
 pub use negotiate::{IterStat, Negotiation, NegotiationReport, Stop};
 pub use pattern::{EdgeRec, GridRun, LayerAssign, NetTree, PatternDp};

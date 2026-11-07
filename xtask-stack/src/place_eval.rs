@@ -85,7 +85,7 @@ pub(crate) struct RouteGrid {
 /// sky130hd platform (15 pitches of `met2`, 0.46 um; 72 by 72 `GCell`s on the 496.81 um die of
 /// the `serial_link` placements), so both maps share one grid; the routing layers `met1` to
 /// `met5` are `MIN_ROUTING_LAYER` and `MAX_ROUTING_LAYER` of the platform `config.mk`, which
-/// the `OpenROAD` check reads and compares. asap7 has no measured `GCell` yet.
+/// the `OpenROAD` check reads and compares. asap7 has its own row in that file.
 pub(crate) fn route_grid(kit: Kit) -> Option<RouteGrid> {
     crate::pulp::kit::route_kit(include_str!("../../bench/reference/synth.toml"), kit)
         .ok()
@@ -2841,7 +2841,7 @@ dont_use = []
             (r.tile_um, r.min_layer.as_str(), r.max_layer.as_str()),
             (6.9, "met1", "met5")
         );
-        assert!(route_grid(Kit::Asap7).is_none());
+        assert!(route_grid(Kit::Asap7).is_some());
         let t = flow_text(
             &[PathBuf::from("/l/hd.sclib")],
             Path::new("/d/placed.def"),

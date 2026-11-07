@@ -1,0 +1,1383 @@
+//! Routing one window: the nets in the order of Dr. CU (small first), one tree growth per piece
+//! of a net on the shared window graph, with the costs of section IV-A and the minimum-area states
+//! of section IV-B of Dr. CU (G. Chen, C.-W. Pui, H. Li, E. F. Y. Young, IEEE TCAD 2020, doi
+//! 10.1109/TCAD.2019.2927542).
+//!
+//! **Costs.** A wire step costs its length, in units of 1/16 of the smallest track pitch, the
+//! length again times `outside_guide` where its far end is outside the guide of the net on that
+//! layer, and a fixed price when it is marked by another owner: `short_cost` or `spacing_cost`.
+//! A via costs `via_cost` plus the same prices of its site. The search never leaves the box of
+//! the piece and the window.
+//!
+//! **Minimum area.** Dr. CU searches over paths with a lower and an upper cost. Here the same
+//! choice is one more index on the node: on a layer with a minimum area each node has up to seven
+//! states, the length of wire since the last via in steps of `need / states`, so the search stays
+//! a shortest path on a larger graph and the kernel stays the same. Leaving a layer by a via from
+//! a state short of `need` costs the wire that the missing length takes, or `min_area_cost` when
+//! the track has no room for it. What the states round is settled by the exact area of the
+//! polygons after the window, which extends a wire end (`fix_min_area`).
+//!
+//! **Memory.** The graph and the marks of the window, 20 bytes per search state and 8 per node, on
+//! the task. No array is sized by the design.
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::items_after_statements,
+    clippy::similar_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "the notation of the graph: layers, lines, coordinates, states; indexes below 2^31 inside one window; costs below 2^63"
+)]
+
+use sc_core::geom::{Point, Rect};
+use sc_drc::{Engine, Owner};
+
+use super::graph::{EMPTY, Kit, LayerUse, MANY, NONE, WindowGraph};
+use super::prep::{Crossing, Piece, Window};
+use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
+use crate::search::{SearchGraph, SearchWork, ring_for};
+
+/// The tree nodes that start a search are those whose heuristic is within this many track
+/// pitches of the least one.
+const SOURCE_SLACK: u64 = 8;
+
+/// The prices of a search, in cost units.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Prices {
+    pub via: u64,
+    pub short: u64,
+    pub space: u64,
+    pub min_area: u64,
+    /// The length multiplier outside the guide.
+    pub outside: u64,
+}
+
+impl Prices {
+    pub fn of(o: &DetailedOptions) -> Prices {
+        Prices {
+            via: u64::from(o.via_cost) * 16,
+            short: u64::from(o.short_cost) * 16,
+            space: u64::from(o.spacing_cost) * 16,
+            min_area: u64::from(o.min_area_cost) * 16,
+            outside: u64::from(o.outside_guide),
+        }
+    }
+}
+
+/// What a window hands back: per piece its wires and vias, in the order of its pieces.
+#[derive(Clone, Debug, Default)]
+pub(super) struct WindowOut {
+    /// Per routed net piece: the net index.
+    pub nets: Vec<u32>,
+    /// Per piece the end of its wires and vias.
+    pub ends: Vec<(u32, u32)>,
+    /// The wires.
+    pub wires: Vec<RoutedWire>,
+    /// The vias.
+    pub vias: Vec<RoutedVia>,
+    /// The points chosen at crossings: crossing index, layer and point, sorted.
+    pub cross: Vec<(u32, u8, Point)>,
+    /// Pieces whose search found no path.
+    pub failed: Vec<u32>,
+    /// Nodes of the graph, and search states.
+    pub nodes: u64,
+    /// Search states of the graph.
+    pub states: u64,
+    /// Nodes taken from the queue.
+    pub pops: u64,
+    /// Searches run.
+    pub searches: u64,
+    /// Wire ends extended for the minimum area.
+    pub extended: u64,
+}
+
+/// The box of an aim in cost positions, and its layer: x, x, y, y, layer.
+type AimBox = (i64, i64, i64, i64, i64);
+
+/// The search of one piece over the shared graph.
+struct NetView<'a> {
+    kit: &'a Kit<'a>,
+    g: &'a WindowGraph,
+    me: u32,
+    prices: Prices,
+    /// The box of the aim in cost positions, and its layer: x, x, y, y, layer.
+    aim: AimBox,
+    /// Per layer: lines and coordinates allowed, half open.
+    region: &'a [(u32, u32, u32, u32)],
+    /// One flag per layer, column and row of the window: inside the guide of the piece.
+    guide: &'a [bool],
+    /// Per node the epoch at which it is an unconnected terminal.
+    target: &'a [u32],
+    epoch: u32,
+    /// Per node: true when stopping there needs the minimum-area price (an access via pad).
+    pad: &'a [bool],
+    /// Per node what stopping there costs.
+    price: &'a [u32],
+    states: usize,
+    ring: usize,
+}
+
+impl NetView<'_> {
+    /// (layer, line, coordinate, state) of a state on a grid; the extras give `None`.
+    #[inline]
+    fn decode(&self, v: u32) -> Option<(usize, u32, u32, u32)> {
+        if v >= self.g.first_extra_state {
+            return None;
+        }
+        let mut l = self.g.grids.len() - 1;
+        while self.g.grids[l].base_state > v {
+            l -= 1;
+        }
+        let g = &self.g.grids[l];
+        let d = v - g.base_state;
+        let n = d / g.k;
+        let nc = g.coords.len() as u32;
+        Some((l, n / nc, n % nc, d % g.k))
+    }
+
+    #[inline]
+    fn state(&self, l: usize, i: u32, c: u32, k: u32) -> u32 {
+        let g = &self.g.grids[l];
+        g.base_state + (i * g.coords.len() as u32 + c) * g.k + k
+    }
+
+    /// The state of a node: on a grid the state `k`, clamped; an extra has one.
+    #[inline]
+    fn state_of_node(&self, n: u32, k: u32) -> u32 {
+        if n >= self.g.first_extra {
+            return self.g.first_extra_state + (n - self.g.first_extra);
+        }
+        let l = self.g.layer_of(n);
+        let g = &self.g.grids[l];
+        g.base_state + (n - g.base) * g.k + k.min(g.k - 1)
+    }
+
+    /// The node of a state.
+    #[inline]
+    fn node_of_state(&self, v: u32) -> u32 {
+        if v >= self.g.first_extra_state {
+            return self.g.first_extra + (v - self.g.first_extra_state);
+        }
+        let mut l = self.g.grids.len() - 1;
+        while self.g.grids[l].base_state > v {
+            l -= 1;
+        }
+        let g = &self.g.grids[l];
+        g.base + (v - g.base_state) / g.k
+    }
+
+    #[inline]
+    fn in_guide(&self, l: usize, i: u32, c: u32) -> bool {
+        let g = &self.g.grids[l];
+        let (nx, ny) = self.g.size;
+        let (x, y) = if self.kit.layers[l].horizontal {
+            (
+                usize::from(g.cell_coord[c as usize]),
+                usize::from(g.cell_line[i as usize]),
+            )
+        } else {
+            (
+                usize::from(g.cell_line[i as usize]),
+                usize::from(g.cell_coord[c as usize]),
+            )
+        };
+        self.guide[(l * ny + y) * nx + x]
+    }
+
+    #[inline]
+    fn conflict(&self, m: u32, price: u64) -> u64 {
+        if m == EMPTY || m == self.me { 0 } else { price }
+    }
+
+    /// The price of the minimum area at the node, leaving from state `k`.
+    #[inline]
+    fn overhead(&self, l: usize, i: u32, c: u32, k: u32) -> u64 {
+        let g = &self.g.grids[l];
+        if k + 1 >= g.k {
+            return 0;
+        }
+        let missing = g.need - (k as i32) * g.q;
+        let n = g.node(i, c) as usize;
+        let marks = &self.g.marks;
+        let free = |m: usize| marks.wire_space[m] == EMPTY || marks.wire_space[m] == self.me;
+        let room_up = (c as usize + 1) < g.coords.len() && free(n);
+        let room_dn = c > 0 && free(n - 1);
+        if room_up || room_dn {
+            (self.kit.pos(missing) - self.kit.pos(0)).unsigned_abs()
+        } else {
+            self.prices.min_area
+        }
+    }
+}
+
+impl SearchGraph for NetView<'_> {
+    fn nodes(&self) -> usize {
+        self.states
+    }
+
+    fn ring(&self) -> usize {
+        self.ring
+    }
+
+    #[inline]
+    fn heuristic(&self, v: u32) -> u64 {
+        let (x, y, l) = if let Some((l, i, c, _)) = self.decode(v) {
+            let g = &self.g.grids[l];
+            let (a, b) = (g.pos_line[i as usize], g.pos_coord[c as usize]);
+            if self.kit.layers[l].horizontal {
+                (b, a, l as i64)
+            } else {
+                (a, b, l as i64)
+            }
+        } else {
+            let e = &self.g.extras[(v - self.g.first_extra_state) as usize];
+            (
+                self.kit.pos(e.at.x),
+                self.kit.pos(e.at.y),
+                i64::from(e.layer),
+            )
+        };
+        let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
+        d(x, self.aim.0, self.aim.1)
+            + d(y, self.aim.2, self.aim.3)
+            + (l - self.aim.4).unsigned_abs() * self.prices.via
+    }
+
+    #[inline]
+    fn stop(&self, v: u32) -> Option<u64> {
+        let n = self.node_of_state(v);
+        if self.target[n as usize] != self.epoch {
+            return None;
+        }
+        let price = u64::from(self.price[n as usize]);
+        if !self.pad[n as usize] {
+            return Some(price);
+        }
+        match self.decode(v) {
+            Some((l, i, c, k)) => Some(price + self.overhead(l, i, c, k)),
+            None => Some(price),
+        }
+    }
+
+    fn edges(&self, v: u32, mut f: impl FnMut(u32, u64)) {
+        let Some((l, i, c, k)) = self.decode(v) else {
+            let e = &self.g.extras[(v - self.g.first_extra_state) as usize];
+            for &(to, cost) in &e.edges {
+                if to >= self.g.first_extra {
+                    f(
+                        self.g.first_extra_state + (to - self.g.first_extra),
+                        u64::from(cost),
+                    );
+                } else {
+                    let tl = self.g.layer_of(to);
+                    let g = &self.g.grids[tl];
+                    let (ti, tc) = self.g.split(tl, to);
+                    let r = self.region[tl];
+                    if ti < r.0 || ti >= r.1 || tc < r.2 || tc >= r.3 {
+                        continue;
+                    }
+                    let (x, y) = if self.kit.layers[tl].horizontal {
+                        (g.coords[tc as usize], g.lines[ti as usize])
+                    } else {
+                        (g.lines[ti as usize], g.coords[tc as usize])
+                    };
+                    let len = (x - e.at.x).abs() + (y - e.at.y).abs();
+                    let tk = (len / g.q) as u32;
+                    f(self.state_of_node(to, tk), u64::from(cost));
+                }
+            }
+            return;
+        };
+        let g = &self.g.grids[l];
+        let (r_i0, r_i1, r_c0, r_c1) = self.region[l];
+        debug_assert!(i >= r_i0 && i < r_i1);
+        let marks = &self.g.marks;
+        let node = g.node(i, c) as usize;
+        let p = g.pos_coord[c as usize];
+        let step = |to_c: u32, mark: usize, f: &mut dyn FnMut(u32, u64)| {
+            let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
+            let mut cost = (g.pos_coord[to_c as usize] - p).unsigned_abs();
+            if !self.in_guide(l, i, to_c) {
+                cost += cost * self.prices.outside;
+            }
+            cost += self.conflict(marks.wire_short[mark], self.prices.short);
+            cost += self.conflict(marks.wire_space[mark], self.prices.space);
+            let tk = (k as i32 + len / g.q).min(g.k as i32 - 1) as u32;
+            f(self.state(l, i, to_c, tk), cost);
+        };
+        if c + 1 < r_c1 {
+            step(c + 1, node, &mut f);
+        }
+        if c > r_c0 {
+            step(c - 1, node - 1, &mut f);
+        }
+        // A via up.
+        if l + 1 < self.g.grids.len() {
+            let (j, d) = (g.up_line[c as usize], g.up_coord[i as usize]);
+            if j != NONE && d != NONE {
+                let r = self.region[l + 1];
+                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 {
+                    let mut cost = self.prices.via + self.overhead(l, i, c, k);
+                    cost += self.conflict(marks.via_short[node], self.prices.short);
+                    cost += self.conflict(marks.via_space[node], self.prices.space);
+                    if !self.in_guide(l + 1, j, d) {
+                        cost += self.prices.via;
+                    }
+                    f(self.state(l + 1, j, d, 0), cost);
+                }
+            }
+        }
+        // A via down.
+        if l > 0 {
+            let (j, d) = (g.dn_line[c as usize], g.dn_coord[i as usize]);
+            if j != NONE && d != NONE {
+                let r = self.region[l - 1];
+                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 {
+                    let below = &self.g.grids[l - 1];
+                    let site = below.node(j, d) as usize;
+                    let mut cost = self.prices.via + self.overhead(l, i, c, k);
+                    cost += self.conflict(marks.via_short[site], self.prices.short);
+                    cost += self.conflict(marks.via_space[site], self.prices.space);
+                    if !self.in_guide(l - 1, j, d) {
+                        cost += self.prices.via;
+                    }
+                    f(self.state(l - 1, j, d, 0), cost);
+                }
+            }
+        }
+        // Links to extra nodes.
+        for &(_, to) in self.g.links_of(g.node(i, c)) {
+            let e = &self.g.extras[(to - self.g.first_extra) as usize];
+            let Ok(k) = e.edges.binary_search_by_key(&g.node(i, c), |x| x.0) else {
+                continue;
+            };
+            f(
+                self.g.first_extra_state + (to - self.g.first_extra),
+                u64::from(e.edges[k].1),
+            );
+        }
+    }
+}
+
+/// The working state of one window.
+pub(super) struct Router<'a> {
+    pub kit: &'a Kit<'a>,
+    pub input: &'a DetailedInput,
+    pub graph: WindowGraph,
+    pub prices: Prices,
+    pub rect: Rect,
+}
+
+/// A terminal of a piece: the nodes where it is reached (one for a pin or a crossing the other
+/// window fixed, the tracks of a panel for a free crossing).
+#[derive(Clone, Debug, Default)]
+struct Term {
+    nodes: Vec<u32>,
+    /// Stopping there takes the area price.
+    pad: bool,
+    /// The crossing it is, when the point is for this window to choose.
+    free: Option<u32>,
+    /// What a free crossing costs per node: the distance from where the pins of the net are, so
+    /// that the windows of a long wire choose one track without knowing each other.
+    price: Vec<u32>,
+}
+
+impl Router<'_> {
+    fn layer_rect(&self, l: usize, a: Point, b: Point) -> Rect {
+        let hw = self.kit.layers[l].width / 2;
+        Rect {
+            lo: Point {
+                x: a.x.min(b.x) - hw,
+                y: a.y.min(b.y) - hw,
+            },
+            hi: Point {
+                x: a.x.max(b.x) + hw,
+                y: a.y.max(b.y) + hw,
+            },
+        }
+    }
+
+    fn mark_wire(&mut self, l: usize, a: Point, b: Point, me: u32) {
+        let r = self.layer_rect(l, a, b);
+        let kit = self.kit;
+        self.graph.mark_metal(kit, l, r, me);
+    }
+
+    fn mark_pair_via(&mut self, l: usize, at: Point, me: u32) {
+        let kit = self.kit;
+        let p = kit.pairs[l];
+        self.graph.mark_metal(kit, l, moved(p.bottom, at), me);
+        self.graph.mark_metal(kit, l + 1, moved(p.top, at), me);
+        self.graph.mark_cut(kit, l, moved(p.cut, at), me);
+    }
+}
+
+/// `r` about `at`.
+#[must_use]
+pub(super) fn moved(r: Rect, at: Point) -> Rect {
+    Rect {
+        lo: Point {
+            x: r.lo.x + at.x,
+            y: r.lo.y + at.y,
+        },
+        hi: Point {
+            x: r.hi.x + at.x,
+            y: r.hi.y + at.y,
+        },
+    }
+}
+
+/// The rectangle `r` grown by `m`.
+fn grown(r: Rect, m: i32) -> Rect {
+    Rect {
+        lo: Point {
+            x: r.lo.x - m,
+            y: r.lo.y - m,
+        },
+        hi: Point {
+            x: r.hi.x + m,
+            y: r.hi.y + m,
+        },
+    }
+}
+
+fn touches(a: Rect, b: Rect) -> bool {
+    a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
+}
+
+/// The net of a shape, or `MANY` for one that blocks every net.
+fn owner_mark(o: Owner) -> u32 {
+    match o {
+        Owner::Net(n) => n,
+        _ => MANY,
+    }
+}
+
+/// What a window reads besides its own pieces.
+pub(super) struct Context<'a> {
+    /// The fixed shapes and the access vias.
+    pub engine: &'a Engine,
+    /// The results of the earlier windows within reach.
+    pub earlier: Vec<&'a WindowOut>,
+    /// All crossings by index.
+    pub crossings: &'a [Crossing],
+}
+
+/// Routes the pieces of window `w`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the build, the marks and the nets in order"
+)]
+pub(super) fn route_window(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    options: &DetailedOptions,
+    w: &Window,
+    pieces: &[Piece],
+    cx: &Context<'_>,
+) -> WindowOut {
+    let nl = kit.layers.len();
+    let size = (
+        usize::from(w.hi.0 - w.lo.0) + 1,
+        usize::from(w.hi.1 - w.lo.1) + 1,
+    );
+    // What the nets use.
+    let mut uses: Vec<LayerUse> = kit
+        .layers
+        .iter()
+        .map(|i| LayerUse {
+            used: vec![false; if i.horizontal { size.1 } else { size.0 }],
+            forced: Vec::new(),
+        })
+        .collect();
+    let margin = options.margin as usize;
+    for p in pieces {
+        for &(l, x, y) in &p.cells {
+            let l = usize::from(l);
+            let line = if kit.layers[l].horizontal {
+                usize::from(y - w.lo.1)
+            } else {
+                usize::from(x - w.lo.0)
+            };
+            // The guide with the margin, on its layer and the same panels on the layers two up
+            // and down (same direction), which keep spare tracks reachable through a via.
+            for o in [l.checked_sub(2), Some(l), Some(l + 2)]
+                .into_iter()
+                .flatten()
+            {
+                let Some(u) = uses.get_mut(o) else { continue };
+                let hi = (line + margin).min(u.used.len() - 1);
+                for k in line.saturating_sub(margin)..=hi {
+                    u.used[k] = true;
+                }
+            }
+            // The other direction at the layers around it: any track that crosses the guide.
+            for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
+                let Some(u) = uses.get_mut(o) else { continue };
+                let cross = if kit.layers[l].horizontal {
+                    usize::from(x - w.lo.0)
+                } else {
+                    usize::from(y - w.lo.1)
+                };
+                let hi = (cross + margin).min(u.used.len() - 1);
+                for k in cross.saturating_sub(margin)..=hi {
+                    u.used[k] = true;
+                }
+            }
+        }
+    }
+    let force_near = |uses: &mut Vec<LayerUse>, t: &Terminal| {
+        let l = usize::from(t.layer);
+        let info = &kit.layers[l];
+        let (a, b) = if info.horizontal {
+            (t.at.y, t.at.x)
+        } else {
+            (t.at.x, t.at.y)
+        };
+        let k = info.tracks.partition_point(|&v| v < a);
+        let (lo, hi) = if info.horizontal {
+            (w.rect.lo.y, w.rect.hi.y)
+        } else {
+            (w.rect.lo.x, w.rect.hi.x)
+        };
+        for q in [k.checked_sub(1), Some(k)].into_iter().flatten() {
+            if let Some(&v) = info.tracks.get(q)
+                && v >= lo
+                && v < hi
+            {
+                uses[l].forced.push(v);
+            }
+        }
+        for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
+            if let Some(i) = kit.layers.get(o)
+                && i.tracks.binary_search(&b).is_ok()
+            {
+                uses[o].forced.push(b);
+            }
+        }
+    };
+    for p in pieces {
+        let net = &input.nets[p.net as usize];
+        for &t in &p.pins {
+            force_near(&mut uses, &net.terminals[t as usize]);
+        }
+        for &c in &p.crosses {
+            if let Some((l, at)) = fixed_cross(cx, c) {
+                let horizontal = kit.layers[usize::from(l)].horizontal;
+                uses[usize::from(l)]
+                    .forced
+                    .push(if horizontal { at.y } else { at.x });
+            }
+        }
+    }
+    let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
+    if graph.too_large {
+        // The split ended above the bound of a window: every net of it is reported as open.
+        return WindowOut {
+            nets: pieces.iter().map(|p| p.net).collect(),
+            ends: vec![(0, 0); pieces.len()],
+            failed: pieces.iter().map(|p| p.net).collect(),
+            ..WindowOut::default()
+        };
+    }
+    drop(uses);
+    // The nodes of the terminals.
+    let mut terms: Vec<Vec<Term>> = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let net = &input.nets[p.net as usize];
+        let mut v: Vec<Term> = Vec::with_capacity(p.pins.len() + p.crosses.len());
+        for &t in &p.pins {
+            let t = &net.terminals[t as usize];
+            if let Some(node) = graph.terminal(
+                kit,
+                usize::from(t.layer),
+                t.at,
+                options.via_cost * 16,
+                options.wrong_way * 16,
+            ) {
+                v.push(Term {
+                    nodes: vec![node],
+                    pad: t.via.is_some(),
+                    free: None,
+                    price: vec![0],
+                });
+            }
+        }
+        for &c in &p.crosses {
+            if let Some((l, at)) = fixed_cross(cx, c) {
+                if let Some(node) = graph.terminal(
+                    kit,
+                    usize::from(l),
+                    at,
+                    options.via_cost * 16,
+                    options.wrong_way * 16,
+                ) {
+                    v.push(Term {
+                        nodes: vec![node],
+                        pad: false,
+                        free: None,
+                        price: vec![0],
+                    });
+                }
+                continue;
+            }
+            // The tracks of the panel at the edge are all stops.
+            let x = cx.crossings[c as usize];
+            let l = usize::from(x.layer);
+            let horizontal = kit.layers[l].horizontal;
+            let (edge, panel) = if horizontal {
+                (kit.xs[usize::from(x.at) + 1], kit.ys)
+            } else {
+                (kit.ys[usize::from(x.at) + 1], kit.xs)
+            };
+            let g = &graph.grids[l];
+            let (lo, hi) = (panel[usize::from(x.line)], panel[usize::from(x.line) + 1]);
+            let mut nodes = Vec::new();
+            if let Ok(e) = g.coords.binary_search(&edge) {
+                let i0 = g.lines.partition_point(|&t| t < lo);
+                let i1 = g.lines.partition_point(|&t| t < hi);
+                nodes.extend((i0..i1).map(|i| g.node(i as u32, e as u32)));
+            }
+            let wish = if horizontal { p.wish.y } else { p.wish.x };
+            let i0 = g.lines.partition_point(|&t| t < lo);
+            let price = (0..nodes.len())
+                .map(|k| (kit.pos(g.lines[i0 + k]) - kit.pos(wish)).unsigned_abs() as u32)
+                .collect();
+            v.push(Term {
+                nodes,
+                pad: false,
+                free: Some(c),
+                price,
+            });
+        }
+        terms.push(v);
+    }
+    graph.finish_links();
+    // Marks of what is already there: fixed shapes and access vias, then the earlier windows and
+    // the crossings. The order does not change a mark.
+    let halo = kit.tech.max_halo();
+    let q = grown(w.rect, halo);
+    for (l, info) in kit.layers.iter().enumerate() {
+        for (p, _, piece) in cx.engine.maxrects(info.lib, q) {
+            let owner = owner_mark(cx.engine.polys[p as usize].owner);
+            graph.mark_metal(kit, l, piece.rect, owner);
+        }
+        if let Some(pair) = kit.pairs.get(l) {
+            for (p, _, piece) in cx.engine.maxrects(pair.cut_lib, q) {
+                let owner = owner_mark(cx.engine.polys[p as usize].owner);
+                graph.mark_cut(kit, l, piece.rect, owner);
+            }
+        }
+    }
+    for e in &cx.earlier {
+        let mut wire = 0usize;
+        let mut via = 0usize;
+        for (k, &net) in e.nets.iter().enumerate() {
+            let id = input.nets[net as usize].id;
+            let (we, ve) = e.ends[k];
+            for r in &e.wires[wire..we as usize] {
+                let l = usize::from(r.layer);
+                let rect = {
+                    let hw = kit.layers[l].width / 2;
+                    Rect {
+                        lo: Point {
+                            x: r.a.x.min(r.b.x) - hw,
+                            y: r.a.y.min(r.b.y) - hw,
+                        },
+                        hi: Point {
+                            x: r.a.x.max(r.b.x) + hw,
+                            y: r.a.y.max(r.b.y) + hw,
+                        },
+                    }
+                };
+                if touches(rect, q) {
+                    graph.mark_metal(kit, l, rect, id);
+                }
+            }
+            for r in &e.vias[via..ve as usize] {
+                let v = &input.vias[r.via as usize];
+                let Some(l) = kit.layers.iter().position(|i| i.lib == v.bottom) else {
+                    continue;
+                };
+                if !touches(grown(q, 1), moved(kit.pairs[l].bottom, r.at)) {
+                    continue;
+                }
+                let p = kit.pairs[l];
+                graph.mark_metal(kit, l, moved(p.bottom, r.at), id);
+                graph.mark_metal(kit, l + 1, moved(p.top, r.at), id);
+                graph.mark_cut(kit, l, moved(p.cut, r.at), id);
+            }
+            wire = we as usize;
+            via = ve as usize;
+        }
+    }
+    let mut out = WindowOut {
+        nodes: u64::from(graph.first_extra) + graph.extras.len() as u64,
+        states: u64::from(graph.first_extra_state) + graph.extras.len() as u64,
+        ..WindowOut::default()
+    };
+    let nodes = out.nodes as usize;
+    let states = out.states as usize;
+    let mut search = Search {
+        work: SearchWork::default(),
+        target: vec![0; nodes],
+        price: vec![0; nodes],
+        pad: vec![false; nodes],
+        guide: vec![false; nl * size.0 * size.1],
+        in_tree: vec![0; nodes],
+        epoch: 0,
+        region: vec![(0, 0, 0, 0); nl],
+        tree: Vec::new(),
+        path: Vec::new(),
+        states,
+        size,
+        margin: options.margin as u16,
+    };
+    let mut router = Router {
+        kit,
+        input,
+        graph,
+        prices: Prices::of(options),
+        rect: w.rect,
+    };
+    let mut routes: Vec<PieceRoute> = Vec::with_capacity(pieces.len());
+    for (k, p) in pieces.iter().enumerate() {
+        routes.push(route_piece(&mut router, w, p, &terms[k], &mut search));
+    }
+    // The minimum area, then the output in the order of the pieces.
+    for (k, p) in pieces.iter().enumerate() {
+        let net = &input.nets[p.net as usize];
+        let r = &mut routes[k];
+        if r.failed {
+            out.failed.push(p.net);
+        }
+        out.searches += r.searches;
+        out.extended += fix_min_area(&mut router, net, p, &mut r.wires, &r.vias, &r.cross, cx);
+        out.cross.extend(r.cross.iter().copied());
+        out.wires.extend_from_slice(&r.wires);
+        out.vias.extend_from_slice(&r.vias);
+        out.nets.push(p.net);
+        out.ends
+            .push((out.wires.len() as u32, out.vias.len() as u32));
+    }
+    out.cross.sort_unstable_by_key(|x| x.0);
+    out.cross.dedup_by_key(|x| x.0);
+    out.pops = search.work.pops;
+    out
+}
+
+/// The point the other window chose at crossing `c`, when it has run.
+fn fixed_cross(cx: &Context<'_>, c: u32) -> Option<(u8, Point)> {
+    for e in &cx.earlier {
+        if let Ok(k) = e.cross.binary_search_by_key(&c, |x| x.0) {
+            return Some((e.cross[k].1, e.cross[k].2));
+        }
+    }
+    None
+}
+
+/// The route of one piece in this window.
+#[derive(Clone, Debug, Default)]
+struct PieceRoute {
+    wires: Vec<RoutedWire>,
+    vias: Vec<RoutedVia>,
+    /// Some search found no path.
+    failed: bool,
+    /// The points it chose at free crossings.
+    cross: Vec<(u32, u8, Point)>,
+    /// The searches.
+    searches: u64,
+}
+
+/// The working memory of the searches of a window.
+struct Search {
+    work: SearchWork,
+    target: Vec<u32>,
+    /// Per node what stopping there costs, when the target epoch is current.
+    price: Vec<u32>,
+    pad: Vec<bool>,
+    guide: Vec<bool>,
+    in_tree: Vec<u32>,
+    epoch: u32,
+    region: Vec<(u32, u32, u32, u32)>,
+    tree: Vec<u32>,
+    path: Vec<u32>,
+    states: usize,
+    size: (usize, usize),
+    margin: u16,
+}
+
+/// Marks the shapes of a route.
+fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
+    for x in &r.wires {
+        router.mark_wire(usize::from(x.layer), x.a, x.b, me);
+    }
+    for x in &r.vias {
+        let lib = router.input.vias[x.via as usize].bottom;
+        if let Some(l) = router.kit.layers.iter().position(|i| i.lib == lib) {
+            router.mark_pair_via(l, x.at, me);
+        }
+    }
+}
+
+/// Grows the tree of one piece over its terminals and marks it.
+#[allow(clippy::too_many_lines, reason = "one tree growth from start to marks")]
+fn route_piece(
+    router: &mut Router<'_>,
+    w: &Window,
+    p: &Piece,
+    t: &[Term],
+    s: &mut Search,
+) -> PieceRoute {
+    let kit = router.kit;
+    let net = &router.input.nets[p.net as usize];
+    let me = net.id;
+    let mut out = PieceRoute::default();
+    let (nx, ny) = s.size;
+    let cell = |l: u8, x: u16, y: u16| {
+        (usize::from(l) * ny + usize::from(y - w.lo.1)) * nx + usize::from(x - w.lo.0)
+    };
+    for &(l, x, y) in &p.cells {
+        s.guide[cell(l, x, y)] = true;
+    }
+    // The box of the piece and the window.
+    let m = s.margin;
+    let bx = Rect {
+        lo: Point {
+            x: kit.xs[usize::from(p.lo.0.saturating_sub(m).max(w.lo.0))],
+            y: kit.ys[usize::from(p.lo.1.saturating_sub(m).max(w.lo.1))],
+        },
+        hi: Point {
+            x: kit.xs[usize::from(p.hi.0.saturating_add(m).min(w.hi.0)) + 1],
+            y: kit.ys[usize::from(p.hi.1.saturating_add(m).min(w.hi.1)) + 1],
+        },
+    };
+    for (l, r) in s.region.iter_mut().enumerate() {
+        let g = &router.graph.grids[l];
+        let (a0, a1, b0, b1) = if kit.layers[l].horizontal {
+            (bx.lo.y, bx.hi.y, bx.lo.x, bx.hi.x)
+        } else {
+            (bx.lo.x, bx.hi.x, bx.lo.y, bx.hi.y)
+        };
+        *r = (
+            g.lines.partition_point(|&v| v < a0) as u32,
+            g.lines.partition_point(|&v| v <= a1) as u32,
+            g.coords.partition_point(|&v| v < b0) as u32,
+            g.coords.partition_point(|&v| v <= b1) as u32,
+        );
+    }
+    if t.iter().any(|x| x.nodes.is_empty()) {
+        out.failed = true;
+    } else if t.len() >= 2 {
+        s.epoch += 1;
+        let tree_epoch = s.epoch;
+        let mut done = vec![false; t.len()];
+        // The root: a pin or a fixed crossing if the piece has one. A free root is a set of start
+        // nodes, and the one the first path leaves from is its point.
+        let root = t.iter().position(|x| x.free.is_none()).unwrap_or(0);
+        s.tree.clear();
+        done[root] = true;
+        if t[root].free.is_none() {
+            let n = t[root].nodes[0];
+            s.tree.push(n);
+            s.in_tree[n as usize] = tree_epoch;
+        }
+        for x in t {
+            if x.free.is_none() {
+                s.pad[x.nodes[0] as usize] = x.pad;
+            }
+        }
+        let root_pad = t[root].pad;
+        let mut last = t[root].nodes[0];
+        let mut first = true;
+        let ring = ring_for(16 + router.prices.via + router.prices.short);
+        loop {
+            s.epoch += 1;
+            let epoch = s.epoch;
+            // Terminals the tree reached already.
+            for (k, x) in t.iter().enumerate() {
+                if done[k] {
+                    continue;
+                }
+                if let Some(&n) = x
+                    .nodes
+                    .iter()
+                    .find(|&&n| s.in_tree[n as usize] == tree_epoch)
+                {
+                    done[k] = true;
+                    if let Some(c) = x.free {
+                        let (l, at) = router.graph.point_of(kit, n);
+                        out.cross.push((c, l, at));
+                    }
+                }
+            }
+            let (lx, ly, _) = point_pos(router, last);
+            // The aim: the unconnected terminal nearest to the last connected.
+            let mut aim: Option<(u64, AimBox)> = None;
+            for (k, x) in t.iter().enumerate() {
+                if done[k] {
+                    continue;
+                }
+                let mut b = (i64::MAX, i64::MIN, i64::MAX, i64::MIN, 0);
+                for (&n, &c) in x.nodes.iter().zip(&x.price) {
+                    s.target[n as usize] = epoch;
+                    s.price[n as usize] = c;
+                    let (ax, ay, al) = point_pos(router, n);
+                    b = (b.0.min(ax), b.1.max(ax), b.2.min(ay), b.3.max(ay), al);
+                }
+                let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
+                let dist = d(lx, b.0, b.1) + d(ly, b.2, b.3);
+                if aim.is_none_or(|(best, _)| dist < best) {
+                    aim = Some((dist, b));
+                }
+            }
+            let Some((_, aim_box)) = aim else {
+                break;
+            };
+            let view = NetView {
+                kit,
+                g: &router.graph,
+                me,
+                prices: router.prices,
+                aim: aim_box,
+                region: &s.region,
+                guide: &s.guide,
+                target: &s.target,
+                epoch,
+                pad: &s.pad,
+                price: &s.price,
+                states: s.states,
+                ring,
+            };
+            // Start states: the tree near the aim, at no cost. The first search starts at the
+            // pad state of the root terminal, or at any track of a free root.
+            let h_of = |n: u32| view.heuristic(view.state_of_node(n, 0));
+            let free_root = s.tree.is_empty();
+            let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
+            let hmin = starts.iter().map(|&n| h_of(n)).min().unwrap_or(0);
+            let reach = SOURCE_SLACK * 16;
+            let sources: Vec<(u32, u64)> = starts
+                .iter()
+                .enumerate()
+                .filter(|&(_, &n)| h_of(n) <= hmin + reach)
+                .map(|(k, &n)| {
+                    let state = if first && root_pad { 0 } else { u32::MAX };
+                    let c = if free_root {
+                        u64::from(t[root].price[k])
+                    } else {
+                        0
+                    };
+                    (view.state_of_node(n, state), c)
+                })
+                .collect();
+            first = false;
+            out.searches += 1;
+            let Some(found) = s.work.run(&view, sources) else {
+                out.failed = true;
+                break;
+            };
+            // The path back to the tree.
+            s.path.clear();
+            let mut v = found.node;
+            loop {
+                s.path.push(view.node_of_state(v));
+                match s.work.parent(v) {
+                    Some(q) => v = q,
+                    None => break,
+                }
+            }
+            let reached = view.node_of_state(found.node);
+            if s.tree.is_empty()
+                && let (Some(c), Some(&n)) = (t[root].free, s.path.last())
+            {
+                let (l, at) = router.graph.point_of(kit, n);
+                out.cross.push((c, l, at));
+            }
+            for k in 0..s.path.len() {
+                let n = s.path[k];
+                if s.in_tree[n as usize] != tree_epoch {
+                    s.in_tree[n as usize] = tree_epoch;
+                    s.tree.push(n);
+                }
+            }
+            last = reached;
+            // The steps into wires and vias.
+            let pts: Vec<(u8, Point)> = s
+                .path
+                .iter()
+                .map(|&n| router.graph.point_of(kit, n))
+                .collect();
+            let (new_wires, new_vias) = segments(kit, &pts);
+            let part = PieceRoute {
+                wires: new_wires,
+                vias: new_vias,
+                ..PieceRoute::default()
+            };
+            mark_route(router, &part, me);
+            out.wires.extend(part.wires);
+            out.vias.extend(part.vias);
+        }
+        for x in t {
+            if x.free.is_none() {
+                s.pad[x.nodes[0] as usize] = false;
+            }
+        }
+    }
+    for &(l, x, y) in &p.cells {
+        s.guide[cell(l, x, y)] = false;
+    }
+    out
+}
+
+/// The wires and vias of a path of points: straight runs on one layer are one wire. A search may
+/// step along a line and back, for the wire a minimum area asks of it, so a wire spans all the
+/// points of its run: every node of a path has metal, and a later path may join it.
+fn segments(kit: &Kit<'_>, pts: &[(u8, Point)]) -> (Vec<RoutedWire>, Vec<RoutedVia>) {
+    let (mut wires, mut vias) = (Vec::new(), Vec::new());
+    let run = |wires: &mut Vec<RoutedWire>, part: &[(u8, Point)]| {
+        let key = |q: &&(u8, Point)| (q.1.x, q.1.y);
+        if let (Some(lo), Some(hi)) = (part.iter().min_by_key(key), part.iter().max_by_key(key))
+            && lo.1 != hi.1
+        {
+            wires.push(RoutedWire {
+                layer: lo.0,
+                a: lo.1,
+                b: hi.1,
+            });
+        }
+    };
+    let mut start = 0usize;
+    for k in 1..pts.len() {
+        let (a, b) = (pts[k - 1], pts[k]);
+        if a.0 != b.0 {
+            run(&mut wires, &pts[start..k]);
+            let bottom = usize::from(a.0.min(b.0));
+            vias.push(RoutedVia {
+                via: kit.pairs[bottom].via,
+                at: b.1,
+            });
+            start = k;
+            continue;
+        }
+        // A turn on one layer: a stub from an off-track point.
+        let first = pts[start].1;
+        if k - 1 > start && (first.x == a.1.x) != (a.1.x == b.1.x) {
+            run(&mut wires, &pts[start..k]);
+            start = k - 1;
+        }
+    }
+    run(&mut wires, &pts[start..]);
+    (wires, vias)
+}
+
+/// The cost positions of a node: x, y, layer.
+fn point_pos(r: &Router<'_>, n: u32) -> (i64, i64, i64) {
+    let (l, at) = r.graph.point_of(r.kit, n);
+    (r.kit.pos(at.x), r.kit.pos(at.y), i64::from(l))
+}
+
+/// Settles the minimum area of what a piece has: per layer the touching rectangles of its wires
+/// and vias form polygons, and one below the rule grows at a wire end, or a via pad grows a wire,
+/// on the side with room. A polygon that holds a crossing or a planar terminal is not touched:
+/// its metal goes on beyond the window or into the pin. Returns the ends extended.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the polygons of one piece and the choice of a side"
+)]
+fn fix_min_area(
+    router: &mut Router<'_>,
+    net: &super::DetailedNet,
+    p: &Piece,
+    wires: &mut Vec<RoutedWire>,
+    vias: &[RoutedVia],
+    chosen: &[(u32, u8, Point)],
+    cx: &Context<'_>,
+) -> u64 {
+    let kit = router.kit;
+    let mut count = 0u64;
+    for (l, info) in kit.layers.iter().enumerate() {
+        let Some(area) = kit.tech.min_area(usize::from(info.lib)) else {
+            continue;
+        };
+        // The rectangles: wire index or `None` for a pad.
+        let mut rects: Vec<(Rect, Option<usize>)> = Vec::new();
+        for (k, w) in wires.iter().enumerate() {
+            if usize::from(w.layer) == l {
+                rects.push((router.layer_rect(l, w.a, w.b), Some(k)));
+            }
+        }
+        for v in vias {
+            let via = &router.input.vias[v.via as usize];
+            if let Some(b) = kit.layers.iter().position(|i| i.lib == via.bottom) {
+                let pair = kit.pairs[b];
+                if b == l {
+                    rects.push((moved(pair.bottom, v.at), None));
+                } else if b + 1 == l {
+                    rects.push((moved(pair.top, v.at), None));
+                }
+            }
+        }
+        // Access vias land their pad here too.
+        let mut fixed: Vec<Rect> = Vec::new();
+        for &pin in &p.pins {
+            let tm = &net.terminals[pin as usize];
+            if usize::from(tm.layer) != l {
+                continue;
+            }
+            if let Some(v) = tm.via {
+                if let Some(r) = via_pad(router.input, v, info.lib, tm.at) {
+                    rects.push((r, None));
+                }
+            } else {
+                fixed.push(Rect {
+                    lo: tm.at,
+                    hi: tm.at,
+                });
+            }
+        }
+        for &c in &p.crosses {
+            let at =
+                fixed_cross(cx, c).or_else(|| chosen.iter().find(|x| x.0 == c).map(|x| (x.1, x.2)));
+            if let Some((cl, at)) = at
+                && usize::from(cl) == l
+            {
+                fixed.push(Rect { lo: at, hi: at });
+            }
+        }
+        if rects.is_empty() {
+            continue;
+        }
+        // Touching rectangles form a polygon.
+        let n = rects.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], mut a: usize) -> usize {
+            while p[a] != a {
+                p[a] = p[p[a]];
+                a = p[a];
+            }
+            a
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_unstable_by_key(|&i| (rects[i].0.lo.x, i));
+        for (s, &i) in order.iter().enumerate() {
+            for &j in &order[s + 1..] {
+                if rects[j].0.lo.x > rects[i].0.hi.x {
+                    break;
+                }
+                if touches(rects[i].0, rects[j].0) {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    if a != b {
+                        parent[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
+        let roots: Vec<usize> = (0..n).map(|i| find(&mut parent, i)).collect();
+        let mut seen: Vec<usize> = roots.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        for root in seen {
+            let members: Vec<usize> = (0..n).filter(|&i| roots[i] == root).collect();
+            if fixed
+                .iter()
+                .any(|f| members.iter().any(|&m| touches(rects[m].0, *f)))
+            {
+                continue;
+            }
+            let list: Vec<(Rect, bool)> = members.iter().map(|&m| (rects[m].0, false)).collect();
+            let Ok(geom) = sc_drc::poly::build(&list) else {
+                continue;
+            };
+            if geom.area >= area {
+                continue;
+            }
+            // The missing length at the wire width, on the manufacturing grid.
+            let width = i64::from(info.width.max(1));
+            let grid = i64::from(kit.tech.grid.max(1));
+            let mut more = (area - geom.area + width - 1) / width;
+            more = (more + grid - 1) / grid * grid;
+            let more = more as i32;
+            // The longest wire of the polygon, else the first pad: extend along the layer.
+            let wire = members
+                .iter()
+                .filter_map(|&m| rects[m].1)
+                .max_by_key(|&k| {
+                    let w = &wires[k];
+                    (
+                        (w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs(),
+                        std::cmp::Reverse(k),
+                    )
+                })
+                .filter(|&k| {
+                    let w = &wires[k];
+                    (w.a.y == w.b.y) == info.horizontal
+                });
+            let (lo, hi, across) = if let Some(k) = wire {
+                let w = &wires[k];
+                if info.horizontal {
+                    (w.a.x.min(w.b.x), w.a.x.max(w.b.x), w.a.y)
+                } else {
+                    (w.a.y.min(w.b.y), w.a.y.max(w.b.y), w.a.x)
+                }
+            } else {
+                let r = rects[members[0]].0;
+                let c = Point {
+                    x: i32::midpoint(r.lo.x, r.hi.x),
+                    y: i32::midpoint(r.lo.y, r.hi.y),
+                };
+                if info.horizontal {
+                    (c.x, c.x, c.y)
+                } else {
+                    (c.y, c.y, c.x)
+                }
+            };
+            // The wire runs from the edge of the polygon, so that all it adds is new metal.
+            let hw = info.width / 2;
+            let bb = members.iter().map(|&m| rects[m].0);
+            let (bb_lo, bb_hi) = if info.horizontal {
+                (
+                    bb.clone().map(|r| r.lo.x).min().unwrap_or(lo),
+                    bb.map(|r| r.hi.x).max().unwrap_or(hi),
+                )
+            } else {
+                (
+                    bb.clone().map(|r| r.lo.y).min().unwrap_or(lo),
+                    bb.map(|r| r.hi.y).max().unwrap_or(hi),
+                )
+            };
+            let (lo, hi) = (lo.min(bb_lo + hw), hi.max(bb_hi - hw));
+            let (win_lo, win_hi) = if info.horizontal {
+                (router.rect.lo.x, router.rect.hi.x)
+            } else {
+                (router.rect.lo.y, router.rect.hi.y)
+            };
+            let room =
+                |r: &Router<'_>, from: i32, to: i32| side_free(r, l, across, from, to, net.id);
+            let up_ok = hi + more <= win_hi && room(router, hi, hi + more);
+            let dn_ok = lo - more >= win_lo && room(router, lo - more, lo);
+            let (new_lo, new_hi) = if up_ok || !dn_ok && hi + more <= win_hi {
+                (lo, hi + more)
+            } else if lo - more >= win_lo {
+                (lo - more, hi)
+            } else {
+                // No side holds it all inside the window: what fits on each side.
+                let u = (win_hi - hi).clamp(0, more);
+                (lo - (more - u).min(lo - win_lo), hi + u)
+            };
+            let pt = |v: i32| {
+                if info.horizontal {
+                    Point { x: v, y: across }
+                } else {
+                    Point { x: across, y: v }
+                }
+            };
+            if let Some(k) = wire {
+                wires[k].a = pt(new_lo);
+                wires[k].b = pt(new_hi);
+            } else {
+                wires.push(RoutedWire {
+                    layer: l as u8,
+                    a: pt(new_lo),
+                    b: pt(new_hi),
+                });
+            }
+            router.mark_wire(l, pt(new_lo), pt(new_hi), net.id);
+            count += 1;
+        }
+    }
+    count
+}
+
+/// True when the track at `across` has no mark of another owner on `from..to`.
+fn side_free(r: &Router<'_>, l: usize, across: i32, from: i32, to: i32, me: u32) -> bool {
+    let g = &r.graph.grids[l];
+    let Ok(i) = g.lines.binary_search(&across) else {
+        return false;
+    };
+    let nc = g.coords.len();
+    if nc < 2 {
+        return false;
+    }
+    let c0 = g.coords.partition_point(|&v| v <= from).saturating_sub(1);
+    let c1 = g.coords.partition_point(|&v| v < to).min(nc - 1);
+    let row = g.base as usize + i * nc;
+    (c0..c1).all(|c| {
+        let m = r.graph.marks.wire_space[row + c];
+        m == EMPTY || m == me
+    })
+}
+
+/// The pad of a via on a layer about `at`.
+pub(super) fn via_pad(input: &DetailedInput, via: u32, lib: u16, at: Point) -> Option<Rect> {
+    let v = input.vias.get(via as usize)?;
+    let mut out: Option<Rect> = None;
+    for piece in v.pieces.iter().filter(|p| p.layer == lib) {
+        let r = moved(piece.rect, at);
+        out = Some(out.map_or(r, |o: Rect| Rect {
+            lo: Point {
+                x: o.lo.x.min(r.lo.x),
+                y: o.lo.y.min(r.lo.y),
+            },
+            hi: Point {
+                x: o.hi.x.max(r.hi.x),
+                y: o.hi.y.max(r.hi.y),
+            },
+        }));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_core::geom::Point;
+    use sc_drc::Tech;
+
+    use super::{Kit, RoutedWire, segments};
+
+    fn at(x: i32, y: i32) -> (u8, Point) {
+        (0, Point { x, y })
+    }
+
+    #[test]
+    fn a_step_out_and_back_keeps_its_metal() {
+        let tech = Tech::new(&[], &[], 1000, 1).0;
+        let kit = Kit {
+            layers: Vec::new(),
+            pairs: Vec::new(),
+            xs: &[],
+            ys: &[],
+            pitch: 1,
+            tech: &tech,
+        };
+        // Along the line to x = 900 and back: the wire reaches 900, which a later path may join.
+        let pts = [at(100, 5), at(300, 5), at(900, 5), at(300, 5)];
+        let (wires, vias) = segments(&kit, &pts);
+        assert_eq!(vias, []);
+        assert_eq!(
+            wires,
+            [RoutedWire {
+                layer: 0,
+                a: Point { x: 100, y: 5 },
+                b: Point { x: 900, y: 5 },
+            }]
+        );
+    }
+
+    #[test]
+    fn a_stub_turns_into_a_second_wire() {
+        let tech = Tech::new(&[], &[], 1000, 1).0;
+        let kit = Kit {
+            layers: Vec::new(),
+            pairs: Vec::new(),
+            xs: &[],
+            ys: &[],
+            pitch: 1,
+            tech: &tech,
+        };
+        let (wires, _) = segments(&kit, &[at(100, 5), at(100, 50), at(400, 50)]);
+        assert_eq!(wires.len(), 2);
+        assert_eq!(wires[0].b, Point { x: 100, y: 50 });
+    }
+}

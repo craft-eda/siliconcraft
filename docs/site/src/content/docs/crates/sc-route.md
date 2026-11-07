@@ -14,7 +14,8 @@ Layer 3. It may use any crate of a lower layer.
 - the 3D maze search of one net with an integer bucket queue,
 - the `PlacedView` and `GlobalRouter` traits and `PatternRouter`: the estimate with its rip-up pass and exact incremental replay, and the `full` mode, rip-up and reroute by maze under negotiated congestion with the best state kept,
 - pin access analysis (`access`): unique instances, access points per pin, conflict graphs, access patterns and the choice per cluster by a dynamic program or incremental SAT, behind the `AccessRules` trait, answered by `sc-drc`, and the stored `AccessData`,
-- the knobs `route.estimate.*`, `route.global.*`, `route.maze.*` and `route.pin_access.*` and the codes (prefix `RTE`).
+- the search kernel over a graph trait (`search.rs`) and the first detailed routing pass (`detailed/`: windows and pieces, the window graph, the routing of a window),
+- the knobs `route.estimate.*`, `route.global.*`, `route.maze.*`, `route.pin_access.*` and `route.detailed.*` and the codes (prefix `RTE`).
 
 It depends on `sc-api`, `sc-core`, `sc-db` (the track patterns), `sc-drc`, `sc-grid`, `sc-kernel`, `sc-sat` and `sc-steiner`, not on the timer or the placement crate. The commands `route.estimate`, `route.global` and `io.write_guides` in `sc-app` read the design through `PlacedView`; `route.pin_access` fills `AccessInput`; `sc-app` stores the global route as the `groute` extension.
 

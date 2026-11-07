@@ -1,0 +1,566 @@
+//! The first detailed pass on hand-made technologies: connections, costs, windows and threads.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "small numbers in test code"
+)]
+
+use sc_core::geom::{Point, Rect};
+use sc_db::library::{Direction, Enclosure, Layer, LayerKind, LayerRules};
+use sc_drc::shape::rect;
+use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Tech};
+use sc_kernel::Job;
+use sc_route::access::{AccessVia, Piece};
+use sc_route::detailed::{
+    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
+    Terminal, route, window_plan,
+};
+
+/// `m1` (horizontal), `m2` (vertical) and `m3` (horizontal) with cuts between, width 100, 1000 DBU
+/// per micron, library indexes 0 to 4.
+fn lib_layers() -> Vec<Layer> {
+    let l = |name: &str, kind, direction| Layer {
+        name: name.to_owned(),
+        kind,
+        direction,
+        pitch: Point { x: 200, y: 200 },
+        offset: Point { x: 0, y: 0 },
+        width: 100,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+    };
+    vec![
+        l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+        l("v1", LayerKind::Cut, None),
+        l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        l("v2", LayerKind::Cut, None),
+        l("m3", LayerKind::Routing, Some(Direction::Horizontal)),
+    ]
+}
+
+fn tech(f: impl FnOnce(&mut [LayerRules])) -> Tech {
+    let mut rules = vec![LayerRules::default(); 5];
+    f(&mut rules);
+    Tech::new(&lib_layers(), &rules, 1000, 1).0
+}
+
+fn via(name: &str, bottom: u16, cut: u16, top: u16) -> AccessVia {
+    let p = |layer, r| Piece { layer, rect: r };
+    AccessVia {
+        name: name.to_owned(),
+        default: true,
+        bottom,
+        cut,
+        top,
+        pieces: vec![
+            p(bottom, rect(-50, -50, 50, 50)),
+            p(cut, rect(-30, -30, 30, 30)),
+            p(top, rect(-50, -50, 50, 50)),
+        ],
+    }
+}
+
+/// A die of `side` GCells of 2000 DBU with tracks every 200, from 100.
+fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
+    let bounds: Vec<i32> = (0..=side).map(|k| k * 2000).collect();
+    let tracks: Vec<i32> = (0..side * 10).map(|k| 100 + k * 200).collect();
+    let layer = |lib: u16, horizontal| DetailedLayer {
+        lib,
+        horizontal,
+        width: 100,
+        tracks: tracks.clone(),
+    };
+    DetailedInput {
+        xs: bounds.clone(),
+        ys: bounds,
+        layers: vec![layer(0, true), layer(2, false), layer(4, true)],
+        vias: vec![via("v12", 0, 1, 2), via("v23", 2, 3, 4)],
+        nets,
+    }
+}
+
+fn options() -> DetailedOptions {
+    DetailedOptions {
+        window_cost: 1_000_000,
+        window_min: 1,
+        margin: 1,
+        via_cost: 4,
+        short_cost: 64,
+        spacing_cost: 16,
+        outside_guide: 1,
+        min_area_cost: 8,
+        wrong_way: 2,
+        timed: false,
+    }
+}
+
+fn term(x: i32, y: i32, layer: u8) -> Terminal {
+    Terminal {
+        at: Point { x, y },
+        layer,
+        via: None,
+    }
+}
+
+fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
+    DetailedNet {
+        id,
+        terminals,
+        wires: Vec::new(),
+        vias: Vec::new(),
+    }
+}
+
+fn engine(t: Tech, fixed: Vec<Shape>) -> Engine {
+    Engine::build(t, fixed, Scope::Routed).unwrap().0
+}
+
+fn pass(i: &DetailedInput, e: &Engine, o: &DetailedOptions) -> DetailedResult {
+    route(i, e, o, &Job::default()).unwrap()
+}
+
+/// The shapes of a result.
+fn shapes_of(i: &DetailedInput, r: &DetailedResult) -> Vec<Shape> {
+    let mut out = Vec::new();
+    for (n, route) in i.nets.iter().zip(&r.routes) {
+        for w in &route.wires {
+            let l = &i.layers[usize::from(w.layer)];
+            let hw = l.width / 2;
+            out.push(Shape {
+                layer: l.lib,
+                owner: Owner::Net(n.id),
+                rect: rect(
+                    w.a.x.min(w.b.x) - hw,
+                    w.a.y.min(w.b.y) - hw,
+                    w.a.x.max(w.b.x) + hw,
+                    w.a.y.max(w.b.y) + hw,
+                ),
+                class: Class::Routed,
+            });
+        }
+        for v in &route.vias {
+            for p in &i.vias[v.via as usize].pieces {
+                out.push(Shape {
+                    layer: p.layer,
+                    owner: Owner::Net(n.id),
+                    rect: Rect {
+                        lo: Point {
+                            x: p.rect.lo.x + v.at.x,
+                            y: p.rect.lo.y + v.at.y,
+                        },
+                        hi: Point {
+                            x: p.rect.hi.x + v.at.x,
+                            y: p.rect.hi.y + v.at.y,
+                        },
+                    },
+                    class: Class::Routed,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn rules_of(t: &Tech, i: &DetailedInput, r: &DetailedResult) -> Vec<(Rule, u16, Rect)> {
+    let (e, _) = Engine::build(t.clone(), shapes_of(i, r), Scope::Routed).unwrap();
+    sc_drc::check_full(&e, Partition::Adaptive)
+        .unwrap()
+        .into_iter()
+        .map(|v| (v.rule, v.layer, v.rect))
+        .collect()
+}
+
+fn length(r: &RoutedNet) -> i32 {
+    r.wires
+        .iter()
+        .map(|w| (w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs())
+        .sum()
+}
+
+#[test]
+fn a_two_pin_net_on_one_track_is_one_straight_wire() {
+    let i = input(1, vec![net(7, vec![term(100, 500, 0), term(1900, 500, 0)])]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(r.routes[0].vias, []);
+    assert_eq!(length(&r.routes[0]), 1800);
+    assert_eq!(r.routes[0].wires.len(), 1);
+}
+
+#[test]
+fn two_pins_on_crossing_tracks_turn_through_a_via() {
+    let i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(r.routes[0].vias.len(), 1);
+    assert_eq!(r.routes[0].vias[0].at, Point { x: 900, y: 500 });
+    assert_eq!(length(&r.routes[0]), 800 + 1000);
+}
+
+#[test]
+fn a_later_net_goes_around_a_routed_one() {
+    // The short net goes first (smaller box) and takes the track, so the long net must leave it.
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = engine(t.clone(), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let bad = rules_of(&t, &i, &r);
+    assert_eq!(bad, []);
+    assert_eq!(length(&r.routes[1]), 600);
+    assert!(!r.routes[0].vias.is_empty(), "{:?}", r.routes[0]);
+}
+
+#[test]
+fn a_wire_keeps_off_a_fixed_shape_of_another_owner_not_its_own() {
+    let fixed = |owner| Shape {
+        layer: 0,
+        owner,
+        rect: rect(700, 450, 1300, 550),
+        class: Class::Fixed,
+    };
+    let i = input(1, vec![net(1, vec![term(100, 500, 0), term(1900, 500, 0)])]);
+    let t = tech(|_| {});
+    let other = engine(t.clone(), vec![fixed(Owner::Blockage(0))]);
+    let r = pass(&i, &other, &options());
+    assert!(!r.routes[0].vias.is_empty(), "around {:?}", r.routes[0]);
+    let mine = engine(t, vec![fixed(Owner::Net(1))]);
+    let r = pass(&i, &mine, &options());
+    assert_eq!(r.routes[0].vias, [], "through {:?}", r.routes[0]);
+}
+
+/// Touching shapes of a net are one set, a cut joins the metals it touches: the terminals of a net
+/// are connected when one set holds them. Reads only the shapes.
+fn joined(i: &DetailedInput, r: &DetailedResult, k: usize) -> bool {
+    let n = &i.nets[k];
+    let mut items: Vec<(u16, Rect)> = shapes_of(i, r)
+        .into_iter()
+        .filter(|s| s.owner == Owner::Net(n.id))
+        .map(|s| (s.layer, s.rect))
+        .collect();
+    let first = items.len();
+    for t in &n.terminals {
+        let lib = i.layers[usize::from(t.layer)].lib;
+        items.push((lib, Rect { lo: t.at, hi: t.at }));
+    }
+    let mut set: Vec<usize> = (0..items.len()).collect();
+    let touch = |a: Rect, b: Rect| {
+        a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
+    };
+    loop {
+        let mut changed = false;
+        for a in 0..items.len() {
+            for b in a + 1..items.len() {
+                let near = items[a].0.abs_diff(items[b].0) <= 1;
+                if near && touch(items[a].1, items[b].1) && set[a] != set[b] {
+                    let (x, y) = (set[a].min(set[b]), set[a].max(set[b]));
+                    for s in &mut set {
+                        if *s == y {
+                            *s = x;
+                        }
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (first..items.len()).all(|t| set[t] == set[first])
+}
+
+#[test]
+fn an_off_track_point_reaches_a_track_by_a_stub() {
+    // Tracks at 100 + 200 k: y = 550 is on none.
+    let i = input(1, vec![net(7, vec![term(300, 550, 0), term(1500, 500, 0)])]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let stub = r.routes[0]
+        .wires
+        .iter()
+        .find(|w| w.a.x == w.b.x && w.a.x == 300);
+    let stub = stub.expect("a wrong-way stub at x = 300");
+    assert_eq!(stub.a.y.min(stub.b.y), 500);
+    assert_eq!(stub.a.y.max(stub.b.y), 550);
+    assert!(joined(&i, &r, 0));
+}
+
+#[test]
+fn a_point_between_coordinates_joins_its_line() {
+    // x = 450 is on no track of `m2`, the only source of coordinates on `m1` here.
+    let i = input(1, vec![net(7, vec![term(450, 500, 0), term(1500, 500, 0)])]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(r.routes[0].vias, []);
+    assert_eq!(length(&r.routes[0]), 1050);
+}
+
+#[test]
+fn pieces_in_two_windows_meet_at_one_point_on_the_edge() {
+    // Two windows, one net along a guide on `m1` over all columns.
+    let mut n = net(1, vec![term(100, 500, 0), term(7900, 500, 0)]);
+    n.wires.push((0, 0, 0, 3));
+    let i = input(4, vec![n]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 1,
+        window_min: 1,
+        ..options()
+    };
+    let r = pass(&i, &e, &o);
+    assert!(r.stats.windows > 1, "{:?}", r.stats);
+    assert_eq!(r.stats.crossings, r.stats.windows.min(3));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
+    // The window with the earlier colour chose the track of the pins: one straight line.
+    assert_eq!(r.routes[0].vias, []);
+    assert_eq!(length(&r.routes[0]), 7800);
+}
+
+#[test]
+fn a_net_through_a_window_with_no_pin_in_it_stays_connected() {
+    // Bends in the middle, and a window of its own for each GCell.
+    let mut n = net(1, vec![term(100, 500, 0), term(5900, 5500, 0)]);
+    n.wires.push((0, 0, 0, 1));
+    n.wires.push((1, 1, 0, 2));
+    n.wires.push((0, 2, 1, 2));
+    n.vias.push((0, 1, 0));
+    n.vias.push((0, 1, 2));
+    let i = input(3, vec![n]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 1,
+        window_min: 1,
+        ..options()
+    };
+    let r = pass(&i, &e, &o);
+    assert!(r.stats.crossings >= 3, "{:?}", r.stats);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
+}
+
+#[test]
+fn a_terminal_with_no_track_in_reach_is_an_open() {
+    // No layer has a track: the check of the shapes reports it, it does not rest on the search.
+    let mut i = input(1, vec![net(1, vec![term(100, 500, 0), term(1900, 500, 0)])]);
+    for l in &mut i.layers {
+        l.tracks.clear();
+    }
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, [0]);
+    assert!(!joined(&i, &r, 0));
+}
+
+#[test]
+fn windows_are_small_where_the_cost_is_and_neighbours_differ_in_colour() {
+    // All pins in the lower left GCells of an 8 by 8 grid.
+    let mut nets = Vec::new();
+    for k in 0..40 {
+        let x = 100 + 200 * (k % 20);
+        let y = 100 + 200 * (k / 2);
+        nets.push(net(k as u32, vec![term(x, y, 0), term(x + 400, y, 0)]));
+    }
+    let i = input(8, nets);
+    let t = tech(|r| {
+        r[0].spacing.push(sc_db::library::Spacing {
+            min: 700,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    });
+    // Twice the largest via pad and the reach of a rule.
+    let gap = 2 * 50 + t.max_halo();
+    assert!(gap > 700, "{gap}");
+    let e = engine(t, Vec::new());
+    let o = DetailedOptions {
+        window_cost: 20,
+        window_min: 1,
+        ..options()
+    };
+    let plan = window_plan(&i, &e, &o).unwrap();
+    assert!(plan.len() > 2, "{plan:?}");
+    let area = |w: &Rect| w.width() * w.height();
+    let at_pins = plan
+        .iter()
+        .find(|w| w.rect.lo == Point { x: 0, y: 0 })
+        .unwrap();
+    let largest = plan.iter().map(|w| area(&w.rect)).max().unwrap();
+    assert!(area(&at_pins.rect) < largest, "{plan:?}");
+    // They tile the die.
+    assert_eq!(
+        plan.iter().map(|w| area(&w.rect)).sum::<i64>(),
+        16_000 * 16_000
+    );
+    // Two windows of one colour are apart by more than a rule reaches.
+    let (a, b): (Vec<_>, Vec<_>) = (plan.clone(), plan.clone());
+    for (k, x) in a.iter().enumerate() {
+        for y in &b[k + 1..] {
+            let dx = (y.rect.lo.x - x.rect.hi.x).max(x.rect.lo.x - y.rect.hi.x);
+            let dy = (y.rect.lo.y - x.rect.hi.y).max(x.rect.lo.y - y.rect.hi.y);
+            if x.colour == y.colour {
+                assert!(dx >= gap || dy >= gap, "{gap} {x:?} {y:?}");
+            }
+        }
+    }
+}
+
+/// A fixed stream (splitmix64).
+fn stream(seed: u64) -> impl FnMut(u64) -> u64 {
+    let mut s = seed;
+    move |m| {
+        s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % m
+    }
+}
+
+#[test]
+fn the_routes_are_the_same_at_any_thread_count() {
+    // Many nets with guides over many windows.
+    let mut r = stream(11);
+    let side = 8u16;
+    let mut nets = Vec::new();
+    for k in 0..200 {
+        let (x0, x1) = (r(16_000) as i32, r(16_000) as i32);
+        let (y0, y1) = (r(16_000) as i32, r(16_000) as i32);
+        let snap = |v: i32| 100 + v / 200 * 200;
+        let cell = |v: i32| u16::try_from(v / 2000).unwrap();
+        let (x0, x1, y0, y1) = (snap(x0), snap(x1), snap(y0), snap(y1));
+        let mut n = net(k, vec![term(x0, y0, 0), term(x1, y1, 0)]);
+        let (cx0, cx1, cy0, cy1) = (cell(x0), cell(x1), cell(y0), cell(y1));
+        if cx0 != cx1 {
+            n.wires.push((0, cy0, cx0.min(cx1), cx0.max(cx1)));
+        }
+        if cy0 != cy1 {
+            n.wires.push((1, cx1, cy0.min(cy1), cy0.max(cy1)));
+            n.vias.push((0, cx1, cy0));
+        }
+        nets.push(n);
+    }
+    let i = input(i32::from(side), nets);
+    let t = tech(|_| {});
+    let e = engine(t, Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        ..options()
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            (x.routes, x.opens, x.stats)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert!(one.2.windows > 4, "{:?}", one.2);
+    assert_eq!(one.1, Vec::<u32>::new());
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+    assert_eq!(one, at(8));
+}
+
+#[test]
+fn a_point_past_the_last_coordinate_still_joins_its_line() {
+    // A shape past the grid: x = 2100 is beyond the window edge at 2000.
+    let i = input(1, vec![net(7, vec![term(2100, 500, 0), term(900, 500, 0)])]);
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(length(&r.routes[0]), 1200);
+}
+
+#[test]
+fn a_window_above_the_bound_reports_its_nets_open_without_allocating() {
+    // 2^16 tracks per axis on three layers is above 2^30 states.
+    let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 500, 0)])]);
+    i.xs = vec![0, 70_000];
+    i.ys = vec![0, 70_000];
+    for l in &mut i.layers {
+        l.tracks = (0..70_000).collect();
+    }
+    let e = engine(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.stats.failed_pieces, 1);
+    assert_eq!(r.opens, [0]);
+}
+
+#[test]
+fn a_short_segment_grows_to_the_minimum_area() {
+    // Up to `m2` and back: the piece of `m2` is what is left between the two vias.
+    let i = input(1, vec![net(1, vec![term(900, 500, 0), term(900, 900, 0)])]);
+    let area = 100 * 1200;
+    let t = tech(|r| r[2].area_um2 = Some(f64::from(area) / 1e6));
+    let e = engine(t.clone(), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(r.stats.extended > 0, "{:?}", r.stats);
+    let bad = rules_of(&t, &i, &r);
+    assert!(
+        !bad.iter().any(|v| v.0 == Rule::MinArea),
+        "{bad:?} {:?}",
+        r.routes[0]
+    );
+}
+
+#[test]
+fn a_via_with_a_legal_enclosure_goes_before_a_default_one() {
+    let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
+    i.vias.retain(|v| v.name != "v12");
+    // A default via with no enclosure on `m1`, then a legal one that is not default.
+    let mut thin = via("thin", 0, 1, 2);
+    thin.pieces[0].rect = rect(-30, -30, 30, 30);
+    let mut wide = via("wide", 0, 1, 2);
+    wide.default = false;
+    i.vias.insert(0, thin);
+    i.vias.insert(1, wide);
+    let t = tech(|r| {
+        r[1].enclosure.push(Enclosure {
+            side: None,
+            overhang1: 20,
+            overhang2: 20,
+            width: None,
+            except_extra_cut: None,
+            length: None,
+        });
+    });
+    let e = engine(t, Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.routes[0].vias[0].via, 1, "{:?}", r.routes[0].vias);
+}
+
+#[test]
+fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
+    let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
+    i.vias.retain(|v| v.name != "v23");
+    let e = engine(tech(|_| {}), Vec::new());
+    let err = route(&i, &e, &options(), &Job::default()).unwrap_err();
+    assert_eq!(err.code().as_str(), "RTE0020");
+    assert!(err.message.contains("layers 2 and 4"), "{}", err.message);
+}
+
+#[test]
+fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
+    let mut i = input(1, Vec::new());
+    i.layers[1].horizontal = true;
+    let e = engine(tech(|_| {}), Vec::new());
+    let err = route(&i, &e, &options(), &Job::default()).unwrap_err();
+    assert_eq!(err.code().as_str(), "RTE0021");
+    assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
+}

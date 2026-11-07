@@ -1,6 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
-//! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused).
+//! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
+//! `RTE0025` detailed routing.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -39,6 +40,19 @@ pub const ACCESS_BLOCKED: Code = Code::warning("RTE0016");
 pub const NO_CLEAN_PATTERN: Code = Code::warning("RTE0017");
 /// Master pins with off-track access points only.
 pub const OFF_TRACK_ONLY: Code = Code::note("RTE0018");
+
+/// A pair of neighbouring routing layers has no via.
+pub const NO_LAYER_VIA: Code = Code::error("RTE0020");
+/// Two neighbouring routing layers run in one direction.
+pub const NOT_ALTERNATING: Code = Code::error("RTE0021");
+/// The detailed router has no global route to read.
+pub const NO_GUIDES: Code = Code::error("RTE0022");
+/// Nets are not connected after detailed routing.
+pub const OPEN_NETS: Code = Code::warning("RTE0023");
+/// A routing layer has no tracks in the design.
+pub const NO_TRACKS: Code = Code::error("RTE0024");
+/// The design already has regular wiring.
+pub const WIRED_ALREADY: Code = Code::error("RTE0025");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -126,6 +140,36 @@ pub const CODES: &[CodeInfo] = &[
         code: OFF_TRACK_ONLY,
         summary: "pins with off-track access points only",
         explanation: "Some master pins have only access points off the tracks in some orientation and offset, so the detailed router needs extra grid nodes for them. The message gives the count and the first pin; the report file of `route.pin_access` has the point types of each. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_LAYER_VIA,
+        summary: "a layer pair has no via",
+        explanation: "The technology lists no via and no generate rule between two neighbouring layers of the routing range, so no route can change between them. Add one to the technology LEF or change `min_layer` and `max_layer` of `route.global`. Severity: error.",
+    },
+    CodeInfo {
+        code: NOT_ALTERNATING,
+        summary: "routing layers are not alternating",
+        explanation: "The graph of the detailed router crosses the tracks of neighbouring layers, so they must run in different directions. Change the routing range of `route.global`. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_GUIDES,
+        summary: "no global route",
+        explanation: "The detailed router follows the stored global route of a design and there is none. Run `route.global` first. Severity: error.",
+    },
+    CodeInfo {
+        code: OPEN_NETS,
+        summary: "nets left open",
+        explanation: "After the pass the shapes of these nets do not connect all their pins, read from the shapes alone. The message gives the count and the first names; a pin without access counts. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_TRACKS,
+        summary: "a routing layer has no tracks",
+        explanation: "The router needs the tracks of each layer of the range. Set them with `floorplan.init` or `TRACKS` in the DEF. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRED_ALREADY,
+        summary: "the design already has regular wiring",
+        explanation: "The first pass routes a design without regular wiring and removes none. Read the placed DEF without `NETS` wiring. Severity: error.",
     },
 ];
 

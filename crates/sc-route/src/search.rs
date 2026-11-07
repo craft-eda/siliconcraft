@@ -1,0 +1,439 @@
+//! The path search over any graph: A* (P. E. Hart, N. J. Nilsson, B. Raphael, "A Formal Basis
+//! for the Heuristic Determination of Minimum Cost Paths", IEEE TSSC 1968, doi
+//! 10.1109/TSSC.1968.300136) over integer costs with a bucket queue (R. B. Dial, "Algorithm
+//! 360: Shortest-Path Forest with Topological Ordering", CACM 1969, doi 10.1145/363269.363610).
+//!
+//! A [`SearchGraph`] gives the nodes as a dense index, the edges of a node, a heuristic and the
+//! nodes where a search may stop; [`SearchWork`] holds the working memory and runs one search
+//! from any number of start nodes to the first stop it can prove least-cost. No graph is built
+//! here and no node is named: what a node means belongs to the graph.
+//!
+//! **Queue.** A ring of buckets over the keys from the current one, the size the graph names, at
+//! most [`RING_MAX`] by [`ring_for`], plus a heap for the keys beyond the ring, so the order stays
+//! exact whatever the step.
+//!
+//! **Ties.** Among equal costs a node keeps the parent with the smaller index; the queue pops
+//! the last pushed node of a bucket first. The result is a pure function of the graph and the
+//! start nodes.
+//!
+//! **Memory.** Per node 20 bytes (cost, parent, two epochs), sized by the largest graph this
+//! [`SearchWork`] saw and reused by epoch counters, never cleared; the ring of the queue (a
+//! reset clears only the buckets it used) and the queue entries of the search.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+/// The most buckets of the queue's ring.
+pub const RING_MAX: u64 = 1 << 12;
+
+/// The buckets of a ring for steps up to `step`: a power of two above twice it, at most
+/// [`RING_MAX`].
+#[must_use]
+pub fn ring_for(step: u64) -> usize {
+    let span = (2 * step + 2).clamp(2, RING_MAX);
+    usize::try_from(span.next_power_of_two()).unwrap_or(1 << 12)
+}
+
+/// A graph the search runs on. Node indexes are below [`SearchGraph::nodes`] and below 2^31.
+pub trait SearchGraph {
+    /// The number of nodes.
+    fn nodes(&self) -> usize;
+
+    /// The buckets of the queue's ring, a power of two: a cost above it waits in the heap. The
+    /// order of equal keys depends on it, so it is part of what makes a route the same.
+    fn ring(&self) -> usize;
+
+    /// A lower bound of the cost from `v` to the aim. It must never exceed the cost of any path
+    /// to a stop for the result to be least-cost, and an edge must not lower it by more than
+    /// the edge costs for the first pop of a node to be final.
+    fn heuristic(&self, v: u32) -> u64;
+
+    /// The cost of stopping at `v`, or `None` when the search may not stop there.
+    fn stop(&self, v: u32) -> Option<u64>;
+
+    /// Calls `f(u, cost)` for each edge from `v`.
+    fn edges(&self, v: u32, f: impl FnMut(u32, u64));
+}
+
+/// The bucket queue: a ring of `ring` buckets over the keys `cur .. cur + ring`, and a heap
+/// for the keys beyond it.
+#[derive(Debug, Default)]
+struct Dial {
+    ring: Vec<Vec<u32>>,
+    cur: u64,
+    len: usize,
+    far: BinaryHeap<Reverse<(u64, u32)>>,
+    /// The buckets that got an entry since the last reset, so a reset clears only them.
+    touched: Vec<usize>,
+}
+
+impl Dial {
+    fn reset(&mut self, size: usize) {
+        if self.ring.len() == size {
+            for &s in &self.touched {
+                self.ring[s].clear();
+            }
+        } else {
+            self.ring = (0..size).map(|_| Vec::new()).collect();
+        }
+        self.touched.clear();
+        self.len = 0;
+        self.cur = 0;
+        self.far.clear();
+    }
+
+    fn put(&mut self, s: usize, v: u32) {
+        if self.ring[s].is_empty() {
+            self.touched.push(s);
+        }
+        self.ring[s].push(v);
+        self.len += 1;
+    }
+
+    fn slot(&self, f: u64) -> usize {
+        // The ring size is a power of two.
+        usize::try_from(f % self.ring.len() as u64).unwrap_or(0)
+    }
+
+    /// A key at or above the current one.
+    fn push(&mut self, f: u64, v: u32) {
+        let f = f.max(self.cur);
+        if self.len > 0 && f - self.cur < self.ring.len() as u64 {
+            let s = self.slot(f);
+            self.put(s, v);
+        } else {
+            self.far.push(Reverse((f, v)));
+        }
+    }
+
+    fn pop(&mut self) -> Option<(u64, u32)> {
+        loop {
+            if self.len == 0 {
+                let Reverse((f, _)) = *self.far.peek()?;
+                self.cur = f;
+            }
+            let end = self.cur + self.ring.len() as u64;
+            while let Some(&Reverse((f, v))) = self.far.peek() {
+                if f >= end {
+                    break;
+                }
+                self.far.pop();
+                let s = self.slot(f);
+                self.put(s, v);
+            }
+            let s = self.slot(self.cur);
+            if let Some(v) = self.ring[s].pop() {
+                self.len -= 1;
+                return Some((self.cur, v));
+            }
+            self.cur += 1;
+        }
+    }
+}
+
+/// No parent: a start node.
+const NONE: u32 = u32::MAX;
+/// The flag of a queue entry that ends the search at its node.
+const STOP: u32 = 1 << 31;
+
+/// What a search found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The node it stopped at.
+    pub node: u32,
+    /// The cost of the path, the cost of stopping included.
+    pub cost: u64,
+}
+
+/// The working memory of a search, kept per task: see the module docs for its size.
+#[derive(Debug, Default)]
+pub struct SearchWork {
+    g: Vec<u64>,
+    parent: Vec<u32>,
+    seen: Vec<u32>,
+    closed: Vec<u32>,
+    epoch: u32,
+    queue: Dial,
+    /// Nodes taken from the queue since the work was made.
+    pub pops: u64,
+}
+
+impl SearchWork {
+    /// A search over `graph` with the start nodes `sources` (node and start cost), then the
+    /// path from the returned node back with [`SearchWork::parent`].
+    pub fn run<G: SearchGraph>(
+        &mut self,
+        graph: &G,
+        sources: impl IntoIterator<Item = (u32, u64)>,
+    ) -> Option<Found> {
+        let n = graph.nodes();
+        if self.g.len() < n {
+            self.g.resize(n, 0);
+            self.parent.resize(n, NONE);
+            self.seen.resize(n, 0);
+            self.closed.resize(n, 0);
+        }
+        if self.epoch == u32::MAX {
+            self.seen.iter_mut().for_each(|x| *x = 0);
+            self.closed.iter_mut().for_each(|x| *x = 0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        let epoch = self.epoch;
+        self.queue.reset(graph.ring());
+        for (v, c) in sources {
+            let u = v as usize;
+            if self.seen[u] == epoch && self.g[u] <= c {
+                continue;
+            }
+            self.g[u] = c;
+            self.parent[u] = NONE;
+            self.seen[u] = epoch;
+            self.queue.push(c + graph.heuristic(v), v);
+        }
+        let mut pops = 0u64;
+        let mut found = None;
+        while let Some((_, e)) = self.queue.pop() {
+            if e & STOP != 0 {
+                let node = e & !STOP;
+                found = Some(Found {
+                    node,
+                    cost: self.g[node as usize] + graph.stop(node).unwrap_or(0),
+                });
+                break;
+            }
+            let v = e as usize;
+            if self.closed[v] == epoch {
+                continue;
+            }
+            self.closed[v] = epoch;
+            pops += 1;
+            let g = self.g[v];
+            if let Some(s) = graph.stop(e) {
+                self.queue.push(g + s, e | STOP);
+            }
+            let (gs, parents, seen, closed, queue) = (
+                &mut self.g,
+                &mut self.parent,
+                &mut self.seen,
+                &self.closed,
+                &mut self.queue,
+            );
+            graph.edges(e, |u, c| {
+                let i = u as usize;
+                if closed[i] == epoch {
+                    return;
+                }
+                let ng = g + c;
+                let fresh = seen[i] != epoch || ng < gs[i];
+                if fresh || (ng == gs[i] && e < parents[i]) {
+                    seen[i] = epoch;
+                    gs[i] = ng;
+                    parents[i] = e;
+                    if fresh {
+                        queue.push(ng + graph.heuristic(u), u);
+                    }
+                }
+            });
+        }
+        self.pops += pops;
+        found
+    }
+
+    /// The node before `v` on the path of the last search, or `None` at a start node.
+    #[must_use]
+    pub fn parent(&self, v: u32) -> Option<u32> {
+        let p = self.parent[v as usize];
+        (p != NONE).then_some(p)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::many_single_char_names, reason = "test code")]
+mod tests {
+    use super::{Found, SearchGraph, SearchWork};
+
+    /// A graph from an edge list with stops and a heuristic per node.
+    struct List {
+        adj: Vec<Vec<(u32, u64)>>,
+        stops: Vec<(u32, u64)>,
+        h: Vec<u64>,
+    }
+
+    impl SearchGraph for List {
+        fn nodes(&self) -> usize {
+            self.adj.len()
+        }
+        fn ring(&self) -> usize {
+            16
+        }
+        fn heuristic(&self, v: u32) -> u64 {
+            self.h[v as usize]
+        }
+        fn stop(&self, v: u32) -> Option<u64> {
+            self.stops.iter().find(|x| x.0 == v).map(|x| x.1)
+        }
+        fn edges(&self, v: u32, mut f: impl FnMut(u32, u64)) {
+            for &(u, c) in &self.adj[v as usize] {
+                f(u, c);
+            }
+        }
+    }
+
+    /// The least cost from `src` to each node, by relaxing every edge until nothing changes:
+    /// the oracle shares no code with the search.
+    fn bellman_ford(adj: &[Vec<(u32, u64)>], src: &[(u32, u64)]) -> Vec<u64> {
+        let mut d = vec![u64::MAX; adj.len()];
+        for &(s, c) in src {
+            d[s as usize] = d[s as usize].min(c);
+        }
+        loop {
+            let mut changed = false;
+            for v in 0..adj.len() {
+                if d[v] == u64::MAX {
+                    continue;
+                }
+                for &(u, c) in &adj[v] {
+                    if d[v] + c < d[u as usize] {
+                        d[u as usize] = d[v] + c;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return d;
+            }
+        }
+    }
+
+    /// A fixed stream (splitmix64), so the test is the same on every run.
+    fn stream(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut s = seed;
+        move |m| {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) % m
+        }
+    }
+
+    fn random_adj(r: &mut impl FnMut(u64) -> u64, n: usize, big: u64) -> Vec<Vec<(u32, u64)>> {
+        let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
+        for a in &mut adj {
+            for _ in 0..4 {
+                let u = u32::try_from(r(n as u64)).unwrap();
+                let c = if r(10) == 0 { r(big) } else { r(16) };
+                a.push((u, c));
+            }
+        }
+        adj
+    }
+
+    fn reversed(adj: &[Vec<(u32, u64)>]) -> Vec<Vec<(u32, u64)>> {
+        let mut out = vec![Vec::new(); adj.len()];
+        for (v, a) in adj.iter().enumerate() {
+            for &(u, c) in a {
+                out[u as usize].push((u32::try_from(v).unwrap(), c));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_search_finds_the_least_cost_of_an_independent_oracle() {
+        let mut r = stream(7);
+        let mut w = SearchWork::default();
+        for case in 0..200 {
+            let n = usize::try_from(r(200)).unwrap() + 2;
+            // Edges far beyond the ring go through the heap of the queue.
+            let adj = random_adj(&mut r, n, if case % 2 == 0 { 64 } else { 100_000 });
+            let src: Vec<(u32, u64)> = (0..=r(3))
+                .map(|_| (u32::try_from(r(n as u64)).unwrap(), r(5)))
+                .collect();
+            let stop = u32::try_from(r(n as u64)).unwrap();
+            let exact = bellman_ford(&adj, &src);
+            let to_stop = bellman_ford(&reversed(&adj), &[(stop, 0)]);
+            // The true distance to the stop is the tightest admissible heuristic; half of it a
+            // loose one, and it must not change the cost.
+            let h: Vec<u64> = to_stop
+                .iter()
+                .map(|&d| match (d == u64::MAX, case % 3) {
+                    (true, _) | (_, 0) => 0,
+                    (_, 1) => d / 2,
+                    _ => d,
+                })
+                .collect();
+            let g = List {
+                adj: adj.clone(),
+                stops: vec![(stop, 0)],
+                h,
+            };
+            let f = w.run(&g, src.iter().copied());
+            if exact[stop as usize] == u64::MAX {
+                assert_eq!(f, None, "case {case}");
+                continue;
+            }
+            let f = f.expect("reachable");
+            assert_eq!(f.node, stop, "case {case}");
+            assert_eq!(f.cost, exact[stop as usize], "case {case}");
+            // The parents give a path of that cost.
+            let (mut v, mut cost) = (stop, 0u64);
+            while let Some(p) = w.parent(v) {
+                let c = adj[p as usize]
+                    .iter()
+                    .filter(|e| e.0 == v)
+                    .map(|e| e.1)
+                    .min()
+                    .expect("an edge");
+                cost += c;
+                v = p;
+            }
+            let start = src
+                .iter()
+                .filter(|s| s.0 == v)
+                .map(|s| s.1)
+                .min()
+                .expect("a start");
+            assert_eq!(cost + start, f.cost, "case {case}");
+        }
+    }
+
+    #[test]
+    fn it_stops_at_the_cheapest_stop_with_its_stop_cost_counted() {
+        // 0 -1-> 1 -1-> 2; stopping at 1 costs 5, at 2 nothing: 2 is cheaper though further.
+        let g = List {
+            adj: vec![vec![(1, 1)], vec![(2, 1)], vec![]],
+            stops: vec![(1, 5), (2, 0)],
+            h: vec![0; 3],
+        };
+        let mut w = SearchWork::default();
+        assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 2, cost: 2 }));
+    }
+
+    #[test]
+    fn among_equal_costs_a_node_keeps_the_smaller_parent() {
+        // Two paths of cost 2 into node 3, through 1 and through 2.
+        let g = List {
+            adj: vec![vec![(2, 1), (1, 1)], vec![(3, 1)], vec![(3, 1)], vec![]],
+            stops: vec![(3, 0)],
+            h: vec![0; 4],
+        };
+        let mut w = SearchWork::default();
+        w.run(&g, [(0, 0)]).expect("found");
+        assert_eq!(w.parent(3), Some(1));
+    }
+
+    #[test]
+    fn a_second_search_on_the_same_work_does_not_see_the_first() {
+        let g = List {
+            adj: vec![vec![(1, 3)], vec![(0, 3)]],
+            stops: vec![(1, 0)],
+            h: vec![0; 2],
+        };
+        let mut w = SearchWork::default();
+        assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 1, cost: 3 }));
+        assert_eq!(w.run(&g, [(1, 7)]), Some(Found { node: 1, cost: 7 }));
+        assert_eq!(w.parent(1), None);
+    }
+}

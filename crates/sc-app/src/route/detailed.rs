@@ -1,0 +1,690 @@
+//! `route.detailed`: the first detailed routing pass, stored as regular wiring of the design.
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::cast_possible_wrap,
+    reason = "one pass per table of the design; track patterns inside the die"
+)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
+use sc_core::id::{InstId, LayerId, NetId};
+use sc_db::library::PinUse;
+use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
+use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech, Violation};
+use sc_io::IO0002;
+use sc_kernel::Ctx;
+use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
+use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
+use sc_route::detailed::{
+    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Terminal, route,
+};
+use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::check::{RuleCount, check_design, layer_name, violations_text};
+use super::groute::{GROUTE, Groute};
+use super::pin_access::{Built, build};
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add_knobs(RouteDetailedKnobs::defs());
+    reg.add(Box::new(RouteDetailedCmd));
+}
+
+/// The parameters of `route.detailed`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RouteDetailedParams {
+    /// A file for every violation after the pass, as `route.check` writes it.
+    #[serde(default)]
+    pub violations_out: Option<String>,
+    /// A tab-separated file of the times per phase in ms: wall time, the sum of the times of its
+    /// tasks and the wall time with at most one task running. A measurement: it changes no
+    /// result, and nothing is timed without it.
+    #[serde(default)]
+    pub times_out: Option<String>,
+}
+
+/// The output of `route.detailed`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RouteDetailedOut {
+    /// The nets with at least one pin with access.
+    pub nets: u64,
+    /// The windows.
+    pub windows: u64,
+    /// The colours of the windows.
+    pub colours: u64,
+    /// The connected parts of nets inside a window.
+    pub pieces: u64,
+    /// The searches.
+    pub searches: u64,
+    /// The crossings of window edges.
+    pub crossings: u64,
+    /// The most nodes of a window graph.
+    pub max_nodes: u64,
+    /// The most search states of a window graph.
+    pub max_states: u64,
+    /// The wires stored.
+    pub wires: u64,
+    /// The vias stored.
+    pub vias: u64,
+    /// The wire length in DBU, centre lines.
+    pub wire_dbu: u64,
+    /// The wire ends extended for the minimum area.
+    pub extended: u64,
+    /// The nets not connected.
+    pub opens: u64,
+    /// The pins with a net and no access.
+    pub pins_without_access: u64,
+    /// The violations of `sc-drc` over regular wiring.
+    pub violations: u64,
+    /// The rule kinds with violations, in code order.
+    pub rules: Vec<RuleCount>,
+}
+
+/// The input of the pass, and the pins with a net that have no access.
+fn input_of(
+    d: &Design,
+    libs: &LibSet,
+    g: &Groute,
+    built: &Built,
+    access: &AccessResult,
+) -> Result<(DetailedInput, u64), Diagnostic> {
+    let mut layers = Vec::with_capacity(g.grid.layers.len());
+    let mut route_of: BTreeMap<u16, u8> = BTreeMap::new();
+    for (k, l) in g.grid.layers.iter().enumerate() {
+        let lib = built
+            .input
+            .layers
+            .iter()
+            .position(|x| x.name == l.name)
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    NO_TRACKS,
+                    format!("the guide layer `{}` is not in the library", l.name),
+                )
+            })?;
+        let al = &built.input.layers[lib];
+        let pats = if l.horizontal {
+            &al.y_tracks
+        } else {
+            &al.x_tracks
+        };
+        let mut tracks: Vec<i32> = pats
+            .iter()
+            .flat_map(|p| (0..p.count).map(|i| p.start + i as i32 * p.step))
+            .collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        if tracks.is_empty() {
+            return Err(Diagnostic::new(
+                NO_TRACKS,
+                format!(
+                    "the routing layer `{}` has no tracks; set them with `floorplan.init` or `TRACKS` in the DEF",
+                    l.name
+                ),
+            ));
+        }
+        let lib16 = u16::try_from(lib).unwrap_or(u16::MAX);
+        route_of.insert(lib16, u8::try_from(k).unwrap_or(u8::MAX));
+        layers.push(DetailedLayer {
+            lib: lib16,
+            horizontal: l.horizontal,
+            width: al.width,
+            tracks,
+        });
+    }
+    // Instance rows to the entries of the access input.
+    let mut entry: BTreeMap<u32, u32> = BTreeMap::new();
+    for (k, i) in built.inst_of.iter().enumerate() {
+        if let Some(id) = i {
+            entry.insert(id.raw(), u32::try_from(k).unwrap_or(u32::MAX));
+        }
+    }
+    let mut route_at: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (k, r) in g.routes().enumerate() {
+        route_at.insert(r.net, (k, 0));
+    }
+    let terminal = |k: u32, pin: u16| -> Option<Terminal> {
+        let c = access.data.chosen(k, pin)?;
+        let at = sc_core::geom::Point { x: c.x, y: c.y };
+        if let Some(&layer) = route_of.get(&c.point.layer) {
+            return Some(Terminal {
+                at,
+                layer,
+                via: None,
+            });
+        }
+        if c.point.via == NO_VIA {
+            return None;
+        }
+        let v = built.input.vias.get(usize::from(c.point.via))?;
+        let &layer = route_of.get(&v.top)?;
+        Some(Terminal {
+            at,
+            layer,
+            via: Some(u32::from(c.point.via)),
+        })
+    };
+    let net_pins = d.net_pins();
+    let mut io_of_net: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (&k, &port) in &built.io_port {
+        if let Some(n) = d.ports.net_of(sc_core::id::PortId::new(port)) {
+            io_of_net.entry(n.raw()).or_default().push(k);
+        }
+    }
+    let routes: Vec<_> = g.routes().collect();
+    let mut nets = Vec::new();
+    // A port on a net with no placed I/O pin has no access either.
+    let placed_ports: std::collections::BTreeSet<u32> = built.io_port.values().copied().collect();
+    let mut missing = (0..d.ports.len())
+        .filter(|&p| {
+            *d.ports.alive.get(p)
+                && !placed_ports.contains(&p)
+                && d.ports.net_of(sc_core::id::PortId::new(p)).is_some()
+        })
+        .count() as u64;
+    for row in 0..d.nets.len() {
+        let mut terminals = Vec::new();
+        for &p in net_pins.row(row as usize) {
+            let q = p.raw();
+            let i: InstId = *d.pins.inst.get(q);
+            let Some(&k) = entry.get(&i.raw()) else {
+                missing += 1;
+                continue;
+            };
+            let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+                missing += 1;
+                continue;
+            };
+            let name = d.names.get(d.pins.port.get(q).raw());
+            let master = libs.master(c);
+            let Some(pin) = master
+                .pins
+                .iter()
+                .position(|mp| mp.name.as_str() == name.as_ref())
+            else {
+                missing += 1;
+                continue;
+            };
+            if matches!(master.pins[pin].use_, PinUse::Power | PinUse::Ground) {
+                continue;
+            }
+            match terminal(k, u16::try_from(pin).unwrap_or(u16::MAX)) {
+                Some(t) => terminals.push(t),
+                None => missing += 1,
+            }
+        }
+        for &k in io_of_net.get(&row).map_or(&[][..], Vec::as_slice) {
+            match terminal(k, 0) {
+                Some(t) => terminals.push(t),
+                None => missing += 1,
+            }
+        }
+        if terminals.is_empty() {
+            continue;
+        }
+        terminals.sort_by_key(|t: &Terminal| (t.layer, t.at.x, t.at.y));
+        terminals.dedup();
+        let (wires, vias) = match route_at.get(&row) {
+            Some(&(k, _)) => (routes[k].wires.to_vec(), routes[k].vias.to_vec()),
+            None => (Vec::new(), Vec::new()),
+        };
+        nets.push(DetailedNet {
+            id: row,
+            terminals,
+            wires,
+            vias,
+        });
+    }
+    let bounds = |v: &[i64]| -> Vec<i32> {
+        v.iter()
+            .map(|&x| i32::try_from(x).unwrap_or(i32::MAX))
+            .collect()
+    };
+    Ok((
+        DetailedInput {
+            xs: bounds(&g.grid.xs),
+            ys: bounds(&g.grid.ys),
+            layers,
+            vias: built.input.vias.clone(),
+            nets,
+        },
+        missing,
+    ))
+}
+
+/// The access vias of the terminals as shapes of their nets.
+fn access_shapes(input: &DetailedInput, out: &mut Vec<Shape>) {
+    for n in &input.nets {
+        for t in &n.terminals {
+            let Some(v) = t.via else { continue };
+            for p in &input.vias[v as usize].pieces {
+                out.push(Shape {
+                    layer: p.layer,
+                    owner: Owner::Net(n.id),
+                    rect: sc_core::geom::Rect {
+                        lo: sc_core::geom::Point {
+                            x: p.rect.lo.x + t.at.x,
+                            y: p.rect.lo.y + t.at.y,
+                        },
+                        hi: sc_core::geom::Point {
+                            x: p.rect.hi.x + t.at.x,
+                            y: p.rect.hi.y + t.at.y,
+                        },
+                    },
+                    class: Class::Routed,
+                });
+            }
+        }
+    }
+}
+
+/// The `GCELLGRID` patterns of the boundaries `v`: `(start, lines, step)` per run of one step. A
+/// last, partial `GCell` needs no line of its own: the die edge closes it, the form the reference
+/// tool writes and the only one it reads, one pattern per axis on a regular grid.
+fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let last_line = v.len().saturating_sub(2);
+    while i <= last_line && i + 1 < v.len() {
+        let step = v[i + 1] - v[i];
+        let mut j = i + 1;
+        while j <= last_line && j + 1 < v.len() && v[j + 1] - v[j] == step {
+            j += 1;
+        }
+        // A short last GCell joins the run: its line is the end of the run.
+        let lines = if j == last_line && v[j + 1] - v[j] < step {
+            j - i + 1
+        } else {
+            j - i
+        };
+        out.push((v[i], u32::try_from(lines).unwrap_or(u32::MAX), step));
+        i += lines;
+    }
+    out
+}
+
+/// Stores the routes as regular wiring. Vias the library lacks (from a generate rule) become via
+/// definitions of the design. One pass over the routes; the table write is serial.
+fn commit(
+    ctx: &mut Ctx,
+    libs: &LibSet,
+    input: &DetailedInput,
+    r: &DetailedResult,
+) -> Result<(u64, u64, u64), Diagnostic> {
+    let via_lib: BTreeMap<&str, u32> = libs
+        .vias()
+        .iter()
+        .enumerate()
+        .map(|(k, v)| (v.name.as_str(), u32::try_from(k).unwrap_or(u32::MAX)))
+        .collect();
+    let d_has_no_grid = {
+        let snap = ctx.db.snapshot();
+        let g = &snap.design.gcell_grid;
+        !(0..g.len()).any(|i| *g.alive.get(i))
+    };
+    let mut t = ctx.db.begin();
+    let mut refs: Vec<Option<ViaRef>> = vec![None; input.vias.len()];
+    let (mut n_wires, mut n_vias, mut length) = (0u64, 0u64, 0u64);
+    for (n, route) in input.nets.iter().zip(&r.routes) {
+        let net = NetId::new(n.id);
+        for w in &route.wires {
+            let l = &input.layers[usize::from(w.layer)];
+            t.add_seg(Seg::wire(
+                net,
+                LayerId::new(u32::from(l.lib)),
+                w.a,
+                w.b,
+                l.width,
+            ))
+            .map_err(Diagnostic::from)?;
+            n_wires += 1;
+            length += u64::from((w.a.x - w.b.x).unsigned_abs() + (w.a.y - w.b.y).unsigned_abs());
+        }
+        for v in &route.vias {
+            let k = v.via as usize;
+            let via = if let Some(x) = refs[k] {
+                x
+            } else {
+                let a = &input.vias[k];
+                let x = if let Some(&i) = via_lib.get(a.name.as_str()) {
+                    ViaRef::Lib(i)
+                } else {
+                    let rects = a
+                        .pieces
+                        .iter()
+                        .map(|p| (LayerId::new(u32::from(p.layer)), p.rect))
+                        .collect();
+                    ViaRef::Design(
+                        t.add_via_def(
+                            &a.name,
+                            LayerId::new(u32::from(a.bottom)),
+                            LayerId::new(u32::from(a.cut)),
+                            LayerId::new(u32::from(a.top)),
+                            rects,
+                            None,
+                        )
+                        .map_err(Diagnostic::from)?,
+                    )
+                };
+                refs[k] = Some(x);
+                x
+            };
+            t.add_via(Via {
+                net,
+                via,
+                at: v.at,
+                orient: sc_core::geom::Orient::N,
+                kind: RouteKind::Regular,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+            })
+            .map_err(Diagnostic::from)?;
+            n_vias += 1;
+        }
+    }
+    // The grid of the route, which a reader of the wiring needs, when the design has none.
+    if d_has_no_grid {
+        for (axis, v) in [(TrackDir::X, &input.xs), (TrackDir::Y, &input.ys)] {
+            for (start, count, step) in grid_patterns(v) {
+                t.add_gcell_grid(axis, start, count, step)
+                    .map_err(Diagnostic::from)?;
+            }
+        }
+    }
+    let _ = t.commit("route.detailed");
+    Ok((n_wires, n_vias, length))
+}
+
+struct RouteDetailedCmd;
+
+impl Command<Ctx> for RouteDetailedCmd {
+    type Params = RouteDetailedParams;
+    type Output = RouteDetailedOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "route.detailed",
+            "Detailed routing, first pass: track-level wires and vias along the global route",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["route.detailed", "route.pin_access"],
+            &[],
+        )
+        .with_outputs(&["violations_out", "times_out"])
+        .with_description(
+            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Spacing and end-of-line violations between nets are expected: this pass has no rip-up. `sc-drc` counts them.\n\n\
+            With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Global and detailed routing of a placed DEF",
+            r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "place"
+command = "io.read_placed_def"
+params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
+
+[[step]]
+path = "global"
+command = "route.global"
+params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
+
+[[step]]
+path = "detailed"
+command = "route.detailed"
+params = { }
+"#,
+        )]})
+        .with_see_also(&["route.global", "route.pin_access", "route.check", "io.write_def"])
+        .with_diagnostics(&[
+            "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
+            "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105",
+        ])
+        .with_summary(&[
+            "route.detailed.opens",
+            "route.detailed.violations",
+            "route.detailed.wire_dbu",
+            "route.detailed.vias",
+        ])
+        .with_facts(
+            &[
+                Fact::Library,
+                Fact::Netlist,
+                Fact::Floorplan,
+                Fact::Placed,
+                Fact::GlobalRouted,
+            ],
+            &[],
+            &[],
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the inputs, the pass and the report in order"
+    )]
+    fn run(&self, ctx: &mut Ctx, p: RouteDetailedParams) -> Result<RouteDetailedOut, Diagnostic> {
+        let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
+        let k_access = RoutePinAccessKnobs::from_values(&ctx.env.knobs)?;
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let Some(g) = d.ext::<Groute>(&GROUTE) else {
+            return Err(Diagnostic::new(
+                NO_GUIDES,
+                "the design has no global route; run `route.global` first",
+            ));
+        };
+        let Some(libs) = d.libs.clone() else {
+            return Err(Diagnostic::new(
+                NO_GUIDES,
+                "the design has no library, so no global route can be read",
+            ));
+        };
+        let wired = (0..d.segs.len())
+            .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular)
+            || (0..d.vias.len())
+                .any(|r| *d.vias.alive.get(r) && *d.vias.kind.get(r) == RouteKind::Regular);
+        if wired {
+            return Err(Diagnostic::new(
+                WIRED_ALREADY,
+                "the design already has regular wiring; read the placed DEF without routing",
+            ));
+        }
+        let (Some(first), Some(last)) = (g.grid.layers.first(), g.grid.layers.last()) else {
+            return Err(Diagnostic::new(
+                NO_GUIDES,
+                "the stored global route has no layers",
+            ));
+        };
+        let built = build(d, &libs, &first.name, &last.name)?;
+        let options = AccessOptions {
+            points: usize::try_from(k_access.points).unwrap_or(3),
+            patterns: usize::try_from(k_access.patterns).unwrap_or(3),
+            alpha: k_access.alpha,
+            selection: if k_access.selection == "dp" {
+                Selection::Dp
+            } else {
+                Selection::Sat
+            },
+            timed: false,
+        };
+        let access = analyse(&built.input, &built.rules, &options, &ctx.env.job)?;
+        let (input, missing) = input_of(d, &libs, g, &built, &access)?;
+        let (tech, notes) = Tech::new(
+            libs.layers(),
+            libs.layer_rules(),
+            libs.dbu_per_micron(),
+            libs.manufacturing_grid(),
+        );
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+        let supply = |_: u32, pin: &str| {
+            supplies
+                .iter()
+                .find(|s| s.pins.iter().any(|p| p == pin))
+                .map(|s| s.net.raw())
+        };
+        let (mut shapes, diags) = sc_drc::extract::shapes_of(d, &libs, &supply)?;
+        for x in diags {
+            ctx.env.emit(x);
+        }
+        access_shapes(&input, &mut shapes);
+        ctx.env.job.charge(shapes.len() as u64)?;
+        let (engine, warns) = Engine::build(tech, shapes, Scope::Routed)?;
+        for w in warns {
+            ctx.env.emit(w);
+        }
+        let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
+        let o = DetailedOptions {
+            window_cost: clamp(knobs.window_cost),
+            window_min: clamp(knobs.window_min),
+            margin: clamp(knobs.margin),
+            via_cost: clamp(knobs.via_cost),
+            short_cost: clamp(knobs.short_cost),
+            spacing_cost: clamp(knobs.spacing_cost),
+            outside_guide: clamp(knobs.outside_guide),
+            min_area_cost: clamp(knobs.min_area_cost),
+            wrong_way: clamp(knobs.wrong_way),
+            timed: p.times_out.is_some(),
+        };
+        let r = route(&input, &engine, &o, &ctx.env.job)?;
+        drop(engine);
+        let s = r.stats;
+        if !r.opens.is_empty() || missing > 0 {
+            let first: Vec<String> = r
+                .opens
+                .iter()
+                .take(5)
+                .map(|&k| {
+                    sc_io::def::write::net_name(d, NetId::new(input.nets[k as usize].id))
+                        .unwrap_or_else(|_| format!("net#{k}"))
+                })
+                .collect();
+            ctx.env.emit(Diagnostic::new(
+                OPEN_NETS,
+                format!(
+                    "{} nets open, {missing} pins without access; first: {}",
+                    r.opens.len(),
+                    first.join(", ")
+                ),
+            ));
+        }
+        let (n_wires, n_vias, length) = commit(ctx, &libs, &input, &r)?;
+        // What the rule engine says of the result.
+        let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        if let Some(path) = &p.violations_out {
+            let t = violations_text(d, &libs, &violations);
+            std::fs::write(path, t)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+        }
+        let mut rules = Vec::new();
+        for rule in Rule::ALL {
+            let of: Vec<&Violation> = violations.iter().filter(|v| v.rule == rule).collect();
+            if of.is_empty() {
+                continue;
+            }
+            let mut layers: BTreeMap<String, u64> = BTreeMap::new();
+            for v in &of {
+                *layers.entry(layer_name(&libs, v.layer)).or_default() += 1;
+            }
+            rules.push(RuleCount {
+                code: rule.code().as_str().to_owned(),
+                rule: rule.name().to_owned(),
+                count: of.len() as u64,
+                layers,
+            });
+        }
+        if !violations.is_empty() {
+            let counts: Vec<String> = rules
+                .iter()
+                .map(|x| format!("{} {}", x.count, x.rule))
+                .collect();
+            ctx.env.emit(Diagnostic::new(
+                sc_drc::codes::REPORT,
+                format!(
+                    "{} rule violations after the first pass: {}",
+                    violations.len(),
+                    counts.join(", ")
+                ),
+            ));
+        }
+        #[allow(clippy::cast_precision_loss, reason = "counts")]
+        {
+            let ev = &mut ctx.env.events;
+            for (n, v) in [
+                ("route.detailed.nets", input.nets.len() as u64),
+                ("route.detailed.windows", s.windows),
+                ("route.detailed.colours", s.colours),
+                ("route.detailed.pieces", s.pieces),
+                ("route.detailed.searches", s.searches),
+                ("route.detailed.pops", s.pops),
+                ("route.detailed.crossings", s.crossings),
+                ("route.detailed.max_nodes", s.max_nodes),
+                ("route.detailed.max_states", s.max_states),
+                ("route.detailed.wires", n_wires),
+                ("route.detailed.vias", n_vias),
+                ("route.detailed.wire_dbu", length),
+                ("route.detailed.extended", s.extended),
+                ("route.detailed.opens", r.opens.len() as u64),
+                ("route.detailed.pins_without_access", missing),
+                ("route.detailed.violations", violations.len() as u64),
+            ] {
+                ev.metric(None, n, v as f64);
+            }
+        }
+        if let Some(out) = &p.times_out {
+            let mut text = String::from("phase\twall_ms\tbusy_ms\tone_ms\n");
+            #[allow(clippy::cast_precision_loss, reason = "times for a report")]
+            for t in &r.times {
+                let ms = |v: u64| v as f64 / 1e6;
+                let _ = writeln!(
+                    text,
+                    "{}\t{:.3}\t{:.3}\t{:.3}",
+                    t.name,
+                    ms(t.wall_ns),
+                    ms(t.busy_ns),
+                    ms(t.one_ns)
+                );
+            }
+            std::fs::write(out, text)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
+        }
+        Ok(RouteDetailedOut {
+            nets: input.nets.len() as u64,
+            windows: s.windows,
+            colours: s.colours,
+            pieces: s.pieces,
+            searches: s.searches,
+            crossings: s.crossings,
+            max_nodes: s.max_nodes,
+            max_states: s.max_states,
+            wires: n_wires,
+            vias: n_vias,
+            wire_dbu: length,
+            extended: s.extended,
+            opens: r.opens.len() as u64,
+            pins_without_access: missing,
+            violations: violations.len() as u64,
+            rules,
+        })
+    }
+}

@@ -267,6 +267,32 @@ pub enum Suite {
         #[arg(long, value_name = "N")]
         openroad_iterations: Option<u32>,
     },
+    /// Our `route.detailed` against the first iteration of `OpenROAD`'s `detailed_route` on the
+    /// same placed DEF, back to back, both counted by `OpenROAD`'s checker, with the time, peak
+    /// memory and load of each side. Needs `nix develop .#ref` unless `--ours-only`.
+    RouteDetailed {
+        /// A placed DEF, `NAME=FILE` or `FILE` (named by its file stem); repeatable.
+        #[arg(long = "def", value_name = "[NAME=]FILE", required = true)]
+        defs: Vec<String>,
+        /// The technology kit of the placements.
+        #[arg(long, value_enum)]
+        kit: crate::pulp::kit::Kit,
+        /// `run.threads` of `sc` and the thread count of `OpenROAD`.
+        #[arg(long, value_name = "N")]
+        threads: u32,
+        /// Further thread counts of `sc`, whose DEF must be the same; repeatable.
+        #[arg(long = "thread-count", value_name = "N")]
+        thread_counts: Vec<u32>,
+        /// A knob for `sc`, `NAME=VALUE`; repeatable.
+        #[arg(long, value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Run our router only.
+        #[arg(long)]
+        ours_only: bool,
+        /// The folder of the files. Default: `out/route-detailed/<UTC time>`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
     /// kind, the time of both and our parallel efficiency with adaptive and uniform windows.
@@ -954,6 +980,28 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 },
             )
             .map(|_| ());
+        }
+        Suite::RouteDetailed {
+            defs,
+            kit,
+            threads,
+            thread_counts,
+            set,
+            ours_only,
+            out,
+        } => {
+            return crate::route_detailed::run(
+                root,
+                &crate::route_detailed::Options {
+                    defs: defs.clone(),
+                    kit: *kit,
+                    threads: *threads,
+                    thread_counts: thread_counts.clone(),
+                    sets: set.clone(),
+                    ours_only: *ours_only,
+                    out: out.clone(),
+                },
+            );
         }
         Suite::DrcCompare {
             def,

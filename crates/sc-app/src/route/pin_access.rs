@@ -109,6 +109,8 @@ pub(crate) struct Built {
     pub inst_of: Vec<Option<InstId>>,
     /// Per I/O pin entry its port name.
     pub io_names: BTreeMap<u32, String>,
+    /// Per I/O pin entry its port row.
+    pub io_port: BTreeMap<u32, u32>,
     /// The rule checks.
     pub rules: DrcRules,
     /// Notes from reading the layers.
@@ -334,6 +336,7 @@ pub(crate) fn build(
     // I/O pins: a cell per shape size and layer, with its one pin.
     let mut io_cell: BTreeMap<(u16, i64, i64), u32> = BTreeMap::new();
     let mut io_names = BTreeMap::new();
+    let mut io_port = BTreeMap::new();
     let io = &d.io_pins;
     for r in 0..io.len() {
         if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
@@ -372,6 +375,7 @@ pub(crate) fn build(
         });
         let k = u32::try_from(insts.len()).unwrap_or(u32::MAX);
         let port = *io.port.get(r);
+        io_port.insert(k, port.raw());
         io_names.insert(
             k,
             d.names.get(d.ports.name.get(port.raw()).raw()).to_string(),
@@ -411,6 +415,7 @@ pub(crate) fn build(
         },
         inst_of,
         io_names,
+        io_port,
         rules,
         notes,
     })

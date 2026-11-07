@@ -26,6 +26,7 @@ mod place_resume;
 mod place_sky130;
 mod query_steps;
 mod route_check;
+mod route_detailed;
 mod route_estimate;
 mod route_global;
 mod route_pin_access;

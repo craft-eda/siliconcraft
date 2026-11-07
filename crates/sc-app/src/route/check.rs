@@ -83,6 +83,94 @@ pub struct RouteCheckOut {
     pub rules: Vec<RuleCount>,
 }
 
+/// The shapes, polygons and windows checked and the violations of the design under `scope`.
+pub(super) fn check_design(
+    ctx: &mut Ctx,
+    scope: Scope,
+) -> Result<(u64, u64, u64, Vec<Violation>), Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let Some(libs) = d.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_drc::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let (tech, notes) = Tech::new(
+        libs.layers(),
+        libs.layer_rules(),
+        libs.dbu_per_micron(),
+        libs.manufacturing_grid(),
+    );
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+    let supply = |_: u32, pin: &str| {
+        supplies
+            .iter()
+            .find(|s| s.pins.iter().any(|p| p == pin))
+            .map(|s| s.net.raw())
+    };
+    let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
+    for x in diags {
+        ctx.env.emit(x);
+    }
+    let n_shapes = shapes.len() as u64;
+    ctx.env.job.charge(n_shapes)?;
+    let (engine, warns) = Engine::build(tech, shapes, scope)?;
+    for w in warns {
+        ctx.env.emit(w);
+    }
+    let windows = sc_drc::partition::windows(&engine, Partition::Adaptive)?;
+    ctx.env.job.charge(engine.polys.len() as u64)?;
+    let violations: Vec<Violation> = sc_drc::check_windows(&engine, &windows, &ctx.env.job)?;
+    ctx.env.job.charge(windows.len() as u64)?;
+    Ok((
+        n_shapes,
+        engine.polys.len() as u64,
+        windows.len() as u64,
+        violations,
+    ))
+}
+
+/// The name of library layer `l`.
+pub(super) fn layer_name(libs: &sc_db::LibSet, l: u16) -> String {
+    libs.layers()
+        .get(l as usize)
+        .map_or_else(|| format!("#{l}"), |x| x.name.clone())
+}
+
+/// The file of `violations_out`: one line per violation.
+pub(super) fn violations_text(
+    d: &sc_db::Design,
+    libs: &sc_db::LibSet,
+    violations: &[Violation],
+) -> String {
+    let mut t = String::from("code\trule\tlayer\txlo\tylo\txhi\tyhi\towners\n");
+    for v in violations {
+        let owners: Vec<String> = v
+            .owners
+            .iter()
+            .flatten()
+            .map(|o| owner_name(d, *o))
+            .collect();
+        let _ = writeln!(
+            t,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            v.rule.code().as_str(),
+            v.rule.name(),
+            layer_name(libs, v.layer),
+            v.rect.lo.x,
+            v.rect.lo.y,
+            v.rect.hi.x,
+            v.rect.hi.y,
+            owners.join(" ")
+        );
+    }
+    t
+}
+
 /// How many rectangles an error message lists.
 const LISTED: usize = 5;
 
@@ -155,6 +243,12 @@ params = { require = "report", scope = "routed" }
         reason = "the check, the file and the report in order"
     )]
     fn run(&self, ctx: &mut Ctx, p: RouteCheckParams) -> Result<RouteCheckOut, Diagnostic> {
+        let scope = match p.scope {
+            ScopeParam::Routed => Scope::Routed,
+            ScopeParam::Wiring => Scope::Wiring,
+            ScopeParam::All => Scope::All,
+        };
+        let (n_shapes, n_polys, n_windows, violations) = check_design(ctx, scope)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let Some(libs) = d.libs.as_deref() else {
@@ -163,69 +257,9 @@ params = { require = "report", scope = "routed" }
                 "the design has no library set",
             ));
         };
-        let (tech, notes) = Tech::new(
-            libs.layers(),
-            libs.layer_rules(),
-            libs.dbu_per_micron(),
-            libs.manufacturing_grid(),
-        );
-        for n in notes {
-            ctx.env.emit(n);
-        }
-        let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
-        let supply = |_: u32, pin: &str| {
-            supplies
-                .iter()
-                .find(|s| s.pins.iter().any(|p| p == pin))
-                .map(|s| s.net.raw())
-        };
-        let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
-        for x in diags {
-            ctx.env.emit(x);
-        }
-        let n_shapes = shapes.len() as u64;
-        ctx.env.job.charge(n_shapes)?;
-        let scope = match p.scope {
-            ScopeParam::Routed => Scope::Routed,
-            ScopeParam::Wiring => Scope::Wiring,
-            ScopeParam::All => Scope::All,
-        };
-        let (engine, warns) = Engine::build(tech, shapes, scope)?;
-        for w in warns {
-            ctx.env.emit(w);
-        }
-        let windows = sc_drc::partition::windows(&engine, Partition::Adaptive)?;
-        ctx.env.job.charge(engine.polys.len() as u64)?;
-        let violations: Vec<Violation> = sc_drc::check_windows(&engine, &windows, &ctx.env.job)?;
-        ctx.env.job.charge(windows.len() as u64)?;
-        let layer_name = |l: u16| {
-            libs.layers()
-                .get(l as usize)
-                .map_or_else(|| format!("#{l}"), |x| x.name.clone())
-        };
+        let layer_name = |l: u16| layer_name(libs, l);
         if let Some(path) = &p.violations_out {
-            let mut t = String::from("code\trule\tlayer\txlo\tylo\txhi\tyhi\towners\n");
-            for v in &violations {
-                let owners: Vec<String> = v
-                    .owners
-                    .iter()
-                    .flatten()
-                    .map(|o| owner_name(d, *o))
-                    .collect();
-                let _ = writeln!(
-                    t,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    v.rule.code().as_str(),
-                    v.rule.name(),
-                    layer_name(v.layer),
-                    v.rect.lo.x,
-                    v.rect.lo.y,
-                    v.rect.hi.x,
-                    v.rect.hi.y,
-                    owners.join(" ")
-                );
-            }
-            std::fs::write(path, t)
+            std::fs::write(path, violations_text(d, libs, &violations))
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
         let mut rules = Vec::new();
@@ -294,8 +328,8 @@ params = { require = "report", scope = "routed" }
         }
         Ok(RouteCheckOut {
             shapes: n_shapes,
-            polygons: engine.polys.len() as u64,
-            windows: windows.len() as u64,
+            polygons: n_polys,
+            windows: n_windows,
             violations: violations.len() as u64,
             rules,
         })

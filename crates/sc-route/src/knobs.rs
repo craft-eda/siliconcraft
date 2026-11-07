@@ -95,3 +95,37 @@ sc_api::knobs! {
         selection: String = "sat", one_of("dp", "sat"), proposed, experimental, semantic;
     }
 }
+
+sc_api::knobs! {
+    /// Knobs of `route.detailed`. The prices are in cost units of one smallest track pitch of
+    /// wire. Proposed: our own values, on the detailed routing page.
+    pub struct RouteDetailedKnobs in "route.detailed" {
+        /// The cost a window may hold before it splits: guide cells of nets plus 4 per terminal
+        /// plus one per fixed polygon. Windows are many and small so that work stealing evens out
+        /// the tail; the result depends on it, the thread count does not. Proposed: our own value.
+        window_cost: i64 = 20000, range(1, 1_000_000_000), proposed, experimental, semantic;
+        /// The least side of a window in GCells, so that a search keeps room around a dense spot.
+        /// Proposed: our own value.
+        window_min: i64 = 8, range(1, 1000), proposed, experimental, semantic;
+        /// The GCells a search may go beyond the box of its piece, inside the window. Proposed:
+        /// our own value.
+        margin: i64 = 1, range(0, 1000), proposed, experimental, semantic;
+        /// The price of a via. Proposed: our own value.
+        via_cost: i64 = 32, range(0, 100_000), proposed, experimental, semantic;
+        /// The price of a wire step or via that would short another owner (Dr. CU, section IV-A,
+        /// "short/spacing violation penalty"). Proposed: our own value.
+        short_cost: i64 = 64, range(0, 100_000), proposed, experimental, semantic;
+        /// The price of a wire step or via within spacing of another owner. Proposed: our own
+        /// value.
+        spacing_cost: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
+        /// The extra cost of wire outside the guide, as a factor of its length (Dr. CU, section
+        /// IV-A, "out-of-guide penalty"). Proposed: our own value.
+        outside_guide: i64 = 1, range(0, 1000), proposed, experimental, semantic;
+        /// The price of a segment that cannot meet the minimum area (Dr. CU, section IV-B,
+        /// `w_minArea`). Proposed: our own value.
+        min_area_cost: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
+        /// The price of the wrong-way stub from an off-track point to a track. Proposed: our own
+        /// value.
+        wrong_way: i64 = 2, range(0, 100_000), proposed, experimental, semantic;
+    }
+}

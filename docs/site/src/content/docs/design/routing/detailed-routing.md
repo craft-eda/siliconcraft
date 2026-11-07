@@ -5,7 +5,7 @@ description: Pin access, track assignment, the sparse graph, windows, the rule c
 
 ## Decision
 
-Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker and pin access are built; the rest of this page is the design the code follows.
+Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker, pin access and the first routing pass (`route.detailed`) are built; track assignment, negotiation, escalation and repair are the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -72,26 +72,87 @@ Panel by panel (one GCell row on a horizontal layer, one column on a vertical la
 
 **Decision: iterated track assignment with a rising overlap cost.** Evidence: [@ta02] gives the panel greedy; the negotiation is the PathFinder machinery of global routing. The rule weights and the rise are schedules, not constants, so a rising penalty can be compared with a fixed one. Revisit when: the schedule comparison on violations favours a fixed penalty.
 
-## The detailed router
+## The first pass
 
-- **Graph.** Per window, a sparse 3D grid of track crossings on each layer plus the access points [@drcu20]. Wrong-way edges exist with a high cost. Guides bound the search: nodes outside a net's guides cost `route.dr.outside_guide` extra (soft), and the search never leaves the window.
-- **Search.** The same A* bucket-queue maze as global routing, on the window graph, with costs for wire length, vias, wrong-way, outside-guide and DRC markers.
-- **DRC cost.** A node or edge near a shape of another net costs the sum over the rule types it would break, each with a weight, plus a history per node (TritonRoute's marker cost and history [@tritonroute21], negotiation as PathFinder [@pathfinder95]). History only accumulates in PathFinder; a decay is our own choice, off by default, with a measured schedule. Rule weights are schedules (a start and an end value ramped over the iterations). Minimum area is captured in the path search [@drcu19]: a path segment shorter than the area rule allows gets a patch or extension in the search itself.
-- **Window and iteration.** Windows of `route.dr.window` GCells on a side, shifted by `route.dr.shift` GCells in x and y each iteration [@tritonroute21], so a violation at a window edge lands inside a window in the next one. Both values are measured on the pinned designs.
-- **Rip-up and reroute.** Iteration 0 routes all nets. Later iterations rip up only the part inside the window of nets with a violation there. A violation that survives `route.dr.stuck` iterations escalates: a wider window, then rip-up of the cheapest neighbouring net that would clear it. Clusters of violations get a dedicated window centred on them. Escalated and cluster windows are not on the colour grid; they run in a separate phase after the coloured windows, packed greedily into independent sets of non-interacting windows by the gap rule below, each set routed in parallel and committed in key order.
-- **Stop.** Zero violations, `route.dr.iterations` reached, or no improvement for `route.dr.patience` iterations. The best state is restored.
+`route.detailed` routes every net once, on the stored global route, and stores regular wiring. It runs pin access itself and reads the layers and the grid of `route.global`. Without a stored route it stops with `RTE0022`, on a routed design with `RTE0025`, without a via between two layers with `RTE0020`, on layers that do not alternate with `RTE0021`, on a layer without tracks with `RTE0024`. Nets it leaves open are the warning `RTE0023`. There is no rip-up: `sc-drc` counts what is left and the output and `DRC0090` report it.
 
-The stuck-violation escalation, the hotspot windows and the best-state restore are engineering choices with no published source. Their defaults are measured and recorded here, not taken from unpublished sources.
+- **Graph.** One graph per window, shared by its nets [@drcu20, pp. 5-6]. Per layer the kept tracks cross the kept tracks of the two neighbouring layers and the window edges. A track is kept when a guide (with `route.detailed.margin`) lies in its `GCell` row or column on that layer or on one within two layers, or a terminal needs it, so memory follows the tracks in use and a node is a dense index local to the window: 16 bytes of marks per node, 20 of search state per state. A point of a terminal that is no crossing is an extra node with its own edges: along its line, by a wrong-way stub to the nearest lines if it is off-track, by a via to a line above or below. Dr. CU builds such a graph per net from its guide; a window graph is built once and read by all its nets. Dr. CU's wrong-way edges away from pins [@drcu20, p. 6] and its long edges are left out.
+- **Search.** The kernel is `sc_route::search`, generic over the trait `SearchGraph` (nodes, edges, heuristic, stops), A* on integer costs with a bucket queue and ties by node index, tested against an independent Bellman-Ford. The maze of global routing runs on it too, on a graph of `GCell`s, with its results unchanged.
+- **Costs.** A step costs its length, again its length times `route.detailed.outside_guide` outside the guide, and `short_cost` or `spacing_cost` when a shape of another owner is that close [@drcu20, p. 6]; a via costs `via_cost` and the same prices at its site. The marks are per step and via site: empty, one owner (its own shapes are free to it) or several. They come from the maximal rectangles of `sc-drc` and its spacing queries. The search stays inside the box of the piece and the window.
+- **Via choice.** One via per pair of layers: an `ENCLOSURE` that holds, then `DEFAULT`, then the narrowest pads across the wires. Dr. CU 2.0 chooses per via among several [@drcu2-19]; that goes with negotiation.
+- **Minimum area.** Dr. CU searches over paths with a lower and an upper cost [@drcu20, pp. 6-7]. Here the same choice is an index on the node: up to seven states per node of a layer with an area rule, the wire length since the last via. Leaving by a via from a short state costs the missing wire, or `min_area_cost` when the track has no room. It is a shortest path on a larger graph, so the kernel needs nothing for it. A path may step along a line and back for that wire when the price without room is higher, so a wire spans all the points of its run and every node of a path has metal. After a window the exact area of each polygon is read (`sc_drc::poly`) and what the states rounded grows a wire end.
+- **Order.** In a window the pieces that only pass through first, then by half perimeter, small first [@drcu20, p. 9].
+
+| Crate | Version, date, licence | Fit | Decision |
+|---|---|---|---|
+| `pathfinding` | 4.16.0, September 2026, MIT or Apache-2.0, passes `cargo-deny`, in the workspace through `sc-pins` | `astar` takes one start node and a success test with no cost of stopping; it keeps its state in a new hash map and a binary heap per call | Not used: a tree grows from many start nodes, and a pin costs its via stack to stop at. A search runs millions of times on dense indexes with buffers reset by epoch |
+| `petgraph` | 0.8.3, September 2025, MIT or Apache-2.0, passes `cargo-deny`, in the lock file only through a dependency | `astar` takes one start node over a graph type with edge references; a hash map of scores per call | Not used, for the same reasons, and a window graph has implicit edges |
+
+**Decision: one kernel, generic over the graph.** Evidence: a window graph and a `GCell` grid differ in nodes and edges only; minimum area fits as more nodes. Revisit when: a graph needs labels that do not fit in a dense index.
+
+**Decision: no rounds inside a window in this pass.** Evidence, `ibex.minimal` sky130, windows of cost 100000 and at least 16 `GCell`s, rip-up of the nets with a conflict and those they conflict with, with a history price: 119694 violations with one round, 121738 with three, at 2.8 times the time; on smaller windows three rounds gave 223593 against 229508. Moving conflicts without negotiation does not remove them. Revisit when: negotiation is built.
 
 ## Windows and parallelism
 
-An iteration's windows are an explicit list of rectangles. Two windows conflict when their halos come closer than the gap rule. The conflict graph is coloured greedily in key order (lower-left GCell, then size). The regular 2 by 2 checkerboard of a shifted grid is one generator of that list. Non-uniform windows cut along congestion, hotspot windows and a final pass over the remaining violations with large windows are other generators. All share one scheduler and one commit order.
+A pass runs an explicit list of windows, rectangles of `GCell`s that tile the die. The cost of a `GCell` is the guide cells of the nets on it, 4 per terminal and one per fixed polygon. A k-d split [@bentley75] cuts a box across its longer side at the cost median until its cost is at most `route.detailed.window_cost` or a side would drop below `route.detailed.window_min`, so windows are small where the design is dense and their number grows with the design. Windows, colours and results read no thread count.
 
-A window routes its interior and may write shapes up to `overhang` past its edge (via enclosure, minimum-area patches, end extensions); it reads shapes up to `halo` past its edge. Two windows of one colour are one window apart, so the gap between them is a window width `w`. The condition is `w >= 2 * overhang + halo + s_max` with `halo >= overhang + s_max`, where `s_max` is the largest spacing or cut-spacing rule. It is checked at start with a coded error naming the rule. A net's shapes outside the window are fixed for that window; rip-up never removes them.
+Two windows conflict when they come closer than `2 * overhang + halo`, with `overhang` the largest via pad and `halo` the reach of a rule. The conflict graph is coloured greedily in the order of the lower-left `GCell`. One colour at a time its windows run in parallel, each on its own graph; a window reads the fixed shapes and the results of the earlier colours within reach, so nothing is copied or merged per colour. The output of a window lands in its slot.
 
-One colour at a time, its windows route in parallel (`try_map`), each on a private copy of its window's shapes, and results commit in window index order. The result is deterministic at any thread count. Distributed workers reuse the same window jobs through worker processes.
+**Crossings.** A guide wire that crosses a window edge cuts its net into pieces, one connected part per window. The window of the earlier colour chooses the point: every track of the wire's panel at the edge is a stop of its search, priced by the distance from the mean pin of the net, so the windows along a long wire choose one track without knowing each other. The window of the later colour reads the point and ends there. Two windows sharing an edge never share a colour, so this needs no barrier beyond the colours.
 
-**Decision: explicit window list with conflict colouring.** Evidence: the checkerboard of [@tritonroute21] is one generator; an explicit list keeps hotspot and flat final windows possible with the same determinism. Revisit when: the window strategy comparison on ISPD 2018 and 2019 violations and runtime favours one generator.
+**Serial parts.** The k-d split and the colouring, in the window count; the sort of pieces into windows, the storing of routes in the transaction and the extraction of access via shapes, in the design but small beside routing. Peak memory beyond the design: the guides and pieces (freed before routing where possible), the routed wires, and threads times the largest window graph.
+
+**Decision: an explicit window list with colours, split by cost.** Evidence: the checkerboard of [@tritonroute21] is one generator; an explicit list keeps hotspot and flat final windows possible with the same determinism. Batches of nets with disjoint boxes [@drcu20, p. 8] and the shifted squares of rip-up and reroute in `route.global` schedule nets, not regions: a net's whole box is one unit, and a clock net then holds a thread alone. They share no code with this list.
+
+**Decision: crossings chosen by the earlier window, not assigned before.** Evidence, `ibex.minimal` sky130, windows of cost 2000 and at least 3 `GCell`s, via cost 32: tracks assigned per panel before routing, as in track assignment [@ta02], 268000 violations; chosen in the search, 229508. Revisit when: track assignment is built, which assigns the long wires of a panel together.
+
+**Decision: `window_cost` 20000, `window_min` 8.** Evidence, `ibex.minimal` sky130, violations by `sc-drc` and wall time of the step at 16 threads on a loaded host:
+
+| Window | Violations | Time |
+|---|---|---|
+| 2000, 3 | 229508 | 7.5 s |
+| 20000, 8 | 146711 | 18 s |
+| 100000, 16 | 119694 | 59 s |
+| One window | 95681 | 266 s |
+
+Small windows lose most to their edges. Revisit when: negotiation and shifted windows repair those edges, which should allow smaller windows.
+
+**Measured against the reference.** `cargo xtask bench route-detailed`: the placed DEF of `bench corpus pnr`, reference at commit `6556255d`, each with its own global route, back to back at 16 threads, load average 9 to 30 on a shared host. Violations by the reference checker on both routed DEFs, summed over 8 by 8 tiles; the reference's first iteration is `-droute_end_iter 0`, and the count of its own log is in brackets. Time and memory are the whole run: ours reads, routes globally, runs pin access, routes and checks.
+
+| Design | Tool | Violations | Time | CPU | Peak | Opens |
+|---|---|---|---|---|---|---|
+| `ibex.minimal` sky130 | reference | 52891 (56187) | 345 s | 1968 s | 2508 MB | |
+| | `route.detailed` | 145271 | 18.5 s | 58 s | 1539 MB | 0 |
+| `ibex.minimal` ASAP7 | reference | 5882 (8900) | 89 s | 1054 s | 2979 MB | |
+| | `route.detailed` | 72063 | 26.5 s | 101 s | 1295 MB | 0 |
+| `serial_link.default` ASAP7 | reference | 1702 (4901) | 105 s | 981 s | 2537 MB | |
+| | `route.detailed` | 38784 | 11 s | 46 s | 1193 MB | 0 |
+
+The target, at most the violations of the first iteration of the reference, is not met: 2.7 times on sky130, 12 and 23 times on ASAP7. On sky130 the violations are shorts and spacing. On ASAP7 they are end-of-line keep-out, corner spacing and `LEF58` end of line at wire ends, which the search does not see. Minimum area is down to 5, 133 and 76. The opens are the check of `route.detailed` on the shapes, not an external tool. The DEF is byte-identical at 1, 8 and 16 threads on all three.
+
+Parallel work of the `route` phases, ours only, 16 threads on the same host:
+
+| Design | Windows | Colours | Time | Peak | Efficiency | One thread | Opens |
+|---|---|---|---|---|---|---|---|
+| `ibex.minimal` sky130 | 35 | 4 | 18.5 s | 1539 MB | 0.18 | 0.54 | 0 |
+| `ibex.minimal` ASAP7 | 66 | 6 | 26.5 s | 1295 MB | 0.42 | 0.20 | 0 |
+| `serial_link.default` ASAP7 | 59 | 5 | 11 s | 1193 MB | 0.37 | 0.23 | 0 |
+| `cv32e40p.default` sky130 | 70 | 5 | 41.2 s | 2975 MB | 0.37 | 0.17 | 0 |
+| `cvfpu.full` ASAP7 | 945 | 6 | 249 s | 15302 MB | 0.90 | 0.04 | 0 |
+| `cvfpu.full` sky130 | 477 | 6 | 215 s | 21276 MB | 0.81 | 0.08 | 0 |
+
+A small design has few windows per colour at the fixed `window_cost`, so a colour ends with one window running.
+
+## Later iterations
+
+These are the design the code follows; nothing of them is built.
+
+- **DRC cost.** A node or edge near a shape of another net costs the sum over the rule types it would break, each with a weight, plus a history per node (TritonRoute's marker cost and history [@tritonroute21], negotiation as PathFinder [@pathfinder95]). History only accumulates in PathFinder; a decay is our own choice, off by default, with a measured schedule. Rule weights are schedules (a start and an end value ramped over the iterations).
+- **Window and iteration.** Windows shift each iteration [@tritonroute21], so a violation at a window edge lands inside a window in the next one.
+- **Rip-up and reroute.** Later iterations rip up only the part inside the window of nets with a violation there. A violation that survives `route.dr.stuck` iterations escalates: a wider window, then rip-up of the cheapest neighbouring net that would clear it. Clusters of violations get a dedicated window centred on them, in a separate phase after the coloured windows, packed greedily into independent sets by the gap rule.
+- **Stop.** Zero violations, `route.dr.iterations` reached, or no improvement for `route.dr.patience` iterations. The best state is restored.
+
+The stuck-violation escalation, the hotspot windows and the best-state restore are engineering choices with no published source. Their defaults are measured and recorded here, not taken from unpublished sources.
 
 ## The rule checker (sc-drc)
 

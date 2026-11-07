@@ -1,0 +1,669 @@
+//! The first detailed routing pass, one window at a time.
+//!
+//! The method is the sparse grid graph and the minimum-area-captured search of Dr. CU (G. Chen,
+//! C.-W. Pui, H. Li, E. F. Y. Young, IEEE TCAD 2020, doi 10.1109/TCAD.2019.2927542), on windows
+//! of `GCell`s with colours as in `TritonRoute` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD 2021, doi
+//! 10.1109/TCAD.2020.3003234): one colour at a time its windows route in parallel, and results
+//! are read by later windows in window order.
+//!
+//! - `prep`: the windows by cost, the colours, the pieces of each net and where they cross a
+//!   window edge.
+//! - `graph`: the graph of one window and its conflict marks.
+//! - `window`: the routing of one window.
+//!
+//! **Parallel.** Per net the guide and the pieces; per window of a colour the routing; per net the connectivity check. The serial parts are the split and the colours of
+//! the windows and the sort of pieces into windows, small beside the routing. The result does not
+//! depend on the thread count: every unit reads the input and the earlier colours, and the
+//! outputs land in slots by index. Peak memory beyond the input is the guides and the pieces,
+//! the routed wires, and threads times the largest window graph.
+
+#![allow(
+    clippy::items_after_statements,
+    clippy::cast_possible_truncation,
+    reason = "net, window and crossing counts below 2^31 of a pass"
+)]
+
+pub(crate) mod graph;
+pub(crate) mod prep;
+pub(crate) mod window;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Point, Rect};
+use sc_drc::Engine;
+use sc_drc::Tech;
+use sc_drc::rules::Side;
+use sc_kernel::{Job, sort_by_key};
+
+use self::graph::{Kit, LayerInfo, PairVia};
+use self::prep::{Crossing, NetGuide, Piece};
+use self::window::{Context, WindowOut, route_window};
+use crate::access::{AccessVia, PhaseTime};
+use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING};
+
+/// A wire of a guide: layer, row or column, first and last `GCell` along it.
+pub type GWire = (u8, u16, u16, u16);
+/// A via of a guide: lower layer, column, row.
+pub type GGuideVia = (u8, u16, u16);
+
+/// A routing layer of the range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailedLayer {
+    /// The library index.
+    pub lib: u16,
+    /// True for horizontal wires.
+    pub horizontal: bool,
+    /// The wire width.
+    pub width: i32,
+    /// The tracks across the wires, ascending, no repeats.
+    pub tracks: Vec<i32>,
+}
+
+/// Where a net ends at a pin: a chosen access point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    /// The point.
+    pub at: Point,
+    /// The layer of the range where the search ends: the top of the access via, or the layer of
+    /// a pin inside the range.
+    pub layer: u8,
+    /// The via from the pin, an index into the vias of the input; `None` on the pin metal.
+    pub via: Option<u32>,
+}
+
+/// A net to route.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DetailedNet {
+    /// The owner of its shapes: the net row.
+    pub id: u32,
+    /// Its pins. A pin with no access is not here.
+    pub terminals: Vec<Terminal>,
+    /// The wires of its guide.
+    pub wires: Vec<GWire>,
+    /// The vias of its guide.
+    pub vias: Vec<GGuideVia>,
+}
+
+/// The input of a pass.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DetailedInput {
+    /// The `GCell` boundaries along x, ascending: one more than the columns.
+    pub xs: Vec<i32>,
+    /// The `GCell` boundaries along y.
+    pub ys: Vec<i32>,
+    /// The routing layers, lowest first.
+    pub layers: Vec<DetailedLayer>,
+    /// The vias a route may use.
+    pub vias: Vec<AccessVia>,
+    /// The nets.
+    pub nets: Vec<DetailedNet>,
+}
+
+/// The knobs of a pass; see `RouteDetailedKnobs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DetailedOptions {
+    /// The cost a window may hold before it is split.
+    pub window_cost: u32,
+    /// The least side of a window, in `GCell`s.
+    pub window_min: u32,
+    /// The `GCell`s a search may go beyond the box of its piece.
+    pub margin: u32,
+    /// The price of a via, in track pitches.
+    pub via_cost: u32,
+    /// The price of a wire step or via into a short.
+    pub short_cost: u32,
+    /// The price of a wire step or via within spacing of another owner.
+    pub spacing_cost: u32,
+    /// The extra length factor of wire outside the guide.
+    pub outside_guide: u32,
+    /// The price of a segment that cannot meet the minimum area.
+    pub min_area_cost: u32,
+    /// The price of a wrong-way stub from an off-track point.
+    pub wrong_way: u32,
+    /// Record phase times.
+    pub timed: bool,
+}
+
+/// A routed wire, centre line, from `a` to `b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RoutedWire {
+    /// The layer of the range.
+    pub layer: u8,
+    /// One end.
+    pub a: Point,
+    /// The other end.
+    pub b: Point,
+}
+
+/// A routed via.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RoutedVia {
+    /// The via, an index into the vias of the input.
+    pub via: u32,
+    /// The origin.
+    pub at: Point,
+}
+
+/// The route of one net.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoutedNet {
+    /// The wires, sorted.
+    pub wires: Vec<RoutedWire>,
+    /// The vias, the access vias included, sorted.
+    pub vias: Vec<RoutedVia>,
+}
+
+/// The counts of a pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DetailedStats {
+    /// The windows.
+    pub windows: u64,
+    /// The colours.
+    pub colours: u64,
+    /// The pieces of nets.
+    pub pieces: u64,
+    /// The searches.
+    pub searches: u64,
+    /// Nodes taken from the queues.
+    pub pops: u64,
+    /// The crossings of window edges.
+    pub crossings: u64,
+    /// The most nodes of a window.
+    pub max_nodes: u64,
+    /// The most search states of a window.
+    pub max_states: u64,
+    /// Pieces whose search found no path.
+    pub failed_pieces: u64,
+    /// Wire ends extended for the minimum area.
+    pub extended: u64,
+}
+
+/// What a pass gives.
+#[derive(Clone, Debug, Default)]
+pub struct DetailedResult {
+    /// The routes, by the order of the input's nets.
+    pub routes: Vec<RoutedNet>,
+    /// The nets whose terminals the routes leave apart, by index into the input, ascending.
+    pub opens: Vec<u32>,
+    /// The counts.
+    pub stats: DetailedStats,
+    /// The phase times, when asked for.
+    pub times: Vec<PhaseTime>,
+}
+
+fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    for r in pieces {
+        out = Some(out.map_or(r, |o: Rect| Rect {
+            lo: Point {
+                x: o.lo.x.min(r.lo.x),
+                y: o.lo.y.min(r.lo.y),
+            },
+            hi: Point {
+                x: o.hi.x.max(r.hi.x),
+                y: o.hi.y.max(r.hi.y),
+            },
+        }));
+    }
+    out
+}
+
+/// The via of each pair of neighbouring layers: legal enclosure first, then a `DEFAULT` via,
+/// then the pad nearest the wire on both layers, then the order of the list. The pad runs along
+/// each layer, so that a via on two neighbouring tracks stays clear of the next one.
+///
+/// # Errors
+/// `RTE0020` for a pair with no via at all.
+#[allow(clippy::cast_possible_truncation, reason = "few vias")]
+fn choose_vias(input: &DetailedInput, tech: &Tech) -> Result<Vec<PairVia>, Diagnostic> {
+    let mut out = Vec::new();
+    for pair in input.layers.windows(2) {
+        let (lo, hi) = (&pair[0], &pair[1]);
+        let mut best: Option<((bool, bool, i64, usize), PairVia)> = None;
+        for (k, v) in input.vias.iter().enumerate() {
+            if v.bottom != lo.lib || v.top != hi.lib {
+                continue;
+            }
+            let on = |lib: u16| bbox(v.pieces.iter().filter(|p| p.layer == lib).map(|p| p.rect));
+            let (Some(b), Some(c), Some(t)) = (on(v.bottom), on(v.cut), on(v.top)) else {
+                continue;
+            };
+            let cut_lib = usize::from(v.cut);
+            let legal = tech.enclosed(cut_lib, Side::Below, c, b)
+                && tech.enclosed(cut_lib, Side::Above, c, t);
+            // The width across the wires on both layers.
+            let across = |r: Rect, h: bool| if h { r.height() } else { r.width() };
+            let score = (
+                !legal,
+                !v.default,
+                across(b, lo.horizontal) + across(t, hi.horizontal),
+                k,
+            );
+            if best.as_ref().is_none_or(|x| score < x.0) {
+                best = Some((
+                    score,
+                    PairVia {
+                        via: k as u32,
+                        cut_lib: v.cut,
+                        bottom: b,
+                        cut: c,
+                        top: t,
+                    },
+                ));
+            }
+        }
+        let Some((_, p)) = best else {
+            return Err(Diagnostic::new(
+                NO_LAYER_VIA,
+                format!(
+                    "no via connects library layers {} and {}; the technology LEF must list one or a generate rule",
+                    lo.lib, hi.lib
+                ),
+            ));
+        };
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// The tables of a pass.
+#[allow(clippy::cast_possible_truncation, reason = "lengths inside the die")]
+fn kit_of<'a>(
+    input: &'a DetailedInput,
+    pairs: Vec<PairVia>,
+    tech: &'a Tech,
+) -> Result<Kit<'a>, Diagnostic> {
+    let mut layers = Vec::with_capacity(input.layers.len());
+    let n = input.layers.len();
+    for w in input.layers.windows(2) {
+        if w[0].horizontal == w[1].horizontal {
+            return Err(Diagnostic::new(
+                NOT_ALTERNATING,
+                format!(
+                    "library layers {} and {} run in one direction; a pass needs alternating layers",
+                    w[0].lib, w[1].lib
+                ),
+            ));
+        }
+    }
+    let pitch = |t: &[i32]| t.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0);
+    let mut smallest = i64::MAX;
+    for (l, x) in input.layers.iter().enumerate() {
+        let along = [l.checked_sub(1), (l + 1 < n).then_some(l + 1)]
+            .into_iter()
+            .flatten()
+            .map(|o| pitch(&input.layers[o].tracks))
+            .filter(|&p| p > 0)
+            .min()
+            .unwrap_or(1);
+        let pad_along = |r: Rect| {
+            if x.horizontal { r.width() } else { r.height() }
+        };
+        let pad = [
+            pairs.get(l).map(|p| pad_along(p.bottom)),
+            l.checked_sub(1).map(|o| pad_along(pairs[o].top)),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(0);
+        let need = tech.min_area(usize::from(x.lib)).map_or(0, |a| {
+            let w = i64::from(x.width.max(1));
+            (((a + w - 1) / w) - pad).max(0) as i32
+        });
+        let p = i64::from(pitch(&x.tracks));
+        if p > 0 {
+            smallest = smallest.min(p);
+        }
+        layers.push(LayerInfo {
+            lib: x.lib,
+            horizontal: x.horizontal,
+            width: x.width,
+            tracks: x.tracks.clone(),
+            need,
+            along_pitch: along,
+        });
+    }
+    Ok(Kit {
+        layers,
+        pairs,
+        xs: &input.xs,
+        ys: &input.ys,
+        pitch: if smallest == i64::MAX { 1 } else { smallest },
+        tech,
+    })
+}
+
+/// A window of a pass: its rectangle and colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedWindow {
+    /// The rectangle.
+    pub rect: Rect,
+    /// The colour: windows of one colour run in parallel.
+    pub colour: u32,
+}
+
+/// The windows a pass would run, in key order.
+///
+/// # Errors
+/// As [`route`], before any routing.
+pub fn window_plan(
+    input: &DetailedInput,
+    engine: &Engine,
+    options: &DetailedOptions,
+) -> Result<Vec<PlannedWindow>, Diagnostic> {
+    let pairs = choose_vias(input, &engine.tech)?;
+    let kit = kit_of(input, pairs, &engine.tech)?;
+    let guides: Vec<NetGuide> = input.nets.iter().map(|n| prep::guide_of(&kit, n)).collect();
+    let cost = prep::cost_grid(&kit, &guides, engine)?;
+    let (mut windows, of) = prep::split_windows(
+        &kit,
+        &cost,
+        u64::from(options.window_cost),
+        options.window_min,
+    );
+    prep::colour(&kit, &mut windows, &of)?;
+    Ok(windows
+        .iter()
+        .map(|w| PlannedWindow {
+            rect: w.rect,
+            colour: w.colour,
+        })
+        .collect())
+}
+
+/// Routes `input` around the shapes of `engine` (fixed shapes and the access vias).
+///
+/// # Errors
+/// `KRN0003` when `job` is cancelled, `RTE0020` or `RTE0021` for a library without what the search
+/// needs.
+#[allow(clippy::too_many_lines, reason = "the phases of a pass in order")]
+pub fn route(
+    input: &DetailedInput,
+    engine: &Engine,
+    options: &DetailedOptions,
+    job: &Job,
+) -> Result<DetailedResult, Diagnostic> {
+    let tech = &engine.tech;
+    let mut clock = crate::access::Clock {
+        on: options.timed,
+        times: Vec::new(),
+    };
+    let pairs = choose_vias(input, tech)?;
+    let kit = kit_of(input, pairs, tech)?;
+    let ids: Vec<(usize, usize)> = (0..input.nets.len())
+        .step_by(1 << 10)
+        .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))
+        .collect();
+    let guides: Vec<Vec<NetGuide>> = clock.map("guides", &ids, |_, &(s, e)| {
+        Ok(input.nets[s..e]
+            .iter()
+            .map(|n| prep::guide_of(&kit, n))
+            .collect())
+    })?;
+    let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
+    let cost = prep::cost_grid(&kit, &guides, engine)?;
+    let (mut windows, of) = clock.serial("windows", || {
+        prep::split_windows(
+            &kit,
+            &cost,
+            u64::from(options.window_cost),
+            options.window_min,
+        )
+    });
+    drop(cost);
+    let (neighbours, colours) = prep::colour(&kit, &mut windows, &of)?;
+    // The pieces and the crossings of each net.
+    let parts = clock.map("pieces", &ids, |_, &(s, e)| {
+        job.check()?;
+        Ok((s..e)
+            .map(|k| prep::pieces_of(&kit, k as u32, &guides[k], &of))
+            .collect::<Vec<_>>())
+    })?;
+    drop(guides);
+    let mut crossings: Vec<Crossing> = Vec::new();
+    let mut flat: Vec<Piece> = Vec::new();
+    for part in parts {
+        for mut np in part {
+            let first = crossings.len() as u32;
+            for p in &mut np.pieces {
+                for c in &mut p.crosses {
+                    *c += first;
+                }
+            }
+            crossings.append(&mut np.crossings);
+            flat.append(&mut np.pieces);
+        }
+    }
+    // The pieces per window, smallest first (Dr. CU, batch with small nets first).
+    sort_by_key(&mut flat, |p| {
+        let net = &input.nets[p.net as usize];
+        let points = p.pins.iter().map(|&t| net.terminals[t as usize].at).chain(
+            p.crosses
+                .iter()
+                .map(|&c| prep::cross_centre(&kit, crossings[c as usize])),
+        );
+        let (mut lo, mut hi) = (
+            Point {
+                x: i32::MAX,
+                y: i32::MAX,
+            },
+            Point {
+                x: i32::MIN,
+                y: i32::MIN,
+            },
+        );
+        for q in points {
+            lo = Point {
+                x: lo.x.min(q.x),
+                y: lo.y.min(q.y),
+            };
+            hi = Point {
+                x: hi.x.max(q.x),
+                y: hi.y.max(q.y),
+            };
+        }
+        let half_perimeter = i64::from(hi.x) - i64::from(lo.x) + i64::from(hi.y) - i64::from(lo.y);
+        // Pieces that only pass through keep their track when they go first: they cannot move
+        // their ends, and a straight wire is no obstacle the short nets cannot route around.
+        (
+            p.window,
+            !p.pins.is_empty(),
+            half_perimeter,
+            p.net,
+            p.lo,
+            p.hi,
+        )
+    });
+    let mut range = vec![(0u32, 0u32); windows.len()];
+    let mut s = 0usize;
+    while s < flat.len() {
+        let w = flat[s].window;
+        let mut e = s;
+        while e < flat.len() && flat[e].window == w {
+            e += 1;
+        }
+        range[w as usize] = (s as u32, e as u32);
+        s = e;
+    }
+    // One colour at a time.
+    let mut results: Vec<WindowOut> = (0..windows.len()).map(|_| WindowOut::default()).collect();
+    let prices_options = *options;
+    for col in 0..colours {
+        let mine: Vec<u32> = (0..windows.len() as u32)
+            .filter(|&k| windows[k as usize].colour == col)
+            .collect();
+        job.charge(mine.len() as u64)?;
+        let outs = clock.map("route", &mine, |_, &k| {
+            job.check()?;
+            let w = windows[k as usize];
+            let (s, e) = range[k as usize];
+            let earlier: Vec<&WindowOut> = neighbours[k as usize]
+                .iter()
+                .filter(|&&o| windows[o as usize].colour < col)
+                .map(|&o| &results[o as usize])
+                .collect();
+            let cx = Context {
+                engine,
+                earlier,
+                crossings: &crossings,
+            };
+            Ok(route_window(
+                &kit,
+                input,
+                &prices_options,
+                &w,
+                &flat[s as usize..e as usize],
+                &cx,
+            ))
+        })?;
+        for (&k, o) in mine.iter().zip(outs) {
+            results[k as usize] = o;
+        }
+    }
+    // The routes per net: window order, then the order inside a window, then sorted.
+    let mut stats = DetailedStats {
+        windows: windows.len() as u64,
+        colours: u64::from(colours),
+        pieces: flat.len() as u64,
+        crossings: crossings.len() as u64,
+        ..DetailedStats::default()
+    };
+    let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
+    for r in &results {
+        stats.searches += r.searches;
+        stats.pops += r.pops;
+        stats.max_nodes = stats.max_nodes.max(r.nodes);
+        stats.max_states = stats.max_states.max(r.states);
+        stats.failed_pieces += r.failed.len() as u64;
+        stats.extended += r.extended;
+        let (mut wf, mut vf) = (0usize, 0usize);
+        for (k, &net) in r.nets.iter().enumerate() {
+            let (we, ve) = r.ends[k];
+            let o = &mut routes[net as usize];
+            o.wires.extend_from_slice(&r.wires[wf..we as usize]);
+            o.vias.extend_from_slice(&r.vias[vf..ve as usize]);
+            wf = we as usize;
+            vf = ve as usize;
+        }
+    }
+    drop(results);
+    // Access vias, and the canonical order, per net.
+    let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
+    let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
+    let routes_ref: &[RoutedNet] = &routes;
+    let tidy = clock.map("tidy", &chunks, |_, c| {
+        Ok(c.iter()
+            .map(|&k| {
+                let mut r = routes_ref[k as usize].clone();
+                for t in &input.nets[k as usize].terminals {
+                    if let Some(v) = t.via {
+                        r.vias.push(RoutedVia { via: v, at: t.at });
+                    }
+                }
+                r.wires.sort_unstable();
+                r.wires.dedup();
+                r.vias.sort_unstable();
+                r.vias.dedup();
+                let open = !connected(&kit, input, &input.nets[k as usize], &r);
+                (r, open)
+            })
+            .collect::<Vec<_>>())
+    })?;
+    drop(routes);
+    let mut routes = Vec::with_capacity(input.nets.len());
+    let mut opens = Vec::new();
+    for (k, (r, open)) in tidy.into_iter().flatten().enumerate() {
+        routes.push(r);
+        if open {
+            opens.push(k as u32);
+        }
+    }
+    Ok(DetailedResult {
+        routes,
+        opens,
+        stats,
+        times: clock.times,
+    })
+}
+
+/// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles
+/// that touch are one, a via joins its two pads. Reads the routes only, none of the search.
+#[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
+fn connected(kit: &Kit<'_>, input: &DetailedInput, net: &DetailedNet, r: &RoutedNet) -> bool {
+    if net.terminals.len() < 2 {
+        return true;
+    }
+    // Items: (layer, rect).
+    let mut items: Vec<(u8, Rect)> = Vec::new();
+    let mut joins: Vec<(u32, u32)> = Vec::new();
+    for w in &r.wires {
+        let hw = kit.layers[usize::from(w.layer)].width / 2;
+        items.push((
+            w.layer,
+            Rect {
+                lo: Point {
+                    x: w.a.x.min(w.b.x) - hw,
+                    y: w.a.y.min(w.b.y) - hw,
+                },
+                hi: Point {
+                    x: w.a.x.max(w.b.x) + hw,
+                    y: w.a.y.max(w.b.y) + hw,
+                },
+            },
+        ));
+    }
+    for v in &r.vias {
+        let via = &input.vias[v.via as usize];
+        let mut first = None;
+        for (l, info) in kit.layers.iter().enumerate() {
+            if info.lib != via.bottom && info.lib != via.top {
+                continue;
+            }
+            if let Some(pad) = window::via_pad(input, v.via, info.lib, v.at) {
+                let id = items.len() as u32;
+                items.push((l as u8, pad));
+                if let Some(f) = first {
+                    joins.push((f, id));
+                }
+                first = Some(id);
+            }
+        }
+    }
+    let t0 = items.len();
+    for t in &net.terminals {
+        items.push((t.layer, Rect { lo: t.at, hi: t.at }));
+    }
+    let mut parent: Vec<u32> = (0..items.len() as u32).collect();
+    fn find(p: &mut [u32], mut a: u32) -> u32 {
+        while p[a as usize] != a {
+            p[a as usize] = p[p[a as usize] as usize];
+            a = p[a as usize];
+        }
+        a
+    }
+    let union = |p: &mut [u32], a: u32, b: u32| {
+        let (a, b) = (find(p, a), find(p, b));
+        if a != b {
+            p[a.max(b) as usize] = a.min(b);
+        }
+    };
+    for (a, b) in joins {
+        union(&mut parent, a, b);
+    }
+    let mut order: Vec<u32> = (0..items.len() as u32).collect();
+    order.sort_unstable_by_key(|&i| (items[i as usize].0, items[i as usize].1.lo.x, i));
+    for (s, &i) in order.iter().enumerate() {
+        let (li, ri) = items[i as usize];
+        for &j in &order[s + 1..] {
+            let (lj, rj) = items[j as usize];
+            if lj != li || rj.lo.x > ri.hi.x {
+                break;
+            }
+            if rj.lo.y <= ri.hi.y && ri.lo.y <= rj.hi.y {
+                union(&mut parent, i, j);
+            }
+        }
+    }
+    let root = find(&mut parent, t0 as u32);
+    (t0..items.len()).all(|k| find(&mut parent, k as u32) == root)
+}

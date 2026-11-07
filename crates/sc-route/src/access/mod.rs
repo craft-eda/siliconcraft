@@ -130,9 +130,9 @@ pub struct AccessResult {
 }
 
 /// Runs tasks and records their times when asked.
-struct Clock {
-    on: bool,
-    times: Vec<PhaseTime>,
+pub(crate) struct Clock {
+    pub(crate) on: bool,
+    pub(crate) times: Vec<PhaseTime>,
 }
 
 impl Clock {
@@ -142,7 +142,7 @@ impl Clock {
         clippy::cast_possible_truncation,
         reason = "measurement only, never in a result; nanoseconds of one run fit 64 bits"
     )]
-    fn map<T: Sync, R: Send>(
+    pub(crate) fn map<T: Sync, R: Send>(
         &mut self,
         name: &'static str,
         items: &[T],
@@ -193,7 +193,7 @@ impl Clock {
         clippy::cast_possible_truncation,
         reason = "measurement only, never in a result; nanoseconds of one run fit 64 bits"
     )]
-    fn serial<R>(&mut self, name: &'static str, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn serial<R>(&mut self, name: &'static str, f: impl FnOnce() -> R) -> R {
         if !self.on {
             return f();
         }

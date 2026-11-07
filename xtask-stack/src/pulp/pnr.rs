@@ -2617,17 +2617,17 @@ mod tests {
     }
 
     #[test]
-    fn the_kit_data_has_a_routing_grid_for_sky130_and_none_for_asap7() {
+    fn the_kit_data_has_a_routing_grid_per_kit() {
         let cfg = config_text();
         let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
             .unwrap()
             .unwrap();
         assert_eq!(g, grid());
-        assert!(
-            crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
-                .unwrap()
-                .is_none()
-        );
+        let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(asap7.min_layer, "M2");
+        assert_eq!(asap7.max_layer, "M7");
         let no_tile = cfg.replace("route_tile_um = 6.9", "route_tile_um_x = 6.9");
         assert!(crate::pulp::kit::route_kit(&no_tile, Kit::Sky130).is_err());
         let zero = cfg.replace("route_tile_um = 6.9", "route_tile_um = 0.0");
