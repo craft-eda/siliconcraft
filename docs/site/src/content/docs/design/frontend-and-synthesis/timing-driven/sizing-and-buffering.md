@@ -258,6 +258,21 @@ Parallel work, on the repair steps alone from the same checkpoints, 8 cores with
 
 Efficiency is CPU over wall times threads. One thread busy is the share of 10 ms samples in which at most one thread gained more than half a sample of CPU. The serial part of the recovery is the timer sync with the edit and the slack queries, about 10 s of its 50 s, 16 % of the wall time of the step. `propose` is one thread for most of its time: one unit takes most of the first round. The checkpoints at 1 and 8 threads are equal byte for byte. Peak memory of the step is 1,350 MiB at 8 threads.
 
+### Buffered-net model against the trees
+
+`cargo xtask bench buffered-model` ([method](/benchmarks/buffered-model-method/)) reads the model of `timing.buffered` and the trees of `opt.buffer` through the same timer on the same placement, per original net and sink: the hop from the driver pin (the driver's own stage left out) and the slew. The corpus designs `cva6.default` and `snitch_cluster.minimal` stop at `PLC0502` in the trial placement of `opt.buffer` (their memory macros do not legalise), so they have no checkpoint to measure. `ibex.minimal` (sky130, `timing.delay_calc = correlate`, kit wire RC) is the one design measured. With `timing.hfn.threshold` at its default `opt.buffer` builds one tree on it (the reset net, 275 buffers); the repair rounds build trees on 30 nets more and resize 229 drivers on the trial placement (21 on the committed placement after global placement). The model's per-sink error is therefore read against the repair column: 2,934 sinks of 28 nets that both the model and a real tree take, all in the 0 to 1 spacing bin (the best cell's spacing is 1,681 um, longer than the die).
+
+| Variant | Buffers model / real | Hop error, median (relative) | Rho of the hop | Net slack rho, top 1 %, top 5 % | Endpoint rho |
+|---|---|---|---|---|---|
+| `chain_branch` | 3,961 / 661 | -0.91 | 0.15 | 0.87, 0.17, 0.50 | 0.94 |
+| `chain_gain` and `all` | 10,638 / 751 | 3.08 | 0.39 | 0.89, 0.28, 0.37 | 0.98 |
+| `all_continuous` | 10,638 / 751 | 1.60 | 0.42 | 0.91, 0.29, 0.46 | 0.98 |
+| `cluster_tree` | 735 / 751 | -0.01 | 0.33 | 0.93, 0.89, 0.65 | 0.99 |
+| `all_bound` | 4,578 / 751 | -0.08 | 0.37 | 0.98, 0.91, 0.74 | 0.99 |
+| timer without the model | | | | 0.84 | |
+
+Trial placement, repair column. The model counts the buffers of a whole net, the real column counts only the nets that got a tree, so `chain_gain`, `all` and the chain overcount by an order of magnitude on the many nets the model takes and `opt.buffer` does not (selection precision 0.14, recall 0.93). The cluster tree matches the real buffer count (0.99 median ratio on the nets in both) and area, and has the best ranking of the slack of the nets; the gain-depth variants overestimate the hop by a factor of four. No bin reaches rho 0.9. The numbers on one design that is mostly a few large nets are a first measurement, not evidence for a default; `bench/reference/buffered-model.toml` holds them as the limits.
+
 ## Revisit when
 
 - The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. A faster merge of the solution sets is needed if the work of a large `dp_sinks` is too high.

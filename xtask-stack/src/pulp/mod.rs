@@ -405,6 +405,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 compare: false,
                 extra_sets: set.clone(),
+                stop_after: None,
+                keep_steps: Vec::new(),
             },
         )
         .map(|_| ()),
@@ -430,6 +432,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 compare: true,
                 extra_sets: set.clone(),
+                stop_after: None,
+                keep_steps: Vec::new(),
             },
         )
         .map(|_| ()),

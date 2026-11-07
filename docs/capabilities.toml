@@ -2426,7 +2426,7 @@ need = "Tabulate the delay of an optimally buffered load so early timing anticip
 reference = "none (rsz buffers for real)"
 status = "in-progress"
 issues = [318, 1063]
-note = "Expected impact: high. `timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default, and hold is not timed with it on; its error against real trees is unmeasured."
+note = "Expected impact: high. `timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default, and hold is not timed with it on; its error against real trees is measured by `bench buffered-model` on `ibex.minimal` only (the variant `cluster_tree` has the best buffer count and ranking, no variant meets rho 0.9 per bin); `cva6.default` and `snitch_cluster.minimal` do not reach the trial placement."
 
 [[capability]]
 area = "Timing"

@@ -4,6 +4,7 @@
 mod bench;
 mod benchmarks;
 mod brand;
+mod buffered;
 mod capabilities;
 mod cite;
 mod codelinks;

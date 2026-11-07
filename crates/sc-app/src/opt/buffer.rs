@@ -372,6 +372,28 @@ pub fn run_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     run(ctx, true, false, None)
 }
 
+/// What the reference entry point (`reference.rs`) asks of the command besides its result.
+pub(super) struct Extra<'a> {
+    /// Whether the repair rounds (and, on the committed placement, the recovery) run. Without
+    /// them only the trees are built and committed.
+    pub repair: bool,
+    /// Where the placement the command ends on goes, with the new buffers placed on it: the
+    /// trial overlay, `None` on the committed placement.
+    pub overlay_out: Option<&'a mut Option<sc_db::PlacementOverlay>>,
+    /// A trial placement made before, used instead of a new one (the command makes the same
+    /// one: it is deterministic).
+    pub overlay_in: Option<sc_db::PlacementOverlay>,
+}
+
+/// The command with the options of [`Extra`].
+pub(super) fn run_with(
+    ctx: &mut Ctx,
+    committed: bool,
+    ex: &mut Extra<'_>,
+) -> Result<BufferOut, Diagnostic> {
+    run_inner(ctx, false, committed, None, ex)
+}
+
 /// Takes back the last `commits` commits of the command after `e` and returns `e`, with the
 /// commits that could not be taken back named in its message.
 fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
@@ -401,12 +423,32 @@ pub fn repair_design_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnos
 /// The command; `per_round` is the reference path of [`run_timer_per_round`], `def_out` the
 /// trial placement file. `committed` is `opt.repair_design`: the committed placement instead
 /// of a trial, new cells placed where the trees put them, and the recovery after the repair.
-#[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
 fn run(
     ctx: &mut Ctx,
     per_round: bool,
     committed: bool,
     def_out: Option<&str>,
+) -> Result<BufferOut, Diagnostic> {
+    run_inner(
+        ctx,
+        per_round,
+        committed,
+        def_out,
+        &mut Extra {
+            repair: true,
+            overlay_out: None,
+            overlay_in: None,
+        },
+    )
+}
+
+#[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
+fn run_inner(
+    ctx: &mut Ctx,
+    per_round: bool,
+    committed: bool,
+    def_out: Option<&str>,
+    ex: &mut Extra<'_>,
 ) -> Result<BufferOut, Diagnostic> {
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
@@ -488,7 +530,10 @@ fn run(
     // The hierarchy index first: a shared module is `OPT0003` before any placement.
     let hier0 = Hier::new(design, libs)?;
     // The trial placement.
-    let ov = overlay(ctx, &snap, !logical && !committed)?;
+    let ov = match ex.overlay_in.take() {
+        Some(o) => Some(o),
+        None => overlay(ctx, &snap, !logical && !committed)?,
+    };
     let tk2 = timer_knobs(&tk, !logical);
     let fallback = (ok.max_fanout > 0).then(|| {
         #[allow(clippy::cast_precision_loss, reason = "a limit")]
@@ -549,6 +594,13 @@ fn run(
             Err(e) => return Err(undo_commits(ctx, commits, e)),
         }
     }
+    if !ex.repair {
+        if let Some(o) = ex.overlay_out.take() {
+            *o = st.overlay.take();
+        }
+        record(ctx, &out);
+        return Ok(out);
+    }
     // The repair of the violations that are left.
     let rin = RepairIn {
         first_notes: drc_mode,
@@ -582,6 +634,11 @@ fn run(
             }
             Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
         }
+    }
+    if def_out.is_none()
+        && let Some(o) = ex.overlay_out.take()
+    {
+        *o = st.overlay.take();
     }
     if let Some(path) = def_out {
         // The placement `drc_after` was read on; the timers go first, so they and the flat copy

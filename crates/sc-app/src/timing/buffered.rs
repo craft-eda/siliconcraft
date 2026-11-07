@@ -40,6 +40,23 @@ pub fn of_knobs(
     tk: &TimingKnobs,
     wk: &WireKnobs,
 ) -> Result<Option<(Buffered, Vec<Diagnostic>)>, Diagnostic> {
+    Ok(of_knobs_spacing(env, libs, tk, wk)?.map(|(b, n, _)| (b, n)))
+}
+
+/// The model, its notes, and the optimal spacing of the best cell in um with its steady slew in
+/// ps (the units of the bins of the `buffered-model` harness; `None` when no cell has a chain).
+pub type Characterised3 = (Buffered, Vec<Diagnostic>, Option<(f64, f64)>);
+
+/// As [`of_knobs`], with the spacing and the steady slew.
+///
+/// # Errors
+/// As [`of_knobs`].
+pub fn of_knobs_spacing(
+    env: &Env,
+    libs: &LibSet,
+    tk: &TimingKnobs,
+    wk: &WireKnobs,
+) -> Result<Option<Characterised3>, Diagnostic> {
     if tk.buffered != "on" {
         return Ok(None);
     }
@@ -78,7 +95,7 @@ fn characterise(
     wk: &WireKnobs,
     bk: &OptBufferKnobs,
     gain: f64,
-) -> Result<(Buffered, Vec<Diagnostic>), Diagnostic> {
+) -> Result<Characterised3, Diagnostic> {
     let mode = DelayMode::from_knob(&tk.delay_calc).ok_or_else(|| {
         Diagnostic::new(
             sc_timing::codes::INVARIANT,
@@ -117,6 +134,14 @@ fn characterise(
         curve_terms: usize::try_from(bk.curve_terms).unwrap_or(usize::MAX),
     };
     let model = Characterised::build(&[&calc], &cells, &knobs)?;
+    // The optimal spacing of the best cell of the signal group in um and its steady slew in ps.
+    #[allow(clippy::cast_precision_loss, reason = "a spacing in database units")]
+    let spacing_um = model.tail(0).and_then(|c| model.chain(0, c)).map(|c| {
+        (
+            c.x_dbu as f64 / ctx.dbu_per_um,
+            c.slew_ps[0].max(c.slew_ps[1]),
+        )
+    });
     notes.extend(model.dropped().iter().map(|d| {
         Diagnostic::new(
             BUFFERED_CELL_DROPPED,
@@ -137,6 +162,7 @@ fn characterise(
             },
         },
         notes,
+        spacing_um,
     ))
 }
 

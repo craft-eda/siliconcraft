@@ -1,0 +1,36 @@
+# Limits of `cargo xtask bench buffered-model` (method: benchmarks/buffered-model-method).
+#
+# A design and a point name the variant that is gated, and its limits are checked against the
+# whole buffering stage (trees and repair rounds) when the run has that column. A bin of the
+# delay error by length or by fanout is gated from 30 sinks: `rho_min` for Spearman's rho of
+# model against real and `median_rel_max` for the absolute median relative error (floored at
+# 1 ps). The ranking of the nets by worst slack is gated by `criticality_rho_min` and the
+# overlap of the 1 % and 5 % most critical nets by `top1_min` and `top5_min`. `--set` skips them.
+#
+# The gate form is that of `bench timing-correlate` (rho at least 0.9 and a median error limit).
+# The values below are the first measurement, not the target: no bin reaches rho 0.9 except the
+# few noted, and the median errors are far above any useful bound. cva6.default and
+# snitch_cluster.minimal have no entry: their flow stops at `opt.buffer`'s trial placement
+# (`PLC0502`, macros that cannot be legalised), so there is no checkpoint to measure. The only
+# design measured is ibex.minimal, whose trial run built one tree (the reset net) and whose
+# repair rounds built 30; its numbers are the repaired column, variant `cluster_tree`.
+
+[[design]]
+name = "ibex.minimal"
+point = "trial"
+variant = "cluster_tree"
+rho_min = -0.45
+median_rel_max = 1.6
+criticality_rho_min = 0.93
+top1_min = 0.88
+top5_min = 0.64
+
+[[design]]
+name = "ibex.minimal"
+point = "committed"
+variant = "cluster_tree"
+rho_min = 0.38
+median_rel_max = 3.2
+criticality_rho_min = 0.96
+top1_min = 0.85
+top5_min = 0.6

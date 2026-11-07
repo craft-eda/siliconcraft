@@ -340,6 +340,11 @@ pub(crate) struct Options {
     /// benchmark itself runs once, at `threads`.
     pub compare: bool,
     pub extra_sets: Vec<String>,
+    /// Stop after this step (`bench buffered-model` takes its checkpoints this way); the row
+    /// then describes a partial flow. None: the whole flow.
+    pub stop_after: Option<String>,
+    /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
+    pub keep_steps: Vec<String>,
 }
 
 /// One step of one run of one variant.
@@ -1391,6 +1396,9 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
             break;
         }
         last_ok = Some((*step).to_owned());
+        if env.o.stop_after.as_deref() == Some(*step) {
+            break;
+        }
     }
     let cells = (last_ok.as_deref() == all.last().copied())
         .then(|| netlist_cells(env, run_dir))
@@ -1532,11 +1540,11 @@ fn keep_output(kept: &Path, work: &Path, name: &str) -> std::io::Result<bool> {
 /// shares its database with the run before it (`StepStore::alias` needs the input "held by
 /// this run"): every kept step's checkpoint is a full, self-contained copy of the database,
 /// openable on its own, and keeping one is enough.
-fn clean_kept(dir: &Path, keep: &str) {
+fn clean_kept(dir: &Path, keep: &[&str]) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(step) = name.strip_prefix("run-")
-            && step != keep
+            && !keep.contains(&step)
         {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -1631,7 +1639,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     }
     // No step name is the empty string, so this clears every `run-*` folder (and `out/`) of
     // the kept run when none of its steps finished.
-    clean_kept(&dirs[kept].1, kept_step.as_deref().unwrap_or(""));
+    let mut keep: Vec<&str> = vec![kept_step.as_deref().unwrap_or("")];
+    keep.extend(env.o.keep_steps.iter().map(String::as_str));
+    clean_kept(&dirs[kept].1, &keep);
     if !two_runs {
         // Nothing to compare against; the run folder cleaned above is the only one.
     } else if let Some(reason) = &determinism_mismatch {
@@ -2886,6 +2896,8 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
+            stop_after: None,
+            keep_steps: Vec::new(),
         };
         let mut o = base();
         o.extra_sets = vec!["run.threads=4".into()];
@@ -3117,7 +3129,7 @@ mod tests {
             std::fs::create_dir_all(dir.join(format!("run-{step}"))).unwrap();
         }
         std::fs::create_dir_all(dir.join("out")).unwrap();
-        clean_kept(dir, "place_check");
+        clean_kept(dir, &["place_check"]);
         assert!(!dir.join("run-global").exists());
         assert!(!dir.join("run-legalize").exists());
         assert!(!dir.join("run-detailed").exists());
@@ -3133,7 +3145,7 @@ mod tests {
         let dir = tmp.path();
         std::fs::create_dir_all(dir.join("run-load")).unwrap();
         std::fs::create_dir_all(dir.join("out")).unwrap();
-        clean_kept(dir, "");
+        clean_kept(dir, &[""]);
         assert!(!dir.join("run-load").exists());
         assert!(!dir.join("out").exists());
     }
@@ -3267,7 +3279,7 @@ mod tests {
         );
         std::fs::write(run.join("out/netlist.v"), b"module m;\nendmodule\n").unwrap();
         assert!(keep_output(&run, &work, KEPT_NETLIST).unwrap());
-        clean_kept(&run, "");
+        clean_kept(&run, &[""]);
         assert!(!run.join("out").exists());
         assert_eq!(
             std::fs::read(work.join(KEPT_NETLIST)).unwrap(),
@@ -3331,6 +3343,8 @@ mod tests {
             threads: 1,
             compare: true,
             extra_sets: Vec::new(),
+            stop_after: None,
+            keep_steps: Vec::new(),
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");

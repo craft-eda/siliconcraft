@@ -74,6 +74,7 @@ export default defineConfig({
                 "benchmarks/cts-method",
                 "benchmarks/ref-pnr-method",
                 "benchmarks/place-eval-method",
+                "benchmarks/buffered-model-method",
               ],
             },
           ],

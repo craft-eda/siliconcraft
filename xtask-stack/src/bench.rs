@@ -374,6 +374,43 @@ pub enum Suite {
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
     },
+    /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
+    /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
+    /// binned by length, fanout, driver slew and drive class, the worst, second- and third-worst
+    /// sink per net, buffers and area, the jump at the selection switch, the variants side by
+    /// side, the ranking of the nets by slack, the selection against the nets that got a tree,
+    /// and Alpert's points. The checkpoints come from `bench corpus pnr` (run here). Needs
+    /// `nix develop .#synth`; run in a release build. Not part of CI.
+    BufferedModel {
+        /// A corpus variant; repeatable. `cva6.default` and `snitch_cluster.minimal` when none.
+        #[arg(long = "design", value_name = "ID")]
+        designs: Vec<String>,
+        /// The technology kit.
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: crate::pulp::kit::Kit,
+        /// A knob for the timers and `opt.buffer` (`NAME=VALUE`); repeatable. With a knob set
+        /// the limits are not checked.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// A measurement point: `trial` (the unbuffered netlist at `opt.buffer`'s trial
+        /// placement) or `committed` (after global placement, trees stripped); repeatable.
+        /// Both when none is given.
+        #[arg(long = "point", value_name = "POINT")]
+        points: Vec<String>,
+        /// Leave out the reference column with the repair rounds.
+        #[arg(long)]
+        no_repair: bool,
+        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/pulp/<sweep>`) that
+        /// holds the kept checkpoints; the flow is not run.
+        #[arg(long, value_name = "DIR")]
+        sweep: Option<PathBuf>,
+        /// Threads of the pool.
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// The folder of the JSON rows (`target/bench/buffered-model/` when omitted).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// The speed of the timer through its Rust API on the largest pinned design and a generated
     /// netlist of a million cells: the full updates, an edit trace through the incremental
     /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
@@ -1048,6 +1085,30 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         }
         Suite::SteinerPd { designs, repeat } => {
             return crate::timing::steiner::run(root, designs, *repeat);
+        }
+        Suite::BufferedModel {
+            designs,
+            kit,
+            set,
+            points,
+            no_repair,
+            sweep,
+            threads,
+            out,
+        } => {
+            return crate::buffered::run(
+                root,
+                &crate::buffered::Opts {
+                    designs: designs.clone(),
+                    kit: *kit,
+                    set: set.clone(),
+                    points: points.clone(),
+                    no_repair: *no_repair,
+                    sweep: sweep.clone(),
+                    threads: *threads,
+                    out: out.clone(),
+                },
+            );
         }
         Suite::TimingCorrelate { designs, set } => {
             return crate::timing::run(root, designs, set);
