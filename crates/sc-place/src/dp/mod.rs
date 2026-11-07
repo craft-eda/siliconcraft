@@ -27,7 +27,8 @@
 //!   legal after every pass. A swap puts each cell where the other one's neighbours leave room
 //!   for it (the "slot").
 //! - The paper picks the first candidate with a positive benefit (p. 4). Here the best of
-//!   `candidates` evaluated ones is taken.
+//!   `candidates` evaluated ones is taken, nearest to the cell first, and among equal gains
+//!   the one with the smaller displacement.
 //! - The passes are parallel, after the batch scheme of Y. Lin, W. Li, J. Gu, H. Ren,
 //!   B. Khailany, D. Z. Pan, "`ABCDPlace`: Accelerated Batch-based Concurrent Detailed Placement
 //!   on Multi-threaded CPUs and GPUs", IEEE TCAD 2020 (page numbers of the author copy).
@@ -553,6 +554,12 @@ impl Sh<'_> {
             y1 = y1.max(py);
         }
         (x1 - x0) + (y1 - y0)
+    }
+
+    /// How far `mv` takes its cell from where it is, in DBU along x plus y.
+    pub(crate) fn displacement(&self, mv: &Move) -> i64 {
+        let at = self.pos[mv.obj as usize];
+        (i64::from(at.x) - i64::from(mv.to.x)).abs() + (i64::from(at.y) - i64::from(mv.to.y)).abs()
     }
 
     /// The nets that touch an object of `objs`, sorted, once each: those that count

@@ -259,6 +259,18 @@ venue = "ICCAD"
 year = 2005
 doi = "10.1109/ICCAD.2005.1560039"
 
+[hipp07]
+authors = ["Haoxing Ren", "David Z. Pan", "Charles J. Alpert", "Gi-Joon Nam", "Paul Villarrubia"]
+title = "Hippocrates: First-Do-No-Harm Detailed Placement"
+venue = "ASP-DAC"
+year = 2007
+
+[iccad15c]
+authors = ["Myung-Chul Kim", "Jin Hu"]
+title = "Problem C: Incremental Timing-driven Placement (contest description, slides)"
+venue = "ICCAD CAD Contest"
+year = 2015
+
 [abacus08]
 authors = ["Peter Spindler", "Ulf Schlichtmann", "Frank M. Johannes"]
 title = "Abacus: Fast Legalization of Standard Cell Circuits with Minimal Movement"

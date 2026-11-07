@@ -268,9 +268,8 @@ fn two_moves_sharing_net_do_not_both_win() {
 fn multi_row_objects_stay() {
     // Rows at y 0 and 4, 20 sites each. t is a movable object 2 wide and 8 high at (4, 0): two
     // rows tall and legal. It is pulled to T (x 60) and must not move. c (x 10) is pulled to
-    // x 4 by T2 but t is in the way. c goes to row 4, which is nearer to T2, at x 2: left of t
-    // (the best site for its optimal region x = 4 that is free; 6 on row 0 is 4 units farther
-    // in y).
+    // x 4 by T2 but t is in the way. c goes to row 4, which is nearer to T2. There x 2 (left of
+    // t) and x 6 (right of t) gain the same, and x 6 is nearer to where c was.
     let mut p = parts(
         &[("c", 2, 10, 0)],
         &[("T", 2, 4, 60, 40), ("T2", 2, 4, 4, 40)],
@@ -294,7 +293,7 @@ fn multi_row_objects_stay() {
     assert_legal(&m, &m.objs.at, &m.objs.orient);
     let (pos, orient, stats) = run(&m, &DpKnobs::default());
     assert_eq!(at(&m, &pos, "t"), (4, 0));
-    assert_eq!(at(&m, &pos, "c"), (2, 4));
+    assert_eq!(at(&m, &pos, "c"), (6, 4));
     assert!(stats.moves >= 1);
     assert_legal(&m, &pos, &orient);
 }
@@ -1112,4 +1111,84 @@ fn ism_with_a_net_left_out_through_the_set_stays_legal_and_never_longer() {
         assert_eq!(stats.gain_dbu, gain, "max {max}");
         assert!(stats.round_hpwl_dbu.windows(2).all(|w| w[1] <= w[0]));
     }
+}
+
+/// Row `y` of `sites` sites filled with 2-wide cells without nets, named by `names`, leaving
+/// out `gaps` (the left end of each two free places).
+fn row_of_fillers<'a>(y: i32, sites: i32, gaps: &[i32], names: &'a [String]) -> Vec<Cell<'a>> {
+    let mut out = Vec::new();
+    let mut x = 0;
+    let mut k = 0;
+    while x + 2 <= sites {
+        if gaps.contains(&x) {
+            x += 4;
+            continue;
+        }
+        out.push((names[k].as_str(), 2, x, y));
+        k += 1;
+        x += 2;
+    }
+    out
+}
+
+/// A cell on the two-pin nets of a long wire: its x does not change the length anywhere between
+/// the two ends, so its optimal region is the whole wire.
+#[test]
+fn a_cell_on_a_long_wire_stays_near_when_every_place_of_its_region_gains_the_same() {
+    // Rows 0 and 4 have 100 sites. b (2 wide) is in row 4 at x 60, on the nets of T1 (centre
+    // x 1, y -6) and T2 (centre x 99, y -6). In x its optimal region is the whole row; in y it
+    // is the height of the terminals, so it wants row 0. Every place of row 0 gains the same 8
+    // (4 on each net). Row 0 is full of cells without nets, with free places at x 8 and x 58.
+    //   nearest place: x 60, the free interval [58, 62), displacement 4 in y only.
+    let names: Vec<String> = (0..50).map(|i| format!("f{i}")).collect();
+    let mut cells = row_of_fillers(0, 100, &[8, 58], &names);
+    cells.push(("b", 2, 60, 4));
+    let p = parts(
+        &cells,
+        &[("T1", 2, 4, 0, -8), ("T2", 2, 4, 98, -8)],
+        &[&["T1", "b"], &["b", "T2"]],
+        &[(0, 100), (4, 100)],
+    );
+    let (m, _) = model(&design(&p));
+    let k = knobs(|k| {
+        k.ism = false;
+        k.reorder = false;
+        k.rounds = 1;
+    });
+    let (pos, orient, stats) = run(&m, &k);
+    assert_eq!(at(&m, &pos, "b"), (60, 0));
+    assert_eq!(stats.gain_dbu, 8.0);
+    assert_eq!(stats.moves, 1);
+    assert_legal(&m, &pos, &orient);
+}
+
+/// The first row that holds a candidate is not the nearest place: among equal gains the smaller
+/// displacement wins, also across rows.
+#[test]
+fn among_equal_gains_the_nearest_candidate_of_any_row_wins() {
+    // Rows at y 0, 4, 8 and 12, 100 sites each. b (2 wide) is in row 12 at x 60, on the nets of
+    // T1 (centre x 1, y -6) and T2 (centre x 119, y 10). Its optimal region runs from y 0 to
+    // y 8 and over the whole row in x. Row 8 is the nearest row of the region, but the block B
+    // covers x 40 to 80 of it, so its nearest places are x 38 and x 80 (displacement 26 and
+    // 24). Row 4 gains the same 8 at x 60 (displacement 8).
+    let p = parts(
+        &[("b", 2, 60, 12)],
+        &[
+            ("T1", 2, 4, 0, -8),
+            ("T2", 2, 4, 118, 8),
+            ("B", 40, 4, 40, 8),
+        ],
+        &[&["T1", "b"], &["b", "T2"]],
+        &[(0, 100), (4, 100), (8, 100), (12, 100)],
+    );
+    let (m, _) = model(&design(&p));
+    let k = knobs(|k| {
+        k.ism = false;
+        k.reorder = false;
+        k.rounds = 1;
+    });
+    let (pos, orient, stats) = run(&m, &k);
+    assert_eq!(at(&m, &pos, "b"), (60, 4));
+    assert_eq!(stats.gain_dbu, 8.0);
+    assert_legal(&m, &pos, &orient);
 }

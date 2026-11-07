@@ -12,6 +12,12 @@
 //! new slot nearest to the optimal region; `j` goes to the site of the slot of `i` nearest to
 //! the old place of `i`. A space is a free interval between two neighbours, or the slot of `i`
 //! itself.
+//!
+//! The optimal region can be long: a cell between two far ends of a wire has the same length
+//! anywhere along the wire. So the candidates are tried nearest first (the rows, the segments
+//! of a row and the places of a segment), the limit on candidates stops near the cell, and among
+//! equal gains the smaller displacement wins. The paper takes the first candidate with a
+//! positive benefit and gives no order inside the region.
 
 use sc_core::geom::Point;
 
@@ -29,7 +35,8 @@ struct Search<'a> {
     cap: u64,
     local: u64,
     evals: &'a mut u64,
-    best: Option<(i64, Vec<Move>)>,
+    /// The gain, the summed displacement and the moves of the best candidate so far.
+    best: Option<(i64, i64, Vec<Move>)>,
 }
 
 impl Search<'_> {
@@ -63,8 +70,18 @@ impl Search<'_> {
         self.local += 1;
         *self.evals += 1;
         let g = self.sh.gain2(&moves);
-        if g > 0 && self.best.as_ref().is_none_or(|b| g > b.0) {
-            self.best = Some((g, moves));
+        if g <= 0 {
+            return;
+        }
+        // Among equal gains the smaller displacement: a cell on a long wire gains the same
+        // anywhere along it, and nothing is won by moving it further.
+        let d: i64 = moves.iter().map(|m| self.sh.displacement(m)).sum();
+        if self
+            .best
+            .as_ref()
+            .is_none_or(|b| g > b.0 || (g == b.0 && d < b.1))
+        {
+            self.best = Some((g, d, moves));
         }
     }
 
@@ -125,7 +142,10 @@ impl Search<'_> {
         }
     }
 
-    /// The candidates in segment `s`, for the window `[wl, wr)` of lower-left corners.
+    /// The candidates in segment `s`, for the window `[wl, wr)` of lower-left corners, nearest
+    /// to `want_x` first: with a limit on the candidates, a walk from one end of a wide region
+    /// would stop far from the cell. A place `2 k` is the free interval before entry `k`, a
+    /// place `2 k + 1` is entry `k`.
     fn segment(&mut self, s: usize, rxl: i64, rxu: i64) {
         let occ = self.sh.occ;
         let seg = occ.segs[s];
@@ -135,28 +155,49 @@ impl Search<'_> {
         let (wl, wr) = (rxl, rxu + w);
         let entries = occ.of(s);
         let base = occ.start[s];
-        let mut k = entries.partition_point(|e| e.end() <= wl);
-        loop {
+        let lo = entries.partition_point(|e| e.end() <= wl);
+        let hi = entries.partition_point(|e| e.x < wr);
+        let at = entries
+            .partition_point(|e| e.end() <= self.want_x)
+            .clamp(lo, hi);
+        let want = self.want_x;
+        let gap = |k: usize| {
             let prev_end = if k > 0 {
                 entries[k - 1].end()
             } else {
                 seg.x_lo
             };
             let next_start = entries.get(k).map_or(seg.x_hi, |e| e.x);
-            if next_start - prev_end >= w && next_start >= wl && prev_end <= wr {
-                self.gap(s, prev_end, next_start, w);
-                if self.done() {
-                    return;
+            (prev_end, next_start)
+        };
+        let dist = |place: usize| {
+            let k = place / 2;
+            if place % 2 == 1 {
+                return (entries[k].x - want).abs();
+            }
+            let (prev_end, next_start) = gap(k);
+            (prev_end - want).max(want - (next_start - w)).max(0)
+        };
+        let (mut left, mut right) = (2 * at, 2 * at);
+        let (first, last) = (2 * lo, 2 * hi);
+        while !self.done() && (left > first || right <= last) {
+            let go_right = right <= last && (left == first || dist(right) <= dist(left - 1));
+            let place = if go_right {
+                right += 1;
+                right - 1
+            } else {
+                left -= 1;
+                left
+            };
+            let k = place / 2;
+            if place % 2 == 1 {
+                self.occupant(s, base + k);
+            } else {
+                let (prev_end, next_start) = gap(k);
+                if next_start - prev_end >= w && next_start >= wl && prev_end <= wr {
+                    self.gap(s, prev_end, next_start, w);
                 }
             }
-            if k == entries.len() || entries[k].x >= wr {
-                return;
-            }
-            self.occupant(s, base + k);
-            if self.done() {
-                return;
-            }
-            k += 1;
         }
     }
 }
@@ -233,17 +274,29 @@ pub(crate) fn propose(sh: &Sh<'_>, i: usize, cap: u64, evals: &mut u64) -> Optio
             break;
         }
         let l = levels[k];
-        let first = l.lo + occ.segs[l.lo..l.hi].partition_point(|g| g.x_hi < rxl);
-        for sg in first..l.hi {
-            if occ.segs[sg].x_lo > rxu + w + occ.segs[sg].pitch {
-                break;
-            }
-            s.segment(sg, rxl, rxu);
+        // The segments of the row in the window, nearest to the x the cell wants first.
+        let segs = &occ.segs[l.lo..l.hi];
+        let first = segs.partition_point(|g| g.x_hi < rxl);
+        let last = segs.partition_point(|g| g.x_lo <= rxu + w + g.pitch);
+        let want_x = s.want_x;
+        let mut right = segs.partition_point(|g| g.x_hi < want_x).clamp(first, last);
+        let mut left = right;
+        while left > first || right < last {
+            let go_right = right < last
+                && (left == first || segs[right].x_lo - want_x <= want_x - segs[left - 1].x_hi);
+            let sg = if go_right {
+                right += 1;
+                right - 1
+            } else {
+                left -= 1;
+                left
+            };
+            s.segment(l.lo + sg, rxl, rxu);
             if s.done() {
                 break 'levels;
             }
         }
     }
-    let (gain2, moves) = s.best?;
+    let (gain2, _, moves) = s.best?;
     Some(sh.prop(moves, gain2, i as u64))
 }
