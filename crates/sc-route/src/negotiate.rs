@@ -24,7 +24,8 @@
 //! in parallel over chunks.
 //!
 //! **Stop.** No overflow left; `route.global.patience` iterations in a row without a better
-//! state; or `route.global.iterations` done. The best state seen is restored: the least
+//! state; the least overflow fell by less than `route.global.stall_fraction` of itself over the
+//! last `route.global.patience` iterations ([`stalled`]); or `route.global.iterations` done. The best state seen is restored: the least
 //! (total overflow, largest overflow of one `GCell` and layer, demand plus the via weight times
 //! the vias), which is our own order.
 //!
@@ -66,6 +67,8 @@ pub struct Negotiation {
     pub iterations: u32,
     /// The iterations in a row without a better state after which the search stops.
     pub patience: u32,
+    /// The fraction of the least overflow that must fall within `patience` iterations.
+    pub stall_fraction: f64,
     /// The margin of a box around the pins of a net, in `GCell`s.
     pub margin: GIdx,
     /// The growth of the margin per earlier maze route of the net, in `GCell`s.
@@ -96,6 +99,8 @@ pub enum Stop {
     Clean,
     /// `patience` iterations in a row without a better state.
     Patience,
+    /// The least overflow fell by less than the stall fraction over `patience` iterations.
+    Stall,
     /// The iteration bound.
     Bound,
 }
@@ -167,6 +172,9 @@ impl NegotiationReport {
             let why = match self.stop {
                 Stop::Clean => "no overflow left",
                 Stop::Patience => "no better state within `route.global.patience` iterations",
+                Stop::Stall => {
+                    "the overflow fell by less than `route.global.stall_fraction` within `route.global.patience` iterations"
+                }
                 Stop::Bound => "`route.global.iterations` reached",
             };
             out.push(Diagnostic::new(
@@ -209,6 +217,7 @@ impl Negotiation {
             base,
             iterations: u32_of(g.iterations),
             patience: u32_of(g.patience),
+            stall_fraction: g.stall_fraction,
             margin: gidx(g.margin),
             margin_growth: gidx(g.margin_growth),
             margin_max: gidx(g.margin_max),
@@ -232,9 +241,10 @@ impl Negotiation {
         Diagnostic::new(
             SCHEDULE,
             format!(
-                "rip-up and reroute: at most {} iterations, patience {}, present factor {} growing by {} per iteration, history step {}, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
+                "rip-up and reroute: at most {} iterations, patience {}, stall fraction {}, present factor {} growing by {} per iteration, history step {}, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
                 self.iterations,
                 self.patience,
+                self.stall_fraction,
                 self.present_start,
                 self.present_growth,
                 self.history_step,
@@ -249,6 +259,26 @@ impl Negotiation {
             ),
         )
     }
+}
+
+/// Whether the overflow has stalled: `overflow` holds the overflow of each iteration, and the
+/// least of them fell by less than `fraction` of the least of them `window` iterations ago, so a
+/// rise after the best state does not count. False before `window` iterations. Exact on integers:
+/// the fraction counts in millionths.
+#[must_use]
+pub fn stalled(overflow: &[i128], window: u32, fraction: f64) -> bool {
+    let w = window as usize;
+    if w == 0 || overflow.len() <= w {
+        return false;
+    }
+    let least = |t: &[i128]| t.iter().copied().min().unwrap_or(0);
+    let (before, now) = (least(&overflow[..overflow.len() - w]), least(overflow));
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a knob of at most 1, rounded"
+    )]
+    let f = i128::from((fraction * 1e6).round_ties_even() as i64);
+    (before - now) * 1_000_000 < f * before
 }
 
 /// The maze routes of the nets that have one, in net order: offsets into the runs and vias.
@@ -777,6 +807,8 @@ impl PatternRouter {
         );
         let mut since = 0;
         let mut stop = Stop::Bound;
+        // The overflow of each iteration: 16 bytes per iteration.
+        let mut trace = vec![last.overflow];
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -857,6 +889,7 @@ impl PatternRouter {
                 present: cost.present(),
                 ..stat(k, &s, vias)
             });
+            trace.push(s.overflow);
             let now = score(&s, vias);
             if now < best.0 {
                 best = (now, k, self.cur.copy(), self.maze.clone());
@@ -867,6 +900,10 @@ impl PatternRouter {
                     stop = Stop::Patience;
                     break;
                 }
+            }
+            if stalled(&trace, neg.patience, neg.stall_fraction) {
+                stop = Stop::Stall;
+                break;
             }
         }
         if last.overflowed == 0 {
@@ -883,5 +920,67 @@ impl PatternRouter {
             stop,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stalled;
+
+    /// The first iteration at which the rule stops a trace.
+    fn stop_at(trace: &[i128], window: u32, fraction: f64) -> Option<usize> {
+        (1..=trace.len())
+            .find(|&n| stalled(&trace[..n], window, fraction))
+            .map(|n| n - 1)
+    }
+
+    #[test]
+    fn the_rule_compares_the_least_overflow_a_window_apart() {
+        // 100 to 97 over two iterations is exactly 3 %, which is not less than 3 %.
+        assert!(!stalled(&[100, 99, 97], 2, 0.03));
+        assert!(stalled(&[100, 99, 98], 2, 0.03));
+        // Before a whole window has passed, whatever the fall.
+        assert!(!stalled(&[100, 100], 2, 0.03));
+        assert!(!stalled(&[], 2, 0.03));
+    }
+
+    #[test]
+    fn the_start_of_the_window_is_the_least_up_to_it() {
+        // 50 is the least a window before the end; the rise to 90 does not make 49 a large fall.
+        assert!(stalled(&[100, 50, 90, 49], 1, 0.03));
+    }
+
+    #[test]
+    fn a_clean_state_is_no_stall_at_any_fraction() {
+        assert!(!stalled(&[100, 0], 1, 1.0));
+    }
+
+    #[test]
+    fn a_fraction_of_zero_never_stops() {
+        assert!(!stalled(&[100, 100, 100], 2, 0.0));
+    }
+
+    #[test]
+    fn a_rise_does_not_hide_a_stall() {
+        // The rise after the best state does not count: the least overflow is what falls.
+        assert_eq!(stop_at(&[100, 50, 49, 80, 90], 2, 0.03), Some(3));
+    }
+
+    #[test]
+    fn the_rule_stops_the_measured_traces_where_the_design_page_says() {
+        // In 1000 um of overflow: the flat trace of a large design with most of it blocked.
+        let flat = [
+            21859, 22999, 21590, 21364, 21269, 21232, 21216, 21200, 21211,
+        ];
+        assert_eq!(stop_at(&flat, 5, 0.03), Some(5));
+        assert_eq!(stop_at(&flat, 5, 0.01), Some(8));
+        // In um: a trace that falls slowly to the end, with every net in regions; it keeps its
+        // best state at 3 % and loses it at 5 %.
+        let slow = [
+            12744, 12047, 5275, 3162, 1999, 1432, 1114, 911, 841, 727, 756, 646, 599, 559, 548,
+            523, 513, 508, 489, 474, 482, 497, 465, 474, 455, 440, 520, 669, 779, 851, 903,
+        ];
+        assert_eq!(stop_at(&slow, 5, 0.03), Some(30));
+        assert_eq!(stop_at(&slow, 5, 0.05), Some(23));
     }
 }

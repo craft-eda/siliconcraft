@@ -53,7 +53,9 @@ pub struct RouteGlobalOut {
     #[serde(flatten)]
     pub routes: RouteEstimated,
     /// `clean` (no overflow left), `patience` (no better state within
-    /// `route.global.patience` iterations) or `bound` (`route.global.iterations` reached).
+    /// `route.global.patience` iterations), `stall` (the overflow fell by less than
+    /// `route.global.stall_fraction` within them) or `bound` (`route.global.iterations`
+    /// reached).
     pub stop: String,
     /// The iteration whose state is kept (0: the estimate).
     pub kept_iteration: u32,
@@ -135,7 +137,7 @@ impl Command<Ctx> for RouteGlobalCmd {
         .with_description(
             "Routes every net on the grid of `route.estimate` (square GCells of `tile_um` microns over the routing layers from `min_layer` to `max_layer`) and stores the result in the design. It starts from the routes of the estimate: Steiner trees, pattern routes with layers by dynamic programming and one pattern rip-up pass (see `route.estimate` and its knobs).\n\n\
             Then each iteration rips up every net whose route crosses a GCell whose demand on a layer is above its free track length and routes it again by A* search over the GCells and layers of a box around its pins (`route.global.margin`, grown by `route.global.margin_growth` per earlier maze route of the net, at most `route.maze.max_nodes` nodes), one pin at a time from the tree built so far, each search within the net's margin plus `route.global.search_margin` of its start and its aim. A wire costs its base cost (the logistic cost of the estimate) plus the history of its GCell, times a present factor that grows with the overuse of the GCell: the negotiated congestion of PathFinder. After each iteration the history of every overflowed GCell grows by `route.global.history_step` per track of overflow, and the present factor of the next iteration is `route.global.present_start` times `route.global.present_growth` to the iteration count. Nets with a box side up to `route.global.bulk_side` run in parallel in disjoint squares of the grid (`route.global.region`, doubled per level, each in four shifted partitions), one after the other inside a square. Larger nets run in batches of `route.global.bulk_nets` that search on the same demand; a route that would overflow a GCell that had room, because an earlier route of its round took the room, searches again. The result is the same at any thread count.\n\n\
-            It stops when no overflow is left, after `route.global.patience` iterations without a better state, or after `route.global.iterations`, and keeps the best state seen (least overflow, then least largest overflow, then least wire plus vias at the via cost of the estimate). Overflow left is the warning `RTE0009`; the schedule in use is the note `RTE0011`; nets too large for one search keep their pattern route (note `RTE0010`).\n\n\
+            It stops when no overflow is left, after `route.global.patience` iterations without a better state, when the least overflow fell by less than `route.global.stall_fraction` of itself within those iterations, or after `route.global.iterations`, and keeps the best state seen (least overflow, then least largest overflow, then least wire plus vias at the via cost of the estimate). Overflow left is the warning `RTE0009`; the schedule in use is the note `RTE0011`; nets too large for one search keep their pattern route (note `RTE0010`).\n\n\
             The output has the fields of `route.estimate` for the final routes, the iteration kept and why it stopped, and per iteration the overflow, demand, vias and nets rerouted. Maze routes run from GCell centre to GCell centre, so their wire length per layer is their length between GCell centres. The metrics are those of `route.estimate` under `route.global.` and, per iteration, `route.global.iter.overflow_um`, `route.global.iter.demand_um`, `route.global.iter.vias`, `route.global.iter.rerouted`, `route.global.iter.maze_pops`, `route.global.iter.maze_span` and `route.global.iter.maze_retries`. The routes are stored as the `groute` extension and the command provides `global_routed`; `io.write_guides` writes them as route guides.",
         )
         .with_examples(const { &[
@@ -247,6 +249,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             stop: match rep.stop {
                 Stop::Clean => "clean",
                 Stop::Patience => "patience",
+                Stop::Stall => "stall",
                 Stop::Bound => "bound",
             }
             .to_owned(),

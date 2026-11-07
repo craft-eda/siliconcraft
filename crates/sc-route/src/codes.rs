@@ -94,7 +94,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: OVERFLOW_LEFT,
         summary: "global routing left overflow",
-        explanation: "Rip-up and reroute stopped before every GCell had its demand within its free track length on every layer: it reached `route.global.iterations`, or `route.global.patience` iterations in a row gave no better state. The best state seen is kept. The message gives the overflow, the GCell and layer pairs with overflow, the iterations and why it stopped. More iterations, a larger margin, more layers or a placement with less local density may remove it. Severity: warning.",
+        explanation: "Rip-up and reroute stopped before every GCell had its demand within its free track length on every layer: it reached `route.global.iterations`, `route.global.patience` iterations in a row gave no better state, or the least overflow fell by less than `route.global.stall_fraction` over them. The best state seen is kept. The message gives the overflow, the GCell and layer pairs with overflow, the iterations and why it stopped. More iterations, a larger margin, more layers or a placement with less local density may remove it. Severity: warning.",
     },
     CodeInfo {
         code: MAZE_TOO_LARGE,
@@ -104,7 +104,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCHEDULE,
         summary: "the negotiation schedule of global routing",
-        explanation: "Rip-up and reroute prices wire by the negotiated congestion cost of PathFinder: base plus history, times the present factor. The message gives the values in use: the iteration bound, the patience, the present factor of the first iteration and its growth, the history step, the box margin and its growth and the node bound of a search. They are our own proposed values (`route.global.*`, `route.maze.max_nodes`). Severity: note.",
+        explanation: "Rip-up and reroute prices wire by the negotiated congestion cost of PathFinder: base plus history, times the present factor. The message gives the values in use: the iteration bound, the patience, the stall fraction, the present factor of the first iteration and its growth, the history step, the box margin and its growth, the node bound and the margin of a search and the schedule of regions and bulk batches. They are our own proposed values (`route.global.*`, `route.maze.max_nodes`). Severity: note.",
     },
     CodeInfo {
         code: NO_ACCESS,

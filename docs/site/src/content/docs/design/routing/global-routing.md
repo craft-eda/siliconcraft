@@ -95,7 +95,7 @@ Nets that cross an overflowed GCell and layer are ripped up and rerouted by 3D A
 
 **Decision: an own A* with a bucket queue, not a graph crate.** Evidence: the grid is implicit and costs are small integers. Checked on crates.io on 2026-11-06: `bucket_queue` 2.0.0 was last released in 2018 and is generic over a `Vec` of queues, with no ring; `pathfinding` 4.16.0 (already in the workspace) hashes visited states and allocates per search; `petgraph` needs an explicit graph, which costs gigabytes for 160 million edges; `radix-heap` is unmaintained; `priority-queue` fails the licence check. The queue is about 80 lines. Revisit when: measurement shows the queue limits speed.
 
-**Stop and best state.** The iterations stop when no overflow is left, after `route.global.patience` (5) iterations in a row without a better state, or at `route.global.iterations` (30); overflow left is the warning `RTE0009`. The best state seen is kept: a copy of the demand and of the maze routes whenever an iteration improves on it, restored at the end. "Best" is the lexicographic order of total overflow, largest overflow of one GCell and layer, then demand plus `route.estimate.via_um` times the vias. The order and the constants are our own, with no published numbers; divergence detection beyond the patience is not built.
+**Stop and best state.** The iterations stop when no overflow is left, after `route.global.patience` (5) iterations in a row without a better state, when the least overflow so far fell by less than `route.global.stall_fraction` (0.03) of itself over the last `route.global.patience` iterations, or at `route.global.iterations` (30); overflow left is the warning `RTE0009`. The best state seen is kept: a copy of the demand and of the maze routes whenever an iteration improves on it, restored at the end. "Best" is the lexicographic order of total overflow, largest overflow of one GCell and layer, then demand plus `route.estimate.via_um` times the vias. The order and the constants are our own, with no published numbers; divergence detection beyond the patience is not built.
 
 ## Determinism and the scheduler
 
@@ -197,12 +197,12 @@ On `met1` to `met5` OpenROAD derates every layer by its platform adjustment (20 
 |---|---|---|---|---|---|---|---|---|
 | Ibex | 0 / 0 | 577 233 / 596 505 (-3.2 %) | 881 592 / 910 393 (-3.2 %) | 110 329 / 133 352 | 0.983 | 5 | 839 / 3 017 | 4 / 245 |
 | Ibex, `met1` to `met3` | 0 / 0 | 615 431 / 621 235 (-0.9 %) | 939 441 / 932 742 (+0.7 %) | 102 005 / 123 224 | 0.968 | 7 | 1 664 / 2 092 | 5 / 221 |
-| Ibex, `met1` and `met2` | 382 in 612 GCells / 2 045 in 1 042 GCells | 640 823 / 816 415 (-21.5 %) | 978 144 / 1 203 795 (-18.7 %) | 100 861 / 134 913 | 0.974 | 11 (kept 6) | 5 004 / 54 407 | 27 / 236 |
+| Ibex, `met1` and `met2` | 382 in 612 GCells / 2 045 in 1 042 GCells | 640 823 / 816 415 (-21.5 %) | 978 144 / 1 203 795 (-18.7 %) | 100 861 / 134 913 | 0.974 | 10 (kept 6) | 5 004 / 54 407 | 27 / 236 |
 | cva6 | 3 902 250 in 276 006 GCells / 4 818 505 in 305 327 GCells | 57 457 127 / 66 412 286 (-13.5 %) | 64 734 799 / 78 409 006 (-17.4 %) | 2 843 775 / 3 975 830 | 0.993 | 5 (kept 0) | 745 650 / 644 957 | 841 / 4 314 |
 
 On `met1` and `met2` Ibex cannot be routed without overflow by either router. cva6 as placed cannot be routed by either: see below. The margin of the quality kept: a placement that routes clean stays clean with the wire within 1 % of one-by-one routing, and on a placement no router clears the overflow stays below OpenROAD's.
 
-**Decision: the margin stops growing at 10 GCells (`route.global.margin_max`).** Evidence: on Ibex on `met1` and `met2` without the cap the late iterations search ever larger boxes for the few nets that keep their overflow: 2 579 um of overflow and 105 million nodes in 15.6 s; with the cap 2 635 um and 51 million nodes in 5.0 s. Revisit when: a schedule that grows the box only for the nets on the remaining overflow keeps both.
+**Decision: the margin stops growing at 10 GCells (`route.global.margin_max`).** Evidence: on Ibex on `met1` and `met2` without the cap the late iterations search ever larger boxes for the few nets that keep their overflow: 2 579 um of overflow and 75 million nodes; with the cap 2 635 um and 40 million nodes. Revisit when: a schedule that grows the box only for the nets on the remaining overflow keeps both.
 
 ### What cva6 costs
 
@@ -219,6 +219,26 @@ Each iteration at the default knobs, at 8 threads:
 | 4 | 28.40 | 64.05 | 5.54 | 271 893 | 1 995 | 386 | 5.2 | 5 743 |
 | 5 | 28.68 | 65.02 | 5.82 | 273 099 | 2 232 | 426 | 5.2 | 6 504 |
 
+### When to stop
+
+Published routers stop on a count, not on a fall. OpenROAD's global router gives a largest count of iterations and says it stops earlier once they no longer reduce the congestion, with no threshold named [@openroad-grt]. SPRoute 2.0 stops at zero overflow or at its largest count [@spro22]. We found no published fraction, so `route.global.stall_fraction` (0.03) is our own value, marked `proposed`.
+
+**Decision: stop when the least overflow fell by less than 3 % of itself over `route.global.patience` iterations.** The rule needs no rise: a design whose overflow only creeps down spends whole iterations on it while its demand and vias grow. The least overflow is the one compared, so a rise after the best state does not hide a stall and does not count as progress. The best state is kept as before; 0 turns the rule off.
+
+Each row is 8 threads with the rule on and with `route.global.stall_fraction = 0`. Wire between centres and the reported form in um; time in s of the whole run.
+
+| Placement, layers | Stop on / off | Iterations on / off, kept on | Overflow um on / off | Wire on | Reported on | Vias on | Wall, CPU on | Load average |
+|---|---|---|---|---|---|---|---|---|
+| Ibex | clean / clean | 5 / 5, 5 | 0 / 0 | 577 233 | 881 592 | 110 329 | 1.1, 0.7 | 19 |
+| Ibex, `met1` to `met3` | clean / clean | 7 / 7, 7 | 0 / 0 | 615 431 | 939 441 | 102 005 | 1.1, 1.6 | 19 |
+| Ibex, `met1` and `met2` | stall / patience | 10 / 11, 6 | 2 635 / 2 635 | 640 823 | 978 144 | 100 861 | 3.3, 7.8 | 19 |
+| cva6 | patience / patience | 5 / 5, 0 | 26 925 618 / 26 925 618 | 57 457 127 | 64 734 799 | 2 843 775 | 1 315, 2 403 | 75 to 114 |
+| snitch | stall / not finished within 14 400 s CPU | 5 / at least 10, 5 | 21 231 863 / 21 199 938 at iteration 7 | 137 044 734 | 173 656 141 | 13 653 300 | 1 637, 4 446 | 19 to 114 |
+
+snitch has 1 342 791 routed nets. Its overflow falls 2.9 % over iterations 0 to 5, so it stops there, 0.15 % above its least overflow of iteration 7, with 0.5 % less demand and 1.5 % fewer vias than iteration 7. The rule is off in the cva6 row in effect: it stops on patience because its iteration 0 stays the best. With every net in regions (`route.global.bulk_side` 65535) Ibex on `met1` and `met2` falls slowly to the end and keeps its 440 um of overflow of iteration 25: it stops on patience after iteration 30, as without the rule.
+
+**0.03 sits close to the edge on both sides.** snitch's fall of 2.9 % is just below it: at 0.02 snitch stops at iteration 7, at 0.01 at 8. The slow trace of Ibex with every net in regions needs it below 0.05: at 0.05 that run stops at iteration 23 with 465 um instead of 440 um. These stop iterations come from applying the rule to the measured traces. Another design may fall on the other side. Revisit when: a design loses more than 1 % of overflow to the rule, or a case between these two moves the bracket.
+
 ### Threads
 
 The results are identical at 1 and 8 threads (the net file by SHA-256). Times are the routing step, best of 3, load average 28 to 47; the process CPU includes reading.
@@ -230,7 +250,7 @@ The results are identical at 1 and 8 threads (the net file by SHA-256). Times ar
 
 cva6 at 8 threads, load average 47 to 55: 674 s wall, 2 084 s CPU, 2 363 MiB peak. Parallel efficiency (CPU over wall times threads) is 39 %; 20 % of the samples of the running threads, every 0.2 s, show at most one running. The serial second pass of the estimate is part of that share (about 25 s). The rest is the wait for the largest net of a batch: the nets of a batch have a like box and pin count but not a like search, and the barrier at the end of a batch waits for its largest. The sum of the largest units leaves at most a speed-up of 5 at any thread count.
 
-`route.global.bulk_side` above the largest box gives every net to the regions, which equal one-by-one routing. On Ibex on `met1` and `met2` that keeps 440 um of overflow in 174 GCell and layer pairs at 15.1 s, against 2 635 um in 713 pairs at about 5 s with the default, with 2 % more wire and the same vias; the box of a net there is a large part of the die of 80 by 80 GCells, so one square holds nearly all the work. On cva6 batches of 16 above a box side of 16 cost fewer nodes than batches of 64 above a side of 64, because fewer routes are searched again, and end the second iteration at 27.8 against 28.1 million um of overflow.
+`route.global.bulk_side` above the largest box gives every net to the regions, which equal one-by-one routing. On Ibex on `met1` and `met2` that keeps 440 um of overflow in 174 GCell and layer pairs at 15.1 s, against 2 635 um in 713 pairs at about 3 s with the default, with 2 % more wire and the same vias; the box of a net there is a large part of the die of 80 by 80 GCells, so one square holds nearly all the work. On cva6 batches of 16 above a box side of 16 cost fewer nodes than batches of 64 above a side of 64, because fewer routes are searched again, and end the second iteration at 27.8 against 28.1 million um of overflow.
 
 ### Memory bound
 

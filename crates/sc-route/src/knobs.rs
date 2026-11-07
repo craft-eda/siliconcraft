@@ -34,6 +34,10 @@ sc_api::knobs! {
         /// The iterations in a row without a better state (less overflow, then less wire and
         /// vias) after which rip-up and reroute stops. Proposed: our own value.
         patience: i64 = 5, range(1, 1000), proposed, experimental, semantic;
+        /// The fraction of the least overflow that must fall within `patience` iterations, or
+        /// rip-up and reroute stops and keeps the best state; 0 turns the rule off. Proposed:
+        /// our own value, see the global routing page.
+        stall_fraction: f64 = 0.03, range(0.0, 1.0), proposed, experimental, semantic;
         /// The margin of the box of a maze route around the pins of its net, in GCells.
         /// Proposed: our own value.
         margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;
