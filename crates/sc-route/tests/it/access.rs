@@ -6,16 +6,17 @@
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_db::library::{
-    CutSpacing, Enclosure, LayerRules, MinStep, MinStepKind, ParallelEdge, Spacing, SpacingRule,
-    SpacingTable,
+    CutSpacing, Direction, EolKeepOut, Layer, LayerKind, LayerRules, Spacing, SpacingRule,
 };
 use sc_db::tracks::TrackPattern;
+use sc_drc::{Rule, Tech};
 use sc_kernel::Job;
+use sc_route::access::rules::{OWNER_CONTEXT, OWNER_OBS};
 use sc_route::access::sat::{Problem, select};
 use sc_route::access::{
     AccessCell, AccessData, AccessInput, AccessInst, AccessLayer, AccessOptions, AccessPin,
-    AccessResult, AccessRules, AccessVia, Hit, Item, LayerClass, LocalRules, NO_VIA, Piece, Reason,
-    RuleKind, Selection, analyse,
+    AccessResult, AccessRules, AccessVia, DrcRules, Hit, Item, LayerClass, NO_VIA, Piece, Reason,
+    Selection, analyse,
 };
 
 const M1: u16 = 0;
@@ -89,11 +90,36 @@ fn cut_rule(min: i32) -> LayerRules {
     }
 }
 
-fn rules() -> LocalRules {
-    LocalRules::new(
-        &stack(),
-        &[plain(40), cut_rule(60), plain(40), cut_rule(60), plain(40)],
-    )
+fn with_rules(rules: &[LayerRules]) -> DrcRules {
+    let layers: Vec<Layer> = stack()
+        .into_iter()
+        .map(|l| Layer {
+            name: l.name,
+            kind: if l.class == LayerClass::Cut {
+                LayerKind::Cut
+            } else {
+                LayerKind::Routing
+            },
+            direction: l.horizontal.map(|h| {
+                if h {
+                    Direction::Horizontal
+                } else {
+                    Direction::Vertical
+                }
+            }),
+            pitch: Point { x: 100, y: 100 },
+            offset: Point { x: 50, y: 50 },
+            width: l.width,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        })
+        .collect();
+    DrcRules::new(Tech::new(&layers, rules, 1000, 5).0)
+}
+
+fn rules() -> DrcRules {
+    with_rules(&[plain(40), cut_rule(60), plain(40), cut_rule(60), plain(40)])
 }
 
 fn via12() -> AccessVia {
@@ -385,8 +411,7 @@ fn points_land_on_the_manufacturing_grid_of_the_design() {
 // Reports.
 
 fn diagnostics(i: &AccessInput, res: &AccessResult, net: bool) -> Vec<(String, String)> {
-    let rs = rules();
-    res.diagnostics(i, &rs, &|k| format!("u{k}"), &|_, _| net)
+    res.diagnostics(i, &|k| format!("u{k}"), &|_, _| net)
         .into_iter()
         .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
         .collect()
@@ -402,15 +427,15 @@ fn a_blocked_pin_is_an_error_naming_instance_pin_master_and_rule() {
     let i = input(vec![c], vec![at(0, 0, 0)]);
     let res = run(&i, Selection::Sat);
     assert_eq!(res.stats.no_access, 1);
+    let Reason::Rule { rule, .. } = res.no_access[0].reason else {
+        panic!("{:?}", res.no_access[0].reason);
+    };
+    assert_eq!(Rule::ALL[usize::from(rule)], Rule::Short);
     assert_eq!(res.no_access[0].inst, 0);
     assert_eq!(res.no_access[0].pin, 0);
     assert!(matches!(
         res.no_access[0].reason,
-        Reason::Rule {
-            rule: RuleKind::Short,
-            layer: M2,
-            ..
-        }
+        Reason::Rule { layer: M2, .. }
     ));
     let d = diagnostics(&i, &res, true);
     let msg = d
@@ -421,7 +446,7 @@ fn a_blocked_pin_is_an_error_naming_instance_pin_master_and_rule() {
     assert!(msg.contains("pin `A`"), "{msg}");
     assert!(msg.contains("instance `u0`"), "{msg}");
     assert!(msg.contains("master `buried`"), "{msg}");
-    assert!(msg.contains("short on M2"), "{msg}");
+    assert!(msg.contains(" on M2"), "{msg}");
     assert!(res.data.chosen(0, 0).is_none());
 }
 
@@ -917,7 +942,7 @@ fn every_answer_is_conflict_free_when_brute_force_finds_one() {
     }
 }
 
-// The rules of the local checks: each with a violation and its fixed version.
+// What `DrcRules` asks of the rule engine; the rules themselves are tested in `sc-drc`.
 
 fn routed(layer: u16, owner: u32, rect: Rect) -> Item {
     Item {
@@ -937,31 +962,19 @@ fn fixed(layer: u16, owner: u32, rect: Rect) -> Item {
     }
 }
 
-fn hit(rs: &LocalRules, items: &[Item]) -> Option<(RuleKind, u16)> {
+fn hit(rs: &DrcRules, items: &[Item]) -> Option<(Rule, u16)> {
     rs.first_violation(items).map(|h: Hit| (h.rule, h.layer))
 }
 
-fn one_layer(rule: LayerRules) -> LocalRules {
-    LocalRules::new(&stack(), &[rule])
-}
-
 #[test]
-fn a_short_is_overlap_or_contact_with_another_owner() {
+fn owners_decide_shorts_and_the_same_owner_merges() {
     let rs = rules();
     let via = routed(M2, 1, r(0, 0, 40, 40));
     assert_eq!(
         hit(&rs, &[via, fixed(M2, 2, r(30, 0, 70, 40))]),
-        Some((RuleKind::Short, M2))
+        Some((Rule::Short, M2))
     );
-    assert_eq!(
-        hit(&rs, &[via, fixed(M2, 2, r(40, 0, 70, 40))]),
-        Some((RuleKind::Short, M2))
-    );
-    assert_eq!(
-        hit(&rs, &[via, fixed(M2, 1, r(40, 0, 70, 40))]),
-        None,
-        "the same owner"
-    );
+    assert_eq!(hit(&rs, &[via, fixed(M2, 1, r(40, 0, 70, 40))]), None);
 }
 
 #[test]
@@ -980,296 +993,75 @@ fn a_pair_of_fixed_shapes_is_not_checked() {
 }
 
 #[test]
-fn plain_spacing_is_a_euclidean_distance() {
+fn the_spacing_of_the_layer_is_read_to_the_unit() {
     let rs = rules();
     let via = routed(M2, 1, r(0, 0, 40, 40));
-    let side = |x: i32| fixed(M2, 2, r(x, 0, x + 40, 40));
-    assert_eq!(hit(&rs, &[via, side(79)]), Some((RuleKind::Spacing, M2)));
-    assert_eq!(hit(&rs, &[via, side(80)]), None);
-    // At the corner: 30 and 30 is 42.4 apart, 25 and 30 is 39.05.
-    let corner = |dx: i32, dy: i32| fixed(M2, 2, r(40 + dx, 40 + dy, 80 + dx, 80 + dy));
-    assert_eq!(hit(&rs, &[via, corner(30, 30)]), None);
     assert_eq!(
-        hit(&rs, &[via, corner(25, 30)]),
-        Some((RuleKind::Spacing, M2))
+        hit(&rs, &[via, fixed(M2, 2, r(79, 0, 119, 40))]),
+        Some((Rule::MetalSpacing, M2))
+    );
+    assert_eq!(hit(&rs, &[via, fixed(M2, 2, r(80, 0, 120, 40))]), None);
+}
+
+#[test]
+fn minimum_area_is_left_to_the_router_and_other_shape_rules_are_not() {
+    let area = LayerRules {
+        area_um2: Some(1.0),
+        ..LayerRules::default()
+    };
+    let rs = with_rules(&[area, cut_rule(60), plain(40), cut_rule(60), plain(40)]);
+    assert_eq!(hit(&rs, &[routed(M1, 1, r(0, 0, 40, 40))]), None);
+    // The same small shape under a minimum width is a violation.
+    let width = LayerRules {
+        min_width: Some(60),
+        ..LayerRules::default()
+    };
+    let rs = with_rules(&[width, cut_rule(60), plain(40), cut_rule(60), plain(40)]);
+    assert_eq!(
+        hit(&rs, &[routed(M1, 1, r(0, 0, 40, 40))]),
+        Some((Rule::MinWidth, M1))
     );
 }
 
-fn prl_rule() -> LayerRules {
-    // Spacing 40; width at least 100 with a run of at least 50: 80.
-    LayerRules {
-        spacing_tables: vec![SpacingTable::ParallelRunLength {
-            lengths: vec![0, 50],
-            widths: vec![0, 100],
-            spacing: vec![40, 40, 40, 80],
-        }],
-        ..LayerRules::default()
+#[test]
+fn a_cell_obstruction_and_a_fixed_shape_of_the_design_obstruct_like_any_owner() {
+    let rs = rules();
+    let via = routed(M2, 1, r(0, 0, 40, 40));
+    for owner in [OWNER_OBS, OWNER_CONTEXT, OWNER_OBS | (1 << 21)] {
+        assert_eq!(
+            hit(&rs, &[via, fixed(M2, owner, r(40, 0, 70, 40))]),
+            Some((Rule::Short, M2)),
+            "{owner}"
+        );
     }
 }
 
 #[test]
-fn spacing_reads_the_table_by_width_and_run() {
-    let rs = one_layer(prl_rule());
-    let narrow = routed(M1, 1, r(0, 0, 40, 200));
-    let wide = fixed(M1, 2, r(100, 0, 300, 200));
-    assert_eq!(
-        hit(&rs, &[narrow, wide]),
-        Some((RuleKind::Spacing, M1)),
-        "wide neighbour"
-    );
-    let far = fixed(M1, 2, r(120, 0, 320, 200));
-    assert_eq!(hit(&rs, &[narrow, far]), None);
-    // A run of 40 is under the second column.
-    let short_run = fixed(M1, 2, r(100, 160, 300, 400));
-    assert_eq!(hit(&rs, &[narrow, short_run]), None);
-}
-
-#[test]
-fn a_via_merged_with_its_pin_takes_the_width_of_the_merged_rectangle() {
-    // The via alone is 40 wide; on a pin 60 wide beside it, one maximal rectangle is 100 wide.
-    let rs = one_layer(prl_rule());
-    let via = routed(M1, 1, r(0, 0, 40, 200));
-    let pin = fixed(M1, 1, r(40, 0, 100, 200));
-    let other = fixed(M1, 2, r(170, 0, 200, 200));
-    assert_eq!(hit(&rs, &[via, pin, other]), Some((RuleKind::Spacing, M1)));
-    assert_eq!(
-        hit(&rs, &[via, other]),
-        None,
-        "without the pin the width is 40"
-    );
-}
-
-#[test]
-fn a_fixed_shape_alone_does_not_raise_the_spacing() {
-    // The routed shape lies inside the wide pin: the pin's rectangle is the pin's own affair.
-    let rs = one_layer(prl_rule());
-    let via = routed(M1, 1, r(10, 10, 50, 50));
-    let pin = fixed(M1, 1, r(0, 0, 200, 200));
-    let other = fixed(M1, 2, r(250, 0, 300, 200));
-    assert_eq!(hit(&rs, &[via, pin, other]), None);
-}
-
-#[test]
-fn metal_of_one_owner_that_does_not_touch_keeps_the_spacing_of_the_layer() {
+fn the_reach_is_the_halo_of_the_layer() {
     let rs = rules();
-    let via = routed(M2, 1, r(0, 0, 40, 40));
-    let own = fixed(M2, 1, r(60, 0, 100, 40));
-    assert_eq!(hit(&rs, &[via, own]), Some((RuleKind::Spacing, M2)));
-    let far = fixed(M2, 1, r(80, 0, 120, 40));
-    assert_eq!(hit(&rs, &[via, far]), None);
+    assert_eq!(rs.reach(M2), 40);
+    assert_eq!(rs.reach(V1), 60);
 }
 
 #[test]
-fn a_via_past_one_leg_of_a_u_keeps_its_spacing_to_the_other_leg() {
-    let rs = rules();
-    let legs = [
-        fixed(M2, 1, r(0, 0, 40, 200)),
-        fixed(M2, 1, r(60, 0, 100, 200)),
-        fixed(M2, 1, r(0, 0, 100, 40)),
-    ];
-    // Past the top of the leg: a new rectangle, 20 from the other leg.
-    let mut past = legs.to_vec();
-    past.push(routed(M2, 1, r(0, 180, 40, 220)));
-    assert_eq!(hit(&rs, &past), Some((RuleKind::Spacing, M2)));
-    // Inside the leg: no new rectangle, the notch stays the cell's own.
-    let mut inside = legs.to_vec();
-    inside.push(routed(M2, 1, r(0, 120, 40, 160)));
-    assert_eq!(hit(&rs, &inside), None);
-}
-
-#[test]
-fn minimum_width_counts_the_merged_rectangle() {
-    let rs = rules();
-    let thin = routed(M2, 1, r(0, 0, 20, 100));
-    assert_eq!(hit(&rs, &[thin]), Some((RuleKind::Width, M2)));
-    assert_eq!(hit(&rs, &[routed(M2, 1, r(0, 0, 40, 100))]), None);
-}
-
-fn eol_rule(parallel: Option<ParallelEdge>) -> LayerRules {
-    LayerRules {
-        spacing: vec![Spacing {
-            min: 60,
-            rule: SpacingRule::EndOfLine {
-                width: 50,
-                within: 10,
-                parallel,
-            },
+fn a_keep_out_of_the_technology_moves_a_point() {
+    // End-of-line keep-out on M2: a via metal end keeps other metal 100 ahead and 30 beside, so
+    // vias of the two pins on neighbouring tracks conflict too. The rule reaches pin access
+    // through the rule engine with no code of its own.
+    let keep = LayerRules {
+        eol_keepout: vec![EolKeepOut {
+            eol_width: 1000,
+            backward: 0,
+            side: 30,
+            forward: 100,
+            except_within: None,
+            corner_only: false,
         }],
-        ..LayerRules::default()
-    }
-}
-
-#[test]
-fn end_of_line_spacing_looks_past_a_short_edge() {
-    let rs = one_layer(eol_rule(None));
-    let line = routed(M1, 1, r(0, 0, 40, 200));
-    // 50 above the end: within 60.
-    let ahead = fixed(M1, 2, r(0, 250, 40, 300));
-    assert_eq!(hit(&rs, &[line, ahead]), Some((RuleKind::EndOfLine, M1)));
-    let farther = fixed(M1, 2, r(0, 260, 40, 300));
-    assert_eq!(hit(&rs, &[line, farther]), None);
-    // A wide end has no such rule.
-    let wide = routed(M1, 1, r(0, 0, 50, 200));
-    assert_eq!(hit(&rs, &[wide, ahead]), None);
-    // Sideways beyond `within`.
-    let aside = fixed(M1, 2, r(50, 250, 90, 300));
-    assert_eq!(hit(&rs, &[line, aside]), None);
-}
-
-#[test]
-fn end_of_line_with_a_parallel_edge_needs_the_side_shape() {
-    let rs = one_layer(eol_rule(Some(ParallelEdge {
-        space: 30,
-        within: 50,
-        two_edges: false,
-    })));
-    let line = routed(M1, 1, r(0, 0, 40, 200));
-    let ahead = fixed(M1, 2, r(0, 250, 40, 300));
-    assert_eq!(hit(&rs, &[line, ahead]), None, "no shape beside the line");
-    let side = fixed(M1, 3, r(60, 170, 100, 195));
-    assert_eq!(
-        hit(&rs, &[line, ahead, side]),
-        Some((RuleKind::EndOfLine, M1))
-    );
-}
-
-#[test]
-fn two_edges_needs_a_shape_on_both_sides() {
-    let rs = one_layer(eol_rule(Some(ParallelEdge {
-        space: 30,
-        within: 50,
-        two_edges: true,
-    })));
-    let line = routed(M1, 1, r(0, 0, 40, 200));
-    let ahead = fixed(M1, 2, r(0, 250, 40, 300));
-    let right = fixed(M1, 3, r(60, 170, 100, 195));
-    let left = fixed(M1, 4, r(-60, 170, -20, 195));
-    assert_eq!(hit(&rs, &[line, ahead, right]), None, "one side only");
-    assert_eq!(
-        hit(&rs, &[line, ahead, right, left]),
-        Some((RuleKind::EndOfLine, M1))
-    );
-}
-
-#[test]
-fn minimum_step_reads_a_short_edge_between_a_convex_and_a_concave_corner() {
-    let step = |kind| {
-        one_layer(LayerRules {
-            min_step: vec![MinStep {
-                length: 30,
-                kind,
-                length_sum: None,
-                max_edges: None,
-            }],
-            ..LayerRules::default()
-        })
+        ..plain(40)
     };
-    // A via 20 wider than the pin on one side: a step of 20.
-    let pin = fixed(M1, 1, r(0, 0, 100, 300));
-    let via = routed(M1, 1, r(90, 100, 120, 140));
-    let rs = step(None);
-    assert_eq!(hit(&rs, &[pin, via]), Some((RuleKind::MinStep, M1)));
-    let rs = step(Some(MinStepKind::Step));
-    assert_eq!(hit(&rs, &[pin, via]), Some((RuleKind::MinStep, M1)));
-    // A line end has two convex corners: no step, however short.
-    let rs2 = LocalRules::new(
-        &stack(),
-        &[LayerRules {
-            min_step: vec![MinStep {
-                length: 50,
-                kind: None,
-                length_sum: None,
-                max_edges: None,
-            }],
-            ..LayerRules::default()
-        }],
-    );
-    assert_eq!(hit(&rs2, &[routed(M1, 1, r(0, 0, 40, 100))]), None);
-    // Inside corners are not at this edge.
-    let rs = step(Some(MinStepKind::InsideCorner));
-    assert_eq!(hit(&rs, &[pin, via]), None);
-    // A step of 30 is long enough.
-    let via = routed(M1, 1, r(90, 100, 130, 140));
-    let rs = step(None);
-    assert_eq!(hit(&rs, &[pin, via]), None);
-}
-
-#[test]
-fn cuts_keep_their_spacing_whoever_owns_them() {
-    let rs = rules();
-    let a = routed(V1, 1, r(0, 0, 30, 30));
-    let at_x = |x: i32, o: u32| fixed(V1, o, r(x, 0, x + 30, 30));
-    assert_eq!(
-        hit(&rs, &[a, at_x(89, 2)]),
-        Some((RuleKind::CutSpacing, V1))
-    );
-    assert_eq!(hit(&rs, &[a, at_x(90, 2)]), None);
-    assert_eq!(
-        hit(&rs, &[a, at_x(89, 1)]),
-        Some((RuleKind::CutSpacing, V1)),
-        "same owner"
-    );
-    assert_eq!(hit(&rs, &[a, at_x(0, 1)]), None, "one cut twice");
-}
-
-#[test]
-fn a_plain_spacing_on_a_cut_layer_is_the_spacing_of_cuts() {
-    let rs = LocalRules::new(&stack(), &[LayerRules::default(), plain(60)]);
-    let a = routed(V1, 1, r(0, 0, 30, 30));
-    assert_eq!(
-        hit(&rs, &[a, fixed(V1, 2, r(89, 0, 119, 30))]),
-        Some((RuleKind::CutSpacing, V1))
-    );
-}
-
-#[test]
-fn enclosure_reads_both_sides_of_the_rule() {
-    let rule = LayerRules {
-        enclosure: vec![Enclosure {
-            side: None,
-            overhang1: 5,
-            overhang2: 20,
-            width: None,
-            except_extra_cut: None,
-            length: None,
-        }],
-        ..LayerRules::default()
-    };
-    let rs = LocalRules::new(&stack(), &[LayerRules::default(), rule]);
-    let cut = routed(V1, 1, r(0, 0, 30, 30));
-    let m = |x: i32, y: i32| routed(M1, 1, r(-x, -y, 30 + x, 30 + y));
-    let m2 = routed(M2, 1, r(-20, -5, 50, 35));
-    assert_eq!(hit(&rs, &[cut, m(5, 20), m2]), None);
-    assert_eq!(hit(&rs, &[cut, m(20, 5), m2]), None, "the other way round");
-    assert_eq!(
-        hit(&rs, &[cut, m(5, 5), m2]),
-        Some((RuleKind::Enclosure, V1))
-    );
-    assert_eq!(
-        hit(&rs, &[cut, m2]),
-        Some((RuleKind::Enclosure, V1)),
-        "no metal below"
-    );
-}
-
-#[test]
-fn the_rules_the_checks_do_not_cover_are_listed() {
-    let rule = LayerRules {
-        area_um2: Some(0.1),
-        spacing: vec![Spacing {
-            min: 10,
-            rule: SpacingRule::NotchLength(20),
-        }],
-        ..LayerRules::default()
-    };
-    let rs = LocalRules::new(&stack(), &[rule]);
-    let got = rs.unchecked(&[M1]);
-    assert_eq!(
-        got,
-        vec![
-            "NOTCHLENGTH on M1",
-            "AREA (left to the detailed router) on M1"
-        ]
-    );
-    assert_eq!(rs.unchecked(&[M2]), Vec::<String>::new());
+    let i = input(vec![two_pins()], vec![at(0, 0, 0)]);
+    let rs = with_rules(&[plain(40), cut_rule(60), keep, cut_rule(60), plain(40)]);
+    let res = analyse(&i, &rs, &options(Selection::Sat), &Job::default()).unwrap();
+    assert_eq!(res.stats.no_access, 0);
+    assert!(res.stats.conflict_pairs > 3, "{}", res.stats.conflict_pairs);
 }

@@ -7,8 +7,8 @@
 //! - [`patterns`]: step 2, the conflict graph of a unique instance and its access patterns.
 //! - [`cluster`]: step 3, the choice per cluster of neighbours in a row.
 //! - [`sat`]: the incremental SAT selection.
-//! - [`rules`]: the [`AccessRules`] interface every check goes through, and [`local`] its small
-//!   implementation over the library rules.
+//! - [`rules`]: the [`AccessRules`] interface every check goes through, and [`DrcRules`] over the
+//!   rule engine `sc-drc`.
 //! - [`data`]: [`AccessData`], the result the detailed router reads, and its file form.
 //!
 //! Parallel: the signature pass in fixed chunks of instances, then one task per unique instance,
@@ -32,7 +32,6 @@
 pub mod cluster;
 pub mod data;
 pub mod geom;
-pub mod local;
 pub mod model;
 pub mod patterns;
 pub mod points;
@@ -42,13 +41,12 @@ pub mod unique;
 
 pub use cluster::{Conflict, NoAccess};
 pub use data::{AccessData, AccessPoint, NO_POINT, NO_VIA, PinFailure, PlacedPoint, UniqueAccess};
-pub use local::LocalRules;
 pub use model::{
     AccessCell, AccessInput, AccessInst, AccessLayer, AccessOptions, AccessPin, AccessVia,
     LayerClass, Piece, Selection,
 };
 pub use points::Reason;
-pub use rules::{AccessRules, Hit, Item, RuleKind};
+pub use rules::{AccessRules, DrcRules, Hit, Item};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
@@ -431,31 +429,17 @@ fn assemble(
 impl AccessResult {
     /// The diagnostics of the run: per instance pin with no access an error when it has a net
     /// and a note when it has none, per conflict left a warning, and notes for the pins with
-    /// only off-track points, the cells without a clean pattern and the rules not checked.
+    /// only off-track points and the cells without a clean pattern.
     /// `inst_name` names an instance, `connected` tells whether a pin has a net.
     #[must_use]
     #[allow(clippy::too_many_lines, reason = "one block per kind of report")]
     pub fn diagnostics(
         &self,
         input: &AccessInput,
-        rules: &dyn AccessRules,
         inst_name: &dyn Fn(u32) -> String,
         connected: &dyn Fn(u32, u16) -> bool,
     ) -> Vec<Diagnostic> {
         let mut out = Vec::new();
-        let layers: Vec<u16> = (0..input.layers.len())
-            .filter_map(|l| u16::try_from(l).ok())
-            .filter(|&l| l <= input.max_layer)
-            .collect();
-        let mut lines = rules.unchecked(&layers);
-        lines.sort();
-        lines.dedup();
-        if !lines.is_empty() {
-            out.push(Diagnostic::new(
-                codes::RULES_NOT_CHECKED,
-                format!("rules not checked: {}", lines.join("; ")),
-            ));
-        }
         let layer_name = |l: u16| {
             input
                 .layers
@@ -482,7 +466,9 @@ impl AccessResult {
                 }
                 Reason::Rule { rule, layer, tried } => format!(
                     "each of {tried} points breaks a rule, most often {} on {}",
-                    rule.name(),
+                    sc_drc::Rule::ALL
+                        .get(usize::from(rule))
+                        .map_or("?", |r| r.name()),
                     layer_name(layer)
                 ),
                 Reason::Blocked => "every point is blocked by a fixed shape near it".to_owned(),

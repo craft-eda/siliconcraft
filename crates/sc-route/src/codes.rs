@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
-//! `RTE0012` to `RTE0019` pin access.
+//! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -39,8 +39,6 @@ pub const ACCESS_BLOCKED: Code = Code::warning("RTE0016");
 pub const NO_CLEAN_PATTERN: Code = Code::warning("RTE0017");
 /// Master pins with off-track access points only.
 pub const OFF_TRACK_ONLY: Code = Code::note("RTE0018");
-/// Rules of the technology the rule checks of pin access do not cover.
-pub const RULES_NOT_CHECKED: Code = Code::note("RTE0019");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -128,11 +126,6 @@ pub const CODES: &[CodeInfo] = &[
         code: OFF_TRACK_ONLY,
         summary: "pins with off-track access points only",
         explanation: "Some master pins have only access points off the tracks in some orientation and offset, so the detailed router needs extra grid nodes for them. The message gives the count and the first pin; the report file of `route.pin_access` has the point types of each. Severity: note.",
-    },
-    CodeInfo {
-        code: RULES_NOT_CHECKED,
-        summary: "rules not checked by pin access",
-        explanation: "The technology has rules on the layers up to the top routing layer that the rule checks of pin access do not cover, so a point can break them. The message lists them. Severity: note.",
     },
 ];
 

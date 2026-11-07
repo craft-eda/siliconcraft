@@ -30,9 +30,9 @@ use super::geom::{gaps, shift};
 use super::model::Selection;
 use super::patterns::{Conflicts, DRC_COST, Patterns, add_via, point_cost, route_pieces, via_box};
 use super::points::{Points, Reason};
-use super::rules::Item;
+use super::rules::{Item, OWNER_CONTEXT};
 use super::sat::{Problem, select};
-use super::unique::{Frame, OWNER_CONTEXT, Prep};
+use super::unique::{Frame, Prep};
 
 /// The owners of the right neighbour in a check of a table.
 const RIGHT: u32 = 1 << 20;

@@ -17,6 +17,7 @@ rstar = "=0.13.0"
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core", features = ["serde"] }
 sc-db = { path = "../sc-db" }
+sc-drc = { path = "../sc-drc" }
 sc-grid = { path = "../sc-grid" }
 sc-kernel = { path = "../sc-kernel" }
 sc-sat = { path = "../sc-sat" }

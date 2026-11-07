@@ -14,7 +14,7 @@ use sc_core::geom::{Dbu, Rect};
 use super::data::{AccessPoint, NO_VIA, PinFailure};
 use super::geom::shift;
 use super::model::{AccessVia, LayerClass};
-use super::rules::{Hit, Item, RuleKind};
+use super::rules::{Hit, Item};
 use super::unique::{Frame, Prep};
 
 /// The most points of one pin: a macro pin crossed by thousands of tracks needs no more.
@@ -195,6 +195,11 @@ pub(crate) fn generate(prep: &Prep<'_>, frame: &Frame, k: usize) -> Points {
     out
 }
 
+fn rule_index(h: Hit) -> u8 {
+    let i = sc_drc::Rule::ALL.iter().position(|&r| r == h.rule);
+    i.and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
+}
+
 /// Why a pin has no point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reason {
@@ -207,8 +212,8 @@ pub enum Reason {
     },
     /// Every via and stub at every coordinate broke a rule; the most frequent one.
     Rule {
-        /// The rule.
-        rule: RuleKind,
+        /// The rule, an index into `sc_drc::Rule::ALL`.
+        rule: u8,
         /// The layer it was found on.
         layer: u16,
         /// The coordinates tried.
@@ -223,7 +228,7 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
     let input = prep.input;
     let owner = u32::try_from(i).unwrap_or(u32::MAX);
     let start = out.len();
-    let mut hits: BTreeMap<(RuleKind, u16), u32> = BTreeMap::new();
+    let mut hits: BTreeMap<(u8, u16), u32> = BTreeMap::new();
     let mut tried = 0u32;
     let mut reason = Reason::NoLayer;
     let (mut xs, mut ys) = (Vec::new(), Vec::new());
@@ -321,7 +326,7 @@ fn try_point(
     owner: u32,
     t0: u8,
     t1: u8,
-    hits: &mut BTreeMap<(RuleKind, u16), u32>,
+    hits: &mut BTreeMap<(u8, u16), u32>,
     planar: bool,
 ) -> Option<AccessPoint> {
     let prep = ck.prep;
@@ -334,7 +339,7 @@ fn try_point(
                     via = u16::try_from(v).unwrap_or(NO_VIA);
                 }
             }
-            Some(h) => *hits.entry((h.rule, h.layer)).or_insert(0) += 1,
+            Some(h) => *hits.entry((rule_index(h), h.layer)).or_insert(0) += 1,
         }
     }
     let mut dirs = 0u8;
@@ -342,7 +347,7 @@ fn try_point(
         for d in [DIR_EAST, DIR_WEST, DIR_NORTH, DIR_SOUTH] {
             match ck.check_stub(layer, x, y, d, owner) {
                 None => dirs |= d,
-                Some(h) => *hits.entry((h.rule, h.layer)).or_insert(0) += 1,
+                Some(h) => *hits.entry((rule_index(h), h.layer)).or_insert(0) += 1,
             }
         }
     }

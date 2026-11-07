@@ -4266,6 +4266,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-drc",
  "sc-grid",
  "sc-kernel",
  "sc-sat",

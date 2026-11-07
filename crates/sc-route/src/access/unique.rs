@@ -21,12 +21,7 @@ use sc_kernel::{for_chunks_mut, try_map};
 
 use super::geom::{grow, maximal_rects, meets};
 use super::model::{AccessInput, AccessInst, AccessLayer, LayerClass, Piece};
-use super::rules::{AccessRules, Item};
-
-/// The owner of the obstructions of a cell in a check.
-pub(crate) const OWNER_OBS: u32 = 0x000F_FFFE;
-/// The owner of the fixed shapes of the design in a check.
-pub(crate) const OWNER_CONTEXT: u32 = 0x000F_FFFF;
+use super::rules::{AccessRules, Item, OWNER_CONTEXT, OWNER_OBS};
 
 /// The most vias tried per layer pair: the bits of [`super::data::AccessPoint::vias`].
 pub(crate) const MAX_VIAS: usize = 32;

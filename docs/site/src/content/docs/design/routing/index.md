@@ -43,7 +43,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `sc-steiner` | L2 | The FLUTE port, Prim-Dijkstra trees and the Steiner oracle, shared by timing and routing |
 | `sc-grid` | L2 | The GCell (tile) grid, the routing capacity per tile and layer from tracks and blockages, coarsened views and overflow; shared by placement and routing |
 | `sc-drc` | L3 | The design-rule checks and the rule queries; usable without the router |
-| `sc-route` | L3 | The routing estimate today; global routing, pin access, track assignment, detailed routing and repair join it, on the grid and capacity of `sc-grid`; depends on `sc-grid` and `sc-steiner` (and `sc-drc` when that exists), not on `sc-timing` |
+| `sc-route` | L3 | The routing estimate today; global routing, pin access, track assignment, detailed routing and repair join it, on the grid and capacity of `sc-grid`; depends on `sc-grid`, `sc-steiner`, `sc-drc` and `sc-sat`, not on `sc-timing` |
 
 `sc-route` reaches the timer through a criticality provider trait that `sc-app` implements, the same way placement does. It serves the timer the other way through the timer's `NetWireSource` trait, which `sc-app` implements over the router, and it reads the design through a `PlacedView` trait that `sc-app` implements for the committed design and for the trial placement overlay.
 

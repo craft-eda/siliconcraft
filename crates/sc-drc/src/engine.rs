@@ -15,6 +15,7 @@
 //! list of the index. The work is that of the polygons touched, never the design.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
@@ -55,8 +56,8 @@ pub struct Poly {
 /// The engine.
 #[derive(Clone, Debug)]
 pub struct Engine {
-    /// The rules.
-    pub tech: Tech,
+    /// The rules, shared: a caller that builds many small engines keeps one `Tech`.
+    pub tech: Arc<Tech>,
     /// The scope.
     pub scope: Scope,
     /// Every shape, removed ones included.
@@ -337,10 +338,11 @@ impl Engine {
         reason = "shape counts are below 2^32; the stages of the build in order"
     )]
     pub fn build(
-        tech: Tech,
+        tech: impl Into<Arc<Tech>>,
         shapes: Vec<Shape>,
         scope: Scope,
     ) -> Result<(Engine, Vec<Diagnostic>), Diagnostic> {
+        let tech = tech.into();
         let mut order: Vec<u32> = (0..shapes.len() as u32).collect();
         sort_by_key(&mut order, |&i| {
             let s = &shapes[i as usize];

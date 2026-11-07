@@ -1,12 +1,26 @@
-//! The rule interface of pin access: one check over a small layout.
+//! The rule interface of pin access: one check over a small layout, answered by `sc-drc`.
 //!
-//! A rule engine answers one question: given a few shapes with owners, of which some are placed
-//! by this check (routed) and the rest are fixed, what is the first broken rule that involves a
-//! routed shape? Shapes of one owner that touch on a layer form a polygon; a pair of fixed
-//! shapes is not checked; a shape rule needs a part of the polygon to be routed.
-//! [`crate::access::LocalRules`] is the small implementation over the library rules.
+//! A check is a few shapes with owners, of which some are placed by this check (routed) and the
+//! rest are fixed. Shapes of one owner that touch on a layer form a polygon; a pair of fixed
+//! shapes is not checked; a shape rule needs a part of the polygon to be routed. That is a region
+//! check of `sc_drc::Engine` in `Scope::Routed`, so [`DrcRules`] builds one engine per check over
+//! a shared `Tech` and there is no second implementation of any rule. Minimum area and minimum
+//! enclosed area are left out: the detailed router extends a wire to meet them, and they are not
+//! among the rules `FastPass` checks for pin access `[@fastpass24, p. 1567]`. The manufacturing
+//! grid is left out too: a check runs in the frame of a cell, and points are snapped to the grid
+//! of the design when they are made.
+
+use std::sync::Arc;
 
 use sc_core::geom::{Dbu, Rect};
+use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech};
+
+use super::geom::grow;
+
+/// The owner of the obstructions of a cell in a check, in the low bits of [`Item::owner`].
+pub const OWNER_OBS: u32 = 0x000F_FFFE;
+/// The owner of the fixed shapes of the design in a check.
+pub const OWNER_CONTEXT: u32 = 0x000F_FFFF;
 
 /// A shape of a check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -21,48 +35,11 @@ pub struct Item {
     pub routed: bool,
 }
 
-/// The kind of rule a check found broken.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub enum RuleKind {
-    /// Two owners overlap or touch on a layer.
-    Short,
-    /// A rectangle is narrower than the minimum width.
-    Width,
-    /// Metal spacing by width and parallel run length.
-    Spacing,
-    /// End-of-line spacing.
-    EndOfLine,
-    /// Minimum step.
-    MinStep,
-    /// Cut spacing.
-    CutSpacing,
-    /// Via enclosure.
-    Enclosure,
-}
-
-impl RuleKind {
-    /// The name in messages and reports.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            RuleKind::Short => "short",
-            RuleKind::Width => "width",
-            RuleKind::Spacing => "spacing",
-            RuleKind::EndOfLine => "end of line",
-            RuleKind::MinStep => "minimum step",
-            RuleKind::CutSpacing => "cut spacing",
-            RuleKind::Enclosure => "enclosure",
-        }
-    }
-}
-
 /// A broken rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
     /// The rule.
-    pub rule: RuleKind,
+    pub rule: Rule,
     /// The layer it was found on.
     pub layer: u16,
 }
@@ -76,8 +53,77 @@ pub trait AccessRules: Sync {
     /// The first broken rule that involves a routed item of `items`, or `None`. The answer
     /// depends only on the set of items.
     fn first_violation(&self, items: &[Item]) -> Option<Hit>;
+}
 
-    /// One line per rule of the technology on `layers` that this implementation does not check,
-    /// for the note that says so.
-    fn unchecked(&self, layers: &[u16]) -> Vec<String>;
+/// The rules of the rule engine, one small engine per check.
+#[derive(Clone, Debug)]
+pub struct DrcRules {
+    tech: Arc<Tech>,
+}
+
+impl DrcRules {
+    /// The checks under `tech`.
+    #[must_use]
+    pub fn new(tech: Tech) -> DrcRules {
+        DrcRules {
+            tech: Arc::new(tech),
+        }
+    }
+}
+
+fn owner_of(o: u32) -> Owner {
+    // Owners are per check; the upper bits keep the two cells of a neighbour check apart.
+    match o & 0x000F_FFFF {
+        OWNER_OBS => Owner::Obstruction(o),
+        OWNER_CONTEXT => Owner::Blockage(o),
+        _ => Owner::Pin(0, o),
+    }
+}
+
+impl AccessRules for DrcRules {
+    fn reach(&self, layer: u16) -> Dbu {
+        self.tech.halo(usize::from(layer))
+    }
+
+    fn first_violation(&self, items: &[Item]) -> Option<Hit> {
+        let first = items.first()?;
+        let mut area = first.rect;
+        let shapes: Vec<Shape> = items
+            .iter()
+            .map(|i| {
+                area = area.union(&i.rect);
+                Shape {
+                    layer: i.layer,
+                    owner: owner_of(i.owner),
+                    rect: i.rect,
+                    class: if i.routed {
+                        Class::Routed
+                    } else {
+                        Class::Fixed
+                    },
+                }
+            })
+            .collect();
+        // The build has no error today; a check that cannot answer does not pass a point.
+        let Ok((engine, _)) = Engine::build(Arc::clone(&self.tech), shapes, Scope::Routed) else {
+            return Some(Hit {
+                rule: Rule::Short,
+                layer: first.layer,
+            });
+        };
+        // Half open, so grown past the last edge: every owning point lies inside.
+        engine
+            .check_region(grow(area, 1))
+            .into_iter()
+            .find(|v| {
+                !matches!(
+                    v.rule,
+                    Rule::MinArea | Rule::MinEnclosedArea | Rule::OffGrid
+                )
+            })
+            .map(|v| Hit {
+                rule: v.rule,
+                layer: v.layer,
+            })
+    }
 }

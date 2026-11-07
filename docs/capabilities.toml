@@ -1282,7 +1282,7 @@ need = "Per-pin access points"
 reference = "drt check_pin_access"
 status = "in-progress"
 issues = [224]
-note = "`route.pin_access` (sc-route): access points per pin by coordinate type on unique instances, a conflict graph per unique instance, and a choice per cluster of row neighbours by incremental SAT or a dynamic program over patterns; pins with no access are named by code; output is `AccessData`, the same at any thread count. The checks are `LocalRules` over the classic library rules: no LEF58 rule is checked yet, so ASAP7 chosen vias still break end-of-line keep-out and corner spacing under the external checker. No cross-row conflicts, no on-disk cache by library digest"
+note = "`route.pin_access` (sc-route): access points per pin by coordinate type on unique instances, a conflict graph per unique instance, and a choice per cluster of row neighbours by incremental SAT or a dynamic program over patterns; pins with no access are named by code; output is `AccessData`, the same at any thread count. Every rule is a check of `sc-drc`, the LEF58 rules included; a via on each chosen point leaves only minimum area under the external checker on sky130 and ASAP7. No cross-row comparison and no on-disk cache by library digest"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
