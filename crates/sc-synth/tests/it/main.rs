@@ -14,6 +14,7 @@ mod lower_measure;
 mod lower_mul;
 mod map;
 mod matchlib;
+mod matchlib_multi;
 mod narrow;
 mod repeater;
 mod runner;

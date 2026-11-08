@@ -7,7 +7,9 @@
 //! - the smallest inverter;
 //! - the usable flops, latches and clock gates with their [`Sequential`] data;
 //! - the usable cells with a three-state output;
-//! - the usable tie cells.
+//! - the usable tie cells;
+//! - the cells with two or more outputs, indexed by the NPN class of their outputs or left
+//!   out with a reason ([`multi`]).
 //!
 //! A cell is usable when its Liberty `dont_use` flag is off, no pattern of
 //! `synth.dont_use` matches its name and it has no special purpose ([`usable`]). A cell
@@ -15,6 +17,7 @@
 
 pub mod delay;
 pub mod dont_use;
+pub mod multi;
 pub mod npn;
 pub mod tie;
 
@@ -27,11 +30,13 @@ use sc_db::library::{
     FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse, SeqKind, Sequential,
 };
 
-pub use delay::DelayEstimate;
+pub use delay::{ArcDelay, DelayEstimate};
 pub use dont_use::{DontUse, Reason, unusable_reason, usable};
+pub use multi::{MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason};
 pub use tie::{TieCell, best_tie, tie_cell, tie_output};
 
 use crate::codes::{SYN0301, SYN0304};
+use multi::MultiIndex;
 use npn::{Transform, between, canonical, canonical_all, mask};
 
 /// A library cell that implements a target function.
@@ -145,6 +150,8 @@ pub struct MatchLib {
     /// The signatures (`npn::signature`) of the classes, so a function of no class is known
     /// without its canonical form.
     signatures: BTreeSet<(u8, u128)>,
+    /// The cells with several outputs, indexed or left out.
+    multi: MultiIndex,
 }
 
 /// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
@@ -359,9 +366,16 @@ impl MatchLib {
     /// class is accepted; [`MatchLib::estimate`] then has no price for it.
     pub fn new(libs: &LibSet, d: &DontUse) -> Result<MatchLib, Vec<Diagnostic>> {
         let mut f = Found::default();
+        let mut multi = Vec::new();
         for i in 0..libs.cell_count() {
             let id = LibCellId::new(i);
             let m = libs.master(id);
+            multi.extend(multi::classify(
+                id,
+                m,
+                &libs.libs[libs.lib_of(id).0].library,
+                d,
+            ));
             let Some(area) = m.area_um2.filter(|a| a.is_finite()) else {
                 continue;
             };
@@ -417,6 +431,7 @@ impl MatchLib {
             .collect();
         Ok(MatchLib {
             signatures,
+            multi: MultiIndex::new(multi),
             classes: f.classes,
             inverter,
             flops: f.flops,
@@ -579,6 +594,30 @@ impl MatchLib {
     pub fn matchable(&self) -> Vec<LibCellId> {
         let all: BTreeSet<LibCellId> = self.classes.values().flatten().map(|m| m.cell).collect();
         all.into_iter().collect()
+    }
+
+    /// The usable cells with two or more signal outputs that [`MatchLib::multi_matches`]
+    /// finds, ascending by `LibCellId`. None of them is in any class of
+    /// [`MatchLib::matches`].
+    #[must_use]
+    pub fn multi_cells(&self) -> &[MultiCell] {
+        &self.multi.cells
+    }
+
+    /// The cells with two or more output pins that are not matched, each with its reason,
+    /// ascending by `LibCellId`. With [`MatchLib::multi_cells`] they are every such cell of the
+    /// libraries.
+    #[must_use]
+    pub fn multi_left_out(&self) -> &[MultiLeftOut] {
+        &self.multi.left_out
+    }
+
+    /// Every wiring of every multi-output cell with an output that can be the function `tt` of
+    /// `k` leaves (1 to 6): see [`MultiMatch`]. Cells smallest area first, then by
+    /// `LibCellId`; empty when no cell has an anchor in the class of `tt`.
+    #[must_use]
+    pub fn multi_matches(&self, tt: u64, k: u8) -> Vec<MultiMatch> {
+        self.multi.matches(tt, k)
     }
 
     /// The smallest inverter (area, then `LibCellId`) and its area.

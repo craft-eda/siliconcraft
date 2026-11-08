@@ -2746,3 +2746,47 @@ authors = ["Wen-Hao Liu", "Wei-Chun Kao", "Yih-Lang Li", "Kai-Yuan Chao"]
 venue = "DAC"
 year = 2010
 pages = "200-205"
+
+[tempia23]
+uncited = true
+authors = ["Alessandro Tempia Calvino", "Giovanni De Micheli"]
+title = "Technology Mapping Using Multi-Output Library Cells"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2023)"
+year = 2023
+doi = "10.1109/ICCAD57390.2023.10323999"
+
+[thakur96]
+uncited = true
+authors = ["S. Thakur", "D. F. Wong", "S. Krishnamoorthy"]
+title = "Delay minimal decomposition of multiplexers in technology mapping"
+venue = "ACM/IEEE Design Automation Conference (DAC 1996)"
+pages = "254-257"
+year = 1996
+doi = "10.1145/240518.240565"
+
+[chatterjee05]
+uncited = true
+authors = [
+  "Satrajit Chatterjee",
+  "Alan Mishchenko",
+  "Robert Brayton",
+  "Xinning Wang",
+  "Timothy Kam",
+]
+title = "Reducing structural bias in technology mapping"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2005)"
+year = 2005
+
+[yosys-extract-fa]
+uncited = true
+authors = ["YosysHQ"]
+title = "Yosys: command help of extract_fa"
+url = "https://github.com/YosysHQ/yosys"
+note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: the help text of the pass (options -fa, -ha, -d with default 20, -b with default 6); nixpkgs package yosys 0.70."
+
+[yosys-muxcover]
+uncited = true
+authors = ["YosysHQ"]
+title = "Yosys: command help of muxcover"
+url = "https://github.com/YosysHQ/yosys"
+note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: the help text of the pass (options -mux4, -mux8, -mux16 with default costs 220, 460 and 940, -mux2 with default cost 100, -dmux with default cost 90, -nodecode, -nopartial); nixpkgs package yosys 0.70."

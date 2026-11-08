@@ -133,6 +133,57 @@ pub fn pin_delays_ps(lib: &Library, m: &Master, gain: f64) -> Vec<Option<f64>> {
         .collect()
 }
 
+/// The delay of one (input pin, output pin) arc of a combinational cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcDelay {
+    /// The input pin, an index in `Master::pins`.
+    pub from: u16,
+    /// The output pin, an index in `Master::pins`.
+    pub to: u16,
+    /// The largest rise or fall delay over the combinational arcs between the two, in ps.
+    pub ps: f64,
+}
+
+/// The delay of each (input pin, output pin) pair of a combinational cell that has an arc, at
+/// the reference slew and stage gain `gain`, ascending by (input, output): the value
+/// [`pin_delays_ps`] takes per input pin, kept per output pin. A pair without a combinational
+/// arc is absent, and so is one with no delay data or a delay that is not a number. A
+/// fixed-delay library gives its delay for every (signal input, output) pair.
+#[must_use]
+pub fn arc_delays_ps(lib: &Library, m: &Master, gain: f64) -> Vec<ArcDelay> {
+    let mut out: std::collections::BTreeMap<(u16, u16), f64> = std::collections::BTreeMap::new();
+    if let DelayKind::Unit { delay_ps } = lib.delay {
+        for (i, a) in (0u16..).zip(&m.pins) {
+            if a.direction != PinDirection::Input || a.use_ != PinUse::Signal {
+                continue;
+            }
+            for (j, b) in (0u16..).zip(&m.pins) {
+                if b.direction == PinDirection::Output && b.use_ == PinUse::Signal {
+                    out.insert((i, j), delay_ps);
+                }
+            }
+        }
+    } else {
+        // An arc with neither a fit nor a delay table has no delay: it is absent, not 0 ps.
+        let has_data = |a: &TimingArc| {
+            a.fit.is_some() || a.tables.cell_rise.is_some() || a.tables.cell_fall.is_some()
+        };
+        for a in m
+            .arcs
+            .iter()
+            .filter(|a| a.kind == ArcKind::Combinational && has_data(a))
+        {
+            let d = arc_delay(lib, m, a, gain);
+            let slot = out.entry((a.from, a.to)).or_insert(d);
+            *slot = slot.max(d);
+        }
+    }
+    out.into_iter()
+        .filter(|(_, ps)| ps.is_finite())
+        .map(|((from, to), ps)| ArcDelay { from, to, ps })
+        .collect()
+}
+
 /// The setup time of input pin `pin` of a flop: its largest setup constraint at the reference
 /// slew, 0 when it has none.
 #[must_use]

@@ -59,7 +59,8 @@ pub use map::{
     write,
 };
 pub use matchlib::{
-    AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell,
+    ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, MatchedOutput,
+    MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason, best_tie, tie_cell,
     tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};

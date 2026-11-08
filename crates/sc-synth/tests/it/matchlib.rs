@@ -176,7 +176,7 @@ fn npn_canonical_separates_classes() {
 
 // ---- libraries ------------------------------------------------------------------------------
 
-fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
+pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
         name: name.into(),
         direction: dir,
@@ -195,7 +195,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     }
 }
 
-fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
+pub(crate) fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
     Master {
         name: name.into(),
         class: MasterClass::Core,
@@ -219,7 +219,7 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
 }
 
 /// A combinational cell: inputs `A`, `B`, ..., output `Y` with function `bits`.
-fn comb(name: &str, area: f64, k: u8, bits: u64) -> Master {
+pub(crate) fn comb(name: &str, area: f64, k: u8, bits: u64) -> Master {
     let mut pins: Vec<MasterPin> = (0..k)
         .map(|i| pin(&char::from(b'A' + i).to_string(), PinDirection::Input, None))
         .collect();
@@ -311,11 +311,11 @@ fn libset(mut masters: Vec<Master>) -> LibSet {
     .unwrap()
 }
 
-const AND2: u64 = 0b1000;
-const NAND2: u64 = 0b0111;
-const NOR2: u64 = 0b0001;
-const OR2: u64 = 0b1110;
-const XOR2: u64 = 0b0110;
+pub(crate) const AND2: u64 = 0b1000;
+pub(crate) const NAND2: u64 = 0b0111;
+pub(crate) const NOR2: u64 = 0b0001;
+pub(crate) const OR2: u64 = 0b1110;
+pub(crate) const XOR2: u64 = 0b0110;
 const XNOR2: u64 = 0b1001;
 const INV: u64 = 0b01;
 const BUF: u64 = 0b10;
@@ -337,21 +337,21 @@ fn base_cells() -> Vec<Master> {
     ]
 }
 
-fn built(extra: Vec<Master>) -> LibSet {
+pub(crate) fn built(extra: Vec<Master>) -> LibSet {
     let mut v = base_cells();
     v.extend(extra);
     libset(v)
 }
 
-fn lib(libs: &LibSet, d: &DontUse) -> MatchLib {
+pub(crate) fn lib(libs: &LibSet, d: &DontUse) -> MatchLib {
     MatchLib::new(libs, d).unwrap()
 }
 
-fn name(libs: &LibSet, c: LibCellId) -> &str {
+pub(crate) fn name(libs: &LibSet, c: LibCellId) -> &str {
     &libs.master(c).name
 }
 
-fn names(libs: &LibSet, m: &[Match]) -> Vec<String> {
+pub(crate) fn names(libs: &LibSet, m: &[Match]) -> Vec<String> {
     m.iter().map(|m| name(libs, m.cell).to_owned()).collect()
 }
 
@@ -794,7 +794,7 @@ fn file(path: &std::path::Path) -> SourceFile {
     }
 }
 
-fn sky130() -> &'static LibSet {
+pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
         let dir = sc_io::testdata::sky130_hd();
