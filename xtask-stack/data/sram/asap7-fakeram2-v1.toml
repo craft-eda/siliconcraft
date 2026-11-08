@@ -1,0 +1,250 @@
+# The profile of the ASAP7 memory views: the rules of FakeRAM2.0 (ABKGroup/FakeRAM2.0, BSD-3-Clause,
+# utils/area.py, utils/create_lef.py, utils/class_memory.py, utils/create_lib.py at commit
+# 49dad15badc28a55363813e105c830c7776fc588) with the values of the FakeRAM2.0 configuration of the
+# asap7 platform of OpenROAD-flow-scripts (flow/platforms/asap7/fakeram.cfg at commit
+# d4559fcdd0b460bada482e3f91d36c3bbcf0587c, `nix/orfs.nix`). That file opens with "SAMPLE INPUT
+# FILE; VALUES NOT REALISTIC": every number below is a sample value, none is a characterisation of
+# a memory. Not a fit: the rules are read from the source and the published rows check them.
+
+[profile]
+name = "asap7-fakeram2-v1"
+corner = "the sample values of FakeRAM2.0, 0.7 V"
+data_licence = "BSD-3-Clause"
+data_source = "the fakeram LEF and Liberty files of flow/platforms/asap7 of OpenROAD-flow-scripts at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c"
+provenance = "not fitted: the rules of FakeRAM2.0, checked against the published rows"
+
+[envelope]
+rule = "the range of the published rows"
+words_min = 32
+words_max = 2048
+bits_min = 8
+bits_max = 256
+total_bits_min = 1472
+total_bits_max = 262144
+
+# Only for the checks of the generator: the rules below place the pins and snap the size.
+[tech]
+site = "asap7sc7p5t"
+vertical_pin_layer = "M5"
+horizontal_pin_layer = "M4"
+pin_pitch_tracks = 1
+pin_margin_um = 0.048
+
+# A spec without `mux` takes the rule of the generator.
+[area]
+bit_um2 = 0.0
+bit_column_um2 = 0.0
+row_um = 0.0
+base_um = 0.0
+mux_max_aspect = 2.0
+
+# The values of fakeram.cfg.
+[fakeram]
+metal_layer = "M4"
+obstruction_layers = ["M1", "M2", "M3", "M4"]
+pin_width_nm = 24
+pin_pitch_nm = 48
+contacted_poly_pitch_nm = 54
+fin_pitch_nm = 27
+snap_width_nm = 190
+snap_height_nm = 1400
+
+# The values of utils/class_memory.py as flow/platforms/asap7/lib/NLDM/fakeram_256x128.lib prints
+# them: `access_time_ns` 0.218, `cycle_time_ns` 0.157 as `min_period`, setup and hold 0.050, input
+# capacitance 0.005 and clock capacitance 0.025 pF, `cell_leakage_power` 128.900 uW, output slew
+# 0.009 ns at 0.005 pF and 0.227 ns at 0.500 pF. FakeRAM2.0 gives no minimum pulse width.
+[timing]
+tcq_offset_ns = 0.218
+tcq_per_log2_words_ns = 0.0
+tcq_per_log2_bits_ns = 0.0
+load_slope_ns_per_pf = 0.0
+transition_ns = [0.009, 0.118, 0.227]
+setup_ns = 0.05
+hold_ns = 0.05
+input_cap_pf = 0.005
+period_per_tcq = 0.0
+pulse_per_period = 0.0
+min_period_ns = 0.157
+clock_cap_pf = 0.025
+output_edge = "rising_edge"
+
+[leakage]
+per_bit_mw = 0.0
+per_macro_mw = 0.1289
+
+# The published table has two load points; the middle point here is on the same line.
+[tables]
+load_pf = [0.005, 0.2525, 0.5]
+input_threshold_pct = 50.0
+output_threshold_pct = 50.0
+slew_lower_pct = 20.0
+slew_upper_pct = 80.0
+supply_v = 0.7
+voltage_names = ["VDD", "VSS"]
+# The Liberty files of the kit are in ps and fF (`time_unit`, `capacitive_load_unit`), and the
+# constraint files of the corpus have no `set_units`, so the views are written in them too.
+small_units = true
+
+# The macros of flow/platforms/asap7/lef at the commit above: name, the `PROPERTY width depth banks`
+# and the `SIZE` of the LEF. The height snap is 1400 nm of fakeram.cfg, or 1200 nm of ram/cva6.cfg
+# for the macros that file lists. fakeram7_64x256 is left out: its entry has `additional_height`,
+# which the views do not model.
+[[published]]
+name = "fakeram_32x46"
+source = "flow/platforms/asap7/lef/fakeram_32x46.lef"
+words = 32
+bits = 46
+banks = 1
+snap_height_nm = 1400
+width_um = 6.08
+height_um = 11.2
+
+[[published]]
+name = "fakeram_64x20"
+source = "flow/platforms/asap7/lef/fakeram_64x20.lef"
+words = 64
+bits = 20
+banks = 2
+snap_height_nm = 1400
+width_um = 5.32
+height_um = 11.2
+
+[[published]]
+name = "fakeram_64x22"
+source = "flow/platforms/asap7/lef/fakeram_64x22.lef"
+words = 64
+bits = 22
+banks = 2
+snap_height_nm = 1400
+width_um = 5.89
+height_um = 11.2
+
+[[published]]
+name = "fakeram_256x64"
+source = "flow/platforms/asap7/lef/fakeram_256x64.lef"
+words = 256
+bits = 64
+banks = 2
+snap_height_nm = 1400
+width_um = 16.72
+height_um = 42.0
+
+[[published]]
+name = "fakeram_256x128"
+source = "flow/platforms/asap7/lef/fakeram_256x128.lef"
+words = 256
+bits = 128
+banks = 1
+snap_height_nm = 1400
+width_um = 16.72
+height_um = 84.0
+
+[[published]]
+name = "fakeram_512x8"
+source = "flow/platforms/asap7/lef/fakeram_512x8.lef"
+words = 512
+bits = 8
+banks = 4
+snap_height_nm = 1400
+width_um = 4.18
+height_um = 42.0
+
+[[published]]
+name = "fakeram_512x128"
+source = "flow/platforms/asap7/lef/fakeram_512x128.lef"
+words = 512
+bits = 128
+banks = 4
+snap_height_nm = 1400
+width_um = 66.5
+height_um = 42.0
+
+[[published]]
+name = "fakeram_2048x128"
+source = "flow/platforms/asap7/lef/fakeram_2048x128.lef"
+words = 2048
+bits = 128
+banks = 4
+snap_height_nm = 1400
+width_um = 66.5
+height_um = 166.6
+
+[[published]]
+name = "fakeram7_64x21"
+source = "flow/platforms/asap7/lef/fakeram7_64x21.lef"
+words = 64
+bits = 21
+banks = 2
+snap_height_nm = 1400
+width_um = 5.51
+height_um = 11.2
+
+[[published]]
+name = "fakeram7_256x32"
+source = "flow/platforms/asap7/lef/fakeram7_256x32.lef"
+words = 256
+bits = 32
+banks = 2
+snap_height_nm = 1400
+width_um = 8.36
+height_um = 42.0
+
+[[published]]
+name = "fakeram7_256x34"
+source = "flow/platforms/asap7/lef/fakeram7_256x34.lef"
+words = 256
+bits = 34
+banks = 2
+snap_height_nm = 1400
+width_um = 8.93
+height_um = 42.0
+
+[[published]]
+name = "fakeram7_2048x39"
+source = "flow/platforms/asap7/lef/fakeram7_2048x39.lef"
+words = 2048
+bits = 39
+banks = 4
+snap_height_nm = 1400
+width_um = 20.33
+height_um = 166.6
+
+[[published]]
+name = "fakeram7_256x256"
+source = "flow/platforms/asap7/lef/fakeram7_256x256.lef"
+words = 256
+bits = 256
+banks = 1
+snap_height_nm = 1400
+width_um = 33.25
+height_um = 84.0
+
+[[published]]
+name = "fakeram7_64x28"
+source = "flow/platforms/asap7/lef/fakeram7_64x28.lef"
+words = 64
+bits = 28
+banks = 4
+snap_height_nm = 1200
+width_um = 14.63
+height_um = 6.0
+
+[[published]]
+name = "fakeram7_64x25"
+source = "flow/platforms/asap7/lef/fakeram7_64x25.lef"
+words = 64
+bits = 25
+banks = 4
+snap_height_nm = 1200
+width_um = 13.11
+height_um = 6.0
+
+[[published]]
+name = "fakeram7_128x64"
+source = "flow/platforms/asap7/lef/fakeram7_128x64.lef"
+words = 128
+bits = 64
+banks = 2
+snap_height_nm = 1200
+width_um = 16.72
+height_um = 21.6

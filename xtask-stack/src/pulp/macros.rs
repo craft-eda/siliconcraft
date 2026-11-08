@@ -2,10 +2,10 @@
 //! them.
 //!
 //! `bench/corpus/pulp-macros.toml` is corpus data, written by us as users of the tools: per
-//! kit the profile of the SRAM view generator, the technology LEF it reads and the halo of a
-//! macro; per variant one entry per parameter set of a black-box module, with the parameter
-//! values that select it and the view spec of `cargo xtask sram gen` that stands for it. The
-//! tools hold no rule that maps a parameter set to a view. A variant with an entry has views,
+//! kit the profile of the SRAM view generator, the technology LEF it reads, the supply pins and
+//! the halo of a macro; per variant one entry per parameter set of a black-box module, with the
+//! parameter values that select it and the view spec of `cargo xtask sram gen` that stands for
+//! it. The tools hold no rule that maps a parameter set to a view. A variant with an entry has views,
 //! so the manifest gives it the `pnr` target (`manifest::applicable`), and `bench corpus pnr`
 //! generates its views (`views`), builds one library per view and passes the entries to
 //! `synth.elaborate` as `black_boxes`.
@@ -17,8 +17,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::kit::Kit;
-use crate::sram::{MacroSpec, first_repeat};
-use crate::sram::{Profile, Tech, generate};
+use crate::sram::{MacroSpec, Profile, Tech, first_repeat, generate};
 
 /// The file of the macro data, relative to the repository root.
 pub(crate) const MACROS: &str = "bench/corpus/pulp-macros.toml";
@@ -43,13 +42,17 @@ pub(crate) struct MacroData {
 pub(crate) struct KitMacros {
     /// The kit, as `--kit` names it.
     pub name: String,
-    /// The profile of the view generator; the generator has one built-in profile.
+    /// The profile of the view generator, a built-in profile.
     pub profile: String,
     /// The technology LEF the generator reads its site and pin tracks from, relative to the
     /// directory of the kit (`SC_SKY130_HD`).
     pub tech_lef: String,
     /// The halo around each macro, in microns.
     pub halo_um: f64,
+    /// The power pin of the views.
+    pub power: String,
+    /// The ground pin of the views.
+    pub ground: String,
 }
 
 /// The black boxes of one variant.
@@ -75,8 +78,12 @@ pub(crate) struct BlackBoxEntry {
     pub module: String,
     /// The parameter values that select this entry, `NAME=VALUE` as slang prints the value.
     pub parameters: Vec<String>,
-    /// The view spec (a `[[macro]]` of `cargo xtask sram gen`).
+    /// The view spec (a `[[macro]]` of `cargo xtask sram gen`). The supply pins come from the
+    /// kit.
     pub view: MacroSpec,
+    /// The words per array row on a kit where it differs from `view.mux`, by kit name.
+    #[serde(default)]
+    pub kit_mux: BTreeMap<String, u32>,
     /// Generate the view when it is more than a factor of two outside the envelope of the
     /// profile (`sram gen --force`); the entry says why.
     #[serde(default)]
@@ -116,6 +123,7 @@ impl MacroData {
             if !(k.halo_um.is_finite() && k.halo_um >= 0.0) {
                 bail!("{MACROS}: kit `{}` has a halo that is not a length", k.name);
             }
+            Profile::named(&k.profile).with_context(|| format!("{MACROS}: kit `{}`", k.name))?;
         }
         let ids: Vec<&str> = d.variant.iter().map(|v| v.id.as_str()).collect();
         if let Some(id) = first_repeat(&ids) {
@@ -156,14 +164,7 @@ impl MacroData {
             .iter()
             .find(|k| k.name == name)
             .with_context(|| format!("{MACROS}: kit `{name}` has no view generator profile"))?;
-        let profile = Profile::builtin();
-        if k.profile != profile.profile.name {
-            bail!(
-                "{MACROS}: kit `{name}` names the profile `{}`; the built-in profile is `{}`",
-                k.profile,
-                profile.profile.name
-            );
-        }
+        let profile = Profile::named(&k.profile)?;
         let kit_dir = match kit {
             Kit::Sky130 => {
                 PathBuf::from(std::env::var_os("SC_SKY130_HD").context("SC_SKY130_HD is not set")?)
@@ -173,13 +174,17 @@ impl MacroData {
             }
         };
         let tlef = kit_dir.join(&k.tech_lef);
+        let config =
+            std::fs::read_to_string(crate::workspace_root().join(crate::ref_synth::CONFIG))?;
+        let rc = super::kit::rc_args(&config, kit)?;
         let tech = Tech::from_lef(&tlef, &profile)?;
         std::fs::create_dir_all(dir)?;
         let mut files = BTreeMap::new();
         let mut sclibs = Vec::new();
         let mut summaries = Vec::new();
         for b in &v.black_box {
-            let spec = &b.view;
+            let spec = kit_spec(b, k);
+            let spec = &spec;
             if files.contains_key(&spec.name) {
                 continue;
             }
@@ -193,21 +198,20 @@ impl MacroData {
             if sclib.exists() {
                 std::fs::remove_file(&sclib)?;
             }
-            crate::ref_designs::sc(
-                sc,
-                &[
-                    "lib".into(),
-                    "build".into(),
-                    "--liberty".into(),
-                    lib.display().to_string(),
-                    "--tech-lef".into(),
-                    tlef.display().to_string(),
-                    "--cell-lefs".into(),
-                    lef.display().to_string(),
-                    "--out".into(),
-                    sclib.display().to_string(),
-                ],
-            )?;
+            let mut args = vec![
+                "lib".into(),
+                "build".into(),
+                "--liberty".into(),
+                lib.display().to_string(),
+                "--tech-lef".into(),
+                tlef.display().to_string(),
+                "--cell-lefs".into(),
+                lef.display().to_string(),
+                "--out".into(),
+                sclib.display().to_string(),
+            ];
+            args.extend(rc.iter().cloned());
+            crate::ref_designs::sc(sc, &args)?;
             summaries.push(views.summary);
             summaries.extend(views.warnings);
             sclibs.push(sclib);
@@ -223,7 +227,21 @@ impl MacroData {
     }
 }
 
-/// The `black_boxes` param of `synth.elaborate` for the entries of a variant.
+/// The spec of an entry on a kit: the supply pins of the kit, and its words per row if it has its
+/// own.
+fn kit_spec(b: &BlackBoxEntry, k: &KitMacros) -> MacroSpec {
+    let mut spec = b.view.clone();
+    if let Some(p) = &mut spec.pin_names {
+        p.power = Some(k.power.clone());
+        p.ground = Some(k.ground.clone());
+    }
+    if let Some(m) = b.kit_mux.get(&k.name) {
+        spec.mux = Some(*m);
+    }
+    spec
+}
+
+/// The `black_boxes` param of `synth.elaborate` and `equiv.netlist` for the entries of a variant.
 fn black_boxes_param(v: &VariantMacros) -> serde_json::Value {
     serde_json::Value::Array(
         v.black_box
@@ -258,6 +276,8 @@ name = "sky130"
 profile = "sky130-openram-v1"
 tech_lef = "t.tlef"
 halo_um = 10.0
+power = "VPWR"
+ground = "VGND"
 
 [[variant]]
 id = "a.b"
@@ -285,6 +305,60 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
                 {"module": "m", "parameters": ["N=4"], "ignore": ["Sim"], "cell": "v4"}
             ])
         );
+    }
+
+    #[test]
+    fn the_kit_gives_the_supply_pins_and_the_words_per_row() {
+        let d = MacroData::builtin().unwrap();
+        let asap7 = d.kit.iter().find(|k| k.name == "asap7").expect("asap7");
+        assert_eq!(
+            (asap7.power.as_str(), asap7.ground.as_str()),
+            ("VDD", "VSS")
+        );
+        assert_eq!(asap7.profile, "asap7-fakeram2-v1");
+        let sky = d.kit.iter().find(|k| k.name == "sky130").unwrap();
+        let v = d.variant.iter().find(|v| v.id == "cva6.default").unwrap();
+        let tag = v
+            .black_box
+            .iter()
+            .find(|b| b.view.name == "cva6_sram_256x45")
+            .unwrap();
+        let pins = |s: MacroSpec| s.pin_names.unwrap();
+        assert_eq!(pins(kit_spec(tag, asap7)).power.as_deref(), Some("VDD"));
+        assert_eq!(pins(kit_spec(tag, sky)).ground.as_deref(), Some("VGND"));
+        assert_eq!(kit_spec(tag, asap7).mux, Some(2));
+        assert_eq!(kit_spec(tag, sky).mux, Some(1));
+    }
+
+    /// Every view of the corpus generates on every kit: the pins fit and it is in the envelope.
+    #[test]
+    fn the_views_of_the_corpus_generate_on_each_kit() {
+        let d = MacroData::builtin().unwrap();
+        let tech = Tech {
+            site_w: 460,
+            row_h: 2720,
+            vertical: (460, 230),
+            horizontal: (680, 340),
+        };
+        let mut sizes = BTreeMap::new();
+        for k in &d.kit {
+            let p = Profile::named(&k.profile).unwrap();
+            for v in &d.variant {
+                for b in &v.black_box {
+                    let g = generate(&kit_spec(b, k), &p, &tech, b.force)
+                        .unwrap_or_else(|e| panic!("{} {}: {e:#}", k.name, b.view.name));
+                    if !b.force {
+                        assert_eq!(g.warnings, Vec::<String>::new(), "{}", b.view.name);
+                    }
+                    sizes.insert((k.name.clone(), b.view.name.clone()), g.summary);
+                }
+            }
+        }
+        let size = |k: &str, v: &str| sizes[&(k.to_owned(), v.to_owned())].clone();
+        // The sizes of the rules of FakeRAM2.0: 256x128 as published, 256x45 and 512x64 by them.
+        assert!(size("asap7", "cva6_sram_256x128").contains("16.72 x 84 um"));
+        assert!(size("asap7", "cva6_sram_256x45").contains("11.78 x 42 um"));
+        assert!(size("asap7", "snitch_sram_512x64").contains("16.72 x 84 um"));
     }
 
     #[test]

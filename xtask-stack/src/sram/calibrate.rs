@@ -301,21 +301,29 @@ pub fn run(dir: &Path, further: &[FurtherRow]) -> Result<Fit> {
             input_cap_pf: mean(&cap),
             period_per_tcq: mean(&period),
             pulse_per_period: mean(&pulse),
+            min_period_ns: None,
+            clock_cap_pf: None,
+            output_edge: None,
         },
         leakage: Leakage {
             per_bit_mw: model.leak,
+            per_macro_mw: None,
         },
         tables: Tables {
             input_threshold_pct: m0.thresholds_pct[0],
             output_threshold_pct: m0.thresholds_pct[1],
             slew_lower_pct: m0.thresholds_pct[2],
             slew_upper_pct: m0.thresholds_pct[3],
+            voltage_names: None,
+            small_units: None,
             supply_v: m0.supply_v,
             load_pf: m0.load_pf,
         },
         fit: rows,
         efabless: data_rows,
         further: further.to_vec(),
+        fakeram: None,
+        published: Vec::new(),
     };
     Ok(Fit { profile, report })
 }

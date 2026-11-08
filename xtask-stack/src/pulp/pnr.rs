@@ -1384,6 +1384,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         }
         sclibs.extend(views.sclibs);
         black_boxes = Some(views.black_boxes);
+        fp.pdn = env.pdn.map(PdnKit::for_macros);
         fp.macros = Some(MacroRecord {
             halo_um: views.halo_um,
             lefs: views.files.values().map(|f| f.0.clone()).collect(),

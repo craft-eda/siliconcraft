@@ -1,6 +1,6 @@
 //! `cargo xtask sram`: abstract black-box SRAM views.
 //!
-//! - `fit` fits the model to the efabless sky130 macros (`SC_SKY130_SRAM`) and writes the
+//! - `fit` fits the sky130 model to the efabless sky130 macros (`SC_SKY130_SRAM`) and writes the
 //!   profile `xtask-stack/data/sram/sky130-openram-v1.toml`.
 //! - `gen` writes a LEF and a Liberty file for each macro of a TOML spec.
 //! - `golden` compares (or with `--bless` rewrites) the golden files of `xtask-stack/data/sram/golden`.
@@ -11,6 +11,7 @@
 mod calibrate;
 mod data;
 mod demo;
+mod fakeram;
 mod fit;
 mod profile;
 mod views;
@@ -213,11 +214,8 @@ fn inline_arrays(text: &str) -> String {
 }
 
 fn gen_cmd(spec: &Path, out_dir: &Path, tech_lef: &Path, force: bool) -> Result<()> {
-    let profile = Profile::builtin();
-    let spec = parse_spec(
-        &std::fs::read_to_string(spec).with_context(|| spec.display().to_string())?,
-        &profile,
-    )?;
+    let (spec, profile) =
+        parse_spec(&std::fs::read_to_string(spec).with_context(|| spec.display().to_string())?)?;
     let tech = Tech::from_lef(tech_lef, &profile)?;
     std::fs::create_dir_all(out_dir)?;
     for m in &spec.macros {
@@ -254,8 +252,7 @@ fn golden(root: &Path, bless: bool) -> Result<()> {
 
 /// The golden file names and their generated text.
 fn golden_outputs(spec: &Path, tech_lef: &Path) -> Result<Vec<(String, String)>> {
-    let profile = Profile::builtin();
-    let spec = parse_spec(&std::fs::read_to_string(spec)?, &profile)?;
+    let (spec, profile) = parse_spec(&std::fs::read_to_string(spec)?)?;
     let tech = Tech::from_lef(tech_lef, &profile)?;
     let mut out = Vec::new();
     for m in &spec.macros {

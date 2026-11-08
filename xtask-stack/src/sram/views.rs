@@ -11,7 +11,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::profile::{PROFILE_TOML, Profile};
+use super::fakeram;
+use super::profile::Profile;
 
 /// Database units per micron of the generated LEF.
 pub const DBU: i64 = 1000;
@@ -31,7 +32,7 @@ pub struct SpecFile {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecProfile {
-    /// The profile name; only the built-in profile exists.
+    /// The name of a built-in profile.
     pub name: String,
 }
 
@@ -107,7 +108,7 @@ pub struct PinNames {
 }
 
 /// The write mask lanes: `bits / write_mask` rounded up, 0 without a write mask.
-fn mask_lanes(spec: &MacroSpec) -> u32 {
+pub(super) fn mask_lanes(spec: &MacroSpec) -> u32 {
     if spec.write_mask == 0 {
         0
     } else {
@@ -116,21 +117,25 @@ fn mask_lanes(spec: &MacroSpec) -> u32 {
 }
 
 /// The names that the views use, from the spec.
-struct Names {
-    clk: String,
-    select: String,
-    write_enable: String,
-    addr: String,
-    din: String,
-    dout: String,
-    wmask: String,
-    extra_inputs: Vec<String>,
-    power: String,
-    ground: String,
+pub(super) struct Names {
+    pub clk: String,
+    pub select: String,
+    pub write_enable: String,
+    pub addr: String,
+    pub din: String,
+    pub dout: String,
+    pub wmask: String,
+    pub extra_inputs: Vec<String>,
+    pub power: String,
+    pub ground: String,
 }
 
 impl Names {
-    fn of(spec: &MacroSpec) -> Names {
+    /// The names of `spec`; without `pin_names` the default names of the profile.
+    pub(super) fn of(spec: &MacroSpec, p: &Profile) -> Names {
+        if p.fakeram.is_some() {
+            return fakeram::names(spec);
+        }
         match &spec.pin_names {
             Some(p) => Names {
                 clk: p.clk.clone(),
@@ -179,6 +184,15 @@ impl Tech {
     /// # Errors
     /// The file does not read, has another `DATABASE MICRONS`, or lacks the site or a layer.
     pub fn from_lef(path: &Path, profile: &Profile) -> Result<Tech> {
+        // The rules of the profile snap the size and place the pins.
+        if profile.fakeram.is_some() {
+            return Ok(Tech {
+                site_w: 0,
+                row_h: 0,
+                vertical: (0, 0),
+                horizontal: (0, 0),
+            });
+        }
         let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
         let (lef, _) = sc_io::lef::read(&bytes, &path.display().to_string())
             .map_err(|d| anyhow!("{}: {d:?}", path.display()))?;
@@ -240,20 +254,14 @@ pub struct Views {
 /// Parses a spec file.
 ///
 /// # Errors
-/// The TOML does not parse, has an unknown key, or names another profile.
-pub fn parse_spec(text: &str, profile: &Profile) -> Result<SpecFile> {
+/// The TOML does not parse, has an unknown key, or names a profile that is not built in.
+pub fn parse_spec(text: &str) -> Result<(SpecFile, Profile)> {
     let s: SpecFile = toml::from_str(text).context("the spec does not parse")?;
-    if s.profile.name != profile.profile.name {
-        bail!(
-            "profile {} is not available; the built-in profile is {}",
-            s.profile.name,
-            profile.profile.name
-        );
-    }
+    let profile = Profile::named(&s.profile.name)?;
     if s.macros.is_empty() {
         bail!("the spec has no [[macro]]");
     }
-    Ok(s)
+    Ok((s, profile))
 }
 
 fn is_identifier(s: &str) -> bool {
@@ -406,7 +414,7 @@ fn resolve(spec: &MacroSpec, p: &Profile, force: bool) -> Result<(u32, Vec<Strin
 }
 
 /// Rounds to `decimals` places and prints without trailing zeros.
-fn dec(v: f64, decimals: usize) -> String {
+pub(super) fn dec(v: f64, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
     let s = if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -417,14 +425,14 @@ fn dec(v: f64, decimals: usize) -> String {
 }
 
 /// Database units as microns with up to three decimals.
-fn um(v: i64) -> String {
+pub(super) fn um(v: i64) -> String {
     let sign = if v < 0 { "-" } else { "" };
     let a = v.abs();
     let s = format!("{sign}{}.{:03}", a / DBU, a % DBU);
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn ceil_div(a: i64, b: i64) -> i64 {
+pub(super) fn ceil_div(a: i64, b: i64) -> i64 {
     (a + b - 1) / b
 }
 
@@ -472,13 +480,13 @@ struct PinOut {
 }
 
 /// The signal pins of a macro: names of `OpenRAM`, on the sides of `OpenRAM`.
-fn pin_groups(spec: &MacroSpec) -> Vec<(Side, Vec<(String, bool)>)> {
+fn pin_groups(spec: &MacroSpec, p: &Profile) -> Vec<(Side, Vec<(String, bool)>)> {
     let abits = spec.words.ilog2();
     let bus = |base: &str, n: u32, out: bool| -> Vec<(String, bool)> {
         (0..n).map(|i| (format!("{base}[{i}]"), out)).collect()
     };
     let nmask = mask_lanes(spec);
-    let names = Names::of(spec);
+    let names = Names::of(spec, p);
     let mut bottom = bus(&names.din, spec.bits, false);
     bottom.extend(bus(&names.wmask, nmask, false));
     bottom.extend(bus(&names.dout, spec.bits, true));
@@ -510,7 +518,7 @@ fn place_pins(spec: &MacroSpec, w: i64, h: i64, p: &Profile, tech: &Tech) -> Res
     let stub_w = 380;
     let stub_l = 1060;
     let mut out = Vec::new();
-    for (side, pins) in pin_groups(spec) {
+    for (side, pins) in pin_groups(spec, p) {
         let (len, (pitch, offset)) = match side {
             Side::Bottom | Side::Top => (w, tech.vertical),
             Side::Left | Side::Right => (h, tech.horizontal),
@@ -551,6 +559,12 @@ fn place_pins(spec: &MacroSpec, w: i64, h: i64, p: &Profile, tech: &Tech) -> Res
 
 /// The text of the property that marks the view, with the error bounds of the profile.
 fn property_text(p: &Profile) -> String {
+    if p.fakeram.is_some() {
+        return format!(
+            "{} abstract estimate: rules and sample values of FakeRAM2.0, values not realistic",
+            p.profile.name
+        );
+    }
     let bound = |q: &str| p.error(q).map_or(0.0, |e| e.loo_max_pct.ceil());
     let timing = [
         "clock_to_q",
@@ -572,9 +586,9 @@ fn property_text(p: &Profile) -> String {
     )
 }
 
-fn content_hash(spec: &MacroSpec, mux: u32, ports: &str) -> String {
+fn content_hash(spec: &MacroSpec, mux: u32, ports: &str, p: &Profile) -> String {
     let mut h = Sha256::new();
-    h.update(PROFILE_TOML.as_bytes());
+    h.update(p.text().as_bytes());
     h.update(
         format!(
             "{}|{}|{}|{}|{}|{}",
@@ -621,10 +635,13 @@ fn numbers(spec: &MacroSpec, p: &Profile) -> Numbers {
     let tcq = t.tcq_offset_ns
         + t.tcq_per_log2_words_ns * f64::from(spec.words).log2()
         + t.tcq_per_log2_bits_ns * f64::from(spec.bits).log2();
-    let period = t.period_per_tcq * tcq;
+    let period = t.min_period_ns.unwrap_or(t.period_per_tcq * tcq);
     Numbers {
         tcq,
-        leakage: p.leakage.per_bit_mw * f64::from(spec.words) * f64::from(spec.bits),
+        leakage: p
+            .leakage
+            .per_macro_mw
+            .unwrap_or_else(|| p.leakage.per_bit_mw * f64::from(spec.words) * f64::from(spec.bits)),
         period,
         pulse: t.pulse_per_period * period,
     }
@@ -638,14 +655,16 @@ fn numbers(spec: &MacroSpec, p: &Profile) -> Numbers {
 #[allow(clippy::cast_precision_loss, reason = "an area for printing")]
 pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Result<Views> {
     let (mux, mut warnings) = resolve(spec, p, force)?;
-    let (w, h) = size(spec, mux, p, tech);
-    let pins = place_pins(spec, w, h, p, tech)?;
+    let (w, h) = match &p.fakeram {
+        Some(rules) => fakeram::size(spec, mux, rules, rules.snap_height_nm),
+        None => size(spec, mux, p, tech),
+    };
     let n = numbers(spec, p);
     let ports = match spec.ports {
         Ports::OneRw => "1rw",
         Ports::OneRwOneR => "1rw1r",
     };
-    let hash = content_hash(spec, mux, ports);
+    let hash = content_hash(spec, mux, ports, p);
     let area_um2 = (w as f64) * (h as f64) / 1e6;
     let prop = property_text(p);
     let header = format!(
@@ -654,8 +673,17 @@ pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Resu
          An abstract estimated view, not a layout: {prop}.",
         p.profile.name, spec.words, spec.bits, mux, spec.write_mask
     );
-    let lef = lef_text(spec, &pins, w, h, &prop, &header);
-    let lib = lib_text(spec, p, &n, w, h, &header);
+    let (lef, lib, pin_count) = if let Some(rules) = &p.fakeram {
+        let (lef, pin_count) = fakeram::lef_text(spec, rules, w, h, &prop, &header)?;
+        let area = dec(fakeram::raw_area_um2(spec, mux, rules), 3);
+        (lef, lib_text(spec, p, &n, &area, &header), pin_count)
+    } else {
+        let pins = place_pins(spec, w, h, p, tech)?;
+        let lef = lef_text(spec, p, &pins, w, h, &prop, &header);
+        let area = format!("{}.{:06}", (w * h) / 1_000_000, (w * h) % 1_000_000);
+        let area = area.trim_end_matches('0').trim_end_matches('.').to_owned();
+        (lef, lib_text(spec, p, &n, &area, &header), pins.len())
+    };
     let summary = format!(
         "{}: {} x {} um, area {} um2, clock to q {} ns, leakage {} mW, {} pins",
         spec.name,
@@ -664,7 +692,7 @@ pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Resu
         dec(area_um2, 3),
         dec(n.tcq, 4),
         dec(n.leakage, 6),
-        pins.len() + 2
+        pin_count + 2
     );
     warnings.sort();
     Ok(Views {
@@ -676,7 +704,15 @@ pub fn generate(spec: &MacroSpec, p: &Profile, tech: &Tech, force: bool) -> Resu
 }
 
 #[allow(clippy::many_single_char_names, reason = "x, y, w, h in geometry code")]
-fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, header: &str) -> String {
+fn lef_text(
+    spec: &MacroSpec,
+    profile: &Profile,
+    pins: &[PinOut],
+    w: i64,
+    h: i64,
+    prop: &str,
+    header: &str,
+) -> String {
     let mut s = String::new();
     for line in header.lines() {
         let _ = writeln!(s, "# {line}");
@@ -714,7 +750,7 @@ fn lef_text(spec: &MacroSpec, pins: &[PinOut], w: i64, h: i64, prop: &str, heade
         let _ = writeln!(s, "  END {}", p.name);
     }
     // The supply rings: ground outside, power inside, on met3 and met4 like the OpenRAM macros.
-    let names = Names::of(spec);
+    let names = Names::of(spec, profile);
     let ring = |name: &str, usage: &str, outer: i64, wd: i64| {
         let (a, b) = (outer, outer + wd);
         let mut r = String::new();
@@ -829,19 +865,23 @@ fn timing(
     clippy::many_single_char_names,
     reason = "w and h are the size, o the writer"
 )]
-fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: &str) -> String {
+fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, area: &str, header: &str) -> String {
     let t = &p.timing;
     let nmask = mask_lanes(spec);
     let abits = spec.words.ilog2();
-    let area = format!("{}.{:06}", (w * h) / 1_000_000, (w * h) % 1_000_000);
-    let area = area.trim_end_matches('0').trim_end_matches('.').to_owned();
-    let loads = p.tables.load_pf.map(|v| dec(v, 7)).join(", ");
-    let by_load = |vals: [f64; 3]| vals.map(|v| dec(v, 4)).join(", ");
+    // ps and fF, or the ns and pF of the profile.
+    let scale = if p.tables.small_units == Some(true) {
+        1000.0
+    } else {
+        1.0
+    };
+    let loads = p.tables.load_pf.map(|v| dec(v * scale, 7)).join(", ");
+    let by_load = |vals: [f64; 3]| vals.map(|v| dec(v * scale, 4)).join(", ");
     let delay = [0, 1, 2]
         .map(|j| n.tcq + t.load_slope_ns_per_pf * (p.tables.load_pf[j] - p.tables.load_pf[0]));
     let (delay, transition) = (by_load(delay), by_load(t.transition_ns));
-    let (setup, hold) = (dec(t.setup_ns, 4), dec(t.hold_ns, 4));
-    let cap = dec(t.input_cap_pf, 6);
+    let (setup, hold) = (dec(t.setup_ns * scale, 4), dec(t.hold_ns * scale, 4));
+    let cap = dec(t.input_cap_pf * scale, 6);
 
     let mut o = Out {
         text: String::new(),
@@ -854,8 +894,13 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
     o.line(" */");
     o.open(&format!("library ({}_lib)", spec.name));
     o.attr("delay_model", "table_lookup");
-    o.attr("time_unit", "\"1ns\"");
-    o.line("capacitive_load_unit (1, pf) ;");
+    if scale > 1.0 {
+        o.attr("time_unit", "\"1ps\"");
+        o.line("capacitive_load_unit (1, ff) ;");
+    } else {
+        o.attr("time_unit", "\"1ns\"");
+        o.line("capacitive_load_unit (1, pf) ;");
+    }
     o.attr("leakage_power_unit", "\"1mW\"");
     for edge in ["rise", "fall"] {
         o.attr(
@@ -876,11 +921,16 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         );
     }
     // Each power pin names a voltage of the library `voltage_map` (Reference Manual p209).
+    let (supply, ground) = p
+        .tables
+        .voltage_names
+        .as_ref()
+        .map_or(("VCCD1", "VSSD1"), |[v, g]| (v.as_str(), g.as_str()));
     o.line(&format!(
-        "voltage_map (VCCD1, {}) ;",
+        "voltage_map ({supply}, {}) ;",
         dec(p.tables.supply_v, 3)
     ));
-    o.line("voltage_map (VSSD1, 0) ;");
+    o.line(&format!("voltage_map ({ground}, 0) ;"));
     o.open("lu_table_template (by_load)");
     o.attr("variable_1", "total_output_net_capacitance");
     o.line(&format!("index_1 (\"{loads}\") ;"));
@@ -900,17 +950,17 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
     }
 
     o.open(&format!("cell ({})", spec.name));
-    o.attr("area", &area);
+    o.attr("area", area);
     o.attr("dont_use", "true");
     o.attr("interface_timing", "true");
     o.attr("cell_leakage_power", &dec(n.leakage, 6));
-    let names = Names::of(spec);
+    let names = Names::of(spec, p);
     o.open(&format!("pg_pin ({})", names.power));
-    o.attr("voltage_name", "VCCD1");
+    o.attr("voltage_name", supply);
     o.attr("pg_type", "primary_power");
     o.close();
     o.open(&format!("pg_pin ({})", names.ground));
-    o.attr("voltage_name", "VSSD1");
+    o.attr("voltage_name", ground);
     o.attr("pg_type", "primary_ground");
     o.close();
 
@@ -945,12 +995,12 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         o.open(&format!("bus ({name})"));
         o.attr("bus_type", "data");
         o.attr("direction", "output");
-        o.attr("max_capacitance", &dec(p.tables.load_pf[2], 7));
+        o.attr("max_capacitance", &dec(p.tables.load_pf[2] * scale, 7));
         o.open(&format!("pin ({name}[{}:0])", spec.bits - 1));
         timing(
             o,
             clk,
-            "falling_edge",
+            t.output_edge.as_deref().unwrap_or("falling_edge"),
             Some("non_unate"),
             &[
                 ("cell_rise", "by_load", delay.clone()),
@@ -962,13 +1012,17 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         o.close();
         o.close();
     };
+    let clock_cap = dec(t.clock_cap_pf.unwrap_or(t.input_cap_pf) * scale, 6);
     let clock_pin = |o: &mut Out, name: &str| {
         o.open(&format!("pin ({name})"));
         o.attr("clock", "true");
         o.attr("direction", "input");
-        o.attr("capacitance", &cap);
+        o.attr("capacitance", &clock_cap);
         for (kind, v) in [("min_pulse_width", n.pulse), ("minimum_period", n.period)] {
-            let v = dec(v, 4);
+            if v <= 0.0 {
+                continue;
+            }
+            let v = dec(v * scale, 4);
             timing(
                 o,
                 name,
@@ -982,7 +1036,7 @@ fn lib_text(spec: &MacroSpec, p: &Profile, n: &Numbers, w: i64, h: i64, header: 
         }
         o.close();
     };
-    let names = Names::of(spec);
+    let names = Names::of(spec, p);
     let clk = names.clk.as_str();
     input_bus(&mut o, &names.din, "data", spec.bits, clk);
     output_bus(&mut o, &names.dout, clk);

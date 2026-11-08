@@ -327,7 +327,16 @@ wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.4
 #   the reference adds a fill of 90 by 34 DBU (shape `DRCFILL`) over the two via pads; here both
 #   pads are that rectangle, the same metal. The tech LEF has no generate rule that fits: the rules
 #   of `M2` to `M3`, `M3` to `M4` and `M4` to `M5` ask for wider wires.
-# - Not expressed: the macro grids and `-pins {M6}` (the straps reaching the die edge as pins).
+# - `macro_patterns`: the patterns that differ in the plan of a design with blocks, flow/platforms/asap7/openRoad/pdn/
+#   BLOCKS_grid_strategy.tcl of the same commit (the `PDN_TCL` of a design with blocks, config.mk
+#   line 43), which a variant with memory macros takes: the same rails, `M5` straps width 0.12,
+#   spacing 0.072, pitch 2.16, offset 1.5, `M6` straps width 0.288, spacing 0.096, pitch 4.32,
+#   offset 1.504. Its macro grid (`define_pdn_grid -macro -halo "2 2 2 2"`,
+#   `add_pdn_connect -layers {M5 M6}`) connects `M5` to `M6` over a macro, which the connects
+#   of the plan do too: the straps pass over the macros, whose obstructions end at `M4`. It has no
+#   connection to the `M4` pins of the macros, so neither has the plan.
+# - Not expressed: `-pins {M6}` (the straps reaching the die edge as pins) and the ring of
+#   `BLOCKS_grid_strategy.tcl` (`add_pdn_ring -layers {M5 M6}`, `-extend_to_core_ring`).
 [kit.asap7.pdn]
 supply_nets = [
   { name = "VDD", use = "power", pins = [
@@ -340,6 +349,10 @@ supply_nets = [
     "VSSE",
   ] },
 ]
+
+[kit.asap7.pdn.macro_patterns]
+straps_m5 = { width_um = 0.12, spacing_um = 0.072, pitch_um = 2.16, offset_um = 1.5 }
+straps_m6 = { width_um = 0.288, spacing_um = 0.096, pitch_um = 4.32, offset_um = 1.504 }
 
 [kit.asap7.pdn.plan]
 patterns = [

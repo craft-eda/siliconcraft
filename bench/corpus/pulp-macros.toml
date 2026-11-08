@@ -2,11 +2,13 @@
 # that maps a black box to a view; `xtask-stack/src/pulp/macros.rs` reads this file).
 #
 # `[[kit]]`: the view generator profile of a kit (`cargo xtask sram`), the technology LEF it
-# reads its site and pin tracks from (relative to the kit directory) and the halo of a macro.
-# `[[variant]]`: one `[[variant.black_box]]` per parameter set of a black-box module of the
-# variant. `parameters` select the set (`NAME=VALUE`, the value as slang prints it, as the
-# message of `RTL0266` lists them); `view` is the `[[macro]]` spec of `cargo xtask sram gen`
-# that stands for it. The values of a view are our choices; size, pins, timing and leakage are
+# reads its site and pin tracks from (relative to the kit directory), the halo of a macro and the
+# supply pins of the views. `[[variant]]`: one `[[variant.black_box]]` per parameter set of a
+# black-box module of the variant. `parameters` select the set (`NAME=VALUE`, the value as slang
+# prints it, as the message of `RTL0266` lists them); `view` is the `[[macro]]` spec of `cargo
+# xtask sram gen` that stands for it; `kit_mux` its words per row on a kit where they differ; and
+# `split` makes one memory several instances of the view (`split` of `synth.elaborate`, the same
+# for `equiv.netlist`). The values of a view are our choices; size, pins, timing and leakage are
 # outputs of the generator.
 
 [[kit]]
@@ -17,17 +19,34 @@ tech_lef = "sky130_fd_sc_hd__nom.tlef"
 # power grid have a halo of 2.0 um on every side (`flow/platforms/sky130hd/pdn.tcl`,
 # `-halo {2.0 2.0 2.0 2.0}`), the one published value of the kit.
 halo_um = 2.0
+# The names that the power grid of the sky130hd platform connects (`add_global_connection` of
+# `pdn.tcl`), so the reference flow connects the macros as it does the cells.
+power = "VPWR"
+ground = "VGND"
+
+[[kit]]
+name = "asap7"
+# The rules of FakeRAM2.0 with the values of `flow/platforms/asap7/fakeram.cfg` of
+# OpenROAD-flow-scripts (`nix/orfs.nix`), whose first line says: values not realistic.
+profile = "asap7-fakeram2-v1"
+tech_lef = "asap7_tech_1x_201209.lef"
+# `MACRO_ROWS_HALO_X ?= 2` and `MACRO_ROWS_HALO_Y ?= 2` of `flow/platforms/asap7/config.mk`
+# (lines 55 and 56), which `openRoad/tapcell.tcl` and the macro grid of
+# `openRoad/pdn/BLOCKS_grid_strategy.tcl` read.
+halo_um = 2.0
+# The pins of the FakeRAM2.0 views, which `add_global_connection` of that file connects.
+power = "VDD"
+ground = "VSS"
 
 # CVA6, write-through caches of the default configuration (cv64a6_imafdc_sv39): every memory
 # is a `tc_sram` of 256 words, one port and a latency of one cycle (`sram_cache`). Every view
 # is `1rw` with the pin names of the `tc_sram_blackbox` ports, so a port binds to its pins by
-# name (`rst_ni` is a pin without a timing arc: the memory has no reset), and the supply pins
-# are `VPWR` and `VGND`, the names that the power grid of the sky130hd platform of
-# OpenROAD-flow-scripts connects (`add_global_connection` of `pdn.tcl`), so the reference flow
-# connects the macros as it does the cells; the byte enables
+# name (`rst_ni` is a pin without a timing arc: the memory has no reset); the byte enables
 # `be_i` are the write mask of 8-bit lanes (`ByteWidth`). `mux = 1` is what the generator's
-# own rule takes for 256 words of these widths; it is written out so that the view does not
-# change if the rule does.
+# own rule takes for 256 words of these widths on sky130; it is written out so that the view does
+# not change if the rule does. On ASAP7 256 words of up to 64 bits have two words per row in every
+# macro of the platform (`banks 2` of `fakeram7_256x32`, `fakeram7_256x34`, `fakeram_256x64`), and
+# 128 bits one (`banks 1` of `fakeram_256x128`).
 
 [[variant]]
 id = "cva6.default"
@@ -68,8 +87,6 @@ din = "wdata_i"
 dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
-power = "VPWR"
-ground = "VGND"
 
 # The tag arrays of both caches: 45 bits, so the sixth lane of `be_i` holds 5 bits.
 [[variant.black_box]]
@@ -84,6 +101,7 @@ parameters = [
   "AddrWidth=32'd8",
   "BeWidth=32'd6",
 ]
+kit_mux = { asap7 = 2 }
 
 [variant.black_box.view]
 name = "cva6_sram_256x45"
@@ -102,8 +120,6 @@ din = "wdata_i"
 dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
-power = "VPWR"
-ground = "VGND"
 
 # The data cache data banks: 512 bits a line. 512 bits is four times the widest macro of the
 # profile's data (128), so the view is an extrapolation of the fit (`force`): one black box is
@@ -139,8 +155,6 @@ din = "wdata_i"
 dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
-power = "VPWR"
-ground = "VGND"
 
 # Snitch cluster, minimal configuration: every black-box memory is a `tc_sram` of 512 words of
 # 64 bits, one port, a latency of one cycle (one parameter set, as the message of `RTL0266`
@@ -181,5 +195,3 @@ din = "wdata_i"
 dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
-power = "VPWR"
-ground = "VGND"

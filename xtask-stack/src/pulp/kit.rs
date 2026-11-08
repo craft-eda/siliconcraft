@@ -291,6 +291,35 @@ pub(crate) struct PdnKit {
     pub supply_nets: serde_json::Value,
     /// The parameters of `floorplan.pdn_plan`; empty is the default plan of the `pdn` knobs.
     pub plan: serde_json::Value,
+    /// The fields of the patterns of `plan`, by pattern name, that differ on a design with
+    /// memory macros.
+    #[serde(default)]
+    pub macro_patterns: BTreeMap<String, serde_json::Value>,
+}
+
+impl PdnKit {
+    /// The grid of a design with memory macros.
+    pub(crate) fn for_macros(&self) -> PdnKit {
+        let mut plan = self.plan.clone();
+        if let Some(patterns) = plan.get_mut("patterns").and_then(|p| p.as_array_mut()) {
+            for p in patterns {
+                let over = p
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .and_then(|n| self.macro_patterns.get(n));
+                if let (Some(fields), Some(over)) =
+                    (p.as_object_mut(), over.and_then(|o| o.as_object()))
+                {
+                    fields.extend(over.clone());
+                }
+            }
+        }
+        PdnKit {
+            supply_nets: self.supply_nets.clone(),
+            plan,
+            macro_patterns: BTreeMap::new(),
+        }
+    }
 }
 
 /// The power grid of `kit` (`bench corpus pnr`), none when the kit has no data.
@@ -680,6 +709,18 @@ fn reference(
     })
 }
 
+/// The `sc lib build` arguments of the wire RC of `kit`, for a library that joins the kit library:
+/// the libraries of a set have equal layers.
+pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
+    let mut args = Vec::new();
+    if kit == Kit::Asap7 {
+        let e = entry(text, "asap7")?;
+        args.extend(["--layer-rc".into(), serde_json::to_string(&e.layer_rc)?]);
+        args.extend(["--via-rc".into(), serde_json::to_string(&e.via_rc)?]);
+    }
+    Ok(args)
+}
+
 /// `sc lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
 /// `--extra-liberty`, one library) with its LEF files into `out/designs/<name>.sclib`.
 fn build_kit(
@@ -986,6 +1027,47 @@ mod tests {
         let p = a.params();
         assert_eq!(p["endcap_master"], "TAPCELL_ASAP7_75t_R");
         assert_eq!(s.params().get("endcap_master"), None);
+    }
+
+    #[test]
+    fn the_macro_grid_of_asap7_is_the_strategy_for_blocks() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let k = pdn_kit(&text, Kit::Asap7).unwrap().unwrap();
+        let strap = |p: &serde_json::Value, name: &str| {
+            let s = p["patterns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == name)
+                .unwrap()
+                .clone();
+            (
+                s["pitch_um"].as_f64(),
+                s["offset_um"].as_f64(),
+                s["width_um"].as_f64(),
+            )
+        };
+        // BLOCKS_grid_strategy.tcl for a design with macros, the plain strategy without.
+        let m = k.for_macros();
+        assert_eq!(
+            strap(&m.plan, "straps_m5"),
+            (Some(2.16), Some(1.5), Some(0.12))
+        );
+        assert_eq!(
+            strap(&m.plan, "straps_m6"),
+            (Some(4.32), Some(1.504), Some(0.288))
+        );
+        assert_eq!(
+            strap(&k.plan, "straps_m5"),
+            (Some(5.4), Some(0.3), Some(0.12))
+        );
+        assert_eq!(
+            strap(&k.plan, "straps_m6"),
+            (Some(5.4), Some(0.513), Some(0.288))
+        );
+        // sky130 has no such table: its plan stays.
+        let s = pdn_kit(&text, Kit::Sky130).unwrap().unwrap();
+        assert_eq!(s.for_macros().plan, s.plan);
     }
 
     #[test]

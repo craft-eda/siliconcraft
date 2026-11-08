@@ -491,6 +491,10 @@ struct DesignConfig {
     /// `bench corpus pnr` generated), so both flows place and time the same macros.
     macro_lefs: Vec<PathBuf>,
     macro_libs: Vec<PathBuf>,
+    /// The power grid strategy of the platform for a design with macros, on a platform that
+    /// selects it only for a design with `BLOCKS` (ASAP7): the flow gets the views, it builds no
+    /// block.
+    pdn_tcl: Option<PathBuf>,
 }
 
 impl DesignConfig {
@@ -595,6 +599,13 @@ impl DesignConfig {
                 "ADDITIONAL_LIBS",
                 words(&self.macro_libs),
                 "the generated Liberty views of the memory macros of our run",
+            ));
+        }
+        if let Some(p) = &self.pdn_tcl {
+            e.push((
+                "PDN_TCL",
+                p.display().to_string(),
+                "the grid strategy of the platform for a design with macros",
             ));
         }
         if let Some(c) = self.corner {
@@ -1454,6 +1465,7 @@ impl FullJob {
             },
             macro_lefs: Vec::new(),
             macro_libs: Vec::new(),
+            pdn_tcl: None,
         };
         Ok((cfg, files))
     }
@@ -1611,6 +1623,8 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             yosys: yosys.clone(),
             python,
         },
+        pdn_tcl: (o.kit == Kit::Asap7 && job.record.as_ref().is_some_and(|r| r.macros.is_some()))
+            .then(|| flow.join("platforms/asap7/openRoad/pdn/BLOCKS_grid_strategy.tcl")),
         macro_lefs: job
             .record
             .as_ref()
@@ -1795,6 +1809,7 @@ mod tests {
             },
             macro_lefs: Vec::new(),
             macro_libs: Vec::new(),
+            pdn_tcl: None,
         }
     }
 
