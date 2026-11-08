@@ -2,9 +2,9 @@
 //!
 //! A sequence pair `(pos, neg)` is two orders of the blocks. Block `a` is left of `b` when
 //! `a` comes before `b` in both, and below `b` when `a` comes after `b` in `pos` and before it
-//! in `neg` [@murata-seqpair, p. 1520]. The packing places each block at the longest path from
+//! in `neg` (Murata et al., p. 1520). The packing places each block at the longest path from
 //! the source of the horizontal and the vertical constraint graph, which is the best packing
-//! under the constraint the pair implies [@murata-seqpair, p. 1521]. The evaluation here is the
+//! under the constraint the pair implies (Murata et al., p. 1521). The evaluation here is the
 //! quadratic one: each block looks at every block placed before it in one sequence.
 
 /// The lower-left corners of the packing of `pos` and `neg` (both permutations of

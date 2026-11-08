@@ -9,7 +9,7 @@
 //! column are mirrored, and the finish picks one per tile. Neighbours are spaced by the sum of their keep-outs on the
 //! sides that face each other: half the channel on a side with pins, the halo on a side
 //! without, which is the pin-aware channel rule of the reference implementation
-//! [@openroad-mpl-code]. The outer keep-out of a tile is the larger of its two opposite sides
+//! (`src/mpl/src/clusterEngine.cpp` of the reference implementation). The outer keep-out of a tile is the larger of its two opposite sides
 //! over the patterns, on both, and the block of a tiling is that of its largest pattern, so
 //! that any pattern and any mirror of the whole tile keep every spacing.
 

@@ -3,7 +3,7 @@
 //! The thresholds are those of the reference implementation for one level with a coarsening
 //! ratio `r`: at least `max(floor(cells / r), 1000)` and at most five times that many standard
 //! cells, at least `max(floor(macros / r), 1)` and at most five times that many macros
-//! [@openroad-mpl-code]. From the top down, a scope above a maximum is dissolved into its
+//! (`src/mpl/src/clusterEngine.cpp` of the reference implementation). From the top down, a scope above a maximum is dissolved into its
 //! children, and its own cells form a cluster of their own; any other scope is a leaf cluster
 //! with its whole subtree. Leaves below both minimums under one parent are merged into one
 //! cluster with the own cells of that parent (Hier-RTLMP merges small clusters of one logical

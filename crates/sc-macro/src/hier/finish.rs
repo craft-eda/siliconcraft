@@ -4,14 +4,14 @@
 //! 2. Pusher: each tile, nearest to an edge first, moves along each axis to the nearer core
 //!    edge when that edge is closer than one macro and no other tile and no obstacle stands in
 //!    the way; its keep-out on that side then lies outside the core. This is the rule of the
-//!    pusher of the reference implementation [@openroad-mpl-pusher].
+//!    pusher of the reference implementation (`src/mpl/src/pusher.cpp`).
 //! 3. Patterns and flips: each tile in turn takes the pattern ([`super::tile::PATTERNS`]) and
 //!    the mirror of the whole tile (none, about y, about x, both) that, first, faces no pin
 //!    side to a core edge closer than half the channel and, second, gives the least
 //!    half-perimeter wirelength of the nets of its macros, with the real pins of every macro,
 //!    a standard cell at the centre of its cluster's block and an I/O pin where it is.
 //!    Hier-RTLMP flips all the macros of a cluster (section VI-B, Op4); the reference
-//!    implementation flips after placement on real wirelength [@openroad-mpl-rtlmp]. Two
+//!    implementation flips after placement on real wirelength (`src/mpl/src/hier_rtlmp.cpp`). Two
 //!    passes over the tiles; ties keep the current choice.
 //! 4. Every corner is rounded down to the manufacturing grid, up when that leaves the core.
 //!

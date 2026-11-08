@@ -5,7 +5,7 @@
 //! a swap in the second, a swap in both and a new shape for one block, with the
 //! probabilities of Hier-RTLMP section V. The cost is a weighted sum of terms, each divided by
 //! its mean over the first step of moves, as the reference implementation normalises them
-//! [@openroad-mpl-anneal]:
+//! (`src/mpl/src/SACoreSoftMacro.cpp` of the reference implementation):
 //!
 //! - area: width times height of the packing;
 //! - wirelength: the half-perimeter wirelength of the bundled nets, a soft block at its
