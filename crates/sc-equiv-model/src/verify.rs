@@ -13,7 +13,7 @@
 //! diagnostics come in that order, by module, signal and item position, so the result is
 //! deterministic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sc_api::diag::{Code, Diagnostic};
 
@@ -1512,6 +1512,163 @@ fn build_bits<'a>(
     work.bit_nodes += u64::from(b.nodes);
     work.bit_edges += b.edges.len() as u64;
     Ok(b)
+}
+
+/// A cycle of words of a flat design that holds no cycle of bits, and the number of copies of
+/// its nodes that order it (see [`unroll_plan`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unroll {
+    /// The nodes of the strongly connected component of the word graph, ascending.
+    pub nodes: Vec<usize>,
+    /// The copies: copy `c` of a node reads copy `c` of the nodes before it and copy `c - 1`
+    /// of the nodes from itself on. The last copy is the node itself.
+    pub passes: u32,
+}
+
+/// Orders the cycles of words among the nodes of `stuck` (the nodes a word-level pass cannot
+/// order, ascending) by their bit graph, for the encoder.
+///
+/// A component of the word graph is walked in node order, a copy at a time: a node reads the
+/// current copy of a node before it and the copy before of a node from itself on (the copy
+/// before the first is a placeholder). A bit is right in copy `1 + d`, where `d` is the most
+/// edges from a node to an earlier or the same node on a path of the bit graph to the bit.
+/// So the copies needed are one more than the longest such path in the bit graph of the
+/// component, `Bits::node` being the rules of the loop check (hubs of shifts and sums
+/// included, so the count is an upper bound).
+///
+/// The bit graph holds the outputs of the nodes of the components only: the cost is one
+/// vector of the signals once and work in the size of the components.
+///
+/// # Errors
+///
+/// The reason, when the bit graph has a loop (no number of copies orders it) or passes the
+/// bound of nodes or edges.
+pub(crate) fn unroll_plan(module: &Module, stuck: &[usize]) -> Result<Vec<Unroll>, String> {
+    let local: HashMap<SigId, u32> = stuck
+        .iter()
+        .enumerate()
+        .map(|(k, i)| (module.nodes[*i].out, index_u32(k)))
+        .collect();
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for (k, &i) in stuck.iter().enumerate() {
+        let n = &module.nodes[i];
+        let mut reads = n.args.clone();
+        if let Op::Tristate { en, d } = n.op {
+            reads.push(en);
+            reads.push(d);
+        }
+        for s in reads {
+            if let Some(&j) = local.get(&s) {
+                edges.push((j, index_u32(k)));
+            }
+        }
+    }
+    let regions: Vec<Vec<usize>> = cyclic(&Csr::new(stuck.len(), &edges))
+        .into_iter()
+        .map(|c| c.iter().map(|k| stuck[*k as usize]).collect())
+        .collect();
+    if regions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limits = Limits::default();
+    let mut scope = vec![false; module.sigs.len()];
+    for &i in regions.iter().flatten() {
+        scope[module.nodes[i].out.index()] = true;
+    }
+    let mut b = Bits::new(module, &scope, limits);
+    // The edges each node adds, as a range of `b.edges`.
+    let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
+    for &i in regions.iter().flatten() {
+        let start = b.edges.len();
+        if !b.over {
+            b.node(&module.nodes[i]);
+        }
+        ranges.push((i, start, b.edges.len()));
+    }
+    if b.over {
+        return Err(b.why.take().unwrap_or_default());
+    }
+    let mut owner = vec![usize::MAX; b.bit_nodes as usize];
+    for &i in regions.iter().flatten() {
+        for v in b.span(module.nodes[i].out) {
+            owner[v as usize] = i;
+        }
+    }
+    // An edge from a bit of a node from the reader on weighs 1, from an earlier node 0; the
+    // hubs of a node are the node's own.
+    let mut weighted: Vec<(u32, u32, u32)> = Vec::with_capacity(b.edges.len());
+    for &(p, start, end) in &ranges {
+        for &(a, c) in &b.edges[start..end] {
+            let w = u32::from(owner.get(a as usize).is_some_and(|q| *q >= p));
+            weighted.push((a, c, w));
+        }
+    }
+    weighted.sort_unstable_by_key(|e| e.0);
+    let n = b.nodes as usize;
+    let mut first = vec![0usize; n + 1];
+    let mut indeg = vec![0u32; n];
+    for &(a, c, _) in &weighted {
+        first[a as usize + 1] += 1;
+        indeg[c as usize] += 1;
+    }
+    for v in 0..n {
+        first[v + 1] += first[v];
+    }
+    let mut dist = vec![0u32; n];
+    let mut queue: Vec<u32> = (0..n).filter(|v| indeg[*v] == 0).map(index_u32).collect();
+    let mut done = 0usize;
+    while let Some(v) = queue.pop() {
+        done += 1;
+        let v = v as usize;
+        for &(_, c, w) in &weighted[first[v]..first[v + 1]] {
+            let c = c as usize;
+            dist[c] = dist[c].max(dist[v] + w);
+            indeg[c] -= 1;
+            if indeg[c] == 0 {
+                queue.push(index_u32(c));
+            }
+        }
+    }
+    if done != n {
+        let plain: Vec<(u32, u32)> = weighted.iter().map(|e| (e.0, e.1)).collect();
+        let cycle = cyclic(&Csr::new(n, &plain))
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let names: Vec<String> = cycle
+            .iter()
+            .filter(|v| (**v as usize) < owner.len())
+            .take(6)
+            .map(|v| {
+                let out = module.nodes[owner[*v as usize]].out;
+                format!("sig {}[{}]", out.0, *v - b.base[out.index()])
+            })
+            .collect();
+        return Err(format!(
+            "combinational loop through bits {}",
+            names.join(", ")
+        ));
+    }
+    let mut plan = Vec::with_capacity(regions.len());
+    let mut copies = 0u64;
+    for nodes in regions {
+        let deepest = nodes
+            .iter()
+            .flat_map(|i| b.span(module.nodes[*i].out))
+            .map(|v| dist[v as usize])
+            .max()
+            .unwrap_or(0);
+        let passes = deepest + 1;
+        copies += u64::from(passes) * nodes.len() as u64;
+        if copies > limits.nodes {
+            return Err(format!(
+                "the cycles need {copies} node copies, more than the {} allowed",
+                limits.nodes
+            ));
+        }
+        plan.push(Unroll { nodes, passes });
+    }
+    Ok(plan)
 }
 
 /// The words counted for each live set besides its elements: the entry, its hash, its count

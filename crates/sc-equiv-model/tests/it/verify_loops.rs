@@ -1794,3 +1794,140 @@ fn a_z_into_a_gating_and_is_refused_on_a_word_cycle_like_off_it() {
         ]
     );
 }
+
+// The encoder orders the cycles of words that are no cycles of bits (`seq::unroll_cycles`).
+
+/// The value of every bit of `out` for every assignment of the `n` one-bit inputs (the first
+/// input is bit 0 of the assignment), `None` for an x.
+fn truth(m: &Model, out: SigId, n: usize) -> Vec<Vec<Option<bool>>> {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let rules = Rules::exact();
+    let nets = clock_nets_with(m, &ClockSpec::None, &rules).unwrap();
+    let mut ab = AigBuilder::new();
+    let blasted = one_clock(m, &nets, Encoding::Dual, &rules, &mut ab).unwrap();
+    let bits = blasted.sigs[&out].clone();
+    let aig = ab.finish().unwrap();
+    (0..1usize << n)
+        .map(|a| {
+            let ev = eval(
+                &aig,
+                &Trace {
+                    init: vec![false; aig.latches().len()],
+                    steps: vec![(0..n).map(|k| a >> k & 1 == 1).collect()],
+                },
+            );
+            bits.iter()
+                .map(|x| (!ev.value(0, x.x)).then(|| ev.value(0, x.v)))
+                .collect()
+        })
+        .collect()
+}
+
+fn cond() -> Op {
+    Op::Mux {
+        form: SelectForm::Cond,
+    }
+}
+
+/// `s = c ? {u & s[bits-2], ..., u & s[0], n} : {n, ..., n}`: the variable `s` is joined
+/// through a `Mux` and each field reads the field below. `reverse` lists the nodes backwards,
+/// which puts every read of `s` behind the join.
+fn join_module(reverse: bool, bits: u32) -> (Module, SigId) {
+    let mut b = B::new("top");
+    let c = b.input("c", 1);
+    let u = b.input("u", 1);
+    let n = b.input("n", 1);
+    let s = b.sig(bits);
+    let low = b.sig(bits);
+    let alt = b.sig(bits);
+    let ands: Vec<SigId> = (1..bits).map(|_| b.sig(1)).collect();
+    let slices: Vec<SigId> = (1..bits).map(|_| b.sig(1)).collect();
+    let mut nodes: Vec<(Op, Vec<SigId>, SigId)> = Vec::new();
+    for k in 1..bits as usize {
+        nodes.push((
+            Op::Slice {
+                lo: u32::try_from(k - 1).unwrap(),
+                width: 1,
+            },
+            vec![s],
+            slices[k - 1],
+        ));
+        nodes.push((Op::And, vec![u, slices[k - 1]], ands[k - 1]));
+    }
+    let mut parts: Vec<SigId> = ands.iter().rev().copied().collect();
+    parts.push(n);
+    nodes.push((Op::Concat, parts, low));
+    nodes.push((Op::Repl(bits), vec![n], alt));
+    nodes.push((cond(), vec![c, low, alt], s));
+    if reverse {
+        nodes.reverse();
+    }
+    for (op, args, out) in nodes {
+        b.node(op, &args, out);
+    }
+    b.port("s", Dir::Out, s);
+    (b.0, s)
+}
+
+#[test]
+fn a_struct_joined_through_a_mux_is_ordered_by_bit() {
+    // s[0] = n and s[1] = c ? u & n : n: acyclic at bit level, cyclic at word level through
+    // a node (the `Mux`) that is not wiring.
+    let (m, s) = join_module(false, 2);
+    let m = model(vec![m]);
+    verify(&m).unwrap();
+    let t = truth(&m, s, 3);
+    for (a, got) in t.iter().enumerate() {
+        let (c, u, n) = (a & 1 == 1, a >> 1 & 1 == 1, a >> 2 & 1 == 1);
+        assert_eq!(got, &[Some(n), Some(if c { u && n } else { n })], "{a:03b}");
+    }
+}
+
+#[test]
+fn a_chain_of_reads_against_the_node_order_takes_one_copy_per_backward_step() {
+    // s[k] = c ? u & s[k - 1] : n, s[0] = n; the nodes in reverse put every read of `s`
+    // behind the join, so each field needs its own copy.
+    for reverse in [false, true] {
+        let (m, s) = join_module(reverse, 4);
+        let m = model(vec![m]);
+        verify(&m).unwrap();
+        let t = truth(&m, s, 3);
+        for (a, got) in t.iter().enumerate() {
+            let (c, u, n) = (a & 1 == 1, a >> 1 & 1 == 1, a >> 2 & 1 == 1);
+            let mut want = vec![Some(n)];
+            let mut prev = n;
+            for _ in 1..4 {
+                prev = if c { u && prev } else { n };
+                want.push(Some(prev));
+            }
+            assert_eq!(got, &want, "reverse {reverse} {a:03b}");
+        }
+    }
+}
+
+#[test]
+fn a_bit_loop_through_a_join_is_eqv0303() {
+    // s = c ? {u & s[1], n} : {n, n}: bit 1 reads itself. The encoder never sees it; its
+    // refusal of a loop of bits is the unit test `unroll_tests` of `seq`.
+    let mut b = B::new("top");
+    let c = b.input("c", 1);
+    let u = b.input("u", 1);
+    let n = b.input("n", 1);
+    let s = b.sig(2);
+    let hi = b.sig(1);
+    let g = b.sig(1);
+    let low = b.sig(2);
+    let alt = b.sig(2);
+    b.node(Op::Slice { lo: 1, width: 1 }, &[s], hi);
+    b.node(Op::And, &[u, hi], g);
+    b.node(Op::Concat, &[g, n], low);
+    b.node(Op::Repl(2), &[n], alt);
+    b.node(cond(), &[c, low, alt], s);
+    b.port("s", Dir::Out, s);
+    let d = err(&model(vec![b.0]));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0303);
+}

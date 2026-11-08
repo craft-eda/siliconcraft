@@ -1637,16 +1637,18 @@ fn encode(
         sub.regs.clear();
         sub.latches.clear();
         sub.clock_gates.clear();
-        fold_wiring(&mut sub, &mut live, &values, &input_z).map_err(|e| {
-            let d = refusal_diag(&e);
-            match &e {
-                Refusal::ZOperand { node, .. } => match live.get(*node) {
-                    Some(i) => one(d.with_message(refusal_text(flat, *i, &e))),
-                    None => one(d),
-                },
-                _ => one(d),
-            }
-        })?;
+        fold_wiring(&mut sub, &mut live, &values, &input_z)
+            .and_then(|()| unroll_cycles(&mut sub, &mut live, &values))
+            .map_err(|e| {
+                let d = refusal_diag(&e);
+                match &e {
+                    Refusal::ZOperand { node, .. } => match live.get(*node) {
+                        Some(i) => one(d.with_message(refusal_text(flat, *i, &e))),
+                        None => one(d),
+                    },
+                    _ => one(d),
+                }
+            })?;
         let live = &live;
         let mut spans = prof.as_ref().map(|_| Vec::new());
         let (b, zmap) =
@@ -2380,6 +2382,114 @@ fn fold_wiring(
     Ok(())
 }
 
+/// Orders the cycles of words that remain after `fold_wiring` and are no cycles of bits (a
+/// whole struct variable joined through a `Mux` or `Select`, partial writes merged at a
+/// join). Each strongly connected component of the word graph is unrolled as
+/// `verify::unroll_plan` says: copy `c` of its nodes (new nodes and signals) reads copy `c` of
+/// the nodes before it and copy `c - 1` of the nodes from itself on, copy 0 being a zero
+/// constant of the signal, and the last copy is the original node, so every reader of the
+/// component keeps its signal. Every bit is right in the last copy because the bit graph is
+/// acyclic. The nodes copied are the nodes of the components, the copies their longest
+/// backward bit path plus one.
+///
+/// A bit loop, a bound passed or a component the plan does not know leaves the nodes as they
+/// are, and the blaster refuses them (`EQV0320`, or `EQV0322` for a reset).
+fn unroll_cycles(
+    sub: &mut Module,
+    origin: &mut Vec<usize>,
+    known: &BTreeMap<SigId, Vec<XLit>>,
+) -> Result<(), Refusal> {
+    let stuck = word_stuck(sub, known);
+    if stuck.is_empty() {
+        return Ok(());
+    }
+    let Ok(plan) = crate::verify::unroll_plan(sub, &stuck) else {
+        return Ok(());
+    };
+    let overflow =
+        || Refusal::internal("fold", "the flat design has more signals than an id holds");
+    for region in plan {
+        let nodes = region.nodes;
+        let passes = region.passes as usize;
+        let outs: Vec<SigId> = nodes.iter().map(|i| sub.nodes[*i].out).collect();
+        let at: HashMap<SigId, usize> = outs.iter().copied().zip(0..).collect();
+        let fresh = |sub: &mut Module, width: u32| -> Result<SigId, Refusal> {
+            let id = SigId(u32::try_from(sub.sigs.len()).map_err(|_| overflow())?);
+            sub.sigs.push(crate::ir::Sig { width, name: None });
+            Ok(id)
+        };
+        // copies[c - 1][pos]: the output of copy `c` for 1 <= c < passes.
+        let mut copies: Vec<Vec<SigId>> = Vec::new();
+        for _ in 1..passes {
+            let mut row = Vec::with_capacity(outs.len());
+            for o in &outs {
+                row.push(fresh(sub, sub.sigs[o.index()].width)?);
+            }
+            copies.push(row);
+        }
+        let mut zeros: HashMap<usize, SigId> = HashMap::new();
+        // The signal of `pos` in copy `c`: 0 is the placeholder, `passes` the original.
+        let mut sig_of = |sub: &mut Module,
+                          origin: &mut Vec<usize>,
+                          c: usize,
+                          pos: usize|
+         -> Result<SigId, Refusal> {
+            if c == passes {
+                return Ok(outs[pos]);
+            }
+            if c > 0 {
+                return Ok(copies[c - 1][pos]);
+            }
+            if let Some(z) = zeros.get(&pos) {
+                return Ok(*z);
+            }
+            let w = sub.sigs[outs[pos].index()].width;
+            let z = fresh(sub, w)?;
+            sub.nodes.push(Node {
+                op: Op::Const(Bits4::repeat(Bit4::Zero, w)),
+                args: Vec::new(),
+                out: z,
+            });
+            origin.push(origin[nodes[pos]]);
+            zeros.insert(pos, z);
+            Ok(z)
+        };
+        // The reads of a node of copy `c` at `pos`.
+        let mut remap = |sub: &mut Module,
+                         origin: &mut Vec<usize>,
+                         s: SigId,
+                         c: usize,
+                         pos: usize|
+         -> Result<SigId, Refusal> {
+            match at.get(&s) {
+                Some(&q) if q < pos => sig_of(sub, origin, c, q),
+                Some(&q) => sig_of(sub, origin, c - 1, q),
+                None => Ok(s),
+            }
+        };
+        for c in 1..=passes {
+            for (pos, &i) in nodes.iter().enumerate() {
+                let mut n = sub.nodes[i].clone();
+                for a in &mut n.args {
+                    *a = remap(sub, origin, *a, c, pos)?;
+                }
+                if let Op::Tristate { en, d } = &mut n.op {
+                    *en = remap(sub, origin, *en, c, pos)?;
+                    *d = remap(sub, origin, *d, c, pos)?;
+                }
+                if c == passes {
+                    sub.nodes[i] = n;
+                } else {
+                    n.out = copies[c - 1][pos];
+                    sub.nodes.push(n);
+                    origin.push(origin[i]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Names the registers whose asynchronous reset is in a combinational loop: the nodes of `sub`
 /// (the nodes given to the blaster; `origin` holds the flat node of each) that the topological
 /// pass could not order, without the nodes that only read the loop. The verifier treats a
@@ -2594,5 +2704,102 @@ mod name_tests {
     #[test]
     fn two_nets_of_one_name_give_that_name() {
         assert_eq!(names(&["a", "a"]), vec![Some(("a".to_owned(), false))]);
+    }
+}
+
+#[cfg(test)]
+mod unroll_tests {
+    use super::*;
+    use crate::ir::{SelectForm, Sig};
+
+    fn sigs(widths: &[u32]) -> Vec<Sig> {
+        widths
+            .iter()
+            .map(|w| Sig {
+                width: *w,
+                name: None,
+            })
+            .collect()
+    }
+
+    /// `s = c ? {u & s[hi_bit], n} : {n, n}` with sigs c0 u1 n2 s3 hi4 g5 low6 alt7.
+    fn join(hi_bit: u32) -> Module {
+        let node = |op, args: &[u32], out| Node {
+            op,
+            args: args.iter().map(|a| SigId(*a)).collect(),
+            out: SigId(out),
+        };
+        Module {
+            name: "top".to_owned(),
+            ports: Vec::new(),
+            sigs: sigs(&[1, 1, 1, 2, 1, 1, 2, 2]),
+            nodes: vec![
+                node(
+                    Op::Slice {
+                        lo: hi_bit,
+                        width: 1,
+                    },
+                    &[3],
+                    4,
+                ),
+                node(Op::And, &[1, 4], 5),
+                node(Op::Concat, &[5, 2], 6),
+                node(Op::Repl(2), &[2], 7),
+                node(
+                    Op::Mux {
+                        form: SelectForm::Cond,
+                    },
+                    &[0, 6, 7],
+                    3,
+                ),
+            ],
+            regs: Vec::new(),
+            latches: Vec::new(),
+            clock_gates: Vec::new(),
+            insts: Vec::new(),
+        }
+    }
+
+    fn known() -> BTreeMap<SigId, Vec<XLit>> {
+        (0..3)
+            .map(|s| (SigId(s), vec![XLit::defined(Lit::FALSE)]))
+            .collect()
+    }
+
+    #[test]
+    fn a_join_that_reads_another_field_is_copied_and_ordered() {
+        // The slice reads bit 0 (n): no loop of bits. One backward step: two copies.
+        let mut m = join(0);
+        let mut origin: Vec<usize> = (0..m.nodes.len()).collect();
+        let stuck = word_stuck(&m, &known());
+        assert_eq!(stuck, [0, 1, 2, 4]);
+        let plan = crate::verify::unroll_plan(&m, &stuck).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].nodes, [0, 1, 2, 4]);
+        assert_eq!(plan[0].passes, 2);
+        unroll_cycles(&mut m, &mut origin, &known()).unwrap();
+        assert!(word_stuck(&m, &known()).is_empty());
+        // The zero placeholder of the join (first read, by the slice) and one copy of four nodes, mapped to their nodes.
+        assert_eq!(m.nodes.len(), 5 + 4 + 1);
+        assert_eq!(origin.len(), m.nodes.len());
+        assert_eq!(origin[5..], [4, 0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn a_loop_of_bits_is_left_alone_with_its_bits_named() {
+        // The slice reads bit 1, which the `And` drives: s[1] reads itself.
+        let mut m = join(1);
+        let mut origin: Vec<usize> = (0..m.nodes.len()).collect();
+        let stuck = word_stuck(&m, &known());
+        let e = crate::verify::unroll_plan(&m, &stuck).unwrap_err();
+        assert_eq!(
+            e,
+            "combinational loop through bits sig 3[1], sig 4[0], sig 5[0], sig 6[1]"
+        );
+        let before = m.clone();
+        unroll_cycles(&mut m, &mut origin, &known()).unwrap();
+        assert_eq!(m, before);
+        assert_eq!(origin.len(), m.nodes.len());
+        assert_eq!(word_stuck(&m, &known()), stuck);
     }
 }
