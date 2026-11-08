@@ -922,6 +922,80 @@ fn a_scoped_map_splices_every_copy_alike_and_reads_back() {
     assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
 }
 
+/// The number of live instances of each live module, by module name.
+fn module_uses(c: &Ctx) -> Vec<(String, usize)> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let mut out: Vec<(String, usize)> = (0..d.modules.len())
+        .filter(|&m| *d.modules.alive.get(m))
+        .map(|m| {
+            let uses = (0..d.insts.len())
+                .filter(|&i| {
+                    *d.insts.alive.get(i)
+                        && *d.insts.master.get(i)
+                            == sc_db::MasterRef::Module(sc_core::id::ModuleId::new(m))
+                })
+                .count();
+            (c.db.name(*d.modules.name.get(m)).to_owned(), uses)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_delay_map_keeps_every_copy_of_a_uniquified_netlist() {
+    let reg = registry();
+    let mut c = uniquified_ctx(&reg);
+    let before = module_uses(&c);
+    assert_eq!(
+        before,
+        [("leaf".into(), 1), ("leaf_1".into(), 1), ("top".into(), 0)]
+    );
+    let text =
+        |c: &Ctx| sc_db::view::view(&c.db.snapshot().design, sc_db::view::ViewOpts::default());
+    let area_text = text(&c);
+    // `u1` has the copy.
+    assert!(
+        area_text["top"]
+            .iter()
+            .any(|l| l.starts_with("inst u1 leaf_1 ")),
+        "{area_text:?}"
+    );
+    objective(&mut c, "delay");
+    // The self-check is on: the read-back proves `leaf` and compares the copy by structure.
+    let out = call(&reg, &mut c).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(out["relaxed"].as_u64().is_some(), "{out}");
+    // Every instance still has its own module, under the names of the uniquified netlist.
+    assert_eq!(module_uses(&c), before);
+    let (leaf, copy) = (module_named(&c, "leaf"), module_named(&c, "leaf_1"));
+    assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let origins = sc_synth::copy_origins(d);
+    assert_eq!(origins.get(&copy.raw()), Some(&leaf));
+    let ix = sc_synth::ModIndex::new(d);
+    sc_synth::same_structure(d, &ix, &origins, copy, leaf).unwrap();
+    // The timer accepts the netlist (`TIM0101` on a shared module).
+    reg.command("timing.drc")
+        .unwrap()
+        .run_json(&mut c, json!({}))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    // The copy stays with the same instance.
+    let delay_text = text(&c);
+    assert!(
+        delay_text["top"]
+            .iter()
+            .any(|l| l.starts_with("inst u1 leaf_1 ")),
+        "{delay_text:?}"
+    );
+    // The delay cover is another netlist, and the undo brings the uniquified area netlist
+    // back.
+    assert_ne!(delay_text, area_text);
+    c.db.undo().unwrap();
+    assert_eq!(text(&c), area_text);
+}
+
 #[test]
 fn a_copy_changed_apart_is_read_back_on_its_own() {
     let reg = registry();
