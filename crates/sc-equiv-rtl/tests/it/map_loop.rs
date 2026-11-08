@@ -131,7 +131,10 @@ fn err_with(name: &str, cap: u32) -> Vec<Diagnostic> {
         name,
         None,
         &Rules::exact(),
-        &MapOptions { unroll_cap: cap },
+        &MapOptions {
+            unroll_cap: cap,
+            ..MapOptions::default()
+        },
     )
     .expect_err(name)
 }
@@ -452,7 +455,10 @@ fn unroll_cap_is_eqv0127() {
         "loop_cap",
         None,
         &Rules::exact(),
-        &MapOptions { unroll_cap: 10 },
+        &MapOptions {
+            unroll_cap: 10,
+            ..MapOptions::default()
+        },
     )
     .unwrap();
 }

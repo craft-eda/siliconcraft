@@ -946,6 +946,7 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
             st.diags.extend(notes);
             let opts = sc_equiv_rtl::map::MapOptions {
                 unroll_cap: job.unroll_cap,
+                threads: job.budget.jobs.get(),
             };
             sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
                 |(m, notes, facts)| {

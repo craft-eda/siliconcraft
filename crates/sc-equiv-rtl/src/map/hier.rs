@@ -481,6 +481,14 @@ impl<'a> BodyMap<'a> {
             next_key: u32::try_from(ast.nodes().len()).unwrap_or(u32::MAX),
             conts: Vec::new(),
         }
+        .deferring()
+    }
+
+    /// The body defers the two-state conversions it cannot prove free of x locally; the
+    /// design proves them on the whole model (`map_design_inner`).
+    fn deferring(mut self) -> BodyMap<'a> {
+        self.ctx.defer_two_state = true;
+        self
     }
 
     /// Records a variable whose initial value is not a constant: `EQV0190` or `EQV0191` once the
@@ -2561,6 +2569,31 @@ pub(crate) fn map_design(
     map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
 }
 
+/// The deferred two-state conversions (`ExprCtx::defer_two_state`): each is refused with its
+/// `EQV0114` when an x source of the model can reach its operand
+/// (`sc_equiv_model::xreach`), in the order the bodies were mapped. Without obligations the
+/// reach does not run.
+fn prove_two_state(
+    model: &Model,
+    obligations: Vec<(ModuleId, SigId, Diagnostic)>,
+    threads: usize,
+) -> R<()> {
+    if obligations.is_empty() {
+        return Ok(());
+    }
+    let reach = sc_equiv_model::xreach::reach(model, threads);
+    let refused: Vec<Diagnostic> = obligations
+        .into_iter()
+        .filter(|(m, s, _)| reach.may_be_x(*m, *s))
+        .map(|(_, _, d)| d)
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused)
+    }
+}
+
 fn map_design_inner(
     ast: &Ast,
     top: &str,
@@ -2612,12 +2645,19 @@ fn map_design_inner(
     let mut counts = crate::map::facts::Resolved::default();
     let mut mapped = 0usize;
     let mut notes = Vec::new();
+    let mut obligations: Vec<(ModuleId, SigId, Diagnostic)> = Vec::new();
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
             continue;
         };
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         notes.append(&mut bm.ctx.notes);
+        let id = ModuleId(u32::try_from(i).map_err(|_| internal("too many modules".into()))?);
+        obligations.extend(
+            std::mem::take(&mut bm.ctx.obligations)
+                .into_iter()
+                .map(|(s, d)| (id, s, d)),
+        );
         let raw = std::mem::take(&mut bm.ctx.facts);
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
@@ -2645,11 +2685,13 @@ fn map_design_inner(
             "a module body instantiates itself",
         )));
     }
+    let model = Model {
+        modules: modules.into_iter().flatten().collect(),
+        top: ModuleId(0),
+    };
+    prove_two_state(&model, obligations, opts.threads)?;
     Ok((
-        Model {
-            modules: modules.into_iter().flatten().collect(),
-            top: ModuleId(0),
-        },
+        model,
         notes,
         Facts {
             unresolved: counts.unresolved,

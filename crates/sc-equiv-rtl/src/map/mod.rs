@@ -34,7 +34,9 @@ pub mod tristate;
 /// # Errors
 ///
 /// The diagnostics of the first body that cannot be mapped (`EQV0101`, `EQV0111`, `EQV0112`,
-/// `EQV0113`, `EQV0141` and the codes of the expression rules).
+/// `EQV0113`, `EQV0141` and the codes of the expression rules); when every body maps, the
+/// `EQV0114` of each two-state conversion whose operand an x source of the design can reach,
+/// in the order the bodies were mapped.
 #[allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "the signature of the entry is fixed"
@@ -55,12 +57,16 @@ pub struct MapOptions {
     /// The most loop iterations one procedural block unrolls, the iterations of nested loops
     /// included; one more is `EQV0127`. Default [`proc_loop::UNROLL_CAP`].
     pub unroll_cap: u32,
+    /// The threads of the x reachability that proves the deferred two-state conversions
+    /// (`sc_equiv_model::xreach`); the result does not depend on it. Default 1.
+    pub threads: usize,
 }
 
 impl Default for MapOptions {
     fn default() -> MapOptions {
         MapOptions {
             unroll_cap: proc_loop::UNROLL_CAP,
+            threads: 1,
         }
     }
 }

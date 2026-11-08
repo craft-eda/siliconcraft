@@ -273,11 +273,59 @@ fn definedness_reaches_wires_read_early_and_inputs_of_children() {
 }
 
 #[test]
-fn input_fed_from_an_instance_output_may_be_x() {
-    let d = err("hier_undef");
+fn input_fed_from_an_instance_output_free_of_x_converts() {
+    // `~d` of a top input: no x source reaches the output of the instance, so the conversion
+    // in the callee is made and proved on the whole model.
+    let m = ok("hier_undef");
+    let leaf = m
+        .modules
+        .iter()
+        .find(|m| m.name == "hier_undef_leaf")
+        .unwrap();
+    assert!(leaf.nodes.iter().any(|n| n.op == Op::TwoState));
+}
+
+fn has_two_state(m: &Model, module: &str) -> bool {
+    m.modules
+        .iter()
+        .find(|m| m.name == module)
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|n| n.op == Op::TwoState)
+}
+
+#[test]
+fn a_count_of_a_register_through_an_instance_converts_to_two_state() {
+    let m = ok("hier_xr_ok");
+    assert!(has_two_state(&m, "hier_xr_ok"));
+}
+
+#[test]
+fn an_x_source_on_the_enable_of_a_register_refuses_the_conversion() {
+    let d = err("hier_xr_en");
+    assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(*d[0].code(), EQV0114);
-    // The message names the file of the conversion.
-    assert!(d[0].message.contains("hier_undef.sv:"), "{d:?}");
+    assert!(
+        d[0].message
+            .contains("a value that may be x is converted to a two-state type"),
+        "{d:?}"
+    );
+    assert!(d[0].message.contains("hier_xr_en.sv:22:"), "{d:?}");
+}
+
+#[test]
+fn an_x_source_inside_the_instance_refuses_the_conversion() {
+    let d = err("hier_xr_div");
+    assert_eq!(*d[0].code(), EQV0114);
+    assert!(d[0].message.contains("hier_xr_div.sv:12:"), "{d:?}");
+}
+
+#[test]
+fn a_body_with_one_instance_reached_by_an_x_source_is_refused() {
+    let d = err("hier_defmix_x");
+    assert_eq!(*d[0].code(), EQV0114);
+    assert!(d[0].message.contains("hier_defmix_x.sv:5:"), "{d:?}");
 }
 
 #[test]
@@ -366,9 +414,10 @@ fn driving_an_input_port_is_eqv0112() {
 }
 
 #[test]
-fn a_body_is_defined_only_if_all_its_instances_are() {
-    let d = err("hier_defmix");
-    assert_eq!(*d[0].code(), EQV0114);
+fn a_body_whose_instances_are_all_free_of_x_converts() {
+    // `u0` reads the output of an instance, `u1` a top input; no x source reaches either.
+    let m = ok("hier_defmix");
+    assert!(has_two_state(&m, "hier_defmix_leaf"));
 }
 
 #[test]

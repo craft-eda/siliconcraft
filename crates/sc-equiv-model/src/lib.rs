@@ -12,5 +12,6 @@ pub mod profile;
 pub mod rules;
 pub mod seq;
 pub mod verify;
+pub mod xreach;
 
 pub use sc_equiv_aig as aig;

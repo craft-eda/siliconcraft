@@ -23,7 +23,10 @@
 //!   for a `?:` on a condition that may be x over arms free of x (the merge is the only x; the
 //!   operator is a two-state value as soon as it is made when its type is two-state) and for the
 //!   store of an `if` or `case` (see `proc_comb`). A signal is provably free of x only if it is the result of nodes of defined operands
-//!   or the caller marked it with [`ExprCtx::mark_defined`]; everything else may be x.
+//!   or the caller marked it with [`ExprCtx::mark_defined`]; everything else may be x. With
+//!   [`ExprCtx::defer_two_state`] (every body of a design) a conversion of a value that may be x
+//!   is made too and recorded as an obligation, which the design proves with the x reach of the
+//!   whole model (`sc_equiv_model::xreach`) or refuses with `EQV0114`.
 //! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
 //!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a
 //!   defined operand (`EQV0120`, 20.9 p. 634).
@@ -304,6 +307,15 @@ pub struct ExprCtx<'a> {
     /// The facts recorded for the search so far, on signals of `module`
     /// ([`crate::map::facts`]).
     pub facts: Vec<crate::map::facts::RawFact>,
+    /// Whether a two-state conversion of a value the local rule cannot show free of x is
+    /// deferred instead of refused: the conversion is made (`Op::TwoState`) and the operand
+    /// recorded in [`ExprCtx::obligations`], which the caller proves on the whole model
+    /// (`sc_equiv_model::xreach`) or refuses with the recorded `EQV0114`. Off by default, so a
+    /// context that does not prove the obligations refuses at once.
+    pub defer_two_state: bool,
+    /// The deferred conversions: the operand and the `EQV0114` that refuses it when an x
+    /// source can reach the operand.
+    pub obligations: Vec<(SigId, Diagnostic)>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -333,7 +345,23 @@ impl<'a> ExprCtx<'a> {
             merge_only: BTreeSet::new(),
             notes: Vec::new(),
             facts: Vec::new(),
+            defer_two_state: false,
+            obligations: Vec::new(),
         }
+    }
+
+    /// The conversion of `s`, a value that may be x, to two-state: `refusal` (`EQV0114`) at
+    /// once, or, with [`ExprCtx::defer_two_state`], `TwoState(s)` and an obligation. The
+    /// conversion is exact (6.11.2, p. 110) and the identity when `s` is never x, which the
+    /// obligation states.
+    pub(crate) fn two_state_or_refuse(&mut self, s: SigId, refusal: Diagnostic) -> R<SigId> {
+        if !self.defer_two_state {
+            return Err(one(refusal));
+        }
+        let w = self.width(s);
+        let out = self.emit(Op::TwoState, &[s], w)?;
+        self.obligations.push((s, refusal));
+        Ok(out)
     }
 
     /// Marks `sig` as provably free of x and z: an input port of the top module, or a signal
@@ -1883,16 +1911,19 @@ fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let Some(r) = acc else {
         return Err(malformed(e, "rangeList"));
     };
-    if !ty.four_state && !ctx.is_defined(r) {
-        return Err(one(Diagnostic::new(
+    let r = if !ty.four_state && !ctx.is_defined(r) {
+        let refusal = Diagnostic::new(
             EQV0114,
             format!(
                 "`inside` of a value that may be x gives a two-state result at {}",
                 where_is(e)
             ),
         )
-        .with_payload(crate::ast::at_payload(e))));
-    }
+        .with_payload(crate::ast::at_payload(e));
+        ctx.two_state_or_refuse(r, refusal)?
+    } else {
+        r
+    };
     ctx.expect_width(e, r, ty.width, "the result")
 }
 
@@ -2323,14 +2354,15 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         s = ctx.emit(Op::TwoState, &[s], w)?;
     }
     if from.four_state && !to.four_state && !ctx.is_defined(s) {
-        return Err(one(Diagnostic::new(
+        let refusal = Diagnostic::new(
             EQV0114,
             format!(
                 "a value that may be x is converted to a two-state type at {}",
                 where_is(e)
             ),
         )
-        .with_payload(crate::ast::at_payload(e))));
+        .with_payload(crate::ast::at_payload(e));
+        s = ctx.two_state_or_refuse(s, refusal)?;
     }
     let out = if to.width > from.width {
         let signed = if from.signed == to.signed {

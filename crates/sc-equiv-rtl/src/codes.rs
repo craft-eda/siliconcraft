@@ -275,14 +275,19 @@ pub const CODES: &[CodeInfo] = &[
         summary: "two-state conversion of a value that may be x",
         explanation: "A four-state value is converted to a two-state type (IEEE \
                       1800-2023 6.11.2, p. 110: unknown bits become 0), the value is not \
-                      a constant, and the mapping cannot show that it is never x: its \
-                      cone holds an x constant, a division or remainder, a dynamic part \
-                      select, or a signal that the caller marked as possibly x. The \
-                      mapping converts such a value (the model operator `TwoState`) \
-                      only in the select of a two-state value, in the store of an `if` \
-                      or `case` that may be x and in a `?:` on a condition that may be x \
-                      over arms free of x, and refuses it everywhere else. A constant is converted exactly. Make \
-                      the source two-state or remove the x source. Severity: error.",
+                      a constant, and an x source of the design can reach it: an x or z \
+                      constant, an undriven net, a division or remainder by a value that \
+                      is not a nonzero constant, a dynamic part select that may read \
+                      outside the value, a three-state driver, a library cell output or \
+                      a signal nothing drives, through logic, registers (and their \
+                      clocks, enables and resets) and instance ports. The mapping \
+                      converts a value that may be x (the model operator `TwoState`) in \
+                      the select of a two-state value, in the store of an `if` or `case` \
+                      that may be x and in a `?:` on a condition that may be x over arms \
+                      free of x; any other conversion is checked on the whole design \
+                      after the mapping, and refused when an x source reaches its \
+                      operand. A constant is converted exactly. Make the source two-state \
+                      or remove the x source. Severity: error.",
     },
     CodeInfo {
         code: EQV0115,
