@@ -1,0 +1,125 @@
+//! The region index: queries against a brute-force scan, the size of the keys and the thread
+//! count.
+
+use sc_core::geom::Rect;
+use sc_drc::index::{Index, Item, ItemKind, meets};
+use sc_drc::shape::rect;
+
+/// Items from a fixed stream: small rectangles, long wires and a few big ones on four layers.
+fn items(n: u32) -> Vec<Item> {
+    let mut x: u64 = 11;
+    let mut next = |m: u64| {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        i32::try_from((x >> 33) % m).unwrap()
+    };
+    (0..n)
+        .map(|i| {
+            let (x0, y0) = (next(5000), next(5000));
+            let (w, h) = match i % 7 {
+                0 => (next(3000), 10),
+                1 => (10, next(3000)),
+                2 if i % 211 == 2 => (next(5000), next(5000)),
+                _ => (next(60), next(60)),
+            };
+            Item {
+                layer: (next(4)) as u16,
+                rect: rect(x0, y0, x0 + w, y0 + h),
+                kind: ItemKind::Shape(i),
+            }
+        })
+        .collect()
+}
+
+fn brute(all: &[Item], layer: u16, q: Rect) -> Vec<Item> {
+    all.iter()
+        .copied()
+        .filter(|it| it.layer == layer && meets(it.rect, q))
+        .collect()
+}
+
+fn queries() -> Vec<(u16, Rect)> {
+    let mut x: u64 = 5;
+    let mut next = |m: u64| {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        i32::try_from((x >> 33) % m).unwrap()
+    };
+    let mut v = vec![(0, rect(-100, -100, 6000, 6000)), (9, rect(0, 0, 50, 50))];
+    for _ in 0..300 {
+        let (x0, y0) = (next(5200) - 100, next(5200) - 100);
+        v.push((next(4) as u16, rect(x0, y0, x0 + next(800), y0 + next(800))));
+    }
+    v
+}
+
+fn area() -> Rect {
+    rect(0, 0, 5000, 5000)
+}
+
+#[test]
+fn a_query_returns_the_items_that_meet_in_item_order() {
+    let all = items(20_000);
+    let ix = Index::build(all.clone(), area(), &[1, 40, 1, 100]).unwrap();
+    for (l, q) in queries() {
+        assert_eq!(ix.query(l, q), brute(&all, l, q), "layer {l} {q:?}");
+    }
+}
+
+#[test]
+fn added_items_follow_the_built_ones() {
+    let all = items(3000);
+    let mut ix = Index::build(all.clone(), area(), &[1, 1, 1, 1]).unwrap();
+    let mut grown = all;
+    for (i, it) in items(200).into_iter().enumerate() {
+        let it = Item {
+            kind: ItemKind::Shape(10_000 + i as u32),
+            ..it
+        };
+        ix.add(it);
+        grown.push(it);
+    }
+    for (l, q) in queries() {
+        let mut want = brute(&grown[..3000], l, q);
+        want.extend(brute(&grown[3000..], l, q));
+        assert_eq!(ix.query(l, q), want, "layer {l} {q:?}");
+    }
+}
+
+#[test]
+fn an_empty_index_and_a_layer_without_items_answer_nothing() {
+    let ix = Index::build(Vec::new(), area(), &[1, 1]).unwrap();
+    assert_eq!(ix.query(0, area()), Vec::<Item>::new());
+    let one = Item {
+        layer: 2,
+        rect: rect(5, 5, 9, 9),
+        kind: ItemKind::Shape(0),
+    };
+    let ix = Index::build(vec![one], area(), &[1]).unwrap();
+    assert_eq!(ix.query(2, area()), vec![one]);
+    assert_eq!(ix.query(1, area()), Vec::<Item>::new());
+    assert_eq!(ix.query(7, area()), Vec::<Item>::new());
+}
+
+#[test]
+fn a_key_takes_four_bytes() {
+    let ix = Index::build(items(20_000), area(), &[1, 1, 1, 1]).unwrap();
+    assert!(ix.entries() > 20_000, "{}", ix.entries());
+    assert_eq!(ix.key_bytes(), 4 * ix.entries());
+}
+
+#[test]
+fn the_index_is_the_same_at_any_thread_count() {
+    let all = items(20_000);
+    let qs = queries();
+    let got = sc_kernel::determinism_check(|| {
+        let ix = Index::build(all.clone(), area(), &[1, 40, 1, 100]).unwrap();
+        (
+            ix.entries(),
+            qs.iter().map(|&(l, q)| ix.query(l, q)).collect::<Vec<_>>(),
+        )
+    });
+    assert!(got.0 > 20_000);
+}

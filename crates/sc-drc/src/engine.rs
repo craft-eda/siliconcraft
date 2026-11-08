@@ -17,11 +17,12 @@
 //! design.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
-use sc_kernel::{for_chunks_mut, sort_by_key, try_map};
+use sc_kernel::{for_chunks_mut, for_ranges_mut, map_range, sort_by_key, try_map};
 
 use crate::codes::POLYGON_TOO_LARGE;
 use crate::index::{Index, Item, ItemKind, meets};
@@ -121,6 +122,11 @@ fn balanced(costs: impl Iterator<Item = u64>) -> Vec<(usize, usize)> {
         out.push((start, n));
     }
     out
+}
+
+/// The content of a lock; a poisoned lock holds its data still.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The union-find root of `i`.
@@ -304,14 +310,19 @@ fn make_poly(
     )
 }
 
-/// The index items of polygon `p` numbered `id`.
+/// The number of index items of polygon `p`.
+fn poly_item_count(p: &Poly) -> usize {
+    p.geom.maxrects.len() + p.geom.loops.iter().map(Vec::len).sum::<usize>()
+}
+
+/// The index items of polygon `p` numbered `id`, in order.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "list lengths are below 2^32"
 )]
-fn poly_items(p: &Poly, id: u32, out: &mut Vec<Item>) {
+fn poly_items(p: &Poly, id: u32, mut emit: impl FnMut(Item)) {
     for (k, m) in p.geom.maxrects.iter().enumerate() {
-        out.push(Item {
+        emit(Item {
             layer: p.layer,
             rect: m.rect,
             kind: ItemKind::MaxRect(id, k as u32),
@@ -320,7 +331,7 @@ fn poly_items(p: &Poly, id: u32, out: &mut Vec<Item>) {
     for (li, l) in p.geom.loops.iter().enumerate() {
         for (k, e) in l.iter().enumerate() {
             let (a, b) = e.ends();
-            out.push(Item {
+            emit(Item {
                 layer: p.layer,
                 rect: Rect { lo: a, hi: b },
                 kind: ItemKind::Edge(id, li as u32, k as u32),
@@ -375,47 +386,69 @@ impl Engine {
                 .get(l as usize)
                 .is_some_and(|t| t.kind == LayerKind::Cut)
         };
-        // The polygons of each run and their geometry: tasks of runs of about equal shape count.
+        // The polygons of each run and their geometry, in two passes over tasks of runs of about
+        // equal shape count: the groups of shapes (cheap), then the polygons written into
+        // slots of one list sized by the groups, so no list of polygons is copied or joined.
         let chunks = balanced(runs.iter().map(|&(a, b)| (b - a) as u64));
-        let parts = try_map(&chunks, |_, &(a, b)| {
-            let mut out: Vec<(Poly, Option<Diagnostic>)> = Vec::new();
+        let groups = try_map(&chunks, |_, &(a, b)| {
+            let mut out: Vec<Vec<u32>> = Vec::new();
             for &(s, e) in &runs[a..b] {
                 let run = &order[s..e];
                 let cut = is_cut(shapes[run[0] as usize].layer);
-                for g in components(&shapes, run, cut) {
-                    out.push(make_poly(&shapes, g, scope, cut));
-                }
+                out.extend(components(&shapes, run, cut));
             }
-            Ok(out)
+            Ok(Mutex::new(out))
         })?;
         drop(order);
-        let mut polys: Vec<Poly> = Vec::new();
-        let mut warns = Vec::new();
-        for part in parts {
-            for (p, w) in part {
-                polys.push(p);
-                warns.extend(w);
-            }
+        let mut bounds = vec![0usize];
+        for g in &groups {
+            bounds.push(bounds[bounds.len() - 1] + lock(g).len());
         }
+        let total = bounds[bounds.len() - 1];
+        let blank = Poly {
+            layer: 0,
+            owner: shapes.first().map_or(Owner::Net(0), |s| s.owner),
+            shapes: Vec::new(),
+            geom: Geom::default(),
+            bbox: Rect::default(),
+            anchor: Point::default(),
+            active: false,
+            exact: true,
+            alive: false,
+        };
+        let mut polys: Vec<Poly> = map_range(total, |_| blank.clone());
+        let warn_slots: Vec<Mutex<Vec<Diagnostic>>> =
+            chunks.iter().map(|_| Mutex::new(Vec::new())).collect();
+        for_ranges_mut(&mut polys, &bounds, |k, slots| {
+            let mine = std::mem::take(&mut *lock(&groups[k]));
+            for (slot, g) in slots.iter_mut().zip(mine) {
+                let cut = is_cut(shapes[g[0] as usize].layer);
+                let (p, w) = make_poly(&shapes, g, scope, cut);
+                *slot = p;
+                lock(&warn_slots[k]).extend(w);
+            }
+        });
+        drop(groups);
+        let warns: Vec<Diagnostic> = warn_slots
+            .into_iter()
+            .flat_map(|w| w.into_inner().unwrap_or_else(PoisonError::into_inner))
+            .collect();
+        // The polygon of each shape: every shape is in one polygon, one writer per entry.
+        let owner_of: Vec<AtomicU32> = map_range(shapes.len(), |_| AtomicU32::new(0));
         let ranges: Vec<(usize, usize)> = (0..polys.len())
             .step_by(GRAIN)
             .map(|a| (a, (a + GRAIN).min(polys.len())))
             .collect();
-        let pairs = try_map(&ranges, |_, &(a, b)| {
-            let mut v = Vec::new();
+        try_map(&ranges, |_, &(a, b)| {
             for (k, p) in polys[a..b].iter().enumerate() {
-                v.extend(p.shapes.iter().map(|&s| (s, (a + k) as u32)));
+                for &s in &p.shapes {
+                    owner_of[s as usize].store((a + k) as u32, Ordering::Relaxed);
+                }
             }
-            Ok(v)
+            Ok(())
         })?;
-        let mut pairs = join_lists(&pairs, (0, 0));
-        sort_by_key(&mut pairs, |p| p.0);
-        let mut shape_poly = vec![0u32; pairs.len()];
-        for_chunks_mut(&mut shape_poly, GRAIN, |start, chunk| {
-            for (k, v) in chunk.iter_mut().enumerate() {
-                *v = pairs[start + k].1;
-            }
-        });
+        let shape_poly: Vec<u32> = map_range(shapes.len(), |i| owner_of[i].load(Ordering::Relaxed));
+        drop(owner_of);
         let boxes = try_map(&idx, |_, &(a, b)| {
             Ok(shapes[a.min(shapes.len())..b.min(shapes.len())]
                 .iter()
@@ -427,7 +460,7 @@ impl Engine {
             .flatten()
             .reduce(|a, b| a.union(&b))
             .unwrap_or_default();
-        let items = Self::items_of(&shapes, &polys)?;
+        let items = Self::items_of(&shapes, &polys);
         let index = Index::build(items, area, &tech.bin_floors())?;
         let n = shapes.len();
         Ok((
@@ -445,33 +478,59 @@ impl Engine {
         ))
     }
 
+    /// The index items: the shapes, then the items of the live polygons in polygon order. The
+    /// list is written in place by tasks of about equal cost, each into its own slice.
     #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
-    fn items_of(shapes: &[Shape], polys: &[Poly]) -> Result<Vec<Item>, Diagnostic> {
-        let slices: Vec<(usize, usize)> = (0..shapes.len())
-            .step_by(GRAIN)
-            .map(|a| (a, (a + GRAIN).min(shapes.len())))
-            .collect();
-        let mut parts = try_map(&slices, |_, &(a, b)| {
-            Ok((a..b)
-                .map(|i| Item {
-                    layer: shapes[i].layer,
-                    rect: shapes[i].rect,
-                    kind: ItemKind::Shape(i as u32),
-                })
-                .collect::<Vec<_>>())
-        })?;
+    fn items_of(shapes: &[Shape], polys: &[Poly]) -> Vec<Item> {
         let chunks = balanced(polys.iter().map(|p| p.shapes.len() as u64));
-        parts.extend(try_map(&chunks, |_, &(a, b)| {
-            let mut v = Vec::new();
-            for (k, p) in polys[a..b].iter().enumerate() {
-                if p.alive {
-                    poly_items(p, (a + k) as u32, &mut v);
+        let counts = map_range(chunks.len(), |k| {
+            polys[chunks[k].0..chunks[k].1]
+                .iter()
+                .filter(|p| p.alive)
+                .map(poly_item_count)
+                .sum::<usize>()
+        });
+        let mut bounds: Vec<usize> = (0..=shapes.len().div_ceil(GRAIN))
+            .map(|k| (k * GRAIN).min(shapes.len()))
+            .collect();
+        let n_shape_tasks = bounds.len() - 1;
+        let mut at = shapes.len();
+        for c in &counts {
+            at += c;
+            bounds.push(at);
+        }
+        let blank = Item {
+            layer: 0,
+            rect: Rect::default(),
+            kind: ItemKind::Shape(0),
+        };
+        let mut items = map_range(at, |_| blank);
+        for_ranges_mut(&mut items, &bounds, |k, slice| {
+            if k < n_shape_tasks {
+                let a = k * GRAIN;
+                for (j, out) in slice.iter_mut().enumerate() {
+                    let s = &shapes[a + j];
+                    *out = Item {
+                        layer: s.layer,
+                        rect: s.rect,
+                        kind: ItemKind::Shape((a + j) as u32),
+                    };
+                }
+            } else {
+                let (a, b) = chunks[k - n_shape_tasks];
+                let mut w = slice.iter_mut();
+                for (j, p) in polys[a..b].iter().enumerate() {
+                    if p.alive {
+                        poly_items(p, (a + j) as u32, |it| {
+                            if let Some(o) = w.next() {
+                                *o = it;
+                            }
+                        });
+                    }
                 }
             }
-            Ok(v)
-        })?);
-        let first = parts.iter().flatten().next().copied();
-        Ok(first.map_or_else(Vec::new, |f| join_lists(&parts, f)))
+        });
+        items
     }
 
     /// Removes the shapes `remove` (indexes) and adds `add`; returns the indexes of the new
@@ -567,11 +626,7 @@ impl Engine {
                     self.shape_poly[s as usize] = id;
                 }
                 grow(p.bbox, &mut dirty);
-                let mut items = Vec::new();
-                poly_items(&p, id, &mut items);
-                for it in items {
-                    self.index.add(it);
-                }
+                poly_items(&p, id, |it| self.index.add(it));
                 self.polys.push(p);
             }
         }
@@ -583,7 +638,7 @@ impl Engine {
     /// # Errors
     /// The first error of a task (none today).
     pub fn compact(&mut self) -> Result<(), Diagnostic> {
-        let mut items = Self::items_of(&self.shapes, &self.polys)?;
+        let mut items = Self::items_of(&self.shapes, &self.polys);
         items.retain(|it| match it.kind {
             ItemKind::Shape(s) => self.shape_alive[s as usize],
             _ => true,
