@@ -177,9 +177,11 @@ impl LibSet {
                     "layer list differs from the first library",
                     lib.layers == first.library.layers,
                 ),
+                // A library without sites (the view of a memory macro on a kit whose sites are
+                // in the cell LEF) has no master that names a site.
                 (
                     "site list differs from the first library",
-                    lib.sites == first.library.sites,
+                    lib.sites.is_empty() || lib.sites == first.library.sites,
                 ),
             ] {
                 if !same {
@@ -607,6 +609,19 @@ mod tests {
             matches!(&e, LibSetError::Lists { path, what } if path == &b && what.contains("site"))
         );
         assert_eq!(code(e), "DB0203");
+    }
+
+    #[test]
+    fn a_library_without_sites_joins_a_set_with_sites() {
+        let tmp = dir();
+        let a = write_lib(tmp.path(), "a.sclib", &tiny("a", &["X"], &["met1"]));
+        let mut view = tiny("b", &["Y"], &["met1"]);
+        view.sites.clear();
+        for m in &mut view.masters {
+            m.site = None;
+        }
+        let b = write_lib(tmp.path(), "b.sclib", &view);
+        LibSet::load("tt", &[a, b]).unwrap();
     }
 
     #[test]
