@@ -293,6 +293,12 @@ fn blocking_and_nonblocking_write_to_one_variable_is_eqv0156() {
         let d = err(name);
         assert_eq!(d[0].code(), EQV0156, "{name}: {}", msgs(&d));
         assert!(d[0].message.contains("`q`"), "{}", msgs(&d));
+        // One position: the one the mapping appends, not a second one in the text.
+        assert!(
+            d[0].message.matches(".sv:").count() == 1 && !d[0].message.contains("line "),
+            "{}",
+            d[0].message
+        );
     }
 }
 

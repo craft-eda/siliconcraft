@@ -636,6 +636,12 @@ fn task_output_in_a_clocked_block_is_a_blocking_write() {
 fn a_call_that_inlines_too_many_bodies_is_eqv0183() {
     let d = err("subprog_fib");
     assert_eq!(d[0].code(), EQV0183, "{}", msgs(&d));
+    // One position: the one the mapping appends, not a second one in the text.
+    assert!(
+        d[0].message.matches(".sv:").count() == 1 && !d[0].message.contains("line "),
+        "{}",
+        d[0].message
+    );
 }
 
 #[test]

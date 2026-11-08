@@ -244,6 +244,12 @@ fn a_system_task_that_is_not_ignored_is_eqv0170() {
     let d = map("init_cast").expect_err("refused");
     assert_eq!(*d[0].code(), EQV0170, "{}", d[0].message);
     assert!(d[0].message.contains("$cast"), "{}", d[0].message);
+    // One position: the one the mapping appends, not a second one in the text.
+    assert!(
+        d[0].message.matches(".sv:").count() == 1 && !d[0].message.contains("line "),
+        "{}",
+        d[0].message
+    );
 }
 
 #[test]

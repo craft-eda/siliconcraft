@@ -275,20 +275,19 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         return Err(one(Diagnostic::new(
             EQV0183,
             format!(
-                "the call of `{}` at line {} inlines more than {MAX_INLINED} subroutine bodies",
+                "the call of `{}` inlines more than {MAX_INLINED} subroutine bodies",
                 c.sub.name,
-                call.span.map_or(0, |s| s.line)
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(call))));
     }
     if ctx.calls.len() >= MAX_CALL_DEPTH {
         let recursive = ctx.calls.contains(&c.id);
         return Err(one(Diagnostic::new(
             if recursive { EQV0180 } else { EQV0181 },
             format!(
-                "the call of `{}` at line {} is {} calls deep{}",
+                "the call of `{}` is {} calls deep{}",
                 c.sub.name,
-                call.span.map_or(0, |s| s.line),
                 ctx.calls.len() + 1,
                 if recursive {
                     ": the recursion is not ended by constants"
@@ -296,7 +295,8 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
                     ""
                 }
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(call))));
     }
     let actuals = crate::map::expr::call_args(ast, call)?;
     if actuals.len() != c.formals.len() {

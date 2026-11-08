@@ -93,12 +93,6 @@ fn one(d: Diagnostic) -> Vec<Diagnostic> {
     vec![d]
 }
 
-fn at(n: &Node) -> String {
-    n.span.map_or_else(String::new, |s| {
-        format!(" (line {} column {})", s.line, s.column)
-    })
-}
-
 /// A value that is a driver, a plain expression or an all-z constant, before it is mapped.
 #[derive(Clone, Copy)]
 enum Form<'n> {
@@ -212,11 +206,9 @@ fn form<'n>(ctx: &mut ExprCtx<'n>, e: &'n Node, depth: u32) -> R<Form<'n>> {
             if to.width != from.width || !to.four_state {
                 return Err(one(Diagnostic::new(
                     EQV0134,
-                    format!(
-                        "a z reaches a conversion that changes the width or the type{}",
-                        at(e)
-                    ),
-                )));
+                    "a z reaches a conversion that changes the width or the type".to_owned(),
+                )
+                .with_payload(crate::ast::at_payload(e))));
             }
             Ok(f)
         }
@@ -276,11 +268,9 @@ fn arm(ctx: &mut ExprCtx<'_>, f: Form<'_>, e: &Node) -> R<Arm> {
         }),
         Form::Net(_) => Err(one(Diagnostic::new(
             EQV0134,
-            format!(
-                "a conditional merges a concatenation of drivers with another value{}",
-                at(e)
-            ),
-        ))),
+            "a conditional merges a concatenation of drivers with another value".to_owned(),
+        )
+        .with_payload(crate::ast::at_payload(e)))),
     }
 }
 
@@ -352,8 +342,9 @@ fn merge<'n>(
 fn one_internal(e: &Node) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         crate::codes::EQV0139,
-        format!("a driver form lost its value{}", at(e)),
-    ))
+        "a driver form lost its value".to_owned(),
+    )
+    .with_payload(crate::ast::at_payload(e)))
 }
 
 /// Refuses a net type that is not `wire` or `tri` (the same net, IEEE 1800-2023 6.6, Table 6-1,
@@ -370,11 +361,11 @@ pub fn refuse_net_type(net: &Node, name: &str) -> R<()> {
         return Err(one(Diagnostic::new(
             EQV0134,
             format!(
-                "net `{}`{} has the net type `{name}`; only `wire` and `tri` are mapped",
+                "net `{}` has the net type `{name}`; only `wire` and `tri` are mapped",
                 net.name,
-                at(net)
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(net))));
     }
     Ok(())
 }
@@ -389,12 +380,9 @@ pub fn refuse_strength(n: &Node) -> R<()> {
         if matches!(n.get(key), Some(v) if !matches!(v, Value::Null)) {
             return Err(one(Diagnostic::new(
                 EQV0134,
-                format!(
-                    "`{}`{} has a strength; strengths are not mapped",
-                    n.kind,
-                    at(n)
-                ),
-            )));
+                format!("`{}` has a strength; strengths are not mapped", n.kind),
+            )
+            .with_payload(crate::ast::at_payload(n))));
         }
     }
     Ok(())
@@ -451,11 +439,9 @@ pub fn refuse_assignment_z(ctx: &mut ExprCtx<'_>, assignment: &Node) -> R<()> {
     {
         return Err(one(Diagnostic::new(
             EQV0138,
-            format!(
-                "a procedural assignment{} assigns a value with z bits to a variable",
-                at(assignment)
-            ),
-        )));
+            "a procedural assignment assigns a value with z bits to a variable".to_owned(),
+        )
+        .with_payload(crate::ast::at_payload(assignment))));
     }
     Ok(())
 }

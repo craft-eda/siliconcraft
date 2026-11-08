@@ -261,6 +261,12 @@ fn wand_is_eqv0134() {
     let d = err("tristate_wand");
     assert_eq!(*d[0].code(), EQV0134);
     assert!(d[0].message.contains("`wand`"), "{}", d[0].message);
+    // One position: the one the mapping appends, not a second one in the text.
+    assert!(
+        d[0].message.matches(".sv:").count() == 1 && !d[0].message.contains("line "),
+        "{}",
+        d[0].message
+    );
 }
 
 #[test]

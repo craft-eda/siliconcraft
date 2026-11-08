@@ -275,11 +275,11 @@ fn action_effect(s: &Node) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0173,
         format!(
-            "the action block of an assertion holds `{}`{}, which is not an ignored system task",
+            "the action block of an assertion holds `{}`, which is not an ignored system task",
             s.kind,
-            at(s)
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(s)))
 }
 
 /// The note `EQV0130` if `n` has a delay (`delay` member). The delay node is not read.
@@ -314,8 +314,9 @@ pub fn intra_assignment_timing(ctx: &mut ExprCtx<'_>, a: &Node) -> R<()> {
     } else {
         Err(one(Diagnostic::new(
             EQV0174,
-            format!("an event control inside an assignment{}", at(a)),
-        )))
+            "an event control inside an assignment".to_owned(),
+        )
+        .with_payload(crate::ast::at_payload(a))))
     }
 }
 
@@ -337,16 +338,17 @@ fn check_task(ast: &Ast, e: &Node) -> R<()> {
     if !IGNORED_TASKS.contains(&name.as_str()) {
         return Err(one(Diagnostic::new(
             EQV0170,
-            format!("the system task `{name}`{} is not ignored", at(e)),
-        )));
+            format!("the system task `{name}` is not ignored"),
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     // The arguments are not mapped, so nothing in them may have an effect: an assignment, an
     // increment or decrement, or a call of a user subroutine (a system function is pure here).
     let effect = |n: &Node, why: &str| {
-        one(Diagnostic::new(
-            EQV0171,
-            format!("an argument of `{name}`{} holds {why}", at(n)),
-        ))
+        one(
+            Diagnostic::new(EQV0171, format!("an argument of `{name}` holds {why}"))
+                .with_payload(crate::ast::at_payload(n)),
+        )
     };
     let mut stack: Vec<&Node> = Vec::new();
     // The call node itself holds the arguments; its own `subroutine` is the task.
@@ -441,12 +443,11 @@ pub fn refuse_static_initialiser(ast: &Ast, sub: &Node) -> R<()> {
                     return Err(one(Diagnostic::new(
                         EQV0137,
                         format!(
-                            "the static variable `{}`{} of the subroutine `{}` has an initialiser",
-                            m.name,
-                            at(m),
-                            sub.name
+                            "the static variable `{}` of the subroutine `{}` has an initialiser",
+                            m.name, sub.name
                         ),
-                    )));
+                    )
+                    .with_payload(crate::ast::at_payload(m))));
                 }
                 _ => {}
             }
@@ -515,13 +516,12 @@ fn fill_type(ctx: &mut ExprCtx<'_>, ty: NodeId, lo: u32, bits: &mut [Bit4], dept
                 return Err(one(Diagnostic::new(
                     EQV0101,
                     format!(
-                        "slang construct `{}::{}`{} is not supported by the equivalence RTL \
+                        "slang construct `{}::{}` is not supported by the equivalence RTL \
                          mapping: types nested too deeply",
-                        t.context,
-                        t.kind,
-                        at(t)
+                        t.context, t.kind,
                     ),
-                )));
+                )
+                .with_payload(crate::ast::at_payload(t))));
             }
             let elem = ctx.resolved_type(t, "elementType")?;
             let w = ctx.type_node(elem, 0)?.width;
@@ -553,24 +553,23 @@ fn constant_of(ctx: &mut ExprCtx<'_>, init: &Node, width: u32, holder: &Node) ->
         return Err(one(Diagnostic::new(
             EQV0139,
             format!(
-                "the initial value of `{}`{} has {} bits, its type has {width}",
+                "the initial value of `{}` has {} bits, its type has {width}",
                 holder.name,
-                at(holder),
                 ctx.width(sig)
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(holder))));
     }
     ctx.fold(sig).ok_or_else(|| {
         one(Diagnostic::new(
             EQV0101,
             format!(
-                "slang construct `{}::{}`{} is not supported by the equivalence RTL mapping: \
-                 an initial value that is not a constant",
-                holder.context,
-                holder.kind,
-                at(holder)
+                "slang construct `{}::{}` is not supported by the equivalence RTL mapping: an \
+                 initial value that is not a constant",
+                holder.context, holder.kind,
             ),
-        ))
+        )
+        .with_payload(crate::ast::at_payload(holder)))
     })
 }
 
@@ -588,13 +587,12 @@ fn fill_members(
         return Err(one(Diagnostic::new(
             EQV0101,
             format!(
-                "slang construct `{}::{}`{} is not supported by the equivalence RTL mapping: \
+                "slang construct `{}::{}` is not supported by the equivalence RTL mapping: \
                  structs nested too deeply",
-                st.context,
-                st.kind,
-                at(st)
+                st.context, st.kind,
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(st))));
     }
     let Some(Value::List(items)) = st.get("members") else {
         return Err(one(Diagnostic::new(
@@ -632,8 +630,9 @@ fn fill_members(
         if b > bits.len() {
             return Err(one(Diagnostic::new(
                 EQV0139,
-                format!("the member `{}`{} lies outside its struct", f.name, at(f)),
-            )));
+                format!("the member `{}` lies outside its struct", f.name),
+            )
+            .with_payload(crate::ast::at_payload(f))));
         }
         if let Some(init) = ast.child(f, "initializer").map_err(one)? {
             let v = constant_of(ctx, init, ft.width, f)?;
@@ -677,12 +676,12 @@ pub fn map_variable_init_from(bm: &mut BodyMap<'_>, id: NodeId, var: &Node) -> R
             return Err(one(Diagnostic::new(
                 EQV0139,
                 format!(
-                    "the initial value of `{}`{} has {} bits, its type has {width}",
+                    "the initial value of `{}` has {} bits, its type has {width}",
                     var.name,
-                    at(var),
                     bm.ctx.width(sig)
                 ),
-            )));
+            )
+            .with_payload(crate::ast::at_payload(var))));
         }
         let Some(v) = bm.ctx.fold(sig) else {
             bm.defer_init(id, format!("`{}`{}", var.name, at(var)));

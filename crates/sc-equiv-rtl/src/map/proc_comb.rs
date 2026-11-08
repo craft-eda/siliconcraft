@@ -1239,11 +1239,11 @@ impl Lower<'_, '_> {
                         EQV0156,
                         format!(
                             "the block writes `{}` with both blocking and nonblocking \
-                             assignments (line {})",
+                             assignments",
                             var.name,
-                            n.span.map_or(0, |s| s.line)
                         ),
-                    )));
+                    )
+                    .with_payload(crate::ast::at_payload(n))));
                 }
                 self.blocking.insert(id);
             }
@@ -1826,10 +1826,10 @@ impl Lower<'_, '_> {
                     EQV0156,
                     format!(
                         "the block writes `{name}` with both blocking and nonblocking \
-                         assignments (line {})",
-                        a.span.map_or(0, |s| s.line)
+                         assignments"
                     ),
-                )));
+                )
+                .with_payload(crate::ast::at_payload(a))));
             }
             own.insert(sym);
         }
