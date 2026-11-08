@@ -12,13 +12,14 @@ use sc_db::library::MasterClass;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::Ctx;
 use sc_macro::hier::MacroHierKnobs;
+use sc_macro::re2map::MacroRe2mapKnobs;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{generated, new_ctx, run, standard};
 
 /// A library of sky130 hd and the block `tblk`: 40 by 54.4 um, `SYMMETRY X Y`, its one signal
 /// pin `A` on the bottom edge.
-fn sclib_with_block(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
+pub(crate) fn sclib_with_block(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
     let hd = sc_io::testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -52,9 +53,12 @@ fn sclib_with_block(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
     out
 }
 
-fn ctx_with_knobs() -> Ctx {
+pub(crate) fn ctx_with_knobs() -> Ctx {
     let mut ctx = new_ctx();
-    for d in MacroHierKnobs::defs() {
+    for d in MacroHierKnobs::defs()
+        .into_iter()
+        .chain(MacroRe2mapKnobs::defs())
+    {
         ctx.env.knobs.insert(d.name, d.default);
     }
     ctx
@@ -62,7 +66,7 @@ fn ctx_with_knobs() -> Ctx {
 
 /// The generated design of 1200 cells with `macros` instances of `tblk` (`m0`, `m1`, ...),
 /// each on its own input, after `floorplan.init` at `utilisation` with movable macros.
-fn floorplanned(
+pub(crate) fn floorplanned(
     reg: &sc_app::Registry,
     dir: &std::path::Path,
     macros: usize,
@@ -110,7 +114,7 @@ fn floorplanned(
 }
 
 /// Every block instance: name, corner, orientation, status.
-fn macros_of(ctx: &Ctx) -> Vec<(String, i32, i32, Orient, PlaceStatus)> {
+pub(crate) fn macros_of(ctx: &Ctx) -> Vec<(String, i32, i32, Orient, PlaceStatus)> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.clone().unwrap();
@@ -132,7 +136,7 @@ fn macros_of(ctx: &Ctx) -> Vec<(String, i32, i32, Orient, PlaceStatus)> {
         .collect()
 }
 
-fn place(
+pub(crate) fn place(
     reg: &sc_app::Registry,
     ctx: &mut Ctx,
     p: Value,

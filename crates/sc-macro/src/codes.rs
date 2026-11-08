@@ -17,6 +17,11 @@ pub const BAD_KNOB: Code = Code::error("MAC0006");
 /// The run of the hierarchical placer, in numbers.
 pub const HIER_RUN: Code = Code::note("MAC0007");
 
+/// The run of the prototyping placer, in numbers.
+pub const RE2MAP_RUN: Code = Code::note("MAC0008");
+/// The prototyping placer found no corner place for a macro.
+pub const RE2MAP_NO_PLACE: Code = Code::error("MAC0009");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -53,5 +58,15 @@ pub const CODES: &[CodeInfo] = &[
         code: HIER_RUN,
         summary: "the run of the hierarchical macro placer, in numbers",
         explanation: "The hierarchical macro placer reports the clusters it made, the size thresholds it used, the runs it annealed, the dead space of the run it kept and its cost. Severity: note.",
+    },
+    CodeInfo {
+        code: RE2MAP_RUN,
+        summary: "the run of the prototyping macro placer, in numbers",
+        explanation: "The prototyping macro placer (`re2map`) reports the macro groups and cell clusters it made, the rounds it ran, the iterations of its mixed-size prototypes, the groups it split and the macros it placed in each corner. Severity: note.",
+    },
+    CodeInfo {
+        code: RE2MAP_NO_PLACE,
+        summary: "the prototyping macro placer found no corner place for a macro",
+        explanation: "The prototyping macro placer packs the macros, each with its halo and half the channel on its pin sides, into four corner trees. A macro that no corner tree can take inside the core without meeting a macro of another corner or an obstacle stops the run. The message names the macro, its size with its keep-outs, the core and the macros placed so far, and the levers: a lower utilisation or another aspect ratio in `floorplan.init`, a smaller `channel_um`, or a smaller `halo_um`. Severity: error.",
     },
 ];
