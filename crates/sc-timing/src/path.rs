@@ -790,7 +790,13 @@ impl Timer {
     }
 
     /// Walks back from slot `slot` of endpoint vertex `end` for edge `rf`.
-    pub(crate) fn walk(&self, end: VertexId, slot: usize, el: El, rf: Rf) -> Result<Walk, Diagnostic> {
+    pub(crate) fn walk(
+        &self,
+        end: VertexId,
+        slot: usize,
+        el: El,
+        rf: Rf,
+    ) -> Result<Walk, Diagnostic> {
         self.walked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut hops = Vec::new();

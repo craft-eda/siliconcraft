@@ -35,9 +35,10 @@ impl Timer {
     /// timer, so no sync or edit can run while it lives.
     ///
     /// # Errors
-    /// The errors of [`Timer::update`].
+    /// The errors of [`Timer::update`]; `TIM0001` when a slack does not fit the fixed-point sum.
     pub fn timing_ready(&mut self) -> Result<TimingReady<'_>, Diagnostic> {
         self.ensure()?;
+        self.flush_figures()?;
         debug_assert!(!self.values_pending(), "a timing view with a value pending");
         Ok(TimingReady { t: self })
     }
@@ -48,6 +49,20 @@ impl<'a> TimingReady<'a> {
     #[must_use]
     pub fn timer(&self) -> &'a Timer {
         self.t
+    }
+
+    /// The worst slack and the total negative slack for `el`, as [`Timer::wns_tns`], kept up
+    /// to date by the sync.
+    #[must_use]
+    pub fn wns_tns(&self, el: El) -> (Option<f64>, f64) {
+        self.t.figure_side(el)
+    }
+
+    /// The endpoints with a negative slack for `el`, worst first, ties by endpoint index, as
+    /// [`Timer::violating_endpoints`]; the cost follows their number.
+    #[must_use]
+    pub fn violating_endpoints(&self, el: El) -> Vec<(usize, f64)> {
+        self.t.figure_violating(el)
     }
 
     /// The slack of vertex `v` for `el` by edge, as [`Timer::slack`]: `None` when no edge has
@@ -98,7 +113,9 @@ impl<'a> TimingReady<'a> {
         let Some(c) = self.t.worst(ei, el) else {
             return Ok(None);
         };
-        let walk = self.t.walk(self.t.endpoints()[ei].vertex, c.slot, el, c.rf)?;
+        let walk = self
+            .t
+            .walk(self.t.endpoints()[ei].vertex, c.slot, el, c.rf)?;
         self.t.build_path(ei, &walk, el).map(Some)
     }
 

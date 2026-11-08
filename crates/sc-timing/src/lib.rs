@@ -28,6 +28,7 @@ pub mod cons;
 pub mod constants;
 pub mod delay;
 pub mod drc;
+pub mod figures;
 pub mod graph;
 #[cfg(test)]
 mod ideal_tests;

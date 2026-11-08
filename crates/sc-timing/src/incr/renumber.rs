@@ -153,6 +153,7 @@ impl Timer {
         self.v_fallbacks = rekey(std::mem::take(&mut self.v_fallbacks), new_of);
 
         // The endpoints, sorted by their new vertex, and the tables indexed by endpoint.
+        self.figures.invalidate();
         for e in &mut self.endpoints {
             e.vertex = vid(new_of, e.vertex);
         }

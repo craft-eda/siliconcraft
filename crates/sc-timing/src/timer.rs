@@ -39,7 +39,6 @@ use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::incr::{IncrStats, Pending};
 use crate::knobs::{TimingKnobs, WireKnobs};
 use crate::para::{BufTable, Estimator, Placed, WireCtx};
-use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::delays::ArcDelays;
 use crate::prop::fwd::{VFallbacks, forward};
@@ -158,6 +157,8 @@ pub struct Timer {
     pub(crate) v_fallbacks: BTreeMap<u32, VFallbacks>,
     /// What the readers still have to propagate.
     pub(crate) pending: Pending,
+    /// The worst slack, total negative slack and violating endpoints, kept by the update.
+    pub(crate) figures: crate::figures::Figures,
     /// What the incremental updates did.
     pub(crate) stats: IncrStats,
     /// The knobs the timer was made with, for a rebuild.
@@ -858,6 +859,7 @@ impl Timer {
             v_dropped: Vec::new(),
             v_fallbacks: BTreeMap::new(),
             pending: Pending::default(),
+            figures: crate::figures::Figures::default(),
             stats: IncrStats::default(),
             knobs: knobs.clone(),
             wire_knobs: wire.clone(),
@@ -937,6 +939,7 @@ impl Timer {
     pub(crate) fn update_values(&mut self, job: &Job) -> Result<(), Diagnostic> {
         // Stale until the end: an error on the way leaves the arrays empty.
         self.stale = true;
+        self.figures.invalidate();
         self.full_runs += 1;
         let mut vals = std::mem::take(&mut self.vals);
         // The clock pre-pass: the propagated clocks, before any data arrival reads them.
@@ -1840,28 +1843,6 @@ impl Timer {
             }
         }
         s
-    }
-
-    /// The worst slack and the total negative slack of the constrained endpoints for `el`.
-    /// Endpoints without a capture clock or without a launch are left out of both. The worst
-    /// slack is `None` when no endpoint has a slack. The total is summed in fixed point at
-    /// `TNS_SCALE`, as in the summary.
-    ///
-    /// # Errors
-    /// As [`Timer::slack`].
-    pub fn wns_tns(&mut self, sc: Scenario, el: El) -> Result<(Option<f64>, f64), Diagnostic> {
-        check_scenario(sc)?;
-        self.ensure()?;
-        let mut acc = Acc::new(TNS_SCALE);
-        for (i, e) in self.endpoints.iter().enumerate() {
-            if !self.constrained[i] {
-                continue;
-            }
-            if let Some(s) = self.slack_of(e.vertex, el) {
-                acc.add(s[0].min(s[1]) + 0.0)?;
-            }
-        }
-        Ok(((acc.wns.is_finite()).then_some(acc.wns), acc.tns_ps()))
     }
 }
 

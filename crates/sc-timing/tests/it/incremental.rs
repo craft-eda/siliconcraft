@@ -531,6 +531,28 @@ fn reports(t: &mut Timer, bits: &mut Vec<u64>) -> String {
         let (w, tns) = t.wns_tns(SC, el).unwrap();
         bits.push(w.map_or(u64::MAX, f64::to_bits));
         bits.push(tns.to_bits());
+        // The figures the sync keeps are those of a full read of every endpoint.
+        let full = t.wns_tns_full(SC, el).unwrap();
+        assert_eq!(
+            (w.map(f64::to_bits), tns.to_bits()),
+            (full.0.map(f64::to_bits), full.1.to_bits()),
+            "kept WNS and TNS differ from a full read"
+        );
+        let kept = t.violating_endpoints(SC, el).unwrap();
+        let full = t.violating_endpoints_full(SC, el).unwrap();
+        assert!(
+            kept.len() == full.len()
+                && kept
+                    .iter()
+                    .zip(&full)
+                    .all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits()),
+            "kept violating endpoints differ from a full read"
+        );
+        bits.push(kept.len() as u64);
+        bits.extend(kept.iter().map(|k| k.1.to_bits()));
+        for k in &kept {
+            let _ = writeln!(text, "violating {}", t.name(t.endpoints()[k.0].vertex));
+        }
         let f = PathFilter {
             clock: None,
             endpoint: None,
@@ -865,15 +887,15 @@ fn view_dump(t: &mut Timer) -> (Vec<u64>, String) {
         }
         let slacks = v.endpoint_slacks(el);
         bits.extend(slacks.iter().flat_map(|&(i, s)| [i as u64, s.to_bits()]));
+        let (w, tns) = v.wns_tns(el);
+        bits.extend([w.map_or(u64::MAX, f64::to_bits), tns.to_bits()]);
+        bits.extend(v.violating_endpoints(el).iter().map(|k| k.1.to_bits()));
         let eis: Vec<usize> = slacks.iter().map(|s| s.0).collect();
         let walked = v.walks();
         let found = v.worst_paths(&eis, el).unwrap();
         // One walk per path asked for, and none for the slacks.
         assert_eq!(v.walks() - walked, eis.len() as u64);
-        let paths: Vec<_> = found
-            .into_iter()
-            .map(|p| p.expect("an endpoint with a slack has a path"))
-            .collect();
+        let paths: Vec<_> = found.into_iter().map(|p| p.unwrap()).collect();
         text += &sc_timing::report::text::paths_text(&paths, &opts);
     }
     (bits, text)
@@ -892,13 +914,24 @@ fn lazy_dump(t: &mut Timer) -> (Vec<u64>, String) {
     let mut text = String::new();
     for el in El::ALL {
         for x in 0..t.graph().vertices() {
-            match t.slack(VertexId(u32::try_from(x).unwrap()), SC, el).unwrap() {
+            match t
+                .slack(VertexId(u32::try_from(x).unwrap()), SC, el)
+                .unwrap()
+            {
                 Some(s) => bits.extend(s.iter().map(|y| y.to_bits())),
                 None => bits.push(u64::MAX),
             }
         }
         let slacks = t.endpoint_slacks(SC, el).unwrap();
         bits.extend(slacks.iter().flat_map(|&(i, s)| [i as u64, s.to_bits()]));
+        let (w, tns) = t.wns_tns_full(SC, el).unwrap();
+        bits.extend([w.map_or(u64::MAX, f64::to_bits), tns.to_bits()]);
+        bits.extend(
+            t.violating_endpoints_full(SC, el)
+                .unwrap()
+                .iter()
+                .map(|k| k.1.to_bits()),
+        );
         let mut paths = Vec::new();
         for &(i, _) in &slacks {
             let f = PathFilter {
@@ -945,7 +978,244 @@ fn the_read_view_equals_the_lazy_readers_at_any_thread_count() {
     };
     let one = run(1);
     for threads in [8, 16] {
-        assert!(run(threads) == one, "{threads} threads differ from 1 thread");
+        assert!(
+            run(threads) == one,
+            "{threads} threads differ from 1 thread"
+        );
+    }
+}
+
+/// A tight output delay, so that setup endpoints violate.
+fn tighten(d: &mut Design, delay: u32) {
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\nset_output_delay {delay} -clock clk [get_ports out*]\n"
+    );
+    let mut t = d.db.begin();
+    t.add_constraints("tight.sdc", common::sdc(&sdc, "tight.sdc"))
+        .unwrap();
+    let _ = t.commit("tighten");
+}
+
+/// After every edit of a fixed seed, with a lazy query between some of them, the figures the
+/// sync keeps (worst slack, total negative slack, violating endpoints, setup and hold) equal
+/// the full read of the same timer, bit for bit; and the work to keep them is the endpoints the
+/// update wrote, a small part of the endpoints of the design.
+#[test]
+fn the_kept_figures_equal_a_full_read_and_cost_the_edit() {
+    let k = knobs("correlate");
+    let run = |cells: usize| -> (u64, u64, u64) {
+        let mut d = design(cells, 20_261_109, libs());
+        tighten(&mut d, 1_900);
+        let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+        let check = |t: &mut Timer, what: &str| {
+            for el in El::ALL {
+                let a = t.wns_tns(SC, el).unwrap();
+                let b = t.wns_tns_full(SC, el).unwrap();
+                assert_eq!(
+                    (a.0.map(f64::to_bits), a.1.to_bits()),
+                    (b.0.map(f64::to_bits), b.1.to_bits()),
+                    "{what} {el:?}"
+                );
+                let (a, b) = (
+                    t.violating_endpoints(SC, el).unwrap(),
+                    t.violating_endpoints_full(SC, el).unwrap(),
+                );
+                assert!(
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(&b)
+                            .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits()),
+                    "{what}: violating endpoints"
+                );
+            }
+        };
+        check(&mut t, "first build");
+        let ends = t.endpoints().len() as u64;
+        assert_eq!(
+            t.incr_stats().figures,
+            ends,
+            "the first read builds the figures"
+        );
+        assert!(
+            !t.violating_endpoints(SC, El::Late).unwrap().is_empty(),
+            "the design has violators"
+        );
+        let (mut worst, mut total) = (0, 0);
+        for (i, e) in local_edits(77, 40).into_iter().enumerate() {
+            apply(&mut d, e);
+            let before = t.incr_stats();
+            t.sync_db(&d.db, &Job::new(None)).unwrap();
+            if i % 3 == 0 {
+                lazy_query(&mut t, e.a ^ e.b);
+            }
+            check(&mut t, &format!("after edit {i} ({e:?})"));
+            let after = t.incr_stats();
+            let read = after.figures - before.figures;
+            // The endpoints read again are among the vertices the update computed.
+            let work = (after.forward - before.forward) + (after.backward - before.backward);
+            assert!(
+                read <= work,
+                "edit {i}: {read} endpoints read, {work} vertices computed"
+            );
+            worst = worst.max(read);
+            total += read;
+        }
+        assert_eq!(t.incr_stats().rebuilds, 0);
+        // A constraint change builds the timer again, and the figures with it.
+        tighten(&mut d, 1_500);
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
+        check(&mut t, "after the constraint change");
+        assert_eq!(t.incr_stats().rebuilds, 1);
+        (ends, worst, total)
+    };
+    let (small_ends, small_worst, small_total) = run(2_000);
+    let (ends, worst, total) = run(20_000);
+    eprintln!(
+        "endpoints {small_ends} -> {ends}: endpoints read over 40 edits {small_total} -> {total}, \
+         worst edit {small_worst} -> {worst}"
+    );
+    // A full read would take every endpoint at each of the 40 edits.
+    assert!(total * 50 < ends * 40, "total {total} of 40 x {ends}");
+}
+
+/// `n` independent copies of `in -> inv -> buf -> flop -> out` on one clock, with the output
+/// delay tight enough that every copy violates setup. Returns the database and the buffers.
+fn copies(n: usize) -> (Db, Vec<InstId>) {
+    let libs = libs();
+    let cell = |c: &str| MasterRef::LibCell(libs.cell(c).unwrap());
+    let (inv, buf, dff) = (
+        cell("sky130_fd_sc_hd__inv_1"),
+        cell("sky130_fd_sc_hd__buf_1"),
+        cell("sky130_fd_sc_hd__dfxtp_1"),
+    );
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs.clone()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let clk = t.add_net("n_clk", top).unwrap();
+    let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+    t.connect_port(p, Some(clk)).unwrap();
+    let mut bufs = Vec::new();
+    for i in 0..n {
+        let nets: Vec<_> = ["i", "a", "b", "o"]
+            .iter()
+            .map(|x| t.add_net(&format!("{x}{i}"), top).unwrap())
+            .collect();
+        for (name, dir, k) in [("in", PortDir::Input, 0), ("out", PortDir::Output, 3)] {
+            let p = t.add_port(top, &format!("{name}{i}"), None, dir).unwrap();
+            t.connect_port(p, Some(nets[k])).unwrap();
+        }
+        for (name, master, pins) in [
+            ("g1", inv, vec![("A", nets[0]), ("Y", nets[1])]),
+            ("g2", buf, vec![("A", nets[1]), ("X", nets[2])]),
+            ("f", dff, vec![("CLK", clk), ("D", nets[2]), ("Q", nets[3])]),
+        ] {
+            let inst = t.add_inst(&format!("{name}_{i}"), top, master).unwrap();
+            for (pin, net) in pins {
+                let pin = t.add_pin(inst, pin).unwrap();
+                t.connect(pin, Some(net)).unwrap();
+            }
+            t.place(inst, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
+                .unwrap();
+            if name == "g2" {
+                bufs.push(inst);
+            }
+        }
+    }
+    t.add_constraints("t.sdc", common::sdc(SDC, "t.sdc"))
+        .unwrap();
+    let _ = t.commit("copies");
+    let sdc =
+        "set_units -time ps -capacitance fF\nset_output_delay 1990 -clock clk [get_ports out*]\n";
+    let mut t = db.begin();
+    t.add_constraints("tight.sdc", common::sdc(sdc, "tight.sdc"))
+        .unwrap();
+    let _ = t.commit("tight");
+    (db, bufs)
+}
+
+/// Resizing one gate of one copy reads the same endpoints again whatever the size of the design:
+/// the work of the kept figures follows the edit, not the endpoints.
+#[test]
+fn the_figures_cost_the_same_edit_on_a_ten_times_larger_design() {
+    // No wire model: the ports of the copies have no location.
+    let k = TimingKnobs {
+        wire: "none".to_owned(),
+        ..knobs("correlate")
+    };
+    let run = |n: usize| -> (u64, u64, u64) {
+        let (mut db, bufs) = copies(n);
+        let (mut t, _) = crate::from_db(&db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+        let (w0, _) = t.wns_tns(SC, El::Late).unwrap();
+        assert!(w0.unwrap() < 0.0);
+        assert_eq!(t.violating_endpoints(SC, El::Late).unwrap().len(), n);
+        let libs = libs();
+        let snap = db.snapshot();
+        let MasterRef::LibCell(c) = *snap.design.insts.master.get(bufs[n / 2].raw()) else {
+            unreachable!()
+        };
+        let big = same_family(&libs, c).into_iter().max().unwrap();
+        let mut x = db.begin();
+        x.set_master(bufs[n / 2], MasterRef::LibCell(big)).unwrap();
+        let _ = x.commit("resize");
+        t.sync_db(&db, &Job::new(None)).unwrap();
+        let before = t.incr_stats();
+        let kept = t.wns_tns(SC, El::Late).unwrap();
+        let full = t.wns_tns_full(SC, El::Late).unwrap();
+        assert_eq!(kept.0.map(f64::to_bits), full.0.map(f64::to_bits));
+        assert_eq!(kept.1.to_bits(), full.1.to_bits());
+        let a = t.incr_stats();
+        (
+            t.endpoints().len() as u64,
+            a.figures - before.figures,
+            (a.forward - before.forward) + (a.backward - before.backward),
+        )
+    };
+    let (e1, f1, w1) = run(100);
+    let (e2, f2, w2) = run(1_000);
+    eprintln!("endpoints {e1} -> {e2}: figures read {f1} -> {f2}, vertices computed {w1} -> {w2}");
+    assert!(e2 >= 10 * e1);
+    assert!(f1 >= 1 && f1 == f2, "{f1} vs {f2}");
+}
+
+/// The kept figures after random edits of every kind (resizes, moves, connections, I/O pin and
+/// constraint edits), with latches and with clock constructs, equal a full read of the same
+/// timer (`reports` compares them at every check of the property tests too).
+#[test]
+fn the_kept_figures_equal_a_full_read_over_every_kind_of_edit() {
+    for extra in [Extra::None, Extra::Latches, Extra::Clocks] {
+        let k = knobs("estimate");
+        let mut d = design_with(1_000, 20_261_110, libs(), extra);
+        tighten(&mut d, 1_900);
+        let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+        for (i, e) in edits(78, 30).into_iter().enumerate() {
+            apply(&mut d, e);
+            t.sync_db(&d.db, &Job::new(None)).unwrap();
+            if i % 2 == 0 {
+                lazy_query(&mut t, e.a ^ e.b);
+            }
+            for el in El::ALL {
+                let a = t.wns_tns(SC, el).unwrap();
+                let b = t.wns_tns_full(SC, el).unwrap();
+                assert_eq!(
+                    (a.0.map(f64::to_bits), a.1.to_bits()),
+                    (b.0.map(f64::to_bits), b.1.to_bits()),
+                    "{extra:?} after edit {i} ({e:?})"
+                );
+                let (a, b) = (
+                    t.violating_endpoints(SC, el).unwrap(),
+                    t.violating_endpoints_full(SC, el).unwrap(),
+                );
+                assert!(
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(&b)
+                            .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits()),
+                    "{extra:?} after edit {i} ({e:?}): violating endpoints"
+                );
+            }
+        }
     }
 }
 

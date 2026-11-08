@@ -166,6 +166,9 @@ pub struct IncrStats {
     pub forward: u64,
     /// Endpoints whose check was computed.
     pub endpoints: u64,
+    /// Endpoints whose slack was read again for the worst and total negative slack and the
+    /// violating endpoints (`Timer::wns_tns`); a build of those figures counts every endpoint.
+    pub figures: u64,
     /// Vertices the backward propagation computed.
     pub backward: u64,
     /// Computed vertices whose values were the old ones bit for bit, so their neighbours were
@@ -880,6 +883,7 @@ impl Timer {
         }
         if self.ep_of[vi] != NONE {
             self.pending.ends.insert(self.ep_of[vi]);
+            self.mark_end(self.ep_of[vi]);
         }
     }
 
@@ -1007,6 +1011,10 @@ impl Timer {
                 if !changed {
                     self.stats.stopped += 1;
                     continue;
+                }
+                // The slack of an endpoint reads its required times as well as its arrivals.
+                if self.ep_of[vi] != NONE {
+                    self.mark_end(self.ep_of[vi]);
                 }
                 let starts: Vec<u32> = self
                     .graph
