@@ -189,6 +189,14 @@ const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 
 /// them, without the pins. With it, the first placement ends after its macro legalisation and
 /// the second placement moves the macros again with the pins (measured on the pin assignment
 /// design page).
+/// The step knob of both global placements (`global_first` and `global`, with and without
+/// macros): a target density of 0.7 instead of the knob default 1.0. At 1.0 the large designs
+/// measured worse: the repair adds buffers with nowhere to go (ibex.full: a mean legalisation
+/// move of 75.6 um), the clock tree buffers land a median 166 um from their planned points on
+/// cva6 (8 um at 0.7), and the detailed router of the reference flow could not route our ibex
+/// sky130 placement. The reference flow uses 0.60 on these designs. A sweep may refine the value.
+const PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.target_density", 0.7)];
+
 const FIRST_PLACEMENT_MACRO_KNOBS: [(&str, f64); 1] = [("place.global.cgp_overflow_stop", 0.5)];
 
 /// The start of the second global placement (`global`): the cells as the first one left them,
@@ -1155,14 +1163,21 @@ fn back_steps_timed(
                 one += &knobs.replacen("knobs = { ", &format!("knobs = {{ {extra}"), 1);
             }
         }
-        if path == "global_first" {
-            let macro_knobs: &[(&str, f64)] = if fp.macro_flow() == MacroFlow::Mixed {
-                &FIRST_PLACEMENT_MACRO_KNOBS
+        if path == "global_first" || path == "global" {
+            let first: &[(&str, f64)] = if path == "global_first" {
+                &FIRST_PLACEMENT_KNOBS
             } else {
                 &[]
             };
-            let knobs: serde_json::Map<String, serde_json::Value> = FIRST_PLACEMENT_KNOBS
+            let macro_knobs: &[(&str, f64)] =
+                if path == "global_first" && fp.macro_flow() == MacroFlow::Mixed {
+                    &FIRST_PLACEMENT_MACRO_KNOBS
+                } else {
+                    &[]
+                };
+            let knobs: serde_json::Map<String, serde_json::Value> = PLACEMENT_KNOBS
                 .iter()
+                .chain(first)
                 .chain(macro_knobs)
                 .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
                 .collect();
@@ -2451,6 +2466,13 @@ mod tests {
         // The step table reaches the first placement only; the second keeps the knob default.
         assert_eq!(stop("global_first"), Some(KnobValue::Float(0.5)));
         assert_eq!(stop("global"), Some(KnobValue::Float(0.1)));
+        let density = |p: &str| {
+            res.for_step(&reg, &flow, at(p))
+                .get("place.global.target_density")
+                .cloned()
+        };
+        assert_eq!(density("global_first"), Some(KnobValue::Float(0.7)));
+        assert_eq!(density("global"), Some(KnobValue::Float(0.7)));
         let steps = flow_steps(None, None);
         let init = |p: &str| {
             steps
@@ -2876,6 +2898,9 @@ mod tests {
         assert_eq!(knob("global_first", cgp), Some(KnobValue::Float(0.5)));
         assert_eq!(knob("global", mgp), Some(KnobValue::Float(0.1)));
         assert_eq!(knob("global", cgp), Some(KnobValue::Float(0.07)));
+        let density = "place.global.target_density";
+        assert_eq!(knob("global_first", density), Some(KnobValue::Float(0.7)));
+        assert_eq!(knob("global", density), Some(KnobValue::Float(0.7)));
         assert!(step("global").contains(r#"init = "current""#), "{text}");
         assert!(step("legalize").contains(r#"scope = "all""#), "{text}");
         assert!(step("legalize_halo").contains(r#"scope = "all""#), "{text}");
