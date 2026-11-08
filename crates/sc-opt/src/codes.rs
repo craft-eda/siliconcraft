@@ -86,6 +86,8 @@ pub const NO_INSERTED: Code = Code::note("OPT0041");
 pub const TOPOLOGY_UNUSED: Code = Code::note("OPT0042");
 /// The recovery of `opt.repair_design` could not undo a try.
 pub const RECOVER_UNDO: Code = Code::error("OPT0043");
+/// How far the cells `opt.repair_design` inserted or resized moved to free sites.
+pub const CHANGED_MOVES: Code = Code::note("OPT0044");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -313,6 +315,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The recovery of `opt.repair_design` takes inserted buffers out on trial and undoes the edit when a design rule or the slack gets worse; the undo of the database failed. The message gives the reason. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
+        code: CHANGED_MOVES,
+        summary: "moves of the changed cells to free sites",
+        explanation: "With `legalize_changed`, `opt.repair_design` puts the buffers it inserted and the cells it resized on the nearest free sites, and every other cell stays where it is. The message gives how many of them moved, the median and the largest move and the cell that moved farthest. Severity: note.",
+    },
+    CodeInfo {
         code: TOPOLOGY_UNUSED,
         summary: "opt.buffer.topology not used",
         explanation: "`opt.repair_design` works on the committed placement and does not read `opt.buffer.topology`; the knob was set to another value than its default. Severity: note.",
@@ -359,6 +366,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 43);
+        assert_eq!(CODES.len(), 44);
     }
 }

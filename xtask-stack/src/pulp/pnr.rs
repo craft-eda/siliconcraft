@@ -108,12 +108,14 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
 /// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
-/// new buffers, detailed placement shortens the wires, the rules are repaired again on that
+/// new buffers, detailed placement shortens the wires, and the rules are repaired again on that
 /// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
-/// stages again, and detailed placement does not see the rules) and legalisation of the illegal
-/// cells places the buffers of that repair (`legalize_new`; measured on the detailed placement
-/// design page). The clock tree moves cells again, so the last repair comes after it
-/// ([`LAST_REPAIR_STEPS`]).
+/// stages again, and detailed placement does not see the rules), which puts the cells it inserted
+/// or resized on free sites and moves no other cell (`legalize_changed`; measured on the sizing
+/// and buffering design page). `legalize_new` (`scope = illegal`) gives the fact `legal` that
+/// `cts.build` requires: the contract of `opt.repair_design` is static and invalidates it, and
+/// on the placement `repair_legal` leaves it places nothing. The clock tree adds buffers, so the
+/// last repair comes after it ([`LAST_REPAIR_STEPS`]).
 const PLACE_STEPS: [(&str, &str); 12] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
@@ -131,20 +133,15 @@ const PLACE_STEPS: [(&str, &str); 12] = [
 
 /// The last repair: after every step that moves cells (detailed placement and the clock tree),
 /// so that what the design-rule check reads is what the repair left. `opt.repair_design` does not
-/// touch the nets of the clock network, and `place.legalize` with `scope = illegal` keeps the
-/// clock tree record: the legal cells stay where they are and the new buffers find a place among
-/// them. Each round repairs what the legalisation before it moved, and adds less: four rounds
-/// close `ibex.full`, where the third still leaves a net (measured on the sizing and buffering
-/// design page). A round with nothing to do costs one check.
-const LAST_REPAIR_STEPS: [(&str, &str); 8] = [
+/// touch the nets of the clock network, and with `legalize_changed` only the cells it inserted or
+/// resized move, onto free sites; the clock tree and every other cell stay. Each round repairs
+/// what those moves broke, and adds less (measured on the sizing and buffering design page). A
+/// round with nothing to do costs one check.
+const LAST_REPAIR_STEPS: [(&str, &str); 4] = [
     ("repair_last", "opt.repair_design"),
-    ("legalize_last", "place.legalize"),
     ("repair_again", "opt.repair_design"),
-    ("legalize_again", "place.legalize"),
     ("repair_third", "opt.repair_design"),
-    ("legalize_third", "place.legalize"),
     ("repair_fourth", "opt.repair_design"),
-    ("legalize_fourth", "place.legalize"),
 ];
 
 /// The repairs of [`LAST_REPAIR_STEPS`].
@@ -360,14 +357,13 @@ pub(crate) fn steps_with(
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 17] = [
+const OUTPUT_STEPS: [&str; 16] = [
     "drc_before",
     "buffer",
     "drc_after",
     "global",
     "repair",
     "repair_legal",
-    "legalize_new",
     "detailed",
     "repair_last",
     "repair_again",
@@ -764,8 +760,8 @@ pub(crate) struct Row {
     /// The half-perimeter wirelength of `place.detailed`, in database units: before the second
     /// repair, over every net with the clock nets still untreed.
     pub hpwl_dbu: Option<f64>,
-    /// The half-perimeter wirelength of `legalize_new`, in database units: after the second
-    /// repair, before the clock tree. Only when that step finished.
+    /// The half-perimeter wirelength after `repair_legal` placed its cells, in database units:
+    /// after the second repair, before the clock tree. Only when that step finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hpwl_after_repair_dbu: Option<f64>,
     /// The density overflow of `place.global`.
@@ -1100,18 +1096,10 @@ fn back_steps_timed(
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
-            "place.legalize"
-                if matches!(
-                    path,
-                    "legalize_new"
-                        | "legalize_last"
-                        | "legalize_again"
-                        | "legalize_third"
-                        | "legalize_fourth"
-                ) =>
-            {
-                serde_json::json!({"scope": "illegal"})
+            "opt.repair_design" if path != "repair" => {
+                serde_json::json!({"legalize_changed": true})
             }
+            "place.legalize" if path == "legalize_new" => serde_json::json!({"scope": "illegal"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "timing.drc" => serde_json::json!({"nets": "all"}),
             "floorplan.place_macro" => serde_json::json!({
@@ -1428,7 +1416,7 @@ struct ThreadOutcome {
     failure: Option<Failure>,
     cells: Option<u64>,
     hpwl_dbu: Option<f64>,
-    /// The wirelength of `legalize_new`, after the second repair.
+    /// The wirelength after `repair_legal`, after the second repair.
     hpwl_after_repair_dbu: Option<f64>,
     overflow: Option<f64>,
     /// The wirelength of `place_check`, after the clock tree.
@@ -1464,15 +1452,18 @@ fn read_output(step: &str, status: Status, log: &str) -> (Option<f64>, Option<f6
     }
 }
 
-/// The wirelength of `legalize_new`, the last step before the clock tree that moves cells, from
-/// its `--print-output` JSON. `None` for any other step and when the step did not finish.
+/// The wirelength after `repair_legal` placed the cells it changed, the last step before the
+/// clock tree that moves cells, from its `--print-output` JSON (`legalized`). `None` for any
+/// other step and when the step did not finish.
 fn read_after_repair(step: &str, status: Status, log: &str) -> Option<f64> {
-    if status != Status::Ok || step != "legalize_new" {
+    if status != Status::Ok || step != "repair_legal" {
         return None;
     }
     let json = timing::first_json(log).ok()?;
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v.get("hpwl_dbu").and_then(serde_json::Value::as_f64)
+    v.get("legalized")?
+        .get("hpwl_dbu")
+        .and_then(serde_json::Value::as_f64)
 }
 
 /// The summary of a step's `--print-output` JSON for the row: of `repair` the buffers, the trees taken out, the recovery and the violations before and
@@ -2309,6 +2300,50 @@ mod tests {
         t["step"].as_array().unwrap().clone()
     }
 
+    /// The flow after the front steps holds the contracts of its commands: every fact a step
+    /// requires is there when it runs (`APP0701` at the start of `sc run` otherwise), with and
+    /// without the clock tree and routing steps.
+    #[test]
+    fn every_step_of_the_flow_has_the_facts_it_requires() {
+        use sc_api::fact::{Fact, FactSet};
+        let reg =
+            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let cts = cts_data();
+        let grid = RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met5".into(),
+        };
+        for (c, r) in [(None, None), (Some(&cts), Some(&grid))] {
+            let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), c, r).unwrap();
+            let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+            // What `lib.load`, `rtl.read` and `synth.elaborate` give.
+            let mut facts = FactSet::new();
+            for f in [Fact::Library, Fact::Rtl, Fact::Word] {
+                facts.insert(f);
+            }
+            for step in &flow.steps {
+                facts = sc_app::contract::apply(&reg, step, facts).unwrap_or_else(|d| {
+                    panic!(
+                        "{}: {}: {}",
+                        step.path.as_str(),
+                        d.code().as_str(),
+                        d.message
+                    )
+                });
+            }
+        }
+    }
+
     #[test]
     fn the_first_placement_stops_early_and_the_second_goes_on_from_it() {
         let text = back_steps(
@@ -2366,7 +2401,7 @@ mod tests {
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("repair_last"), at("cts") + 1);
-        assert_eq!(at("cts_report"), at("legalize_fourth") + 1);
+        assert_eq!(at("cts_report"), at("repair_fourth") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
         assert_eq!(at("def"), at("drc") + 1);
@@ -2953,13 +2988,9 @@ mod tests {
                 "cts_check",
                 "cts",
                 "repair_last",
-                "legalize_last",
                 "repair_again",
-                "legalize_again",
                 "repair_third",
-                "legalize_third",
                 "repair_fourth",
-                "legalize_fourth",
                 "cts_report",
                 "place_check",
                 "drc",
@@ -3272,10 +3303,27 @@ mod tests {
         ] {
             assert_eq!(recover(p), Some(false), "{p}");
         }
+        // The repairs on a legal placement put only the cells they changed on free sites.
+        let changed = |p: &str| {
+            flow0["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()["params"]
+                .get("legalize_changed")
+                .and_then(toml::Value::as_bool)
+        };
+        assert_eq!(changed("repair"), None);
         assert_eq!(legal("legalize_new").as_deref(), Some("illegal"));
-        assert_eq!(legal("legalize_last").as_deref(), Some("illegal"));
-        for p in ["legalize_again", "legalize_third", "legalize_fourth"] {
-            assert_eq!(legal(p).as_deref(), Some("illegal"), "{p}");
+        for p in [
+            "repair_legal",
+            "repair_last",
+            "repair_again",
+            "repair_third",
+            "repair_fourth",
+        ] {
+            assert_eq!(changed(p), Some(true), "{p}");
         }
         let flow: toml::Value = toml::from_str(&text).unwrap();
         let drc = flow["step"]
@@ -3638,19 +3686,20 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_after_the_repair_is_read_from_the_last_legalisation_only() {
-        let log = "note: x\n{\n\"cells\": 3,\n\"hpwl_dbu\": 461534040.0\n}\n";
+    fn the_wire_after_the_repair_is_read_from_the_repair_on_the_legal_placement_only() {
+        let log = "note: x\n{\n\"buffers\": 3,\n\"legalized\": {\"cells\": 3, \
+                   \"hpwl_dbu\": 461534040.0}\n}\n";
         assert_eq!(
-            read_after_repair("legalize_new", Status::Ok, log),
+            read_after_repair("repair_legal", Status::Ok, log),
             Some(461_534_040.0)
         );
         // The step prints its output, or the log has nothing to read.
-        assert!(OUTPUT_STEPS.contains(&"legalize_new"));
-        assert_eq!(read_after_repair("legalize", Status::Ok, log), None);
-        assert_eq!(read_after_repair("detailed", Status::Ok, log), None);
-        assert_eq!(read_after_repair("legalize_new", Status::Error, log), None);
+        assert!(OUTPUT_STEPS.contains(&"repair_legal"));
+        assert_eq!(read_after_repair("repair", Status::Ok, log), None);
+        assert_eq!(read_after_repair("repair_last", Status::Ok, log), None);
+        assert_eq!(read_after_repair("repair_legal", Status::Error, log), None);
         assert_eq!(
-            read_after_repair("legalize_new", Status::Ok, "no json"),
+            read_after_repair("repair_legal", Status::Ok, "{\"legalized\": null}"),
             None
         );
     }

@@ -34,6 +34,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers, knobs as timer_knobs};
+use super::place_changed::{ChangedPlaced, place_changed};
 use super::recover::{RecoverIn, RecoveryOut, recover};
 use super::remove::{RemovalOut, inserted, remove_trees};
 use super::repair::{
@@ -122,6 +123,9 @@ pub struct BufferOut {
     pub removal: Option<RemovalOut>,
     /// The inserted buffers taken out after the repair (`opt.repair_design` only).
     pub recovery: Option<RecoveryOut>,
+    /// The placement of the changed cells on free sites (`opt.repair_design` with
+    /// `legalize_changed` only).
+    pub legalized: Option<ChangedPlaced>,
 }
 
 struct BufferCmd;
@@ -227,11 +231,16 @@ params = {}
     }
 }
 
-/// The parameters of `opt.repair_design`: none. The knobs `opt`, `opt.buffer` and `timing`
-/// steer it.
+/// The parameters of `opt.repair_design`. The knobs `opt`, `opt.buffer` and `timing` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RepairDesignParams {}
+pub struct RepairDesignParams {
+    /// Put the buffers the command inserted and the cells it resized on the nearest free sites
+    /// at the end, and move no other cell (for a legal placement; note `OPT0044`). Not given or
+    /// false: new buffers stay where the trees put them, for a later `place.legalize`.
+    #[serde(default)]
+    pub legalize_changed: bool,
+}
 
 struct RepairDesignCmd;
 
@@ -260,6 +269,7 @@ impl Command<Ctx> for RepairDesignCmd {
             "The design-rule repair of `opt.buffer` on the committed placement, as a flow runs it after global placement (remove buffers, place, repair, legalise). It needs a placed, uniquified design and constraints; the timer uses the Steiner wire model of `timing.wire = steiner` with the delay mode and wire RC of the knobs.\n\n\
             First the trees of buffers that an earlier design-rule step inserted (marked `Repair` in the database) are taken out where a net the tree drives violates a design rule (`OPT0039` for a tree that cannot be taken out, `OPT0040` for the independent check of the edit); a tree that meets the rules stays, so a second run on its own output finds nothing to take out when the first left no violation on such a net. Then the nets at `timing.hfn.threshold` terminals get trees and the violations left are repaired in rounds, as in `opt.buffer`: each new buffer is committed `Placed` at the place the tree gave it, which the legaliser makes legal afterwards.\n\n\
             Then the inserted buffers that are no longer needed are taken out again (recovery). A buffer is a candidate when the driver above it, given the buffer's loads, still meets its capacitance, transition and fanout limits by the stage estimate. Candidates are taken in passes: each pass takes, in instance order, those whose input net no other candidate of the pass drives, takes them out in one transaction and keeps the edit when for each of them no class of the net of the driver above, or of a net that a cell of the loads of that net or of the buffer drives, is above its limit by more than before (the late slews, the load and the fanout load by the timer), and the worst late slack at that driver is not below the lesser of its value before and zero; otherwise the edit is undone and tried again without the buffers that got worse, until an edit is kept or none is left. The candidates a wave leaves out (a buffer behind another candidate) are the next wave when it takes nothing out. The passes stop when one takes nothing out, so a second run takes nothing out either (`OPT0043` if an undo fails). A candidate whose driver is a port is not tried.\n\n\
+            With `legalize_changed` the buffers the command inserted and the cells it resized then go to the nearest free sites by Abacus in the scope of named cells, in one transaction: every other cell stays where it is and is an obstacle, so the other cells must already be legal; the cells it places are checked (`PLC0604`). The note `OPT0044` gives the moves; the output `legalized` the count, the moves and the wirelength after it. The design rules in the output are those before this placement.\n\n\
             `opt.buffer.topology` is not read (`OPT0042` when it is set). A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
@@ -304,12 +314,13 @@ params = {}
             "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0014", "OPT0016",
             "OPT0017", "OPT0018", "OPT0020", "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028",
             "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0039", "OPT0040",
-            "OPT0042", "OPT0043", "TIM0419", "KRN0002", "KRN0003",
+            "OPT0042", "OPT0043", "OPT0044", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "TIM0419",
+            "KRN0002", "KRN0003",
         ])
         .with_phases(&["build", "verify", "commit", "repair", "recover"])
         .with_optional_phases(&[
             "timing", "classify", "trees", "rules", "propose", "resolve", "edit", "candidates", "tries",
-            "sync", "watch", "slack", "undo",
+            "sync", "watch", "slack", "undo", "legalize",
         ])
         .with_progress(&[("trees", "nets"), ("repair", "rounds"), ("recover", "passes")])
         .with_cancellable(true)
@@ -321,8 +332,19 @@ params = {}
         )
     }
 
-    fn run(&self, ctx: &mut Ctx, _: RepairDesignParams) -> Result<BufferOut, Diagnostic> {
-        run(ctx, false, true, None)
+    fn run(&self, ctx: &mut Ctx, p: RepairDesignParams) -> Result<BufferOut, Diagnostic> {
+        run_inner(
+            ctx,
+            false,
+            true,
+            None,
+            &mut Extra {
+                repair: true,
+                overlay_out: None,
+                overlay_in: None,
+                legalize_changed: p.legalize_changed,
+            },
+        )
     }
 }
 
@@ -383,6 +405,8 @@ pub(super) struct Extra<'a> {
     /// A trial placement made before, used instead of a new one (the command makes the same
     /// one: it is deterministic).
     pub overlay_in: Option<sc_db::PlacementOverlay>,
+    /// `legalize_changed` of `opt.repair_design`: the changed cells go on free sites at the end.
+    pub legalize_changed: bool,
 }
 
 /// The command with the options of [`Extra`].
@@ -438,6 +462,7 @@ fn run(
             repair: true,
             overlay_out: None,
             overlay_in: None,
+            legalize_changed: false,
         },
     )
 }
@@ -474,6 +499,7 @@ fn run_inner(
         repair: None,
         removal: None,
         recovery: None,
+        legalized: None,
     };
     let drc_mode = bk.mode == "drc";
     if drc_mode {
@@ -547,6 +573,7 @@ fn run_inner(
         noted: BTreeSet::new(),
         tree_why: BTreeMap::new(),
         created: BTreeSet::new(),
+        changed: BTreeSet::new(),
         port_buffered: BTreeSet::new(),
         commits: 0,
         place: committed,
@@ -641,6 +668,16 @@ fn run_inner(
                 out.recovery = Some(r);
                 // The tries the recovery undid are no redo of this command.
                 ctx.db.discard_redo();
+            }
+            Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
+        }
+    }
+    if committed && ex.legalize_changed {
+        let _p = ctx.env.live.phase("legalize");
+        match place_changed(ctx, &st.changed) {
+            Ok((placed, did)) => {
+                st.commits += u32::from(did);
+                out.legalized = Some(placed);
             }
             Err(e) => return Err(undo_commits(ctx, commits + st.commits, e)),
         }
@@ -950,6 +987,7 @@ fn trees(
     // The repair rounds count the timer's work from here.
     st.timers.settle();
     st.created.extend(applied.buffers.iter().map(|b| b.0));
+    st.changed.extend(applied.buffers.iter().map(|b| b.0));
     st.buffered.extend(buffered);
     st.noted.extend(with_notes);
     Ok(!plans.is_empty())

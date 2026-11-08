@@ -144,6 +144,9 @@ pub(super) struct RepairState {
     pub tree_why: BTreeMap<Drv, String>,
     /// The buffers made by this stage.
     pub created: BTreeSet<InstId>,
+    /// The buffers this command inserted and the cells it resized, for the placement of
+    /// `legalize_changed`. A cell taken out later stays in it; the reader skips dead cells.
+    pub changed: BTreeSet<InstId>,
     /// The input ports that got a buffer at the port (`OPT0035`).
     pub port_buffered: BTreeSet<PortId>,
     /// The commits made by the repair.
@@ -1174,6 +1177,8 @@ pub(super) fn repair(
             ctx.env.emit(n);
         }
         st.created.extend(applied.buffers.iter().map(|b| b.0));
+        st.changed.extend(applied.buffers.iter().map(|b| b.0));
+        st.changed.extend(resizes.iter().map(|r| r.inst));
         if let Some(o) = st.overlay.as_mut() {
             for &(inst, at) in &applied.buffers {
                 o.place(inst, at, Orient::N);

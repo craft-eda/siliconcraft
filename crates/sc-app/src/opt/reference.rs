@@ -425,6 +425,7 @@ fn real_side(
             repair,
             overlay_out: Some(&mut end),
             overlay_in: overlay,
+            legalize_changed: false,
         },
     )?;
     let secs = now() - started;

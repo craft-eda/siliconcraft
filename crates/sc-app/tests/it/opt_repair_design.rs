@@ -513,3 +513,197 @@ fn a_failure_after_a_commit_takes_the_commits_back() {
         "no budget stopped the run after a commit (last {budget})"
     );
 }
+
+/// The liveness, the place and the master of every instance.
+fn cells(d: &Design) -> Vec<(bool, i32, i32, String)> {
+    (0..d.insts.len())
+        .map(|i| {
+            (
+                d.insts.is_alive(InstId::new(i)),
+                *d.insts.x.get(i),
+                *d.insts.y.get(i),
+                format!("{:?}", d.insts.master.get(i)),
+            )
+        })
+        .collect()
+}
+
+/// The design of [`design`] with 400 flops, plus `w1`, a `buf_1` behind input `c` that drives
+/// the large inputs of 40 `buf_16`, below the tree threshold: the repair upsizes it. Placed and legalised, with the
+/// recovery off.
+fn legal_start(dir: &Path, threads: i64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let mut v = design(400).replace(
+        "module top (input clk, input a, input b, output z);",
+        "module top (input clk, input a, input b, input c, output z);",
+    );
+    let mut extra = format!("  wire wc;\n  {BUF} w1 (.A(c), .X(wc));\n");
+    for i in 0..40 {
+        writeln!(
+            extra,
+            "  wire r{i};\n  sky130_fd_sc_hd__buf_16 v{i} (.A(wc), .X(r{i}));"
+        )
+        .unwrap();
+    }
+    v = v.replace("endmodule\n", &format!("{extra}endmodule\n"));
+    let sdc = format!("{SDC}set_input_transition 0.02 [get_ports c]\n");
+    let (reg, mut c) = setup_with(dir, &v, 50, &sdc);
+    knob(&mut c, "run.threads", KnobValue::Int(threads));
+    knob(&mut c, "opt.buffer.recover", KnobValue::Bool(false));
+    place(&reg, &mut c);
+    call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
+    (reg, c)
+}
+
+/// On a legal placement, `legalize_changed` puts the buffers the repair inserted and the cells
+/// it resized on free sites and moves no other cell; the placement is legal after it, and the
+/// note `OPT0044` gives the moves. Without it the new buffers stay where the trees put them, and
+/// the placement is not legal.
+#[test]
+fn legalize_changed_places_only_the_cells_the_repair_changed() {
+    let go = |changed: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = legal_start(dir.path(), 1);
+        let before = cells(&c.db.snapshot().design);
+        let _ = emitted(&mut c);
+        let out = call(
+            &reg,
+            &mut c,
+            "opt.repair_design",
+            json!({"legalize_changed": changed}),
+        )
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+        let notes = emitted(&mut c);
+        let after = cells(&c.db.snapshot().design);
+        let check = call(&reg, &mut c, "place.check", json!({"require": "report"})).unwrap();
+        (before, after, out, notes, check["violations"].clone())
+    };
+    let (before, after, out, notes, violations) = go(true);
+    assert_ne!(out["buffers"], 0, "{out}");
+    assert_eq!(violations, json!([]), "{out}");
+    let mut resized = 0_u64;
+    for (i, (b, a)) in before.iter().zip(&after).enumerate() {
+        if b.0 && a.0 && b.3 == a.3 {
+            assert_eq!((a.1, a.2), (b.1, b.2), "instance {i} moved");
+        }
+        resized += u64::from(b.0 && a.0 && b.3 != a.3);
+    }
+    // Both kinds of change are there: new buffers and a resized cell.
+    assert_ne!(resized, 0, "{out}");
+    let new = after[before.len()..].iter().filter(|a| a.0).count() as u64;
+    assert_ne!(new, 0, "{out}");
+    assert_eq!(out["legalized"]["cells"], new + resized, "{out}");
+    assert_ne!(out["legalized"]["moved"], 0, "{out}");
+    assert!(
+        out["legalized"]["hpwl_dbu"].as_f64().unwrap() > 0.0,
+        "{out}"
+    );
+    let note = notes
+        .iter()
+        .find(|d| d.code().as_str() == "OPT0044")
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    assert!(
+        note.message.contains(&format!(
+            "of {} cells the repair inserted or resized moved to the nearest free sites",
+            new + resized
+        )),
+        "{}",
+        note.message
+    );
+    // Without it the new buffers are off the sites and overlap, the output has no legalisation
+    // and there is no note.
+    let (_, _, out, notes, violations) = go(false);
+    assert_ne!(out["buffers"], 0, "{out}");
+    assert_ne!(violations, json!([]), "{out}");
+    assert!(out["legalized"].is_null(), "{out}");
+    assert!(!notes.iter().any(|d| d.code().as_str() == "OPT0044"));
+}
+
+/// `legalize_changed` gives the same design and output at 1 and 8 threads.
+#[test]
+fn legalize_changed_is_the_same_at_1_and_8_threads() {
+    let go = |threads: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = legal_start(dir.path(), i64::try_from(threads).unwrap());
+        let out = sc_kernel::run_at(threads, || {
+            call(
+                &reg,
+                &mut c,
+                "opt.repair_design",
+                json!({"legalize_changed": true}),
+            )
+        })
+        .unwrap()
+        .unwrap();
+        (out, cells(&c.db.snapshot().design))
+    };
+    assert_eq!(go(1), go(8));
+}
+
+/// Runs `opt.repair_design` with a work budget; on success takes its commits back.
+fn attempt(
+    reg: &sc_app::Registry,
+    c: &mut Ctx,
+    depth: usize,
+    budget: u64,
+    changed: bool,
+) -> Result<(), String> {
+    c.env.job = sc_kernel::Job::new(Some(budget));
+    let r = call(
+        reg,
+        c,
+        "opt.repair_design",
+        json!({"legalize_changed": changed}),
+    );
+    c.env.job = sc_kernel::Job::new(None);
+    match r {
+        Ok(_) => {
+            while c.db.history().len() > depth {
+                c.db.undo().unwrap();
+            }
+            c.db.discard_redo();
+            Ok(())
+        }
+        Err(e) => Err(e.code().as_str().to_owned()),
+    }
+}
+/// The smallest budget that lets the command finish.
+fn least(reg: &sc_app::Registry, c: &mut Ctx, depth: usize, changed: bool) -> u64 {
+    let mut hi = 1000_u64;
+    while attempt(reg, c, depth, hi, changed).is_err() {
+        hi *= 2;
+    }
+    let mut lo = 0_u64;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if attempt(reg, c, depth, mid, changed).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// The smallest work budget that lets the command with `legalize_changed` finish is above the
+/// one without it, so one unit less stops it in the placement of the changed cells, after the
+/// commits of the trees and the rounds: every commit is taken back.
+#[test]
+fn a_failure_in_the_placement_of_the_changed_cells_takes_every_commit_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = legal_start(dir.path(), 1);
+    let want = cells(&c.db.snapshot().design);
+    let depth = c.db.history().len();
+    let plain = least(&reg, &mut c, depth, false);
+    let placed = least(&reg, &mut c, depth, true);
+    assert!(placed > plain, "{placed} {plain}");
+    assert_eq!(cells(&c.db.snapshot().design), want);
+    let epoch = c.db.snapshot().epoch;
+    assert_eq!(
+        attempt(&reg, &mut c, depth, placed - 1, true),
+        Err("KRN0002".to_owned())
+    );
+    // The commits were made and taken back: the epoch moved, the design is the one before.
+    assert_ne!(c.db.snapshot().epoch, epoch);
+    assert_eq!(c.db.history().len(), depth);
+    assert_eq!(cells(&c.db.snapshot().design), want);
+}
