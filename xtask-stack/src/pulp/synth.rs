@@ -3034,7 +3034,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(format!("{err:#}").contains("kept no output"), "{err:#}");
         std::fs::write(
             dir.join("buffer.output.json"),
-            r#"{"nets_selected":2,"nets_buffered":2,"nets_given_up":0,"buffers":5,"buffer_area_um2":2.0,"max_levels":1,"drc_before":null,"drc_after":null}"#,
+            r#"{"nets_selected":2,"nets_buffered":2,"buffers":5,"buffer_area_um2":2.0,"max_levels":1,"drc_before":null,"drc_after":null}"#,
         )
         .unwrap();
         let full = stage_c_row(StageC::Full, dir, 100.0, (10, 2))

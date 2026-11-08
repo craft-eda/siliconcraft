@@ -53,6 +53,7 @@ pub(crate) struct StageCRow {
     pub nets_selected: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nets_buffered: Option<u64>,
+    /// In older recorded sweeps only; a new row leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nets_given_up: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,7 +194,6 @@ pub(crate) fn assemble(
         row.buffers = Some(count(&v, &["buffers"])?);
         row.nets_selected = Some(count(&v, &["nets_selected"])?);
         row.nets_buffered = Some(count(&v, &["nets_buffered"])?);
-        row.nets_given_up = Some(count(&v, &["nets_given_up"])?);
         row.max_levels = Some(count(&v, &["max_levels"])?);
         let area = v
             .get("buffer_area_um2")
@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     const DRC: &str = r#"{"nets":"all","transition":{"checked":10,"violations":3},"capacitance":{"checked":9,"violations":2},"fanout":{"checked":0,"violations":0},"violations":[]}"#;
-    const BUFFER: &str = r#"{"nets_selected":5,"nets_buffered":4,"nets_given_up":1,"buffers":40,"by_cell":{},"buffer_area_um2":123.456,"max_levels":3,"vg_work":0,"vg_candidates":0,"max_root_load_ff":1.0,"skipped":{},"drc_before":{"transition":7,"capacitance":6,"fanout":0},"drc_after":{"transition":1,"capacitance":0,"fanout":0}}"#;
+    const BUFFER: &str = r#"{"nets_selected":5,"nets_buffered":4,"buffers":40,"by_cell":{},"buffer_area_um2":123.456,"max_levels":3,"vg_work":0,"vg_candidates":0,"max_root_load_ff":1.0,"skipped":{},"drc_before":{"transition":7,"capacitance":6,"fanout":0},"drc_after":{"transition":1,"capacitance":0,"fanout":0}}"#;
 
     #[test]
     fn the_counts_of_timing_drc_are_the_violations() {
@@ -240,8 +240,8 @@ mod tests {
         assert_eq!(r.drc_after.trial.unwrap().transition, 1);
         assert_eq!(r.drc_after.trial.unwrap().capacitance, 0);
         assert_eq!(
-            (r.buffers, r.nets_given_up, r.max_levels),
-            (Some(40), Some(1), Some(3))
+            (r.buffers, r.nets_buffered, r.max_levels),
+            (Some(40), Some(4), Some(3))
         );
         assert_eq!(r.buffer_area_um2, Some(123.46));
         assert_eq!(r.buffer_area_percent, Some(1.23));
