@@ -10,7 +10,7 @@ Layer 3, see `xtask/layers.toml`. Owns the clock tree builders on plain data: si
 - `dme.rs`: the arena `Node` (96 bytes) and `greedy`, greedy DME in rounds of mutually nearest pairs (index: `rstar`), with optional buffering per merge and delay buffers on the faster side.
 - `cluster.rs`: leaf clusters by recursive bisection, each a zero-skew subtree with its cell.
 - `build.rs`: `TreeBuilder` (extension point E1), `GreedyDme`, `Built`, `embed`, `root_buffer`.
-- `level.rs`: `LevelCluster`, the default builder: clusters level by level with the cells of a level chosen to equalise delays.
+- `level.rs`: `LevelCluster`, the default builder: clusters level by level with the cells of a level chosen to equalise delays, a buffer of the level above a node alone in its cluster, delay stages for a node behind its level by three quarters of a stage, repeaters toward the centroid for a level that cannot reduce and on the way to the root.
 - `eval.rs`: `evaluate`, the Elmore figures of a built tree read from the built nodes only (the self-check of the builders and the source of the model figures of `cts.build`).
 - `refine.rs`: the moves of `cts.refine` on plain data: `RTree` (the root, buffers, fixed cells such as gates, sinks), `Meas` (the latency and slew the timer measured at each input pin), `RCell`, `pass` (sizing for latency, sizing for area, relocation; per net from the root down, the prediction of a level carried to the levels below) and `split` (repeaters by the van Ginneken program of `sc-buffer`), `figures`. The model of a net is `sc_buffer::StageModel`; `sc-app` gives the timer's `StageCalc` on the clock wire.
 - `knobs.rs`: `cts.*`, `cts.cluster.*` and `cts.refine.*`, registered by `sc-app`.

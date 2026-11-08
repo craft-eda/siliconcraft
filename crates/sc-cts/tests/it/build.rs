@@ -5,10 +5,11 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use sc_core::geom::Point;
 use sc_cts::dme::NONE;
 use sc_cts::{
-    BuildLimits, Built, GreedyDme, LevelCluster, NodeKind, TreeBuilder, TreeInput, WireRc, evaluate,
+    BuildLimits, Built, DelayModel, GreedyDme, LevelCluster, NodeKind, TreeBuilder, TreeInput,
+    WireRc, evaluate,
 };
 
-use crate::common::{WIRE, build, limits, model, model_130, random_sinks};
+use crate::common::{WIRE, build, limits, model, model_130, random_sinks, sink};
 
 fn root() -> Point {
     Point { x: 0, y: 0 }
@@ -185,6 +186,159 @@ fn the_level_builder_balances_better_than_pairwise_merges() {
         "level {} greedy {}",
         l.skew_ps(),
         g.skew_ps()
+    );
+}
+
+/// The buffers from the root to each sink of a built tree.
+fn buffers_to_sinks(b: &Built) -> Vec<u32> {
+    let mut depth = vec![0u32; b.nodes.len()];
+    let mut out = Vec::new();
+    for (i, v) in b.nodes.iter().enumerate() {
+        if i > 0 {
+            depth[i] = depth[v.parent as usize];
+        }
+        match v.kind {
+            NodeKind::Buffer(_) => depth[i] += 1,
+            NodeKind::Sink(_) => out.push(depth[i]),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Limits of the tests of far nodes.
+fn far_limits() -> BuildLimits {
+    BuildLimits {
+        max_slew_ps: 400.0,
+        share: 0.9,
+        skew_bound_ps: 0.0,
+        cluster_size: 32,
+        cluster_diameter_dbu: 60_000,
+        max_detour_dbu: 50_000,
+    }
+}
+
+/// A dense group of `n` sinks of `cap` fF at `(x, y)`, 1 um apart.
+fn group(x: i32, y: i32, n: i32, cap: f64) -> Vec<sc_cts::Sink> {
+    (0..n)
+        .map(|i| sink(x + 1_000 * (i % 6), y + 1_000 * (i / 6), cap))
+        .collect()
+}
+
+/// Five groups on a line; the bisection leaves the middle one alone in its cluster on the next
+/// level. That group is heavy, so its buffer must stay strong: the buffer of the next level goes
+/// above it and does not replace it with the cell that a light load would take.
+#[test]
+fn a_lone_node_keeps_its_buffer_and_gets_the_buffer_of_the_level() {
+    let m = model_130();
+    let lim = far_limits();
+    let mut sinks = group(0, 0, 30, 0.5);
+    sinks.extend(group(100_000, 0, 30, 0.5));
+    sinks.extend(group(1_500_000, 0, 30, 10.0));
+    sinks.extend(group(3_500_000, 0, 30, 0.5));
+    sinks.extend(group(3_600_000, 0, 30, 0.5));
+    let job = sc_kernel::Job::new(None);
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root: root(),
+                sinks: &sinks,
+            },
+            &m,
+            &lim,
+            &job,
+        )
+        .unwrap();
+    let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert_eq!(ev.slew_over, 0, "worst slew {}", ev.worst_slew_ps);
+    assert_eq!(b.over_limit, 0);
+    let d = buffers_to_sinks(&b);
+    let (lo, hi) = (d.iter().min().unwrap(), d.iter().max().unwrap());
+    // Delay buffers of the levels may add some.
+    assert!(hi - lo <= 2, "buffers to a sink from {lo} to {hi}");
+    // 98 ps with the buffer of the level, 121 ps when it replaces the buffer below.
+    assert!(ev.skew_ps() < 110.0, "skew {}", ev.skew_ps());
+}
+
+/// A heavy cluster and a single sink on one level: the buffer of the single sink is ahead by
+/// more than a stage of the weakest cell, so it gets delay buffers. The tapping point cannot
+/// give that much on a wire this weak, and without them the skew stays at the full gap.
+#[test]
+fn a_node_behind_its_level_gets_a_delay_buffer() {
+    let m = model_130();
+    let lim = BuildLimits {
+        max_slew_ps: 1_000.0,
+        ..far_limits()
+    };
+    let mut sinks = group(0, 0, 30, 20.0);
+    sinks.push(sink(200_000, 0, 2.0));
+    let job = sc_kernel::Job::new(None);
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root: root(),
+                sinks: &sinks,
+            },
+            &m,
+            &lim,
+            &job,
+        )
+        .unwrap();
+    let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    let stage = m.delay(0, m.cells[0].in_cap_ff);
+    assert!(ev.skew_ps() <= stage, "skew {} stage {stage}", ev.skew_ps());
+}
+
+/// Sinks farther apart than a stage can reach, and a root far from them: repeaters on the way
+/// keep every stage within the limits and the far sinks within half a stage of each other.
+#[test]
+fn far_sinks_and_a_far_root_get_repeaters_within_the_limits() {
+    let m = model_130();
+    let lim = BuildLimits {
+        max_slew_ps: 400.0,
+        share: 0.9,
+        skew_bound_ps: 0.0,
+        cluster_size: 32,
+        cluster_diameter_dbu: 60_000,
+        max_detour_dbu: 50_000,
+    };
+    let mut sinks = Vec::new();
+    for &(x, y) in &[
+        (0, 0),
+        (6_000_000, 0),
+        (0, 6_000_000),
+        (6_000_000, 6_000_000),
+        (3_000_000, 3_000_000),
+    ] {
+        sinks.push(sink(x, y, 2.0));
+    }
+    let job = sc_kernel::Job::new(None);
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root: Point {
+                    x: 9_000_000,
+                    y: 9_000_000,
+                },
+                sinks: &sinks,
+            },
+            &m,
+            &lim,
+            &job,
+        )
+        .unwrap();
+    assert_eq!(b.over_limit, 0, "stages above a limit");
+    let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(ev.reached.iter().all(|&r| r == 1));
+    assert_eq!(ev.slew_over, 0);
+    assert_eq!(ev.cap_over, 0);
+    // No more than half a stage of the weakest cell at its smallest load, per stage kept: the
+    // whole tree stays within two stages.
+    let stage = m.delay(0, m.cells[0].in_cap_ff);
+    assert!(
+        ev.skew_ps() < 2.0 * stage,
+        "skew {} stage {stage}",
+        ev.skew_ps()
     );
 }
 
