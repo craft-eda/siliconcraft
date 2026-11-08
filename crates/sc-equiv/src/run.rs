@@ -1425,14 +1425,16 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         }
         cover = covered(cx, st, &m);
     }
-    // Rule "obligations": an output bit counts as proved only when every obligation bad is
-    // covered too. `prove` already builds no partial certificate otherwise; this keeps the
-    // bookkeeping closed whatever the stages above did.
-    let obligations_covered = proved || obligations_held(&m.obligations, &certified);
-    if !obligations_covered {
-        proved_bits.iter_mut().for_each(|b| *b = false);
-    }
-    report_obligations(cx, st, &gold, &m, obligations_covered);
+    settle_obligations(
+        cx,
+        st,
+        &gold,
+        &m,
+        proved,
+        &certified,
+        &mut proved_bits,
+        &mut cover,
+    );
     st.accepted = proved;
     if proved {
         proved_bits = vec![true; n];
@@ -2224,7 +2226,7 @@ fn ric3_witness(
             }
             continue;
         }
-        if difference_free_of_obligations(cx, st, m, &bytes, &text, target)
+        if note_obligation_hits(cx, st, m, &bytes, &text, target)
             && claim_refuted(cx, st, m, unpaired, &trace, target, &gold_budget)
         {
             out.different[k] = true;
@@ -2310,7 +2312,7 @@ fn counterexamples(
                 }
                 continue;
             }
-            if difference_free_of_obligations(cx, st, m, &bytes, &text, target)
+            if note_obligation_hits(cx, st, m, &bytes, &text, target)
                 && claim_refuted(cx, st, m, unpaired, &trace, target, &budget)
             {
                 found[target as usize] = true;
@@ -2385,18 +2387,34 @@ fn note_obligation_hits(
     }
 }
 
-/// Rule "difference": a confirmed trace of output bad `target` counts as a difference only when
-/// no obligation bad holds in any of its steps (`note_obligation_hits`); otherwise it is a trace
-/// of an obligation, which the run refuses.
-fn difference_free_of_obligations(
+/// Rule "obligations": an output bit counts as proved only when every obligation bad is covered
+/// too (`prove` already builds no partial certificate otherwise; this keeps the bookkeeping
+/// closed whatever the stages above did). Then the obligations are reported
+/// ([`report_obligations`]). A cover target proved unreachable on the model does not carry over
+/// to the run where the obligations fail, so with an obligation not covered it reads open.
+#[allow(clippy::too_many_arguments, reason = "the state of one run")]
+fn settle_obligations(
     cx: &Ctx<'_>,
     st: &mut State,
+    gold: &Model,
     m: &Miter,
-    model: &[u8],
-    text: &str,
-    target: u32,
-) -> bool {
-    note_obligation_hits(cx, st, m, model, text, target)
+    proved: bool,
+    certified: &[u32],
+    proved_bits: &mut [bool],
+    cover: &mut [CoverStatus],
+) {
+    let covered = proved || obligations_held(&m.obligations, certified);
+    if !covered {
+        for b in proved_bits.iter_mut() {
+            *b = false;
+        }
+        for c in cover.iter_mut() {
+            if *c == CoverStatus::Unreachable {
+                *c = CoverStatus::Open;
+            }
+        }
+    }
+    report_obligations(cx, st, gold, m, covered);
 }
 
 /// The end of the obligation rules: each obligation bad that no accepted certificate covers
@@ -2406,7 +2424,19 @@ fn difference_free_of_obligations(
 /// `EQV0024`. Both in the order of the obligations, so the output does not depend on the
 /// threads.
 fn report_obligations(cx: &Ctx<'_>, st: &mut State, gold: &Model, m: &Miter, covered: bool) {
-    if covered || m.obligations.is_empty() {
+    if m.obligations.is_empty() {
+        return;
+    }
+    if covered {
+        // A certificate of the full model and a replayed trace of one of its bads cannot both
+        // be right: the checker or the lowering is broken.
+        if st.obligation_hits.iter().any(Option::is_some) {
+            st.internal_errors += 1;
+            st.diags.push(Diagnostic::new(
+                EQV0006,
+                "an accepted certificate covers an obligation bad that a replayed trace shows",
+            ));
+        }
         return;
     }
     // The structural reach explains the first `EXPLAINED` of them; it is computed once, and
@@ -2415,6 +2445,14 @@ fn report_obligations(cx: &Ctx<'_>, st: &mut State, gold: &Model, m: &Miter, cov
     let mut explained = 0usize;
     for (k, ob) in m.obligations.iter().enumerate() {
         let Some(x) = gold.x_obligations.get(ob.obligation) else {
+            st.internal_errors += 1;
+            st.diags.push(Diagnostic::new(
+                EQV0006,
+                format!(
+                    "the obligation bad `{}` names no obligation of gold",
+                    ob.label
+                ),
+            ));
             continue;
         };
         let mut base = x.refusal.clone();
@@ -2438,21 +2476,18 @@ fn report_obligations(cx: &Ctx<'_>, st: &mut State, gold: &Model, m: &Miter, cov
         } else {
             format!("instance `{}`", ob.instance.trim_end_matches('/'))
         };
-        match st.obligation_hits.get(k).and_then(Clone::clone) {
-            Some(hit) => {
-                base.message = format!(
-                    "{}; the value is x in {place} in step {} of the trace cex/{} ({})",
-                    base.message, hit.step, hit.trace, ob.label
-                );
-                refuse(st, vec![base]);
-            }
-            None => {
-                let message = format!(
-                    "no certificate covers `{}` and no trace shows it: {}",
-                    ob.label, base.message
-                );
-                st.diags.push(Diagnostic::new(EQV0024, message));
-            }
+        if let Some(hit) = st.obligation_hits.get(k).and_then(Clone::clone) {
+            base.message = format!(
+                "{}; the value is x in {place} in step {} of the trace cex/{} ({})",
+                base.message, hit.step, hit.trace, ob.label
+            );
+            refuse(st, vec![base]);
+        } else {
+            let message = format!(
+                "no certificate covers `{}` and no trace shows it: {}",
+                ob.label, base.message
+            );
+            st.diags.push(Diagnostic::new(EQV0024, message));
         }
     }
 }

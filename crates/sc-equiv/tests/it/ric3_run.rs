@@ -529,3 +529,45 @@ fn ric3_sat_on_an_obligation_bad_is_a_refusal() {
     assert_eq!(cex, w);
     assert!(d.path().join("equiv/cex/b32.vcd").is_file());
 }
+
+/// The difference rule reads every step: the witness of rIC3 for output bit 0 of `IMPL_WRONG_NONZERO`
+/// has the obligation bad (b = 0) in step 0 and the output difference (a = 5, b = 1) in step 1, the
+/// last. Reading only the last step would make it a difference.
+#[test]
+fn ric3_difference_after_an_obligation_in_an_earlier_step_is_no_difference() {
+    use crate::obligations::IMPL_WRONG_NONZERO;
+    let d = tempfile::tempdir().unwrap();
+    // Inputs: a[3:0], b[3:0], then the 8 free bits of the impl division; least significant first.
+    let step = |a: u8, b: u8| {
+        format!(
+            "{:04b}{:04b}00000000",
+            a.reverse_bits() >> 4,
+            b.reverse_bits() >> 4
+        )
+    };
+    let w = format!("1\nb0\n\n{}\n{}\n.\n", step(1, 0), step(5, 1));
+    let rn = runner(d.path(), out(Some(0), "SAT\n"), Some(&w), None);
+    let r = run_frontend(
+        &engine(
+            job(d.path(), "hier_xr_div", IMPL_WRONG_NONZERO),
+            Engine::Ric3,
+        ),
+        &rn,
+        &meter(),
+    );
+    for c in [EQV0007, EQV0014, EQV0017] {
+        assert!(!has(&r, &c), "{:?}", r.diagnostics);
+    }
+    assert_eq!(count(&r, "ric3-confirmed"), Some(0), "{:?}", r.diagnostics);
+    let diag = r
+        .diagnostics
+        .iter()
+        .find(|x| x.code() == &sc_equiv::rtl::codes::EQV0114)
+        .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+    assert!(
+        diag.message
+            .contains("in step 0 of the trace cex/b0.witness"),
+        "{}",
+        diag.message
+    );
+}

@@ -47,7 +47,7 @@ const IMPL_ZERO_FREE: &str = "sc.word 1\nmodule \"hier_xr_div\" {\n  \
 
 /// `IMPL_OK`, but one more for `a = 5` and `b != 0`: a difference that needs `b != 0`, so no
 /// obligation bad holds in its trace.
-const IMPL_WRONG_NONZERO: &str = "sc.word 1\nmodule \"hier_xr_div\" {\n  \
+pub(crate) const IMPL_WRONG_NONZERO: &str = "sc.word 1\nmodule \"hier_xr_div\" {\n  \
     %0 = input \"a\" : i4\n  %1 = input \"b\" : i4\n  %2 = divu %0, %1 : i4\n  \
     %3 = const 0x0 : i4\n  %4 = icmp eq %1, %3 : i1\n  \
     %6 = slice %2, 0 : i2\n  %7 = zext %6 : i32\n  %8 = const 0x3 : i32\n  \

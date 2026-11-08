@@ -298,8 +298,11 @@ pub const CODES: &[CodeInfo] = &[
                       search, when any x source does. The message of each of the first 64 such refusals names the \
                       source and one path from it to the operand (the named signals and \
                       instance ports on it). A constant is \
-                      converted exactly. Make the source two-state or remove the x source. \
-                      Severity: error.",
+                      converted exactly. The equivalence run raises it for a conversion that only a \
+                      source of the model reaches when a replayed trace shows an x at the \
+                      operand in a reachable step; the message then adds the instance, the \
+                      step and the trace file. Make the source two-state or remove the x \
+                      source. Severity: error.",
     },
     CodeInfo {
         code: EQV0115,
@@ -608,7 +611,10 @@ pub const CODES: &[CodeInfo] = &[
                       mapped: the merged value is stored with x as 0, IEEE 1800-2023 \
                       6.11.2; a return condition that no x source reaches is never x.) \
                       Make the index or condition two-state, remove the x source, or give \
-                      the variable a four-state type. Severity: error.",
+                      the variable a four-state type. For a condition that only a source of \
+                      the model reaches, the equivalence run raises it when a replayed trace \
+                      shows an x there in a reachable step (the message adds the instance, \
+                      the step and the trace file). Severity: error.",
     },
     CodeInfo {
         code: EQV0152,
@@ -887,6 +893,9 @@ pub const CODES: &[CodeInfo] = &[
                       unknown condition as a 0 or a 1. The message names the position of the \
                       operator, and for each of the first 64 such refusals the source and \
                       one path from it to the condition. Make the condition free of x, or \
-                      the members four-state without initial values. Severity: error.",
+                      the members four-state without initial values. For a condition that \
+                      only a source of the model reaches, the equivalence run raises it when \
+                      a replayed trace shows an x there in a reachable step (the message adds \
+                      the instance, the step and the trace file). Severity: error.",
     },
 ];
