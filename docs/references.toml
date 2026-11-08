@@ -2833,3 +2833,51 @@ authors = ["YosysHQ"]
 title = "Yosys: command help of muxcover"
 url = "https://github.com/YosysHQ/yosys"
 note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: the help text of the pass (options -mux4, -mux8, -mux16 with default costs 220, 460 and 940, -mux2 with default cost 100, -dmux with default cost 90, -nodecode, -nopartial); nixpkgs package yosys 0.70."
+
+[re2map-arxiv]
+authors = [
+  "Yunqi Shi",
+  "Xi Lin",
+  "Zhiang Wang",
+  "Siyuan Xu",
+  "Shixiong Kai",
+  "Yao Lai",
+  "Chengrui Gao",
+  "Ke Xue",
+  "Mingxuan Yuan",
+  "Chao Qian",
+  "Zhi-Hua Zhou",
+]
+title = "Re2MaP: Macro Placement by Recursively Prototyping and Packing Tree-based Relocating"
+url = "https://arxiv.org/abs/2511.08054v1"
+year = 2025
+note = "arXiv 2511.08054v1, 11 Nov 2025."
+
+[remap-dac25]
+authors = [
+  "Yunqi Shi",
+  "Xi Lin",
+  "Siyuan Xu",
+  "Shixiong Kai",
+  "Ke Xue",
+  "Mingxuan Yuan",
+  "Chao Qian",
+  "Zhi-Hua Zhou",
+]
+title = "ReMaP: Macro Placement by Recursively Prototyping and Periphery-Guided Relocating"
+venue = "62nd ACM/IEEE Design Automation Conference (DAC)"
+year = 2025
+doi = "10.1109/DAC63849.2025.11132944"
+
+[chang-btree]
+authors = ["Yun-Chih Chang", "Yao-Wen Chang", "Guang-Ming Wu", "Shu-Wei Wu"]
+title = "B*-Trees: A New Representation for Non-Slicing Floorplans"
+venue = "Design Automation Conference (DAC)"
+year = 2000
+pages = "458-463"
+doi = "10.1145/337292.337541"
+
+[re2map-code]
+title = "Re2MaP, the code of the paper"
+url = "https://github.com/lamda-bbo/Re2MaP/tree/e099bd7e1bf27d69f88d2e2af2c10e0c846e6baa"
+note = "At commit e099bd7e1bf27d69f88d2e2af2c10e0c846e6baa; the repository has no licence. remap/ReMaP.py: the target density and the ellipse ratio fall by the share of macros placed, ceil(macros / 10) per round; remap/ABPlace.py: SGD on the angles with a learning rate of 1e-6 and decay 0.98, 500 steps; remap/relocating/relocator/PackingBasedRelocator.py: the preference is a softmax of the closeness to the corner, of one minus the corner use (the I/O keep-out area counted as used) and of the group area; remap/relocating/evaluation/WeightedScorer.py: each cost term is scaled between its smallest and largest value seen so far."
