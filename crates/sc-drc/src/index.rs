@@ -97,7 +97,8 @@ impl Index {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
-        reason = "bin counts are bounded below 2^20 per axis"
+        clippy::too_many_lines,
+        reason = "bin counts are bounded below 2^20 per axis; the passes of the counting sort in order"
     )]
     pub fn build(items: Vec<Item>, area: Rect, min_bin: &[i64]) -> Result<Index, Diagnostic> {
         let w = area.width().max(1);
