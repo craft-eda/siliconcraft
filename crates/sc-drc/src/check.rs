@@ -114,9 +114,20 @@ impl Engine {
     /// Every violation whose owning point lies in `region` (half open), sorted.
     #[must_use]
     pub fn check_region(&self, region: Rect) -> Vec<Violation> {
+        self.check_layers(region, |_| true)
+    }
+
+    /// Every violation on the layers `keep` accepts whose owning point lies in `region` (half
+    /// open), sorted. It is the part of [`Engine::check_region`] on those layers: an edit of
+    /// shapes on a few layers changes the violations on those layers only.
+    #[must_use]
+    pub fn check_layers(&self, region: Rect, keep: impl Fn(u16) -> bool) -> Vec<Violation> {
         let mut out = Vec::new();
         for (l, t) in self.tech.layers.iter().enumerate() {
             let Ok(layer) = u16::try_from(l) else { break };
+            if !keep(layer) {
+                continue;
+            }
             match t.kind {
                 LayerKind::Routing => self.check_metal(layer, region, &mut out),
                 LayerKind::Cut => self.check_cut(layer, region, &mut out),

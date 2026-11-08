@@ -173,3 +173,28 @@ fn an_edit_and_a_region_check_equal_a_new_build() {
         full(&fresh, Partition::Adaptive)
     );
 }
+
+#[test]
+fn a_check_of_chosen_layers_is_that_part_of_the_check_of_the_region() {
+    let t = full_tech();
+    // Two shorts, one on layer 0 and one on layer 2.
+    let shapes = vec![
+        wire(0, 1, 0, 0, 500, 100),
+        wire(0, 2, 400, 0, 900, 100),
+        wire(2, 3, 0, 1000, 500, 1100),
+        wire(2, 4, 400, 1000, 900, 1100),
+    ];
+    let (e, _) = Engine::build(t, shapes, Scope::Routed).unwrap();
+    let all = Rect {
+        lo: Point { x: -1000, y: -1000 },
+        hi: Point { x: 2000, y: 2000 },
+    };
+    let full = e.check_region(all);
+    assert_eq!(e.check_layers(all, |_| true), full);
+    let low = e.check_layers(all, |l| l == 0);
+    let high = e.check_layers(all, |l| l == 2);
+    assert!(low.iter().any(|v| v.layer == 0) && low.iter().all(|v| v.layer == 0));
+    assert!(high.iter().any(|v| v.layer == 2) && high.iter().all(|v| v.layer == 2));
+    assert_eq!(low.len() + high.len(), full.len(), "{full:?}");
+    assert!(e.check_layers(all, |_| false).is_empty());
+}
