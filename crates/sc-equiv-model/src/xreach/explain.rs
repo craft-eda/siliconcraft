@@ -296,11 +296,28 @@ impl Search<'_> {
                 }
             }
             Op::Mux { .. } | Op::Select { .. } => {
-                let select = matches!(n.op, Op::Select { .. });
+                let wild = match &n.op {
+                    Op::Select { wild, .. } => Some(wild),
+                    _ => None,
+                };
                 let last = n.args.len().saturating_sub(1);
                 for (k, a) in n.args.iter().enumerate() {
-                    if k == 0 || (select && k % 2 == 1 && k < last) {
+                    if k == 0 {
                         self.any(*a, out);
+                    } else if let Some(wild) = wild
+                        && k % 2 == 1
+                        && k < last
+                    {
+                        // A label: only a reached bit that no wildcard covers is read.
+                        let mask = wild.get(k / 2);
+                        let read = self.st.get(a.index()).and_then(|st| {
+                            st.x.iter().enumerate().position(|(i, x)| {
+                                *x && mask.is_none_or(|mm| mm.get(i) != Some(&true))
+                            })
+                        });
+                        if let Some(i) = read.and_then(|i| u32::try_from(i).ok()) {
+                            out.push(Pred::At(*a, i));
+                        }
                     } else {
                         self.bit(*a, b, out);
                     }
@@ -327,7 +344,15 @@ impl Search<'_> {
                 return;
             }
         };
-        let Some((bits, _)) = sum.and_then(|s| s.out.get(port)) else {
+        let Some(sum) = sum else {
+            out.push(Pred::End(End::Source(format!(
+                "the output `{port}` of instance `{}`, whose callee is on a cycle of instances \
+                 and has no summary",
+                inst.name
+            ))));
+            return;
+        };
+        let Some((bits, _)) = sum.out.get(port) else {
             out.push(Pred::End(End::Source(format!(
                 "the connection `{port}` of instance `{}`, which the callee does not pair",
                 inst.name

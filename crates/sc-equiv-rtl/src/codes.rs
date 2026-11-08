@@ -883,7 +883,8 @@ pub const CODES: &[CodeInfo] = &[
                       that default where the operands differ, a value neither operand holds \
                       and no 0 or 1 of the condition gives, so the model cannot read the \
                       unknown condition as a 0 or a 1. The message names the position of the \
-                      operator. Make the condition free of x, or the members four-state \
-                      without initial values. Severity: error.",
+                      operator, and for each of the first 64 such refusals the source and \
+                      one path from it to the condition. Make the condition free of x, or \
+                      the members four-state without initial values. Severity: error.",
     },
 ];

@@ -319,6 +319,16 @@ fn an_x_source_inside_the_instance_refuses_the_conversion() {
     let d = err("hier_xr_div");
     assert_eq!(*d[0].code(), EQV0114);
     assert!(d[0].message.contains("hier_xr_div.sv:12:"), "{d:?}");
+    // The refusal names the source in the callee and the path out through the instance.
+    assert!(
+        d[0].message.contains(
+            "(the x source is a division or remainder whose divisor is not a nonzero two-valued \
+             constant in `hier_xr_div_cnt`, on the path `hier_xr_div_cnt`.`r[3:0]` bit 0 -> \
+             `hier_xr_div_cnt`.`cnt_o[1:0]` bit 0 -> port `cnt_o[1:0]` of instance `c` in \
+             `hier_xr_div` -> `hier_xr_div`.`t[1:0]` bit 0)"
+        ),
+        "{d:?}"
+    );
 }
 
 #[test]

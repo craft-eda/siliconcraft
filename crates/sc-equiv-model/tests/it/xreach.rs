@@ -675,6 +675,53 @@ fn explain_follows_the_bits_of_own_sources_down_into_the_instances() {
 }
 
 #[test]
+fn explain_skips_a_wildcard_label_bit_and_follows_concat_and_mux_bits() {
+    // sel = ~u (u undriven, two steps away); the label's x bit is under a wildcard, so the
+    // path goes through the selector, not the label.
+    let mut b = B::new("t");
+    let a = b.input("a", 2);
+    let d = b.input("d", 2);
+    let u = b.sig(2);
+    name(&mut b.0, u, "u");
+    let n = b.op(Op::Not, &[u], 2);
+    let sel = b.op(Op::Not, &[n], 2);
+    name(&mut b.0, sel, "sel");
+    let label = b.konst(x_const(2, 0));
+    name(&mut b.0, label, "lab");
+    let out = b.op(
+        Op::Select {
+            form: SelectForm::Case,
+            wild: vec![vec![true, false]],
+        },
+        &[sel, label, a, d],
+        2,
+    );
+    // cat = {k, a}: bit 2 is bit 0 of `k` (x), bits 0 and 1 are `a`.
+    let k = b.konst(x_const(1, 0));
+    name(&mut b.0, k, "k");
+    let cat = b.op(Op::Concat, &[k, a], 3);
+    let d3 = b.input("d3", 3);
+    let m = b.op(
+        Op::Mux {
+            form: SelectForm::Cond,
+        },
+        &[a, d3, cat],
+        3,
+    );
+    let model = one(b.0);
+    let r = reach(&model, 1);
+    assert_eq!(
+        r.explain(&model, top(), out).unwrap().to_string(),
+        "the x source is a signal that nothing drives in `t`, on the path `t`.`u` bit 0 -> \
+         `t`.`sel` bit 0"
+    );
+    assert_eq!(
+        r.explain(&model, top(), m).unwrap().to_string(),
+        "the x source is an x or z bit of a constant in `t`, on the path `t`.`k` bit 0"
+    );
+}
+
+#[test]
 fn explain_follows_a_label_up_to_the_instance_that_reaches_the_input() {
     let mut t = B::new("t");
     let src = t.konst(x_const(2, 0));
