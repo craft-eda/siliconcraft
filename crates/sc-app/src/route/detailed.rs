@@ -562,10 +562,12 @@ params = { }
             outside_guide: clamp(knobs.outside_guide),
             min_area_cost: clamp(knobs.min_area_cost),
             wrong_way: clamp(knobs.wrong_way),
+            line_ends: knobs.line_ends,
             iterations: clamp(knobs.iterations),
             patience: clamp(knobs.patience),
             stall_fraction: knobs.stall_fraction,
             repair_window: clamp(knobs.repair_window),
+            repair_margin: clamp(knobs.repair_margin),
             stuck: clamp(knobs.stuck),
             marker: [
                 clamp(knobs.marker_short),

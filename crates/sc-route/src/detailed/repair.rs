@@ -680,12 +680,33 @@ fn route_plans(
             out.push(Some((Vec::new(), Vec::new())));
             continue;
         }
+        // The box of the terminals grown by `repair_margin` GCells and the level, inside the
+        // window.
+        let m = (o.repair_margin + w.level) as u16;
+        let (mut lo, mut hi) = ((u16::MAX, u16::MAX), (0u16, 0u16));
+        for &(_, at, _) in &p.terms {
+            let (cx, cy) = (cell_of(kit.xs, at.x), cell_of(kit.ys, at.y));
+            lo = (lo.0.min(cx), lo.1.min(cy));
+            hi = (hi.0.max(cx), hi.1.max(cy));
+        }
+        let lo = (lo.0.saturating_sub(m).max(w.lo.0), lo.1.saturating_sub(m).max(w.lo.1));
+        let hi = (hi.0.saturating_add(m).min(w.hi.0), hi.1.saturating_add(m).min(w.hi.1));
+        let bx = Rect {
+            lo: Point {
+                x: kit.xs[usize::from(lo.0)],
+                y: kit.ys[usize::from(lo.1)],
+            },
+            hi: Point {
+                x: kit.xs[usize::from(hi.0) + 1],
+                y: kit.ys[usize::from(hi.1) + 1],
+            },
+        };
         let r = grow_tree(
             &mut router,
             w.lo,
             p.net,
             &guides[p.net as usize].cells,
-            w.rect,
+            bx,
             &terms[k],
             &extra,
             &mut search,
@@ -1245,6 +1266,7 @@ mod tests {
             ys: &xs,
             pitch: 200,
             tech: &tech,
+            ends: false,
         };
         f(&kit)
     }
@@ -1344,10 +1366,12 @@ mod tests {
             outside_guide: 0,
             min_area_cost: 0,
             wrong_way: 0,
+            line_ends: true,
             iterations: 7,
             patience: 1,
             stall_fraction: 0.0,
             repair_window: 3,
+            repair_margin: 2,
             stuck: 1,
             marker: [1; 4],
             growth: [1.0; 4],

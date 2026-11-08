@@ -120,6 +120,8 @@ pub struct DetailedOptions {
     pub min_area_cost: u32,
     /// The price of a wrong-way stub from an off-track point.
     pub wrong_way: u32,
+    /// Mark the line-end and corner regions of shapes as spacing conflicts.
+    pub line_ends: bool,
     /// The most iterations of the repair; 0 runs the first pass only.
     pub iterations: u32,
     /// The iterations without a better state before the repair stops.
@@ -128,6 +130,8 @@ pub struct DetailedOptions {
     pub stall_fraction: f64,
     /// The side of a repair window, in `GCell`s.
     pub repair_window: u32,
+    /// The `GCell`s a repair search may go beyond the box of its terminals, inside the window.
+    pub repair_margin: u32,
     /// The iterations a violation stays before its window rises a level.
     pub stuck: u32,
     /// The start price of a violation per rule group (see [`repair::GROUPS`]), in pitches.
@@ -291,6 +295,7 @@ fn kit_of<'a>(
     input: &'a DetailedInput,
     pairs: Vec<PairVia>,
     tech: &'a Tech,
+    ends: bool,
 ) -> Result<Kit<'a>, Diagnostic> {
     let mut layers = Vec::with_capacity(input.layers.len());
     let n = input.layers.len();
@@ -350,6 +355,7 @@ fn kit_of<'a>(
         ys: &input.ys,
         pitch: if smallest == i64::MAX { 1 } else { smallest },
         tech,
+        ends,
     })
 }
 
@@ -372,7 +378,7 @@ pub fn window_plan(
     options: &DetailedOptions,
 ) -> Result<Vec<PlannedWindow>, Diagnostic> {
     let pairs = choose_vias(input, &engine.tech)?;
-    let kit = kit_of(input, pairs, &engine.tech)?;
+    let kit = kit_of(input, pairs, &engine.tech, options.line_ends)?;
     let guides: Vec<NetGuide> = input.nets.iter().map(|n| prep::guide_of(&kit, n)).collect();
     let cost = prep::cost_grid(&kit, &guides, engine)?;
     let (mut windows, of) = prep::split_windows(
@@ -412,7 +418,7 @@ pub fn route(
         times: Vec::new(),
     };
     let pairs = choose_vias(input, tech)?;
-    let kit = kit_of(input, pairs, tech)?;
+    let kit = kit_of(input, pairs, tech, options.line_ends)?;
     let ids: Vec<(usize, usize)> = (0..input.nets.len())
         .step_by(1 << 10)
         .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))

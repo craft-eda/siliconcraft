@@ -1427,6 +1427,7 @@ mod tests {
             ys: &[],
             pitch: 1,
             tech: &tech,
+            ends: false,
         };
         // Along the line to x = 900 and back: the wire reaches 900, which a later path may join.
         let pts = [at(100, 5), at(300, 5), at(900, 5), at(300, 5)];
@@ -1452,6 +1453,7 @@ mod tests {
             ys: &[],
             pitch: 1,
             tech: &tech,
+            ends: false,
         };
         let (wires, _) = segments(&kit, &[at(100, 5), at(100, 50), at(400, 50)]);
         assert_eq!(wires.len(), 2);

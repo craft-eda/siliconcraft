@@ -90,6 +90,8 @@ pub(super) struct Kit<'a> {
     pub pitch: i64,
     /// The rules.
     pub tech: &'a Tech,
+    /// Mark the line-end and corner regions of shapes ([`end_regions`]).
+    pub ends: bool,
 }
 
 impl Kit<'_> {
@@ -625,6 +627,104 @@ impl WindowGraph {
                 Some(&self.grids[l - 1]),
             );
         }
+        if kit.ends {
+            self.mark_ends(kit, l, rect, owner);
+        }
+    }
+
+    /// Marks the places where a wire or via pad would break a line-end or corner rule with the
+    /// metal `rect` of `owner` on layer `l`: wire steps and pads in the regions beyond the ends
+    /// and corners of `rect` ([`end_regions`]), and pads whose own end regions reach `rect`.
+    /// The marks are spacing marks; a maximal rectangle stands for the shape, so an end inside a
+    /// polygon is marked too.
+    fn mark_ends(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, owner: u32) {
+        let info = &kit.layers[l];
+        let lib = usize::from(info.lib);
+        let hw = info.width / 2;
+        let mut regions: Vec<Rect> = Vec::new();
+        end_regions(kit.tech, lib, rect, &mut regions);
+        // The pads of the via above (sites on this layer) and below (sites on the layer below).
+        let pads: [Option<(Rect, bool)>; 2] = [
+            kit.pairs.get(l).map(|p| (p.bottom, false)),
+            (l > 0).then(|| (kit.pairs[l - 1].top, true)),
+        ];
+        let mut own: Vec<Rect> = Vec::new();
+        for q in &regions {
+            let g = &self.grids[l];
+            let nc = g.coords.len();
+            let (a0, a1, b0, b1) = if info.horizontal {
+                (q.lo.y, q.hi.y, q.lo.x, q.hi.x)
+            } else {
+                (q.lo.x, q.hi.x, q.lo.y, q.hi.y)
+            };
+            if nc >= 2 {
+                let i0 = g.lines.partition_point(|&t| t + hw <= a0);
+                let i1 = g.lines.partition_point(|&t| t - hw < a1);
+                let c0 = g
+                    .coords
+                    .partition_point(|&v| v + hw <= b0)
+                    .saturating_sub(1);
+                let c1 = g.coords.partition_point(|&v| v - hw < b1).min(nc - 1);
+                for i in i0..i1 {
+                    let row = g.base as usize + i * nc;
+                    for c in c0..c1 {
+                        if g.coords[c + 1] + hw > b0 && g.coords[c] - hw < b1 {
+                            add(&mut self.marks.wire_space[row + c], owner);
+                        }
+                    }
+                }
+            }
+            for (pad, below) in pads.iter().flatten() {
+                self.mark_overlap(l, info.horizontal, *pad, *q, owner, *below);
+            }
+        }
+        for (pad, below) in pads.iter().flatten() {
+            own.clear();
+            end_regions(kit.tech, lib, *pad, &mut own);
+            for q in &own {
+                self.mark_overlap(l, info.horizontal, *q, rect, owner, *below);
+            }
+        }
+    }
+
+    /// Marks as spacing the via sites where `rel`, moved to the site, overlaps `target` with
+    /// area: sites on layer `l`, or with `below` the sites of the layer below at the nodes of
+    /// layer `l`.
+    fn mark_overlap(
+        &mut self,
+        l: usize,
+        horizontal: bool,
+        rel: Rect,
+        target: Rect,
+        owner: u32,
+        below: bool,
+    ) {
+        let g = &self.grids[l];
+        let (x0, x1) = (target.lo.x - rel.hi.x, target.hi.x - rel.lo.x);
+        let (y0, y1) = (target.lo.y - rel.hi.y, target.hi.y - rel.lo.y);
+        let (a0, a1, b0, b1) = if horizontal {
+            (y0, y1, x0, x1)
+        } else {
+            (x0, x1, y0, y1)
+        };
+        let i0 = g.lines.partition_point(|&t| t <= a0);
+        let i1 = g.lines.partition_point(|&t| t < a1);
+        let c0 = g.coords.partition_point(|&v| v <= b0);
+        let c1 = g.coords.partition_point(|&v| v < b1);
+        for i in i0..i1 {
+            for c in c0..c1 {
+                let site = if below {
+                    let (dl, dc) = (g.dn_line[c], g.dn_coord[i]);
+                    if dl == NONE || dc == NONE {
+                        continue;
+                    }
+                    self.grids[l - 1].node(dl, dc) as usize
+                } else {
+                    g.base as usize + i * g.coords.len() + c
+                };
+                add(&mut self.marks.via_space[site], owner);
+            }
+        }
     }
 
     /// Marks what a cut `rect` on the cut layer above routing layer `l` does to the via sites.
@@ -683,6 +783,55 @@ impl WindowGraph {
     }
 }
 
+/// The regions of layer `lib` beyond the ends and corners of `rect` where metal of another owner
+/// breaks an end-of-line rule (classic and `LEF58_SPACING`: `space` ahead, `within` beside),
+/// an end-of-line keep-out (`backward`, `side`, `forward`) or a convex corner spacing (a square
+/// of the spacing of the row of the width of `rect` at each corner). An edge is an end when it
+/// is shorter than the rule's end-of-line width.
+pub(super) fn end_regions(tech: &Tech, lib: usize, rect: Rect, out: &mut Vec<Rect>) {
+    let r = |x0: i32, y0: i32, x1: i32, y1: i32| Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    };
+    let (w, h) = (rect.width(), rect.height());
+    // (edge length, ahead, behind, beside) per end rule, in both directions.
+    let mut ends: Vec<(i64, i32, i32, i32)> = Vec::new();
+    for e in tech.eol(lib).iter().chain(tech.lef58_eol(lib)) {
+        ends.push((i64::from(e.width), e.space, 0, e.within));
+    }
+    for k in tech.eol_keepout(lib) {
+        ends.push((i64::from(k.eol_width), k.forward, k.backward, k.side));
+    }
+    for (edge, ahead, behind, beside) in ends {
+        let (lo, hi) = (rect.lo, rect.hi);
+        // Ends at the left and right: edges of length `h`.
+        if h < edge {
+            out.push(r(hi.x - behind, lo.y - beside, hi.x + ahead, hi.y + beside));
+            out.push(r(lo.x - ahead, lo.y - beside, lo.x + behind, hi.y + beside));
+        }
+        // Ends at the bottom and top: edges of length `w`.
+        if w < edge {
+            out.push(r(lo.x - beside, hi.y - behind, hi.x + beside, hi.y + ahead));
+            out.push(r(lo.x - beside, lo.y - ahead, hi.x + beside, lo.y + behind));
+        }
+    }
+    let width = w.min(h);
+    for c in tech.corner_spacing(lib) {
+        if !matches!(c.corner, sc_db::library::CornerKind::Convex { .. }) {
+            continue;
+        }
+        let Some(row) = c.rows.iter().rev().find(|x| i64::from(x.width) <= width) else {
+            continue;
+        };
+        let s = row.spacing;
+        let (lo, hi) = (rect.lo, rect.hi);
+        out.push(r(hi.x, hi.y, hi.x + s, hi.y + s));
+        out.push(r(lo.x - s, hi.y, lo.x, hi.y + s));
+        out.push(r(lo.x - s, lo.y - s, lo.x, lo.y));
+        out.push(r(hi.x, lo.y - s, hi.x + s, lo.y));
+    }
+}
+
 /// Marks the via sites whose pad `pad` (about the site) comes too close to `rect` on the layer
 /// of `g`. With `below`, a site is the node on that lower layer at the same point.
 #[allow(
@@ -737,5 +886,125 @@ fn mark_sites(
                 add(&mut marks.via_short[site], owner);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_core::geom::{Point, Rect};
+    use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+    use sc_drc::Tech;
+
+    use super::{EMPTY, Kit, LayerInfo, LayerUse, PairVia, WindowGraph, end_regions};
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+        Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: y1 },
+        }
+    }
+
+    /// `m1` horizontal and `m2` vertical, width 100, with an end-of-line rule on `m1`: space
+    /// 300 ahead of an edge shorter than 150, 50 beside.
+    fn tech() -> Tech {
+        let l = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        rules[0].spacing.push(Spacing {
+            min: 300,
+            rule: SpacingRule::EndOfLine {
+                width: 150,
+                within: 50,
+                parallel: None,
+            },
+        });
+        Tech::new(&layers, &rules, 1000, 1).0
+    }
+
+    #[test]
+    fn an_end_of_line_region_lies_ahead_of_a_short_edge_only() {
+        let t = tech();
+        let mut out = Vec::new();
+        // A horizontal wire of width 100 from x = 100 to 700: its left and right edges are ends.
+        end_regions(&t, 0, rect(100, 450, 700, 550), &mut out);
+        assert_eq!(
+            out,
+            [rect(700, 400, 1000, 600), rect(-200, 400, 100, 600)]
+        );
+        // A wide shape has no end.
+        out.clear();
+        end_regions(&t, 0, rect(100, 300, 700, 700), &mut out);
+        assert_eq!(out, []);
+    }
+
+    #[test]
+    fn a_step_ahead_of_another_owners_line_end_is_marked_only_with_ends() {
+        let t = tech();
+        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
+        let info = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: tracks.clone(),
+            need: 0,
+            along_pitch: 200,
+        };
+        let xs: Vec<i32> = vec![0, 2000];
+        let pad = rect(-50, -50, 50, 50);
+        let marked = |ends: bool| {
+            let kit = Kit {
+                layers: vec![info(0, true), info(2, false)],
+                pairs: vec![PairVia {
+                    via: 0,
+                    cut_lib: 1,
+                    bottom: pad,
+                    cut: rect(-30, -30, 30, 30),
+                    top: pad,
+                }],
+                xs: &xs,
+                ys: &xs,
+                pitch: 200,
+                tech: &t,
+                ends,
+            };
+            let uses: Vec<LayerUse> = (0..2)
+                .map(|_| LayerUse {
+                    used: vec![true],
+                    forced: Vec::new(),
+                })
+                .collect();
+            let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+            // Another owner's line end on track y = 500 at x = 700; the step 900..1100 on the
+            // track y = 700 is beside the region, the step 700..900 on y = 500 is in it.
+            g.mark_metal(&kit, 0, rect(100, 450, 700, 550), 5);
+            let gr = &g.grids[0];
+            let step = |y: i32, x: i32| {
+                let i = gr.lines.binary_search(&y).unwrap() as u32;
+                let c = gr.coords.binary_search(&x).unwrap() as u32;
+                g.marks.wire_space[gr.node(i, c) as usize]
+            };
+            // The site of a via at (900, 500): its pad (850..950) lies in the region.
+            let i = gr.lines.binary_search(&500).unwrap() as u32;
+            let c = gr.coords.binary_search(&900).unwrap() as u32;
+            let site = g.marks.via_space[gr.node(i, c) as usize];
+            (step(500, 900), step(700, 900), site)
+        };
+        assert_eq!(marked(true), (5, EMPTY, 5));
+        assert_eq!(marked(false).0, EMPTY);
+        assert_eq!(marked(false).2, EMPTY);
     }
 }

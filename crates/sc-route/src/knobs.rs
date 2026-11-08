@@ -138,6 +138,10 @@ sc_api::knobs! {
         /// The price of the wrong-way stub from an off-track point to a track. Proposed: our own
         /// value.
         wrong_way: i64 = 2, range(0, 100_000), proposed, experimental, semantic;
+        /// Price wire steps and via pads in the regions beyond the line ends and corners of
+        /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
+        /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.
+        line_ends: bool = true, any, proposed, experimental, semantic;
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
         /// Proposed: our own value.
         iterations: i64 = 64, range(0, 10_000), proposed, experimental, semantic;
@@ -149,6 +153,9 @@ sc_api::knobs! {
         stall_fraction: f64 = 0.0, range(0.0, 1.0), proposed, experimental, semantic;
         /// The side of a repair window in GCells.
         repair_window: i64 = 7, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021, p. 6: clips of 7 by 7 GCells"), experimental, semantic;
+        /// The GCells a repair search may go beyond the box of its terminals, inside its window,
+        /// plus the level of the window. Proposed: our own value.
+        repair_margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;
         /// The iterations a violation stays before its window grows by half a side and rips
         /// more nets. Proposed: our own value.
         stuck: i64 = 3, range(1, 10_000), proposed, experimental, semantic;

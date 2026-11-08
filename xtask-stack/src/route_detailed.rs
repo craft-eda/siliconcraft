@@ -1,14 +1,17 @@
-//! `cargo xtask bench route-detailed`: our `route.detailed` against the first iteration of
-//! `OpenROAD`'s `detailed_route` on the same placed DEF, both counted by `OpenROAD`'s checker.
+//! `cargo xtask bench route-detailed`: our `route.detailed` against `OpenROAD`'s
+//! `detailed_route` on the same placed DEF, both counted by `OpenROAD`'s checker.
 //!
 //! Each side routes the DEF from placement, ours with `route.global`, `route.detailed` and
 //! `io.write_def`, `OpenROAD` with the platform setup of `fastroute.tcl`, `global_route` and
-//! `detailed_route -droute_end_iter 0`, back to back at `--threads`, under the measurement of
+//! `detailed_route` (only its first iteration, `-droute_end_iter 0`, unless `--reference-full`),
+//! back to back at `--threads`, under the measurement of
 //! `ref-pnr` (wall time, CPU time, peak memory). Then `drt::check_drc` reads each routed DEF, tile
 //! by tile, because its report holds at most 10000 markers per type: a marker on the edge of two
 //! tiles counts twice, a tile at the cap is an error. `--thread-counts` routes ours again at each
-//! count and compares the digests of the DEF. Not part of CI (needs `nix develop .#ref` unless
-//! `--ours-only`).
+//! count and compares the digests of the DEF. Per design `<name>/iterations.tsv` holds our
+//! repair per iteration (violations by rule kind of our checker, wire, vias, windows, ripped nets)
+//! and the reference's violations per iteration from its log. Not part of CI (needs
+//! `nix develop .#ref` unless `--ours-only`).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -44,6 +47,8 @@ pub(crate) struct Options {
     pub sets: Vec<String>,
     /// Skip `OpenROAD`.
     pub ours_only: bool,
+    /// Run `OpenROAD`'s detailed routing to its end, not only its first iteration.
+    pub reference_full: bool,
     pub out: Option<PathBuf>,
 }
 
@@ -90,6 +95,7 @@ fn route_tcl(
     threads: u32,
     out: &Path,
     adjustment: f64,
+    full: bool,
 ) -> String {
     let mut t = String::new();
     for l in lefs {
@@ -107,15 +113,77 @@ fn route_tcl(
          set ::env(ROUTING_LAYER_ADJUSTMENT) {adjustment}\n\
          source {{{p}/fastroute.tcl}}\n\
          global_route -allow_congestion\n\
-         detailed_route -droute_end_iter 0 -verbose 1\n\
+         detailed_route {end}-verbose 1\n\
          write_def {{{out}}}\n\
          exit\n",
         def = def.display(),
         min = g.min_layer,
         max = g.max_layer,
         out = out.display(),
+        end = if full { "" } else { "-droute_end_iter 0 " },
     );
     t
+}
+
+/// Our repair per iteration from the metrics of a run: one line per iteration.
+fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
+    let mut by: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
+    for (name, iter, v) in mx {
+        if let (Some(i), Some(n)) = (iter, name.strip_prefix("route.detailed.repair.")) {
+            by.entry(*i).or_default().insert(n.to_owned(), *v);
+        }
+    }
+    let fixed = [
+        "violations",
+        "wire_dbu",
+        "vias",
+        "windows",
+        "colours",
+        "escalated",
+        "ripped",
+        "failed",
+    ];
+    let mut out = String::from("side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tescalated\tripped\tfailed\trules\n");
+    for (i, m) in by {
+        let get = |k: &str| m.get(k).copied().unwrap_or(0.0);
+        let rules: Vec<String> = m
+            .iter()
+            .filter(|(k, _)| !fixed.contains(&k.as_str()))
+            .map(|(k, v)| format!("{k}={v:.0}"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "sc\t{i}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{}",
+            get("violations"),
+            get("wire_dbu") / 1000.0,
+            get("vias"),
+            get("windows"),
+            get("colours"),
+            get("escalated"),
+            get("ripped"),
+            get("failed"),
+            rules.join(" "),
+        );
+    }
+    out
+}
+
+/// The reference's violations per iteration and its final wire and vias, from its log.
+fn reference_iterations(log: &str) -> String {
+    let mut out = String::new();
+    let mut k = 0;
+    for line in log.lines() {
+        if let Some(v) = line.split("Number of violations =").nth(1) {
+            let _ = writeln!(out, "openroad\t{k}\t{}", v.trim().trim_end_matches('.'));
+            k += 1;
+        }
+    }
+    for key in ["Total wire length =", "Total number of vias ="] {
+        if let Some(v) = log.lines().rev().find_map(|l| l.split(key).nth(1)) {
+            let _ = writeln!(out, "openroad\t{key}\t{}", v.trim());
+        }
+    }
+    out
 }
 
 /// The checker of one routed DEF, tile by tile, each report in `prefix-<i>-<j>.rpt`.
@@ -283,6 +351,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             }
             digest = Some(d.clone());
             let mx = crate::place::ispd::metrics(&work.join(format!("run-{t}")))?;
+            if t == o.threads {
+                std::fs::write(work.join("iterations.tsv"), our_iterations(&mx))?;
+            }
             let get = |n: &str| mx.iter().find(|x| x.0 == n).map_or(0.0, |x| x.2);
             let (w, b, one) = route_times(&work.join(format!("{routed}.times.tsv")));
             let detail = format!(
@@ -334,8 +405,20 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             &bin,
             &work,
             "or-route",
-            &route_tcl(&pdir, &lefs, &def, &grid, o.threads, &or_def, adjustment),
+            &route_tcl(
+                &pdir,
+                &lefs,
+                &def,
+                &grid,
+                o.threads,
+                &or_def,
+                adjustment,
+                o.reference_full,
+            ),
         )?;
+        let mut its = std::fs::read_to_string(work.join("iterations.tsv")).unwrap_or_default();
+        its += &reference_iterations(&log);
+        std::fs::write(work.join("iterations.tsv"), its)?;
         let iter0 = log
             .lines()
             .find_map(|l| l.split("Number of violations =").nth(1))

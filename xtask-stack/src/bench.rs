@@ -289,6 +289,9 @@ pub enum Suite {
         /// Run our router only.
         #[arg(long)]
         ours_only: bool,
+        /// Run the reference's detailed routing to its end, not only its first iteration.
+        #[arg(long)]
+        reference_full: bool,
         /// The folder of the files. Default: `out/route-detailed/<UTC time>`.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -1066,6 +1069,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             thread_counts,
             set,
             ours_only,
+            reference_full,
             out,
         } => {
             return crate::route_detailed::run(
@@ -1077,6 +1081,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     thread_counts: thread_counts.clone(),
                     sets: set.clone(),
                     ours_only: *ours_only,
+                    reference_full: *reference_full,
                     out: out.clone(),
                 },
             );
