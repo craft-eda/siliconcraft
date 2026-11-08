@@ -98,7 +98,11 @@ fn the_kept_iteration_of_the_repair_counts_what_the_step_reports() {
         .filter_map(|m| m.iter)
         .collect();
     assert_eq!(iters[0], 0, "{iters:?}");
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a count")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count"
+    )]
     let at_kept = get("route.detailed.repair.violations", Some(kept as u32)).unwrap();
     assert!(at_kept <= first, "{at_kept} {first}");
     assert_eq!(Some(at_kept), out["violations"].as_f64(), "{out}");

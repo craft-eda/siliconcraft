@@ -149,7 +149,9 @@ fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
         "failed",
         "kept",
     ];
-    let mut out = String::from("side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tescalated\tripped\tfailed\tkept\trules\n");
+    let mut out = String::from(
+        "side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tescalated\tripped\tfailed\tkept\trules\n",
+    );
     for (i, m) in by {
         let get = |k: &str| m.get(k).copied().unwrap_or(0.0);
         let rules: Vec<String> = m

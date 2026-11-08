@@ -669,7 +669,10 @@ params = { }
                 ("route.detailed.opens", r.opens.len() as u64),
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.violations", violations.len() as u64),
-                ("route.detailed.repair.kept_iteration", u64::from(r.repair.best)),
+                (
+                    "route.detailed.repair.kept_iteration",
+                    u64::from(r.repair.best),
+                ),
             ] {
                 ev.metric(None, n, v as f64);
             }
@@ -689,7 +692,11 @@ params = { }
                     ev.metric(tag, n, v as f64);
                 }
                 for (rule, n) in &it.rules {
-                    ev.metric(tag, &format!("route.detailed.repair.{}", rule.name()), *n as f64);
+                    ev.metric(
+                        tag,
+                        &format!("route.detailed.repair.{}", rule.name()),
+                        *n as f64,
+                    );
                 }
             }
         }
