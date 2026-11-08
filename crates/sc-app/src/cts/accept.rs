@@ -1,0 +1,133 @@
+//! What `cts.refine` keeps: the tracking error decides, the slew limit bounds.
+//!
+//! The figures come from the timer after each commit; these rules compare them. They are apart
+//! from the command so that they can be checked on hand-made figures where the tracking error
+//! and the latency disagree.
+
+use super::refine::Fig;
+
+/// The rules of one refinement, for the slew limit `slew_limit_ps`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Accept {
+    /// The slew limit of the trees, in ps.
+    pub slew_limit_ps: f64,
+}
+
+/// The tracking error, worst first, then the 95th percentile.
+fn track(f: &Fig) -> (f64, f64) {
+    (f.track_worst_ps, f.track_p95_ps)
+}
+
+/// Whether `a` is a lower tracking error than `b`: the worst, then the 95th percentile.
+fn lower(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt()
+}
+
+impl Accept {
+    /// How far the largest slew of `f` is above the limit, in ps.
+    fn over(self, f: &Fig) -> f64 {
+        (f.slew_max_ps - self.slew_limit_ps).max(0.0)
+    }
+
+    /// A pass (with its sizing for area) is kept when it lowers the tracking error and leaves
+    /// the slews within the limit, or no worse than they were.
+    pub fn keeps_pass(self, before: &Fig, after: &Fig) -> bool {
+        after.slew_max_ps <= self.slew_limit_ps.max(before.slew_max_ps)
+            && lower(track(after), track(before))
+    }
+
+    /// A pass of sizing for area is kept when it lowers the tracking error, or keeps it and
+    /// lowers the area, at no more slew above the limit.
+    pub fn keeps_area(self, cur: &Fig, new: &Fig) -> bool {
+        self.over(new) <= self.over(cur)
+            && (lower(track(new), track(cur))
+                || (track(new) == track(cur) && new.area_um2 < cur.area_um2))
+    }
+
+    /// Whether `f` is a better state to return than `b`: less slew above the limit, then the
+    /// lower tracking error, then the smaller area.
+    pub fn better(self, f: &Fig, b: &Fig) -> bool {
+        self.over(f)
+            .total_cmp(&self.over(b))
+            .then(f.track_worst_ps.total_cmp(&b.track_worst_ps))
+            .then(f.track_p95_ps.total_cmp(&b.track_p95_ps))
+            .then(f.area_um2.total_cmp(&b.area_um2))
+            .is_lt()
+    }
+}
+
+/// Whether a round that started at the best state `start` and ended at the best state
+/// `now` lowered the tracking error.
+pub(super) fn round_lowered(start: &Fig, now: &Fig) -> bool {
+    lower(track(now), track(start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fig(latency: f64, worst: f64, p95: f64, area: f64, slew: f64) -> Fig {
+        Fig {
+            latency_max_ps: latency,
+            skew_ps: 0.0,
+            slew_max_ps: slew,
+            buffers: 0,
+            area_um2: area,
+            track_worst_ps: worst,
+            track_p95_ps: p95,
+        }
+    }
+
+    const A: Accept = Accept {
+        slew_limit_ps: 400.0,
+    };
+
+    /// A pass that lowers the latency but raises the worst error is not kept; one that raises
+    /// the latency but lowers the worst error is. Keeping by latency, or keeping every pass,
+    /// gives the other answer for one of them.
+    #[test]
+    fn a_pass_is_kept_by_its_tracking_error_not_its_latency() {
+        let before = fig(1000.0, 100.0, 50.0, 10.0, 300.0);
+        let faster_but_spread = fig(900.0, 120.0, 40.0, 10.0, 300.0);
+        let slower_but_even = fig(1100.0, 80.0, 60.0, 10.0, 300.0);
+        assert!(!A.keeps_pass(&before, &faster_but_spread));
+        assert!(A.keeps_pass(&before, &slower_but_even));
+        // Equal worst: the 95th percentile decides.
+        assert!(A.keeps_pass(&before, &fig(1100.0, 100.0, 40.0, 10.0, 300.0)));
+        assert!(!A.keeps_pass(&before, &fig(900.0, 100.0, 50.0, 10.0, 300.0)));
+        // Above the slew limit and worse than before: not kept, whatever the error.
+        assert!(!A.keeps_pass(&before, &fig(1000.0, 10.0, 5.0, 10.0, 450.0)));
+    }
+
+    /// Sizing for area: kept for a lower error even at more area, or the same error and less
+    /// area; not for less area at a higher error, nor for more slew above the limit.
+    #[test]
+    fn sizing_for_area_keeps_the_error_first() {
+        let cur = fig(1000.0, 100.0, 50.0, 10.0, 300.0);
+        assert!(A.keeps_area(&cur, &fig(1050.0, 90.0, 50.0, 12.0, 300.0)));
+        assert!(A.keeps_area(&cur, &fig(1050.0, 100.0, 50.0, 9.0, 300.0)));
+        assert!(!A.keeps_area(&cur, &fig(950.0, 110.0, 50.0, 5.0, 300.0)));
+        assert!(!A.keeps_area(&cur, &fig(1000.0, 90.0, 50.0, 9.0, 420.0)));
+    }
+
+    /// The state returned: within the slew limit first, then the lower error, then the area,
+    /// never the lower latency or the smaller area alone.
+    #[test]
+    fn the_best_state_has_the_least_error() {
+        let even = fig(1100.0, 80.0, 60.0, 12.0, 300.0);
+        let fast = fig(900.0, 120.0, 40.0, 8.0, 300.0);
+        assert!(A.better(&even, &fast));
+        assert!(!A.better(&fast, &even));
+        let over = fig(1000.0, 10.0, 5.0, 1.0, 450.0);
+        assert!(A.better(&even, &over));
+        assert!(A.better(&fig(1100.0, 80.0, 60.0, 11.0, 300.0), &even));
+    }
+
+    /// A round counts when it lowered the best error.
+    #[test]
+    fn a_round_counts_when_it_lowers_the_error() {
+        let start = fig(1000.0, 100.0, 50.0, 10.0, 300.0);
+        assert!(round_lowered(&start, &fig(1100.0, 99.0, 50.0, 10.0, 300.0)));
+        assert!(!round_lowered(&start, &fig(900.0, 100.0, 50.0, 9.0, 300.0)));
+    }
+}

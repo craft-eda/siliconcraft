@@ -470,14 +470,49 @@ fn refine_keeps_the_bounds_and_the_trees() {
         ),
     ]
     .concat();
-    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
-    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
-    let start = metric(&sink, "cts.refine.latency_start_ps");
-    let end = metric(&sink, "cts.refine.latency_max_ps");
-    assert!(start > 0.0 && end < start, "{start} {end}");
+    let (s, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
+    assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
+    // The state returned has the least tracking error of the states the timer measured within
+    // the slew limit: the worst, then the 95th percentile.
+    let out = output(&report, "refine");
+    let track = |f: &serde_json::Value| {
+        (
+            f["track_worst_ps"].as_f64().unwrap(),
+            f["track_p95_ps"].as_f64().unwrap(),
+        )
+    };
+    let limit = out["max_slew_ps"].as_f64().unwrap();
+    let end = track(&out["after"]);
+    let mut seen = 0;
+    for p in out["passes"].as_array().unwrap() {
+        if p["after"]["slew_max_ps"].as_f64().unwrap() > limit {
+            continue;
+        }
+        let t = track(&p["after"]);
+        assert!(
+            end.0.total_cmp(&t.0).then(end.1.total_cmp(&t.1)).is_le()
+                || !p["kept"].as_bool().unwrap(),
+            "the result {end:?} has more tracking error than a kept state {t:?}"
+        );
+        seen += 1;
+    }
+    assert!(seen > 0);
+    // The tracking error goes down: the worst, or the worst stays and the 95th percentile.
+    let (w0, w1) = (
+        metric(&sink, "cts.refine.track_worst_start_ps"),
+        metric(&sink, "cts.refine.track_worst_ps"),
+    );
+    let (p0, p1) = (
+        metric(&sink, "cts.refine.track_p95_start_ps"),
+        metric(&sink, "cts.refine.track_p95_ps"),
+    );
+    assert!(w0 > 0.0, "{w0}");
+    assert!(
+        w1.total_cmp(&w0).then(p1.total_cmp(&p0)).is_lt(),
+        "worst {w0} to {w1}, p95 {p0} to {p1}"
+    );
     assert!(metric(&sink, "cts.refine.passes_kept") >= 1.0);
     let bound = metric(&sink, "cts.refine.skew_bound_ps");
-    assert!(metric(&sink, "cts.refine.skew_ps") <= bound);
     assert!((bound - metric(&sink, "cts.refine.skew_start_ps")).abs() < 1e-9);
     let c = codes(&sink);
     assert!(c.contains(&"CTS0016".to_owned()), "{c:?}");

@@ -41,6 +41,7 @@ use sc_timing::{Estimator, Timer, TimingKnobs, VertexId, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::accept::Accept;
 use super::build::{Cells, master_pin, setup};
 use super::cmd::cts_flow;
 
@@ -331,6 +332,11 @@ pub struct Fig {
     pub buffers: u64,
     /// Their area in um^2.
     pub area_um2: f64,
+    /// The largest tracking error at a sink, in ps: its latency less the median of its
+    /// clock root's sinks at the same edge.
+    pub track_worst_ps: f64,
+    /// The 95th percentile of the tracking error, in ps.
+    pub track_p95_ps: f64,
 }
 
 /// One pass.
@@ -488,10 +494,14 @@ fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
         latency_max,
         skew,
         slew_max,
+        track_worst,
+        track_p95,
     } = figures(&pairs);
     fig.latency_max_ps = latency_max;
     fig.skew_ps = skew;
     fig.slew_max_ps = slew_max;
+    fig.track_worst_ps = track_worst;
+    fig.track_p95_ps = track_p95;
     Ok(State { forests, meas, fig })
 }
 
@@ -760,9 +770,9 @@ impl Command<Ctx> for RefineCmd {
             &[],
         )
         .with_description(
-            "Lowers the latency of the clock trees of the record under a skew bound, with the timer in propagated mode on the Steiner wire model as the truth (whatever `timing.clocks` and `timing.wire` say; note `CTS0016` gives the figures and the bound). It runs the checks of `cts.check` first for the cells and the slew limit.\n\n\
-            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction with the legalisation of the cells it moved or grew, followed by up to three passes of sizing for area, each kept when the timer finds it lowers the excess over the bounds, or the area at no more latency; one that does not is undone and tried again with half the slack. The timer then decides on the group: a pass for latency is kept when the latency goes down, the slews stay within the limit and the skew stays within `cts.refine.max_skew_ps` (-1: the skew at the start) plus the latency it gained (a ps of skew for a ps of latency, which the later passes take back); sizing for area is kept when the area goes down at no more skew and latency. Refinement stops after `cts.refine.iterations` rounds or a round that keeps nothing, and returns the best state it reached within the bounds (the passes after it are undone). With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
-            The metrics are `cts.refine.latency_start_ps`, `cts.refine.skew_start_ps`, `cts.refine.skew_bound_ps`, `cts.refine.latency_max_ps`, `cts.refine.skew_ps`, `cts.refine.area_um2`, `cts.refine.buffers` and `cts.refine.passes_kept`.",
+            "Brings the sinks of the clock trees of the record to their common latency (lowers the tracking error: per clock root and edge, a sink's latency less the median of the sinks), with the timer in propagated mode on the Steiner wire model as the truth (whatever `timing.clocks` and `timing.wire` say; note `CTS0016` gives the figures and the bound). It runs the checks of `cts.check` first for the cells and the slew limit.\n\n\
+            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction with the legalisation of the cells it moved or grew, followed by up to three passes of sizing for area, each kept when the timer finds it lowers the tracking error, or keeps it and lowers the area, within the slew limit; one that does not is undone and tried again with half the slack. The timer then decides on the group: it is kept when it lowers the tracking error (the worst, then the 95th percentile) with the slews within the limit. Refinement stops after `cts.refine.iterations` rounds, a round that keeps nothing or a round after which the best tracking error is no lower, and returns the best state it reached (the passes after it are undone). With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
+            The metrics are `cts.refine.latency_start_ps`, `cts.refine.skew_start_ps`, `cts.refine.skew_bound_ps`, `cts.refine.latency_max_ps`, `cts.refine.skew_ps`, `cts.refine.track_worst_start_ps`, `cts.refine.track_p95_start_ps`, `cts.refine.track_worst_ps`, `cts.refine.track_p95_ps`, `cts.refine.area_um2`, `cts.refine.buffers` and `cts.refine.passes_kept`.",
         )
         .with_examples(const { &[Example::flow("Build and refine the clock tree of a placed netlist", concat!(cts_flow!("cts", "cts.build"), "\n[[step]]\npath = \"refine\"\ncommand = \"cts.refine\"\nparams = {}\n"))] })
         .with_see_also(&["cts.build", "cts.report", "timing.clock_latency"])
@@ -773,7 +783,7 @@ impl Command<Ctx> for RefineCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["check", "refine"])
-        .with_summary(&["cts.refine.latency_max_ps", "cts.refine.skew_ps"])
+        .with_summary(&["cts.refine.track_worst_ps", "cts.refine.latency_max_ps"])
         .with_facts(
             &[
                 Fact::Library,
@@ -872,19 +882,17 @@ impl Command<Ctx> for RefineCmd {
         };
         let rounds = u32::try_from(rk.iterations).unwrap_or(0);
         let points = u32::try_from(rk.relocate_points).unwrap_or(0);
-        let over = |x: &Fig| (x.skew_ps - bound).max(0.0) + (x.slew_max_ps - slew).max(0.0);
-        // The commits kept so far, and the best state within the bounds: (commits, figures).
+        // What is kept: the tracking error decides, the slew limit bounds (`accept.rs`).
+        let acc = Accept {
+            slew_limit_ps: slew,
+        };
+        let over = |x: &Fig| (x.slew_max_ps - slew).max(0.0);
+        // The commits kept so far, and the best state within the slew limit: (commits, figures).
         let mut kept: u32 = 0;
         let mut best = (0u32, st.clone());
-        let better = |f: &Fig, b: &Fig| {
-            let (o, ob) = (over(f), over(b));
-            o.total_cmp(&ob)
-                .then(f.latency_max_ps.total_cmp(&b.latency_max_ps))
-                .then(f.area_um2.total_cmp(&b.area_um2))
-                .is_lt()
-        };
         for round in 1..=rounds {
             let mut kept_any = false;
+            let round_start = best.1.fig;
             let mut kinds: Vec<&str> = vec!["speed"];
             if points > 0 {
                 kinds.push("relocate");
@@ -925,9 +933,8 @@ impl Command<Ctx> for RefineCmd {
                 let n = moves.count();
                 // A pass the model itself sees no gain in is not committed.
                 let hopeless = pred.is_some_and(|f| {
-                    let o = (f.skew - bound).max(0.0) + (f.slew_max - slew).max(0.0);
                     if name == "recover" {
-                        o > over(&st.fig) || f.latency_max > st.fig.latency_max_ps
+                        (f.slew_max - slew).max(0.0) > over(&st.fig)
                     } else {
                         f.latency_max >= st.fig.latency_max_ps
                     }
@@ -949,8 +956,9 @@ impl Command<Ctx> for RefineCmd {
                     after: st.fig,
                 });
                 // Sizing for area after the pass: the early subtrees move toward the latest
-                // latency, which gives back skew and area. Each is kept when it lowers the
-                // excess over the bounds, or keeps it and the latency and lowers the area.
+                // latency, which brings the sinks back to their common latency and gives back
+                // area. Each is kept when it lowers the tracking error, or keeps it and lowers
+                // the area, within the slew limit.
                 for _ in 0..RECOVER_PASSES {
                     let p = Pass::Recover {
                         target: st.fig.latency_max_ps,
@@ -958,20 +966,14 @@ impl Command<Ctx> for RefineCmd {
                     };
                     let (moves, pred) = propose(&r, &st, Some(p))?;
                     let n = moves.count();
-                    let hopeless = pred.is_some_and(|f| {
-                        let o = (f.skew - bound).max(0.0) + (f.slew_max - slew).max(0.0);
-                        o > over(&st.fig) || f.latency_max > before.latency_max_ps
-                    });
+                    let hopeless =
+                        pred.is_some_and(|f| (f.slew_max - slew).max(0.0) > over(&st.fig));
                     if n == 0 || hopeless {
                         break;
                     }
                     commit(ctx, &r, &st, &moves)?;
                     let new = measure(ctx, &mut r)?;
-                    let (o, o0) = (over(&new.fig), over(&st.fig));
-                    // Latency may go up by the skew it takes back over the bound (a ps for a
-                    // ps), and only by that; the area must go down when the excess stays.
-                    let good = new.fig.latency_max_ps - st.fig.latency_max_ps <= o0 - o
-                        && (o < o0 || new.fig.area_um2 < st.fig.area_um2);
+                    let good = acc.keeps_area(&st.fig, &new.fig);
                     out.passes.push(PassOut {
                         round,
                         pass: "recover".to_owned(),
@@ -989,25 +991,14 @@ impl Command<Ctx> for RefineCmd {
                         share /= 2.0;
                     }
                 }
-                // A pass for latency may spend skew up to the latency it gains (a ps for a ps)
-                // beyond the bound, which the sizing for area and later rounds take back; the
-                // state returned is the best one within the bounds.
-                let gain = before.latency_max_ps - st.fig.latency_max_ps;
-                let room = before.skew_ps.max(bound) + gain.max(0.0);
-                let slew_ok = st.fig.slew_max_ps <= slew.max(before.slew_max_ps);
-                let keep = slew_ok
-                    && if name == "recover" {
-                        st.fig.skew_ps <= before.skew_ps.max(bound)
-                            && st.fig.area_um2 < before.area_um2
-                            && st.fig.latency_max_ps <= before.latency_max_ps
-                    } else {
-                        st.fig.skew_ps <= room && gain > 0.0
-                    };
+                // A pass is kept when, with its sizing for area, it lowers the tracking error
+                // within the slew limit; the state returned is the best one.
+                let keep = acc.keeps_pass(&before, &st.fig);
                 if keep {
                     out.passes[first].kept = true;
                     kept_any = true;
                     kept += commits;
-                    if better(&st.fig, &best.1.fig) {
+                    if acc.better(&st.fig, &best.1.fig) {
                         best = (kept, st.clone());
                     }
                 } else {
@@ -1018,7 +1009,8 @@ impl Command<Ctx> for RefineCmd {
                     st = at_start;
                 }
             }
-            if !kept_any {
+            // Stop when a round keeps nothing or no longer lowers the tracking error.
+            if !kept_any || !super::accept::round_lowered(&round_start, &best.1.fig) {
                 break;
             }
         }
@@ -1038,7 +1030,11 @@ impl Command<Ctx> for RefineCmd {
         ctx.env.emit(Diagnostic::new(
             REFINED,
             format!(
-                "refinement against the timer (propagated clocks, Steiner wires): latency {:.1} to {:.1} ps, skew {:.1} to {:.1} ps (bound {:.1} ps), worst slew {:.1} to {:.1} ps (limit {:.1} ps), {} to {} buffers, {:.1} to {:.1} um^2",
+                "refinement against the timer (propagated clocks, Steiner wires): tracking error worst {:.1} to {:.1} ps and 95th percentile {:.1} to {:.1} ps, latency {:.1} to {:.1} ps, skew {:.1} to {:.1} ps (bound {:.1} ps), worst slew {:.1} to {:.1} ps (limit {:.1} ps), {} to {} buffers, {:.1} to {:.1} um^2",
+                start.track_worst_ps,
+                out.after.track_worst_ps,
+                start.track_p95_ps,
+                out.after.track_p95_ps,
                 start.latency_max_ps,
                 out.after.latency_max_ps,
                 start.skew_ps,
@@ -1065,6 +1061,18 @@ impl Command<Ctx> for RefineCmd {
             ev.metric(None, "cts.refine.skew_bound_ps", out.max_skew_ps);
             ev.metric(None, "cts.refine.latency_max_ps", out.after.latency_max_ps);
             ev.metric(None, "cts.refine.skew_ps", out.after.skew_ps);
+            ev.metric(
+                None,
+                "cts.refine.track_worst_start_ps",
+                out.before.track_worst_ps,
+            );
+            ev.metric(
+                None,
+                "cts.refine.track_p95_start_ps",
+                out.before.track_p95_ps,
+            );
+            ev.metric(None, "cts.refine.track_worst_ps", out.after.track_worst_ps);
+            ev.metric(None, "cts.refine.track_p95_ps", out.after.track_p95_ps);
             ev.metric(None, "cts.refine.area_um2", out.after.area_um2);
             ev.metric(None, "cts.refine.buffers", out.after.buffers as f64);
             ev.metric(

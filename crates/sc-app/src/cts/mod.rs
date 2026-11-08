@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::Registry;
 
+mod accept;
 mod build;
 mod cmd;
 mod commit;

@@ -213,10 +213,19 @@ pub struct Figures {
     pub skew: f64,
     /// The largest slew at any node in ps.
     pub slew_max: f64,
+    /// The tracking error: per tree and edge, each sink's latency less the median latency of
+    /// the tree's sinks at that edge; the largest and the 95th percentile of its magnitude over
+    /// all sinks and edges, in ps. The schedule of every sink is the common latency of its
+    /// tree, so the error is how far a sink is from it.
+    pub track_worst: f64,
+    /// The 95th percentile of the tracking error, in ps.
+    pub track_p95: f64,
 }
 
 /// The figures of the trees of `trees` with their measurements: latency and skew over the
-/// sinks of all of them (one clock's sinks may hang from several roots), slew over every node.
+/// sinks of all of them (one clock's sinks may hang from several roots), slew over every node,
+/// the tracking error per tree (the trees of `cts.refine` are one per clock root, the trees
+/// below its gates hung under them).
 #[must_use]
 pub fn figures(trees: &[(&RTree, &Meas)]) -> Figures {
     let mut lo = [f64::INFINITY; 2];
@@ -239,10 +248,35 @@ pub fn figures(trees: &[(&RTree, &Meas)]) -> Figures {
         .filter(|&e| hi[e] >= lo[e])
         .map(|e| hi[e] - lo[e])
         .fold(0.0, f64::max);
+    let mut err: Vec<f64> = Vec::new();
+    for (t, m) in trees {
+        for e in 0..2 {
+            let mut v: Vec<f64> = t
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, n)| matches!(n.kind, Kind::Leaf { .. }) && m.arr[*i][e].is_finite())
+                .map(|(i, _)| m.arr[i][e])
+                .collect();
+            if v.is_empty() {
+                continue;
+            }
+            v.sort_by(f64::total_cmp);
+            let med = v[v.len() / 2];
+            err.extend(v.iter().map(|x| (x - med).abs()));
+        }
+    }
+    err.sort_by(f64::total_cmp);
+    let (track_worst, track_p95) = match err.last() {
+        Some(&w) => (w, err[err.len() * 95 / 100]),
+        None => (0.0, 0.0),
+    };
     Figures {
         latency_max: hi[0].max(hi[1]).max(0.0),
         skew: spread,
         slew_max: slew,
+        track_worst,
+        track_p95,
     }
 }
 

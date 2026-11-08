@@ -44,12 +44,13 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of clock tree refinement.
     pub struct CtsRefineKnobs in "cts.refine" {
-        /// The largest global skew in ps that a kept pass may leave, over both edges at the
-        /// sinks as the timer gives it; -1 is the skew of the trees when the command starts, so
-        /// refinement never makes the skew worse.
+        /// How far below the latest latency the model predicts for a pass of sizing for latency
+        /// or relocation that pass may leave a subtree, in ps (the floor of its moves); -1 is the
+        /// global skew of the trees when the command starts.
         max_skew_ps: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// The most rounds of the passes (sizing for latency, relocation, repeaters, sizing
-        /// for area); refinement also stops after a round that keeps no pass.
+        /// for area); refinement also stops after a round that keeps no pass or does not lower
+        /// the tracking error.
         iterations: i64 = 3, range(0, 1000), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
         /// The places tried for each buffer on the way to the centroid of its loads; 0 turns
         /// relocation off.
