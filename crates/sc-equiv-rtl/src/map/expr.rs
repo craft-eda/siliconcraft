@@ -2612,6 +2612,9 @@ impl ExprCtx<'_> {
     /// width that is not a positive constant, or an unpacked array.
     pub fn dynamic_lvalue(&mut self, e: &Node) -> R<Option<DynLv>> {
         let ast = self.ast;
+        if let Some(d) = self.part_of_chain(e)? {
+            return Ok(Some(d));
+        }
         if is_select_chain(ast, e)? {
             return self.select_chain(e);
         }
@@ -2727,7 +2730,8 @@ impl ExprCtx<'_> {
     /// # Errors
     ///
     /// `EQV0101` for a base that is not one static variable, a member that is not a field of a
-    /// packed struct, a constant index outside its array, or a range select in the chain.
+    /// packed struct, a constant index outside its array, or a range select inside the chain
+    /// (one on top of it is [`ExprCtx::part_of_chain`]).
     fn select_chain(&mut self, e: &Node) -> R<Option<DynLv>> {
         let Some((symbol, places, four_state)) = self.chain_places(e)? else {
             return Ok(None);
@@ -2746,6 +2750,91 @@ impl ExprCtx<'_> {
                 src: 0,
                 width: w,
             });
+        }
+        Ok(Some(DynLv {
+            symbol,
+            width,
+            placements,
+            index_four_state: four_state,
+        }))
+    }
+
+    /// The lvalue `e` when it is a part select with constant bounds (`[a:b]`, `[i+:w]`,
+    /// `[i-:w]` with `i` a constant) of an element that a chain places through a computed index
+    /// (`mem[addr][7:4]`), else `None`.
+    ///
+    /// Each placement of the chain writes the window of the select inside its element, with the
+    /// declared range of the element type. A window partly outside the element writes only the
+    /// bits inside it, and one wholly outside writes nothing (IEEE 1800-2023 11.5.1, p. 296); an
+    /// element index outside the array has no placement, so it writes nothing (7.4.5, p. 156).
+    /// Cost: one placement for each placement of the chain.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::chain_places`], `EQV0101` for a bound that is x or z or a width
+    /// that is not positive. A bound that is not a constant gives `None`; the static rule refuses
+    /// it.
+    fn part_of_chain(&mut self, e: &Node) -> R<Option<DynLv>> {
+        let ast = self.ast;
+        if e.kind != "RangeSelect" {
+            return Ok(None);
+        }
+        let value = child(ast, e, "value")?;
+        if !matches!(value.kind.as_str(), "ElementSelect" | "MemberAccess") {
+            return Ok(None);
+        }
+        let (ln, rn) = (child(ast, e, "left")?, child(ast, e, "right")?);
+        if self.const_of(ln)?.is_none() || self.const_of(rn)?.is_none() {
+            return Ok(None);
+        }
+        let Some((symbol, places, four_state)) = self.chain_places(value)? else {
+            return Ok(None);
+        };
+        let dim = self.type_of(value)?.dim;
+        let elem = i128::from(dim.elem);
+        let bound = |me: &mut Self, n: &Node| -> R<i64> {
+            me.const_index(n, "the bound of an assigned part")?
+                .ok_or_else(|| unsupported(e, "a bound that is x or z"))
+        };
+        // The window in elements of the element type: its lowest position and its length.
+        let (first, n) = if text(e, "selectionKind")? == "Simple" {
+            let (a, b) = (bound(self, ln)?, bound(self, rn)?);
+            let (pa, pb) = (dim.position(i128::from(a)), dim.position(i128::from(b)));
+            (pa.min(pb), (pa - pb).abs() + 1)
+        } else {
+            let count = i128::from(bound(self, rn)?);
+            if count < 1 {
+                return Err(unsupported(e, "a width that is not positive"));
+            }
+            let i = i128::from(bound(self, ln)?);
+            let up = text(e, "selectionKind")? == "IndexedUp";
+            let (ascending, right) = (!dim.descending(), i128::from(dim.right));
+            let c = match (ascending, up) {
+                (false, true) => -right,
+                (false, false) => -right - count + 1,
+                (true, true) => right - count + 1,
+                (true, false) => right,
+            };
+            (if ascending { c - i } else { c + i }, count)
+        };
+        let (wlo, ww) = (first * elem, n * elem);
+        let width = u32::try_from(ww).map_err(|_| too_big("a part select"))?;
+        let to_u32 = |x: i128| u32::try_from(x).map_err(|_| too_big("a select"));
+        let mut placements = Vec::with_capacity(places.len());
+        for (cond, lo, w) in places {
+            let Some(cond) = cond else {
+                return Err(unsupported(e, "an lvalue with no run-time index"));
+            };
+            // The bits of the window inside the element `[0, w)`.
+            let (a, b) = (wlo.max(0), (wlo + ww).min(i128::from(w)));
+            if a < b {
+                placements.push(DynPlacement {
+                    cond,
+                    dest: lo + to_u32(a)?,
+                    src: to_u32(a - wlo)?,
+                    width: to_u32(b - a)?,
+                });
+            }
         }
         Ok(Some(DynLv {
             symbol,

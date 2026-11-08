@@ -289,9 +289,11 @@ fn a_mixed_state_unpacked_struct_is_eqv0172() {
 }
 
 #[test]
-fn an_unpacked_struct_port_is_eqv0111() {
-    let d = map("init_struct_port").expect_err("refused");
-    assert_eq!(*d[0].code(), EQV0111, "{}", d[0].message);
+fn an_unpacked_struct_port_is_a_port_for_each_member() {
+    let (m, _) = ok("init_struct_port");
+    let mut names: Vec<String> = top(&m).ports.iter().map(|p| p.name.to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["a.f[3:0]", "a.g[3:0]", "y[3:0]"]);
 }
 
 #[test]

@@ -492,6 +492,55 @@ fn an_x_index_in_a_chain_write_merges_the_elements_it_can_name() {
 }
 
 #[test]
+fn a_part_of_an_element_at_a_computed_index_is_a_masked_write_7_4_5() {
+    // A free start is 1 in the trace, so the bits a write leaves keep showing 1.
+    let m = ok("array_write_elem_part");
+    let got = run_seq(
+        &m,
+        "clk",
+        &[
+            &[("addr", "000"), ("be", "01"), ("wd", "10100101")],
+            &[("addr", "100"), ("be", "10"), ("wd", "00111100")],
+            // An index outside the array writes nothing.
+            &[("addr", "110"), ("be", "11"), ("wd", "00000000")],
+            &[("addr", "111"), ("be", "11"), ("wd", "00000000")],
+            &[("addr", "000"), ("be", "11"), ("wd", "00000000")],
+            &[],
+        ],
+    );
+    assert_eq!(
+        col(&got, "m0"),
+        [
+            "11111111", "11110101", "11110101", "11110101", "11110101", "00000000"
+        ]
+    );
+    assert_eq!(
+        col(&got, "m4"),
+        [
+            "11111111", "11111111", "00111111", "00111111", "00111111", "00111111"
+        ]
+    );
+}
+
+#[test]
+fn range_selects_of_an_element_at_a_computed_index() {
+    let m = ok("array_write_elem_range");
+    // `[0:7]` prints index 0 first: `d[i][0:3]` is v[7:4], `d[i][6-:2]` is indices 5 and 6.
+    let v = "10110110";
+    let want = "10110100";
+    for i in 0..4u32 {
+        let got = run(&m, &[("i", &bin(i, 2)), ("v", v)]);
+        let zero = "00000000";
+        assert_eq!(got["o0"], if i == 0 { want } else { zero }, "i = {i}");
+        assert_eq!(got["o3"], if i == 3 { want } else { zero }, "i = {i}");
+    }
+    // An index that may be 2 or 3 merges element 3 with its old value.
+    let got = run(&m, &[("i", "1x"), ("v", v)]);
+    assert_eq!(got["o0"], "00000000");
+    assert_eq!(got["o3"], "x0xx0x00");
+}
+
+#[test]
 fn a_range_select_over_a_computed_element_is_eqv0101_with_its_position() {
     let d = err("array_write_chain_range");
     assert_eq!(*d[0].code(), EQV0101, "{d:?}");
@@ -740,6 +789,174 @@ fn instance_array_names() {
             assert_eq!(whole.args, [z0, z1], "{}", inst.name);
         }
     }
+}
+
+// ---- unpacked struct ports ----
+
+/// Evaluates a combinational design through its hierarchy (the flattened design of the miter)
+/// on two-valued inputs (a missing input is all 0).
+fn run_flat(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let rules = Rules::exact();
+    let nets = clock_nets_with(m, &ClockSpec::None, &rules).unwrap_or_else(|d| panic!("{d:?}"));
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(m, &nets, Encoding::Dual, &rules, &mut b)
+        .unwrap_or_else(|d| panic!("encode: {d:?}"));
+    let module = top(m);
+    let aig = b.finish().unwrap();
+    let mut v = Vec::new();
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        let name = p.name.key();
+        let w = module.sigs[p.sig.index()].width as usize;
+        let given = ins
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or("0".repeat(w), |(_, t)| (*t).to_owned());
+        assert_eq!(given.len(), w, "{name}");
+        v.extend(given.chars().rev().map(|c| c == '1'));
+    }
+    let trace = Trace {
+        init: vec![false; aig.latches().len()],
+        steps: vec![v],
+    };
+    trace.check_shape(&aig).unwrap();
+    let ev = eval(&aig, &trace);
+    module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+        .map(|p| (p.name.key(), text(&blasted.sigs[&p.sig], &ev, 0)))
+        .collect()
+}
+
+#[test]
+fn an_unpacked_struct_port_is_one_port_for_each_leaf() {
+    let m = ok("hier_struct_port");
+    let leaf = m
+        .modules
+        .iter()
+        .find(|md| md.name == "hier_struct_port_leaf")
+        .expect("leaf module");
+    let mut names: Vec<String> = leaf.ports.iter().map(|p| p.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "si.a[1:0]",
+            "si.arr[0].c",
+            "si.arr[0].d[4:0]",
+            "si.arr[1].c",
+            "si.arr[1].d[4:0]",
+            "si.n.b[3:0]",
+            "so.a[1:0]",
+            "so.arr[0].c",
+            "so.arr[0].d[4:0]",
+            "so.arr[1].c",
+            "so.arr[1].d[4:0]",
+            "so.n.b[3:0]",
+            "y[3:0]",
+        ]
+    );
+    for (a, b, c, d0, d1) in [
+        (0b01u32, 0b0011u32, 0b01u32, 0b10110u32, 0b01001u32),
+        (0b10, 0b1111, 0b10, 0b00001, 0b11100),
+        (0b11, 0b0110, 0b11, 0b11111, 0b00000),
+    ] {
+        let got = run_flat(
+            &m,
+            &[
+                ("a", &bin(a, 2)),
+                ("b", &bin(b, 4)),
+                ("c", &bin(c, 2)),
+                ("d0", &bin(d0, 5)),
+                ("d1", &bin(d1, 5)),
+            ],
+        );
+        assert_eq!(got["oa"], bin(!a & 3, 2));
+        assert_eq!(got["ob"], bin((b + 1) & 15, 4));
+        assert_eq!(got["oc"], bin((c & 1) << 1 | c >> 1, 2), "c = {c}");
+        assert_eq!(got["od0"], bin(d0, 5));
+        assert_eq!(got["od1"], bin(d1, 5));
+        assert_eq!(got["y"], bin(b ^ (c & 1), 4));
+    }
+}
+
+#[test]
+fn an_unpacked_struct_port_of_the_top_is_named_by_its_leaves() {
+    let m = ok("hier_struct_port_top");
+    let mut names: Vec<String> = top(&m).ports.iter().map(|p| p.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "o.a",
+            "o.b[0][3:0]",
+            "o.b[1][3:0]",
+            "s.a",
+            "s.b[0][3:0]",
+            "s.b[1][3:0]",
+            "y[3:0]"
+        ]
+    );
+    let ins = [("s.b[0]", "0101"), ("s.b[1]", "1100")];
+    let got = run(&m, &[&ins[..], &[("s.a", "1")]].concat());
+    assert_eq!(got["y"], "0101");
+    // Each output leaf carries the bits of its own member.
+    assert_eq!(got["o.a"], "0");
+    assert_eq!(got["o.b[0]"], "1100");
+    assert_eq!(got["o.b[1]"], "0100");
+    assert_eq!(out(&m, &[&ins[..], &[("s.a", "0")]].concat(), "y"), "1100");
+}
+
+#[test]
+fn windows_of_a_computed_element_outside_it_write_only_the_bits_inside_11_5_1() {
+    let m = ok("array_write_elem_clip");
+    // i = 0 writes bits 3:0, i = 1 the bits 7:6 of the window 9:6 (v[5:4]), i = 2 nothing.
+    let v = "111110100110";
+    let want = "10000110";
+    for a in ["0", "1"] {
+        let got = run(&m, &[("a", a), ("v", v)]);
+        let (w0, w1) = if a == "0" {
+            (want, "00000000")
+        } else {
+            ("00000000", want)
+        };
+        assert_eq!(got["o0"], w0, "a = {a}");
+        assert_eq!(got["o1"], w1, "a = {a}");
+    }
+}
+
+#[test]
+fn an_array_of_unpacked_structs_port_is_named_by_its_leaves() {
+    let m = ok("hier_struct_port_arr");
+    let mut names: Vec<String> = top(&m).ports.iter().map(|p| p.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a[0].c", "a[0].d[1:0]", "a[1].c", "a[1].d[1:0]", "y[2:0]"]
+    );
+    let got = out(
+        &m,
+        &[
+            ("a[0].c", "1"),
+            ("a[0].d", "00"),
+            ("a[1].c", "0"),
+            ("a[1].d", "10"),
+        ],
+        "y",
+    );
+    assert_eq!(got, "110");
+}
+
+#[test]
+fn an_inout_unpacked_struct_port_stays_refused() {
+    let d = err("hier_struct_port_inout");
+    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
+    assert!(d[0].message.contains("inout port"), "{}", d[0].message);
+    assert!(
+        d[0].message.ends_with("hier_struct_port_inout.sv:7:36"),
+        "{}",
+        d[0].message
+    );
 }
 
 // ---- negative controls and refusals ----

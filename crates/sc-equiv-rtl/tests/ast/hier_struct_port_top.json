@@ -1,0 +1,766 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2,
+"members": [
+{
+"name": "hier_struct_port_top_t",
+"kind": "TypeAlias",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 5,
+"source_column": 3,
+"addr": 3,
+"target": {
+"name": "",
+"kind": "UnpackedStructType",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 2,
+"source_column": 9,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Field",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 3,
+"source_column": 15,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"lifetime": "Automatic",
+"bitOffset": 0,
+"fieldIndex": 0
+},
+{
+"name": "b",
+"kind": "Field",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 4,
+"source_column": 15,
+"addr": 7,
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8,
+"elementType": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"range": "[0:1]"
+},
+"lifetime": "Automatic",
+"bitOffset": 1,
+"fieldIndex": 1
+}
+]
+}
+}
+]
+},
+{
+"name": "hier_struct_port_top",
+"kind": "Instance",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 10,
+"body": {
+"name": "hier_struct_port_top",
+"kind": "InstanceBody",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 11,
+"members": [
+{
+"name": "s",
+"kind": "Port",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 7,
+"source_column": 35,
+"addr": 12,
+"type": "3 hier_struct_port_top_t",
+"direction": "In",
+"internalSymbol": "13 s"
+},
+{
+"name": "s",
+"kind": "Net",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 7,
+"source_column": 35,
+"addr": 13,
+"type": "3 hier_struct_port_top_t",
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "o",
+"kind": "Port",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 8,
+"source_column": 35,
+"addr": 15,
+"type": "3 hier_struct_port_top_t",
+"direction": "Out",
+"internalSymbol": "16 o"
+},
+{
+"name": "o",
+"kind": "Variable",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 8,
+"source_column": 35,
+"addr": 16,
+"type": "3 hier_struct_port_top_t",
+"lifetime": "Static"
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 9,
+"source_column": 24,
+"addr": 17,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"direction": "Out",
+"internalSymbol": "18 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 9,
+"source_column": 24,
+"addr": 18,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 11,
+"source_column": 10,
+"addr": 19,
+"assignment": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 10,
+"source_column_end": 35,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"left": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"symbol": "18 y"
+},
+"right": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 14,
+"source_column_end": 35,
+"kind": "ConditionalOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"conditions": [
+{
+"expr": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 14,
+"source_column_end": 17,
+"kind": "MemberAccess",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"member": "5 a",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "13 s"
+}
+}
+}
+],
+"left": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 20,
+"source_column_end": 26,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 20,
+"source_column_end": 23,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8
+},
+"member": "7 b",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "13 s"
+}
+},
+"selector": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 24,
+"source_column_end": 25,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 20,
+"isSigned": true
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 29,
+"source_column_end": 35,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 29,
+"source_column_end": 32,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8
+},
+"member": "7 b",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "13 s"
+}
+},
+"selector": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 33,
+"source_column_end": 34,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 20
+},
+"value": "1",
+"constant": "1"
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 12,
+"source_column": 10,
+"addr": 21,
+"assignment": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "MemberAccess",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"member": "5 a",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "16 o"
+}
+},
+"right": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 16,
+"source_column_end": 20,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 17,
+"source_column_end": 20,
+"kind": "MemberAccess",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"member": "5 a",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "13 s"
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 13,
+"source_column": 10,
+"addr": 22,
+"assignment": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"left": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8
+},
+"member": "7 b",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "16 o"
+}
+},
+"selector": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 20
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 19,
+"source_column_end": 25,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 19,
+"source_column_end": 22,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8
+},
+"member": "7 b",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "13 s"
+}
+},
+"selector": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 23,
+"source_column_end": 24,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 20
+},
+"value": "1",
+"constant": "1"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 14,
+"source_column": 10,
+"addr": 23,
+"assignment": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 10,
+"source_column_end": 35,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"left": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8
+},
+"member": "7 b",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "16 o"
+}
+},
+"selector": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 20
+},
+"value": "1",
+"constant": "1"
+}
+},
+"right": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 19,
+"source_column_end": 35,
+"kind": "BinaryOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"op": "BinaryXor",
+"left": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 19,
+"source_column_end": 25,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 19,
+"source_column_end": 22,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 8
+},
+"member": "7 b",
+"value": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": "3 hier_struct_port_top_t",
+"symbol": "13 s"
+}
+},
+"selector": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 23,
+"source_column_end": 24,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 20
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 28,
+"source_column_end": 35,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"operand": {
+"source_file_start": "hier_struct_port_top.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 28,
+"source_column_end": 35,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 24,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 25,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"value": "4'b1",
+"constant": "4'b1"
+},
+"constant": "4'b1"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "26 hier_struct_port_top"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "hier_struct_port_top",
+"kind": "Definition",
+"source_file": "hier_struct_port_top.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 26,
+"defaultNetType": "14 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

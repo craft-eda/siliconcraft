@@ -247,6 +247,201 @@ pub fn elements(
     Ok(Some(out))
 }
 
+/// Whether the type that the member `type` of `holder` names is an unpacked struct, or an
+/// unpacked array whose elements are (through more unpacked dimensions) unpacked structs.
+fn holds_unpacked_struct(ctx: &ExprCtx<'_>, holder: &Node) -> R<bool> {
+    let ast = ctx.ast;
+    let mut id = ctx.resolved_type(holder, "type")?;
+    for _ in 0..=MAX_DIMS {
+        let t = ast.node(id).map_err(|d| vec![d])?;
+        match t.kind.as_str() {
+            "UnpackedStructType" => return Ok(true),
+            "FixedSizeUnpackedArrayType" => id = ctx.resolved_type(t, "elementType")?,
+            _ => return Ok(false),
+        }
+    }
+    Err(vec![Diagnostic::new(
+        EQV0133,
+        "an array has more dimensions than the mapping follows",
+    )])
+}
+
+/// The leaves of a port whose type holds an unpacked struct (an unpacked struct, or an unpacked
+/// array of them), the way synthesis names the ports of such a type: one leaf for each member of
+/// a struct (`s.x`), each element of an unpacked array (`a[0]`), nested, down to the packed
+/// members, which keep their declared range (`s.arr[1].d[4:0]`). `None` when the type holds no
+/// unpacked struct (an unpacked array of packed elements is [`elements`]).
+///
+/// The leaves are the bits of the signal of the port in the layout the expression rules read:
+/// a member at its `bitOffset` (the first member at bit 0), the first element of an unpacked
+/// array in the most significant bits. They are returned with the most significant leaf first
+/// and must tile the signal exactly. Cost: `O(leaves)` names, at most one for each bit.
+///
+/// # Errors
+///
+/// The errors of the type reading, `EQV0101` for a nesting deeper than the mapping follows,
+/// `EQV0139` for members whose offsets do not tile the type.
+pub fn struct_leaves(
+    ctx: &mut ExprCtx<'_>,
+    holder: &Node,
+    path: &[NamePiece],
+) -> R<Option<Vec<Element>>> {
+    if !holds_unpacked_struct(ctx, holder)? {
+        return Ok(None);
+    }
+    let total = ctx.type_of(holder)?.width;
+    let mut out = Vec::new();
+    let mut pieces = path.to_vec();
+    leaves_of(ctx, holder, "type", &mut pieces, 0, &mut out, 0)?;
+    out.sort_by_key(|e| std::cmp::Reverse(e.lo));
+    let mut next = total;
+    for e in &out {
+        if e.lo.checked_add(e.width) != Some(next) {
+            return Err(vec![Diagnostic::new(
+                crate::codes::EQV0139,
+                format!(
+                    "the members of the unpacked struct port `{}` do not cover its {total} bits \
+                     one after the other",
+                    holder.name
+                ),
+            )]);
+        }
+        next = e.lo;
+    }
+    if next != 0 {
+        return Err(vec![Diagnostic::new(
+            crate::codes::EQV0139,
+            format!(
+                "the members of the unpacked struct port `{}` do not cover its {total} bits",
+                holder.name
+            ),
+        )]);
+    }
+    Ok(Some(out))
+}
+
+/// `EQV0101` for an unpacked struct port that nests deeper than the mapping follows.
+fn nests_too_deep(holder: &Node) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(
+        crate::codes::EQV0101,
+        format!(
+            "slang construct `{}::{}` is not supported by the equivalence RTL mapping: an \
+             unpacked struct port that nests deeper than the mapping follows",
+            holder.context, holder.kind
+        ),
+    )]
+}
+
+/// Appends the leaves of the type that the member `key` of `holder` names, at the bit `base`.
+fn leaves_of(
+    ctx: &mut ExprCtx<'_>,
+    holder: &Node,
+    key: &'static str,
+    pieces: &mut Vec<NamePiece>,
+    base: u32,
+    out: &mut Vec<Element>,
+    depth: usize,
+) -> R<()> {
+    let too_big = || {
+        vec![Diagnostic::new(
+            crate::codes::EQV0135,
+            "an unpacked struct port is wider than the mapping builds",
+        )]
+    };
+    if depth > MAX_DIMS {
+        return Err(nests_too_deep(holder));
+    }
+    let ast = ctx.ast;
+    let id = ctx.resolved_type(holder, key)?;
+    let t = ast.node(id).map_err(|d| vec![d])?;
+    match t.kind.as_str() {
+        "UnpackedStructType" => {
+            let Some(crate::ast::Value::List(items)) = t.get("members") else {
+                return Err(vec![Diagnostic::new(
+                    crate::codes::EQV0104,
+                    "an unpacked struct type lacks its members",
+                )]);
+            };
+            for it in items {
+                let crate::ast::Value::Node(fid) = it else {
+                    continue;
+                };
+                let f = ast.node(*fid).map_err(|d| vec![d])?;
+                if f.kind != "Field" {
+                    continue;
+                }
+                let off = match f.get("bitOffset") {
+                    Some(crate::ast::Value::Num(n)) => n.parse::<u32>().ok(),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    vec![Diagnostic::new(
+                        crate::codes::EQV0104,
+                        format!("the member `{}` lacks its bit offset", f.name),
+                    )]
+                })?;
+                let at = base.checked_add(off).ok_or_else(too_big)?;
+                pieces.push(crate::map::expr::name_piece(&f.name, Vec::new()));
+                let r = leaves_of(ctx, f, "type", pieces, at, out, depth + 1);
+                pieces.pop();
+                r?;
+            }
+            Ok(())
+        }
+        "FixedSizeUnpackedArrayType" => {
+            let range = match t.get("range") {
+                Some(crate::ast::Value::Str(s)) => parse_range(s),
+                _ => None,
+            };
+            let Some(range) = range else {
+                return Err(vec![Diagnostic::new(
+                    crate::codes::EQV0104,
+                    "an unpacked array type lacks its range",
+                )]);
+            };
+            let count = Shape::count(range);
+            let elem = ctx.resolved_type(t, "elementType")?;
+            let ew = ctx.type_node(elem, 0)?.width;
+            for k in 0..count {
+                let pos = i64::try_from(k).map_err(|_| too_big())?;
+                let index = if range.0 <= range.1 {
+                    range.0 + pos
+                } else {
+                    range.0 - pos
+                };
+                // The first element holds the most significant bits.
+                let at = u32::try_from((count - 1 - k) * u64::from(ew))
+                    .ok()
+                    .and_then(|o| base.checked_add(o))
+                    .ok_or_else(too_big)?;
+                if let Some(last) = pieces.last_mut() {
+                    last.selectors.push(Selector::Index(index));
+                }
+                let r = leaves_of(ctx, t, "elementType", pieces, at, out, depth + 1);
+                if let Some(last) = pieces.last_mut() {
+                    last.selectors.pop();
+                }
+                r?;
+            }
+            Ok(())
+        }
+        _ => {
+            let width = ctx.type_node(id, 0)?.width;
+            let mut name = pieces.clone();
+            let sel = ctx.selectors_from(holder, key)?;
+            if let Some(last) = name.last_mut() {
+                last.selectors.extend(sel);
+            }
+            out.push(Element {
+                name: DeclName { pieces: name },
+                lo: base,
+                width,
+            });
+            Ok(())
+        }
+    }
+}
+
 /// The value of the parameter `n` read from its printed assignment pattern, if the type of `n`
 /// is an unpacked array: the first element in the most significant bits. `None` for any other
 /// type.

@@ -1156,60 +1156,119 @@ impl Lower<'_, '_> {
         false
     }
 
+    /// A variable declaration among the statements. An automatic variable is initialised on each
+    /// entry to its block or call (6.21, p. 133): it starts fresh, so a loop body starts it
+    /// afresh in each iteration, and its initial value (or, for an unpacked struct, the member
+    /// defaults of 7.2.2) is a blocking write at the place of the declaration, whose initial value
+    /// is read after the variable is fresh (a read of the variable itself is early, `EQV0147`). A
+    /// static variable with an initial value is initialised once, not on each entry: `EQV0124` in
+    /// a subroutine, `EQV0101` in a block.
+    fn declaration(&mut self, n: &Node) -> R<()> {
+        let ast = self.ctx.ast;
+        let Some(Value::Link(l)) = n.get("symbol") else {
+            return Ok(());
+        };
+        let id = ast.target(l).map_err(one)?;
+        let var = ast.node(id).map_err(one)?;
+        let automatic = matches!(var.get("lifetime"), Some(Value::Str(k)) if k == "Automatic");
+        let has_init = var
+            .get("initializer")
+            .is_some_and(|v| !matches!(v, Value::Null));
+        if !automatic {
+            if !has_init {
+                return Ok(());
+            }
+            if self.sub.is_some() {
+                return Err(one(Diagnostic::new(
+                    EQV0124,
+                    format!(
+                        "the static variable `{}` has an initial value, which it keeps between \
+                         calls",
+                        var.name
+                    ),
+                )));
+            }
+            return Err(unsupported(
+                n,
+                "a static block-local variable with an initial value (it is initialised once, \
+                 not on each entry to the block)",
+            ));
+        }
+        self.reset_variable(id);
+        if self.sub.is_none() {
+            // A block of nonblocking assignments alone reads no blocking write
+            // (`proc_ff::assign_mode` makes a block with an initial value mixed).
+            if self.mode == Assign::NonBlocking {
+                if has_init {
+                    return Err(unsupported(
+                        n,
+                        "an automatic block-local variable with an initial value in a block of \
+                         nonblocking assignments",
+                    ));
+                }
+                // The variable is only read here; its signal reads the default of an undriven
+                // variable (x for four-state, 0 for two-state), which is right only when the
+                // member defaults are that value.
+                if let Some(bits) = init::member_defaults(self.ctx, var)? {
+                    let fill = if self.ctx.type_of(var)?.four_state {
+                        Bit4::X
+                    } else {
+                        Bit4::Zero
+                    };
+                    if bits.bits().iter().any(|b| *b != fill) {
+                        return Err(unsupported(
+                            n,
+                            "an automatic block-local variable whose struct members have initial \
+                             values in a block of nonblocking assignments",
+                        ));
+                    }
+                }
+                return Ok(());
+            }
+            // In a mixed block the variable is a blocking one from its declaration on (a
+            // nonblocking write of an automatic variable is illegal, 6.21), so a read before
+            // its first write, its own initial value included, is early.
+            if self.mode == Assign::Mixed {
+                if self.nonblocking.contains(&id) {
+                    return Err(one(Diagnostic::new(
+                        EQV0156,
+                        format!(
+                            "the block writes `{}` with both blocking and nonblocking \
+                             assignments (line {})",
+                            var.name,
+                            n.span.map_or(0, |s| s.line)
+                        ),
+                    )));
+                }
+                self.blocking.insert(id);
+            }
+        }
+        let value = if has_init {
+            Some(self.read(child(ast, var, "initializer")?)?)
+        } else if let Some(bits) = init::member_defaults(self.ctx, var)? {
+            Some(self.ctx.constant(bits)?)
+        } else {
+            None
+        };
+        let Some(value) = value else {
+            return Ok(());
+        };
+        let want = self.ctx.symbols.get(&id).map(|s| self.ctx.width(*s));
+        if want != Some(self.ctx.width(value)) {
+            return Err(invariant(
+                var,
+                "the initial value and the variable differ in size",
+            ));
+        }
+        self.write_bits(id, 0, value)
+    }
+
     #[allow(clippy::too_many_lines, reason = "one arm for each statement kind")]
     pub(super) fn stmt_inner(&mut self, n: &Node) -> R<()> {
         let ast = self.ctx.ast;
         match n.kind.as_str() {
             "Empty" => Ok(()),
-            "VariableDeclaration" => {
-                if let Some(Value::Link(l)) = n.get("symbol") {
-                    let var = ast.node(ast.target(l).map_err(one)?).map_err(one)?;
-                    if var
-                        .get("initializer")
-                        .is_some_and(|v| !matches!(v, Value::Null))
-                    {
-                        if self.sub.is_some() {
-                            // An automatic local of a call starts with its initial value in
-                            // each call (6.21); a static one keeps its value between calls.
-                            let id = ast.target(l).map_err(one)?;
-                            if !matches!(var.get("lifetime"), Some(Value::Str(l)) if l == "Automatic")
-                            {
-                                return Err(one(Diagnostic::new(
-                                    EQV0124,
-                                    format!(
-                                        "the static variable `{}` has an initial value, which it \
-                                         keeps between calls",
-                                        var.name
-                                    ),
-                                )));
-                            }
-                            let init = child(ast, var, "initializer")?;
-                            let value = self.read(init)?;
-                            let want = self.ctx.symbols.get(&id).map(|s| self.ctx.width(*s));
-                            if want != Some(self.ctx.width(value)) {
-                                return Err(invariant(
-                                    var,
-                                    "the initial value and the variable differ in size",
-                                ));
-                            }
-                            self.reset_variable(id);
-                            return self.write_bits(id, 0, value);
-                        }
-                        return Err(unsupported(
-                            n,
-                            "a block-local variable with an initial value (the initial value rules map it)",
-                        ));
-                    }
-                    // An automatic variable is initialised on each entry to its block
-                    // (6.21, p. 133), so a loop body starts it fresh each iteration: nothing
-                    // is written, and a read before a write is `EQV0147`.
-                    if matches!(var.get("lifetime"), Some(Value::Str(l)) if l == "Automatic") {
-                        let id = ast.target(l).map_err(one)?;
-                        self.reset_variable(id);
-                    }
-                }
-                Ok(())
-            }
+            "VariableDeclaration" => self.declaration(n),
             "List" => {
                 let Some(Value::List(items)) = n.get("list") else {
                     return Err(malformed(n, "list"));

@@ -751,3 +751,54 @@ fn the_walk_of_the_body_names_the_reads_the_list_needs() {
         "{n:?}"
     );
 }
+
+fn bits4(v: u32) -> String {
+    format!("{:04b}", v & 0xf)
+}
+
+#[test]
+fn an_automatic_local_takes_its_initial_value_at_each_entry_6_21() {
+    let m = ok("comb_auto_init");
+    for s in 0..4u32 {
+        for a in 0..16u32 {
+            let got = run(&m, &[("s", &format!("{s:02b}")), ("a", &bits4(a))]);
+            let index = a.wrapping_sub(2) & 0xf;
+            let y = match s {
+                1 if index & 1 == 1 => 0xf,
+                1 => index,
+                _ => a,
+            };
+            assert_eq!(got["y"], bits4(y), "s = {s}, a = {a}");
+            // Each iteration starts `t` from its initial value: 3a + (0 + 1 + 2) + 3.
+            assert_eq!(got["z"], bits4(3 * a + 6), "a = {a}");
+        }
+    }
+}
+
+#[test]
+fn an_automatic_initial_value_that_reads_its_variable_is_an_early_read() {
+    // The variable is fresh on entry (6.21): the read is not the last iteration's value.
+    let d = err("comb_auto_self");
+    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
+    assert!(d[0].message.contains("`t`"), "{}", d[0].message);
+}
+
+#[test]
+fn an_automatic_struct_local_takes_the_member_defaults_7_2_2() {
+    let m = ok("comb_auto_struct");
+    for a in 0..16u32 {
+        assert_eq!(out(&m, &[("a", &bits4(a))], "y"), bits4(a + 5), "a = {a}");
+    }
+}
+
+#[test]
+fn a_static_local_with_an_initial_value_stays_refused() {
+    let d = err("comb_static_init");
+    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
+    assert!(d[0].message.contains("initial value"), "{}", d[0].message);
+    assert!(
+        d[0].message.contains("comb_static_init.sv:5:"),
+        "{}",
+        d[0].message
+    );
+}

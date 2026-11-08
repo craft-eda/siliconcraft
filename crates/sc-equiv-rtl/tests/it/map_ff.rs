@@ -21,7 +21,9 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0123, EQV0126, EQV0154, EQV0155, EQV0156, EQV0158};
+use sc_equiv_rtl::codes::{
+    EQV0101, EQV0121, EQV0123, EQV0126, EQV0147, EQV0154, EQV0155, EQV0156, EQV0158,
+};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -299,6 +301,28 @@ fn local_variable_initial_value_is_refused_before_the_reset_if() {
     let d = err("ff_init_local");
     assert_eq!(d[0].code(), EQV0101, "{}", msgs(&d));
     assert!(d[0].message.contains("initial value"), "{}", msgs(&d));
+}
+
+#[test]
+fn an_automatic_local_with_an_initial_value_in_a_clocked_block() {
+    // The initial value is a blocking assignment at block entry (6.21); the nonblocking write
+    // reads it at its current value.
+    let m = ok("ff_auto_init");
+    let got = run(
+        &m,
+        "clk",
+        &[&[("d", "0011")], &[("d", "1111")], &[("d", "0000")]],
+    );
+    assert_eq!(got[1]["q"], "0100");
+    assert_eq!(got[2]["q"], "0000");
+}
+
+#[test]
+fn an_automatic_initial_value_that_reads_its_variable_in_a_clocked_block_is_early() {
+    // The variable is fresh on each entry (6.21): no accumulator through a register.
+    let d = err("ff_auto_self");
+    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
+    assert!(d[0].message.contains("`acc`"), "{}", d[0].message);
 }
 
 #[test]

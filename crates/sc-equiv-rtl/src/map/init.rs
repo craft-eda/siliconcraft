@@ -33,8 +33,8 @@ use crate::ast::{Ast, Node, NodeId, Value};
 use sc_equiv_model::ir::{Bit4, Bits4};
 
 use crate::codes::{
-    EQV0101, EQV0104, EQV0111, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137, EQV0139, EQV0170,
-    EQV0171, EQV0173, EQV0174,
+    EQV0101, EQV0104, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137, EQV0139, EQV0170, EQV0171,
+    EQV0173, EQV0174,
 };
 use crate::map::expr::{ExprCtx, map_expr};
 use crate::map::hier::BodyMap;
@@ -405,27 +405,6 @@ pub fn note_system_task(ctx: &mut ExprCtx<'_>, e: &Node) -> R<()> {
     Ok(())
 }
 
-/// `EQV0111` for a port of an unpacked struct type: no rule names its bits yet.
-///
-/// # Errors
-///
-/// `EQV0111`.
-pub fn refuse_struct_port(ctx: &ExprCtx<'_>, port: &Node) -> R<()> {
-    let ty = ctx.resolved_type(port, "type")?;
-    if ctx.ast.node(ty).map_err(one)?.kind == "UnpackedStructType" {
-        return Err(one(Diagnostic::new(
-            EQV0111,
-            format!(
-                "type `a port of an unpacked struct type` cannot be represented in the \
-                 equivalence model: port `{}`{}",
-                port.name,
-                at(port)
-            ),
-        )));
-    }
-    Ok(())
-}
-
 /// `EQV0137` if the subroutine `sub` has a static variable with an initialiser, in its own scope
 /// or in a block nested in it. The scopes are walked with a stack, `O(members)`.
 ///
@@ -486,6 +465,24 @@ pub fn has_member_defaults(ctx: &ExprCtx<'_>, var: &Node) -> bool {
     ctx.resolved_type(var, "type")
         .and_then(|t| ctx.ast.node(t).map_err(one))
         .is_ok_and(|t| t.kind == "UnpackedStructType")
+}
+
+/// The value a variable `var` of an unpacked struct type starts with: the initial values of the
+/// members (7.2.2) and the defaults of their types. `None` for a variable of another type.
+///
+/// # Errors
+///
+/// The errors of the type reading, `EQV0101` for a member initial value that is not a constant.
+pub fn member_defaults(ctx: &mut ExprCtx<'_>, var: &Node) -> R<Option<Bits4>> {
+    if !has_member_defaults(ctx, var) {
+        return Ok(None);
+    }
+    let width = ctx.type_of(var)?.width;
+    let ty = ctx.resolved_type(var, "type")?;
+    let st = ctx.ast.node(ty).map_err(one)?;
+    let mut bits = vec![Bit4::Zero; width as usize];
+    fill_members(ctx, st, 0, &mut bits, 0)?;
+    Ok(Some(Bits4::new(bits)))
 }
 
 /// The constant `init` maps to, `width` bits wide.

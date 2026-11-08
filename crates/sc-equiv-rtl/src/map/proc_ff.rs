@@ -152,7 +152,8 @@ fn flatten<'a>(ast: &'a Ast, n: &'a Node, out: &mut Vec<&'a Node>) -> R<()> {
                 {
                     return Err(unsupported(
                         n,
-                        "a block-local variable with an initial value (the initial value rules map it)",
+                        "a block-local variable with an initial value in a block with an \
+                         asynchronous reset",
                     ));
                 }
             }
@@ -353,6 +354,19 @@ fn assign_mode(ast: &Ast, root: &Node) -> Assign {
                     n.get("op"),
                     Some(Value::Str(o)) if o.contains("crement")
                 ))
+        {
+            blocking = true;
+        }
+        // An automatic local with an initial value is assigned it on each entry to its block
+        // (6.21), which is a blocking write.
+        if n.kind == "VariableDeclaration"
+            && let Some(Value::Link(l)) = n.get("symbol")
+            && let Ok(id) = ast.target(l)
+            && let Ok(var) = ast.node(id)
+            && matches!(var.get("lifetime"), Some(Value::Str(k)) if k == "Automatic")
+            && var
+                .get("initializer")
+                .is_some_and(|v| !matches!(v, Value::Null))
         {
             blocking = true;
         }

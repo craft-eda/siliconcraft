@@ -13,7 +13,9 @@
 //!   bit 0 is the last declared position, the least significant bit; an ascending range
 //!   `[0:3]` has the bit with index 3 at value bit 0. A signal inside a generate block is named
 //!   by the path of the blocks (`g[2].w`, 27.4). A struct signal is named as one vector;
-//!   [`ExprCtx::reg_name`] gives the names of its members.
+//!   [`ExprCtx::reg_name`] gives the names of its members. An input or output port whose type
+//!   holds an unpacked struct is one port for each leaf of the type ([`array::struct_leaves`]:
+//!   `s.x`, `s.a[0].y`, the synthesis names), handled as the element ports of an array port.
 //! - Each variable or net has one signal, read by every expression. Its drivers are pieces of bits
 //!   (continuous assignments, net declaration assignments, the output connections of instances);
 //!   when the last driver of a symbol is mapped the pieces are joined by one concatenation node
@@ -1875,7 +1877,18 @@ fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
         _ => return Err(malformed(m, "direction")),
     };
     let path = [name_piece(&m.name, Vec::new())];
-    if let Some(elems) = array::elements(&mut bm.ctx, m, &path)? {
+    // An input or output port whose type holds an unpacked struct is one port for each leaf, as
+    // synthesis names them (`s.x`, `s.a[0].y`); another direction is refused below.
+    let leaves = if matches!(dir, "In" | "Out") {
+        array::struct_leaves(&mut bm.ctx, m, &path)?
+    } else {
+        None
+    };
+    let elems = match leaves {
+        Some(l) => Some(l),
+        None => array::elements(&mut bm.ctx, m, &path)?,
+    };
+    if let Some(elems) = elems {
         let dir = match dir {
             "In" => Dir::In,
             "Out" => Dir::Out,
@@ -1919,7 +1932,6 @@ fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
         _ => return Err(unsupported(m, "a port direction the mapping does not read")),
     };
     let symbol = link_of(ast, m, "internalSymbol")?;
-    init::refuse_struct_port(&bm.ctx, m)?;
     let width = bm.ctx.type_of(m)?.width;
     let name = bm.ctx.decl_name(m, &[name_piece(&m.name, Vec::new())])?;
     bm.ports.push(PortRec {
