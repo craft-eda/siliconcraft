@@ -33,6 +33,8 @@ size = "500k"
 cells = 500000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 59000
+sky130_period_source = "v0, 2026-11-08, main 39304e75d: 0.9 x 65.490 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS -5.490 ns, 91 violating register to register endpoints of the main clock); our flow does not read the period, so the achieved period does not depend on it; the pnr target does not apply (memory macros without views) and ORFS not run; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--ignore-assertions", "--unroll-limit=100000"]
 macros = ["tc_sram_blackbox$*"]
@@ -143,6 +145,8 @@ size = "500k"
 cells = 500000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 41000
+sky130_period_source = "v0, 2026-11-08, main 39304e75d: 0.9 x 46.044 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +13.957 ns); our flow does not read the period, so the achieved period does not depend on it; the pnr target does not apply (memory macros without views) and ORFS not run; rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = []
 macros = ["tc_sram_blackbox$*"]
@@ -279,6 +283,8 @@ size = "1M"
 cells = 1000000
 period = "1.0 ns"
 asap7_period_ps = 1000
+sky130_period_ps = 43000
+sky130_period_source = "v0, 2026-11-08, main 39304e75d: 0.9 x 48.269 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 60 ns (WNS +11.731 ns, a half-cycle path from a memory macro view, whose timing is a model estimate); our flow does not read the period, so the achieved period does not depend on it; ORFS not run (memory macros); rounded to 2 significant digits; not from the package"
 technologies = ["asap7"]
 slang_args = ["--unroll-limit=100000"]
 macros = ["tc_sram_blackbox$*"]
