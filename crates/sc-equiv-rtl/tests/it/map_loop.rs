@@ -642,3 +642,56 @@ fn a_body_that_writes_the_control_variable_under_a_condition_is_still_refused() 
         d[0].message
     );
 }
+
+#[test]
+fn a_constant_that_decides_a_logical_operator_closes_no_loop() {
+    // IEEE 1800-2023 11.4.7: `0 && x` is 0 and `1 || x` is 1, x operand included.
+    let m = ok("loop_gate_param");
+    for a in ["0", "1", "x"] {
+        for b in ["0", "1", "x"] {
+            let o = run(&m, &[("a", a), ("b", b)]);
+            assert_eq!(o["p"], "0", "a = {a}");
+            assert_eq!(o["q"], a, "a = {a}");
+            assert_eq!(o["r"], "1", "b = {b}");
+            assert_eq!(o["s"], "1", "b = {b}");
+        }
+    }
+}
+
+#[test]
+fn vector_and_right_hand_constants_decide_a_logical_operator() {
+    let m = ok("loop_gate_vec");
+    for v in ["0", "1", "x"] {
+        let o = run(&m, &[("a", v), ("b", v), ("c", v)]);
+        assert_eq!(o["pa"], "0", "{v}");
+        assert_eq!(o["pb"], "0", "{v}");
+        assert_eq!(o["pc"], "1", "{v}");
+    }
+}
+
+#[test]
+fn constants_that_do_not_decide_are_still_loops() {
+    // `s || 2'b00` is `s`, and `2'b0x && q` is x or 0 by `q`: neither is decided.
+    let m = map_with("loop_gate_vec_real", &Rules::exact()).unwrap();
+    let d = verify(&m).expect_err("two loops");
+    assert_eq!(d.len(), 2, "{d:#?}");
+    assert!(d.iter().all(|x| x.code().as_str() == "EQV0303"), "{d:#?}");
+    let text: Vec<&str> = d.iter().map(|x| x.message.as_str()).collect();
+    assert!(
+        text.iter().any(|t| t.contains("pd") && t.contains("sd"))
+            && text.iter().any(|t| t.contains("pe") && t.contains("qe")),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_constant_that_does_not_decide_a_logical_operator_is_still_a_loop() {
+    let m = map_with("loop_gate_real", &Rules::exact()).unwrap();
+    let d = verify(&m).expect_err("q reads itself through p");
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code().as_str(), "EQV0303");
+    assert_eq!(
+        d[0].message,
+        "module `loop_gate_real`: combinational loop through bits p, q, sig 3[0], sig 4[0], sig 6[0]"
+    );
+}

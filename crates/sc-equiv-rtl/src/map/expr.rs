@@ -1165,6 +1165,21 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     ) {
         ctx.expect_width(e, l, ty.width, "the operands")?;
     }
+    // IEEE 1800-2023 11.4.7 (p. 280): `0 && x` is 0 and `1 || x` is 1, so a logical
+    // operator with a constant operand of that value is that constant whatever the other
+    // operand is (x included) and reads nothing. A parameter that gates a path
+    // (`FALL_THROUGH && valid`) then makes no edge, as it makes none in the value.
+    if matches!(mop, Op::LogAnd | Op::LogOr) {
+        let and = matches!(mop, Op::LogAnd);
+        let dominated = [ctx.fold(l), ctx.fold(r)]
+            .into_iter()
+            .flatten()
+            .any(|c| c.is_two_valued() && c.bits().contains(&Bit4::One) != and);
+        if dominated {
+            let out = ctx.constant(Bits4::new(vec![if and { Bit4::Zero } else { Bit4::One }]))?;
+            return ctx.expect_width(e, out, ty.width, "the result");
+        }
+    }
     let out = ctx.emit(mop, &[l, r], result_width)?;
     if nonzero_divisor && ctx.is_defined(l) && ctx.is_defined(r) {
         // Defined operands and a divisor that is never zero: no x.

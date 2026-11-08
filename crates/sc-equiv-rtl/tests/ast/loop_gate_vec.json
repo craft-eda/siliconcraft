@@ -1,0 +1,950 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "loop_gate_vec",
+"kind": "Instance",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "loop_gate_vec",
+"kind": "InstanceBody",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 35,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 35,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "b",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 50,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 b"
+},
+{
+"name": "b",
+"kind": "Net",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 50,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "c",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 65,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "12 c"
+},
+{
+"name": "c",
+"kind": "Net",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 65,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "pa",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 81,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "14 pa"
+},
+{
+"name": "pa",
+"kind": "Variable",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 81,
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "qa",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 98,
+"addr": 15,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "16 qa"
+},
+{
+"name": "qa",
+"kind": "Variable",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 98,
+"addr": 16,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "pb",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 36,
+"addr": 17,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "18 pb"
+},
+{
+"name": "pb",
+"kind": "Variable",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 36,
+"addr": 18,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "qb",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 53,
+"addr": 19,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "20 qb"
+},
+{
+"name": "qb",
+"kind": "Variable",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 53,
+"addr": 20,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "pc",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 70,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "22 pc"
+},
+{
+"name": "pc",
+"kind": "Variable",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 70,
+"addr": 22,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "sc",
+"kind": "Port",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 87,
+"addr": 23,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "24 sc"
+},
+{
+"name": "sc",
+"kind": "Variable",
+"source_file": "loop_gate_vec.sv",
+"source_line": 4,
+"source_column": 87,
+"addr": 24,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "ZERO2",
+"kind": "Parameter",
+"source_file": "loop_gate_vec.sv",
+"source_line": 5,
+"source_column": 26,
+"addr": 25,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 26,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[1:0]"
+},
+"initializer": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 34,
+"source_column_end": 39,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 26
+},
+"operand": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 34,
+"source_column_end": 39,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 27,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 28,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"value": "2'b0",
+"constant": "2'b0"
+},
+"constant": "2'b0"
+},
+"value": "2'b0",
+"isLocal": true,
+"isPort": false,
+"isBody": true
+},
+{
+"name": "FOUR",
+"kind": "Parameter",
+"source_file": "loop_gate_vec.sv",
+"source_line": 6,
+"source_column": 26,
+"addr": 29,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 30,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"initializer": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 33,
+"source_column_end": 40,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 30
+},
+"operand": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 33,
+"source_column_end": 40,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 31,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 28
+},
+"range": "[3:0]"
+},
+"value": "4'b100",
+"constant": "4'b100"
+},
+"constant": "4'b100"
+},
+"value": "4'b100",
+"isLocal": true,
+"isPort": false,
+"isBody": true
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_vec.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 32,
+"assignment": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 22,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "16 qa"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 15,
+"source_column_end": 22,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BinaryAnd",
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 19,
+"source_column_end": 22,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 20,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "14 pa"
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_vec.sv",
+"source_line": 8,
+"source_column": 10,
+"addr": 33,
+"assignment": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 26,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "14 pa"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 15,
+"source_column_end": 26,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "LogicalAnd",
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 15,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 26
+},
+"symbol": "25 ZERO2",
+"constant": "2'b0"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 24,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "16 qa"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_vec.sv",
+"source_line": 9,
+"source_column": 10,
+"addr": 34,
+"assignment": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 10,
+"source_column_end": 22,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "20 qb"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 15,
+"source_column_end": 22,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BinaryAnd",
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 b"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 19,
+"source_column_end": 22,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 20,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "18 pb"
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_vec.sv",
+"source_line": 10,
+"source_column": 10,
+"addr": 35,
+"assignment": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 10,
+"source_column_end": 26,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "18 pb"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 15,
+"source_column_end": 26,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "LogicalAnd",
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 15,
+"source_column_end": 17,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "20 qb"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 21,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 26
+},
+"symbol": "25 ZERO2"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_vec.sv",
+"source_line": 11,
+"source_column": 10,
+"addr": 36,
+"assignment": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "24 sc"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 15,
+"source_column_end": 21,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BinaryOr",
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 c"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 19,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "22 pc"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_vec.sv",
+"source_line": 12,
+"source_column": 10,
+"addr": 37,
+"assignment": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "22 pc"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 15,
+"source_column_end": 25,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "LogicalOr",
+"left": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 15,
+"source_column_end": 19,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 30
+},
+"symbol": "29 FOUR",
+"constant": "4'b100"
+},
+"right": {
+"source_file_start": "loop_gate_vec.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 23,
+"source_column_end": 25,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "24 sc"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "38 loop_gate_vec"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "loop_gate_vec",
+"kind": "Definition",
+"source_file": "loop_gate_vec.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 38,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

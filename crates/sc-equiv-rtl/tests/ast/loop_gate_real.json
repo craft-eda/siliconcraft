@@ -1,0 +1,358 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "loop_gate_real",
+"kind": "Instance",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "loop_gate_real",
+"kind": "InstanceBody",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 36,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 36,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "p",
+"kind": "Port",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 52,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "10 p"
+},
+{
+"name": "p",
+"kind": "Variable",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 52,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 68,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "12 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 68,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "ON",
+"kind": "Parameter",
+"source_file": "loop_gate_real.sv",
+"source_line": 4,
+"source_column": 18,
+"addr": 13,
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 14,
+"isSigned": false
+},
+"initializer": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 23,
+"source_column_end": 27,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 14
+},
+"range": "[0:0]"
+},
+"value": "1'b1",
+"constant": "1'b1"
+},
+"value": "1'b1",
+"isLocal": true,
+"isPort": false,
+"isBody": true
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_real.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 16,
+"assignment": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 q"
+},
+"right": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 20,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BinaryAnd",
+"left": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+},
+"right": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 18,
+"source_column_end": 20,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 p"
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "loop_gate_real.sv",
+"source_line": 6,
+"source_column": 10,
+"addr": 17,
+"assignment": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 p"
+},
+"right": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 14,
+"source_column_end": 21,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "LogicalAnd",
+"left": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 14,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 14
+},
+"symbol": "13 ON",
+"constant": "1'b1"
+},
+"right": {
+"source_file_start": "loop_gate_real.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 q"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "18 loop_gate_real"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "loop_gate_real",
+"kind": "Definition",
+"source_file": "loop_gate_real.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 18,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

@@ -25,7 +25,7 @@ Propagation is exact per the rule: a rule gives x in exactly the bits and cases 
 |---|---|---|
 | Bitwise `~ & \| ^ ~^` | The tables of IEEE 1800 on 0, 1, x: a definite 0 makes `&` 0, a definite 1 makes `\|` 1. | 11.4.8, Tables 11-11 to 11-15 [@ieee1800-2023, p. 281] |
 | Reductions | The same tables folded over the bits. | 11.4.9 [@ieee1800-2023, p. 283] |
-| Logical `! && \|\|` | The operand is true if any bit is 1, false if all bits are 0, else x. | 11.4.7 [@ieee1800-2023, p. 280] |
+| Logical `! && \|\|` | The operand is true if any bit is 1, false if all bits are 0, else x. A two-valued constant operand that is false for `&&` (every bit 0), or true for `\|\|` (some bit 1), decides the result whatever the other operand is, x included; the node is that constant and reads nothing, so a z in the other operand is not refused (`EQV0311`). A constant with an x bit decides nothing. | 11.4.7 [@ieee1800-2023, p. 280] |
 | Equality `== !=` | x if the operands differ in no defined bit and some bit is x; 0 or 1 when a defined bit decides. | 11.4.5 [@ieee1800-2023, p. 279] |
 | `===` `!==` | As `==` and `!=`. | Synthesis reading: a run-time value is never a real x |
 | `==?` `!=?` | The constant pattern bits x and z are wildcards. | 11.4.6 [@ieee1800-2023, p. 280]; the constant pattern is the checker's rule |
