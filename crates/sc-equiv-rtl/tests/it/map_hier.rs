@@ -16,7 +16,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146, EQV0160, EQV0161,
-    EQV0162, EQV0163,
+    EQV0162, EQV0163, EQV0193,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, name_piece};
@@ -867,4 +867,79 @@ fn an_interface_port_that_is_not_an_input_is_eqv0162() {
     assert_eq!(*d[0].code(), EQV0162, "{d:?}");
     assert!(d[0].message.contains("port `q`"), "{}", d[0].message);
     assert!(d[0].message.contains("not an input"), "{}", d[0].message);
+}
+
+fn noted(name: &str) -> (Model, Vec<Diagnostic>) {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    let (m, notes) = sc_equiv_rtl::map::map_noted(
+        &ast,
+        name,
+        None,
+        &Rules::exact(),
+        &sc_equiv_rtl::map::MapOptions::default(),
+    )
+    .unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    (m, notes)
+}
+
+#[test]
+fn continuous_drivers_of_the_same_constant_merge_with_eqv0193() {
+    let (m, notes) = noted("hier_same_const");
+    let w: Vec<&Diagnostic> = notes.iter().filter(|d| *d.code() == EQV0193).collect();
+    assert_eq!(w.len(), 1, "{notes:?}");
+    let msg = &w[0].message;
+    for part in [
+        "module `hier_same_const`",
+        "bits 1..0 of `t`",
+        "2 continuous assignments",
+        "the same constant 2'b00",
+        "IEEE 1800-2023 6.5",
+        "hier_same_const.sv:7:",
+        "`g[0]`",
+        "`g[1]`",
+    ] {
+        assert!(msg.contains(part), "{part}: {msg}");
+    }
+    // One driver of `t`: the constant 0.
+    let t = top(&m);
+    let sig = sig_named(t, "t[1:0]").unwrap();
+    let args = driver_args(t, sc_equiv_model::ir::SigId(u32::try_from(sig).unwrap()));
+    assert_eq!(args.len(), 1);
+    // The pattern is wiring over constants; its leaves are all 0.
+    let mut stack = vec![args[0]];
+    let mut leaves = 0;
+    while let Some(s) = stack.pop() {
+        let k = t.nodes.iter().find(|n| n.out == s).unwrap();
+        match &k.op {
+            Op::Concat | Op::Slice { .. } | Op::Ext { .. } | Op::Repl(_) => {
+                stack.extend(k.args.iter().copied());
+            }
+            Op::Const(b) => {
+                leaves += 1;
+                assert_eq!(*b, Bits4::from_u64(b.width(), 0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(leaves > 0);
+}
+
+#[test]
+fn continuous_drivers_that_are_not_one_constant_stay_eqv0112() {
+    for (name, bits) in [
+        ("hier_same_const_diff", "bits 1..0 of `y`"),
+        ("hier_same_const_x", "bits 1..0 of `y`"),
+        ("hier_same_const_net", "bits 1..0 of `y`"),
+        ("hier_same_const_part", "bits 1..1 of `y`"),
+        ("hier_same_const_proc", "bits 1..0 of `y`"),
+        ("hier_same_const_sig", "bits 1..0 of `y`"),
+        ("hier_same_const_three", "bits 1..0 of `y`"),
+        ("hier_same_const_concat", "bits 1..1 of `y`"),
+        ("hier_same_const_and", "bits 1..0 of `y`"),
+    ] {
+        let d = err(name);
+        assert_eq!(*d[0].code(), EQV0112, "{name}: {d:?}");
+        assert!(d[0].message.contains(bits), "{name}: {}", d[0].message);
+    }
 }

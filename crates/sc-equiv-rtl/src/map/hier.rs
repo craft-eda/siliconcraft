@@ -61,7 +61,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191, EQV0192,
+    EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191, EQV0192, EQV0193,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::{
@@ -313,6 +313,8 @@ struct Piece {
     width: u32,
     sig: SigId,
     defined: bool,
+    /// The continuous assignment that drives it, an index into `BodyMap::conts`.
+    cont: Option<u32>,
 }
 
 /// A variable or net of the body.
@@ -338,6 +340,9 @@ struct Sym {
     /// The value of a variable no driver covers: its initial value (IEEE 1800-2023 6.8, 7.2.2),
     /// else the default of Table 6-7.
     init: Option<Bits4>,
+    /// The ranges, by their lowest bit, that several continuous assignments of one constant
+    /// drive (`EQV0193`).
+    merged: BTreeMap<u32, Merged>,
 }
 
 impl Sym {
@@ -400,6 +405,25 @@ pub struct BodyMap<'a> {
     /// this instance. The keys are not nodes of the AST.
     iface_alias: BTreeMap<NodeId, BTreeMap<NodeId, NodeId>>,
     next_key: u32,
+    /// The continuous assignments that drive a piece, by [`Piece::cont`]: the `Assignment`
+    /// node and the path of its generate scope (empty at the body level).
+    conts: Vec<(NodeId, String)>,
+}
+
+/// A continuous assignment that drives a piece: the `Assignment` node and the path of its
+/// generate scope.
+struct ContSrc {
+    node: NodeId,
+    scope: String,
+}
+
+/// Continuous drivers of one range of a variable that give the same defined constant
+/// (`EQV0193`).
+#[derive(Debug)]
+struct Merged {
+    bits: Bits4,
+    /// `file:line:column` and the scope of every driver, in mapping order.
+    drivers: Vec<String>,
 }
 
 /// A variable that a combinational block assigns on some paths only: a latch if anything reads
@@ -455,6 +479,7 @@ impl<'a> BodyMap<'a> {
             iface_bodies: BTreeSet::new(),
             iface_alias: BTreeMap::new(),
             next_key: u32::try_from(ast.nodes().len()).unwrap_or(u32::MAX),
+            conts: Vec::new(),
         }
     }
 
@@ -646,7 +671,7 @@ impl<'a> BodyMap<'a> {
     /// `EQV0112` if a bit already has a driver, or the symbol is an input port; `EQV0139` if the
     /// piece does not fit the symbol; `EQV0143` if the symbol is not one of this body or is joined.
     pub fn drive(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
-        self.drive_piece(symbol, lo, width, sig, false)
+        self.drive_piece(symbol, lo, width, sig, false, None)
     }
 
     /// As [`BodyMap::drive`], for a value with a three-state driver in it (`tri`). On a net such a
@@ -657,10 +682,20 @@ impl<'a> BodyMap<'a> {
     ///
     /// As [`BodyMap::drive`].
     pub fn drive_tri(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
-        self.drive_piece(symbol, lo, width, sig, true)
+        self.drive_piece(symbol, lo, width, sig, true, None)
     }
 
-    fn drive_piece(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId, tri: bool) -> R<()> {
+    /// `cont` is the continuous assignment that drives the piece (an index into
+    /// [`BodyMap::conts`]), `None` for any other driver.
+    fn drive_piece(
+        &mut self,
+        symbol: NodeId,
+        lo: u32,
+        width: u32,
+        sig: SigId,
+        tri: bool,
+        cont: Option<u32>,
+    ) -> R<()> {
         let defined = self.ctx.is_defined(sig);
         let module = self.ctx.module.name.clone();
         let Some(sym) = self.syms.get_mut(&symbol) else {
@@ -691,6 +726,7 @@ impl<'a> BodyMap<'a> {
                     width,
                     sig,
                     defined,
+                    cont,
                 },
             ));
             return Ok(());
@@ -709,6 +745,12 @@ impl<'a> BodyMap<'a> {
                 .map(|(start, other_end)| (lo.max(start), end.min(other_end)))
         };
         if let Some((from, to)) = clash {
+            if !sym.input && !sym.net && self.merge_same_constant(symbol, lo, width, sig, cont) {
+                return Ok(());
+            }
+            let Some(sym) = self.syms.get(&symbol) else {
+                return Err(internal(format!("module `{module}`: a symbol vanished")));
+            };
             let why = if sym.input {
                 "is an input port, which drives it"
             } else {
@@ -729,13 +771,104 @@ impl<'a> BodyMap<'a> {
                 width,
                 sig,
                 defined,
+                cont,
             },
         );
         Ok(())
     }
 
+    /// Whether the continuous assignment `cont` that drives `[lo, lo + width)` of the variable
+    /// `symbol` with `sig` may share the bits with the piece that drives them already: that
+    /// piece is a continuous assignment too, of exactly the same range, and both values fold to
+    /// the same constant with no x or z bit. Then the new piece is dropped and its driver
+    /// recorded for `EQV0193`. IEEE 1800-2023 6.5 forbids several continuous assignments to a
+    /// variable; the merge is the rule of synthesis (`RTL0265`). The constants are folded only
+    /// here, on a clash.
+    fn merge_same_constant(
+        &mut self,
+        symbol: NodeId,
+        lo: u32,
+        width: u32,
+        sig: SigId,
+        cont: Option<u32>,
+    ) -> bool {
+        let Some(new_cont) = cont else {
+            return false;
+        };
+        let Some(sym) = self.syms.get(&symbol) else {
+            return false;
+        };
+        let Some(old) = sym.pieces.get(&lo).copied() else {
+            return false;
+        };
+        let Some(old_cont) = old.cont else {
+            return false;
+        };
+        if old.width != width {
+            return false;
+        }
+        let known = sym.merged.get(&lo).map(|m| m.bits.clone());
+        let Some(new_bits) = self.ctx.fold(sig).filter(Bits4::is_two_valued) else {
+            return false;
+        };
+        let old_bits = match known {
+            Some(b) => b,
+            None => match self.ctx.fold(old.sig).filter(Bits4::is_two_valued) {
+                Some(b) => b,
+                None => return false,
+            },
+        };
+        if old_bits != new_bits {
+            return false;
+        }
+        let first = self.cont_place(old_cont);
+        let next = self.cont_place(new_cont);
+        let Some(sym) = self.syms.get_mut(&symbol) else {
+            return false;
+        };
+        sym.merged
+            .entry(lo)
+            .or_insert_with(|| Merged {
+                bits: old_bits,
+                drivers: vec![first],
+            })
+            .drivers
+            .push(next);
+        true
+    }
+
+    /// `file:line:column` of the continuous assignment `cont`, and its generate scope.
+    fn cont_place(&self, cont: u32) -> String {
+        let Some((node, scope)) = self.conts.get(cont as usize) else {
+            return String::from("an unknown position");
+        };
+        let at = self
+            .ctx
+            .ast
+            .node(*node)
+            .map(|n| crate::ast::place(&self.ctx.ast.files, n))
+            .unwrap_or_default();
+        let at = if at.is_empty() {
+            String::from("an unknown position")
+        } else {
+            at
+        };
+        if scope.is_empty() {
+            at
+        } else {
+            format!("{at} in `{scope}`")
+        }
+    }
+
     /// Drives the symbols of `parts` (most significant first) from the value `s`.
-    fn drive_parts(&mut self, s: SigId, parts: &[LvPart], at_node: &Node, tri: bool) -> R<()> {
+    fn drive_parts(
+        &mut self,
+        s: SigId,
+        parts: &[LvPart],
+        at_node: &Node,
+        tri: bool,
+        cont: Option<u32>,
+    ) -> R<()> {
         let total: u64 = parts.iter().map(|p| u64::from(p.width)).sum();
         if u64::from(self.ctx.width(s)) != total {
             return Err(invariant(
@@ -761,7 +894,7 @@ impl<'a> BodyMap<'a> {
                     p.width,
                 )?
             };
-            self.drive_piece(p.symbol, p.lo, p.width, sig, tri)?;
+            self.drive_piece(p.symbol, p.lo, p.width, sig, tri, cont)?;
         }
         Ok(())
     }
@@ -823,6 +956,26 @@ impl<'a> BodyMap<'a> {
         sym.joined = true;
         let (sig, width, net, four) = (sym.sig, sym.width, sym.net, sym.four_state);
         let init = sym.init.take();
+        let merged = std::mem::take(&mut sym.merged);
+        let name = sym.name.clone();
+        for (lo, m) in merged {
+            let hi = lo + m.bits.width() - 1;
+            self.ctx.notes.push(Diagnostic::new(
+                EQV0193,
+                format!(
+                    "module `{}`: bits {hi}..{lo} of `{name}` are driven by {} continuous \
+                     assignments of the same constant {}, merged into one driver; IEEE \
+                     1800-2023 6.5 forbids several continuous assignments to a variable: {}",
+                    self.ctx.module.name,
+                    m.drivers.len(),
+                    m.bits,
+                    m.drivers.join(", ")
+                ),
+            ));
+        }
+        let Some(sym) = self.syms.get_mut(&symbol) else {
+            return Ok(());
+        };
         let mut all: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
         all.extend(std::mem::take(&mut sym.multi));
         let (mut parts, defined) = self.segments(&mut all, width, net, four, init.as_ref())?;
@@ -1108,7 +1261,12 @@ fn declare_scope<'a>(
                 }
                 tristate::refuse_strength(m)?;
                 init::note_delay(&mut bm.ctx, m);
-                bm.raw.push((Raw::Assign(*aid), String::new()));
+                let scope = path
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                bm.raw.push((Raw::Assign(*aid), scope));
             }
             "Instance" => {
                 if is_interface(ast, body_of(ast, m)?)? {
@@ -1564,6 +1722,7 @@ fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
                 pieces: BTreeMap::new(),
                 multi: Vec::new(),
                 joined: false,
+                merged: BTreeMap::new(),
                 init: None,
             },
         );
@@ -1815,6 +1974,7 @@ fn declare_signal_as(
             pieces: BTreeMap::new(),
             multi: Vec::new(),
             joined: false,
+            merged: BTreeMap::new(),
             init: None,
         },
     );
@@ -1836,8 +1996,13 @@ fn declare_signal_as(
 
 /// What an item of a body does.
 enum Work {
-    /// `lhs = rhs`.
-    Assign { rhs: NodeId, lhs: Vec<LvPart> },
+    /// `lhs = rhs`; `cont` for a continuous assignment, `None` for a net declaration
+    /// assignment.
+    Assign {
+        rhs: NodeId,
+        lhs: Vec<LvPart>,
+        cont: Option<ContSrc>,
+    },
     /// A combinational, clocked or latch block.
     Proc(NodeId),
     /// An instance with its connections in the port order of the callee.
@@ -1889,7 +2054,14 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
             reads_of(ast, rhs, &mut reads);
             let writes = lhs.iter().map(|p| p.symbol).collect();
             Ok(Some(Item {
-                work: Work::Assign { rhs: *rhs_id, lhs },
+                work: Work::Assign {
+                    rhs: *rhs_id,
+                    lhs,
+                    cont: Some(ContSrc {
+                        node: aid,
+                        scope: raw.1.clone(),
+                    }),
+                },
                 reads,
                 writes,
             }))
@@ -1907,6 +2079,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                         lo: 0,
                         width,
                     }],
+                    cont: None,
                 },
                 reads,
                 writes: BTreeSet::from([net]),
@@ -2037,10 +2210,19 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                 _ => Err(malformed(n, "procedureKind")),
             }
         }
-        Work::Assign { rhs, lhs } => {
+        Work::Assign { rhs, lhs, cont } => {
             let rhs_node = ast.node(*rhs).map_err(one)?;
             let (s, tri) = tristate::map_value(&mut bm.ctx, rhs_node)?;
-            bm.drive_parts(s, lhs, rhs_node, tri)
+            let cont = match cont {
+                Some(c) => {
+                    let k = u32::try_from(bm.conts.len())
+                        .map_err(|_| internal("more than 2^32 continuous assignments".into()))?;
+                    bm.conts.push((c.node, c.scope.clone()));
+                    Some(k)
+                }
+                None => None,
+            };
+            bm.drive_parts(s, lhs, rhs_node, tri, cont)
         }
         Work::Inst {
             node,
@@ -2123,7 +2305,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                                 lo: 0,
                                 width: port.width,
                             };
-                            bm.drive_parts(s, &[whole], inst, false)?;
+                            bm.drive_parts(s, &[whole], inst, false, None)?;
                             s
                         }
                         ConnWork::In(None) => {
@@ -2155,7 +2337,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                                 bm.ctx.empty = Some(full);
                                 let v = map_expr(&mut bm.ctx, right);
                                 bm.ctx.empty = None;
-                                bm.drive_parts(v?, parts, a, false)?;
+                                bm.drive_parts(v?, parts, a, false, None)?;
                             }
                             s
                         }
@@ -2501,6 +2683,7 @@ mod tests {
                 pieces: BTreeMap::new(),
                 multi: Vec::new(),
                 joined: false,
+                merged: BTreeMap::new(),
                 init: None,
             },
         );

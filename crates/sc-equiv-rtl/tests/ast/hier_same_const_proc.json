@@ -1,0 +1,236 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "hier_same_const_proc",
+"kind": "Instance",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "hier_same_const_proc",
+"kind": "InstanceBody",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "y",
+"kind": "Port",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 2,
+"source_column": 49,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"direction": "Out",
+"internalSymbol": "8 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 2,
+"source_column": 49,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 3,
+"source_column": 10,
+"addr": 9,
+"assignment": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 10,
+"source_column_end": 19,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 y"
+},
+"right": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 14,
+"source_column_end": 19,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"operand": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 14,
+"source_column_end": 19,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 11,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"value": "2'b1",
+"constant": "2'b1"
+},
+"constant": "2'b1"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 4,
+"source_column": 3,
+"addr": 12,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 25,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 24,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 y"
+},
+"right": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 19,
+"source_column_end": 24,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"operand": {
+"source_file_start": "hier_same_const_proc.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 19,
+"source_column_end": 24,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"value": "2'b1",
+"constant": "2'b1"
+},
+"constant": "2'b1"
+},
+"isNonBlocking": false
+}
+}
+}
+],
+"definition": "13 hier_same_const_proc"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "hier_same_const_proc",
+"kind": "Definition",
+"source_file": "hier_same_const_proc.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 13,
+"defaultNetType": "14 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

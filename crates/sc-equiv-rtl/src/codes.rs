@@ -153,6 +153,8 @@ pub const EQV0190: Code = Code::note("EQV0190");
 pub const EQV0191: Code = Code::error("EQV0191");
 /// An unread variable that a combinational block assigns on some paths only is dropped.
 pub const EQV0192: Code = Code::note("EQV0192");
+/// Continuous assignments drive the same bits of a variable with the same constant.
+pub const EQV0193: Code = Code::warning("EQV0193");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -255,9 +257,10 @@ pub const CODES: &[CodeInfo] = &[
                       than one source that the mapping can merge no further: two \
                       continuous assignments, two always blocks, or a continuous \
                       assignment and a procedural assignment. Only a three-state net may \
-                      have several drivers, and only through the three-state rules. The \
-                      mapping refuses the design instead of picking a winner. Severity: \
-                      error.",
+                      have several drivers, and only through the three-state rules. \
+                      Continuous assignments of one defined constant to the same range of a \
+                      variable are merged with the warning EQV0193 instead. The mapping \
+                      refuses the design instead of picking a winner. Severity: error.",
     },
     CodeInfo {
         code: EQV0113,
@@ -814,5 +817,22 @@ pub const CODES: &[CodeInfo] = &[
                       one of those reads depends on it, once the constant conditions are \
                       folded. Logic nothing observes has no effect, so the mapping drops \
                       the variable. A read variable is refused with EQV0122. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0193,
+        summary: "continuous assignments of one constant to the same bits of a variable merged",
+        explanation: "Two or more continuous assignments drive the same bits of one \
+                      variable with the same defined constant, such as `assign a = '0;` in \
+                      every iteration of a generate loop. IEEE 1800-2023 6.5 forbids \
+                      multiple continuous assignments to a variable. The mapping merges \
+                      them into one driver of the constant, which gives the value that \
+                      every one of them gives; synthesis merges them by the same rule \
+                      (RTL0265). Every driver must write the same range with the same \
+                      constant: a constant with an x or z bit, another constant, a value \
+                      that is not a constant, a range that only overlaps another, a \
+                      procedural driver, an instance output and any driver of a net stay \
+                      EQV0112. The message names the module, the variable, the bits, the \
+                      constant and every driver with its position and generate scope. \
+                      Drive the bits from one assignment. Severity: warning.",
     },
 ];

@@ -948,8 +948,10 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
                 unroll_cap: job.unroll_cap,
             };
             sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
-                |(m, _, facts)| {
+                |(m, notes, facts)| {
                     verify(&m)?;
+                    // The notes and warnings of the mapping (ignored constructs, `EQV0193`).
+                    st.diags.extend(notes);
                     st.facts = facts;
                     Ok(m)
                 },

@@ -95,6 +95,7 @@ The rules follow the frontend this check compares against; where they differ fro
 | Initial value of a register | The register starts at the initial value (6.8). | Ignored: a four-state register has the free start, a two-state register starts at 0. | The frontend drops it; a netlist has no initial value. |
 | Implementation x | A four-state value. | A free value. | The implementation side is two-valued. |
 | x in an asynchronous reset | The output follows the simulated if. | The output is a conditional on the reset; the stored value merges the reset value with the next value. | The if rule above. |
+| Several continuous assignments of one constant to a variable | Not legal: a variable may have only one continuous assignment (6.5 [@ieee1800-2023, p. 90]). | When every continuous assignment writes the same range of the variable with the same defined constant, they are one driver of that constant, with the warning `EQV0193` naming every driver. Any other second driver is `EQV0112`. | Every driver gives the same value, so any one of them is the value. Synthesis merges them by the same rule (`RTL0265`); a generate loop that ties a vector in every iteration (`assign v = '{default: 'b0};`) is the common case. |
 
 ## Mutation controls
 
