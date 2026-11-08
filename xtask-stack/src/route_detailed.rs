@@ -83,7 +83,9 @@ fn flow(
     t += &step_text(
         "write",
         "io.write_def",
-        &json!({"out": routed, "def_version": "5.8"}),
+        // The path form of the special vias: the reference refuses the `+ VIA` statement of a
+        // special net, which a placement with a power grid has.
+        &json!({"out": routed, "def_version": "5.8", "special_via_form": "path"}),
     )?;
     Ok(t)
 }
