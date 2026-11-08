@@ -375,7 +375,7 @@ impl SearchGraph for BoxGraph<'_> {
     }
 
     #[inline]
-    fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64)) {
+    fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         let e = v as usize;
         let (x, y, l) = self.cell_of(e);
         let (bw, _, cells) = self.size;
@@ -385,6 +385,7 @@ impl SearchGraph for BoxGraph<'_> {
         let tg = grid.tiles();
         let tile = |x: usize, y: usize| tg.index(x0 + x, y0 + y);
         let lim = self.lim;
+        let h = |x: usize, y: usize| units.h(x0 + x, y0 + y, self.aim);
         // Wire steps along the layer's direction.
         let hz = grid.horizontal(l);
         let (a, pos, min, max) = if hz {
@@ -415,14 +416,14 @@ impl SearchGraph for BoxGraph<'_> {
                 + db.max(0).unsigned_abs() * self.unit(l, t1))
                 >> units.shift;
             let u = l * cells + ny * bw + nx;
-            f(u32::try_from(u).unwrap_or(0), c);
+            f(u32::try_from(u).unwrap_or(0), c, h(nx, ny));
         }
         // Vias.
         if l + 1 < self.layers {
-            f(u32::try_from(e + cells).unwrap_or(0), units.via);
+            f(u32::try_from(e + cells).unwrap_or(0), units.via, h(x, y));
         }
         if l > 0 {
-            f(u32::try_from(e - cells).unwrap_or(0), units.via);
+            f(u32::try_from(e - cells).unwrap_or(0), units.via, h(x, y));
         }
     }
 }

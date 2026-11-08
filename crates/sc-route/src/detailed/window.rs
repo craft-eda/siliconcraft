@@ -155,9 +155,11 @@ impl NetView<'_> {
         }
         let g = &self.g.grids[l];
         let d = v - g.base_state;
-        let n = d / g.k;
+        let n = g.div_k.quot(d);
+        let k = d - n * g.k;
         let nc = g.coords.len() as u32;
-        Some((l, n / nc, n % nc, d % g.k))
+        let i = g.div_nc.quot(n);
+        Some((l, i, n - i * nc, k))
     }
 
     /// The state at the end of a via on layer `l`.
@@ -195,7 +197,22 @@ impl NetView<'_> {
             l -= 1;
         }
         let g = &self.g.grids[l];
-        g.base + (v - g.base_state) / g.k
+        g.base + g.div_k.quot(v - g.base_state)
+    }
+
+    /// The heuristic of a grid state on layer `l` at the cost positions `line` and `coord`: the
+    /// same value as [`SearchGraph::heuristic`], without decoding the state.
+    #[inline]
+    fn h_at(&self, l: usize, line: i64, coord: i64) -> u64 {
+        let (x, y) = if self.kit.layers[l].horizontal {
+            (coord, line)
+        } else {
+            (line, coord)
+        };
+        let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
+        d(x, self.aim.0, self.aim.1)
+            + d(y, self.aim.2, self.aim.3)
+            + (l as i64 - self.aim.4).unsigned_abs() * self.prices.via
     }
 
     #[inline]
@@ -425,15 +442,13 @@ impl SearchGraph for NetView<'_> {
         clippy::too_many_lines,
         reason = "the steps, the two vias and the links in order"
     )]
-    fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64)) {
+    fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         let Some((l, i, c, k)) = self.decode(v) else {
             let e = &self.g.extras[(v - self.g.first_extra_state) as usize];
             for &(to, cost) in &e.edges {
                 if to >= self.g.first_extra {
-                    f(
-                        self.g.first_extra_state + (to - self.g.first_extra),
-                        u64::from(cost),
-                    );
+                    let s = self.g.first_extra_state + (to - self.g.first_extra);
+                    f(s, u64::from(cost), self.heuristic(s));
                 } else {
                     let tl = self.g.layer_of(to);
                     let g = &self.g.grids[tl];
@@ -449,7 +464,8 @@ impl SearchGraph for NetView<'_> {
                     };
                     let len = (x - e.at.x).abs() + (y - e.at.y).abs();
                     let tk = (len / g.q) as u32;
-                    f(self.state_of_node(to, tk), u64::from(cost));
+                    let h = self.h_at(tl, g.pos_line[ti as usize], g.pos_coord[tc as usize]);
+                    f(self.state_of_node(to, tk), u64::from(cost), h);
                 }
             }
             return;
@@ -479,35 +495,69 @@ impl SearchGraph for NetView<'_> {
                 .filter(|x| x.0 == l && x.1 == i)
                 .map(|x| x.2)
         };
-        let step = |to_c: u32, mark: usize, f: &mut dyn FnMut(u32, u64)| {
-            if behind == Some(to_c) {
-                return;
+        // The guide flag of a step along the line is at `gbase + cell * gstride`; the line's
+        // cell is the same for every step, so it is looked up once (`in_guide` has the form).
+        let (gbase, gstride) = {
+            let (nx, ny) = self.g.size;
+            let line = usize::from(g.cell_line[i as usize]);
+            if self.kit.layers[l].horizontal {
+                ((l * ny + line) * nx, 1)
+            } else {
+                (l * ny * nx + line, nx)
             }
-            let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
-            let mut cost = (g.pos_coord[to_c as usize] - p).unsigned_abs();
-            if !self.in_guide(l, i, to_c) {
-                cost += cost * self.prices.outside;
-            }
-            cost += self.conflict(marks.wire_short[mark], self.prices.short);
-            cost += self.conflict(marks.wire_space[mark], self.prices.space);
-            cost += self.extra.wire(mark);
-            let mut tk = (ke as i32 + len / g.q).min(g.k_area as i32 - 1) as u32;
-            if let Some(st) = arrival {
-                // From a via or a short run: the run so far decides the state.
-                let run = (g.coords[to_c as usize] - g.coords[st as usize]).abs();
-                tk = if run > 0 && run < g.reach {
-                    g.h
-                } else {
-                    (run / g.q).min(g.k_area as i32 - 1) as u32
-                };
-            }
-            f(self.state(l, i, to_c, tk), cost);
         };
+        // The heuristic of a step along the line: the part of the line and of the layer is the
+        // same for every step, so it is computed once.
+        let (clo, chi, llo, lhi) = if self.kit.layers[l].horizontal {
+            (self.aim.0, self.aim.1, self.aim.2, self.aim.3)
+        } else {
+            (self.aim.2, self.aim.3, self.aim.0, self.aim.1)
+        };
+        let dist = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
+        let h_line = dist(g.pos_line[i as usize], llo, lhi)
+            + (l as i64 - self.aim.4).unsigned_abs() * self.prices.via;
+        // The states of the line: `row + coordinate * k + k'`.
+        let row = g.base_state + i * g.coords.len() as u32 * g.k;
+        let last_area = g.k_area as i32 - 1;
+        // A step to coordinate `$to_c`, whose marks are at node `$mark` (a macro, so that the
+        // callback is called without a dynamic dispatch).
+        macro_rules! step {
+            ($to_c:expr, $mark:expr) => {{
+                let (to_c, mark) = ($to_c, $mark);
+                if behind != Some(to_c) {
+                    let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
+                    let pc = g.pos_coord[to_c as usize];
+                    let mut cost = (pc - p).unsigned_abs();
+                    if !self.guide[gbase + usize::from(g.cell_coord[to_c as usize]) * gstride] {
+                        cost += cost * self.prices.outside;
+                    }
+                    cost += self.conflict(marks.wire_short[mark], self.prices.short);
+                    cost += self.conflict(marks.wire_space[mark], self.prices.space);
+                    cost += self.extra.wire(mark);
+                    // A layer without a minimum-area state has none to count.
+                    let mut tk = if last_area == 0 {
+                        0
+                    } else {
+                        (ke as i32 + len / g.q).min(last_area) as u32
+                    };
+                    if let Some(st) = arrival {
+                        // From a via or a short run: the run so far decides the state.
+                        let run = (g.coords[to_c as usize] - g.coords[st as usize]).abs();
+                        tk = if run > 0 && run < g.reach {
+                            g.h
+                        } else {
+                            (run / g.q).min(last_area) as u32
+                        };
+                    }
+                    f(row + to_c * g.k + tk, cost, h_line + dist(pc, clo, chi));
+                }
+            }};
+        }
         if c + 1 < r_c1 {
-            step(c + 1, node, &mut f);
+            step!(c + 1, node);
         }
         if c > r_c0 {
-            step(c - 1, node - 1, &mut f);
+            step!(c - 1, node - 1);
         }
         // A via up.
         if l + 1 < self.g.grids.len() {
@@ -524,7 +574,9 @@ impl SearchGraph for NetView<'_> {
                     if !self.in_guide(l + 1, j, d) {
                         cost += self.prices.via;
                     }
-                    f(self.state(l + 1, j, d, self.after_via(l + 1)), cost);
+                    let up = &self.g.grids[l + 1];
+                    let h = self.h_at(l + 1, up.pos_line[j as usize], up.pos_coord[d as usize]);
+                    f(self.state(l + 1, j, d, self.after_via(l + 1)), cost, h);
                 }
             }
         }
@@ -545,7 +597,12 @@ impl SearchGraph for NetView<'_> {
                     if !self.in_guide(l - 1, j, d) {
                         cost += self.prices.via;
                     }
-                    f(self.state(l - 1, j, d, self.after_via(l - 1)), cost);
+                    let h = self.h_at(
+                        l - 1,
+                        below.pos_line[j as usize],
+                        below.pos_coord[d as usize],
+                    );
+                    f(self.state(l - 1, j, d, self.after_via(l - 1)), cost, h);
                 }
             }
         }
@@ -555,10 +612,8 @@ impl SearchGraph for NetView<'_> {
             let Ok(k) = e.edges.binary_search_by_key(&g.node(i, c), |x| x.0) else {
                 continue;
             };
-            f(
-                self.g.first_extra_state + (to - self.g.first_extra),
-                u64::from(e.edges[k].1),
-            );
+            let s = self.g.first_extra_state + (to - self.g.first_extra);
+            f(s, u64::from(e.edges[k].1), self.heuristic(s));
         }
     }
 }
@@ -874,6 +929,7 @@ pub(super) fn route_window(
     let nodes = out.nodes as usize;
     let states = out.states as usize;
     let mut search = Search::new(nodes, states, nl, size, options.margin as u16);
+    let pops0 = search.work.pops;
     let mut router = Router {
         kit,
         input,
@@ -933,7 +989,7 @@ pub(super) fn route_window(
     }
     out.cross.sort_unstable_by_key(|x| x.0);
     out.cross.dedup_by_key(|x| x.0);
-    out.pops = search.work.pops;
+    out.pops = search.work.pops - pops0;
     out
 }
 
@@ -1042,6 +1098,21 @@ pub(super) struct PieceRoute {
     pub searches: u64,
 }
 
+thread_local! {
+    /// The search memory of the last window this thread routed: a window takes it and gives it
+    /// back when its `Search` is dropped, so it does not allocate and clear its records. What it
+    /// holds never reaches a result (epochs separate the searches), and it is the size of the
+    /// largest window the thread routed, so the peak is the threads times the largest window.
+    static WORK: std::cell::Cell<Option<SearchWork>> = const { std::cell::Cell::new(None) };
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        let work = std::mem::take(&mut self.work);
+        WORK.with(|w| w.set(Some(work)));
+    }
+}
+
 /// The working memory of the searches of a window.
 pub(super) struct Search {
     work: SearchWork,
@@ -1071,7 +1142,7 @@ impl Search {
         margin: u16,
     ) -> Search {
         Search {
-            work: SearchWork::default(),
+            work: WORK.with(std::cell::Cell::take).unwrap_or_default(),
             target: vec![0; nodes],
             price: vec![0; nodes],
             pad: vec![false; nodes],

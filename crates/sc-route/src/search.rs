@@ -16,7 +16,7 @@
 //! the last pushed node of a bucket first. The result is a pure function of the graph and the
 //! start nodes.
 //!
-//! **Memory.** Per node 20 bytes (cost, parent, two epochs), sized by the largest graph this
+//! **Memory.** Per node 16 bytes (cost, parent, epoch with the closed flag), sized by the largest graph this
 //! [`SearchWork`] saw and reused by epoch counters, never cleared; the ring of the queue (a
 //! reset clears only the buckets it used) and the queue entries of the search.
 
@@ -60,9 +60,11 @@ pub trait SearchGraph {
         0
     }
 
-    /// Calls `f(u, cost)` for each edge from `v`. `back` holds the parent of `v` on the best path
+    /// Calls `f(u, cost, h)` for each edge from `v`, with `h` the heuristic of `u` (the graph
+    /// knows the position of every neighbour it names, so the search need not look it up again).
+    /// `back` holds the parent of `v` on the best path
     /// found to it, then that node's parent and so on, up to [`SearchGraph::lookback`] of them.
-    fn edges(&self, v: u32, back: &[u32], f: impl FnMut(u32, u64));
+    fn edges(&self, v: u32, back: &[u32], f: impl FnMut(u32, u64, u64));
 }
 
 /// The most ancestors a search hands to [`SearchGraph::edges`].
@@ -103,9 +105,11 @@ impl Dial {
         self.len += 1;
     }
 
+    #[inline]
     fn slot(&self, f: u64) -> usize {
-        // The ring size is a power of two.
-        usize::try_from(f % self.ring.len() as u64).unwrap_or(0)
+        // The ring size is a power of two: a mask, not a division.
+        debug_assert!(self.ring.len().is_power_of_two());
+        usize::try_from(f & (self.ring.len() as u64 - 1)).unwrap_or(0)
     }
 
     /// A key at or above the current one.
@@ -158,13 +162,32 @@ pub struct Found {
     pub cost: u64,
 }
 
+/// The flag of a closed state in [`Rec::epoch`]; the other 31 bits are the search it was seen in.
+const CLOSED: u32 = 1 << 31;
+/// The searches before the epochs are cleared.
+const EPOCH_MAX: u32 = CLOSED - 1;
+
+/// What a search keeps of one state, in one place so that relaxing a neighbour touches one
+/// cache line: the cost of the best path found, its parent, and the search that last saw the
+/// state with a flag when the state is closed.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+struct Rec {
+    g: u64,
+    parent: u32,
+    epoch: u32,
+}
+
+const FRESH: Rec = Rec {
+    g: 0,
+    parent: NONE,
+    epoch: 0,
+};
+
 /// The working memory of a search, kept per task: see the module docs for its size.
 #[derive(Debug, Default)]
 pub struct SearchWork {
-    g: Vec<u64>,
-    parent: Vec<u32>,
-    seen: Vec<u32>,
-    closed: Vec<u32>,
+    recs: Vec<Rec>,
     epoch: u32,
     queue: Dial,
     /// Nodes taken from the queue since the work was made.
@@ -174,34 +197,38 @@ pub struct SearchWork {
 impl SearchWork {
     /// A search over `graph` with the start nodes `sources` (node and start cost), then the
     /// path from the returned node back with [`SearchWork::parent`].
+    #[inline(never)]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the names of the paper: cost g, edge cost c, heuristic h, nodes e and u"
+    )]
     pub fn run<G: SearchGraph>(
         &mut self,
         graph: &G,
         sources: impl IntoIterator<Item = (u32, u64)>,
     ) -> Option<Found> {
         let n = graph.nodes();
-        if self.g.len() < n {
-            self.g.resize(n, 0);
-            self.parent.resize(n, NONE);
-            self.seen.resize(n, 0);
-            self.closed.resize(n, 0);
+        if self.recs.len() < n {
+            self.recs.resize(n, FRESH);
         }
-        if self.epoch == u32::MAX {
-            self.seen.iter_mut().for_each(|x| *x = 0);
-            self.closed.iter_mut().for_each(|x| *x = 0);
+        if self.epoch == EPOCH_MAX {
+            self.recs.iter_mut().for_each(|r| r.epoch = 0);
             self.epoch = 0;
         }
         self.epoch += 1;
         let epoch = self.epoch;
+        let closed = epoch | CLOSED;
         self.queue.reset(graph.ring());
         for (v, c) in sources {
-            let u = v as usize;
-            if self.seen[u] == epoch && self.g[u] <= c {
+            let r = &mut self.recs[v as usize];
+            if r.epoch == epoch && r.g <= c {
                 continue;
             }
-            self.g[u] = c;
-            self.parent[u] = NONE;
-            self.seen[u] = epoch;
+            *r = Rec {
+                g: c,
+                parent: NONE,
+                epoch,
+            };
             self.queue.push(c + graph.heuristic(v), v);
         }
         let mut pops = 0u64;
@@ -211,17 +238,18 @@ impl SearchWork {
                 let node = e & !STOP;
                 found = Some(Found {
                     node,
-                    cost: self.g[node as usize] + graph.stop(node).unwrap_or(0),
+                    cost: self.recs[node as usize].g + graph.stop(node).unwrap_or(0),
                 });
                 break;
             }
             let v = e as usize;
-            if self.closed[v] == epoch {
+            let r = &mut self.recs[v];
+            if r.epoch == closed {
                 continue;
             }
-            self.closed[v] = epoch;
+            r.epoch = closed;
             pops += 1;
-            let g = self.g[v];
+            let (g, parent) = (r.g, r.parent);
             if let Some(s) = graph.stop(e) {
                 self.queue.push(g + s, e | STOP);
             }
@@ -229,33 +257,30 @@ impl SearchWork {
             let mut nback = 0;
             let want = graph.lookback(e).min(MAX_BACK);
             if want > 0 {
-                let mut q = self.parent[v];
+                let mut q = parent;
                 while q != NONE && nback < want {
                     back[nback] = q;
                     nback += 1;
-                    q = self.parent[q as usize];
+                    q = self.recs[q as usize].parent;
                 }
             }
-            let (gs, parents, seen, closed, queue) = (
-                &mut self.g,
-                &mut self.parent,
-                &mut self.seen,
-                &self.closed,
-                &mut self.queue,
-            );
-            graph.edges(e, &back[..nback], |u, c| {
-                let i = u as usize;
-                if closed[i] == epoch {
+            let (recs, queue) = (&mut self.recs, &mut self.queue);
+            graph.edges(e, &back[..nback], |u, c, h| {
+                debug_assert_eq!(h, graph.heuristic(u), "the heuristic handed with an edge");
+                let r = &mut recs[u as usize];
+                if r.epoch == closed {
                     return;
                 }
                 let ng = g + c;
-                let fresh = seen[i] != epoch || ng < gs[i];
-                if fresh || (ng == gs[i] && e < parents[i]) {
-                    seen[i] = epoch;
-                    gs[i] = ng;
-                    parents[i] = e;
+                let fresh = r.epoch != epoch || ng < r.g;
+                if fresh || (ng == r.g && e < r.parent) {
+                    *r = Rec {
+                        g: ng,
+                        parent: e,
+                        epoch,
+                    };
                     if fresh {
-                        queue.push(ng + graph.heuristic(u), u);
+                        queue.push(ng + h, u);
                     }
                 }
             });
@@ -267,7 +292,7 @@ impl SearchWork {
     /// The node before `v` on the path of the last search, or `None` at a start node.
     #[must_use]
     pub fn parent(&self, v: u32) -> Option<u32> {
-        let p = self.parent[v as usize];
+        let p = self.recs[v as usize].parent;
         (p != NONE).then_some(p)
     }
 }
@@ -275,7 +300,7 @@ impl SearchWork {
 #[cfg(test)]
 #[allow(clippy::many_single_char_names, reason = "test code")]
 mod tests {
-    use super::{Found, SearchGraph, SearchWork};
+    use super::{EPOCH_MAX, Found, Rec, SearchGraph, SearchWork};
 
     /// A graph from an edge list with stops and a heuristic per node.
     struct List {
@@ -297,9 +322,9 @@ mod tests {
         fn stop(&self, v: u32) -> Option<u64> {
             self.stops.iter().find(|x| x.0 == v).map(|x| x.1)
         }
-        fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64)) {
+        fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
             for &(u, c) in &self.adj[v as usize] {
-                f(u, c);
+                f(u, c, self.h[u as usize]);
             }
         }
     }
@@ -446,6 +471,65 @@ mod tests {
         let mut w = SearchWork::default();
         w.run(&g, [(0, 0)]).expect("found");
         assert_eq!(w.parent(3), Some(1));
+    }
+
+    #[test]
+    fn a_state_is_sixteen_bytes() {
+        assert_eq!(std::mem::size_of::<Rec>(), 16);
+    }
+
+    #[test]
+    fn the_epochs_wrap_without_a_stale_state_surviving() {
+        // 0 -1-> 1 -1-> 2 -1-> 3, stop at 3. The work has seen the node 1 closed under the last
+        // epoch; after the wrap the same epoch number comes again, and node 1 must be open.
+        let g = List {
+            adj: vec![vec![(1, 1)], vec![(2, 1)], vec![(3, 1)], vec![]],
+            stops: vec![(3, 0)],
+            h: vec![0; 4],
+        };
+        let mut w = SearchWork {
+            epoch: EPOCH_MAX - 1,
+            ..SearchWork::default()
+        };
+        assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 3, cost: 3 }));
+        assert_eq!(w.epoch, EPOCH_MAX);
+        assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 3, cost: 3 }));
+        assert_eq!(w.epoch, 1);
+        assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 3, cost: 3 }));
+        assert_eq!(w.parent(3), Some(2));
+    }
+
+    #[test]
+    fn a_work_kept_from_a_larger_graph_gives_the_result_of_a_new_one() {
+        let mut r = stream(11);
+        let mut kept = SearchWork::default();
+        // A big graph first, so the kept records are longer and dirty.
+        let big = List {
+            adj: random_adj(&mut r, 300, 64),
+            stops: vec![(5, 0)],
+            h: vec![0; 300],
+        };
+        kept.run(&big, [(0, 0)]);
+        for case in 0..50 {
+            let n = usize::try_from(r(60)).unwrap() + 2;
+            let adj = random_adj(&mut r, n, 64);
+            let stop = u32::try_from(r(n as u64)).unwrap();
+            let g = List {
+                adj,
+                stops: vec![(stop, 0)],
+                h: vec![0; n],
+            };
+            let mut fresh = SearchWork::default();
+            let (a, b) = (kept.run(&g, [(0, 0)]), fresh.run(&g, [(0, 0)]));
+            assert_eq!(a, b, "case {case}");
+            if let Some(f) = a {
+                let (mut x, mut y) = (f.node, f.node);
+                while let (Some(p), Some(q)) = (kept.parent(x), fresh.parent(y)) {
+                    assert_eq!(p, q, "case {case}");
+                    (x, y) = (p, q);
+                }
+            }
+        }
     }
 
     #[test]

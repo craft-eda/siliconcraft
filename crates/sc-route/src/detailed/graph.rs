@@ -149,6 +149,41 @@ pub(super) struct Grid {
     pub q: i32,
     /// The length of wire the rule needs from a via centre.
     pub need: i32,
+    /// Division by [`Grid::k`], for decoding a state.
+    pub div_k: Div,
+    /// Division by the number of coordinates, for decoding a node.
+    pub div_nc: Div,
+}
+
+/// Division of a `u32` by a constant divisor without a division instruction: the quotient is the
+/// high half of the product with the reciprocal rounded up to 64 bits (D. Lemire, O. Kaser,
+/// N. Kurz, "Faster Remainder by Direct Computation", Software: Practice and Experience 2019,
+/// doi 10.1002/spe.2689), exact for every dividend below 2^32.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Div {
+    d: u32,
+    m: u64,
+}
+
+impl Div {
+    /// The division by `d`, which is not zero.
+    pub fn new(d: u32) -> Div {
+        debug_assert!(d > 0);
+        Div {
+            d,
+            m: (u64::MAX / u64::from(d.max(1))).wrapping_add(1),
+        }
+    }
+
+    /// `n / d`.
+    #[inline]
+    pub fn quot(self, n: u32) -> u32 {
+        if self.d <= 1 {
+            n
+        } else {
+            ((u128::from(self.m) * u128::from(n)) >> 64) as u32
+        }
+    }
 }
 
 impl Grid {
@@ -341,6 +376,7 @@ impl WindowGraph {
             }
             g.k_area = g.k;
             g.h = NONE;
+            g.div_nc = Div::new(g.coords.len().max(1) as u32);
             let ext = |r: Rect| {
                 (if info.horizontal {
                     r.width()
@@ -365,6 +401,7 @@ impl WindowGraph {
                 g.h = g.k;
                 g.k += 2;
             }
+            g.div_k = Div::new(g.k);
             base += g.nodes() as u64;
             state += g.nodes() as u64 * u64::from(g.k);
         }
@@ -442,7 +479,8 @@ impl WindowGraph {
         let g = &self.grids[l];
         let nc = g.coords.len() as u32;
         let d = node - g.base;
-        (d / nc, d % nc)
+        let i = g.div_nc.quot(d);
+        (i, d - i * nc)
     }
 
     /// The layer and point of any node.
@@ -1090,7 +1128,31 @@ mod tests {
     use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
     use sc_drc::Tech;
 
-    use super::{EMPTY, Kit, LayerInfo, LayerUse, PairVia, WindowGraph, end_regions};
+    use super::{Div, EMPTY, Kit, LayerInfo, LayerUse, PairVia, WindowGraph, end_regions};
+
+    #[test]
+    fn the_reciprocal_division_equals_division_for_every_divisor_and_the_edges_of_u32() {
+        // Multiples of the divisor, the values next to them and the ends of the range are where
+        // a reciprocal rounded the wrong way is off by one.
+        for d in 1..=300u32 {
+            let div = Div::new(d);
+            let mut ns = vec![
+                0,
+                1,
+                u32::MAX,
+                u32::MAX - 1,
+                u32::MAX / d * d,
+                u32::MAX / d * d - 1,
+            ];
+            for q in [1u32, 2, 3, 7, 100, 4095, 65_535, 1 << 20, 1 << 27] {
+                let m = q.saturating_mul(d);
+                ns.extend([m.saturating_sub(1), m, m.saturating_add(1)]);
+            }
+            for n in ns {
+                assert_eq!(div.quot(n), n / d, "{n} / {d}");
+            }
+        }
+    }
 
     fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect {
