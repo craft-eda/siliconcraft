@@ -70,3 +70,9 @@ subject = "feat(corpus): CVA6 data cache banks as four columns of 256x128"
 date = "2026-11-08"
 text = "The CVA6 data cache banks of 512 bits are four macros of 256x128 each (the memory stubs read from their corpus copy): the macro count, area, placement and timing numbers of cva6 step."
 stages = ["synth", "placement", "cts", "routing"]
+
+[[change]]
+subject = "feat(route): line-end and corner regions in the window marks, repair search box, bench iteration table"
+date = "2026-11-08"
+text = "The first detailed routing pass prices the regions ahead of the line ends and corners of other nets: on ASAP7 its violations, wire and vias step (ibex 49976 to 39979 violations by our checker, 5 % more wire, 15 % more vias). The repair after it is off in the corpus flow."
+stages = ["routing"]

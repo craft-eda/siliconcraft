@@ -170,6 +170,12 @@ const TIMED_STEPS: [&str; 7] = [
     "drc",
 ];
 
+/// The step knobs of the detailed routing (`droute`): the first pass only, no repair. The repair
+/// of `route.detailed` does not converge yet (on `ibex.minimal` it takes 3 % of the violations
+/// on sky130 and half on ASAP7 at 1145 s; detailed routing page), so at its default of 16
+/// iterations it would spend the CPU budget of the stage without a clean result.
+const DETAILED_ROUTE_KNOBS: [(&str, i64); 1] = [("route.detailed.iterations", 0)];
+
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
 /// assignment rough places of the nets, so it stops at a density overflow of 0.5 instead of the
 /// knob default 0.1: half the iterations, the same final HPWL within the spread of global
@@ -214,8 +220,9 @@ const FINAL_STEPS: [(&str, &str); 3] = [
 /// The routing steps, after the final steps (so the placed DEF is written whether or not a
 /// router finishes), for a kit with routing data (`RouteGrid`): `route.global`, the route guides
 /// it stored, `route.detailed` on that route and the routed DEF. `route.detailed` takes its layers
-/// and grid from the stored route, and its knobs keep their registered defaults; rule violations
-/// and open nets are results, not failures.
+/// and grid from the stored route, and its knobs keep their registered defaults but the repair,
+/// which is off ([`DETAILED_ROUTE_KNOBS`]); rule violations and open nets are results, not
+/// failures.
 const ROUTE_STEPS: [(&str, &str); 4] = [
     ("groute", "route.global"),
     ("guides", "io.write_guides"),
@@ -1157,6 +1164,14 @@ fn back_steps_timed(
             let knobs: serde_json::Map<String, serde_json::Value> = FIRST_PLACEMENT_KNOBS
                 .iter()
                 .chain(macro_knobs)
+                .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
+                .collect();
+            let knobs = toml::Value::try_from(knobs)?;
+            let _ = writeln!(one, "knobs = {knobs}");
+        }
+        if path == "droute" {
+            let knobs: serde_json::Map<String, serde_json::Value> = DETAILED_ROUTE_KNOBS
+                .iter()
                 .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
                 .collect();
             let knobs = toml::Value::try_from(knobs)?;
@@ -2356,6 +2371,48 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn the_detailed_routing_of_the_flow_runs_the_first_pass_only() {
+        let grid = RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met5".into(),
+        };
+        let text = back_steps(
+            Path::new("/x/s.sdc"),
+            &FloorplanRecord::new(
+                "unithd",
+                &crate::pulp::kit::IoLayers {
+                    horizontal: vec!["met3".into()],
+                    vertical: vec!["met2".into()],
+                },
+                &[],
+                &[],
+            ),
+            &tap(),
+            None,
+            Some(&grid),
+        )
+        .unwrap();
+        let reg =
+            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+        let res = sc_app::resolve::resolve(&reg, &flow, &[]).unwrap();
+        let at = |p: &str| {
+            flow.steps
+                .iter()
+                .position(|s| s.path.as_str() == p)
+                .unwrap()
+        };
+        let knob = |name: &str| res.for_step(&reg, &flow, at("droute")).get(name).cloned();
+        assert_eq!(knob("route.detailed.iterations"), Some(KnobValue::Int(0)));
+        // Only the repair: the other knobs of the step keep their registered defaults.
+        assert_eq!(
+            knob("route.detailed.window_cost"),
+            Some(KnobValue::Int(20000))
+        );
     }
 
     #[test]
