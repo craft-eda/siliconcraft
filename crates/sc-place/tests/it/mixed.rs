@@ -23,8 +23,8 @@ use sc_place::codes::{BAD_MIXED_KNOB, CGP_MAX_ITERS, MACRO_OFF_ROWS, MACROS_OVER
 use sc_place::gp::schedule::{buffered_mu, mu};
 use sc_place::gp::{GpResult, Init, global};
 use sc_place::knobs::{GlobalKnobs, MlgKnobs};
-use sc_place::mixed::buffer_iters;
 use sc_place::mixed::mlg::{MLG_CHARGE_BATCH, legalize_macros, radius, temperature};
+use sc_place::mixed::{buffer_iters, prototype};
 use sc_place::{PlaceModel, Scope, check, legalize};
 
 fn env() -> Env {
@@ -927,4 +927,85 @@ fn segments_with_cuts_the_rows_at_the_extra_rectangles_by_hand() {
             .collect::<Vec<_>>()
     };
     assert_eq!(rest(&got), rest(&m.rows.segments));
+}
+
+/// Runs the prototype (mGP alone) and returns the result with the diagnostics and metrics.
+fn run_prototype(
+    m: &PlaceModel,
+    k: &GlobalKnobs,
+) -> (GpResult, Vec<Diagnostic>, Vec<sc_api::event::Metric>) {
+    let mut e = env();
+    let r = prototype(m, Init::Center, k, &mut e).unwrap();
+    let (d, met) = e.events.take_sorted();
+    (r, d.into_iter().map(|(_, _, d)| d).collect(), met)
+}
+
+/// The prototype is the mGP of the full run: the same iterations, the same overflow series and
+/// the same overflow at its end, and no other phase (no filler or cGP metric, macros where mGP
+/// left them, overlapping or not). Its bits are the same at 1, 8 and 16 threads.
+#[test]
+fn the_prototype_is_the_mgp_of_the_mixed_run() {
+    let m = mixed_500();
+    let k = GlobalKnobs::default();
+    let (full, _, full_met) = run(&m, &k);
+    let st = full.unwrap().mixed.unwrap();
+    let (r, diags, met) = run_prototype(&m, &k);
+    assert!(
+        diags.iter().all(|d| d.code().as_str() == "PLC0402"),
+        "{diags:?}"
+    );
+    assert!(r.mixed.is_none());
+    assert_eq!(r.iters, st.mgp_iters);
+    assert_eq!(r.tau.to_bits(), st.mgp_tau.to_bits());
+    assert_eq!(r.backtracks.len(), r.iters);
+    assert_eq!(
+        series(&met, "place.global.overflow"),
+        series(&full_met, "place.global.overflow")
+    );
+    assert!(series(&met, "place.global.filler.overflow").is_empty());
+    assert!(series(&met, "place.global.cgp.overflow").is_empty());
+    let per = full_met.len();
+    assert!(met.len() < per, "{} metrics against {per}", met.len());
+    let bits = |threads: usize| {
+        run_at(threads, || {
+            let (r, _, _) = run_prototype(&m, &k);
+            r.x.iter()
+                .chain(&r.y)
+                .map(|v| v.to_bits())
+                .collect::<Vec<u64>>()
+        })
+        .unwrap()
+    };
+    let one = bits(1);
+    assert!(one == bits(8), "8 threads");
+    assert!(one == bits(16), "16 threads");
+}
+
+/// A work budget that ends the prototype is the note `PLC0408` naming it, after that many
+/// iterations.
+#[test]
+fn a_budget_that_ends_the_prototype_is_plc0408() {
+    let m = mixed_500();
+    let (r, _, _) = run_prototype(&m, &GlobalKnobs::default());
+    let per = r.work / u64::try_from(r.iters).unwrap();
+    let k = GlobalKnobs {
+        work_budget: per * 4,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _) = run_prototype(&m, &k);
+    assert_eq!(r.iters, 4);
+    assert_eq!(r.work, per * 4);
+    let notes: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0408")
+        .collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert!(
+        notes[0]
+            .message
+            .starts_with("the mixed-size prototype stopped at the work budget of")
+            && notes[0].message.contains("after 4 iterations at overflow"),
+        "{}",
+        notes[0].message
+    );
 }

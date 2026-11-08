@@ -111,58 +111,33 @@ pub fn run(
     after_macros: Option<AfterMacros<'_>>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
-    knobs.check_solver()?;
-    knobs.check_density()?;
-    knobs.check_mixed()?;
-    mlg::check_macros(m)?;
-    let job = env.job.clone();
-    job.check()?;
-    let (mut s, plan) = setup(m, init, knobs, env)?;
-    let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
     let macros = (0..m.objs.len())
         .filter(|&i| m.objs.movable[i] && m.objs.multi_row[i])
         .count();
-    // A work budget bounds the iterations of mGP and cGP together; the filler phase is fixed.
-    let cap = budget_iters(knobs.work_budget, per_iter);
-    let mgp_max = knobs.max_iters.min(cap);
-    let iters = mgp_max.saturating_mul(2).saturating_add(knobs.filler_iters);
     let moves = knobs
         .mlg
         .outer_iters
         .saturating_mul(knobs.mlg.sa_iters)
         .saturating_mul(macros);
     let as_u64 = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
-    job.set_total(
+    let mut weigher = weigher;
+    // The job total: mGP and cGP at most `mgp_max` iterations each, the filler phase and the
+    // mLG moves.
+    let Mgp {
+        mut s,
+        plan,
+        per_iter,
+        cap,
+        mgp,
+        budget_cut: mgp_budget_cut,
+    } = mgp(m, init, knobs, &mut weigher, env, |per_iter, mgp_max| {
+        let iters = mgp_max.saturating_mul(2).saturating_add(knobs.filler_iters);
         per_iter
             .saturating_mul(as_u64(iters))
-            .saturating_add(as_u64(moves)),
-    );
-    let mut weigher = weigher;
+            .saturating_add(as_u64(moves))
+    })?;
     let mut hits = Hits::default();
-
-    // mGP: every movable object and the fillers.
-    let phase = env.live.phase("global");
-    let mgp = descend(
-        &mut s,
-        &Phase {
-            stop: knobs.overflow_stop,
-            max_iters: mgp_max,
-            lambda: None,
-            buffer: 0,
-            prefix: "place.global",
-            per_iter,
-        },
-        &mut weigher,
-        knobs,
-        env,
-    )?;
-    drop(phase);
     hits.add(&mgp, 0);
-    // A budget that ends mGP is noted once, after cGP, with the overflow of the result.
-    let mgp_budget_cut = mgp.tau > knobs.overflow_stop && cap < knobs.max_iters;
-    if mgp.tau > knobs.overflow_stop && !mgp_budget_cut {
-        env.emit(max_iters_warning(mgp.iters, mgp.tau, knobs));
-    }
 
     // mLG: the macros, with the standard cells where mGP left them and no fillers.
     let phase = env.live.phase("mlg");
@@ -303,6 +278,121 @@ pub fn run(
         backtracks,
         Some(stats),
         per_iter.saturating_mul(as_u64(mgp.iters + fill.iters + cgp.iters)),
+    ))
+}
+
+/// The state after mGP: the solver, the filler plan, the work of one iteration, the iterations
+/// of the work budget, what mGP did and whether the budget ended it.
+#[allow(
+    clippy::struct_field_names,
+    reason = "what mGP did, in the state after mGP"
+)]
+struct Mgp<'a> {
+    s: crate::gp::nesterov::Solver<'a>,
+    plan: filler::FillerPlan,
+    per_iter: u64,
+    cap: usize,
+    mgp: Descent,
+    budget_cut: bool,
+}
+
+/// The checks, the start and mGP of a mixed-size run, shared by [`run`] and [`prototype`]:
+/// every movable object and the fillers until the overflow is at most `overflow_stop`.
+/// `total(per_iter, mgp_max)` gives the work total of the job. The warning `PLC0401` when mGP
+/// stops at `max_iters` is emitted here; a stop at the work budget is the caller's to note.
+fn mgp<'a>(
+    m: &'a PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: &mut Option<&mut dyn NetWeigher>,
+    env: &mut Env,
+    total: impl FnOnce(u64, usize) -> u64,
+) -> Result<Mgp<'a>, Diagnostic> {
+    knobs.check_solver()?;
+    knobs.check_density()?;
+    knobs.check_mixed()?;
+    mlg::check_macros(m)?;
+    env.job.check()?;
+    let (mut s, plan) = setup(m, init, knobs, env)?;
+    let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
+    // A work budget bounds the iterations of mGP and cGP together; the filler phase is fixed.
+    let cap = budget_iters(knobs.work_budget, per_iter);
+    let mgp_max = knobs.max_iters.min(cap);
+    env.job.set_total(total(per_iter, mgp_max));
+    let phase = env.live.phase("global");
+    let mgp = descend(
+        &mut s,
+        &Phase {
+            stop: knobs.overflow_stop,
+            max_iters: mgp_max,
+            lambda: None,
+            buffer: 0,
+            prefix: "place.global",
+            per_iter,
+        },
+        weigher,
+        knobs,
+        env,
+    )?;
+    drop(phase);
+    let budget_cut = mgp.tau > knobs.overflow_stop && cap < knobs.max_iters;
+    if mgp.tau > knobs.overflow_stop && !budget_cut {
+        env.emit(max_iters_warning(mgp.iters, mgp.tau, knobs));
+    }
+    Ok(Mgp {
+        s,
+        plan,
+        per_iter,
+        cap,
+        mgp,
+        budget_cut,
+    })
+}
+
+/// mGP alone: the standard cells and the movable macros of `m` placed together with the
+/// fillers from `init` until the overflow is at most `overflow_stop`, as the first phase of
+/// [`run`]; no macro legalisation and no cGP, so the macros may overlap. It is the mixed-size
+/// prototype of a macro placer. The job total is `min(max_iters, budget iterations)`
+/// iterations; a stop at the work budget is the note `PLC0408`. `mixed` of the result is
+/// `None`.
+///
+/// # Errors
+/// As [`run`] before and in mGP: `PLC0501`, `PLC0503` and the errors of the solver.
+pub fn prototype(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
+    let as_u64 = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
+    let Mgp {
+        s,
+        per_iter,
+        mgp,
+        budget_cut,
+        ..
+    } = mgp(m, init, knobs, &mut None, env, |per_iter, mgp_max| {
+        per_iter.saturating_mul(as_u64(mgp_max))
+    })?;
+    let mut hits = Hits::default();
+    hits.add(&mgp, 0);
+    hits.emit(knobs, env);
+    if budget_cut {
+        env.emit(work_budget_note(
+            "the mixed-size prototype",
+            "overflow_stop",
+            mgp.iters,
+            mgp.tau,
+            knobs.overflow_stop,
+            knobs,
+        ));
+    }
+    Ok(s.result(
+        mgp.iters,
+        mgp.tau,
+        mgp.backtracks,
+        None,
+        per_iter.saturating_mul(as_u64(mgp.iters)),
     ))
 }
 
