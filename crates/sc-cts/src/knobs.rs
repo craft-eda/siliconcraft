@@ -56,12 +56,16 @@ sc_api::knobs! {
         /// relocation off.
         relocate_points: i64 = 4, range(0, 64), proposed, experimental, semantic;
         /// The step in um between the candidate places of a repeater on a clock net, as
-        /// `opt.buffer.dp_step_um` for data nets; 0 turns repeaters off.
-        repeater_step_um: f64 = 20.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// `opt.buffer.dp_step_um` for data nets; 0 turns repeaters off, the default (measured
+        /// on the design page of refinement: never kept on the corpus designs measured).
+        repeater_step_um: f64 = 0.0, range(0.0, 1.0e9), measured("cts.refine, corpus opope, ibex.full, cvfpu.full"), experimental, semantic;
         /// Clear the planned detours of the trees when the timer's skew is within
         /// `cts.refine.max_skew_ps` at the end: the timer does not count them, so the skew it
         /// gives holds without them.
         remove_detours: bool = true, any, proposed, experimental, semantic;
+        /// The share of the worst tracking error at the start of a round that the round must
+        /// take off for refinement to run another; 0 runs on while a round lowers it at all.
+        min_round_gain: f64 = 0.1, range(0.0, 1.0), measured("cts.refine, corpus opope, ibex.full, cvfpu.full"), experimental, semantic;
     }
 }
 
@@ -99,7 +103,8 @@ mod tests {
                 "cts.refine.iterations",
                 "cts.refine.relocate_points",
                 "cts.refine.repeater_step_um",
-                "cts.refine.remove_detours"
+                "cts.refine.remove_detours",
+                "cts.refine.min_round_gain"
             ]
         );
     }

@@ -57,9 +57,11 @@ impl Accept {
 }
 
 /// Whether a round that started at the best state `start` and ended at the best state
-/// `now` lowered the tracking error.
-pub(super) fn round_lowered(start: &Fig, now: &Fig) -> bool {
+/// `now` lowered the tracking error enough to run another: by at least `min_gain` of the
+/// worst error at the start, and lower at all.
+pub(super) fn round_lowered(start: &Fig, now: &Fig, min_gain: f64) -> bool {
     lower(track(now), track(start))
+        && start.track_worst_ps - now.track_worst_ps >= min_gain * start.track_worst_ps
 }
 
 #[cfg(test)]
@@ -123,11 +125,35 @@ mod tests {
         assert!(A.better(&fig(1100.0, 80.0, 60.0, 11.0, 300.0), &even));
     }
 
-    /// A round counts when it lowered the best error.
+    /// A round counts when it lowered the best error, by at least the share of the worst
+    /// error the margin asks for.
     #[test]
-    fn a_round_counts_when_it_lowers_the_error() {
+    fn a_round_counts_when_it_lowers_the_error_enough() {
         let start = fig(1000.0, 100.0, 50.0, 10.0, 300.0);
-        assert!(round_lowered(&start, &fig(1100.0, 99.0, 50.0, 10.0, 300.0)));
-        assert!(!round_lowered(&start, &fig(900.0, 100.0, 50.0, 9.0, 300.0)));
+        assert!(round_lowered(
+            &start,
+            &fig(1100.0, 99.0, 50.0, 10.0, 300.0),
+            0.0
+        ));
+        assert!(!round_lowered(
+            &start,
+            &fig(900.0, 100.0, 50.0, 9.0, 300.0),
+            0.0
+        ));
+        // The 95th percentile alone counts without a margin, not with one.
+        assert!(round_lowered(
+            &start,
+            &fig(1000.0, 100.0, 40.0, 10.0, 300.0),
+            0.0
+        ));
+        assert!(!round_lowered(
+            &start,
+            &fig(1000.0, 100.0, 40.0, 10.0, 300.0),
+            0.05
+        ));
+        // 6 % off the worst: enough for a margin of 5 %, not for 10 %.
+        let now = fig(1000.0, 94.0, 50.0, 10.0, 300.0);
+        assert!(round_lowered(&start, &now, 0.05));
+        assert!(!round_lowered(&start, &now, 0.1));
     }
 }
