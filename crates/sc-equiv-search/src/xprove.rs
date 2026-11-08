@@ -5,7 +5,7 @@
 //! main induction and decides as many of these bads as it can, cheaply and in parallel:
 //!
 //! 1. A combinational check per obligation: one SAT call on the frame-0 cone of the bad with
-//!    every latch free ([`Sub::comb`]). Unsatisfiable: the bad holds in no state, its proof needs
+//!    every latch free (`Sub::comb`). Unsatisfiable: the bad holds in no state, its proof needs
 //!    no lemma. Calls run in parallel, the largest cone first.
 //! 2. Units. The open obligations are grouped by the logic their sequential cones share: one
 //!    multi-source traversal of the model from all open bads ([`group`]) unions two obligations
@@ -13,7 +13,7 @@
 //!    is visited once: linear in the model, never obligations times design). The cone of `first`
 //!    is shared by all and does not join.
 //! 3. A houdini loop per unit ([`crate::induct::induct_covered`]) on the sequential cone of the
-//!    unit ([`Sub::seq`], variables numbered by the cone alone): the candidates are the claims
+//!    unit (`Sub::seq`, variables numbered by the cone alone): the candidates are the claims
 //!    `x == 0` for every x latch of the cone, the seeds of the caller that lie in the cone (gold
 //!    register pairs and classes, the facts of the RTL), and the simulation candidates of the
 //!    cone; the covering clauses of counterexamples to induction join as in the main loop. The
@@ -33,7 +33,7 @@
 //! the results); all are small next to the solver calls. A unit is sequential inside. Its
 //! budget is a fixed slice of the stage's pool, `pool * cost / total cost` computed before any
 //! unit runs, so each unit stops at a point that depends on its input only. Peak memory is
-//! `threads` times the largest unit: its cone ([`Sub`]), the solvers of its loop and its
+//! `threads` times the largest unit: its cone (`Sub`), the solvers of its loop and its
 //! unrolling; only the traces of refuted bads outlive a task, and they keep the maps of their
 //! cone, not arrays of the model.
 
