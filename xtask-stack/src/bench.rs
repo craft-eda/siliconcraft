@@ -292,6 +292,9 @@ pub enum Suite {
         /// Run the reference's detailed routing to its end, not only its first iteration.
         #[arg(long)]
         reference_full: bool,
+        /// Skip the reference's routing; its checker still reads our DEF.
+        #[arg(long)]
+        no_reference_route: bool,
         /// The folder of the files. Default: `out/route-detailed/<UTC time>`.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -1070,6 +1073,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             set,
             ours_only,
             reference_full,
+            no_reference_route,
             out,
         } => {
             return crate::route_detailed::run(
@@ -1082,6 +1086,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     sets: set.clone(),
                     ours_only: *ours_only,
                     reference_full: *reference_full,
+                    no_reference_route: *no_reference_route,
                     out: out.clone(),
                 },
             );

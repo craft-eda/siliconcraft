@@ -49,6 +49,8 @@ pub(crate) struct Options {
     pub ours_only: bool,
     /// Run `OpenROAD`'s detailed routing to its end, not only its first iteration.
     pub reference_full: bool,
+    /// Skip `OpenROAD`'s routing; its checker still reads our DEF.
+    pub no_reference_route: bool,
     pub out: Option<PathBuf>,
 }
 
@@ -86,7 +88,8 @@ fn flow(
     Ok(t)
 }
 
-/// The reference route of one DEF, up to the first iteration.
+/// The reference route of one DEF: up to the first iteration, or to the end with `full`.
+#[allow(clippy::too_many_arguments, reason = "the inputs of one reference run")]
 fn route_tcl(
     platform: &Path,
     lefs: &[PathBuf],
@@ -113,7 +116,9 @@ fn route_tcl(
          set ::env(ROUTING_LAYER_ADJUSTMENT) {adjustment}\n\
          source {{{p}/fastroute.tcl}}\n\
          global_route -allow_congestion\n\
+         set t0 [clock milliseconds]\n\
          detailed_route {end}-verbose 1\n\
+         puts \"sc-bench detailed_route_ms [expr {{[clock milliseconds] - $t0}}]\"\n\
          write_def {{{out}}}\n\
          exit\n",
         def = def.display(),
@@ -142,8 +147,9 @@ fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
         "escalated",
         "ripped",
         "failed",
+        "kept",
     ];
-    let mut out = String::from("side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tescalated\tripped\tfailed\trules\n");
+    let mut out = String::from("side\titeration\tviolations\twire_um\tvias\twindows\tcolours\tescalated\tripped\tfailed\tkept\trules\n");
     for (i, m) in by {
         let get = |k: &str| m.get(k).copied().unwrap_or(0.0);
         let rules: Vec<String> = m
@@ -153,7 +159,7 @@ fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
             .collect();
         let _ = writeln!(
             out,
-            "sc\t{i}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{}",
+            "sc\t{i}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{}",
             get("violations"),
             get("wire_dbu") / 1000.0,
             get("vias"),
@@ -162,6 +168,7 @@ fn our_iterations(mx: &[crate::place::ispd::Row]) -> String {
             get("escalated"),
             get("ripped"),
             get("failed"),
+            get("kept"),
             rules.join(" "),
         );
     }
@@ -274,13 +281,35 @@ pub(crate) fn openroad(
     )
 }
 
+/// The wall time of the step `detailed` from the live log of a run: from the end of the step
+/// before it to its end, in milliseconds.
+fn step_wall_ms(path: &Path) -> f64 {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let (mut before, mut end) = (0.0, 0.0);
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["kind"] != "step_end" {
+            continue;
+        }
+        let t = v["t_ms"].as_f64().unwrap_or(0.0);
+        if v["step"] == "detailed" {
+            end = t;
+        } else if end == 0.0 {
+            before = t;
+        }
+    }
+    end - before
+}
+
 /// The `route` phases of a times file: wall, busy and one-thread milliseconds.
 fn route_times(path: &Path) -> (f64, f64, f64) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let (mut w, mut b, mut o) = (0.0, 0.0, 0.0);
     for line in text.lines().skip(1) {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.first() == Some(&"route") && f.len() >= 4 {
+        if matches!(f.first(), Some(&"route" | &"repair")) && f.len() >= 4 {
             w += f[1].parse::<f64>().unwrap_or(0.0);
             b += f[2].parse::<f64>().unwrap_or(0.0);
             o += f[3].parse::<f64>().unwrap_or(0.0);
@@ -356,8 +385,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             }
             let get = |n: &str| mx.iter().find(|x| x.0 == n).map_or(0.0, |x| x.2);
             let (w, b, one) = route_times(&work.join(format!("{routed}.times.tsv")));
+            let step_ms = step_wall_ms(&work.join(format!("run-{t}")).join("live.jsonl"));
             let detail = format!(
-                "opens={} ours={} wire_um={:.0} vias={} windows={} colours={} efficiency={:.2} one={:.2}",
+                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} efficiency={:.2} one={:.2}",
                 get("route.detailed.opens"),
                 get("route.detailed.violations"),
                 get("route.detailed.wire_dbu") / 1000.0,
@@ -399,6 +429,24 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                     .ok()
             })
             .unwrap_or(0.0);
+        let sc_def = work.join(format!("sc-{}.def", o.threads));
+        openroad(
+            &bin,
+            &work,
+            "check-sc",
+            &check_tcl(&lefs, &sc_def, o.threads, &work.join("check-sc")),
+        )?;
+        let ours = counts(&work, "check-sc-")?;
+        if o.no_reference_route {
+            let _ = writeln!(
+                report,
+                "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours:?}\t",
+                p.name,
+                o.threads,
+                ours.values().sum::<u64>(),
+            );
+            continue;
+        }
         let or_def = work.join("or.def");
         let load = crate::pulp::load_average();
         let (m, log) = openroad(
@@ -424,23 +472,21 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             .find_map(|l| l.split("Number of violations =").nth(1))
             .map_or("?", |v| v.trim().trim_end_matches('.'))
             .to_owned();
-        let sc_def = work.join(format!("sc-{}.def", o.threads));
-        openroad(
-            &bin,
-            &work,
-            "check-sc",
-            &check_tcl(&lefs, &sc_def, o.threads, &work.join("check-sc")),
-        )?;
+        let drt_ms = log
+            .lines()
+            .find_map(|l| l.split("sc-bench detailed_route_ms").nth(1))
+            .map_or("?", str::trim)
+            .to_owned();
         openroad(
             &bin,
             &work,
             "check-or",
             &check_tcl(&lefs, &or_def, o.threads, &work.join("check-or")),
         )?;
-        let (ours, theirs) = (counts(&work, "check-sc-")?, counts(&work, "check-or-")?);
+        let theirs = counts(&work, "check-or-")?;
         let _ = writeln!(
             report,
-            "{}\topenroad\t{}\t{:.1}\t{:.1}\t{}\t{load}\t{}\titer0={iter0} {theirs:?}\t",
+            "{}\topenroad\t{}\t{:.1}\t{:.1}\t{}\t{load}\t{}\titer0={iter0} detailed_route_ms={drt_ms} {theirs:?}\t",
             p.name,
             o.threads,
             m.wall_s,

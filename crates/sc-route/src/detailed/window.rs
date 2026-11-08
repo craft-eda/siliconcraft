@@ -533,41 +533,8 @@ pub(super) fn route_window(
             forced: Vec::new(),
         })
         .collect();
-    let margin = options.margin as usize;
     for p in pieces {
-        for &(l, x, y) in &p.cells {
-            let l = usize::from(l);
-            let line = if kit.layers[l].horizontal {
-                usize::from(y - w.lo.1)
-            } else {
-                usize::from(x - w.lo.0)
-            };
-            // The guide with the margin, on its layer and the same panels on the layers two up
-            // and down (same direction), which keep spare tracks reachable through a via.
-            for o in [l.checked_sub(2), Some(l), Some(l + 2)]
-                .into_iter()
-                .flatten()
-            {
-                let Some(u) = uses.get_mut(o) else { continue };
-                let hi = (line + margin).min(u.used.len() - 1);
-                for k in line.saturating_sub(margin)..=hi {
-                    u.used[k] = true;
-                }
-            }
-            // The other direction at the layers around it: any track that crosses the guide.
-            for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
-                let Some(u) = uses.get_mut(o) else { continue };
-                let cross = if kit.layers[l].horizontal {
-                    usize::from(x - w.lo.0)
-                } else {
-                    usize::from(y - w.lo.1)
-                };
-                let hi = (cross + margin).min(u.used.len() - 1);
-                for k in cross.saturating_sub(margin)..=hi {
-                    u.used[k] = true;
-                }
-            }
-        }
+        use_cells(kit, &mut uses, w.lo, w.hi, &p.cells, options.margin as usize);
     }
     for p in pieces {
         let net = &input.nets[p.net as usize];
@@ -785,6 +752,56 @@ pub(super) fn route_window(
     out
 }
 
+/// Keeps the tracks the guide `cells` (layer, column, row) of a net needs in the window of
+/// `GCell`s `lo..=hi`: the panels of a cell with `margin` on its layer and the layers two up and
+/// down, and the crossing tracks with `margin` on the layers next to it. Cells outside the window
+/// are left out.
+pub(super) fn use_cells(
+    kit: &Kit<'_>,
+    uses: &mut [LayerUse],
+    lo: (u16, u16),
+    hi: (u16, u16),
+    cells: &[(u8, u16, u16)],
+    margin: usize,
+) {
+    for &(l, x, y) in cells {
+        if x < lo.0 || y < lo.1 || x > hi.0 || y > hi.1 {
+            continue;
+        }
+        let l = usize::from(l);
+        let line = if kit.layers[l].horizontal {
+            usize::from(y - lo.1)
+        } else {
+            usize::from(x - lo.0)
+        };
+        // The guide with the margin, on its layer and the same panels on the layers two up
+        // and down (same direction), which keep spare tracks reachable through a via.
+        for o in [l.checked_sub(2), Some(l), Some(l + 2)]
+            .into_iter()
+            .flatten()
+        {
+            let Some(u) = uses.get_mut(o) else { continue };
+            let top = (line + margin).min(u.used.len() - 1);
+            for k in line.saturating_sub(margin)..=top {
+                u.used[k] = true;
+            }
+        }
+        // The other direction at the layers around it: any track that crosses the guide.
+        for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
+            let Some(u) = uses.get_mut(o) else { continue };
+            let cross = if kit.layers[l].horizontal {
+                usize::from(x - lo.0)
+            } else {
+                usize::from(y - lo.1)
+            };
+            let top = (cross + margin).min(u.used.len() - 1);
+            for k in cross.saturating_sub(margin)..=top {
+                u.used[k] = true;
+            }
+        }
+    }
+}
+
 /// Keeps the tracks next to a point `at` of layer `l` in the window `rect`, and its coordinate
 /// on the layers above and below when it is a track there, so that the point has a line.
 pub(super) fn force_near(kit: &Kit<'_>, uses: &mut [LayerUse], rect: Rect, l: usize, at: Point) {
@@ -887,7 +904,7 @@ impl Search {
 }
 
 /// Marks the shapes of a route.
-fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
+pub(super) fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
     for x in &r.wires {
         router.mark_wire(usize::from(x.layer), x.a, x.b, me);
     }
@@ -953,14 +970,18 @@ pub(super) fn grow_tree(
         let tree_epoch = s.epoch;
         let mut done = vec![false; t.len()];
         // The root: a pin or a fixed crossing if the piece has one. A free root is a set of start
-        // nodes, and the one the first path leaves from is its point.
+        // nodes, and the one the first path leaves from is its point. A terminal that is not free
+        // and has several nodes is a set of points joined already: all of them are the tree.
         let root = t.iter().position(|x| x.free.is_none()).unwrap_or(0);
         s.tree.clear();
         done[root] = true;
         if t[root].free.is_none() {
-            let n = t[root].nodes[0];
-            s.tree.push(n);
-            s.in_tree[n as usize] = tree_epoch;
+            for &n in &t[root].nodes {
+                if s.in_tree[n as usize] != tree_epoch {
+                    s.tree.push(n);
+                    s.in_tree[n as usize] = tree_epoch;
+                }
+            }
         }
         for x in t {
             if x.free.is_none() {
@@ -988,6 +1009,13 @@ pub(super) fn grow_tree(
                     if let Some(c) = x.free {
                         let (l, at) = router.graph.point_of(kit, n);
                         out.cross.push((c, l, at));
+                    } else {
+                        for &m in &x.nodes {
+                            if s.in_tree[m as usize] != tree_epoch {
+                                s.in_tree[m as usize] = tree_epoch;
+                                s.tree.push(m);
+                            }
+                        }
                     }
                 }
             }

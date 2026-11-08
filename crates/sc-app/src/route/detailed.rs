@@ -568,6 +568,7 @@ params = { }
             stall_fraction: knobs.stall_fraction,
             repair_window: clamp(knobs.repair_window),
             repair_margin: clamp(knobs.repair_margin),
+            inner: clamp(knobs.inner),
             stuck: clamp(knobs.stuck),
             marker: [
                 clamp(knobs.marker_short),
@@ -680,6 +681,7 @@ params = { }
                     ("route.detailed.repair.escalated", it.escalated),
                     ("route.detailed.repair.ripped", it.ripped),
                     ("route.detailed.repair.failed", it.failed),
+                    ("route.detailed.repair.kept", it.kept),
                     ("route.detailed.repair.wire_dbu", it.wire_dbu),
                     ("route.detailed.repair.vias", it.vias),
                 ] {

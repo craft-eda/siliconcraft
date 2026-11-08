@@ -12,7 +12,9 @@
 //! Edits ([`Engine::edit`]) remove and add shapes. The polygons of the touched (layer, owner)
 //! runs that meet the edit are built again from their remaining shapes plus the new ones; the
 //! old polygons are dropped and the new ones appended, with their index items in the added
-//! list of the index. The work is that of the polygons touched, never the design.
+//! list of the index. The polygons of the runs are built in parallel and numbered in run order;
+//! the serial part is the index items. The work is that of the polygons touched, never the
+//! design.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -531,6 +533,9 @@ impl Engine {
         });
         pool.dedup();
         let mut warns = Vec::new();
+        // The runs of one layer and owner, their polygons built in parallel (a pure function of
+        // the shapes), then numbered and indexed in run order.
+        let mut runs: Vec<(usize, usize)> = Vec::new();
         let mut a = 0;
         while a < pool.len() {
             let key = |i: u32| (self.shapes[i as usize].layer, self.shapes[i as usize].owner);
@@ -538,14 +543,24 @@ impl Engine {
             while b < pool.len() && key(pool[b]) == key(pool[a]) {
                 b += 1;
             }
-            let layer = self.shapes[pool[a] as usize].layer;
-            let cut = self
-                .tech
+            runs.push((a, b));
+            a = b;
+        }
+        let (shapes, tech, scope) = (&self.shapes, &self.tech, self.scope);
+        let built = try_map(&runs, |_, &(a, b)| {
+            let layer = shapes[pool[a] as usize].layer;
+            let cut = tech
                 .layers
                 .get(layer as usize)
                 .is_some_and(|t| t.kind == LayerKind::Cut);
-            for g in components(&self.shapes, &pool[a..b], cut) {
-                let (p, w) = make_poly(&self.shapes, g, self.scope, cut);
+            Ok(components(shapes, &pool[a..b], cut)
+                .into_iter()
+                .map(|g| make_poly(shapes, g, scope, cut))
+                .collect::<Vec<_>>())
+        })
+        .unwrap_or_default(); // The task returns no error.
+        for run in built {
+            for (p, w) in run {
                 warns.extend(w);
                 let id = self.polys.len() as u32;
                 for &s in &p.shapes {
@@ -559,7 +574,6 @@ impl Engine {
                 }
                 self.polys.push(p);
             }
-            a = b;
         }
         (new_ids, dirty, warns)
     }

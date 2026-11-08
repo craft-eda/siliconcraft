@@ -100,6 +100,7 @@ fn options() -> DetailedOptions {
         stall_fraction: 0.0,
         repair_window: 7,
         repair_margin: 2,
+        inner: 3,
         stuck: 3,
         marker: [32, 16, 16, 8],
         growth: [1.25; 4],
@@ -726,4 +727,5 @@ fn the_repair_is_the_same_at_any_thread_count() {
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
 }
+
 
