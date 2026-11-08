@@ -64,7 +64,7 @@ fn an_unproved_obligation_gives_no_certificate_and_no_equivalent() {
     // Certifaiger must not be called: no partial certificate while an obligation is unproved.
     let rn = no_runner();
     let r = run_frontend(&job(d.path(), "hier_xr_div", IMPL_OK), &rn, &meter());
-    assert!(rn.calls().is_empty());
+    assert_eq!(rn.calls().len(), 0);
     assert_eq!(
         count(&r, "proved-bads"),
         Some(32),
@@ -105,7 +105,7 @@ fn an_obligation_trace_is_a_refusal_with_its_code_and_a_replayed_trace() {
     let diag = r
         .diagnostics
         .iter()
-        .find(|x| x.code() == &EQV0114)
+        .find(|x| *x.code() == EQV0114)
         .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     for part in [
         "the value is x in the top module in step 0 of the trace cex/b32.witness",
@@ -175,7 +175,7 @@ fn an_obligation_the_budget_left_undecided_has_its_own_code() {
     let diag = r
         .diagnostics
         .iter()
-        .find(|x| x.code() == &EQV0024)
+        .find(|x| *x.code() == EQV0024)
         .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     assert!(
         diag.message.contains("x:sig8") && diag.message.contains("hier_xr_div.sv:12:22"),

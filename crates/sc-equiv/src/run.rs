@@ -1309,15 +1309,16 @@ fn is_defect(d: &Diagnostic) -> bool {
     !(*c == EQV0008 || *c == EQV0010 || *c == EQV0015 || *c == EQV0018)
 }
 
-fn execute(cx: &Ctx<'_>, st: &mut State) {
+/// The miter of the two models and, when gold has register bits that start with a flop of impl,
+/// the miter again with those starts shared (rule "paired start"); the first is then returned as
+/// the unpaired one for the gold start check of a trace. `None` after a refusal (recorded).
+fn build_miters(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    gold: &Model,
+    imp: &Model,
+) -> Option<(Miter, Option<Miter>)> {
     let job = cx.p;
-    (cx.begin)("read");
-    let t = cx.clock.ms();
-    let Some((gold, imp)) = load(cx, st) else {
-        return;
-    };
-    lap(cx, st, "read", t);
-
     (cx.begin)("miter");
     let t = cx.clock.ms();
     let mut spec = MiterSpec {
@@ -1326,11 +1327,11 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         reset_steps: job.reset_steps,
         start_pairs: vec![],
     };
-    let mut m = match build(&gold, &imp, &spec, &cx.rules) {
+    let mut m = match build(gold, imp, &spec, &cx.rules) {
         Ok(m) => m,
         Err(ds) => {
             refuse(st, ds);
-            return;
+            return None;
         }
     };
     // Rule "paired start": the register pairs by name of the first miter pick the gold starts;
@@ -1341,16 +1342,31 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     // The miter without pairs stays for the gold start check of a trace (`claim_refuted`).
     let mut unpaired = None;
     if !spec.start_pairs.is_empty() {
-        let paired = match build(&gold, &imp, &spec, &cx.rules) {
+        let paired = match build(gold, imp, &spec, &cx.rules) {
             Ok(m) => m,
             Err(ds) => {
                 refuse(st, ds);
-                return;
+                return None;
             }
         };
         unpaired = Some(std::mem::replace(&mut m, paired));
     }
     lap(cx, st, "miter", t);
+    Some((m, unpaired))
+}
+
+fn execute(cx: &Ctx<'_>, st: &mut State) {
+    let job = cx.p;
+    (cx.begin)("read");
+    let t = cx.clock.ms();
+    let Some((gold, imp)) = load(cx, st) else {
+        return;
+    };
+    lap(cx, st, "read", t);
+
+    let Some((m, unpaired)) = build_miters(cx, st, &gold, &imp) else {
+        return;
+    };
     model_counts(st, &m);
     st.obligation_hits = vec![None; m.obligations.len()];
     // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.

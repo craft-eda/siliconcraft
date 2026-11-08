@@ -509,7 +509,7 @@ fn ric3_sat_on_an_obligation_bad_is_a_refusal() {
     let diag = r
         .diagnostics
         .iter()
-        .find(|x| x.code() == &sc_equiv::rtl::codes::EQV0114)
+        .find(|x| *x.code() == sc_equiv::rtl::codes::EQV0114)
         .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     assert!(
         diag.message
@@ -562,7 +562,7 @@ fn ric3_difference_after_an_obligation_in_an_earlier_step_is_no_difference() {
     let diag = r
         .diagnostics
         .iter()
-        .find(|x| x.code() == &sc_equiv::rtl::codes::EQV0114)
+        .find(|x| *x.code() == sc_equiv::rtl::codes::EQV0114)
         .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     assert!(
         diag.message
