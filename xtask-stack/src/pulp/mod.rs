@@ -75,7 +75,7 @@ pub enum Action {
         no_slang_options: bool,
     },
     /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
-    /// `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `synth.map`,
+    /// `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.map`,
     /// `synth.insert_ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {
@@ -266,7 +266,7 @@ pub enum Action {
         /// The variant (`design.variant`).
         #[arg(long = "variant", value_name = "ID")]
         variant: String,
-        /// The last step to run: `load`, `read`, `elaborate`, `lower`, `opt`, `constraints`,
+        /// The last step to run: `load`, `read`, `elaborate`, `lower`, `sweep`, `opt`, `constraints`,
         /// `map`, `ties`, `uniquify`, `drc_before`, `buffer`, `drc_after`, `check` or `verilog`.
         #[arg(long, value_name = "STEP", default_value = "opt")]
         to: String,

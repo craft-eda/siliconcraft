@@ -76,8 +76,15 @@ subject = "feat(route): line-end and corner regions in the window marks, repair 
 date = "2026-11-08"
 text = "The first detailed routing pass prices the regions ahead of the line ends and corners of other nets: on ASAP7 its violations, wire and vias step (ibex 49976 to 39979 violations by our checker, 5 % more wire, 15 % more vias). The repair after it is off in the corpus flow."
 stages = ["routing"]
+
 [[change]]
 subject = "feat(bench): corpus pnr places at target density 0.7"
 date = "2026-11-08"
 text = "Both global placements of the corpus flow place at a target density of 0.7 instead of 1.0: wirelength, legalisation moves, the clock tree and routing step."
 stages = ["placement", "cts", "routing"]
+
+[[change]]
+subject = "feat(bench): the corpus flows remove the unread registers (#842)"
+date = "2026-11-08"
+text = "The corpus synthesis and place-and-route flows run synth.remove_unread after synth.lower: flops, cells and area drop where registers are unread."
+stages = ["synth", "placement", "cts", "routing"]

@@ -405,7 +405,7 @@ need = "Delete flops, latches and clock gates whose output reaches no port, inst
 reference = "Yosys opt_clean"
 status = "in-progress"
 issues = [640]
-note = "`synth.remove_unread`: backward reachability on the Bit IR after `synth.lower`, one pass per design, with a self-check by node ID and a note for each module with the bits removed. Local to a module: an output port bit and an instance input count as read, so a register that is unread only after flattening stays. `synth.check` leaves the removed registers out of the pairing after showing on the lowered Word IR that nothing reads them."
+note = "`synth.remove_unread`: backward reachability on the Bit IR after `synth.lower`, one pass per design, with a self-check by node ID and a note for each module with the bits removed. Local to a module: an output port bit and an instance input count as read, so a register that is unread only after flattening stays. `synth.check` leaves the removed registers out of the pairing after showing on the lowered Word IR that nothing reads them. The flows of `bench synth-area` and `bench corpus` (synth and pnr) run it."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

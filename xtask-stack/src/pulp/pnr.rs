@@ -74,8 +74,9 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// The synthesis steps, as `bench corpus synth` runs them in full stage C mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
-const SYNTH_STEPS: [(&str, &str); 11] = [
+const SYNTH_STEPS: [(&str, &str); 12] = [
     ("lower", "synth.lower"),
+    ("sweep", "synth.remove_unread"),
     ("opt", "synth.logic_opt"),
     ("constraints", "io.read_sdc"),
     ("map", "synth.map"),
@@ -3059,6 +3060,7 @@ mod tests {
                 "read",
                 "elaborate",
                 "lower",
+                "sweep",
                 "opt",
                 "constraints",
                 "map",

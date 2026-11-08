@@ -400,8 +400,10 @@ fn add_cost(
 /// The comparison stage of a step of our flow; `None` for a step that this table does not know.
 fn our_stage(step: &str) -> Option<&'static str> {
     Some(match step {
-        "load" | "read" | "elaborate" | "lower" | "opt" | "constraints" | "map" | "ties"
-        | "uniquify" | "drc_before" | "buffer" | "drc_after" | "check" | "verilog" => "synth",
+        "load" | "read" | "elaborate" | "lower" | "sweep" | "opt" | "constraints" | "map"
+        | "ties" | "uniquify" | "drc_before" | "buffer" | "drc_after" | "check" | "verilog" => {
+            "synth"
+        }
         "flatten" | "floorplan" | "place_macros" | "taps" | "supply" | "pdn_plan" | "pdn"
         | "pdn_check" | "halos" | "legalize_halo" => "floorplan",
         "global_first" | "pins" | "global" | "pins_again" | "repair" | "legalize" | "detailed"

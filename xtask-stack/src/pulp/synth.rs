@@ -1,8 +1,8 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
 //! The flow is the one of `bench synth-area` without the timing and placement legs:
-//! `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`,
-//! `io.read_sdc` (the SDC of the variant, which `synth.map` requires), `synth.map`,
+//! `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`,
+//! `synth.logic_opt`, `io.read_sdc` (the SDC of the variant, which `synth.map` requires), `synth.map`,
 //! `synth.insert_ties`, `synth.check` and `io.write_verilog`. Each step is one
 //! `sc run --from S --to S` that resumes from the run of the step before, and runs under
 //! the hidden `bench corpus measure`, so every step has its wall time, CPU time and peak memory,
@@ -124,7 +124,7 @@ pub(crate) enum StageC {
     Full,
     /// `design.uniquify` only: the cost of the copies without the buffers.
     Uniquify,
-    /// Neither: the flow as it was before stage C, the baseline of the cost.
+    /// Neither: the flow without stage C, the baseline of the cost.
     Off,
 }
 
@@ -139,8 +139,9 @@ pub(crate) const DRC_KNOBS: &str =
 /// rules without wires (`timing.wire = none`) and with the Liberty tables
 /// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
 /// output of `opt.buffer`.
-const BACK_STEPS: [(&str, &str, StageC); 11] = [
+const BACK_STEPS: [(&str, &str, StageC); 12] = [
     ("lower", "synth.lower", StageC::Off),
+    ("sweep", "synth.remove_unread", StageC::Off),
     ("opt", "synth.logic_opt", StageC::Off),
     ("constraints", "io.read_sdc", StageC::Off),
     ("map", "synth.map", StageC::Off),
@@ -154,11 +155,12 @@ const BACK_STEPS: [(&str, &str, StageC); 11] = [
 ];
 
 /// The steps in order, with stage C in full.
-pub(crate) const STEPS: [&str; 14] = [
+pub(crate) const STEPS: [&str; 15] = [
     "load",
     "read",
     "elaborate",
     "lower",
+    "sweep",
     "opt",
     "constraints",
     "map",
@@ -171,13 +173,14 @@ pub(crate) const STEPS: [&str; 14] = [
     "verilog",
 ];
 
-/// The steps of the files recorded before stage C was in the flow.
+/// The steps of the flow with stage C off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 10] = [
+const LEGACY_STEPS: [&str; 11] = [
     "load",
     "read",
     "elaborate",
     "lower",
+    "sweep",
     "opt",
     "constraints",
     "map",
@@ -2274,12 +2277,16 @@ mod tests {
                         used.insert(class);
                     }
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
-                    // A file from before stage C has the steps without it.
+                    // A file from before stage C has the steps without it, and a file from before
+                    // `synth.remove_unread` joined the flow has no `sweep`.
                     let mut expected = match r.stage_c.as_ref().map(|c| c.mode.as_str()) {
                         Some("full") => steps_of(StageC::Full),
                         Some("uniquify") => steps_of(StageC::Uniquify),
                         _ => steps_of(StageC::Off),
                     };
+                    if !steps.contains(&"sweep") {
+                        expected.retain(|x| *x != "sweep");
+                    }
                     if s.target_id.starts_with("sc-synth-equiv-") {
                         expected.push(EQUIV_STEP);
                     }
@@ -2762,9 +2769,25 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
+    fn the_flow_removes_the_unread_registers_between_lower_and_opt() {
+        for mode in [StageC::Off, StageC::Uniquify, StageC::Full] {
+            let v = steps_of(mode);
+            let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
+            assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
+            assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
+            let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
+            let sweep = text
+                .find("synth.remove_unread")
+                .expect("the step is written");
+            assert!(text.find("synth.lower").unwrap() < sweep, "{mode:?}");
+            assert!(sweep < text.find("synth.logic_opt").unwrap(), "{mode:?}");
+        }
+    }
+
+    #[test]
     fn the_stage_c_modes_run_their_steps() {
         assert_eq!(steps_of(StageC::Full), STEPS);
-        // Off is the flow as it was before stage C.
+        // Off is the flow without stage C.
         assert_eq!(steps_of(StageC::Off), LEGACY_STEPS);
         let u = steps_of(StageC::Uniquify);
         assert_eq!(u.len(), LEGACY_STEPS.len() + 1);
