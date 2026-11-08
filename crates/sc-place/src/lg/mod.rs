@@ -336,7 +336,7 @@ pub fn legalize(
 
     // Tall objects that stay cut the segments.
     let tall = multi_row_obstacles(m, start, &base, row_h)?;
-    let layout = base.cut(row_h, &tall);
+    let layout = base.cut(row_h, &tall)?;
 
     let singles: Vec<usize> = (0..objs.len())
         .filter(|&i| objs.movable[i] && !is_tall(m, i))
@@ -384,7 +384,7 @@ pub fn legalize(
                 is_kept[i] = true;
             }
             let todo: Vec<usize> = singles.into_iter().filter(|&i| !is_kept[i]).collect();
-            (layout.cut(row_h, &blocks), todo)
+            (layout.cut(row_h, &blocks)?, todo)
         }
     };
     job.check()?;
@@ -398,6 +398,8 @@ pub fn legalize(
         .map(|s| Row::new(i64::from(s.x_lo), i64::from(s.x_hi), i64::from(s.site_w)))
         .collect();
     let mut pending = 0_u64;
+    // The width each placed cell takes in its segment, for the check of a placed cell.
+    let mut taken: Vec<(usize, i64)> = Vec::with_capacity(todo.len());
     for &i in &todo {
         let (xp, yp) = (i64::from(start[i].x), i64::from(start[i].y));
         let found = Search {
@@ -422,6 +424,7 @@ pub fn legalize(
             ));
         };
         rows[j].commit(u32::try_from(i).unwrap_or(u32::MAX), xp, occupied);
+        taken.push((i, occupied));
         pending += 1;
         if pending == LG_CHARGE_BATCH {
             job.charge(pending)?;
@@ -470,9 +473,49 @@ pub fn legalize(
         let n = stats.cells as f64;
         stats.mean_disp = total / n;
     }
-    // A result that is not legal is never returned.
-    verify(m, &pos, &orient)?;
+    // A result that is not legal is never returned. With `Only` the cells that stay are the
+    // caller's (legal by its precondition) and every placed cell is checked against the segments
+    // they leave, so the check costs the placed cells, not the design.
+    match scope {
+        Scope::Only(_) => verify_placed(&layout, &taken, &pos)?,
+        Scope::All | Scope::Illegal | Scope::IllegalHolding(_) => verify(m, &pos, &orient)?,
+    }
     Ok((pos, orient, stats))
+}
+
+/// Checks the cells that [`Scope::Only`] placed: each lies inside one free segment of `layout` (the
+/// rows cut by every cell that stayed) on a site, and no two of them overlap. Sorted by (y, x, object).
+///
+/// # Errors
+/// `PLC0604` naming the first cell that breaks it; it guards against an error in the engine.
+fn verify_placed(layout: &Layout, taken: &[(usize, i64)], pos: &[Point]) -> Result<(), Diagnostic> {
+    let mut v: Vec<(i64, i64, i64, usize)> = taken
+        .iter()
+        .map(|&(i, w)| (i64::from(pos[i].y), i64::from(pos[i].x), w, i))
+        .collect();
+    v.sort_unstable();
+    let bad = |i: usize, why: &str| {
+        Diagnostic::new(
+            ILLEGAL_RESULT,
+            format!("the legalised placement is not legal: placed object {i} {why}"),
+        )
+    };
+    for (k, &(y, x, w, i)) in v.iter().enumerate() {
+        let Some(j) = layout.containing(x, x + w, y) else {
+            return Err(bad(i, "is outside every free segment"));
+        };
+        let s = layout.segs[j];
+        if (x - i64::from(s.x_lo)).rem_euclid(i64::from(s.site_w)) != 0 {
+            return Err(bad(i, "is off the sites of its row"));
+        }
+        if let Some(&(py, px, pw, _)) = k.checked_sub(1).map(|p| &v[p])
+            && py == y
+            && px + pw > x
+        {
+            return Err(bad(i, "overlaps another placed cell"));
+        }
+    }
+    Ok(())
 }
 
 /// Checks a legalised placement with [`check`].
@@ -491,4 +534,51 @@ pub fn verify(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Result<(), Di
         ILLEGAL_RESULT,
         format!("the legalised placement is not legal: {}", report.summary()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Segment;
+
+    fn layout() -> Layout {
+        Layout::new(vec![Segment {
+            y: 0,
+            x_lo: 0,
+            x_hi: 20,
+            site_w: 1,
+            orient: Orient::N,
+        }])
+    }
+
+    fn at(x: i32) -> Point {
+        Point { x, y: 0 }
+    }
+
+    /// The check of the placed cells names an overlap, a cell outside the free segments and a
+    /// cell off its sites; two cells side by side pass.
+    #[test]
+    fn the_check_of_placed_cells_finds_what_is_not_legal() {
+        let l = layout();
+        assert!(verify_placed(&l, &[(0, 4), (1, 4)], &[at(0), at(4)]).is_ok());
+        let e = verify_placed(&l, &[(0, 4), (1, 4)], &[at(0), at(2)]).unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0604");
+        assert!(
+            e.message.contains("placed object 1 overlaps"),
+            "{}",
+            e.message
+        );
+        let e = verify_placed(&l, &[(0, 4)], &[at(18)]).unwrap_err();
+        assert!(
+            e.message.contains("outside every free segment"),
+            "{}",
+            e.message
+        );
+        let coarse = Layout::new(vec![Segment {
+            site_w: 2,
+            ..l.segs[0]
+        }]);
+        let e = verify_placed(&coarse, &[(0, 4)], &[at(1)]).unwrap_err();
+        assert!(e.message.contains("off the sites"), "{}", e.message);
+    }
 }

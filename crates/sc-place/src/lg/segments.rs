@@ -70,11 +70,18 @@ impl Layout {
     #[allow(clippy::many_single_char_names, reason = "coordinates")]
     /// The layout with `blocks` removed. A free run starts and ends on a site of its row; a
     /// run without a whole site is dropped.
-    pub fn cut(&self, row_h: i64, blocks: &[Blk]) -> Layout {
-        let mut per_seg: Vec<Vec<(i64, i64)>> = vec![Vec::new(); self.segs.len()];
-        for b in blocks {
+    ///
+    /// Parallel and the same at any thread count: the segments each block meets are found per
+    /// block, gathered serially in block order (a push per pair), and each segment is cut on its
+    /// own, the results kept in segment order.
+    ///
+    /// # Errors
+    /// None in practice: the tasks of the parallel map do not fail.
+    pub fn cut(&self, row_h: i64, blocks: &[Blk]) -> Result<Layout, Diagnostic> {
+        let hits: Vec<Vec<u32>> = sc_kernel::try_map(blocks, |_, b| {
+            let mut v = Vec::new();
             if b.x1 <= b.x0 || b.y1 <= b.y0 {
-                continue;
+                return Ok(v);
             }
             let first = self.levels.partition_point(|l| l.y + row_h <= b.y0);
             let last = self.levels.partition_point(|l| l.y < b.y1);
@@ -82,45 +89,59 @@ impl Layout {
                 let mut j =
                     l.lo + self.segs[l.lo..l.hi].partition_point(|s| i64::from(s.x_hi) <= b.x0);
                 while j < l.hi && i64::from(self.segs[j].x_lo) < b.x1 {
-                    per_seg[j].push((b.x0, b.x1));
+                    v.push(u32::try_from(j).unwrap_or(u32::MAX));
                     j += 1;
                 }
             }
-        }
-        let mut out = Vec::with_capacity(self.segs.len());
-        for (seg, list) in self.segs.iter().zip(per_seg.iter_mut()) {
-            if list.is_empty() {
-                out.push(*seg);
-                continue;
-            }
-            list.sort_unstable();
-            let (lo, hi) = (i64::from(seg.x_lo), i64::from(seg.x_hi));
-            let pitch = i64::from(seg.site_w);
-            let mut emit = |a: i64, b: i64| {
-                let a = lo + (a - lo + pitch - 1).div_euclid(pitch) * pitch;
-                let b = lo + (b - lo).div_euclid(pitch) * pitch;
-                if b > a
-                    && let (Ok(x_lo), Ok(x_hi)) = (i32::try_from(a), i32::try_from(b))
-                {
-                    out.push(Segment { x_lo, x_hi, ..*seg });
-                }
-            };
-            let mut cursor = lo;
-            for &(x0, x1) in list.iter() {
-                if x0 > cursor {
-                    emit(cursor, x0.min(hi));
-                }
-                cursor = cursor.max(x1);
-                if cursor >= hi {
-                    break;
-                }
-            }
-            if cursor < hi {
-                emit(cursor, hi);
+            Ok(v)
+        })?;
+        let mut per_seg: Vec<Vec<(i64, i64)>> = vec![Vec::new(); self.segs.len()];
+        for (b, js) in blocks.iter().zip(&hits) {
+            for &j in js {
+                per_seg[j as usize].push((b.x0, b.x1));
             }
         }
-        Layout::new(out)
+        let cut: Vec<Vec<Segment>> =
+            sc_kernel::try_map(&per_seg, |j, list| Ok(cut_one(&self.segs[j], list)))?;
+        Ok(Layout::new(cut.into_iter().flatten().collect()))
     }
+}
+
+/// The free runs of `seg` outside the blocks `list` (`[x0, x1)` pairs). A free run starts and
+/// ends on a site; a run without a whole site is dropped.
+#[allow(clippy::many_single_char_names, reason = "coordinates")]
+fn cut_one(seg: &Segment, list: &[(i64, i64)]) -> Vec<Segment> {
+    if list.is_empty() {
+        return vec![*seg];
+    }
+    let mut out = Vec::new();
+    let mut list = list.to_vec();
+    list.sort_unstable();
+    let (lo, hi) = (i64::from(seg.x_lo), i64::from(seg.x_hi));
+    let pitch = i64::from(seg.site_w);
+    let mut emit = |a: i64, b: i64| {
+        let a = lo + (a - lo + pitch - 1).div_euclid(pitch) * pitch;
+        let b = lo + (b - lo).div_euclid(pitch) * pitch;
+        if b > a
+            && let (Ok(x_lo), Ok(x_hi)) = (i32::try_from(a), i32::try_from(b))
+        {
+            out.push(Segment { x_lo, x_hi, ..*seg });
+        }
+    };
+    let mut cursor = lo;
+    for &(x0, x1) in &list {
+        if x0 > cursor {
+            emit(cursor, x0.min(hi));
+        }
+        cursor = cursor.max(x1);
+        if cursor >= hi {
+            break;
+        }
+    }
+    if cursor < hi {
+        emit(cursor, hi);
+    }
+    out
 }
 
 /// Checks that the rows are disjoint and stacked on row boundaries: two rows at one y do not
