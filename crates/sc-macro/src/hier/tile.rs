@@ -183,3 +183,87 @@ pub fn shapes(p: &Problem, m: u32, count: u32, limit: [i64; 2]) -> Vec<Shape> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use sc_core::geom::{Point, Rect};
+    use sc_db::Csr;
+    use sc_place::{ObjTable, PlaceModel, RowModel};
+
+    use super::*;
+    use crate::problem::{MacroMaster, NONE, Scope};
+
+    /// A problem with one master of 100 by 50 DBU, its pins on the bottom edge, a halo of 2 and
+    /// a channel of 20.
+    fn problem() -> Problem {
+        let empty = || Csr::from_pairs(0, std::iter::empty::<(usize, sc_place::PinRef)>);
+        Problem {
+            outline: Rect {
+                lo: Point { x: 0, y: 0 },
+                hi: Point { x: 1000, y: 1000 },
+            },
+            grid: 1,
+            dbu_per_um: 1000,
+            halo: 2,
+            channel: [20, 20],
+            masters: vec![MacroMaster {
+                name: "m".into(),
+                size: Point { x: 100, y: 50 },
+                orients: vec![Orient::N, Orient::S, Orient::FN, Orient::FS],
+                pins: [0, 3, 0, 0],
+            }],
+            macros: Vec::new(),
+            obstacles: Vec::new(),
+            scopes: vec![Scope {
+                path: String::new(),
+                parent: NONE,
+                cells: 0,
+                area: 0,
+            }],
+            obj_scope: Vec::new(),
+            model: PlaceModel {
+                objs: ObjTable::default(),
+                nets: empty(),
+                obj_pins: Csr::from_pairs(0, std::iter::empty::<(usize, u32)>),
+                pin_c2: Vec::new(),
+                pin_origin: Vec::new(),
+                rows: RowModel::default(),
+                region: Rect::default(),
+                dbu_per_um: 1000,
+                blockages: Vec::new(),
+            },
+        }
+    }
+
+    /// Four macros: one row, two by two and one column. In two by two, pattern 0 stands the
+    /// rows back to back (two halos between them) and pattern 1 pin side to pin side (one
+    /// channel); the block is the larger of both, each centred in it, with the outer keep-out
+    /// of half the channel above and below and the halo left and right.
+    #[test]
+    fn tilings_space_neighbours_by_their_facing_keepouts() {
+        let p = problem();
+        let sh = shapes(&p, 0, 4, [1000, 1000]);
+        let dims: Vec<(u32, u32, i64, i64)> =
+            sh.iter().map(|s| (s.rows, s.cols, s.w, s.h)).collect();
+        assert_eq!(dims, [(1, 4, 416, 70), (2, 2, 208, 140), (4, 1, 104, 264)]);
+        let two = &sh[1];
+        assert_eq!(two.keep, [2, 10]);
+        assert_eq!(two.corner[0], [[2, 18], [106, 18], [2, 72], [106, 72]]);
+        assert_eq!(
+            two.orient[0],
+            [Orient::N, Orient::FN, Orient::FS, Orient::S]
+        );
+        assert_eq!(two.corner[1], [[2, 10], [106, 10], [2, 80], [106, 80]]);
+        assert_eq!(
+            two.orient[1],
+            [Orient::FS, Orient::S, Orient::N, Orient::FN]
+        );
+        // Mirrored about x as a whole: the top row comes down and keeps its gap.
+        assert_eq!(
+            two.macro_at(0, 0, Orient::FS, [100, 50]),
+            ([2, 72], Orient::FS)
+        );
+        // A tiling wider than the limit is left out.
+        assert_eq!(shapes(&p, 0, 4, [300, 1000]).len(), 2);
+    }
+}
