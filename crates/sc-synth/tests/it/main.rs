@@ -16,6 +16,7 @@ mod map;
 mod matchlib;
 mod matchlib_multi;
 mod multi_cover;
+mod multi_delay;
 mod multi_pairs;
 mod narrow;
 mod repeater;

@@ -553,18 +553,11 @@ command = "synth.map"
         };
         let mut opts = opts;
         if opts.multi_output {
-            let why = if map.scope == "all" {
-                (map.objective == "delay").then_some("`map.objective` is `delay`")
-            } else {
-                Some("`map.scope` is not `all`")
-            };
-            if let Some(why) = why {
+            if map.scope != "all" {
                 opts.multi_output = false;
                 ctx.env.emit(Diagnostic::new(
                     SYN0423,
-                    format!(
-                        "`map.multi_output` is on and ignored: {why}; the knob acts on the area map of the whole design only"
-                    ),
+                    "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only",
                 ));
             }
         }
@@ -706,7 +699,7 @@ command = "synth.map"
         }
         let _ = t.commit("synth.map");
         record(ctx, &out);
-        if opts.multi_output && map.objective == "area" {
+        if opts.multi_output {
             let p = &mapped.pairs;
             #[allow(
                 clippy::cast_precision_loss,

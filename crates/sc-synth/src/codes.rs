@@ -131,7 +131,7 @@ pub const SYN0420: Code = Code::note("SYN0420");
 pub const SYN0421: Code = Code::note("SYN0421");
 /// A latch in clock-gate form stays a latch: its data reads the gated clock.
 pub const SYN0422: Code = Code::note("SYN0422");
-/// `map.multi_output` is on and the map ignores it: it works on the area map of the whole design only.
+/// `map.multi_output` is on and the map ignores it: it works on the map of the whole design only.
 pub const SYN0423: Code = Code::note("SYN0423");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
@@ -567,7 +567,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0423,
         summary: "map.multi_output is on and ignored by this map",
-        explanation: "The knob `map.multi_output` makes the area map keep the small cuts that the ranking drops and look for the nodes that a cell with several outputs computes together. It acts on the area map of the whole design only. With `map.objective = delay` or `map.scope` other than `all` the map runs as if the knob were off and reports no pairs. The message names the knob that causes it. Severity: note.",
+        explanation: "The knob `map.multi_output` makes the map keep the small cuts that the ranking drops and look for the nodes that a cell with several outputs computes together. It acts on the map of the whole design, for either objective. With `map.scope` other than `all` the map runs as if the knob were off and reports no pairs. The message names the knob that causes it. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

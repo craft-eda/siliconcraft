@@ -25,11 +25,11 @@ pub use copies::{
 };
 pub use cover::{
     Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_groups,
-    cover_groups_counted, cover_passes, cover_timed,
+    cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
 pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
-    enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
+    enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
 };
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use gates::take_clock_gates;
@@ -216,7 +216,7 @@ pub fn map_design_timed(
                 let bounds = run.of(m).unwrap_or(&none);
                 let caps =
                     netlist::demand_caps(work_ref, m, map, libs, bounds, run.model.c_ref_ff());
-                let cuts = enumerate_timed(
+                let cuts = enumerate_timed_slots(
                     work_ref,
                     m,
                     &work_ref.nodes_of(m),
@@ -231,7 +231,15 @@ pub fn map_design_timed(
                         sink_caps: Some(&caps),
                         rank: run.rank,
                     },
+                    opts.multi_output,
                 );
+                let groups = if opts.multi_output {
+                    let (groups, found) = multi::find(work_ref, &cuts, lib);
+                    stats = found;
+                    groups
+                } else {
+                    Vec::new()
+                };
                 let timed = Timed {
                     model: run.model,
                     wire: run.wire,
@@ -239,7 +247,10 @@ pub fn map_design_timed(
                     sink_caps: Some(&caps),
                     relax: run.relax,
                 };
-                cover_timed(work_ref, m, &cuts, lib, 2, &demands, &timed)?
+                let cover =
+                    cover_timed_groups(work_ref, m, &cuts, lib, 2, &demands, &timed, &groups)?;
+                count_taken(&mut stats, &cover, lib);
+                cover
             }
         };
         if let Ok(mut d) = done.lock() {
@@ -301,6 +312,12 @@ fn area_cover(
     let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib);
     let (cover, ties) = cover_groups_counted(ir, m, &cuts, lib, 2, demands, &groups)?;
     stats.ties = ties;
+    count_taken(&mut stats, &cover, lib);
+    Ok((cover, stats))
+}
+
+/// Counts the cells of `cover` that have several outputs, and those that use two of them.
+fn count_taken(stats: &mut multi::PairStats, cover: &Cover, lib: &MatchLib) {
     let multi = |g: &&Gate| lib.multi_cells().iter().any(|c| c.cell == g.cell);
     stats.taken = cover.gates.iter().filter(multi).count() as u64;
     stats.taken_pairs = cover
@@ -308,7 +325,6 @@ fn area_cover(
         .iter()
         .filter(|g| !g.partners.is_empty())
         .count() as u64;
-    Ok((cover, stats))
 }
 
 /// The cuts of the area cover of module `m`, and with `opts.multi_output` the pairs found on

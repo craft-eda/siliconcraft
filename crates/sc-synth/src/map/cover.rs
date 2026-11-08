@@ -327,7 +327,42 @@ pub fn cover_timed(
     demands: &[Lit],
     timed: &Timed<'_>,
 ) -> Result<Cover, Diagnostic> {
-    let mut st = State::new(ir, cuts, lib, demands, &[]);
+    cover_timed_groups(ir, m, cuts, lib, exact, demands, timed, &[])
+}
+
+/// As [`cover_timed`], with cells that have several outputs: each [`Group`] is a candidate for
+/// both of its roots, as in [`cover_groups`], and the cell is charged once.
+///
+/// The arrival of a root on a group is the latest over the inputs the root's function depends on
+/// of the leaf arrival plus the delay of the arc from that input pin to the output pin
+/// ([`MatchDelay::arc_delay`]), plus the fanout delay of the cell at the load of the root. A
+/// root reads the group only through its own output, so the arrival of one root does not depend
+/// on the other root. Pass D gives each root the candidate of least arrival, the group
+/// included, so a root takes the group only when the group arrives no later than its best cell
+/// and the partner is not made later. The area-flow pass takes the group for a root only where
+/// that root meets its required time. In an exact pass the group is decided at its later root as
+/// in the area cover (keep, drop, take), and a change is taken only when every used root meets
+/// its required time with it and the earlier root, whose readers the pass has visited already,
+/// is not later than it was. A group whose cell has no delay for an arc that a root depends on
+/// is no candidate.
+///
+/// # Errors
+/// As [`cover_timed`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of cover_timed and the groups"
+)]
+pub fn cover_timed_groups(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    lib: &MatchLib,
+    exact: u8,
+    demands: &[Lit],
+    timed: &Timed<'_>,
+    groups: &[Group],
+) -> Result<Cover, Diagnostic> {
+    let mut st = State::new(ir, cuts, lib, demands, groups);
     let est = st.estimate(ir, demands);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&est, &mut t, true);
@@ -1023,20 +1058,7 @@ impl<'a> State<'a> {
         for oi in 0..self.order.len() {
             let n = self.order[oi] as usize;
             // A group root on its group keeps it until the later root decides.
-            let mut held = None;
-            let mut decide = None;
-            let gi = self.group_at[n];
-            if gi != NO_GROUP {
-                let g = self.groups[gi as usize];
-                let me = usize::from(g.roots[0].node as usize != n);
-                let phase = usize::from(g.roots[me].phase);
-                if matches!(self.imp[n][phase], Imp::Group(_)) {
-                    held = Some(phase);
-                }
-                if me == usize::from(g.late) {
-                    decide = Some(gi as usize);
-                }
-            }
+            let (held, decide) = self.group_role(n);
             for p in 0..2 {
                 if self.refs[n][p] == 0 || held == Some(p) {
                     continue;
@@ -1056,9 +1078,29 @@ impl<'a> State<'a> {
                 self.acquire(n, p, best.1);
             }
             if let Some(gi) = decide {
-                self.decide(gi);
+                self.decide(gi, None);
             }
         }
+    }
+
+    /// For node `n`: the phase that is on its group (kept until the later root decides), and the
+    /// group when `n` is the later root and decides it.
+    fn group_role(&self, n: usize) -> (Option<usize>, Option<usize>) {
+        let mut held = None;
+        let mut decide = None;
+        let gi = self.group_at[n];
+        if gi != NO_GROUP {
+            let g = self.groups[gi as usize];
+            let me = usize::from(g.roots[0].node as usize != n);
+            let phase = usize::from(g.roots[me].phase);
+            if matches!(self.imp[n][phase], Imp::Group(_)) {
+                held = Some(phase);
+            }
+            if me == usize::from(g.late) {
+                decide = Some(gi as usize);
+            }
+        }
+        (held, decide)
     }
 
     /// The group `gi` is decided at its later root: keep it as it is, give each used root its
@@ -1068,7 +1110,10 @@ impl<'a> State<'a> {
     /// A root is used when its group phase has uses. A root whose other phase has uses (and
     /// reads nothing of the group yet) takes the group through an inverter when the group is
     /// taken.
-    fn decide(&mut self, gi: usize) {
+    ///
+    /// With a clock (the exact pass under required times) a state is a candidate only when
+    /// [`State::fits`] holds for it.
+    fn decide(&mut self, gi: usize, mut t: Option<&mut Clock<'_>>) {
         let g = self.groups[gi];
         let roots: Vec<(usize, usize)> = g
             .roots
@@ -1092,20 +1137,25 @@ impl<'a> State<'a> {
             .iter()
             .all(|l| self.ok[self.loc(l.node().raw())][usize::from(l.is_compl())]);
         let mut log = Vec::new();
-        let drop = self.price_drop(&used, &mut log);
+        let drop = self
+            .price_drop(&used, &mut log)
+            .filter(|_| self.fits(&g, t.as_deref_mut()));
         self.undo(&mut log, 0);
         let stale: Vec<(usize, usize, Imp)> = latent
             .iter()
             .map(|&(n, p)| (n, p, self.imp[n][p]))
             .collect();
-        let take = leaves_ok.then(|| {
-            let t = self.take_all(gi, &used, &latent, &mut log);
-            self.undo(&mut log, 0);
-            for &(n, p, old) in &stale {
-                self.imp[n][p] = old;
-            }
-            t
-        });
+        let take = leaves_ok
+            .then(|| {
+                let a = self.take_all(gi, &used, &latent, &mut log);
+                let fits = self.fits(&g, t.as_deref_mut());
+                self.undo(&mut log, 0);
+                for &(n, p, old) in &stale {
+                    self.imp[n][p] = old;
+                }
+                fits.then_some(a)
+            })
+            .flatten();
         if let (Some(d), Some(t)) = (drop, take)
             && (d - t).abs() <= 1e-9
         {
@@ -1130,6 +1180,53 @@ impl<'a> State<'a> {
                 self.take_all(gi, &used, &latent, &mut log);
             }
             _ => {}
+        }
+        if best.1 != 0
+            && let Some(t) = t
+        {
+            for r in g.roots {
+                self.refresh(t, r.node as usize);
+            }
+        }
+    }
+
+    /// Whether the roots of group `g` meet their required times in the current (trial) state of
+    /// the cover: every used phase of both roots arrives by its effective required time, and
+    /// the earlier root, whose readers the pass has visited already, is no later than it was.
+    /// The arrivals are those of the leaves as they are now; `t.arr` of the two roots is left
+    /// as it was. Without a clock every state fits.
+    fn fits(&self, g: &GInfo, t: Option<&mut Clock<'_>>) -> bool {
+        let Some(t) = t else {
+            return true;
+        };
+        let nodes = [g.roots[0].node as usize, g.roots[1].node as usize];
+        let early = 1 - usize::from(g.late);
+        let saved = [t.arr[nodes[0]], t.arr[nodes[1]]];
+        for &n in &nodes {
+            self.refresh(t, n);
+        }
+        let mut ok = true;
+        for (i, &n) in nodes.iter().enumerate() {
+            for p in 0..2 {
+                if self.refs[n][p] == 0 {
+                    continue;
+                }
+                let a = t.arr[n][p];
+                if a == FS_INF || a > self.req_eff(t, n, p) || (i == early && a > saved[i][p]) {
+                    ok = false;
+                }
+            }
+        }
+        t.arr[nodes[0]] = saved[0];
+        t.arr[nodes[1]] = saved[1];
+        ok
+    }
+
+    /// Sets the arrivals of both phases of node `n` from its implementations, the phase that is
+    /// not an inverter first.
+    fn refresh(&self, t: &mut Clock<'_>, n: usize) {
+        for p in self.phase_order(n) {
+            t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
         }
     }
 
@@ -1578,6 +1675,23 @@ struct Clock<'a> {
     src: Vec<Fs>,
     arr: Vec<[Fs; 2]>,
     req: Vec<[Fs; 2]>,
+    /// The pins of each group of `State::groups`.
+    gt: Vec<GroupPins>,
+}
+
+/// The pins of a group's cell: the master pin of each input slot, the master pin of the output
+/// of each root, and whether the function of that output depends on that input.
+struct GroupPins {
+    ins: [u16; 6],
+    outs: [u16; 2],
+    dep: [[bool; 6]; 2],
+}
+
+/// Whether the table `bits` of `k` variables depends on variable `i`.
+fn depends(bits: u64, k: usize, i: usize) -> bool {
+    (0..1usize << k)
+        .filter(|r| r >> i & 1 == 0)
+        .any(|r| bits >> r & 1 != bits >> (r | 1 << i) & 1)
 }
 
 impl<'a> Clock<'a> {
@@ -1629,8 +1743,35 @@ impl<'a> Clock<'a> {
                 if x == 0 { 0 } else { a.unwrap_or(0) }
             })
             .collect();
+        let gt = st
+            .groups
+            .iter()
+            .map(|g| {
+                let mut out = GroupPins {
+                    ins: [0; 6],
+                    outs: [0; 2],
+                    dep: [[false; 6]; 2],
+                };
+                if let Some(c) = lib.multi_cells().iter().find(|c| c.cell == g.cell) {
+                    for (o, x) in out.ins.iter_mut().zip(&c.inputs) {
+                        *o = *x;
+                    }
+                    for (i, r) in g.roots.iter().enumerate() {
+                        let Some(o) = c.outputs.get(usize::from(r.pos)) else {
+                            continue;
+                        };
+                        out.outs[i] = o.pin;
+                        for s in 0..usize::from(g.len).min(c.inputs.len()) {
+                            out.dep[i][s] = depends(o.bits, c.inputs.len(), s);
+                        }
+                    }
+                }
+                out
+            })
+            .collect();
         Clock {
             model: timed.model,
+            gt,
             pins,
             inv_pin,
             load,
@@ -1668,7 +1809,33 @@ impl State<'_> {
     /// for one of its arcs.
     fn arrival_of(&self, t: &Clock<'_>, n: usize, p: usize, imp: Imp) -> Option<Fs> {
         match imp {
-            Imp::None | Imp::Group(_) => None,
+            Imp::None => None,
+            Imp::Group(g) => {
+                let info = &self.groups[g as usize];
+                let ri = info.roots.iter().position(|r| r.node as usize == n)?;
+                if usize::from(info.roots[ri].phase) != p {
+                    return None;
+                }
+                let gt = &t.gt[g as usize];
+                let mut a = Fs::MIN;
+                let mut any = false;
+                for (slot, l) in info.ins[..usize::from(info.len)].iter().enumerate() {
+                    let x = self.loc(l.node().raw());
+                    let q = usize::from(l.is_compl());
+                    if !self.ok[x][q] {
+                        return None;
+                    }
+                    if !gt.dep[ri][slot] {
+                        continue;
+                    }
+                    let d = t
+                        .model
+                        .arc_delay(info.cell, gt.ins[slot], gt.outs[ri], t.load[n])?;
+                    a = a.max(add(t.arr[x][q], d));
+                    any = true;
+                }
+                any.then(|| add(a, t.fo(n, info.cell)))
+            }
             Imp::Source => (p == 0).then(|| t.src[n]),
             Imp::Inv => {
                 if !self.ok[n][1 - p] {
@@ -1833,6 +2000,19 @@ impl State<'_> {
                     }
                 }
             }
+            if let Some((gi, p, cost)) = self.group_flow(n, est) {
+                let imp = Imp::Group(gi);
+                if let Some(a) = self.arrival_of(t, n, p, imp) {
+                    let better = if by_arrival {
+                        (a, cost) < (direct[p].1, direct[p].0)
+                    } else {
+                        a <= t.req[n][p] && cost < direct[p].0
+                    };
+                    if better {
+                        direct[p] = (cost, a, imp);
+                    }
+                }
+            }
             self.settle_timed(t, n, direct, by_arrival);
         }
     }
@@ -1848,8 +2028,9 @@ impl State<'_> {
             for p in self.phase_order(n) {
                 t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
             }
+            let (held, decide) = self.group_role(n);
             for p in self.phase_order(n) {
-                if self.refs[n][p] == 0 {
+                if self.refs[n][p] == 0 || held == Some(p) {
                     t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
                     continue;
                 }
@@ -1874,6 +2055,10 @@ impl State<'_> {
                     self.bump(cn, cp, true);
                 }
                 t.arr[n][p] = self.arrival_of(t, n, p, best.1).unwrap_or(FS_INF);
+            }
+            if let Some(gi) = decide {
+                self.decide(gi, Some(&mut *t));
+                self.refresh(t, n);
             }
             for p in 0..2 {
                 if self.imp[n][p] == Imp::Inv {
@@ -1903,7 +2088,28 @@ impl State<'_> {
                     continue;
                 }
                 match self.imp[n][p] {
-                    Imp::None | Imp::Source | Imp::Group(_) => {}
+                    Imp::None | Imp::Source => {}
+                    Imp::Group(g) => {
+                        let info = self.groups[g as usize];
+                        let Some(ri) = info.roots.iter().position(|r| r.node as usize == n) else {
+                            continue;
+                        };
+                        let r = sub(r, t.fo(n, info.cell));
+                        for (slot, l) in info.ins[..usize::from(info.len)].iter().enumerate() {
+                            if !t.gt[g as usize].dep[ri][slot] {
+                                continue;
+                            }
+                            let x = self.loc(l.node().raw());
+                            let q = usize::from(l.is_compl());
+                            let (pin, out) =
+                                (t.gt[g as usize].ins[slot], t.gt[g as usize].outs[ri]);
+                            let d = t
+                                .model
+                                .arc_delay(info.cell, pin, out, t.load[n])
+                                .unwrap_or(0);
+                            t.req[x][q] = t.req[x][q].min(sub(r, d));
+                        }
+                    }
                     Imp::Inv => {
                         let d = self.inv_delay(t, n).unwrap_or(0);
                         t.req[n][1 - p] = t.req[n][1 - p].min(sub(r, d));

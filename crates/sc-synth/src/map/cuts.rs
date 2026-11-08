@@ -406,6 +406,27 @@ pub fn enumerate_timed(
     lib: &MatchLib,
     t: &CutTimes<'_>,
 ) -> Cuts {
+    enumerate_timed_slots(ir, m, nodes, k, keep, lib, t, false)
+}
+
+/// As [`enumerate_timed`], and with `slot` the small-cut slot of multi-output matching, as
+/// [`enumerate_slot_nodes`] keeps it: every cut of at most [`MULTI_K`] leaves that the ranking
+/// drops is kept as well, at most `keep` of them, after the ranked cuts.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of enumerate_timed and the slot"
+)]
+pub fn enumerate_timed_slots(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    lib: &MatchLib,
+    t: &CutTimes<'_>,
+    slot: bool,
+) -> Cuts {
     let est = lib.estimate();
     let gate = est
         .and2_um2
@@ -418,10 +439,10 @@ pub fn enumerate_timed(
         gate,
     };
     match t.rank {
-        CutRank::Area => run(ir, m, nodes, (k, keep, false), &mut price, None),
+        CutRank::Area => run(ir, m, nodes, (k, keep, slot), &mut price, None),
         CutRank::Arrival { area_slot } => {
             let mut clock = Arrivals::new(lib, t, area_slot);
-            run(ir, m, nodes, (k, keep, false), &mut price, Some(&mut clock))
+            run(ir, m, nodes, (k, keep, slot), &mut price, Some(&mut clock))
         }
     }
 }

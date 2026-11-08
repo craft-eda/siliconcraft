@@ -23,7 +23,10 @@ use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
 
-use crate::matchlib::{MatchLib, delay::pin_delays_ps};
+use crate::matchlib::{
+    MatchLib,
+    delay::{arc_delays_ps, pin_delays_ps},
+};
 use crate::timing::{NetShape, WireModel};
 
 /// A time or delay in femtoseconds.
@@ -78,6 +81,16 @@ pub trait MatchDelay: Send + Sync {
     /// makes the cell no candidate.
     fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs>;
 
+    /// The delay from input pin `from` of `cell` to its output pin `to` (indices in
+    /// `Master::pins`) at the load `load_ff` of its node: the arc of a cell with several
+    /// outputs. `None` when the model has no usable delay for the pair. The default is the
+    /// delay of the input pin whatever the output, which is the larger one for a model that
+    /// keeps one delay per input pin.
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
+        let _ = to;
+        self.pin_delay(cell, from, load_ff)
+    }
+
     /// The delay of the fanout of a candidate whose root cell is `cell` at the node load
     /// `load_ff`.
     fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs;
@@ -96,6 +109,8 @@ pub struct CellLine {
     /// Per cell: the delay of each pin by index in `Master::pins`, and the largest input pin
     /// capacitance.
     cells: BTreeMap<LibCellId, (Vec<Option<Fs>>, f64)>,
+    /// Per (cell, input pin, output pin) of a cell with several outputs: the delay of the arc.
+    arcs: BTreeMap<(LibCellId, u16, u16), Fs>,
     /// One stage of the reference buffer at the target gain.
     stage: Fs,
 }
@@ -125,6 +140,25 @@ impl CellLine {
                 .map(|p| p.cap_ff)
                 .fold(0.0, f64::max);
             cells.insert(cell, (d, cin));
+        }
+        // The cells with several outputs: the delay of each arc at the same gain, and the input
+        // capacitance for the fanout term. They have no per-pin line.
+        let mut arcs = BTreeMap::new();
+        for mc in lib.multi_cells() {
+            let m = libs.master(mc.cell);
+            let library = &libs.libs[libs.lib_of(mc.cell).0].library;
+            for a in arc_delays_ps(library, m, gain) {
+                if let Some(d) = fs_of_ps(a.ps) {
+                    arcs.insert((mc.cell, a.from, a.to), d);
+                }
+            }
+            let cin = m
+                .pins
+                .iter()
+                .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+                .map(|p| p.cap_ff)
+                .fold(0.0, f64::max);
+            cells.entry(mc.cell).or_insert((Vec::new(), cin));
         }
         let min_cap = |c: LibCellId| {
             libs.master(c)
@@ -159,6 +193,7 @@ impl CellLine {
             fanout_term,
             c_ref,
             cells,
+            arcs,
             stage,
         }
     }
@@ -179,6 +214,13 @@ impl MatchDelay for CellLine {
         self.cells
             .get(&cell)
             .and_then(|(d, _)| d.get(usize::from(pin)).copied().flatten())
+    }
+
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
+        self.arcs
+            .get(&(cell, from, to))
+            .copied()
+            .or_else(|| self.pin_delay(cell, from, load_ff))
     }
 
     fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs {
