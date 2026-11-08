@@ -58,6 +58,34 @@ pub(crate) fn at_payload(n: &Node) -> serde_json::Value {
     n.span.map_or(serde_json::Value::Null, Span::payload)
 }
 
+/// Gives each diagnostic without a position the position of `n`, the closest node with one
+/// that the error passed through (a type node has none, so a refusal of a type names the
+/// symbol, expression or statement that reads it). Cost: one look at each diagnostic, on the
+/// error path only.
+#[must_use]
+pub(crate) fn place_unplaced(n: &Node, mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let Some(s) = n.span else {
+        return diags;
+    };
+    for d in &mut diags {
+        if d.payload.get("span").is_some() {
+            continue;
+        }
+        match &mut d.payload {
+            serde_json::Value::Null => d.payload = s.payload(),
+            serde_json::Value::Object(map) => {
+                if let serde_json::Value::Object(p) = s.payload()
+                    && let Some(v) = p.get("span")
+                {
+                    map.insert("span".to_owned(), v.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    diags
+}
+
 /// `file:line:column` of `n`, or an empty string if slang wrote no position.
 #[must_use]
 pub(crate) fn place(files: &[String], n: &Node) -> String {

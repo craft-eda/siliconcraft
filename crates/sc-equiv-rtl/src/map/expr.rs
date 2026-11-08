@@ -52,7 +52,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135,
-    EQV0139, EQV0140, EQV0157, EQV0158, EQV0159, EQV0172,
+    EQV0139, EQV0140, EQV0157, EQV0158, EQV0159, EQV0172, EQV0194,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -504,6 +504,72 @@ impl<'a> ExprCtx<'a> {
     /// `EQV0104` or `EQV0105` for a type the file does not hold.
     pub fn type_of(&mut self, n: &Node) -> R<TypeInfo> {
         self.type_ref(n, "type", 0)
+            .map_err(|d| crate::ast::place_unplaced(n, d))
+    }
+
+    /// For an expression of an unpacked aggregate type, the units that `?:` on an ambiguous
+    /// condition compares (IEEE 1800-2023 11.4.11, p. 286), each as (lowest bit, default of
+    /// its type): the whole value for an unpacked struct; for a fixed-size unpacked array its
+    /// elements, and the elements of an element that is itself an unpacked array, down to an
+    /// element that is not one (a struct or an integral value). `None` for an integral type.
+    /// Cost: one entry per unit, and the aliases between the expression and its type.
+    fn aggregate_units(&mut self, n: &Node) -> R<Option<Aggregate>> {
+        let ast = self.ast;
+        let top = self.resolved_type(n, "type")?;
+        let t = ast.node(top).map_err(one)?;
+        match t.kind.as_str() {
+            "UnpackedStructType" => {
+                let d = crate::map::init::type_default(self, top)?;
+                Ok(Some(Aggregate {
+                    array: false,
+                    units: vec![(0, d)],
+                }))
+            }
+            "FixedSizeUnpackedArrayType" => {
+                let mut units = Vec::new();
+                self.array_units(top, 0, &mut units, 0)?;
+                Ok(Some(Aggregate { array: true, units }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn array_units(
+        &mut self,
+        array: NodeId,
+        base: u32,
+        units: &mut Vec<(u32, Bits4)>,
+        depth: u32,
+    ) -> R<()> {
+        if depth > MAX_TYPE_DEPTH {
+            return Err(too_deep("a type"));
+        }
+        let ast = self.ast;
+        let total = self.type_node(array, 0)?.width;
+        let elem = self.resolved_type(ast.node(array).map_err(one)?, "elementType")?;
+        let width = self.type_node(elem, 0)?.width;
+        if width == 0 || !total.is_multiple_of(width) {
+            return Err(one(Diagnostic::new(
+                EQV0139,
+                format!(
+                    "an unpacked array of {total} bits is not made of elements of {width} bits"
+                ),
+            )));
+        }
+        let nested = ast.node(elem).map_err(one)?.kind == "FixedSizeUnpackedArrayType";
+        let default = if nested {
+            None
+        } else {
+            Some(crate::map::init::type_default(self, elem)?)
+        };
+        for k in 0..total / width {
+            let lo = base + k * width;
+            match &default {
+                Some(d) => units.push((lo, d.clone())),
+                None => self.array_units(elem, lo, units, depth + 1)?,
+            }
+        }
+        Ok(())
     }
 
     fn type_ref(&mut self, holder: &Node, key: &str, depth: u32) -> R<TypeInfo> {
@@ -641,6 +707,16 @@ impl<'a> ExprCtx<'a> {
         Ok(TypeInfo::vector(width, signed, four))
     }
 
+    /// Whether the type of the expression `n` is the void type (6.13).
+    fn is_void(&self, n: &Node) -> R<bool> {
+        let id = match n.get("type") {
+            Some(Value::Node(id)) => *id,
+            Some(Value::Link(l)) => self.ast.target(l).map_err(one)?,
+            _ => return Err(malformed(n, "type")),
+        };
+        Ok(self.ast.node(id).map_err(one)?.kind == "VoidType")
+    }
+
     // ---- constants ----
 
     /// The value of the node if it is a constant that slang wrote: a `constant` member, the
@@ -663,6 +739,12 @@ impl<'a> ExprCtx<'a> {
             _ => None,
         };
         if let Some(t) = text {
+            // A replication whose count is zero has the void type and no value: it is an
+            // empty operand of its concatenation (11.4.12.1, p. 287), which slang prints as
+            // the constant `null`.
+            if self.is_void(n)? {
+                return Ok(None);
+            }
             let ty = self.type_of(n)?;
             return parse_int(t, ty.target()).map(Some).map_err(one);
         }
@@ -905,7 +987,7 @@ pub fn map_expr(ctx: &mut ExprCtx<'_>, e: &Node) -> Result<SigId, Vec<Diagnostic
     ctx.depth += 1;
     let r = dispatch(ctx, e);
     ctx.depth -= 1;
-    r
+    r.map_err(|d| crate::ast::place_unplaced(e, d))
 }
 
 fn dispatch(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
@@ -1019,11 +1101,9 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         // A two-state value has no x to hold it.
         return Err(one(Diagnostic::new(
             EQV0140,
-            format!(
-                "a two-state `{op}` has a divisor that is not a nonzero constant at {}",
-                where_is(e)
-            ),
-        )));
+            format!("a two-state `{op}` has a divisor that is not a nonzero constant"),
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     let lt = ctx.type_of(ln)?;
     let rt = ctx.type_of(rn)?;
@@ -1118,12 +1198,11 @@ fn power_expr(
     if !is_two {
         return Err(one(Diagnostic::new(
             EQV0159,
-            format!(
-                "a power has an operand that is not a constant and is not the base 2 with a \
-                 variable exponent at {}",
-                where_is(e)
-            ),
-        )));
+            "a power has an operand that is not a constant and is not the base 2 with a \
+                 variable exponent"
+                .to_owned(),
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     ctx.expect_width(e, l, width, "the base")?;
     let one_w = ctx.constant_i(1, width)?;
@@ -1314,6 +1393,33 @@ fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         merge_free(ctx, a) && merge_free(ctx, b),
         ctx.is_defined(sel),
     );
+    if !cond_defined && let Some(agg) = ctx.aggregate_units(e)? {
+        if agg
+            .units
+            .iter()
+            .all(|(_, d)| d.bits().iter().all(|b| *b == Bit4::X))
+        {
+            return cond_aggregate(ctx, sel, a, b, ty, agg);
+        }
+        // A default with defined bits (a two-state member, a member initial value) is a value
+        // neither arm holds, which no choice of 0 or 1 for the condition gives: the condition
+        // must never be x, which the x reach decides after the bodies are mapped.
+        let refusal = Diagnostic::new(
+            EQV0194,
+            "the condition of a `?:` over an unpacked aggregate whose default has defined bits \
+             may be x"
+                .to_owned(),
+        )
+        .with_payload(crate::ast::at_payload(e));
+        let known = ctx.two_state_or_refuse(sel, refusal)?;
+        return ctx.emit(
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            &[known, a, b],
+            ty.width,
+        );
+    }
     let out = ctx.emit(
         Op::Mux {
             form: SelectForm::Cond,
@@ -1334,6 +1440,96 @@ fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     } else {
         ctx.emit(Op::TwoState, &[out], ty.width)
     }
+}
+
+/// The units of an unpacked aggregate that `?:` on an ambiguous condition compares (see
+/// [`ExprCtx::aggregate_units`]).
+struct Aggregate {
+    /// An unpacked array (elements that match), not a struct (the whole value).
+    array: bool,
+    /// Each unit as (lowest bit, default value of its type), by increasing lowest bit.
+    units: Vec<(u32, Bits4)>,
+}
+
+/// `sel ? a : b` over an unpacked aggregate whose condition may be x and whose units all have
+/// the default x (IEEE 1800-2023 11.4.11, p. 286, Table 7-1, pp. 156 and 157): a 1 or a 0
+/// picks an operand. On an ambiguous condition an unpacked struct is `a` when the operands are
+/// logically equivalent (11.4.5: `==` is 1, so no bit is x), else x. An unpacked array is
+/// combined element by element, down to elements that are no unpacked arrays: an element is
+/// that of `a` where the elements match (every bit the same, an x matching an x), else x.
+/// Either way the result holds for both values of the condition, so a 0 or 1 reading of the
+/// unknown condition agrees with it. Cost: `O(width)` nodes, a fixed number per bit and unit.
+fn cond_aggregate(
+    ctx: &mut ExprCtx<'_>,
+    sel: SigId,
+    a: SigId,
+    b: SigId,
+    ty: TypeInfo,
+    agg: Aggregate,
+) -> R<SigId> {
+    // The units tile the value by increasing lowest bit (`ExprCtx::aggregate_units`).
+    let mut parts = Vec::with_capacity(agg.units.len());
+    for (lo, default) in agg.units {
+        let width = default.width();
+        let (ak, bk) = if lo == 0 && width == ty.width {
+            (a, b)
+        } else {
+            let at = Op::Slice { lo, width };
+            (
+                ctx.emit(at.clone(), &[a], width)?,
+                ctx.emit(at, &[b], width)?,
+            )
+        };
+        let same = if agg.array {
+            identical(ctx, ak, bk, width)?
+        } else {
+            let eq = ctx.emit(Op::Eq, &[ak, bk], 1)?;
+            ctx.emit(Op::TwoState, &[eq], 1)?
+        };
+        let d = ctx.constant(default)?;
+        parts.push(ctx.emit(
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            &[same, ak, d],
+            width,
+        )?);
+    }
+    // The first operand of a concatenation is the most significant.
+    parts.reverse();
+    let ambiguous = match parts.as_slice() {
+        [one] => *one,
+        _ => ctx.emit(Op::Concat, &parts, ty.width)?,
+    };
+    // Two-state selects: `is1` is 1 only for a condition that is 1, `is0` only for one that is
+    // 0, so the ambiguous value is taken exactly when the condition is x or z.
+    let is1 = ctx.emit(Op::TwoState, &[sel], 1)?;
+    let not = ctx.emit(Op::LogNot, &[sel], 1)?;
+    let is0 = ctx.emit(Op::TwoState, &[not], 1)?;
+    let mux = SelectForm::Cond;
+    let low = ctx.emit(Op::Mux { form: mux }, &[is0, b, ambiguous], ty.width)?;
+    ctx.emit(Op::Mux { form: mux }, &[is1, a, low], ty.width)
+}
+
+/// A two-state bit that is 1 when `a` and `b` are the same in every bit, an x matching an x:
+/// a bit is known when it reads 1 as itself or as its inverse after the two-state conversion,
+/// which reads x as 0 (6.11.2, p. 110).
+fn identical(ctx: &mut ExprCtx<'_>, a: SigId, b: SigId, width: u32) -> R<SigId> {
+    let known = |ctx: &mut ExprCtx<'_>, s: SigId| -> R<SigId> {
+        let is1 = ctx.emit(Op::TwoState, &[s], width)?;
+        let inv = ctx.emit(Op::Not, &[s], width)?;
+        let is0 = ctx.emit(Op::TwoState, &[inv], width)?;
+        ctx.emit(Op::Or, &[is1, is0], width)
+    };
+    let (ka, kb) = (known(ctx, a)?, known(ctx, b)?);
+    let both = ctx.emit(Op::And, &[ka, kb], width)?;
+    let xnor = ctx.emit(Op::Xnor, &[a, b], width)?;
+    let agree = ctx.emit(Op::TwoState, &[xnor], width)?;
+    let same_known = ctx.emit(Op::And, &[both, agree], width)?;
+    let either = ctx.emit(Op::Or, &[ka, kb], width)?;
+    let both_x = ctx.emit(Op::Not, &[either], width)?;
+    let bits = ctx.emit(Op::Or, &[same_known, both_x], width)?;
+    ctx.emit(Op::RedAnd, &[bits], 1)
 }
 
 fn arm(ctx: &mut ExprCtx<'_>, e: &Node, arm: &Node, ty: TypeInfo) -> R<SigId> {
@@ -1765,10 +1961,10 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 Err(one(Diagnostic::new(
                     EQV0157,
                     format!(
-                        "`{name}` has no constant value from slang at {}, and its argument is not a constant at this call",
-                        where_is(e)
+                        "`{name}` has no constant value from slang, and its argument is not a constant at this call"
                     ),
-                )))
+                )
+                .with_payload(crate::ast::at_payload(e))))
             }
         };
     }
@@ -1782,11 +1978,9 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         "$signed" | "$unsigned" => ctx.expect_width(e, a, ty.width, "the argument"),
         "$countones" | "$onehot0" | "$onehot" if !ctx.is_defined(a) => Err(one(Diagnostic::new(
             EQV0120,
-            format!(
-                "`{name}` is applied to a value that may be x at {}",
-                where_is(e)
-            ),
-        ))),
+            format!("`{name}` is applied to a value that may be x"),
+        )
+        .with_payload(crate::ast::at_payload(e)))),
         "$countones" => {
             let n = count_ones(ctx, a, w)?;
             let out = ctx.resize(n, ty.width, false)?;
@@ -1822,11 +2016,9 @@ fn user_call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     if !inl.outs.is_empty() {
         return Err(one(Diagnostic::new(
             crate::codes::EQV0124,
-            format!(
-                "the call at {} has an output or inout argument inside an expression",
-                where_is(e)
-            ),
-        )));
+            "the call has an output or inout argument inside an expression".to_owned(),
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     let Some(v) = inl.value else {
         return Err(unsupported(
@@ -1914,10 +2106,7 @@ fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let r = if !ty.four_state && !ctx.is_defined(r) {
         let refusal = Diagnostic::new(
             EQV0114,
-            format!(
-                "`inside` of a value that may be x gives a two-state result at {}",
-                where_is(e)
-            ),
+            "`inside` of a value that may be x gives a two-state result".to_owned(),
         )
         .with_payload(crate::ast::at_payload(e));
         ctx.two_state_or_refuse(r, refusal)?
@@ -2356,10 +2545,7 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     if from.four_state && !to.four_state && !ctx.is_defined(s) {
         let refusal = Diagnostic::new(
             EQV0114,
-            format!(
-                "a value that may be x is converted to a two-state type at {}",
-                where_is(e)
-            ),
+            "a value that may be x is converted to a two-state type".to_owned(),
         )
         .with_payload(crate::ast::at_payload(e));
         s = ctx.two_state_or_refuse(s, refusal)?;
@@ -2378,11 +2564,10 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 None => {
                     return Err(one(Diagnostic::new(
                         EQV0118,
-                        format!(
-                            "a widening conversion at {} changes the sign and has no `conversionKind`",
-                            where_is(e)
-                        ),
-                    )));
+                        "a widening conversion changes the sign and has no `conversionKind`"
+                            .to_owned(),
+                    )
+                    .with_payload(crate::ast::at_payload(e))));
                 }
             }
         };
@@ -2391,13 +2576,6 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         ctx.resize(s, to.width, false)?
     };
     ctx.expect_width(e, out, to.width, "the converted value")
-}
-
-fn where_is(n: &Node) -> String {
-    n.span.map_or_else(
-        || "an unknown position".to_owned(),
-        |s| format!("line {} column {}", s.line, s.column),
-    )
 }
 
 // ---- declared names ----

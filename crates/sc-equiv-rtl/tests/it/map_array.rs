@@ -1189,7 +1189,8 @@ fn power_of_another_base_with_a_variable_exponent_is_eqv0159() {
     let d = err("power_var_other");
     assert_eq!(*d[0].code(), EQV0159, "{d:?}");
     assert!(
-        d[0].message.ends_with("at line 6 column 25"),
+        d[0].message
+            .ends_with("variable exponent at power_var_other.sv:6:25"),
         "{}",
         d[0].message
     );

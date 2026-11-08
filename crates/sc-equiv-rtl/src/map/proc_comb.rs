@@ -296,6 +296,7 @@ fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) 
         pend: Vec::new(),
         open_conts: 0,
         last_returned: false,
+        no_fold: BTreeSet::new(),
         dup_left: DUP_BUDGET,
     };
     for s in stmts {
@@ -346,6 +347,7 @@ pub(super) fn lower_body(
         pend: Vec::new(),
         open_conts: 0,
         last_returned: false,
+        no_fold: BTreeSet::new(),
         dup_left: DUP_BUDGET,
         sub: Some(SubState {
             key,
@@ -784,6 +786,9 @@ pub(super) struct Lower<'c, 'a> {
     pub(super) open_conts: usize,
     /// Whether the last branch lowered ended with a `return` on its whole path.
     last_returned: bool,
+    /// The signals whose cone [`ExprCtx::fold`] found not constant (see
+    /// [`crate::map::proc_loop`]).
+    pub(super) no_fold: BTreeSet<SigId>,
     /// The statements that `case` constructs may still lower again in their arms (see
     /// [`Lower::case_with`]).
     dup_left: usize,
@@ -884,7 +889,7 @@ impl Lower<'_, '_> {
             None => self.guard(n),
         };
         self.depth -= 1;
-        r
+        r.map_err(|d| crate::ast::place_unplaced(n, d))
     }
 
     /// Whether a `return` has run on the current path: `Some(true)` for sure, `Some(false)` not
@@ -1750,10 +1755,24 @@ impl Lower<'_, '_> {
             lvalue(self.ctx, left)?
         } else {
             let roots = index_nodes(ast, left);
-            let saved = self.bind(&roots)?;
-            let r = lvalue(self.ctx, left);
-            self.unbind(saved);
-            r?
+            // A variable of the index that every path into this point leaves at one defined
+            // constant is that constant here, so the index is a constant.
+            let knowns = self.index_knowns(&roots);
+            let place = |l: &mut Self| {
+                let saved = l.bind(&roots)?;
+                let r = lvalue(l.ctx, left);
+                l.unbind(saved);
+                r
+            };
+            let r = place(self);
+            self.release(&knowns);
+            match r {
+                Ok(t) => t,
+                // The constant path refuses an index outside the variable, which the computed
+                // path places as a write of nothing (7.4.5, 11.5.1): place it so.
+                Err(_) if !knowns.is_empty() => place(self)?,
+                Err(e) => return Err(e),
+            }
         };
         self.note_writes(a, &target, nonblocking)?;
         let value = if a.get("op").is_some() {

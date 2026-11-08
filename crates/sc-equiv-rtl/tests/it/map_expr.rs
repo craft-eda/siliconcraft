@@ -651,7 +651,13 @@ fn two_state_conversion_x_is_0() {
     // A value built with an x constant, or with a division, may be x: refused.
     assert!(is(h.err("o_two_taint"), &EQV0114));
     assert!(is(h.err("o_two_div"), &EQV0114));
-    assert!(h.err("o_two_div")[0].message.contains("line"));
+    // The position is in the payload; the design mapping writes it as `file:line:column`.
+    let d = &h.err("o_two_div")[0];
+    assert!(
+        d.payload["span"]["line"].as_u64().is_some(),
+        "{:?}",
+        d.payload
+    );
 }
 
 #[test]

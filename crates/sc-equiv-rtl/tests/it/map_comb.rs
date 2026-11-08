@@ -20,7 +20,7 @@ use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{
-    EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155, EQV0164, EQV0192,
+    EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155, EQV0164, EQV0192, EQV0194,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
@@ -798,6 +798,157 @@ fn a_static_local_with_an_initial_value_stays_refused() {
     assert!(d[0].message.contains("initial value"), "{}", d[0].message);
     assert!(
         d[0].message.contains("comb_static_init.sv:5:"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_refused_type_names_the_position_of_its_reader() {
+    let d = err("comb_type_refused");
+    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
+    assert!(
+        d[0].message.contains("UnpackedUnionType"),
+        "{}",
+        d[0].message
+    );
+    assert!(
+        d[0].message.ends_with(" at comb_type_refused.sv:12:9"),
+        "{}",
+        d[0].message
+    );
+    assert!(d[0].payload.get("span").is_some(), "{:?}", d[0].payload);
+}
+
+#[test]
+fn a_replication_with_a_constant_count_of_zero_is_an_empty_operand() {
+    // slang types `{8 - W{1'b0}}` with W = 8 as void; it is no operand (11.4.12.1).
+    let m = ok("comb_repl_zero");
+    for d in [0u32, 0x5a, 0xff] {
+        let dt = format!("{d:08b}");
+        assert_eq!(out(&m, &[("d", &dt), ("s", "0")], "y"), dt, "y {d}");
+        assert_eq!(out(&m, &[("d", &dt)], "z"), dt, "z {d}");
+        let lo = format!("{:08b}", d & 0xf0);
+        assert_eq!(out(&m, &[("d", &dt), ("s", "1")], "y"), lo, "y {d}");
+    }
+}
+
+// ---- indices that are constants on every path, `?:` over unpacked aggregates ----
+
+#[test]
+fn a_counter_that_is_constant_on_every_path_indexes_one_element() {
+    // i = 0; y[i] = d0; i++; if (A) {y[i] = d1; i++;} if (B) {...} if (A) y[i] = d2;
+    let m = ok("comb_const_index");
+    for (d0, d1, d2) in [(1u32, 2u32, 3u32), (15, 0, 9), (6, 6, 12)] {
+        let ins = [
+            ("d0", bits4(d0)),
+            ("d1", bits4(d1)),
+            ("d2", bits4(d2)),
+            ("d3", bits4(5)),
+        ];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, s)| (*n, s.as_str())).collect();
+        let want = format!("{}{}{}", bits4(d2), bits4(d1), bits4(d0));
+        assert_eq!(out(&m, &ins, "yo"), want, "{d0} {d1} {d2}");
+    }
+}
+
+#[test]
+fn an_index_that_differs_between_paths_stays_a_computed_index() {
+    // w = c ? 1 : 0; z[0] = d1; z[1] = d1; z[w] = d0.
+    let m = ok("comb_const_index");
+    let ins = |c: &'static str| [("c", c), ("d0", "0011"), ("d1", "0101")];
+    assert_eq!(out(&m, &ins("0"), "zo"), "01010011");
+    assert_eq!(out(&m, &ins("1"), "zo"), "00110101");
+    // An x index merges the elements it can name.
+    assert_eq!(out(&m, &ins("x"), "zo"), "0xx10xx1");
+    // v = 1'bx on every path: still the rule of a computed index that may be x.
+    assert_eq!(out(&m, &ins("0"), "qo"), "0xx10xx1");
+}
+
+#[test]
+fn a_constant_index_outside_the_array_writes_nothing() {
+    // j counts to 3 after r[0..2] are written; `if (c) r[j] = d3` writes nothing (7.4.5).
+    let m = ok("comb_const_index");
+    for c in ["0", "1"] {
+        let ins = [
+            ("c", c),
+            ("d0", "0001"),
+            ("d1", "0010"),
+            ("d2", "0100"),
+            ("d3", "1111"),
+        ];
+        assert_eq!(out(&m, &ins, "ro"), "010000100001", "c {c}");
+    }
+}
+
+#[test]
+fn cond_on_x_over_unpacked_aggregates_follows_11_4_11() {
+    let m = ok("comb_cond_unpacked");
+    // The condition is `c / d`: c for d = 1, x for d = 0.
+    let base = |c: &'static str, a0: &'static str, b0: &'static str, e0: &'static str| {
+        let (c, d) = if c == "x" { ("1", "0") } else { (c, "1") };
+        [
+            ("c", c),
+            ("d", d),
+            ("a0", a0),
+            ("a1", "1100"),
+            ("b0", b0),
+            ("b1", "1100"),
+            ("e0", e0),
+            ("e1", "1111"),
+            ("f0", "0001"),
+            ("f1", "1111"),
+        ]
+    };
+    // A defined condition picks an operand.
+    let ins = base("1", "0011", "0101", "0110");
+    assert_eq!(out(&m, &ins, "ys"), "11000011");
+    assert_eq!(out(&m, &ins, "ya"), "11000011");
+    assert_eq!(out(&m, &ins, "yt"), "11110110");
+    let ins = base("0", "0011", "0101", "0110");
+    assert_eq!(out(&m, &ins, "ys"), "11000101");
+    assert_eq!(out(&m, &ins, "yt"), "11110001");
+    // An x condition with equal operands gives the operand.
+    let ins = base("x", "0011", "0011", "0001");
+    assert_eq!(out(&m, &ins, "ys"), "11000011");
+    assert_eq!(out(&m, &ins, "ya"), "11000011");
+    assert_eq!(out(&m, &ins, "yt"), "11110001");
+    // Operands that differ: a struct is x; an array keeps the elements that match.
+    let ins = base("x", "0011", "0111", "0110");
+    assert_eq!(out(&m, &ins, "ys"), "xxxxxxxx");
+    assert_eq!(out(&m, &ins, "ya"), "1100xxxx");
+    // A two-state struct and one with a member initial value select on `c`, never x.
+    assert_eq!(out(&m, &ins, "yt"), "11110110");
+    assert_eq!(out(&m, &ins, "yi"), "11000011");
+    // An array of arrays combines its leaf elements; an array of structs its structs.
+    assert_eq!(out(&m, &ins, "ym"), "110011001100xxxx");
+    assert_eq!(out(&m, &ins, "yo2"), "11001100xxxxxxxx");
+    let ins = base("x", "0011", "0011", "0110");
+    assert_eq!(out(&m, &ins, "yi"), "11000011");
+    assert_eq!(out(&m, &ins, "ym"), "1100110011000011");
+    // Equal operands with an x bit are not logically equivalent (11.4.5): a struct is the
+    // default. Array elements that are the same bit for bit, x for x, match.
+    let ins = base("x", "x011", "x011", "0001");
+    assert_eq!(out(&m, &ins, "ys"), "xxxxxxxx");
+    assert_eq!(out(&m, &ins, "ya"), "1100x011");
+    assert_eq!(out(&m, &ins, "yo2"), "110011001100x011");
+    // An x does not match a known bit.
+    let ins = base("x", "x011", "1011", "0001");
+    assert_eq!(out(&m, &ins, "ya"), "1100xxxx");
+}
+
+#[test]
+fn an_undriven_struct_reads_the_defaults_of_a_member_array_of_structs() {
+    let m = ok("comb_cond_unpacked");
+    assert_eq!(out(&m, &[], "yw"), "0101xxxx");
+}
+
+#[test]
+fn cond_over_an_aggregate_with_a_defined_default_on_x_is_eqv0194() {
+    let d = err("comb_cond_unpacked_def");
+    assert_eq!(*d[0].code(), EQV0194, "{d:?}");
+    assert!(
+        d[0].message.ends_with("at comb_cond_unpacked_def.sv:21:15"),
         "{}",
         d[0].message
     );

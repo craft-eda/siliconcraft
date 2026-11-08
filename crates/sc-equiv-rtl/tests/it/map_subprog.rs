@@ -897,3 +897,21 @@ fn return_and_break_under_signals_in_one_loop() {
         assert_eq!(out(&m, &ins, "y"), bin(want, 3), "v {v:04b} w {w:04b}");
     }
 }
+
+#[test]
+fn a_void_function_as_a_statement_copies_its_outputs() {
+    // merge(y, b, o, n, m): y takes n where m is 1 and o elsewhere, b = m | o (13.4, 13.5).
+    let m = ok("subprog_void");
+    for (o, n, be) in [
+        (0u32, 15u32, 0b0101u32),
+        (5, 10, 0b1111),
+        (10, 3, 0),
+        (12, 3, 0b0011),
+    ] {
+        let (os, ns, bs) = (bin(o, 4), bin(n, 4), bin(be, 4));
+        let ins = [("o", os.as_str()), ("n", ns.as_str()), ("m", bs.as_str())];
+        let y = (n & be) | (o & !be & 15);
+        assert_eq!(out(&m, &ins, "y"), bin(y, 4), "y {o} {n} {be}");
+        assert_eq!(out(&m, &ins, "b"), bin(be | o, 4), "b {o} {n} {be}");
+    }
+}

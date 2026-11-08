@@ -155,6 +155,8 @@ pub const EQV0191: Code = Code::error("EQV0191");
 pub const EQV0192: Code = Code::note("EQV0192");
 /// Continuous assignments drive the same bits of a variable with the same constant.
 pub const EQV0193: Code = Code::warning("EQV0193");
+/// A `?:` over an unpacked aggregate with a defined default has a condition that may be x.
+pub const EQV0194: Code = Code::error("EQV0194");
 /// Black-box entries name a module of the gold RTL, but not exactly one matches an instance.
 pub const EQV0195: Code = Code::error("EQV0195");
 /// A connection of a library cell instance of the gold RTL has another width than its pin.
@@ -862,5 +864,18 @@ pub const CODES: &[CodeInfo] = &[
                       EQV0112. The message names the module, the variable, the bits, the \
                       constant and every driver with its position and generate scope. \
                       Drive the bits from one assignment. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0194,
+        summary: "`?:` over an unpacked aggregate with a defined default on a condition that may be x",
+        explanation: "A conditional operator chooses between two unpacked structs or arrays \
+                      whose type has a default value with defined bits (a two-state member, \
+                      or a member with an initial value), and an x source of the design \
+                      reaches its condition. On an x condition IEEE 1800-2023 11.4.11 gives \
+                      that default where the operands differ, a value neither operand holds \
+                      and no 0 or 1 of the condition gives, so the model cannot read the \
+                      unknown condition as a 0 or a 1. The message names the position of the \
+                      operator. Make the condition free of x, or the members four-state \
+                      without initial values. Severity: error.",
     },
 ];

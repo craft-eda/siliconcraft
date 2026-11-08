@@ -477,12 +477,73 @@ pub fn member_defaults(ctx: &mut ExprCtx<'_>, var: &Node) -> R<Option<Bits4>> {
     if !has_member_defaults(ctx, var) {
         return Ok(None);
     }
-    let width = ctx.type_of(var)?.width;
     let ty = ctx.resolved_type(var, "type")?;
-    let st = ctx.ast.node(ty).map_err(one)?;
+    type_default(ctx, ty).map(Some)
+}
+
+/// The default value of the type `ty` (a resolved type node), Table 7-1 (pp. 156 and 157):
+/// for an unpacked struct the initial values of its members (7.2.2) and the defaults of their
+/// types, for a fixed-size unpacked array the default of its element type in every element,
+/// for any other type x when it is four-state and 0 when it is two-state.
+///
+/// # Errors
+///
+/// The errors of the type reading, `EQV0101` for a member initial value that is not a constant.
+pub fn type_default(ctx: &mut ExprCtx<'_>, ty: NodeId) -> R<Bits4> {
+    let width = ctx.type_node(ty, 0)?.width;
     let mut bits = vec![Bit4::Zero; width as usize];
-    fill_members(ctx, st, 0, &mut bits, 0)?;
-    Ok(Some(Bits4::new(bits)))
+    fill_type(ctx, ty, 0, &mut bits, 0)?;
+    Ok(Bits4::new(bits))
+}
+
+/// Fills the bits `[lo, lo + width of ty)` of `bits` with the default of the resolved type `ty`
+/// (see [`type_default`]).
+fn fill_type(ctx: &mut ExprCtx<'_>, ty: NodeId, lo: u32, bits: &mut [Bit4], depth: u32) -> R<()> {
+    let info = ctx.type_node(ty, 0)?;
+    let (a, b) = (lo as usize, (lo + info.width) as usize);
+    if b > bits.len() {
+        return Err(one(Diagnostic::new(
+            EQV0139,
+            format!("a type of {} bits lies outside its value", info.width),
+        )));
+    }
+    let t = ctx.ast.node(ty).map_err(one)?;
+    match t.kind.as_str() {
+        "UnpackedStructType" => fill_members(ctx, t, lo, bits, depth + 1),
+        "FixedSizeUnpackedArrayType" => {
+            if depth > MAX_STRUCT_DEPTH {
+                return Err(one(Diagnostic::new(
+                    EQV0101,
+                    format!(
+                        "slang construct `{}::{}`{} is not supported by the equivalence RTL \
+                         mapping: types nested too deeply",
+                        t.context,
+                        t.kind,
+                        at(t)
+                    ),
+                )));
+            }
+            let elem = ctx.resolved_type(t, "elementType")?;
+            let w = ctx.type_node(elem, 0)?.width;
+            if w == 0 || !info.width.is_multiple_of(w) {
+                return Err(one(Diagnostic::new(
+                    EQV0139,
+                    format!(
+                        "an unpacked array of {} bits is not made of elements of {w} bits",
+                        info.width
+                    ),
+                )));
+            }
+            for k in 0..info.width / w {
+                fill_type(ctx, elem, lo + k * w, bits, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => {
+            bits[a..b].fill(if info.four_state { Bit4::X } else { Bit4::Zero });
+            Ok(())
+        }
+    }
 }
 
 /// The constant `init` maps to, `width` bits wide.
@@ -514,8 +575,7 @@ fn constant_of(ctx: &mut ExprCtx<'_>, init: &Node, width: u32, holder: &Node) ->
 }
 
 /// Fills `bits` with the defaults of the members of the unpacked struct `st`, which starts at bit
-/// `base`: the initial value of a member (7.2.2), else the default of its type (Table 6-7: x for a
-/// four-state member, 0 for a two-state one). A member that is a struct is read the same way.
+/// `base`: the initial value of a member (7.2.2), else the default of its type ([`fill_type`]).
 fn fill_members(
     ctx: &mut ExprCtx<'_>,
     st: &Node,
@@ -581,13 +641,7 @@ fn fill_members(
             continue;
         }
         let ty = ctx.resolved_type(f, "type")?;
-        let tn = ast.node(ty).map_err(one)?;
-        if tn.kind == "UnpackedStructType" {
-            fill_members(ctx, tn, lo, bits, depth + 1)?;
-        } else {
-            let fill = if ft.four_state { Bit4::X } else { Bit4::Zero };
-            bits[a..b].fill(fill);
-        }
+        fill_type(ctx, ty, lo, bits, depth)?;
     }
     Ok(())
 }

@@ -16,6 +16,12 @@
 //!   `i = i - 1` in the width of the operand (11.4.2, p. 275). Compound assignments (`+=`) are
 //!   the assignment rules of `proc_comb`.
 //!
+//! The index of a blocking write outside a loop uses the same rule (`Lower::index_knowns`): a
+//! variable it reads whose current value folds to one constant with no x or z bit is known
+//! while the target is placed, so `i = 0; y[i] = a; i++; if (P) y[i] = b;` writes one element
+//! each time. The current value joins every path into the write, so the constant is the value
+//! of every such path.
+//!
 //! A loop is unrolled: its statements are lowered once for each iteration, in program order,
 //! through the same current-value view as the statements around it. The iteration count must be
 //! a constant. The control variables (the variables the condition, the steps and the body read)
@@ -867,18 +873,44 @@ impl Lower<'_, '_> {
             if !st.assigned.iter().all(|a| *a) {
                 continue;
             }
-            if let Some(v) = self.ctx.fold(st.cur) {
-                self.ctx.consts.insert(sym, v);
-                self.known_depth.insert(sym, self.cdepth());
-                self.known_loop
-                    .insert(sym, self.loops.len().saturating_sub(1));
-                added.push(sym);
+            // A signal is never changed once made, so a cone that did not fold never does: each
+            // value of a variable costs at most one fold.
+            let cur = st.cur;
+            if self.no_fold.contains(&cur) {
+                continue;
             }
+            let Some(v) = self.ctx.fold(cur) else {
+                self.no_fold.insert(cur);
+                continue;
+            };
+            self.ctx.consts.insert(sym, v);
+            self.known_depth.insert(sym, self.cdepth());
+            self.known_loop
+                .insert(sym, self.loops.len().saturating_sub(1));
+            added.push(sym);
         }
         added
     }
 
-    fn release(&mut self, vars: &[NodeId]) {
+    /// Makes known, for the target of one blocking assignment, the variables its index
+    /// expressions `roots` read whose current value is one defined constant: the value every
+    /// path that reaches the assignment gives them (the current value is the join of those
+    /// paths). An index of such variables is then a constant, and the write is to one element.
+    /// A value with an x or z bit stays unknown, so an x index keeps the rule of a computed
+    /// index. Returns the variables to [`Lower::release`] after the target is placed.
+    pub(super) fn index_knowns(&mut self, roots: &[&Node]) -> Vec<NodeId> {
+        let added = self.make_knowns(roots);
+        let (keep, drop): (Vec<NodeId>, Vec<NodeId>) = added.into_iter().partition(|s| {
+            self.ctx
+                .consts
+                .get(s)
+                .is_some_and(sc_equiv_model::ir::Bits4::is_two_valued)
+        });
+        self.release(&drop);
+        keep
+    }
+
+    pub(super) fn release(&mut self, vars: &[NodeId]) {
         for v in vars {
             self.ctx.consts.remove(v);
             self.known_depth.remove(v);
