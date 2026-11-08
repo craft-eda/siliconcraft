@@ -28,6 +28,9 @@ pub enum Mutation {
     ReconvergentXCancels,
     /// A `unique` violation keeps the old value instead of merging.
     UniqueViolationKeepsOld,
+    /// The statements after a `break` or `continue` under a condition that may be x run as if
+    /// no jump ran, instead of merging under the guard.
+    JumpOnXNotTaken,
     /// An arithmetic operator with an x operand gives x only in the low bits.
     ArithXOnlyLowBits,
     /// An ordering of two equal operands gives x.

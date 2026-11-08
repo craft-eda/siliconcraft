@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0123, EQV0127, EQV0147, EQV0153};
+use sc_equiv_rtl::codes::{EQV0123, EQV0127, EQV0147};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::{MapOptions, map_with as map_opts};
 
@@ -210,10 +210,232 @@ fn non_constant_bound_is_eqv0123() {
 }
 
 #[test]
-fn break_under_non_constant_condition_is_eqv0153() {
-    let d = err("loop_dyn_break");
-    assert_eq!(*d[0].code(), EQV0153, "{d:?}");
-    assert!(d[0].message.contains("break"), "{d:?}");
+fn break_under_a_signal_ends_the_later_iterations() {
+    let m = ok("loop_dyn_break");
+    for a in 0u32..16 {
+        // y[i] = 1 below the lowest set bit of a.
+        let low = (0..4).find(|i| a >> i & 1 == 1).unwrap_or(4);
+        let want = (1u32 << low) - 1;
+        assert_eq!(
+            out(&m, &[("a", &bin(a, 4))], "y"),
+            bin(want, 4),
+            "a {a:04b}"
+        );
+    }
+}
+
+#[test]
+fn continue_under_a_signal_runs_the_step_and_the_later_iterations() {
+    let m = ok("loop_dyn_continue");
+    for a in 0u32..16 {
+        let ins = [("a", bin(a, 4))];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(out(&m, &ins, "y"), bin(!a & 0xf, 4), "y {a:04b}");
+        assert_eq!(
+            out(&m, &ins, "n"),
+            bin((!a & 0xf).count_ones(), 3),
+            "n {a:04b}"
+        );
+    }
+}
+
+#[test]
+fn break_in_a_nested_arm_and_the_loop_variable_after_the_loop() {
+    let m = ok("loop_dyn_nested");
+    for v in 0u32..4096 {
+        let (p, mm, d) = (v & 0xf, v >> 4 & 0xf, v >> 8 & 0xf);
+        let ins = [("p", bin(p, 4)), ("m", bin(mm, 4)), ("d", bin(d, 4))];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let first = (0..4).find(|i| (p & mm) >> i & 1 == 1);
+        let (y, idx, hit) = match first {
+            Some(k) => (u32::from(d >> k & 1 == 0), k, 1),
+            None => (0, 4, 0),
+        };
+        let got = run(&m, &ins);
+        assert_eq!(got["y"], bin(y, 1), "y {v:012b}");
+        assert_eq!(got["idx"], bin(idx, 3), "idx {v:012b}");
+        assert_eq!(got["hit"], bin(hit, 1), "hit {v:012b}");
+    }
+}
+
+#[test]
+fn a_known_variable_written_after_a_break_keeps_the_bound() {
+    let m = ok("loop_dyn_while");
+    for a in 0u32..16 {
+        let k = (0..4).find(|i| a >> i & 1 == 1).unwrap_or(4);
+        assert_eq!(out(&m, &[("a", &bin(a, 4))], "k"), bin(k, 3), "a {a:04b}");
+    }
+}
+
+#[test]
+fn break_and_continue_in_the_arms_of_a_case() {
+    let m = ok("loop_dyn_case");
+    for s in 0u32..256 {
+        let mut y = 0u32;
+        for i in 0..4 {
+            match s >> (2 * i) & 3 {
+                0 => continue,
+                1 => break,
+                _ => y |= 1 << i,
+            }
+        }
+        assert_eq!(out(&m, &[("s", &bin(s, 8))], "y"), bin(y, 4), "s {s:08b}");
+    }
+}
+
+/// The values of `loop_dyn_x` under `rules`, for `en` and `a`.
+fn dyn_x(rules: &Rules, en: &str, a: &str) -> BTreeMap<String, String> {
+    let m = map_with("loop_dyn_x", rules).unwrap_or_else(|d| panic!("{d:?}"));
+    run(&m, &[("en", en), ("a", a)])
+}
+
+#[test]
+fn jumps_under_defined_conditions_in_the_x_fixture() {
+    for a in 0u32..4 {
+        let got = dyn_x(&Rules::exact(), "1", &bin(a, 2));
+        let first = (0..2).find(|i| a >> i & 1 == 1);
+        let y = match first {
+            Some(0) => 0b01,
+            Some(_) => 0b11,
+            None => 0,
+        };
+        assert_eq!(got["y"], bin(y, 2), "y {a:02b}");
+        assert_eq!(got["k4"], bin(first.unwrap_or(2), 2), "k4 {a:02b}");
+        assert_eq!(got["k2"], bin(first.unwrap_or(2), 2), "k2 {a:02b}");
+        assert_eq!(got["c"], bin(!a & 3, 2), "c {a:02b}");
+    }
+}
+
+#[test]
+fn a_break_under_an_x_condition_makes_the_guard_x_and_merges() {
+    // en = 0: v[0] is x. The break at i = 0 may run: `stop` is x and every later statement
+    // runs under `if (!stop)`, which merges like an `if` on x. `y` holds 01 on the path that
+    // broke and the old value elsewhere: after i = 0 it is 0x; at i = 1 with v[1] = 1 the
+    // guarded write of 11 merges with 0x into xx, with v[1] = 0 nothing is written.
+    let got = dyn_x(&Rules::exact(), "0", "00");
+    assert_eq!(got["y"], "0x");
+    let got1 = dyn_x(&Rules::exact(), "0", "10");
+    assert_eq!(got1["y"], "xx");
+    // A four-state loop variable read after the loop: j is 0 or 1 after the step of i = 0
+    // (0x). With v[1] = 1 every path has stopped (x | 1 = 1), so the last step does not run;
+    // with v[1] = 0 the step to 2 merges with 0x.
+    assert_eq!(got1["k4"], "0x");
+    assert_eq!(got["k4"], "xx");
+    // A two-state loop variable stores each merge through the conversion to two-state: an x
+    // bit reads 0 (rule "two-state variable gets 0").
+    assert_eq!(got["k2"], "00");
+    assert_eq!(got1["k2"], "00");
+    // A continue under x: the guarded write of c[0] merges with 0; the continue path goes on
+    // at the step, so i = 1 runs with a defined guard.
+    assert_eq!(got["c"], "1x");
+    assert_eq!(got1["c"], "0x");
+}
+
+#[test]
+fn mutation_jump_on_x_not_taken_is_caught() {
+    use sc_equiv_model::rules::Mutation;
+    let rules = Rules::mutated(Mutation::JumpOnXNotTaken);
+    // The guarded statements run as if no jump ran: the write of 11 at i = 1 and of c[0]
+    // are kept instead of merged.
+    let got = dyn_x(&rules, "0", "10");
+    assert_eq!(got["y"], "11", "{got:?}");
+    let got = dyn_x(&rules, "0", "00");
+    assert_eq!(got["c"], "11", "{got:?}");
+}
+
+#[test]
+fn jumps_in_the_other_loop_forms() {
+    let m = ok("loop_dyn_forms");
+    let low = |v: u32, w: u32| (0..w).find(|i| v >> i & 1 == 1).unwrap_or(w);
+    for a in 0u32..256 {
+        let ins = [
+            ("en", "1".to_owned()),
+            ("a", bin(a, 8)),
+            ("s", "01".to_owned()),
+        ];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let got = run(&m, &ins);
+        // A break of every path at i = 2.
+        assert_eq!(got["y"], bin((1 << low(a, 8).min(2)) - 1, 8), "y {a:08b}");
+        assert_eq!(got["w"], bin(low(a, 5).min(4), 3), "w {a:08b}");
+        // foreach m[k, l] runs bits 3, 2, 1, 0 and leaves at the first set bit.
+        let mut f = 0;
+        for b in (0..4).rev() {
+            if a >> b & 1 == 1 {
+                break;
+            }
+            f |= 1 << b;
+        }
+        assert_eq!(got["f"], bin(f, 4), "f {a:08b}");
+        assert_eq!(got["d"], bin((1 << low(a & 0xf, 4)) - 1, 4), "d {a:08b}");
+        assert_eq!(got["r"], bin((1 << low(a >> 4, 4)) - 1, 4), "r {a:08b}");
+        let pair = |p: u32| (1u32 << low(p, 2)) - 1;
+        assert_eq!(
+            got["n"],
+            bin(pair(a & 3) | pair(a >> 2 & 3) << 2, 4),
+            "n {a:08b}"
+        );
+        // The inner loop runs twice and adds the count below the lowest set bit of a[1:0].
+        assert_eq!(got["t2"], bin(2 * low(a & 3, 2), 3), "t2 {a:08b}");
+        assert_eq!(
+            got["q"],
+            bin(pair(a & 3) | pair(a >> 2 & 3) << 2, 4),
+            "q {a:08b}"
+        );
+        assert_eq!(got["u"], bin((1 << low(a & 0xf, 4)) - 1, 4), "u {a:08b}");
+    }
+    // s = 0: the first iteration breaks.
+    let got = run(&m, &[("en", "1"), ("a", "00000000"), ("s", "00")]);
+    assert_eq!(got["u"], "0000");
+    // No item matches a unique case without default: the flags it writes are x, so every
+    // later write merges.
+    let got = run(&m, &[("en", "1"), ("a", "00000000"), ("s", "10")]);
+    assert_eq!(got["u"], "xxxx");
+    // en = 0: c is x. Every path has left the loop at i = 2, so the bits above stay 0.
+    let got = run(&m, &[("en", "0"), ("a", "00000000"), ("s", "01")]);
+    assert_eq!(&got["y"][..5], "00000", "{got:?}");
+}
+
+#[test]
+fn a_unique_case_without_a_match_may_stop_a_path_without_a_break() {
+    let m = ok("loop_dyn_viol");
+    // s = 0: the case breaks at i = 0.
+    assert_eq!(out(&m, &[("s", "00")], "y"), "0");
+    // No match: the flags are x, each on its own, so a path may have stopped without a break
+    // and go on at i = 1, where y = 1 merges with 0. The break at i == 0 does not end the loop.
+    for s in ["01", "10", "11"] {
+        assert_eq!(out(&m, &[("s", s)], "y"), "x", "s {s}");
+    }
+}
+
+#[test]
+fn a_case_whose_every_arm_breaks_ends_a_loop_without_a_bound() {
+    let m = ok("loop_dyn_allbreak");
+    assert_eq!(out(&m, &[("s", "00")], "y"), "01");
+    for s in ["01", "10", "11"] {
+        assert_eq!(out(&m, &[("s", s)], "y"), "10", "s {s}");
+    }
+}
+
+#[test]
+fn a_break_under_a_signal_in_a_clocked_block() {
+    let m = ok("loop_dyn_ff");
+    for a in 0u32..16 {
+        let ain = bin(a, 4);
+        let got = crate::map_subprog::run_clk(&m, "clk", &[&[("a", &ain)], &[("a", "0000")]]);
+        // The register starts at 0 in this trace; the loop toggles the bits below the lowest
+        // set bit of a and the register holds the others.
+        let low = (0..4).find(|i| a >> i & 1 == 1).unwrap_or(4);
+        assert_eq!(got[1]["q"], bin((1 << low) - 1, 4), "a {a:04b}");
+    }
+}
+
+#[test]
+fn a_loop_variable_written_after_a_continue_is_not_a_constant() {
+    // The path of the continue reaches the step with the old value of `i`.
+    let d = err("loop_dyn_cont_write");
+    assert_eq!(*d[0].code(), EQV0123, "{d:?}");
+    assert!(d[0].message.contains("condition of the loop"), "{d:?}");
 }
 
 #[test]
@@ -221,6 +443,8 @@ fn unroll_cap_is_eqv0127() {
     let d = err_with("loop_cap", 5);
     assert_eq!(d[0].code(), EQV0127, "{d:?}");
     assert!(d[0].message.contains("cap of 5"), "{d:?}");
+    // The message names the file of the loop.
+    assert!(d[0].message.contains("loop_cap.sv:"), "{d:?}");
     // At the cap exactly the loop is mapped.
     let (ast, _) = read(&bytes("loop_cap")).unwrap();
     map_opts(

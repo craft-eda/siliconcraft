@@ -1404,6 +1404,7 @@ fn declare_iface_copy(
                 bm.next_key = bm
                     .next_key
                     .checked_add(1)
+                    .filter(|k| *k < crate::map::proc_loop::FLAG_KEY_FLOOR)
                     .ok_or_else(|| internal("too many interface signals".to_owned()))?;
                 declare_signal_as(bm, mid, key, m, path)?;
                 alias.insert(mid, key);

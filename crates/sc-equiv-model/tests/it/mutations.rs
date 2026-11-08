@@ -416,7 +416,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
         | Mutation::LabelXzTaintDropped => Place::Model,
-        Mutation::UniqueViolationKeepsOld => Place::Mapping,
+        Mutation::UniqueViolationKeepsOld | Mutation::JumpOnXNotTaken => Place::Mapping,
     }
 }
 
@@ -482,10 +482,16 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
 ];
 
 /// Mapping-level mutations, each with the test of `crates/sc-equiv-rtl/tests/` that catches it.
-const MAPPING_LEVEL: &[(Mutation, &str)] = &[(
-    Mutation::UniqueViolationKeepsOld,
-    "mutation_unique_violation_keeps_old_is_caught",
-)];
+const MAPPING_LEVEL: &[(Mutation, &str)] = &[
+    (
+        Mutation::UniqueViolationKeepsOld,
+        "mutation_unique_violation_keeps_old_is_caught",
+    ),
+    (
+        Mutation::JumpOnXNotTaken,
+        "mutation_jump_on_x_not_taken_is_caught",
+    ),
+];
 
 /// Requires that the check of the table fails under one mutation.
 fn caught(m: Mutation) {
@@ -601,7 +607,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 18, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 19, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

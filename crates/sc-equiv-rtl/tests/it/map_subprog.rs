@@ -130,7 +130,11 @@ fn bin(v: u32, w: usize) -> String {
         .collect()
 }
 
-fn run_clk(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<String, String>> {
+pub(crate) fn run_clk(
+    m: &Model,
+    clock: &str,
+    steps: &[&[(&str, &str)]],
+) -> Vec<BTreeMap<String, String>> {
     let spec = ClockSpec::One {
         port: clock.to_owned(),
         edge: Edge::Pos,
@@ -864,4 +868,32 @@ fn eqv0182_names_the_line_and_column_and_carries_the_position() {
         d[0].message
     );
     assert!(d[0].payload.get("span").is_some(), "{:?}", d[0].payload);
+}
+
+#[test]
+fn return_and_break_under_signals_in_one_loop() {
+    // `if (rv[i]) return i; if (bw[i]) break;` then `return 7`.
+    let m = ok("subprog_loop_ret_break");
+    let bin = |n: u32, k: usize| -> String {
+        (0..k)
+            .rev()
+            .map(|b| if n >> b & 1 == 1 { '1' } else { '0' })
+            .collect()
+    };
+    for x in 0u32..256 {
+        let (v, w) = (x & 0xf, x >> 4);
+        let mut want = 7;
+        for i in 0..4 {
+            if v >> i & 1 == 1 {
+                want = i;
+                break;
+            }
+            if w >> i & 1 == 1 {
+                break;
+            }
+        }
+        let ins = [("v", bin(v, 4)), ("w", bin(w, 4))];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, s)| (*n, s.as_str())).collect();
+        assert_eq!(out(&m, &ins, "y"), bin(want, 3), "v {v:04b} w {w:04b}");
+    }
 }

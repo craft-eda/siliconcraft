@@ -26,8 +26,29 @@
 //! value is bit-blasted and evaluated, `constant::fold`); a write under a condition that is not
 //! a constant makes it unknown, and a bound that reads an unknown variable is `EQV0123`. A
 //! condition, an `if` and a `repeat` count that fold to a constant take their path, so a `break`
-//! or `continue` guarded by one is a jump known at mapping time; one under a condition that is
-//! not a constant (also a `case`) is `EQV0123`.
+//! or `continue` guarded by one is a jump known at mapping time.
+//!
+//! A jump under a condition that is not a constant (an `if` or `case` arm) is a guarded unroll
+//! within the same static bound, the count of the path on which no such jump ran. Each loop has
+//! two one-bit four-state flags that are state of the unrolled body, kept in `env` under keys
+//! that are no AST node (`LoopGuard`): `stop` (a jump ran in this iteration) and `brk` (a
+//! break ran in this loop). A jump sets them to 1 on its path; the joins of `if` and `case` join
+//! them like any variable. While `stop` is not the constant 0, the rest of a statement list, the
+//! body of a later iteration and the steps run as `if (!stop) ...` (`Lower::loop_guard`):
+//! every variable they change joins with its value before by the `if` rule (a two-state one
+//! through `TwoState` when the guard may be x), and the flags join by `or`. At the end of the
+//! body `stop = brk`: a continue goes on at the loop control (12.8). The loop ends at the bound,
+//! or when every path broke (a break with no condition that is not a constant between it and
+//! the body while no path stopped without a break, a continue or a `unique` or `priority`
+//! construct without a match; or `brk` 1 on every arm of its joins, `ExprCtx::merges_only`). A break under an x condition
+//! makes the guard x, and the later statements merge like an `if` on x.
+//!
+//! The guard frame is a continuation: it adds no condition for the known variables, which keep
+//! the value of the paths that have not jumped (the unroll follows them), while `env` holds the
+//! merge of all paths, which reads see after the loop. A write to a known variable inside a
+//! guard makes it unknown when a stopped path comes back to read it: a guard after a continue
+//! of the loop that made it known, a guard of a loop nested in that one, or any guard when no
+//! loop made it known.
 //!
 //! A `for (int i = 0; ...)` loop variable is a block-local variable that the loop initialises:
 //! it is written like `i = 0` right before the loop.
@@ -55,22 +76,98 @@
 //! - A `const_of` on an expression of known variables maps it and folds the cone. When the fold
 //!   fails the mapped nodes stay in the module, unread, as dead nodes: at most one copy of the
 //!   expression for each such call.
+//! - A jump under a condition that is not a constant costs one `LogNot` per guard (one per
+//!   flag signal) and one `Mux` per variable a guarded unit changes, as an `if` does; the
+//!   guards nest by the jumps of one statement list (counted against the nesting limit,
+//!   `EQV0152`), not by the iterations. A loop without such a jump pays one compare of the
+//!   flag per statement.
 //! - A block of `n` iterations costs `O(n * (body + fold))` plus the terms above. The recursion
 //!   depth does not grow with `n`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::ir::{Bits4, Op};
+use sc_equiv_model::ir::{Bit4, Bits4, Op, SelectForm, SigId};
+use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Node, NodeId, Value};
-use crate::codes::{EQV0123, EQV0127, EQV0153};
+use crate::codes::{EQV0123, EQV0127, EQV0152};
 use crate::map::constant::{to_i64, truth};
 use crate::map::expr::list_of;
 use crate::map::proc_comb::{
-    Assign, Jump, Lower, child, index_nodes, invariant, lvalue, malformed, one, text, unsupported,
+    Assign, Jump, Lower, MAX_STMT_DEPTH, SymState, child, index_nodes, invariant, lvalue,
+    malformed, one, text, unsupported,
 };
+
+/// The flags of one open loop (see the module documentation).
+pub(super) struct LoopGuard {
+    /// The key in `env` of `stop`: a jump has run in this iteration on the path.
+    pub(super) stop: NodeId,
+    /// The key in `env` of `brk`: a break has run in this loop on the path.
+    pub(super) brk: NodeId,
+    /// The constants 0 and 1 of one bit.
+    pub(super) zero: SigId,
+    pub(super) one: SigId,
+    /// The guards of this loop that are open.
+    pub(super) guards: usize,
+    /// The open guards that were opened after a `continue` under a condition that is not a
+    /// constant in this iteration.
+    pub(super) cont_guards: usize,
+    /// A `continue` under a condition that is not a constant has run in this iteration, or a
+    /// `unique` or `priority` construct without a match wrote the flags: `stop` may be 1 where
+    /// `brk` is 0.
+    pub(super) may_continue: bool,
+    /// Every path that runs has jumped in this iteration (a jump with no condition that is not
+    /// a constant between it and the body), and whether one of them was a break.
+    pub(super) live_stop: bool,
+    pub(super) live_brk: bool,
+    /// The last `stop` signal and its `LogNot`.
+    pub(super) not_memo: Option<(SigId, SigId)>,
+    /// The number of open frames and of pending `return` joins when the loop opened.
+    pub(super) frames_at: usize,
+    pub(super) pend_at: usize,
+}
+
+/// The lowest key of a flag (`u32::MAX - 2 * MAX_STMT_DEPTH + 1`); keys of other signals stay
+/// below it.
+pub(crate) const FLAG_KEY_FLOOR: u32 = u32::MAX - 2 * MAX_STMT_DEPTH + 1;
+
+/// How many joins deep a flag is followed to see that every path holds 1.
+const MERGE_DEPTH: u32 = 4;
+
+/// Whether the path of the innermost loop runs: see [`Lower::loop_state`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PathState {
+    /// No jump has run.
+    Live,
+    /// Every path has jumped.
+    Stopped,
+    /// A jump has run on some of the paths.
+    Maybe,
+}
+
+/// A one-bit flag whose value is `cur`, assigned on every path.
+fn flag_state(cur: SigId) -> SymState {
+    SymState {
+        cur,
+        written: vec![true],
+        assigned: vec![true],
+        def: vec![true],
+    }
+}
+
+// ---- seeded fault ----
+
+#[cfg(feature = "mutation-controls")]
+fn jump_on_x_not_taken(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::JumpOnXNotTaken)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn jump_on_x_not_taken(_rules: Rules) -> bool {
+    false
+}
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -79,8 +176,8 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("StatementKind", "do ... while, 12.7.5: unrolled"; "DoWhileLoop");
     Supported("StatementKind", "repeat, 12.7.2: unrolled"; "RepeatLoop");
     Supported("StatementKind", "foreach over a packed array, 12.7.3: unrolled"; "ForeachLoop");
-    Supported("StatementKind", "break with a constant condition, 12.8"; "Break");
-    Supported("StatementKind", "continue with a constant condition, 12.8"; "Continue");
+    Supported("StatementKind", "break, 12.8: known at mapping time or a guarded unroll"; "Break");
+    Supported("StatementKind", "continue, 12.8: known at mapping time or a guarded unroll"; "Continue");
     Supported("SymbolKind", "the loop variable of a foreach: a constant in each iteration"; "Iterator");
     Supported("UnaryOperator", "++x as a statement, 11.4.2"; "Preincrement");
     Supported("UnaryOperator", "x++ as a statement, 11.4.2"; "Postincrement");
@@ -127,6 +224,7 @@ impl Lower<'_, '_> {
     /// Lowers the loop statement `n`.
     pub(super) fn loop_stmt(&mut self, n: &Node) -> R<()> {
         let outer = self.loop_frames.replace(self.cdepth());
+        self.open_loop()?;
         let r = match n.kind.as_str() {
             "ForLoop" => self.for_loop(n),
             "WhileLoop" => self.while_loop(n, false),
@@ -134,9 +232,284 @@ impl Lower<'_, '_> {
             "RepeatLoop" => self.repeat_loop(n),
             _ => self.foreach_loop(n),
         };
+        self.close_loop();
         self.loop_frames = outer;
         self.jump = None;
         r
+    }
+
+    // ---- the flags of jumps under conditions that are not constants ----
+
+    /// Pushes the flags of a new loop, both the constant 0, into `env` (logged in the open
+    /// frame, so a branch around the loop sees no change).
+    fn open_loop(&mut self) -> R<()> {
+        // Loops nest at most as deep as statements, so the keys stay at or above
+        // `FLAG_KEY_FLOOR`, which no other key reaches.
+        let k = u32::try_from(self.loops.len())
+            .ok()
+            .filter(|k| *k < MAX_STMT_DEPTH)
+            .ok_or_else(|| {
+                one(Diagnostic::new(
+                    EQV0152,
+                    "the statements nest too deeply for the mapping",
+                ))
+            })?;
+        let stop = NodeId(u32::MAX - 2 * k);
+        let brk = NodeId(u32::MAX - 2 * k - 1);
+        let zero = self.ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
+        let one_sig = self.ctx.constant(Bits4::repeat(Bit4::One, 1))?;
+        self.four.insert(stop, true);
+        self.four.insert(brk, true);
+        self.loops.push(LoopGuard {
+            stop,
+            brk,
+            zero,
+            one: one_sig,
+            guards: 0,
+            cont_guards: 0,
+            may_continue: false,
+            live_stop: false,
+            live_brk: false,
+            not_memo: None,
+            frames_at: self.frames.len(),
+            pend_at: self.pend.len(),
+        });
+        let z = flag_state(zero);
+        self.put(stop, z.clone());
+        self.put(brk, z);
+        Ok(())
+    }
+
+    /// Takes the flags of the innermost loop out of `env`, of the frame logs and of the
+    /// pending `return` joins made since the loop opened (a continuation frame opened inside
+    /// the loop outlives it), so nothing after the loop sees them. Older frames and joins cannot
+    /// hold them: a write logs in the innermost frame only.
+    fn close_loop(&mut self) {
+        let Some(lp) = self.loops.pop() else { return };
+        let from = lp.frames_at.saturating_sub(1);
+        for key in [lp.stop, lp.brk] {
+            self.env.remove(&key);
+            for f in self.frames.iter_mut().skip(from) {
+                f.remove(&key);
+            }
+            for p in self.pend.iter_mut().skip(lp.pend_at) {
+                for (_, b) in &mut p.arms {
+                    b.remove(&key);
+                }
+                if let Some(t) = &mut p.tail {
+                    t.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Whether the current path of the innermost loop runs, has jumped, or has jumped on some
+    /// of the paths it stands for.
+    pub(super) fn loop_state(&self) -> PathState {
+        let Some(lp) = self.loops.last() else {
+            return PathState::Live;
+        };
+        if lp.live_stop {
+            return PathState::Stopped;
+        }
+        match self.env.get(&lp.stop).map(|s| s.cur) {
+            Some(c) if c == lp.zero => PathState::Live,
+            Some(c) if self.ctx.merges_only(c, lp.one, MERGE_DEPTH) => PathState::Stopped,
+            Some(_) => PathState::Maybe,
+            None => PathState::Live,
+        }
+    }
+
+    /// `n` lowered like [`Lower::stmt_inner`], under the guard of the innermost loop when a
+    /// jump under a condition that is not a constant may have run.
+    pub(super) fn stmt_loop(&mut self, n: &Node) -> R<()> {
+        match self.loop_state() {
+            PathState::Live => self.stmt_inner(n),
+            PathState::Stopped => Ok(()),
+            PathState::Maybe => self.loop_guard(&[n], |l| l.stmt_inner(n)),
+        }
+    }
+
+    /// Runs `run` (which lowers the statements `nodes`) as `if (!stop) ...`: inside, both flags
+    /// of the innermost loop are 0; afterwards every variable it changed joins with its value
+    /// before by the `if` rule, and the flags join by `or` (on the path that did not run, `stop`
+    /// is 1 and `brk` keeps its value). The frame is a continuation: it is no condition for the
+    /// known values, which keep the value of the paths that have not jumped.
+    pub(super) fn loop_guard(
+        &mut self,
+        nodes: &[&Node],
+        run: impl FnOnce(&mut Self) -> R<()>,
+    ) -> R<()> {
+        if self.depth >= MAX_STMT_DEPTH {
+            return Err(one(Diagnostic::new(
+                EQV0152,
+                "the statements nest too deeply for the mapping",
+            )));
+        }
+        let idx = self.loops.len() - 1;
+        let (stop, brk, zero) = {
+            let lp = &self.loops[idx];
+            (lp.stop, lp.brk, lp.zero)
+        };
+        let s0 = self.base_state(stop)?;
+        let b0 = self.base_state(brk)?;
+        let sel = match self.loops[idx].not_memo {
+            Some((s, n)) if s == s0.cur => n,
+            _ => {
+                let n = self.ctx.emit(Op::LogNot, &[s0.cur], 1)?;
+                self.loops[idx].not_memo = Some((s0.cur, n));
+                n
+            }
+        };
+        let cont = self.loops[idx].may_continue;
+        self.depth += 1;
+        let depth = self.frames.len();
+        self.frames.push(BTreeMap::new());
+        self.open_conts += 1;
+        self.loops[idx].guards += 1;
+        if cont {
+            self.loops[idx].cont_guards += 1;
+        }
+        self.put(stop, flag_state(zero));
+        self.put(brk, flag_state(zero));
+        let mut r = run(self);
+        if r.is_ok() {
+            r = self.resolve_pending(depth + 1);
+        }
+        self.loops[idx].guards -= 1;
+        if cont {
+            self.loops[idx].cont_guards -= 1;
+        }
+        self.open_conts -= 1;
+        self.depth -= 1;
+        let branch = self.pop_frame();
+        r?;
+        let may_x = !self.ctx.is_defined(sel);
+        let inner = if may_x {
+            self.declared_in(nodes)
+        } else {
+            BTreeSet::new()
+        };
+        let not_taken = may_x && jump_on_x_not_taken(self.ctx.rules);
+        for (sym, st) in branch {
+            let j = if sym == stop {
+                // On the paths that did not run, `stop` is 1.
+                self.or_state(&s0, &st)?
+            } else if sym == brk {
+                // On the paths that did not run `brk` keeps its value. On the paths that ran it
+                // is 0, unless a continue or a `unique` or `priority` construct without a match
+                // stopped some of them (`may_continue`): only then is the `and` with the guard
+                // needed.
+                let inner = if cont && st.cur != zero {
+                    let c = self.ctx.emit(Op::And, &[sel, st.cur], 1)?;
+                    let mut s = flag_state(c);
+                    s.def = vec![st.def[0] && self.ctx.is_defined(sel)];
+                    if s.def[0] {
+                        self.ctx.mark_defined(c);
+                    }
+                    s
+                } else {
+                    st
+                };
+                self.or_state(&b0, &inner)?
+            } else if not_taken {
+                st
+            } else {
+                let base = self.base_state(sym)?;
+                let mut j = self.mux_state(SelectForm::If, sel, &st, &base)?;
+                if may_x && !inner.contains(&sym) && !self.four_state(sym)? {
+                    j = self.two_state_state(j)?;
+                }
+                j
+            };
+            // No `refresh_known`: a known variable keeps the value of the paths that run.
+            self.log(sym);
+            self.env.insert(sym, j);
+        }
+        Ok(())
+    }
+
+    /// The `or` of two flag states, with the constants folded.
+    fn or_state(&mut self, a: &SymState, b: &SymState) -> R<SymState> {
+        let lp = self.loops.last().map(|l| (l.zero, l.one));
+        let (zero, one_sig) = lp.unwrap_or((a.cur, b.cur));
+        let cur = if a.cur == one_sig || b.cur == one_sig {
+            one_sig
+        } else if a.cur == zero || a.cur == b.cur {
+            b.cur
+        } else if b.cur == zero {
+            a.cur
+        } else {
+            self.ctx.emit(Op::Or, &[a.cur, b.cur], 1)?
+        };
+        let def = a.def[0] && b.def[0] || cur == one_sig || cur == zero;
+        if def {
+            self.ctx.mark_defined(cur);
+        }
+        let mut st = flag_state(cur);
+        st.def = vec![def];
+        Ok(st)
+    }
+
+    /// The end of the body of an iteration: a `continue` path goes on at the loop control
+    /// (`stop = brk`, 12.8). True when every path has left the loop.
+    fn after_body(&mut self) -> bool {
+        let Some(lp) = self.loops.last() else {
+            return false;
+        };
+        let (stop, brk, one_sig) = (lp.stop, lp.brk, lp.one);
+        let (s, b) = match (self.env.get(&stop), self.env.get(&brk)) {
+            (Some(s), Some(b)) => (s.cur, b.cur),
+            _ => return false,
+        };
+        // Every path broke: the paths that had not jumped broke with no condition between
+        // the break and the body, and no other path stopped without a break; or `brk` is 1 on
+        // every path.
+        if (lp.live_brk && !lp.may_continue) || self.ctx.merges_only(b, one_sig, MERGE_DEPTH) {
+            return true;
+        }
+        if let Some(lp) = self.loops.last_mut() {
+            lp.live_stop = false;
+            lp.live_brk = false;
+            lp.may_continue = false;
+        }
+        if s != b
+            && let Some(bs) = self.env.get(&brk).cloned()
+        {
+            self.put(stop, bs);
+        }
+        false
+    }
+
+    /// Notes that a `unique` or `priority` construct without a match writes `sym` as x: when it
+    /// is a flag of an open loop, `stop` and `brk` may differ on a path from then on.
+    pub(super) fn note_flag_violation(&mut self, sym: NodeId) {
+        if let Some(lp) = self
+            .loops
+            .iter_mut()
+            .find(|lp| lp.stop == sym || lp.brk == sym)
+        {
+            lp.may_continue = true;
+        }
+    }
+
+    /// The steps of a `for`, under the guard when a jump may have run.
+    fn run_steps(&mut self, steps: &[&Node]) -> R<()> {
+        match self.loop_state() {
+            PathState::Stopped => Ok(()),
+            PathState::Live => {
+                for s in steps {
+                    self.expr_stmt(s)?;
+                }
+                Ok(())
+            }
+            PathState::Maybe => self.loop_guard(steps, |l| {
+                for s in steps {
+                    l.expr_stmt(s)?;
+                }
+                Ok(())
+            }),
+        }
     }
 
     fn for_loop(&mut self, n: &Node) -> R<()> {
@@ -165,12 +538,10 @@ impl Lower<'_, '_> {
             }
             self.tick(n)?;
             self.stmt(body)?;
-            if self.jump.take() == Some(Jump::Break) || self.returned() {
+            if self.jump.take() == Some(Jump::Break) || self.returned() || self.after_body() {
                 return Ok(());
             }
-            for s in steps {
-                self.expr_stmt(s)?;
-            }
+            self.run_steps(steps)?;
         }
     }
 
@@ -193,7 +564,7 @@ impl Lower<'_, '_> {
             first = false;
             self.tick(n)?;
             self.stmt(body)?;
-            if self.jump.take() == Some(Jump::Break) || self.returned() {
+            if self.jump.take() == Some(Jump::Break) || self.returned() || self.after_body() {
                 return Ok(());
             }
             if do_while && !self.loop_cond(cond)? {
@@ -224,7 +595,6 @@ impl Lower<'_, '_> {
             return Err(over_cap(
                 n,
                 &format!("the repeat count is {count}"),
-                self.iters,
                 self.ctx.unroll_cap,
             ));
         }
@@ -238,7 +608,7 @@ impl Lower<'_, '_> {
         for _ in 0..count {
             self.tick(n)?;
             self.stmt(body)?;
-            if self.jump.take() == Some(Jump::Break) || self.returned() {
+            if self.jump.take() == Some(Jump::Break) || self.returned() || self.after_body() {
                 break;
             }
         }
@@ -300,7 +670,9 @@ impl Lower<'_, '_> {
         let Some((&(var, left, right), rest)) = dims.split_first() else {
             self.tick(n)?;
             self.stmt(body)?;
-            return Ok(self.jump.take() == Some(Jump::Break) || self.returned());
+            return Ok(self.jump.take() == Some(Jump::Break)
+                || self.returned()
+                || self.after_body());
         };
         let Some(var) = var else {
             return self.foreach_dims(n, rest, body);
@@ -316,6 +688,8 @@ impl Lower<'_, '_> {
             let bits = Bits4::from_u64(ty.width, k.cast_unsigned());
             self.ctx.consts.insert(var, bits);
             self.known_depth.insert(var, self.cdepth());
+            self.known_loop
+                .insert(var, self.loops.len().saturating_sub(1));
             let r = self.foreach_dims(n, rest, body);
             match r {
                 Ok(true) => {
@@ -339,31 +713,40 @@ impl Lower<'_, '_> {
 
     // ---- jumps ----
 
-    /// A `break` or `continue`. Only straight-line code of a loop can jump: under a condition
-    /// that is not a constant the trip count is not a constant.
+    /// A `break` or `continue`. In straight-line code of the loop body, with no guard open, it
+    /// is a jump known at mapping time (`self.jump`). Otherwise it writes the flags of the loop:
+    /// `stop` (and `brk` for a break) become 1 on this path, and when no condition that is not
+    /// a constant lies between the jump and the loop body, every path that runs has jumped.
     pub(super) fn jump_stmt(&mut self, n: &Node) -> R<()> {
         let Some(base) = self.loop_frames else {
             return Err(unsupported(n, "a jump outside a loop"));
         };
-        if self.cdepth() > base {
-            return Err(one(Diagnostic::new(
-                EQV0153,
-                format!(
-                    "the {} at line {} is under a condition that is not a constant",
-                    if n.kind == "Break" {
-                        "break"
-                    } else {
-                        "continue"
-                    },
-                    line(n)
-                ),
-            )));
+        let is_break = n.kind == "Break";
+        let Some(lp) = self.loops.last_mut() else {
+            return Err(invariant(n, "a loop without its flags"));
+        };
+        let live = self.frames.len() - self.open_conts <= base;
+        if live && lp.guards == 0 {
+            self.jump = Some(if is_break {
+                Jump::Break
+            } else {
+                Jump::Continue
+            });
+            return Ok(());
         }
-        self.jump = Some(if n.kind == "Break" {
-            Jump::Break
-        } else {
-            Jump::Continue
-        });
+        if live {
+            lp.live_stop = true;
+            lp.live_brk |= is_break;
+        }
+        if !is_break {
+            lp.may_continue = true;
+        }
+        let (stop, brk, one_sig) = (lp.stop, lp.brk, lp.one);
+        self.ctx.mark_defined(one_sig);
+        self.put(stop, flag_state(one_sig));
+        if is_break {
+            self.put(brk, flag_state(one_sig));
+        }
         Ok(())
     }
 
@@ -487,6 +870,8 @@ impl Lower<'_, '_> {
             if let Some(v) = self.ctx.fold(st.cur) {
                 self.ctx.consts.insert(sym, v);
                 self.known_depth.insert(sym, self.cdepth());
+                self.known_loop
+                    .insert(sym, self.loops.len().saturating_sub(1));
                 added.push(sym);
             }
         }
@@ -497,7 +882,24 @@ impl Lower<'_, '_> {
         for v in vars {
             self.ctx.consts.remove(v);
             self.known_depth.remove(v);
+            self.known_loop.remove(v);
         }
+    }
+
+    /// Whether a write to the known variable `sym` now is inside a guard whose stopped paths
+    /// come back and read `sym`: a guard of a loop inside the one that made `sym` known (its
+    /// paths meet again at that loop's exit), a guard after a `continue` of the loop that made
+    /// it known (that path goes on at the step), or any guard when no loop made it known.
+    fn stopped_paths_return(&self, sym: NodeId) -> bool {
+        let owner = self.known_loop.get(&sym).copied();
+        self.loops.iter().enumerate().any(|(k, lp)| {
+            lp.guards > 0
+                && match owner {
+                    Some(o) if k < o => false,
+                    Some(o) if k == o => lp.cont_guards > 0,
+                    _ => true,
+                }
+        })
     }
 
     /// After a write to the known variable `sym`: it stays known, with the new value, when the
@@ -506,6 +908,7 @@ impl Lower<'_, '_> {
     pub(super) fn refresh_known(&mut self, sym: NodeId) {
         let depth = self.known_depth.get(&sym).copied().unwrap_or(0);
         let folded = if self.cdepth() <= depth
+            && !self.stopped_paths_return(sym)
             && !(self.mode == Assign::Mixed && self.nonblocking.contains(&sym))
         {
             self.env
@@ -547,7 +950,6 @@ impl Lower<'_, '_> {
             return Err(over_cap(
                 at,
                 &format!("the block runs iteration {}", self.iters),
-                self.iters,
                 self.ctx.unroll_cap,
             ));
         }
@@ -566,15 +968,15 @@ fn not_constant(at: &Node, what: &str) -> Vec<Diagnostic> {
     .with_payload(crate::ast::at_payload(at)))
 }
 
-fn over_cap(at: &Node, what: &str, iters: u32, cap: u32) -> Vec<Diagnostic> {
-    let _ = iters;
+fn over_cap(at: &Node, what: &str, cap: u32) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0127,
         format!(
             "the loop at line {} unrolls past the cap of {cap} iterations for one block ({what})",
             line(at)
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(at)))
 }
 
 /// `[left:right]` as two integers.

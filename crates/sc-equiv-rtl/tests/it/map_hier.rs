@@ -276,6 +276,8 @@ fn definedness_reaches_wires_read_early_and_inputs_of_children() {
 fn input_fed_from_an_instance_output_may_be_x() {
     let d = err("hier_undef");
     assert_eq!(*d[0].code(), EQV0114);
+    // The message names the file of the conversion.
+    assert!(d[0].message.contains("hier_undef.sv:"), "{d:?}");
 }
 
 #[test]

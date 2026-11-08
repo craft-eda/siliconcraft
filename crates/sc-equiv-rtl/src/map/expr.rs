@@ -658,6 +658,40 @@ impl<'a> ExprCtx<'a> {
         crate::map::constant::fold(&self.module, &self.producer, &self.rules, s)
     }
 
+    /// Whether `sig` is `want`, or a `Mux` or `Select` whose every value operand is, through
+    /// at most `depth` such nodes: a join of paths that all hold `want`. Cost: the operands
+    /// visited, at most the product of the value counts of the nodes on `depth` levels (callers
+    /// pass a small depth).
+    pub(crate) fn merges_only(&self, sig: SigId, want: SigId, depth: u32) -> bool {
+        if sig == want {
+            return true;
+        }
+        if depth == 0 {
+            return false;
+        }
+        let Some(&at) = self.producer.get(sig.index()) else {
+            return false;
+        };
+        let Some(node) = self.module.nodes.get(at as usize) else {
+            return false;
+        };
+        let count = node.args.len();
+        let values: Vec<SigId> = match &node.op {
+            Op::Mux { .. } if count == 3 => node.args[1..].to_vec(),
+            // The selector, then a label and a value per item, then the default.
+            Op::Select { .. } if count >= 4 => {
+                let mut items: Vec<SigId> =
+                    node.args[2..count - 1].iter().step_by(2).copied().collect();
+                items.push(node.args[count - 1]);
+                items
+            }
+            _ => return false,
+        };
+        values
+            .iter()
+            .all(|value| self.merges_only(*value, want, depth - 1))
+    }
+
     /// Whether the expression `n` reads at least one variable of [`ExprCtx::consts`] and every
     /// name in it is such a variable or a parameter, and it has no call that slang did not evaluate: its value is then a
     /// constant. Cost `O(size of n)`.
@@ -1856,7 +1890,8 @@ fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 "`inside` of a value that may be x gives a two-state result at {}",
                 where_is(e)
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     ctx.expect_width(e, r, ty.width, "the result")
 }
@@ -2294,7 +2329,8 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 "a value that may be x is converted to a two-state type at {}",
                 where_is(e)
             ),
-        )));
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     let out = if to.width > from.width {
         let signed = if from.signed == to.signed {

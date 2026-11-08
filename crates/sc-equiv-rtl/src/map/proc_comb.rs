@@ -289,6 +289,8 @@ fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) 
         iters: 0,
         loop_frames: None,
         known_depth: BTreeMap::new(),
+        loops: Vec::new(),
+        known_loop: BTreeMap::new(),
         violation: HashMap::new(),
         sub: None,
         pend: Vec::new(),
@@ -338,6 +340,8 @@ pub(super) fn lower_body(
         iters: 0,
         loop_frames: None,
         known_depth: BTreeMap::new(),
+        loops: Vec::new(),
+        known_loop: BTreeMap::new(),
         violation: HashMap::new(),
         pend: Vec::new(),
         open_conts: 0,
@@ -754,8 +758,8 @@ pub(super) struct Lower<'c, 'a> {
     pub(super) frames: Vec<BTreeMap<NodeId, Option<SymState>>>,
     /// Reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all).
     pub(super) early: Vec<(NodeId, u32, u32)>,
-    depth: u32,
-    four: BTreeMap<NodeId, bool>,
+    pub(super) depth: u32,
+    pub(super) four: BTreeMap<NodeId, bool>,
     /// The jump that is running up to its loop; the statement lists stop while it is set.
     pub(super) jump: Option<Jump>,
     /// The loop iterations unrolled so far (see [`crate::map::proc_loop`]).
@@ -766,12 +770,18 @@ pub(super) struct Lower<'c, 'a> {
     /// For each variable of `ctx.consts`, the number of open branches when it became known: a
     /// write deeper than that makes it unknown.
     pub(super) known_depth: BTreeMap<NodeId, usize>,
+    /// The open loops, innermost last: the flags of their jumps under conditions that are not
+    /// constants (see [`crate::map::proc_loop`]).
+    pub(super) loops: Vec<crate::map::proc_loop::LoopGuard>,
+    /// For each variable of `ctx.consts` that a loop made known, the index of that loop in
+    /// `loops`.
+    pub(super) known_loop: BTreeMap<NodeId, usize>,
     /// Set when the statements are the body of a subroutine.
     pub(super) sub: Option<SubState>,
     /// Constructs with an arm that returned, whose other arm goes on in an open frame.
-    pend: Vec<Pending>,
+    pub(super) pend: Vec<Pending>,
     /// The number of open frames that are continuations (not conditions).
-    open_conts: usize,
+    pub(super) open_conts: usize,
     /// Whether the last branch lowered ended with a `return` on its whole path.
     last_returned: bool,
     /// The statements that `case` constructs may still lower again in their arms (see
@@ -790,9 +800,9 @@ enum Fall {
 /// lowered in a frame that continues the arm that falls through; when the enclosing scope ends,
 /// the frame joins with the arms that returned (the rest of the body is lowered inside the arm,
 /// so the join is the one the standard describes, also for an x condition).
-struct Pending {
-    arms: Vec<(SigId, Branch)>,
-    tail: Option<Branch>,
+pub(super) struct Pending {
+    pub(super) arms: Vec<(SigId, Branch)>,
+    pub(super) tail: Option<Branch>,
     fall: Fall,
     form: SelectForm,
     /// The index in `frames` of the continuation frame.
@@ -870,7 +880,7 @@ impl Lower<'_, '_> {
         self.depth += 1;
         let r = match self.path_state() {
             Some(true) => Ok(()),
-            Some(false) => self.stmt_inner(n),
+            Some(false) => self.stmt_loop(n),
             None => self.guard(n),
         };
         self.depth -= 1;
@@ -928,7 +938,7 @@ impl Lower<'_, '_> {
                 def: vec![true],
             },
         );
-        let mut r = self.stmt_inner(n);
+        let mut r = self.stmt_loop(n);
         if r.is_ok() {
             r = self.resolve_pending(depth + 1);
         }
@@ -1031,6 +1041,16 @@ impl Lower<'_, '_> {
         for (k, node) in nodes.iter().enumerate() {
             if self.jump.is_some() {
                 break;
+            }
+            // After a jump under a condition that is not a constant the rest of the list runs
+            // under the loop's guard, as one unit.
+            match self.loop_state() {
+                crate::map::proc_loop::PathState::Stopped => break,
+                crate::map::proc_loop::PathState::Maybe => {
+                    let tail = &nodes[k..];
+                    return self.loop_guard(tail, |l| l.seq(tail));
+                }
+                crate::map::proc_loop::PathState::Live => {}
             }
             let rest = &nodes[k + 1..];
             if node.kind == "VariableDeclaration" && self.loop_var_init(node, rest)? {
@@ -1137,7 +1157,7 @@ impl Lower<'_, '_> {
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm for each statement kind")]
-    fn stmt_inner(&mut self, n: &Node) -> R<()> {
+    pub(super) fn stmt_inner(&mut self, n: &Node) -> R<()> {
         let ast = self.ctx.ast;
         match n.kind.as_str() {
             "Empty" => Ok(()),
@@ -1448,7 +1468,7 @@ impl Lower<'_, '_> {
         self.concat(&parts)
     }
 
-    fn four_state(&mut self, sym: NodeId) -> R<bool> {
+    pub(super) fn four_state(&mut self, sym: NodeId) -> R<bool> {
         if let Some(f) = self.four.get(&sym) {
             return Ok(*f);
         }
@@ -1498,7 +1518,7 @@ impl Lower<'_, '_> {
     }
 
     /// Logs the state `sym` has now in the open branch, once.
-    fn log(&mut self, sym: NodeId) {
+    pub(super) fn log(&mut self, sym: NodeId) {
         let now = self.env.get(&sym).cloned();
         if let Some(f) = self.frames.last_mut() {
             f.entry(sym).or_insert(now);
@@ -1512,6 +1532,7 @@ impl Lower<'_, '_> {
         self.env.remove(&sym);
         self.ctx.consts.remove(&sym);
         self.known_depth.remove(&sym);
+        self.known_loop.remove(&sym);
     }
 
     pub(super) fn put(&mut self, sym: NodeId, st: SymState) {
@@ -1522,7 +1543,7 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn pop_frame(&mut self) -> Branch {
+    pub(super) fn pop_frame(&mut self) -> Branch {
         let frame = self.frames.pop().unwrap_or_default();
         let mut branch = Branch::new();
         for (sym, saved) in frame {
@@ -1573,7 +1594,7 @@ impl Lower<'_, '_> {
     }
 
     /// Joins the continuation frames at `min_frame` and above, innermost first.
-    fn resolve_pending(&mut self, min_frame: usize) -> R<()> {
+    pub(super) fn resolve_pending(&mut self, min_frame: usize) -> R<()> {
         while self.pend.last().is_some_and(|p| p.frame >= min_frame) {
             let Some(p) = self.pend.pop() else { break };
             self.open_conts -= 1;
@@ -1855,6 +1876,7 @@ impl Lower<'_, '_> {
     /// the value of a variable when a `unique` or `priority` construct without `default` or
     /// `else` is violated.
     fn violation(&mut self, sym: NodeId, base: &SymState, written_any: &[bool]) -> R<SymState> {
+        self.note_flag_violation(sym);
         if violation_keeps_old(self.ctx.rules) {
             return Ok(base.clone());
         }
@@ -1894,7 +1916,7 @@ impl Lower<'_, '_> {
     }
 
     /// Joins `a` (taken when `sel` is true) and `b` as a `Mux`.
-    fn mux_state(
+    pub(super) fn mux_state(
         &mut self,
         form: SelectForm,
         sel: SigId,
@@ -2076,7 +2098,7 @@ impl Lower<'_, '_> {
     /// static local of an unnamed block, which no hierarchical name reaches (23.6). A static
     /// local of a named block can be named from outside (`blk.t`), so it is not listed.
     /// Iterative; each node is visited once.
-    fn declared_in(&self, roots: &[&Node]) -> BTreeSet<NodeId> {
+    pub(super) fn declared_in(&self, roots: &[&Node]) -> BTreeSet<NodeId> {
         let ast = self.ctx.ast;
         let mut out = BTreeSet::new();
         // Each entry says whether the node is inside a named block.
@@ -2155,7 +2177,7 @@ impl Lower<'_, '_> {
     /// The state of a two-state variable after a select that may be x merged its branches: the
     /// value is stored as a two-state value, where an x bit reads 0 (IEEE 1800-2023 6.11.2,
     /// p. 110), and the bits some path assigns are then defined. Cost: one node.
-    fn two_state_state(&mut self, mut st: SymState) -> R<SymState> {
+    pub(super) fn two_state_state(&mut self, mut st: SymState) -> R<SymState> {
         let width = self.ctx.width(st.cur);
         st.cur = self.ctx.emit(Op::TwoState, &[st.cur], width)?;
         for (d, a) in st.def.iter_mut().zip(&st.assigned) {
