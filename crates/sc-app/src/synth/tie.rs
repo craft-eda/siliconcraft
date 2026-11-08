@@ -684,17 +684,24 @@ fn plan(
     Ok(plan)
 }
 
-/// The instance and net names of a module.
-fn used_names(d: &Design, module: ModuleId) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// The instance and net names of each module of `modules`, in one pass over each table, so
+/// the cost does not grow with the number of modules times the design (a uniquified design has
+/// a copy per instance).
+fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<String>> {
+    let mut out: BTreeMap<u32, BTreeSet<String>> =
+        modules.iter().map(|&m| (m, BTreeSet::new())).collect();
     for i in 0..d.insts.len() {
-        if *d.insts.alive.get(i) && *d.insts.parent.get(i) == module {
-            out.insert(d.name(*d.insts.name.get(i)).to_owned());
+        if *d.insts.alive.get(i)
+            && let Some(names) = out.get_mut(&d.insts.parent.get(i).raw())
+        {
+            names.insert(d.name(*d.insts.name.get(i)).to_owned());
         }
     }
     for i in 0..d.nets.len() {
-        if *d.nets.alive.get(i) && *d.nets.parent.get(i) == module {
-            out.insert(d.name(*d.nets.name.get(i)).to_owned());
+        if *d.nets.alive.get(i)
+            && let Some(names) = out.get_mut(&d.nets.parent.get(i).raw())
+        {
+            names.insert(d.name(*d.nets.name.get(i)).to_owned());
         }
     }
     out
@@ -706,12 +713,11 @@ fn apply(
     libs: &LibSet,
     plan: &Plan,
 ) -> Result<(), sc_db::DbError> {
-    let mut used: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    let modules: BTreeSet<u32> = plan.groups.iter().map(|g| g.module.raw()).collect();
+    let mut used = used_names(d, &modules);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
     for g in &plan.groups {
-        let names = used
-            .entry(g.module.raw())
-            .or_insert_with(|| used_names(d, g.module));
+        let names = used.entry(g.module.raw()).or_default();
         let stem = match g.outs.as_slice() {
             [o] if o.value => "tie_hi",
             [_] => "tie_lo",
