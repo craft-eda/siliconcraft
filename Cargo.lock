@@ -3838,6 +3838,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-macro",
  "sc-opt",
  "sc-pins",
  "sc-place",
@@ -4191,6 +4192,18 @@ dependencies = [
  "sc-db",
  "sc-io",
  "serde_json",
+]
+
+[[package]]
+name = "sc-macro"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-floorplan",
+ "sc-kernel",
+ "sc-place",
 ]
 
 [[package]]

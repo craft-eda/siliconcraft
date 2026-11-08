@@ -1,0 +1,17 @@
+[package]
+name = "sc-macro"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+sc-floorplan = { path = "../sc-floorplan" }
+sc-kernel = { path = "../sc-kernel" }
+sc-place = { path = "../sc-place" }

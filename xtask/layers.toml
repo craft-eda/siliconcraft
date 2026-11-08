@@ -30,6 +30,7 @@
 "sc-opt" = 3
 "sc-timing" = 3
 "sc-floorplan" = 3
+"sc-macro" = 3
 "sc-place" = 3
 "sc-route" = 3
 "sc-drc" = 3
@@ -55,6 +56,7 @@
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-check" = ["sc-sat"]
+"sc-macro" = ["sc-floorplan", "sc-place"]
 "sc-synth" = ["sc-sat", "sc-check"]
 "sc-route" = ["sc-sat", "sc-drc"]
 "sc-opt" = ["sc-synth"]

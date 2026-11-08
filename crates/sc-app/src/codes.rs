@@ -1197,6 +1197,11 @@ pub fn registered() -> Vec<CrateCodes> {
             about: "The floorplan (`FLP`).",
             codes: &[sc_floorplan::CODES],
         },
+        CrateCodes {
+            krate: "sc-macro",
+            about: "Automatic macro placement (`MAC`).",
+            codes: &[sc_macro::CODES],
+        },
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {

@@ -124,6 +124,7 @@ mod tests {
             ("sc-opt", vec!["OPT"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-floorplan", vec!["FLP"]),
+            ("sc-macro", vec!["MAC"]),
             ("sc-grid", vec!["GRD"]),
             ("sc-route", vec!["RTE"]),
             ("sc-drc", vec!["DRC"]),
