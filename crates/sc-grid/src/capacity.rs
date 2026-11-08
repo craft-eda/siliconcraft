@@ -50,6 +50,9 @@ pub const MAX_TRACKS: usize = 1 << 23;
 /// The fractional bits of a track in [`LayerMap::tracks`]: capacity in 1/256 track.
 pub const TRACK_FRAC_BITS: u32 = 8;
 
+/// One in the ratios of [`CapacityMap::derate`]: 10 fractional bits.
+pub const RATIO_ONE: u32 = 1 << 10;
+
 /// The most blocked track pieces of one layer (one per shape and covered track). It bounds the
 /// memory of the pieces at 12 bytes each.
 pub const MAX_PIECES: usize = 1 << 28;
@@ -536,6 +539,30 @@ impl CapacityMap {
             }
         });
         out
+    }
+
+    /// Keeps the share `ratios[t] / RATIO_ONE` of the free tracks of every tile `t` of layer
+    /// `layer`, rounded down; a ratio above [`RATIO_ONE`] counts as one, so the capacity never
+    /// grows. This is the soft capacity of `SPRoute` 2.0 (ratio times hard capacity): the
+    /// caller decides the ratio of each tile. The track count and the blocked length are the
+    /// hard capacity's and stay as they are.
+    ///
+    /// # Panics
+    /// Panics when `ratios` has another length than the grid or `layer` is not a layer.
+    pub fn derate(&mut self, layer: usize, ratios: &[u32]) {
+        assert_eq!(ratios.len(), self.grid.len(), "one ratio per tile");
+        for_chunks_mut(
+            &mut self.layers[layer].tracks,
+            TILE_GRAIN,
+            |start, chunk| {
+                for (k, v) in chunk.iter_mut().enumerate() {
+                    let r = u64::from(ratios[start + k].min(RATIO_ONE));
+                    // The product is below 2^42 and the quotient is at most the old value.
+                    *v = u32::try_from((u64::from(*v) * r) >> RATIO_ONE.trailing_zeros())
+                        .unwrap_or(u32::MAX);
+                }
+            },
+        );
     }
 
     /// The capacity on [`TileGrid::coarsen`] of `fx` by `fy`: a coarse tile holds the free

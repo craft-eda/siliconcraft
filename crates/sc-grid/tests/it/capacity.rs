@@ -16,8 +16,8 @@ use sc_core::geom::{Point, Rect};
 use sc_core::id::LayerId;
 use sc_grid::TileGrid;
 use sc_grid::capacity::{
-    CapacityMap, Demand, LayerInput, MAX_TRACKS, TRACK_FRAC_BITS, TrackLayer, TrackPattern,
-    coarsen_sum, layer_free, overflow_map, overflow_stats, track_positions,
+    CapacityMap, Demand, LayerInput, MAX_TRACKS, RATIO_ONE, TRACK_FRAC_BITS, TrackLayer,
+    TrackPattern, coarsen_sum, layer_free, overflow_map, overflow_stats, track_positions,
 };
 use sc_kernel::determinism_check;
 
@@ -402,4 +402,68 @@ fn capacity_matches_a_brute_force_count_at_any_thread_count() {
             );
         }
     }
+}
+
+/// Two layers on a 3 by 2 grid of tiles of 10: layer 0 has two tracks per tile (y 3, 7, 11, 15),
+/// layer 1 one vertical track per tile; nothing is blocked.
+fn open_layers() -> CapacityMap {
+    let h = horizontal(vec![pat(3, 4, 4)], 0);
+    let v = TrackLayer {
+        horizontal: false,
+        patterns: vec![pat(5, 3, 10)],
+        bloat: 0,
+    };
+    CapacityMap::build(
+        &grid(30, 20, 10),
+        &[
+            LayerInput {
+                id: LayerId::new(2),
+                tracks: &h,
+                shapes: &[],
+            },
+            LayerInput {
+                id: LayerId::new(4),
+                tracks: &v,
+                shapes: &[],
+            },
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_ratio_keeps_that_share_of_the_free_tracks_of_a_tile() {
+    let base = open_layers();
+    let mut c = base.clone();
+    let n = c.grid().len();
+    assert_eq!(base.layers()[0].tracks[0], 2 * TRACK);
+    // Tile 0 keeps all, tile 1 keeps 3/4, tile 2 keeps nothing, the rest 1/2.
+    let mut r = vec![RATIO_ONE / 2; n];
+    r[0] = RATIO_ONE;
+    r[1] = RATIO_ONE * 3 / 4;
+    r[2] = 0;
+    c.derate(0, &r);
+    assert_eq!(
+        c.layers()[0].tracks,
+        [2 * TRACK, 3 * TRACK / 2, 0, TRACK, TRACK, TRACK]
+    );
+    // Other layers, the track counts and the blocked length are untouched.
+    assert_eq!(c.layers()[1], base.layers()[1]);
+    assert_eq!(c.layers()[0].track_count, base.layers()[0].track_count);
+    assert_eq!(c.layers()[0].blocked_dbu, base.layers()[0].blocked_dbu);
+    // A ratio above one is one: it never adds capacity.
+    let mut d = base.clone();
+    d.derate(0, &vec![RATIO_ONE * 3; n]);
+    assert_eq!(d, base);
+    // Rounded down.
+    let mut e = base.clone();
+    e.derate(1, &vec![RATIO_ONE / 3; n]);
+    assert_eq!(e.layers()[1].tracks[0], TRACK * (RATIO_ONE / 3) / RATIO_ONE);
+}
+
+#[test]
+#[should_panic(expected = "one ratio per tile")]
+fn a_ratio_map_has_one_value_per_tile() {
+    let mut c = open_layers();
+    c.derate(0, &[RATIO_ONE]);
 }
