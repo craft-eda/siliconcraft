@@ -1,0 +1,153 @@
+---
+// Our flow against ORFS on one kit (`src/lib/bench-compare.ts`): per part of the flow, the bars of
+// the latest run (ours and ORFS per row, with the short like-for-like label and the full note as
+// its tooltip) and, from two runs on, the trend lines with the flow changes; then the cost of each
+// stage. The bars and the tables are plain HTML; the trend lines are an enhancement
+// (`BenchTrends.tsx`).
+import BenchBars from "./BenchBars.astro";
+import BenchTrends from "./BenchTrends.tsx";
+import { type StageTarget, flowChangesOf, loadBenchmarks, num, shortHash, stampText } from "../lib/benchmarks.ts";
+import {
+  ALL_STAGES,
+  COMPARE_GROUPS,
+  SIDES,
+  cellText,
+  compareTrendData,
+  costBars,
+  groupBars,
+  latestRows,
+  likeLabel,
+} from "../lib/bench-compare.ts";
+
+interface Props {
+  entry: StageTarget;
+}
+const t = Astro.props.entry.target;
+const changes = loadBenchmarks().flow_changes;
+const latest = latestRows(t);
+const groups = COMPARE_GROUPS.map((g) => ({ g, bars: groupBars(t, g), trends: compareTrendData(t, g, changes) }));
+const costTrends = compareTrendData(t, undefined, changes);
+const listed = flowChangesOf(ALL_STAGES, t, changes).filter((c) => c.first !== undefined && c.first > 0);
+const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
+---
+
+<section class="bench-target">
+  {
+    latest.map(({ run, row }) => (
+      <p class="bench-meta">
+        <code>{row.design_id}</code>: run <code>{shortHash(run.commit)}</code>, {stampText(run.date)}, load {run.load === undefined ? "not recorded" : num(run.load, 2)} on {run.cores} cores{run.marks.length ? `, ${run.marks.join(", ").replaceAll("_", " ")}` : ""}. Clock period {num(row.compare.period_ps)} ps, {row.compare.threads} threads, ORFS <code>{shortHash(row.compare.orfs_version)}</code>{row.compare.orfs_reused ? " (kept run)" : ""}.
+      </p>
+    ))
+  }
+  {
+    latest.some(({ row }) => row.compare.failed.length > 0) ? (
+      <ul class="bench-failed">
+        {latest.flatMap(({ row }) => row.compare.failed.map((f) => (
+          <li><span class="bench-bad">&#9670;</span> <code>{row.design_id}</code> {f}</li>
+        )))}
+      </ul>
+    ) : null
+  }
+  <ul class="bench-keys">
+    {SIDES.map((s, i) => <li><span class="bench-swatch" style={`--series:var(--bench-series-${i})`} />{s.label}</li>)}
+  </ul>
+
+  {
+    groups.map(({ g, bars, trends }) => (
+      <>
+        <h3 id={`${Astro.props.entry.kit}-${g.id}`}>{g.title}</h3>
+        {bars.length > 0 ? (
+          <div class="bench-bar-grid">{bars.map((c) => <BenchBars chart={c} />)}</div>
+        ) : (
+          <p>No row of this part in the latest run.</p>
+        )}
+        {trends ? (
+          <>
+            <BenchTrends data={trends} client:only="react" />
+            <noscript><p>The trend lines need JavaScript. The table below has the latest values.</p></noscript>
+          </>
+        ) : null}
+      </>
+    ))
+  }
+
+  <h3 id={`${Astro.props.entry.kit}-cost`}>Cost per stage</h3>
+  <div class="bench-bar-grid">{costBars(t).map((c) => <BenchBars chart={c} />)}</div>
+  {costTrends ? <BenchTrends data={costTrends} client:only="react" /> : null}
+
+  {
+    listed.length > 0 ? (
+      <details class="bench-more" open>
+        <summary>Changes of the flow</summary>
+        <ul class="bench-flow-changes">
+          {listed.map((c) => (
+            <li>
+              <code>{shortHash(c.change.commit)}</code> {c.change.date}: {c.change.text} First run with it: <code>{shortHash(t.runs[c.first!]!.commit)}</code>.
+            </li>
+          ))}
+        </ul>
+      </details>
+    ) : null
+  }
+
+  {
+    latest.map(({ row }) => (
+      <details class="bench-more">
+        <summary>Every row of <code>{row.design_id}</code></summary>
+        <div class="bench-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th scope="col">Stage</th>
+                <th scope="col">Row</th>
+                <th scope="col" class="num">Ours</th>
+                <th scope="col" class="num">ORFS</th>
+                <th scope="col">Like for like</th>
+              </tr>
+            </thead>
+            <tbody>
+              {row.compare.rows.map((r) => (
+                <tr>
+                  <td>{r.stage}</td>
+                  <th scope="row">{r.label}{r.unit ? ` (${r.unit})` : ""}</th>
+                  <td class="num" title={"value" in r.ours ? undefined : Object.values(r.ours)[0]}>{cellText(r.ours, digits(r.unit))}</td>
+                  <td class="num" title={"value" in r.orfs ? undefined : Object.values(r.orfs)[0]}>{cellText(r.orfs, digits(r.unit))}</td>
+                  <td title={r.note}>{likeLabel(r.key)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th scope="col">Stage</th>
+                <th scope="col" class="num">Wall, ours (s)</th>
+                <th scope="col" class="num">Wall, ORFS (s)</th>
+                <th scope="col" class="num">CPU, ours (s)</th>
+                <th scope="col" class="num">CPU, ORFS (s)</th>
+                <th scope="col" class="num">Peak, ours (MiB)</th>
+                <th scope="col" class="num">Peak, ORFS (MiB)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {row.compare.stages.map((s) => (
+                <tr>
+                  <th scope="row">{s.stage}</th>
+                  <td class="num">{s.ours ? num(s.ours.wall_s, 1) : "absent"}</td>
+                  <td class="num">{s.orfs ? num(s.orfs.wall_s, 1) : "absent"}</td>
+                  <td class="num">{s.ours ? num(s.ours.cpu_s, 1) : "absent"}</td>
+                  <td class="num">{s.orfs ? num(s.orfs.cpu_s, 1) : "absent"}</td>
+                  <td class="num">{s.ours ? num(s.ours.max_rss_mib) : "absent"}</td>
+                  <td class="num">{s.orfs ? num(s.orfs.max_rss_mib) : "absent"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          {row.compare.caveats.map((c) => <li>{c}</li>)}
+        </ul>
+      </details>
+    ))
+  }
+</section>

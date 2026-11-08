@@ -110,6 +110,15 @@
   color: var(--sl-color-gray-2);
   margin-inline-start: 0.5rem;
 }
+.bench-bars-tag {
+  font-weight: 400;
+  color: var(--sl-color-gray-2);
+  margin-inline-start: 0.5rem;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.25rem;
+  padding: 0 0.3rem;
+  white-space: nowrap;
+}
 .bench-bars ul {
   list-style: none;
   padding: 0;

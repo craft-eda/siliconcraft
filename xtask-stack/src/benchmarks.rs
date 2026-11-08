@@ -20,8 +20,9 @@
 //! of marking nothing. Without `git` the changes are kept with `known = false`, contained by no
 //! run, and `cargo xtask docs` prints a note.
 //!
-//! The records of `bench flow-compare` (`bench/results/flow-compare/`) are read by no page yet and
-//! are left out ([`SKIPPED_SUITES`]).
+//! A record of `bench flow-compare` (`bench/results/flow-compare/<target>/<stamp>-<variant>.json`)
+//! is one run of its target with one row: the design, with the rows of both flows and the cost of
+//! each stage in `compare` ([`CompareColumns`]), as the record has them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
+use crate::flow_compare;
 use crate::pulp::{pnr, results, synth, timing};
 
 /// The directory of the recorded runs, relative to the workspace root.
@@ -42,8 +44,8 @@ pub(crate) const FLOW_CHANGES: &str = "bench/flow-changes.toml";
 /// (`docs/site/src/lib/benchmarks.ts`, `Stage.id`).
 pub(crate) const FLOW_STAGES: [&str; 5] = ["elaborate", "synth", "placement", "cts", "routing"];
 
-/// The suites under `bench/results/` that no page reads yet.
-const SKIPPED_SUITES: [&str; 1] = ["flow-compare"];
+/// The suite of the records of `bench flow-compare`.
+const COMPARE_SUITE: &str = "flow-compare";
 
 /// The ref that a recorded run must be reachable from.
 pub(crate) const MAIN_REF: &str = "origin/main";
@@ -289,7 +291,7 @@ struct Suite {
 
 #[derive(Debug, Serialize)]
 struct Target {
-    /// `elaborate`, `synth` or `pnr`.
+    /// `elaborate`, `synth`, `pnr` or `compare`.
     kind: &'static str,
     /// The host of the latest run: the one the trends and the changed list follow.
     host_id: String,
@@ -623,6 +625,9 @@ pub(crate) struct Row {
     /// The placement and clock tree columns of a pnr row.
     #[serde(flatten)]
     pnr: PnrColumns,
+    /// Both flows of a flow-compare row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compare: Option<CompareColumns>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ops: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -779,6 +784,85 @@ fn pnr_row(r: &pnr::Row) -> Row {
     }
 }
 
+/// Both flows of one `bench flow-compare` record: every row with its note and both cells, and
+/// the cost of every stage. A cell is a value, `absent` (the tool has no such step) or `failed`,
+/// as the record has it.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+struct CompareColumns {
+    period_ps: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    period_source: Option<String>,
+    threads: u32,
+    orfs_version: String,
+    openroad_version: String,
+    /// Whether the ORFS side came from a kept run.
+    orfs_reused: bool,
+    rows: Vec<flow_compare::Row>,
+    stages: Vec<flow_compare::StageCost>,
+    drc_kinds_ours: BTreeMap<String, u64>,
+    drc_kinds_orfs: BTreeMap<String, u64>,
+    caveats: Vec<String>,
+    failed: Vec<String>,
+}
+
+fn norm_cell(c: &flow_compare::Cell) -> flow_compare::Cell {
+    match c {
+        flow_compare::Cell::Value(v) => flow_compare::Cell::Value(norm(*v)),
+        other => other.clone(),
+    }
+}
+
+fn norm_cost(c: Option<&flow_compare::Cost>) -> Option<flow_compare::Cost> {
+    c.map(|c| flow_compare::Cost {
+        wall_s: norm(c.wall_s),
+        cpu_s: norm(c.cpu_s),
+        ..c.clone()
+    })
+}
+
+/// The row of a flow-compare record. Its time and memory are those of our flow over its stages;
+/// the status is `ok`, because a failed step of either flow is a failed cell of the comparison.
+fn compare_row(r: &flow_compare::Record) -> Row {
+    let ours: Vec<&flow_compare::Cost> = r.stages.iter().filter_map(|s| s.ours.as_ref()).collect();
+    Row {
+        design_id: r.design_id.clone(),
+        status: "ok".to_owned(),
+        wall_s: norm(ours.iter().map(|c| c.wall_s).sum()),
+        max_rss_mib: ours.iter().map(|c| c.max_rss_mib).max().unwrap_or(0),
+        compare: Some(CompareColumns {
+            period_ps: norm(r.period_ps),
+            period_source: r.period_source.clone(),
+            threads: r.threads,
+            orfs_version: r.orfs_version.clone(),
+            openroad_version: r.openroad_version.clone(),
+            orfs_reused: r.orfs_reused,
+            rows: r
+                .rows
+                .iter()
+                .map(|x| flow_compare::Row {
+                    ours: norm_cell(&x.ours),
+                    orfs: norm_cell(&x.orfs),
+                    ..x.clone()
+                })
+                .collect(),
+            stages: r
+                .stages
+                .iter()
+                .map(|s| flow_compare::StageCost {
+                    stage: s.stage.clone(),
+                    ours: norm_cost(s.ours.as_ref()),
+                    orfs: norm_cost(s.orfs.as_ref()),
+                })
+                .collect(),
+            drc_kinds_ours: r.drc_kinds_ours.clone(),
+            drc_kinds_orfs: r.drc_kinds_orfs.clone(),
+            caveats: r.caveats.clone(),
+            failed: r.failed.clone(),
+        }),
+        ..Row::default()
+    }
+}
+
 /// A period in ps as ns.
 fn period_ns(ps: Option<u64>) -> Option<f64> {
     #[allow(
@@ -865,12 +949,32 @@ fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
         .context("a result file name ends in .json")?;
     let stamp = id.get(..16).unwrap_or_default();
     let date = stamp_date(stamp).context("the file name does not start with a UTC stamp")?;
-    if id.get(16..) != Some(&format!("-{target}")[..]) {
+    let compare = suite == [COMPARE_SUITE];
+    // A flow-compare record is named by its variant, the others by their target.
+    if compare {
+        if id.get(16..17) != Some("-") || id.len() == 17 {
+            bail!("the file name is not <stamp>-<variant>.json");
+        }
+    } else if id.get(16..) != Some(&format!("-{target}")[..]) {
         bail!("the file name is not <stamp>-{target}.json");
     }
     let value: serde_json::Value = serde_json::from_str(text).context("not JSON")?;
     // The pnr sweeps have their own type, chosen by the target: they carry `cpu_limit_s` too.
-    let (kind, h, rows) = if target.starts_with("sc-pnr-") {
+    let (kind, h, rows) = if compare {
+        let r: flow_compare::Record =
+            serde_json::from_value(value).context("not a flow-compare record")?;
+        let h = Header {
+            id: r.id.clone(),
+            target: r.target_id.clone(),
+            commit: r.siliconcraft_commit.clone(),
+            dirty: r.siliconcraft_dirty,
+            version: r.schema_version,
+            current: flow_compare::SCHEMA_VERSION,
+            machine: r.machine.clone(),
+            load: load1(&r.loadavg_start),
+        };
+        ("compare", h, vec![compare_row(&r)])
+    } else if target.starts_with("sc-pnr-") {
         let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
         let h = Header {
             id: s.id,
@@ -1257,10 +1361,7 @@ pub(crate) fn require_recordable(root: &Path) -> Result<()> {
 
 /// Reads `bench/results/` under `root` and returns the text of `benchmarks.json`.
 pub(crate) fn generate(root: &Path) -> Result<String> {
-    let files: Vec<(PathBuf, String)> = read_dir(&root.join(RESULTS_ROOT))?
-        .into_iter()
-        .filter(|(rel, _)| !skipped(rel))
-        .collect();
+    let files: Vec<(PathBuf, String)> = read_dir(&root.join(RESULTS_ROOT))?;
     let changes = parse_flow_changes(
         &std::fs::read_to_string(root.join(FLOW_CHANGES))
             .with_context(|| FLOW_CHANGES.to_owned())?,
@@ -1316,14 +1417,6 @@ fn history_of_head(root: &Path) -> Option<Vec<(String, String)>> {
             })
             .collect(),
     )
-}
-
-/// Whether a file under `bench/results/` is in a suite that no page reads ([`SKIPPED_SUITES`]).
-fn skipped(rel: &Path) -> bool {
-    rel.iter()
-        .next()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| SKIPPED_SUITES.contains(&s))
 }
 
 #[cfg(test)]
@@ -1549,12 +1642,148 @@ stages = ["routing"]
         assert_eq!(v["flow_changes"][1]["stages"], json!(["routing"]));
     }
 
+    fn compare_file(stamp: &str, wns: f64) -> (PathBuf, String) {
+        use flow_compare::{Cell, Cost, Record, Row as CRow, StageCost};
+        let cost = |wall_s: f64, rss: u64| Cost {
+            wall_s,
+            cpu_s: wall_s * 2.0,
+            max_rss_mib: rss,
+            load: "3.5 3 2".to_owned(),
+        };
+        let crow = |key: &str, ours: Cell, orfs: Cell| CRow {
+            stage: "timing".into(),
+            key: key.into(),
+            label: key.into(),
+            unit: "ps".into(),
+            ours,
+            orfs,
+            note: "note".into(),
+        };
+        let id = format!("{stamp}-ibex.minimal");
+        let r = Record {
+            schema_version: 1,
+            id: id.clone(),
+            target_id: "flow-compare-sky130".into(),
+            design_id: "pulp/ibex.minimal".into(),
+            top: "t".into(),
+            kit: "sky130".into(),
+            period_ps: 8000.0,
+            period_source: Some("v0".into()),
+            sdc: "flow.sdc".into(),
+            siliconcraft_commit: "main1".into(),
+            siliconcraft_dirty: false,
+            flake_lock_sha256: "f".into(),
+            orfs_version: "o".into(),
+            openroad_version: "r".into(),
+            threads: 8,
+            machine: serde_json::from_value(machine("hostA")).unwrap(),
+            orfs_key: "k".into(),
+            orfs_reused: true,
+            rows: vec![
+                crow("sta_wns", Cell::Value(wns), Cell::Value(-0.0)),
+                crow(
+                    "rcx_wns",
+                    Cell::Absent("no extraction".into()),
+                    Cell::Failed("x".into()),
+                ),
+            ],
+            stages: vec![
+                StageCost {
+                    stage: "synth".into(),
+                    ours: Some(cost(10.0, 40)),
+                    orfs: Some(cost(20.0, 50)),
+                },
+                StageCost {
+                    stage: "finish".into(),
+                    ours: None,
+                    orfs: Some(cost(5.0, 60)),
+                },
+                StageCost {
+                    stage: "checks".into(),
+                    ours: Some(cost(1.5, 70)),
+                    orfs: None,
+                },
+            ],
+            drc_kinds_ours: BTreeMap::new(),
+            drc_kinds_orfs: BTreeMap::new(),
+            caveats: vec!["c".into()],
+            failed: vec!["ours: step droute".into()],
+            loadavg_start: "3.5 3 2".into(),
+            loadavg_end: "1 1 1".into(),
+        };
+        (
+            PathBuf::from(format!("flow-compare/flow-compare-sky130/{id}.json")),
+            serde_json::to_string_pretty(&r).unwrap(),
+        )
+    }
+
     #[test]
-    fn the_records_of_flow_compare_are_left_out() {
-        assert!(skipped(Path::new(
-            "flow-compare/flow-compare-sky130/x.json"
-        )));
-        assert!(!skipped(Path::new("corpus/pulp/sc-pnr-sky130/x.json")));
+    fn a_flow_compare_record_is_one_run_with_both_flows() {
+        let v = render(&[
+            compare_file("20261109T000000Z", -12.5),
+            compare_file("20261108T000000Z", -10.0),
+        ]);
+        let t = &v["suites"]["flow-compare"]["targets"]["flow-compare-sky130"];
+        assert_eq!(t["kind"], json!("compare"));
+        let runs = t["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["id"], json!("20261108T000000Z-ibex.minimal"));
+        assert_eq!(runs[0]["load"], json!(3.5));
+        let row = &runs[1]["rows"][0];
+        assert_eq!(row["design_id"], json!("pulp/ibex.minimal"));
+        assert_eq!(row["status"], json!("ok"));
+        assert_eq!(row["wall_s"], json!(11.5));
+        assert_eq!(row["max_rss_mib"], json!(70));
+        let c = &row["compare"];
+        assert_eq!(c["period_ps"], json!(8000.0));
+        assert_eq!(c["orfs_reused"], json!(true));
+        assert_eq!(c["rows"][0]["ours"], json!({"value": -12.5}));
+        // A negative zero is written as zero (`-0.0 == 0.0`, so the text is checked).
+        assert_eq!(c["rows"][0]["orfs"].to_string(), r#"{"value":0.0}"#);
+        assert_eq!(c["rows"][1]["ours"], json!({"absent": "no extraction"}));
+        assert_eq!(c["rows"][1]["orfs"], json!({"failed": "x"}));
+        assert_eq!(c["stages"][1]["ours"], Value::Null);
+        assert_eq!(c["stages"][1]["orfs"]["wall_s"], json!(5.0));
+        assert_eq!(c["failed"], json!(["ours: step droute"]));
+        // No row of another kind has the field.
+        let synth = render(&[synth_at("20261102T000000Z", "main3", false, 100.0)]);
+        assert!(
+            synth["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"][0]
+                .get("compare")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_flow_compare_record_is_named_by_its_variant() {
+        let (rel, text) = compare_file("20261109T000000Z", 1.0);
+        let renamed = PathBuf::from("flow-compare/flow-compare-sky130/20261109T000000Z-other.json");
+        let e = format!(
+            "{:#}",
+            build(&[(renamed, text.clone())], &main_commits, None).unwrap_err()
+        );
+        assert!(e.contains("differs from its name"), "{e}");
+        let bare = PathBuf::from("flow-compare/flow-compare-sky130/20261109T000000Z.json");
+        let e = format!(
+            "{:#}",
+            build(&[(bare, text.clone())], &main_commits, None).unwrap_err()
+        );
+        assert!(e.contains("<stamp>-<variant>.json"), "{e}");
+        let other =
+            PathBuf::from("flow-compare/flow-compare-asap7/20261109T000000Z-ibex.minimal.json");
+        let e = format!(
+            "{:#}",
+            build(&[(other, text)], &main_commits, None).unwrap_err()
+        );
+        assert!(e.contains("differs from its name"), "{e}");
+        assert!(
+            build(
+                &[(rel, compare_file("20261109T000000Z", 1.0).1)],
+                &main_commits,
+                None
+            )
+            .is_ok()
+        );
     }
 
     fn machine(host: &str) -> Value {

@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { CompareColumns } from "./bench-compare.ts";
 
 export interface Row {
   design_id: string;
@@ -65,6 +66,8 @@ export interface Row {
   cpu_s?: number;
   max_rss_mib: number;
   equiv?: string;
+  /** Both flows of a flow-compare row (`bench-compare.ts`). */
+  compare?: CompareColumns;
   marks: string[];
 }
 
@@ -109,7 +112,7 @@ export interface Change {
 }
 
 export interface Target {
-  kind: "elaborate" | "synth" | "pnr";
+  kind: "elaborate" | "synth" | "pnr" | "compare";
   host_id: string;
   runs: Run[];
   changed: { from?: string; to?: string; items: Change[] };
@@ -306,15 +309,15 @@ export interface StageTarget {
   target: Target;
 }
 
-/** The targets of a stage in tab order: ASAP7 first, the others by name. A kit in the data appears
- *  here without a new page. */
-export function stageTargets(stage: Stage): StageTarget[] {
+/** The targets named `prefix`, or `prefix` and a kit after a dash, in tab order: ASAP7 first, the
+ *  others by name. A kit in the data appears here without a new page. */
+export function kitTargets(prefix: string, suites: Benchmarks["suites"] = loadBenchmarks().suites): StageTarget[] {
   const found: StageTarget[] = [];
-  for (const [suite, s] of Object.entries(loadBenchmarks().suites)) {
+  for (const [suite, s] of Object.entries(suites)) {
     for (const [name, target] of Object.entries(s.targets)) {
-      if (name === stage.target) found.push({ suite, name, kit: "", label: "", target });
-      else if (name.startsWith(`${stage.target}-`)) {
-        const kit = name.slice(stage.target.length + 1);
+      if (name === prefix) found.push({ suite, name, kit: "", label: "", target });
+      else if (name.startsWith(`${prefix}-`)) {
+        const kit = name.slice(prefix.length + 1);
         found.push({ suite, name, kit, label: KIT_LABELS[kit] ?? kit, target });
       }
     }
@@ -323,11 +326,19 @@ export function stageTargets(stage: Stage): StageTarget[] {
   return found.sort((a, b) => rank(a.kit).localeCompare(rank(b.kit)));
 }
 
-/** Throws on a recorded target that belongs to no stage: it would be on no page. */
+/** The targets of a stage in tab order. */
+export const stageTargets = (stage: Stage): StageTarget[] => kitTargets(stage.target);
+
+/** The targets of the comparison with ORFS (`bench-compare.ts`), one per kit. */
+export const COMPARE_TARGET = "flow-compare";
+
+/** Throws on a recorded target that belongs to no stage and is no comparison: it would be on no
+ *  page. */
 export function checkTargetsHaveStage(): void {
   for (const [suite, s] of Object.entries(loadBenchmarks().suites)) {
     for (const name of Object.keys(s.targets)) {
-      if (!STAGES.some((st) => name === st.target || name.startsWith(`${st.target}-`))) {
+      const pages = [...STAGES.map((st) => st.target), COMPARE_TARGET];
+      if (!pages.some((p) => name === p || name.startsWith(`${p}-`))) {
         throw new Error(`benchmark target ${suite}/${name} belongs to no stage: add it to STAGES in benchmarks.ts`);
       }
     }
@@ -352,16 +363,24 @@ export const failureText = (r: Row): string =>
 // Charts
 
 /** The latest run of one metric as bars (`BenchBars.astro`). A row has a value, or `failed` when
- *  the design has none because it failed, or neither when it was not measured. */
+ *  the design has none because it failed, or `absent` when the tool has no such step (with what it
+ *  does not do), or none of them when it was not measured. */
 export interface BarRow {
   name: string;
   value?: number;
   failed?: string;
+  absent?: string;
+  /** A categorical colour slot (`--bench-series-<n>`) instead of the bar colour. */
+  series?: number;
 }
 
 export interface BarChart {
   label: string;
   unit: string;
+  /** A short label after the title, such as how far the chart is like for like; `tagTitle` is
+   *  its tooltip. */
+  tag?: string;
+  tagTitle?: string;
   rows: BarRow[];
 }
 
@@ -402,10 +421,15 @@ export interface StageFlowChange {
 }
 
 /** The flow changes that name `stage`, in file order, with the first run of `t` that contains each. */
-export function stageFlowChanges(stage: Stage, t: Target, changes: FlowChange[]): StageFlowChange[] {
+export const stageFlowChanges = (stage: Stage, t: Target, changes: FlowChange[]): StageFlowChange[] =>
+  flowChangesOf([stage.id], t, changes);
+
+/** The flow changes that name any of `stages`, in file order, with the first run of `t` that
+ *  contains each. */
+export function flowChangesOf(stages: string[], t: Target, changes: FlowChange[]): StageFlowChange[] {
   return changes
     .map((change, i) => ({ change, i }))
-    .filter(({ change }) => change.stages.includes(stage.id))
+    .filter(({ change }) => change.stages.some((s) => stages.includes(s)))
     .map(({ change, i }) => {
       const first = t.runs.findIndex((r) => r.flow_changes.includes(i));
       return first < 0 ? { change } : { change, first };
@@ -414,8 +438,12 @@ export function stageFlowChanges(stage: Stage, t: Target, changes: FlowChange[])
 
 /** The flow of each run of `t` for `stage`: how many of the stage's changes its commit contains. A
  *  trend line joins runs of one flow only. */
-export function stageFlows(stage: Stage, t: Target, changes: FlowChange[]): number[] {
-  const mine = changes.map((c, i) => (c.stages.includes(stage.id) ? i : -1)).filter((i) => i >= 0);
+export const stageFlows = (stage: Stage, t: Target, changes: FlowChange[]): number[] =>
+  flowsOf([stage.id], t, changes);
+
+/** The flow of each run of `t` for the changes that name any of `stages`. */
+export function flowsOf(stages: string[], t: Target, changes: FlowChange[]): number[] {
+  const mine = changes.map((c, i) => (c.stages.some((s) => stages.includes(s)) ? i : -1)).filter((i) => i >= 0);
   return t.runs.map((r) => mine.filter((i) => r.flow_changes.includes(i)).length);
 }
 

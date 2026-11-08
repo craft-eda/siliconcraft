@@ -81,7 +81,7 @@ stages = ["placement", "cts", "routing"]
 - `text`: what changed, in one short sentence.
 - `stages`: the stages of the benchmark pages whose numbers move, from `elaborate`, `synth`, `placement`, `cts` and `routing`: the stage where the change acts and every later stage it reaches.
 
-No other field is read. `cargo xtask docs` finds every entry in the history of HEAD and fails, naming the entry, when no commit has its subject or when several have it and no `commit` picks one, so a stale entry cannot silently mark nothing. It gives every run the changes its commit contains (`git merge-base --is-ancestor`). On the page of a stage each change is a dashed line before the first run that has it, the trend lines join runs of one flow only, and the changes are listed below the table. Without `git` the changes are listed and mark no run.
+No other field is read. `cargo xtask docs` finds every entry in the history of HEAD and fails, naming the entry, when no commit has its subject or when several have it and no `commit` picks one, so a stale entry cannot silently mark nothing. It gives every run the changes its commit contains (`git merge-base --is-ancestor`). On the page of a stage each change is a dashed line before the first run that has it, the trend lines join runs of one flow only, and the changes are listed below the table. The comparison with ORFS does the same per section, with the changes of the stages of that section; its timing and cost sections take the changes of every stage. Without `git` the changes are listed and mark no run.
 
 ## Runnable examples
 

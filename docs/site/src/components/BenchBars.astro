@@ -1,7 +1,8 @@
 ---
 // One metric per design as horizontal bars: plain HTML and CSS, no script, so it reads without
 // JavaScript and in both themes. A design that failed before this value shows its failed step and
-// code in place of a bar. Values that span more than two orders of magnitude take a log scale, and
+// code in place of a bar, a step the tool does not have shows "absent" with the reason as its
+// tooltip. A row with a `series` takes that categorical colour of both themes. Values that span more than two orders of magnitude take a log scale, and
 // the caption says so; negative values grow left of a zero line.
 import { type BarChart, compact } from "../lib/benchmarks.ts";
 
@@ -31,6 +32,7 @@ const title = `${chart.label}${chart.unit ? ` (${chart.unit})` : ""}`;
 <figure class="bench-bars">
   <figcaption>
     {title}
+    {chart.tag ? <span class="bench-bars-tag" title={chart.tagTitle}>{chart.tag}</span> : null}
     {log ? <span class="bench-bars-scale">log scale</span> : null}
   </figcaption>
   <ul>
@@ -43,13 +45,15 @@ const title = `${chart.label}${chart.unit ? ` (${chart.unit})` : ""}`;
               <span class="bench-bars-track">
                 <span
                   class:list={["bench-bars-bar", r.value < 0 ? "bench-bars-neg" : null]}
-                  style={`inset-inline-start:${bar(r.value).left.toFixed(2)}%;width:${bar(r.value).width.toFixed(2)}%`}
+                  style={`inset-inline-start:${bar(r.value).left.toFixed(2)}%;width:${bar(r.value).width.toFixed(2)}%${r.series === undefined ? "" : `;background:var(--bench-series-${r.series})`}`}
                 />
               </span>
               <span class="bench-bars-value">{compact(r.value)}</span>
             </>
           ) : r.failed ? (
             <span class="bench-bars-note"><span class="bench-bad">&#9670;</span> {r.failed}</span>
+          ) : r.absent ? (
+            <span class="bench-bars-note" title={r.absent}>absent</span>
           ) : (
             <span class="bench-bars-note">no value</span>
           )}

@@ -10,6 +10,8 @@ A metric with values in one run has no line to draw, so it is a bar per design o
 
 The corpus has one page per flow stage with one tab per kit in the data (`BenchStage.astro`, Starlight `Tabs` with a `syncKey`), the first ASAP7. Starlight hides the other panels on the server, so a `noscript` style shows all panels in order, each under its name, and drops the tab bar.
 
+The comparison of our flow with ORFS (`BenchCompare.astro`, the same tabs) has one section per part of the flow: one bar chart per row of the record with a bar for each flow (ours and ORFS in the first two categorical slots), the short like-for-like label of the row in the caption with the full note as its tooltip, and from two runs on a trend chart with one line per design and flow. A number that a flow has no step for is shown as absent and one that could not be read as failed with its reason, never as a zero bar; a trend line has a gap there. The cost section has the wall and CPU time of each stage of both flows. A row of the record without a short label fails the site build.
+
 The overview cards show the kits of a stage side by side with a hand-drawn SVG polyline per value in an Astro component (no script): one fixed shape, so a library adds nothing. Each point compares a run with the latest over the designs both have, because a sum over a changing design set would step without any change in the tool.
 
 How the pages use the library:

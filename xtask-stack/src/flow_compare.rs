@@ -40,7 +40,7 @@ use crate::pulp::results::{Machine, utc_stamp, write_new};
 use crate::ref_pnr::{FullJob, FullRun, RtlSources};
 
 /// The version of the record layout.
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 /// The folder of the records of a run that is not recorded.
 const SCRATCH_DIR: &str = "target/bench/flow-compare";
 /// The folder of the recorded records.

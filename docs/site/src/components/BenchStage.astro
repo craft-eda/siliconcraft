@@ -1,21 +1,20 @@
 ---
-// One flow stage of the corpus: one tab per kit in the data, the first ASAP7 (`stageTargets`), so a
-// new kit appears without a new page. The selection is shared between the pages (`syncKey`), and a
+// One flow stage of the corpus, or with `compare` the comparison of our flow with ORFS: one tab per
+// kit in the data, the first ASAP7 (`kitTargets`), so a new kit appears without a new page. The selection is shared between the pages (`syncKey`), and a
 // link with `#kit-<kit>` opens that kit. Without JavaScript the tab bar is gone and all panels
 // show in order, each under its name.
 import { Tabs, TabItem } from "@astrojs/starlight/components";
+import BenchCompare from "./BenchCompare.astro";
 import BenchTarget from "./BenchTarget.astro";
-import { type Stage, getStage, stageTargets } from "../lib/benchmarks.ts";
+import { COMPARE_TARGET, type Stage, getStage, kitTargets, stageTargets } from "../lib/benchmarks.ts";
 
-interface Props {
-  stage: Stage["id"];
-}
-const stage = getStage(Astro.props.stage);
-const entries = stageTargets(stage);
+type Props = { stage: Stage["id"]; compare?: undefined } | { compare: true; stage?: undefined };
+const stage = Astro.props.stage === undefined ? undefined : getStage(Astro.props.stage);
+const entries = stage ? stageTargets(stage) : kitTargets(COMPARE_TARGET);
 const tabs = entries.some((e) => e.kit !== "");
 ---
 
-{entries.length === 0 ? <p>No run of this stage is recorded yet.</p> : null}
+{entries.length === 0 ? <p>No run {stage ? "of this stage " : ""}is recorded yet.</p> : null}
 {
   tabs ? (
     <>
@@ -32,7 +31,7 @@ const tabs = entries.some((e) => e.kit !== "");
             <TabItem label={entry.label}>
               <div id={`kit-${entry.kit}`}>
                 <p class="bench-kit-name">{entry.label}</p>
-                <BenchTarget stage={stage} entry={entry} />
+                {stage ? <BenchTarget stage={stage} entry={entry} /> : <BenchCompare entry={entry} />}
               </div>
             </TabItem>
           ))}
@@ -53,6 +52,6 @@ const tabs = entries.some((e) => e.kit !== "");
       </script>
     </>
   ) : (
-    entries.map((entry) => <BenchTarget stage={stage} entry={entry} />)
+    entries.map((entry) => (stage ? <BenchTarget stage={stage} entry={entry} /> : <BenchCompare entry={entry} />))
   )
 }
