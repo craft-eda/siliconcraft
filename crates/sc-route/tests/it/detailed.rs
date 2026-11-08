@@ -91,10 +91,12 @@ fn options() -> DetailedOptions {
         via_cost: 4,
         short_cost: 64,
         spacing_cost: 16,
+        gap_cost: 16,
         outside_guide: 1,
         min_area_cost: 8,
         wrong_way: 2,
         line_ends: true,
+        gap_hops: true,
         iterations: 0,
         patience: 8,
         stall_fraction: 0.0,
@@ -594,6 +596,7 @@ fn cheap(iterations: u32) -> DetailedOptions {
     DetailedOptions {
         short_cost: 1,
         spacing_cost: 1,
+        gap_cost: 1,
         iterations,
         patience: 4,
         growth: [8.0; 4],
@@ -730,4 +733,55 @@ fn the_repair_is_the_same_at_any_thread_count() {
     assert_eq!(one.1, Vec::<u32>::new());
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
+}
+
+/// A net with pins on neighbouring rows of `m1`, pads 140 wide on tracks 200 apart and a spacing
+/// of 100: a via up at one row and a via down at the other, in one column, leave a gap of 60
+/// between the pads of one net, on `m1` and `m2`. The guide covers the die on all three layers, so
+/// every track is a choice.
+fn pins_on_neighbouring_rows(gap_cost: u32) -> (Tech, DetailedInput, DetailedResult) {
+    let mut n = net(1, vec![term(300, 500, 0), term(1500, 700, 0)]);
+    n.wires = vec![(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)];
+    let mut i = input(1, vec![n]);
+    for v in &mut i.vias {
+        v.pieces[0].rect = rect(-70, -70, 70, 70);
+        v.pieces[2].rect = rect(-70, -70, 70, 70);
+    }
+    let t = tech(|r| {
+        for l in [0, 2, 4] {
+            r[l].spacing.push(sc_db::library::Spacing {
+                min: 100,
+                rule: sc_db::library::SpacingRule::Plain,
+            });
+        }
+    });
+    let e = engine(t.clone(), Vec::new());
+    let o = DetailedOptions {
+        gap_cost,
+        ..options()
+    };
+    let r = pass(&i, &e, &o);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    (t, i, r)
+}
+
+#[test]
+fn without_a_price_the_pads_of_one_net_on_neighbouring_rows_leave_a_gap_under_the_spacing() {
+    let (t, i, r) = pins_on_neighbouring_rows(0);
+    let bad = rules_of(&t, &i, &r);
+    for layer in [0u16, 2] {
+        assert!(
+            bad.iter()
+                .any(|v| v.0 == Rule::MetalSpacing && v.1 == layer),
+            "layer {layer}: {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_price_on_the_gap_sends_the_vias_of_one_net_apart() {
+    let (t, i, r) = pins_on_neighbouring_rows(64);
+    assert_eq!(rules_of(&t, &i, &r), []);
+    // The way round costs vias and wire: the route is longer than the direct one of 1400.
+    assert!(length(&r.routes[0]) > 1400, "{:?}", r.routes[0]);
 }

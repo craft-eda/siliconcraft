@@ -51,9 +51,22 @@ pub trait SearchGraph {
     /// The cost of stopping at `v`, or `None` when the search may not stop there.
     fn stop(&self, v: u32) -> Option<u64>;
 
-    /// Calls `f(u, cost)` for each edge from `v`.
-    fn edges(&self, v: u32, f: impl FnMut(u32, u64));
+    /// How many ancestors of `v` `edges` reads, at most [`MAX_BACK`]. A graph with a price
+    /// that depends on how a node was reached (not on the node alone) reads them; the search
+    /// then prices the edges by the best path found to the node, and the heuristic stays a
+    /// lower bound.
+    #[inline]
+    fn lookback(&self, _v: u32) -> usize {
+        0
+    }
+
+    /// Calls `f(u, cost)` for each edge from `v`. `back` holds the parent of `v` on the best path
+    /// found to it, then that node's parent and so on, up to [`SearchGraph::lookback`] of them.
+    fn edges(&self, v: u32, back: &[u32], f: impl FnMut(u32, u64));
 }
+
+/// The most ancestors a search hands to [`SearchGraph::edges`].
+pub const MAX_BACK: usize = 6;
 
 /// The bucket queue: a ring of `ring` buckets over the keys `cur .. cur + ring`, and a heap
 /// for the keys beyond it.
@@ -212,6 +225,17 @@ impl SearchWork {
             if let Some(s) = graph.stop(e) {
                 self.queue.push(g + s, e | STOP);
             }
+            let mut back = [NONE; MAX_BACK];
+            let mut nback = 0;
+            let want = graph.lookback(e).min(MAX_BACK);
+            if want > 0 {
+                let mut q = self.parent[v];
+                while q != NONE && nback < want {
+                    back[nback] = q;
+                    nback += 1;
+                    q = self.parent[q as usize];
+                }
+            }
             let (gs, parents, seen, closed, queue) = (
                 &mut self.g,
                 &mut self.parent,
@@ -219,7 +243,7 @@ impl SearchWork {
                 &self.closed,
                 &mut self.queue,
             );
-            graph.edges(e, |u, c| {
+            graph.edges(e, &back[..nback], |u, c| {
                 let i = u as usize;
                 if closed[i] == epoch {
                     return;
@@ -273,7 +297,7 @@ mod tests {
         fn stop(&self, v: u32) -> Option<u64> {
             self.stops.iter().find(|x| x.0 == v).map(|x| x.1)
         }
-        fn edges(&self, v: u32, mut f: impl FnMut(u32, u64)) {
+        fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64)) {
             for &(u, c) in &self.adj[v as usize] {
                 f(u, c);
             }

@@ -114,6 +114,8 @@ pub struct DetailedOptions {
     pub short_cost: u32,
     /// The price of a wire step or via within spacing of another owner.
     pub spacing_cost: u32,
+    /// The price of a via whose pad faces metal of its own net across a gap under the spacing.
+    pub gap_cost: u32,
     /// The extra length factor of wire outside the guide.
     pub outside_guide: u32,
     /// The price of a segment that cannot meet the minimum area.
@@ -122,6 +124,8 @@ pub struct DetailedOptions {
     pub wrong_way: u32,
     /// Mark the line-end and corner regions of shapes as spacing conflicts.
     pub line_ends: bool,
+    /// Price the vias at the ends of a short run inside a path.
+    pub gap_hops: bool,
     /// The most iterations of the repair; 0 runs the first pass only.
     pub iterations: u32,
     /// The iterations without a better state before the repair stops.
@@ -298,6 +302,7 @@ fn kit_of<'a>(
     pairs: Vec<PairVia>,
     tech: &'a Tech,
     ends: bool,
+    hops: bool,
 ) -> Result<Kit<'a>, Diagnostic> {
     let mut layers = Vec::with_capacity(input.layers.len());
     let n = input.layers.len();
@@ -358,6 +363,7 @@ fn kit_of<'a>(
         pitch: if smallest == i64::MAX { 1 } else { smallest },
         tech,
         ends,
+        hops,
     })
 }
 
@@ -380,7 +386,13 @@ pub fn window_plan(
     options: &DetailedOptions,
 ) -> Result<Vec<PlannedWindow>, Diagnostic> {
     let pairs = choose_vias(input, &engine.tech)?;
-    let kit = kit_of(input, pairs, &engine.tech, options.line_ends)?;
+    let kit = kit_of(
+        input,
+        pairs,
+        &engine.tech,
+        options.line_ends,
+        options.gap_hops,
+    )?;
     let guides: Vec<NetGuide> = input.nets.iter().map(|n| prep::guide_of(&kit, n)).collect();
     let cost = prep::cost_grid(&kit, &guides, engine)?;
     let (mut windows, of) = prep::split_windows(
@@ -420,7 +432,7 @@ pub fn route(
         times: Vec::new(),
     };
     let pairs = choose_vias(input, tech)?;
-    let kit = kit_of(input, pairs, tech, options.line_ends)?;
+    let kit = kit_of(input, pairs, tech, options.line_ends, options.gap_hops)?;
     let ids: Vec<(usize, usize)> = (0..input.nets.len())
         .step_by(1 << 10)
         .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))

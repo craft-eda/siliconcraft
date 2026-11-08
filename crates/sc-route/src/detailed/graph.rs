@@ -92,6 +92,8 @@ pub(super) struct Kit<'a> {
     pub tech: &'a Tech,
     /// Mark the line-end and corner regions of shapes ([`end_regions`]).
     pub ends: bool,
+    /// Price the vias at the ends of a short run inside a path ([`Grid::h`]).
+    pub hops: bool,
 }
 
 impl Kit<'_> {
@@ -130,8 +132,19 @@ pub(super) struct Grid {
     pub base: u32,
     /// The first search state.
     pub base_state: u32,
-    /// The minimum-area states per node.
+    /// The states per node: the minimum-area states, then the hop state when there is one.
     pub k: u32,
+    /// The minimum-area states per node.
+    pub k_area: u32,
+    /// The state of a short run after a via (a run under `reach`), or `NONE`: two paths that
+    /// reach a node by such a run and by a longer one must not merge, because the vias at the
+    /// two ends of the short run may leave metal of the net under the spacing. The state after
+    /// it, `h + 1`, is the end of a via: a path that came by a run and a path that came by a via
+    /// leave the node with different prices.
+    pub h: u32,
+    /// The run after a via, in DBU, under which the pads at its two ends may be under the
+    /// spacing: the longest pad along the wires of the layer and the largest spacing around.
+    pub reach: i32,
     /// The length of wire one state stands for.
     pub q: i32,
     /// The length of wire the rule needs from a via centre.
@@ -170,6 +183,9 @@ pub(super) struct Marks {
     pub wire_space: Vec<u32>,
     pub via_short: Vec<u32>,
     pub via_space: Vec<u32>,
+    /// Sites whose pad would sit closer than the same-net spacing, without touching it, to metal
+    /// of the owner. Priced to that owner only (and to several, which cannot be told apart).
+    pub via_gap: Vec<u32>,
 }
 
 #[inline]
@@ -323,6 +339,32 @@ impl WindowGraph {
                 g.k = 1;
                 g.q = 1;
             }
+            g.k_area = g.k;
+            g.h = NONE;
+            let ext = |r: Rect| {
+                (if info.horizontal {
+                    r.width()
+                } else {
+                    r.height()
+                }) as i32
+            };
+            let mut reach = 0i32;
+            for p in [l.checked_sub(1), Some(l)]
+                .into_iter()
+                .flatten()
+                .filter_map(|q| kit.pairs.get(q))
+            {
+                reach = reach.max(ext(p.bottom)).max(ext(p.top));
+            }
+            let spacing = (l.saturating_sub(1)..(l + 2).min(n))
+                .map(|q| kit.tech.max_spacing(usize::from(kit.layers[q].lib)))
+                .max()
+                .unwrap_or(0);
+            if kit.hops && spacing > 0 && reach > 0 {
+                g.reach = reach + spacing;
+                g.h = g.k;
+                g.k += 2;
+            }
             base += g.nodes() as u64;
             state += g.nodes() as u64 * u64::from(g.k);
         }
@@ -379,6 +421,7 @@ impl WindowGraph {
                 wire_space: vec![EMPTY; nodes],
                 via_short: vec![EMPTY; nodes],
                 via_space: vec![EMPTY; nodes],
+                via_gap: vec![EMPTY; nodes],
             },
         }
     }
@@ -610,12 +653,34 @@ impl WindowGraph {
                 owner,
                 None,
             );
+            mark_gap_sites(
+                g,
+                info.horizontal,
+                rect,
+                p.bottom,
+                kit.tech,
+                lib,
+                &mut self.marks,
+                owner,
+                None,
+            );
         }
         // The pad of the via below, whose site is on the layer below.
         if l > 0 {
             let p = kit.pairs[l - 1];
             let g = &self.grids[l];
             mark_sites(
+                g,
+                info.horizontal,
+                rect,
+                p.top,
+                kit.tech,
+                lib,
+                &mut self.marks,
+                owner,
+                Some(&self.grids[l - 1]),
+            );
+            mark_gap_sites(
                 g,
                 info.horizontal,
                 rect,
@@ -889,6 +954,136 @@ fn mark_sites(
     }
 }
 
+/// How two shapes of one net on a layer face each other: the squared distance between them and
+/// the parallel run length (0 at a corner), or `None` when they overlap or abut and are one
+/// shape.
+pub(super) fn facing(a: Rect, b: Rect) -> Option<(i64, i64)> {
+    let ox = i64::from(a.hi.x.min(b.hi.x) - a.lo.x.max(b.lo.x));
+    let oy = i64::from(a.hi.y.min(b.hi.y) - a.lo.y.max(b.lo.y));
+    if ox >= 0 && oy >= 0 {
+        None
+    } else if ox >= 0 {
+        Some((oy * oy, ox))
+    } else if oy >= 0 {
+        Some((ox * ox, oy))
+    } else {
+        Some((ox * ox + oy * oy, 0))
+    }
+}
+
+/// The box between `a` and `b` where they face each other across a gap, or `None` at a corner or
+/// when they touch.
+pub(super) fn gap_strip(a: Rect, b: Rect) -> Option<Rect> {
+    let (ox, oy) = (
+        a.hi.x.min(b.hi.x) - a.lo.x.max(b.lo.x),
+        a.hi.y.min(b.hi.y) - a.lo.y.max(b.lo.y),
+    );
+    let r = |x0: i32, y0: i32, x1: i32, y1: i32| Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    };
+    if ox > 0 && oy < 0 {
+        Some(r(
+            a.lo.x.max(b.lo.x),
+            a.hi.y.min(b.hi.y),
+            a.hi.x.min(b.hi.x),
+            a.lo.y.max(b.lo.y),
+        ))
+    } else if oy > 0 && ox < 0 {
+        Some(r(
+            a.hi.x.min(b.hi.x),
+            a.lo.y.max(b.lo.y),
+            a.lo.x.max(b.lo.x),
+            a.hi.y.min(b.hi.y),
+        ))
+    } else {
+        None
+    }
+}
+
+/// True when shapes `a` and `b` of one net on layer `lib` are apart and closer than the spacing
+/// the layer asks of one owner at their widths and parallel run length.
+pub(super) fn gap_violates(tech: &Tech, lib: usize, a: Rect, b: Rect) -> bool {
+    let Some((d2, prl)) = facing(a, b) else {
+        return false;
+    };
+    let wa = a.width().min(a.height());
+    let wb = b.width().min(b.height());
+    let need = tech.spacing(lib, wa, wb, prl, false);
+    d2 < need * need
+}
+
+/// Marks as gap the via sites whose pad `pad` (about the site) faces `rect` of `owner` across a
+/// gap under the same-owner spacing of the layer: metal of one net that is closer than the
+/// spacing and does not touch is a spacing violation of its own polygon, so the search prices it
+/// as it prices another owner's metal. A pad that overlaps or abuts `rect` is one shape with it
+/// and is legal. The price is the conflict cost of Dr. CU (G. Chen et al., IEEE TCAD 2020,
+/// section IV-A) applied to the net's own shapes, which its spacing rule skips and the checks
+/// count.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one rule over a layer and its neighbour"
+)]
+fn mark_gap_sites(
+    g: &Grid,
+    horizontal: bool,
+    rect: Rect,
+    pad: Rect,
+    tech: &Tech,
+    lib: usize,
+    marks: &mut Marks,
+    owner: u32,
+    below: Option<&Grid>,
+) {
+    let reach = tech.max_spacing(lib);
+    if reach <= 0 {
+        return;
+    }
+    let (x0, x1) = (rect.lo.x - reach - pad.hi.x, rect.hi.x + reach - pad.lo.x);
+    let (y0, y1) = (rect.lo.y - reach - pad.hi.y, rect.hi.y + reach - pad.lo.y);
+    let (a0, a1, b0, b1) = if horizontal {
+        (y0, y1, x0, x1)
+    } else {
+        (x0, x1, y0, y1)
+    };
+    let i0 = g.lines.partition_point(|&t| t <= a0);
+    let i1 = g.lines.partition_point(|&t| t < a1);
+    let c0 = g.coords.partition_point(|&v| v <= b0);
+    let c1 = g.coords.partition_point(|&v| v < b1);
+    let nc = g.coords.len();
+    for i in i0..i1 {
+        for c in c0..c1 {
+            let (x, y) = if horizontal {
+                (g.coords[c], g.lines[i])
+            } else {
+                (g.lines[i], g.coords[c])
+            };
+            let at = Rect {
+                lo: Point {
+                    x: x + pad.lo.x,
+                    y: y + pad.lo.y,
+                },
+                hi: Point {
+                    x: x + pad.hi.x,
+                    y: y + pad.hi.y,
+                },
+            };
+            if !gap_violates(tech, lib, at, rect) {
+                continue;
+            }
+            let site = match below {
+                None => Some(g.base as usize + i * nc + c),
+                Some(d) => {
+                    let (dl, dc) = (g.dn_line[c], g.dn_coord[i]);
+                    (dl != NONE && dc != NONE).then(|| d.node(dl, dc) as usize)
+                }
+            };
+            let Some(site) = site else { continue };
+            add(&mut marks.via_gap[site], owner);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_core::geom::{Point, Rect};
@@ -977,6 +1172,7 @@ mod tests {
                 pitch: 200,
                 tech: &t,
                 ends,
+                hops: true,
             };
             let uses: Vec<LayerUse> = (0..2)
                 .map(|_| LayerUse {
@@ -1003,5 +1199,80 @@ mod tests {
         assert_eq!(marked(true), (5, EMPTY, 5));
         assert_eq!(marked(false).0, EMPTY);
         assert_eq!(marked(false).2, EMPTY);
+    }
+
+    #[test]
+    fn a_via_site_facing_a_pad_of_its_own_net_across_a_gap_under_the_spacing_is_marked() {
+        // Plain spacing 100 on `m1` and `m2`; pads 140 wide on tracks 200 apart.
+        let l = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        for r in [0, 2] {
+            rules[r].spacing.push(Spacing {
+                min: 100,
+                rule: SpacingRule::Plain,
+            });
+        }
+        let t = Tech::new(&layers, &rules, 1000, 1).0;
+        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
+        let info = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: tracks.clone(),
+            need: 0,
+            along_pitch: 200,
+        };
+        let xs: Vec<i32> = vec![0, 2000];
+        let pad = rect(-70, -70, 70, 70);
+        let kit = Kit {
+            layers: vec![info(0, true), info(2, false)],
+            pairs: vec![PairVia {
+                via: 0,
+                cut_lib: 1,
+                bottom: pad,
+                cut: rect(-30, -30, 30, 30),
+                top: pad,
+            }],
+            xs: &xs,
+            ys: &xs,
+            pitch: 200,
+            tech: &t,
+            ends: false,
+            hops: false,
+        };
+        let uses: Vec<LayerUse> = (0..2)
+            .map(|_| LayerUse {
+                used: vec![true],
+                forced: Vec::new(),
+            })
+            .collect();
+        let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+        // The pad of a via of net 5 at (700, 500).
+        g.mark_metal(&kit, 0, rect(630, 430, 770, 570), 5);
+        let gr = &g.grids[0];
+        let gap = |x: i32, y: i32| {
+            let i = gr.lines.binary_search(&y).unwrap() as u32;
+            let c = gr.coords.binary_search(&x).unwrap() as u32;
+            g.marks.via_gap[gr.node(i, c) as usize]
+        };
+        // One track up: a gap of 60. Two tracks up: 260. On top of it: one shape.
+        assert_eq!(gap(700, 700), 5);
+        assert_eq!(gap(700, 900), EMPTY);
+        assert_eq!(gap(700, 500), EMPTY);
     }
 }

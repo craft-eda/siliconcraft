@@ -1609,6 +1609,7 @@ mod tests {
             pitch: 200,
             tech: &tech,
             ends: false,
+            hops: true,
         };
         f(&kit)
     }
@@ -1773,10 +1774,12 @@ mod tests {
             via_cost: 1,
             short_cost: 1,
             spacing_cost: 1,
+            gap_cost: 1,
             outside_guide: 0,
             min_area_cost: 0,
             wrong_way: 0,
             line_ends: true,
+            gap_hops: false,
             iterations: 7,
             patience: 1,
             stall_fraction: 0.0,

@@ -375,7 +375,7 @@ impl SearchGraph for BoxGraph<'_> {
     }
 
     #[inline]
-    fn edges(&self, v: u32, mut f: impl FnMut(u32, u64)) {
+    fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64)) {
         let e = v as usize;
         let (x, y, l) = self.cell_of(e);
         let (bw, _, cells) = self.size;

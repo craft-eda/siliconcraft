@@ -129,6 +129,13 @@ sc_api::knobs! {
         /// The price of a wire step or via within spacing of another owner. Proposed: our own
         /// value.
         spacing_cost: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
+        /// The price of a via whose pad would lie closer to metal of its own net than the
+        /// spacing of the layer asks of one owner without joining it (the vias at the two ends
+        /// of a short run, and a pad beside the net's earlier shapes), per layer in violation.
+        /// A rule check counts such a gap as a spacing violation although the shapes share a
+        /// net. The price is the conflict cost of Dr. CU (section IV-A) applied to the net's own
+        /// shapes. Proposed: our own value.
+        gap_cost: i64 = 128, range(0, 100_000), proposed, experimental, semantic;
         /// The extra cost of wire outside the guide, as a factor of its length (Dr. CU, section
         /// IV-A, "out-of-guide penalty"). Proposed: our own value.
         outside_guide: i64 = 1, range(0, 1000), proposed, experimental, semantic;
@@ -142,6 +149,10 @@ sc_api::knobs! {
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
         /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.
         line_ends: bool = true, any, proposed, experimental, semantic;
+        /// Also price the vias at the two ends of a short run inside one path (`gap_cost`), not
+        /// only a via beside the earlier shapes of its net. It keeps three search states on a
+        /// node where a layer has one and costs search time. Proposed: our own choice.
+        gap_hops: bool = false, any, proposed, experimental, semantic;
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
         /// Proposed: our own value.
         iterations: i64 = 16, range(0, 10_000), proposed, experimental, semantic;
