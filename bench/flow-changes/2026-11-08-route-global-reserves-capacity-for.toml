@@ -1,4 +1,4 @@
 subject = "feat(route): global routing reserves free tracks for pins and local wiring"
 date = "2026-11-08"
-text = "route.global plans with a share of the free tracks of each GCell that falls with the pins and wire of the nets in it; the sky130 kit sets 1 to 0.7 (route_reserve), so guides, wire length, vias and the first detailed pass change."
+text = "route.global plans with a uniform 0.9 share of the free tracks of each GCell (the published default of route.estimate.reserve_max), so guides, wire length, vias and the first detailed pass change."
 stages = ["routing"]

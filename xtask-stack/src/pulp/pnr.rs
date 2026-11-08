@@ -3501,11 +3501,8 @@ mod tests {
         let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
             .unwrap()
             .unwrap();
-        let mut want = grid();
-        want.reserve = g.reserve.clone();
-        assert_eq!(g, want);
-        let r = g.reserve.as_ref().unwrap();
-        assert_eq!((r.max, r.min), (Some(1.0), Some(0.7)));
+        // The kit takes the published reserve of the tool: no entry, the knobs keep their defaults.
+        assert_eq!(g, grid());
         let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
             .unwrap()
             .unwrap();
