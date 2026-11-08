@@ -87,6 +87,15 @@ pub(crate) enum PathPoints {
     Skip,
 }
 
+/// Whether the clock times of a timer (`Timer::ct`) are those of its current clock network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClockTimesState {
+    /// Set by the clock pre-pass.
+    Current,
+    /// After an edit of a net of a propagated clock, or before the first pre-pass.
+    OutOfDate,
+}
+
 /// A timer for one design and one set of constraints.
 pub struct Timer {
     pub(crate) src: Box<dyn TimingSource>,
@@ -181,6 +190,10 @@ pub struct Timer {
     /// The error of the last sync, when it failed; the readers return it until a sync works.
     pub(crate) failed: Option<Diagnostic>,
     pub(crate) stale: bool,
+    /// Whether the clock times (`ct`) are those of the current clock network: `Current` after
+    /// the clock pre-pass, `OutOfDate` after an edit of a net of a propagated clock.
+    /// Independent of `stale`, which also covers the data arrivals.
+    pub(crate) clock_times: ClockTimesState,
     pub(crate) notes: Vec<Diagnostic>,
     pub(crate) path_notes: Vec<Diagnostic>,
     pub(crate) walked: std::sync::atomic::AtomicU64,
@@ -860,6 +873,7 @@ impl Timer {
             build_notes: diags.clone(),
             failed: None,
             stale: true,
+            clock_times: ClockTimesState::OutOfDate,
             notes: Vec::new(),
             path_notes: Vec::new(),
             walked: std::sync::atomic::AtomicU64::new(0),
@@ -910,14 +924,23 @@ impl Timer {
         clippy::too_many_lines,
         reason = "the passes, then one note per finding"
     )]
+    /// The clock pre-pass: the latency and slew of the propagated clocks at every pin of the
+    /// clock network, from the current graph. The one place that computes them.
+    pub(crate) fn clock_pre_pass(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        self.ct = crate::prop::clock::ClockTimes::default();
+        self.clock_times = ClockTimesState::OutOfDate;
+        self.ct = crate::prop::clock::pre_pass(&self.env(), &self.modes, self.grain, job)?;
+        self.clock_times = ClockTimesState::Current;
+        Ok(())
+    }
+
     pub(crate) fn update_values(&mut self, job: &Job) -> Result<(), Diagnostic> {
         // Stale until the end: an error on the way leaves the arrays empty.
         self.stale = true;
         self.full_runs += 1;
         let mut vals = std::mem::take(&mut self.vals);
         // The clock pre-pass: the propagated clocks, before any data arrival reads them.
-        self.ct = crate::prop::clock::ClockTimes::default();
-        self.ct = crate::prop::clock::pre_pass(&self.env(), &self.modes, self.grain, job)?;
+        self.clock_pre_pass(job)?;
         // The time borrowing iteration of latches: a forward pass per round, from the first departures (`initial`).
         self.seeds = initial(
             &self.check_env_of(&TagTable::new(), &vals),

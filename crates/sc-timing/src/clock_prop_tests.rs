@@ -1084,6 +1084,165 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
     );
 }
 
+/// [`libs`](crate::timer::tests::libs) with `INV2`, an `INV` with four times the input
+/// capacitance, for a resize on the clock network.
+fn libs_inv2() -> sc_db::LibSet {
+    crate::timer::tests::libs_edit(|l| {
+        let k = l.masters.iter().position(|m| m.name == "INV").unwrap();
+        let mut m = l.masters[k].clone();
+        m.name = "INV2".to_owned();
+        for p in &mut m.pins {
+            p.cap_ff *= 4.0;
+            p.rise_cap_ff = p.rise_cap_ff.map(|c| c * 4.0);
+            p.fall_cap_ff = p.fall_cap_ff.map(|c| c * 4.0);
+        }
+        let at = l.masters.partition_point(|x| x.name.as_str() < "INV2");
+        l.masters.insert(at, m);
+    })
+}
+
+/// The latency and slew of `v`, as bits, so that NaN compares equal to NaN.
+fn times_bits(v: &[Option<crate::skew::PinClockTimes>]) -> Vec<u64> {
+    v.iter()
+        .flatten()
+        .flat_map(|p| {
+            p.latency
+                .iter()
+                .chain(&p.slew)
+                .flatten()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The pins of the clock network that `edit` changes.
+const ALONE_PINS: [&str; 3] = ["u_i2/Y", "u_ff2/CK", "u_ff1/CK"];
+
+/// After `edit` of the clock network the clock alone is brought up to date: the times at the
+/// pins of the network changed, equal those of a fresh full update bit for bit, and no full
+/// update runs; a second read while the data are still stale runs nothing; a read of a value
+/// then runs the full update.
+fn clock_alone_after(edit: impl FnOnce(&mut sc_db::Db)) {
+    use sc_core::geom::{Orient, Point, Rect};
+    let libs = libs_inv2();
+    let mut db = crate::timer::tests::design_db_in(libs, INSTS, PORTS);
+    let mut x = db.begin();
+    for k in 0..PORTS.len() {
+        let pin = x
+            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .unwrap();
+        x.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        )
+        .unwrap();
+        let at = Point {
+            x: 0,
+            y: 3_000 * i32::try_from(k).unwrap(),
+        };
+        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+            .unwrap();
+    }
+    let _ = x.commit("ports");
+    let k = crate::knobs::TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..crate::knobs::TimingKnobs::default()
+    };
+    let mut cons = db.begin();
+    cons.add_constraints(
+        "t.sdc",
+        crate::timer::tests::parse(&format!(
+            "{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"
+        ))
+        .cmds,
+    )
+    .unwrap();
+    let _ = cons.commit("sdc");
+    let job = sc_kernel::Job::new(None);
+    let (mut t, _) =
+        Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
+    t.update(&job).unwrap();
+    let pins: Vec<crate::VertexId> = ALONE_PINS.iter().map(|p| at(&mut t, p)).collect();
+    let before = t.clock_pin_times(&pins, &job).unwrap();
+    edit(&mut db);
+    t.sync_db(&db, &job).unwrap();
+    let (runs, passes) = (t.full_runs, t.incr_stats().clock_passes);
+    let alone = t.clock_pin_times_alone(&pins, &job).unwrap();
+    assert_eq!(t.full_runs, runs, "a full update ran");
+    assert_eq!(t.incr_stats().clock_passes, passes + 1);
+    assert_eq!(alone.iter().filter(|x| x.is_some()).count(), 3);
+    for (a, b) in alone.iter().zip(&before) {
+        assert_ne!(
+            times_bits(&[*a]),
+            times_bits(&[*b]),
+            "the edit changes every pin"
+        );
+    }
+    let (mut f, _) =
+        Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
+    let fpins: Vec<crate::VertexId> = ALONE_PINS.iter().map(|p| at(&mut f, p)).collect();
+    let full = f.clock_pin_times(&fpins, &job).unwrap();
+    assert_eq!(times_bits(&alone), times_bits(&full));
+    // Again while the data are stale: the clock times are current, nothing runs.
+    let again = t.clock_pin_times_alone(&pins, &job).unwrap();
+    assert_eq!(t.incr_stats().clock_passes, passes + 1);
+    assert_eq!(times_bits(&again), times_bits(&full));
+    // The data path is still to be updated: a slack query runs the full update.
+    let v = at(&mut t, "u_ff2/D");
+    let fv = at(&mut f, "u_ff2/D");
+    assert_eq!(
+        t.slack(v, SC, El::Late).unwrap(),
+        f.slack(fv, SC, El::Late).unwrap()
+    );
+    assert_eq!(t.full_runs, runs + 1);
+}
+
+/// The instance of `name`.
+fn inst_named(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+        .unwrap()
+}
+
+#[test]
+fn the_clock_alone_gives_the_times_of_a_full_update_after_a_move() {
+    clock_alone_after(|db| {
+        let i2 = inst_named(db, "u_i2");
+        let mut x = db.begin();
+        x.place(
+            i2,
+            sc_core::geom::Point { x: 200_000, y: 0 },
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = x.commit("move");
+    });
+}
+
+#[test]
+fn the_clock_alone_gives_the_times_of_a_full_update_after_a_resize() {
+    clock_alone_after(|db| {
+        let i2 = inst_named(db, "u_i2");
+        let inv2 = db
+            .snapshot()
+            .design
+            .libs
+            .as_ref()
+            .unwrap()
+            .cell("INV2")
+            .unwrap();
+        let mut x = db.begin();
+        x.set_master(i2, sc_db::MasterRef::LibCell(inv2)).unwrap();
+        let _ = x.commit("resize");
+    });
+}
+
 /// The latencies as bits, so that NaN compares equal to NaN and `-0.0` differs from `0.0`.
 fn latency_bits(s: &[crate::skew::SinkLatency]) -> Vec<(u32, u32, Vec<u64>)> {
     s.iter()

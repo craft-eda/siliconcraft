@@ -108,8 +108,7 @@ impl ClockNetworkTimer {
     /// `KRN0002` or `KRN0003` from the job.
     pub fn latency(&mut self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
         let t = &mut self.t;
-        t.ct = crate::prop::clock::ClockTimes::default();
-        t.ct = crate::prop::clock::pre_pass(&t.env(), &t.modes, t.grain, job)?;
+        t.clock_pre_pass(job)?;
         t.sink_latencies(job)
     }
 
@@ -468,6 +467,38 @@ impl Timer {
         job: &Job,
     ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
         self.forward_ready(job)?;
+        self.pin_times_now(pins, job)
+    }
+
+    /// [`Timer::clock_pin_times`] with the clock network brought up to date alone: when an edit
+    /// of the clock network made the clock times out of date, the clock pre-pass runs (the first
+    /// step of a full update, which reads only the clock network) and the data arrivals stay
+    /// stale for the next query that needs them; when the clock times are current (after a
+    /// pre-pass or a full update, with no clock edit since) nothing runs. The
+    /// values are those of `clock_pin_times` bit for bit. For a caller that edits the clock
+    /// network and reads only its times between the edits (`cts.refine`).
+    ///
+    /// # Errors
+    /// The error of the last sync when it failed; `KRN0002` or `KRN0003` from the job.
+    pub fn clock_pin_times_alone(
+        &mut self,
+        pins: &[VertexId],
+        job: &Job,
+    ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
+        self.usable()?;
+        if self.clock_times != crate::timer::ClockTimesState::Current {
+            self.clock_pre_pass(job)?;
+            self.stats.clock_passes += 1;
+        }
+        self.pin_times_now(pins, job)
+    }
+
+    /// The propagated clock at each pin of `pins` from the clock times as they are.
+    fn pin_times_now(
+        &self,
+        pins: &[VertexId],
+        job: &Job,
+    ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
         job.charge(pins.len() as u64)?;
         let cv = self.clocks();
         try_map(pins, |_, &v| {

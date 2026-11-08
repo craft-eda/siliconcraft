@@ -156,8 +156,12 @@ pub struct IncrStats {
     /// changed, or their IDs left the order a full update gives them.
     pub tag_changes: u64,
     /// Syncs that changed a net of the network of a propagated clock and so made the values
-    /// stale: the next read runs a full update, the clock pre-pass included.
+    /// stale: a read of a value then runs a full update, a read of the clock alone
+    /// (`Timer::clock_pin_times_alone`) the clock pre-pass.
     pub clock_updates: u64,
+    /// Clock pre-passes run alone by `Timer::clock_pin_times_alone`, the data arrivals left
+    /// stale.
+    pub clock_passes: u64,
     /// Vertices the forward propagation computed.
     pub forward: u64,
     /// Endpoints whose check was computed.
@@ -1231,11 +1235,15 @@ impl Timer {
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // clock arrival whatever the net: nothing on it changes. A net of the network of a
-            // propagated clock changes the clock arrivals behind it: the values are stale and
-            // the next read runs a full update, the clock pre-pass included.
-            if driver != NONE && self.clk.is_propagated(VertexId(driver)) && !self.stale {
-                self.stale = true;
-                self.stats.clock_updates += 1;
+            // propagated clock changes the clock arrivals behind it: the clock times are out of
+            // date and the values stale, so the next read of a value runs a full update and the
+            // next read of the clock alone runs the clock pre-pass.
+            if driver != NONE && self.clk.is_propagated(VertexId(driver)) {
+                self.clock_times = crate::timer::ClockTimesState::OutOfDate;
+                if !self.stale {
+                    self.stale = true;
+                    self.stats.clock_updates += 1;
+                }
             }
             if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
                 continue;

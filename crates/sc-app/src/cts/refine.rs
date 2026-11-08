@@ -3,12 +3,13 @@
 //! One timer and one parasitics estimator serve the whole command. Each pass reads the clock
 //! tree record of the committed design, builds the trees of `sc_cts::refine` (one per clock
 //! root, the trees below clock gates hung under their gate), asks the timer for the latency
-//! and slew at the input pin of every node (`Timer::clock_pin_times`), lets `sc-cts` propose
-//! the moves, commits them in one transaction with the legalisation of the cells they touch,
-//! syncs the timer and keeps the pass or undoes it. The `ctree` hook of the record follows
-//! every commit. A resize or a move on the clock network makes the timer's values stale (one
-//! full update of the values at the next read); a repeater is a topology edit of the clock
-//! network, which builds the timer again (`IncrStats::rebuilds_clock_network`).
+//! and slew at the input pin of every node (`Timer::clock_pin_times_alone`), lets `sc-cts`
+//! propose the moves, commits them in one transaction with the legalisation of the cells they
+//! touch, syncs the timer and keeps the pass or undoes it. The `ctree` hook of the record follows
+//! every commit. A resize or a move on the clock network makes the timer's values stale; the
+//! read runs the clock pre-pass alone, not a full update, since the command reads nothing of the
+//! data path. A repeater is a topology edit of the clock network, which builds the timer again
+//! (`IncrStats::rebuilds_clock_network`).
 #![allow(
     clippy::many_single_char_names,
     reason = "short names of tree nodes, cells and passes in loops"
@@ -394,9 +395,9 @@ pub struct RefineOut {
     pub timer_rebuilds: u64,
     /// Of those, for a change of the clock network.
     pub timer_rebuilds_clock_network: u64,
-    /// Syncs that made the values stale for an edit of the clock network (a full update of
-    /// the values each).
-    pub timer_clock_updates: u64,
+    /// Clock pre-passes run to read the clock times after an edit of the clock network; the
+    /// data arrivals are not updated.
+    pub timer_clock_passes: u64,
 }
 
 /// The state of the command between passes.
@@ -432,13 +433,22 @@ fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
     let forests = forests(&snap.design, rec, &r.timer, &place, &mut r.table)?;
     let mut meas = Vec::with_capacity(forests.len());
     let mut fig = Fig::default();
+    // One read for the pins of every tree: the clock times are brought up to date once.
+    let all: Vec<VertexId> = forests
+        .iter()
+        .flat_map(|f| f.verts.iter().map(|v| v.unwrap_or(VertexId(u32::MAX))))
+        .collect();
+    let mut all_times = r
+        .timer
+        .clock_pin_times_alone(&all, &ctx.env.job)?
+        .into_iter();
     for f in &forests {
         let verts: Vec<VertexId> = f
             .verts
             .iter()
             .map(|v| v.unwrap_or(VertexId(u32::MAX)))
             .collect();
-        let times = r.timer.clock_pin_times(&verts, &ctx.env.job)?;
+        let times: Vec<_> = all_times.by_ref().take(verts.len()).collect();
         let mut m = Meas {
             arr: vec![[f64::NAN; 2]; verts.len()],
             slew: vec![[f64::NAN; 2]; verts.len()],
@@ -1024,7 +1034,7 @@ impl Command<Ctx> for RefineCmd {
         let is: IncrStats = r.timer.incr_stats();
         out.timer_rebuilds = is.rebuilds;
         out.timer_rebuilds_clock_network = is.rebuilds_clock_network;
-        out.timer_clock_updates = is.clock_updates;
+        out.timer_clock_passes = is.clock_passes;
         ctx.env.emit(Diagnostic::new(
             REFINED,
             format!(
