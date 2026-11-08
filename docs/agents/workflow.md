@@ -35,10 +35,17 @@ Before a task is dispatched, its write-up says:
 
 ## Pipeline
 
-- Keep three or more independent issues in flight. When one finishes, start the next at once, choosing issues that avoid the files busy branches touch.
+- Keep independent issues in flight, as many as the box has room for (see Cost). When one finishes, start the next at once, choosing issues that avoid the files busy branches touch.
 - An agent that has been quiet for 30 to 45 minutes may be done without a report. Look at its worktree (`git log`, `git status`, running processes) and at its logs. If the branch is committed, run the checks on it and merge it. Agents write a fallback report file in the scratchpad.
 - A follow-up task goes to a fresh agent with a pointer to the notes of the last one, not to an agent that has used about 300k tokens.
-- Progress notices ("waiting on background work") get a one-line answer. Act on real reports only.
+- Progress notices ("waiting on background work") get a one-line answer or none. Act on real reports only.
+
+## Cost
+
+- Model by job: the lead and planning, design and review agents run on the strongest model; implementation, integration and measurement agents on the middle one; search, lookup, issue filing and mechanical edits on the cheapest. A change is not given the strongest model only because it is large.
+- One job per agent: implementation (code, tests, one review, gate) and long measurements (benchmark sweeps, multi-design runs) go to separate agents. A measurement agent runs the commands and reports the numbers.
+- An agent does not keep a large context alive through hours of runs. When a job needs a long run before it can go on, it hands back with its notes and a fresh agent continues from them.
+- The number of agents in flight is a property of the box: its cores, memory, disk and load average. Start an agent when the box has room for it, not to fill a count.
 
 ## Two loops
 
