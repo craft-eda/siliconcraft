@@ -12,10 +12,10 @@
 //! 1. The windows are the squares of side `repair_window` `GCell`s of a grid shifted by
 //!    `k - 1` steps of about half a side, so a violation at a window edge lies inside a window of
 //!    a later iteration. A window holds the violations whose centre lies in it. A violation seen
-//!    in `stuck` iterations in a row lifts its window one level, at most two: a window above
-//!    level 0 grows by half a side on every side, and it rips more nets: level 0 the nets that
-//!    own a violation of the window, level 1 also the nets with metal next to a violation,
-//!    level 2 every net with metal in the window.
+//!    in `stuck` iterations in a row lifts its window to level 1: it grows by half a side on
+//!    every side and rips also the nets with metal next to a violation, not only those that own
+//!    one. Ripping every net of a window (`TritonRoute`'s mode for its first iterations) gave no
+//!    window a better try on `ibex.minimal` ASAP7 at many times the work, so it is not a level.
 //! 2. The windows are coloured as those of the first pass (two windows closer than the reach of
 //!    a read and a write share no colour), greedily in key order. Per colour: the plans in
 //!    parallel (what each ripped net loses inside the window and where its kept metal meets
@@ -85,7 +85,7 @@ use crate::negotiate::stalled;
 /// The most price of one step or via site, in cost units: sums stay far below `u64::MAX`.
 const PRICE_CAP: f64 = (1u64 << 26) as f64;
 /// The most levels of a stuck window.
-const MAX_LEVEL: u32 = 2;
+const MAX_LEVEL: u32 = 1;
 
 /// The groups of rule kinds, each with its own price schedule.
 pub const GROUPS: [&str; 4] = ["short", "spacing", "end", "shape"];
@@ -1021,9 +1021,8 @@ fn route_plans(
     (best.1, searches, kept)
 }
 
-/// The nets a window rips up: those that own one of its violations, and at level 1 and more
-/// those with metal next to one, at level 2 and more every net with metal in it. By net index,
-/// sorted.
+/// The nets a window rips up: those that own one of its violations, and at level 1 also those
+/// with metal next to one. By net index, sorted.
 fn ripped_of(
     kit: &Kit<'_>,
     engine: &Engine,
@@ -1060,13 +1059,6 @@ fn ripped_of(
                 for (p, _, _) in engine.maxrects(metal(info), q) {
                     add(engine.polys[p as usize].owner, &mut nets);
                 }
-            }
-        }
-    }
-    if w.level >= 2 {
-        for info in &kit.layers {
-            for (p, _, _) in engine.maxrects(metal(info), w.rect) {
-                add(engine.polys[p as usize].owner, &mut nets);
             }
         }
     }

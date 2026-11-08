@@ -160,8 +160,8 @@ sc_api::knobs! {
         /// as more markers while it has any, and keeps the best try or its old metal when no try
         /// has fewer violations inside it. Proposed: our own value.
         inner: i64 = 2, range(1, 1000), proposed, experimental, semantic;
-        /// The iterations a violation stays before its window grows by half a side and rips
-        /// more nets. Proposed: our own value.
+        /// The iterations a violation stays before its window grows by half a side and rips the
+        /// nets next to the violation too. Proposed: our own value.
         stuck: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
         /// The start price of a short over its place, in pitches. Proposed: our own value.
         marker_short: i64 = 32, range(0, 100_000), proposed, experimental, semantic;
