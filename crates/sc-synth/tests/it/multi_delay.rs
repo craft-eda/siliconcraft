@@ -79,7 +79,7 @@ struct Arcs {
 }
 
 impl MatchDelay for Arcs {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "arcs"
     }
 
@@ -253,7 +253,7 @@ fn a_group_whose_partner_misses_is_taken_for_the_root_that_meets() {
     let c = timed_with(&ir, m, &lib(), &model, vec![(s, 700_000), (co, 500_000)]);
     let fa: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "fa_1").collect();
     assert_eq!(fa.len(), 1, "{:?}", names(&c));
-    assert!(fa[0].partners.is_empty());
+    assert_eq!(fa[0].partners, []);
     assert_eq!(arrivals(&c)[0], 100_000);
     assert!(arrivals(&c)[1] <= 500_000);
 }

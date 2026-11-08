@@ -552,14 +552,12 @@ command = "synth.map"
             multi_output: map.multi_output == "on",
         };
         let mut opts = opts;
-        if opts.multi_output {
-            if map.scope != "all" {
-                opts.multi_output = false;
-                ctx.env.emit(Diagnostic::new(
-                    SYN0423,
-                    "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only",
-                ));
-            }
+        if opts.multi_output && map.scope != "all" {
+            opts.multi_output = false;
+            ctx.env.emit(Diagnostic::new(
+                SYN0423,
+                "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only",
+            ));
         }
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));

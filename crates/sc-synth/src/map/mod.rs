@@ -203,55 +203,10 @@ pub fn map_design_timed(
     let work_ref = &work;
     let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
     let found: Vec<(BModuleId, Cover, multi::PairStats)> = try_map(&items, |_, &(m, map)| {
-        let mut stats = multi::PairStats::default();
         let demands = netlist::demands(work_ref, m, map, libs)?;
-        let cover = match delay {
-            None => {
-                let (cover, found) = area_cover(work_ref, m, *opts, lib, &demands)?;
-                stats = found;
-                cover
-            }
-            Some(run) => {
-                let none = ModuleTimes::default();
-                let bounds = run.of(m).unwrap_or(&none);
-                let caps =
-                    netlist::demand_caps(work_ref, m, map, libs, bounds, run.model.c_ref_ff());
-                let cuts = enumerate_timed_slots(
-                    work_ref,
-                    m,
-                    &work_ref.nodes_of(m),
-                    opts.cut_size,
-                    opts.priority_cuts,
-                    lib,
-                    &CutTimes {
-                        model: run.model,
-                        wire: run.wire,
-                        times: bounds,
-                        demands: &demands,
-                        sink_caps: Some(&caps),
-                        rank: run.rank,
-                    },
-                    opts.multi_output,
-                );
-                let groups = if opts.multi_output {
-                    let (groups, found) = multi::find(work_ref, &cuts, lib);
-                    stats = found;
-                    groups
-                } else {
-                    Vec::new()
-                };
-                let timed = Timed {
-                    model: run.model,
-                    wire: run.wire,
-                    times: bounds,
-                    sink_caps: Some(&caps),
-                    relax: run.relax,
-                };
-                let cover =
-                    cover_timed_groups(work_ref, m, &cuts, lib, 2, &demands, &timed, &groups)?;
-                count_taken(&mut stats, &cover, lib);
-                cover
-            }
+        let (cover, stats) = match delay {
+            None => area_cover(work_ref, m, *opts, lib, &demands)?,
+            Some(run) => delay_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?,
         };
         if let Ok(mut d) = done.lock() {
             *d += 1;
@@ -298,6 +253,59 @@ pub fn map_design_timed(
         timing,
         pairs,
     })
+}
+
+/// The delay cover of module `m` for `demands`, and with `opts.multi_output` the pairs found and
+/// the groups the cover took.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the module with its sequential map, the libraries, the options and the delay run"
+)]
+fn delay_cover(
+    ir: &BitIr,
+    m: BModuleId,
+    map: &SeqMap,
+    libs: &LibSet,
+    opts: MapOpts,
+    lib: &MatchLib,
+    run: &DelayRun<'_>,
+    demands: &[sc_bit::Lit],
+) -> Result<(Cover, multi::PairStats), Diagnostic> {
+    let none = ModuleTimes::default();
+    let bounds = run.of(m).unwrap_or(&none);
+    let caps = netlist::demand_caps(ir, m, map, libs, bounds, run.model.c_ref_ff());
+    let cuts = enumerate_timed_slots(
+        ir,
+        m,
+        &ir.nodes_of(m),
+        opts.cut_size,
+        opts.priority_cuts,
+        lib,
+        &CutTimes {
+            model: run.model,
+            wire: run.wire,
+            times: bounds,
+            demands,
+            sink_caps: Some(&caps),
+            rank: run.rank,
+        },
+        opts.multi_output,
+    );
+    let (groups, mut stats) = if opts.multi_output {
+        multi::find(ir, &cuts, lib)
+    } else {
+        (Vec::new(), multi::PairStats::default())
+    };
+    let timed = Timed {
+        model: run.model,
+        wire: run.wire,
+        times: bounds,
+        sink_caps: Some(&caps),
+        relax: run.relax,
+    };
+    let cover = cover_timed_groups(ir, m, &cuts, lib, 2, demands, &timed, &groups)?;
+    count_taken(&mut stats, &cover, lib);
+    Ok((cover, stats))
 }
 
 /// The area cover of module `m` for `demands`, and with `opts.multi_output` the pairs found, the

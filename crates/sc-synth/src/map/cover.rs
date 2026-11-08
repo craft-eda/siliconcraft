@@ -1207,12 +1207,12 @@ impl<'a> State<'a> {
         }
         let mut ok = true;
         for (i, &n) in nodes.iter().enumerate() {
-            for p in 0..2 {
+            for (p, &old) in saved[i].iter().enumerate() {
                 if self.refs[n][p] == 0 {
                     continue;
                 }
                 let a = t.arr[n][p];
-                if a == FS_INF || a > self.req_eff(t, n, p) || (i == early && a > saved[i][p]) {
+                if a == FS_INF || a > self.req_eff(t, n, p) || (i == early && a > old) {
                     ok = false;
                 }
             }
