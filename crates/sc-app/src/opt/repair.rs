@@ -441,7 +441,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         let input = env.source.input(job, env.bufs, env.model, env.knobs)?;
         let b = build_net(&input)?;
         p.notes = b.notes;
-        if !b.given_up && !b.plan.buffers.is_empty() {
+        if !b.plan.buffers.is_empty() {
             let mut plan = b.plan;
             plan.net = Some(job.root);
             p.mv = Move::Buffer {
@@ -453,7 +453,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
             return Ok(p);
         }
         let why = no_tree_why(b.root_load_ff);
-        if !b.given_up && p.notes.is_empty() {
+        if p.notes.is_empty() {
             p.tree_why = Some(why.clone());
         }
         why

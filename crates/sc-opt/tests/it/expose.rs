@@ -234,7 +234,6 @@ fn a_segment_without_load_exposes_nothing() {
     };
     let input = input_at(&w, &segs, far, &at, knobs(), &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert!(b.notes.is_empty(), "{:?}", b.notes);
     assert!(b.plan.buffers.is_empty(), "{:?}", b.plan.buffers);
     assert_eq!(b.root_load_ff, 3.0);
@@ -281,7 +280,6 @@ fn the_parent_sees_the_wire_to_each_pin_of_a_child() {
     kn_.step_dbu = 10_000;
     let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn_, &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
     assert_eq!(b.plan.buffers.len(), 1, "{:?}", b.plan.buffers);
     assert_eq!(b.plan.buffers[0].at, Point { x: 0, y: 0 });
@@ -384,14 +382,13 @@ fn pass_places() -> Vec<(&'static str, Point)> {
 }
 
 /// With the driver next to the sinks, the far load is pulled to the entry: buffers in `top`,
-/// the one on `b` next to the entry, and none of `m1` near the far load. Not given up, no
+/// the one on `b` next to the entry, and none of `m1` near the far load. No
 /// `OPT0024`, every stage within its limit.
 #[test]
 fn a_segment_entered_by_a_port_pulls_far_fixed_loads_to_its_entry() {
     let mut p = pass_through();
     let origin = Point { x: 0, y: 0 };
     let b = build_pass(&p, origin);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
     let on_b: Vec<_> = b
@@ -418,12 +415,11 @@ fn a_segment_entered_by_a_port_pulls_far_fixed_loads_to_its_entry() {
 
 /// With the driver next to the far load, the entry is pushed there: one buffer of `m1` reads the
 /// port net next to the far load and drives the sinks through repeaters, so the signal does not
-/// go to the sinks and back. Not given up, no `OPT0024`, every stage within its limit.
+/// go to the sinks and back. No `OPT0024`, every stage within its limit.
 #[test]
 fn a_segment_entered_by_a_port_brings_its_sinks_to_far_fixed_loads() {
     let mut p = pass_through();
     let b = build_pass(&p, FAR);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
     let on_n: Vec<_> = b
@@ -449,10 +445,52 @@ fn a_segment_entered_by_a_port_brings_its_sinks_to_far_fixed_loads() {
 
 /// A pass-through to two top output ports (1 fF of `set_load` each) whose places are 200,000
 /// units apart: the loads stay at their ports, no stage at their centroid drives them, so the
-/// net is still given up, and the message says why. The segments of the ports have no sink:
+/// net keeps `OPT0024` (the loads stay over their limit), and the message says why. The segments of the ports have no sink:
 /// their entries are the places of their ports.
 #[test]
 fn far_fixed_loads_too_far_apart_keep_opt0024() {
+    let b = far_ports(1.0);
+    assert_eq!(count("OPT0045", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    let msg = &b.notes[0].message;
+    for want in [
+        "the 2 fixed port boundaries put 2 fF of pin load on one net, the farthest 100000 \
+         database units from the entry",
+        "the load with the wire, 22.14 fF, is above the limit 8 fF",
+        "no load behind the fixed ports can move to the entry; at their centroid one stage \
+         does not fit them either: the load with the wire, 22.14 fF",
+    ] {
+        assert!(msg.contains(want), "{want}: {msg}");
+    }
+}
+
+/// The same two ports with 6 fF each: the fixed loads of `m1` stay on its net over the limit
+/// (12 fF against 8 fF, 13 fF with the pin of the sink), so `m1` exposes more than the largest buffer can drive at the pin of
+/// `c1` in `top`. That pin goes alone behind the largest buffer (`OPT0045`, not `OPT0016`: no
+/// pin of the design has that capacitance, it is the load behind the pin).
+#[test]
+fn a_child_that_exposes_more_than_a_buffer_drives_is_named_by_its_own_code() {
+    let b = far_ports(6.0);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    assert_eq!(count("OPT0016", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0045", &b), 1, "{:?}", b.notes);
+    let msg = &b
+        .notes
+        .iter()
+        .find(|n| n.code().as_str() == "OPT0045")
+        .unwrap()
+        .message;
+    assert!(
+        msg.contains("leads into a child module that puts 13 fF on the net")
+            && msg.contains("goes alone behind `BUF2`")
+            && !msg.contains("has an input capacitance"),
+        "{msg}"
+    );
+}
+
+/// Two output ports of `m1`, each bound to a net of `top` with a load of `load` fF at the
+/// output port, 100,000 units to either side of the driver; no punch.
+fn far_ports(load: f64) -> NetBuild {
     let mut w = World::new();
     let mut t = w.db.begin();
     let top = t.add_module("top");
@@ -485,27 +523,15 @@ fn far_fixed_loads_too_far_apart_keep_opt0024() {
     let mut input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
     for (k, x) in [(k1, 100_000), (k2, -100_000)] {
         assert_eq!(segs.segs[k].ports.len(), 1);
-        input.segments[k].port_loads[0] = (1.0, 1.0);
+        input.segments[k].port_loads[0] = (load, 1.0);
         input.segments[k].port_at[0] = Some(Point { x, y: 0 });
     }
-    let b = build_net(&input).unwrap();
-    assert!(!b.given_up);
-    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
-    let msg = &b.notes[0].message;
-    for want in [
-        "the 2 fixed port boundaries put 2 fF of pin load on one net, the farthest 100000 \
-         database units from the entry",
-        "the load with the wire, 22.14 fF, is above the limit 8 fF",
-        "no load behind the fixed ports can move to the entry; at their centroid one stage \
-         does not fit them either: the load with the wire, 22.14 fF",
-    ] {
-        assert!(msg.contains(want), "{want}: {msg}");
-    }
+    build_net(&input).unwrap()
 }
 
 /// `m1` drives `n` (driver `g0` at the origin) out through `q1` and `q2` to `a1` and `a2` of
 /// `top`, one sink each, at x = 100,000 and x = -100,000: no stage at their centroid drives the
-/// two, and without a punch the net was given up. Each sink is pulled to the driver: repeaters
+/// two, and without a punch it was `OPT0024`. Each sink is pulled to the driver: repeaters
 /// in `top` and a buffer next to the driver on each net. Every stage meets its limit.
 #[test]
 fn fixed_loads_far_apart_are_pulled_to_the_driver() {
@@ -546,7 +572,6 @@ fn fixed_loads_far_apart_are_pulled_to_the_driver() {
     let origin = Point { x: 0, y: 0 };
     let input = input_at(&w, &segs, origin, &at, kn, &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     for net in [a1, a2] {
         let on: Vec<_> = b
@@ -624,7 +649,6 @@ fn a_failed_pull_leaves_the_plan_as_it_was() {
     kn.dp_sinks = 0;
     let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 2, "{:?}", b.notes);
     assert!(
@@ -715,6 +739,10 @@ fn deep_places() -> Vec<(&'static str, Point)> {
 }
 
 fn build_deep(d: &Deep, dp_sinks: usize) -> NetBuild {
+    build_deep_with(d, dp_sinks, false)
+}
+
+fn build_deep_with(d: &Deep, dp_sinks: usize, punch: bool) -> NetBuild {
     let snap = d.w.db.snapshot();
     let hier = Hier::new(&snap.design, &d.w.libs).unwrap();
     let segs = hier.segments(d.n).unwrap();
@@ -744,22 +772,48 @@ fn build_deep(d: &Deep, dp_sinks: usize) -> NetBuild {
         slew_per_ff: 0.0,
     };
     let mut kn = knobs();
-    kn.punch = false;
+    kn.punch = punch;
     kn.step_dbu = 20_000;
     kn.dp_sinks = dp_sinks;
-    let input = input_at(&d.w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
+    let mut input = input_at(&d.w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
+    if punch {
+        let k = seg_of(&segs, d.n);
+        input.segments[k].parent_inst = hier.parent_inst(d.m1);
+    }
     build_net(&input).unwrap()
+}
+
+/// With the punch on, both ports of `m1` lead to segments of `mid` that have a
+/// port of their own, which a new port does not take: the message gives that reason, not a count
+/// only.
+#[test]
+fn a_port_behind_a_segment_with_ports_of_its_own_is_named_in_opt0024() {
+    let d = deep();
+    let b = build_deep_with(&d, 0, true);
+    assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
+    let msg = &b
+        .notes
+        .iter()
+        .find(|n| n.code().as_str() == "OPT0024")
+        .unwrap()
+        .message;
+    assert!(
+        msg.contains(
+            "0 of the ports lead to segments of the parent module that can move, fewer than \
+             two (2 port(s): the segment behind it has ports of its own)"
+        ),
+        "{msg}"
+    );
 }
 
 /// The loads behind the two far fixed ports of `m1` pass through one more module boundary.
 /// Each group of the segments behind them is pulled to the driver in its own module: a buffer
 /// at the origin on `a1` (for `k0`), on `b1` and on `b2`; `a2` only passes the signal and gets
-/// none. Not given up, no `OPT0024`, and every stage meets its limit.
+/// none. No `OPT0024`, and every stage meets its limit.
 #[test]
 fn fixed_loads_far_apart_are_pulled_through_a_module_boundary() {
     let mut d = deep();
     let b = build_deep(&d, 64);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     let origin = Point { x: 0, y: 0 };
     for (net, module) in [(d.a1, d.mid), (d.b1, d.top), (d.b2, d.top)] {
@@ -786,13 +840,12 @@ fn fixed_loads_far_apart_are_pulled_through_a_module_boundary() {
 }
 
 /// The same with no repeaters (`dp_sinks` = 0): the group of `a1` cannot be brought to the
-/// driver, so the pull is not made and the net is given up; the message names the step that
+/// driver, so the pull is not made and `OPT0024` stays; the message names the step that
 /// failed, not that nothing could move.
 #[test]
 fn a_pull_through_a_module_boundary_that_cannot_bridge_keeps_opt0024() {
     let d = deep();
     let b = build_deep(&d, 0);
-    assert!(!b.given_up);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     let msg = &b
         .notes
@@ -881,7 +934,6 @@ fn on_net(b: &NetBuild, net: NetId) -> Vec<sc_opt::NewBuffer> {
 fn a_fixed_load_that_fills_the_entry_stage_is_pulled_for_the_repeaters() {
     let mut f = fills_entry(20_000, 64);
     let b = f.b.clone();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     let origin = Point { x: 0, y: 0 };
@@ -898,12 +950,11 @@ fn a_fixed_load_that_fills_the_entry_stage_is_pulled_for_the_repeaters() {
 
 /// With no candidate between the entry and `s1` (a step longer than the edge) the repeaters
 /// fail with the pulled load as well: the pull is taken back, so no buffer reads `a1`, and the
-/// `OPT0018` of the segment gives both reasons. The net is not given up.
+/// `OPT0018` of the segment gives both reasons.
 #[test]
 fn a_pull_that_does_not_help_the_repeaters_is_taken_back() {
     let f = fills_entry(1_000_000, 64);
     let b = &f.b;
-    assert!(!b.given_up, "{:?}", b.notes);
     assert!(on_net(b, f.a1).is_empty(), "{:?}", b.plan.buffers);
     // Nothing of the pull is left: no buffer at all, and no level counted for it.
     assert!(b.plan.buffers.is_empty(), "{:?}", b.plan.buffers);
@@ -960,7 +1011,6 @@ fn a_level_above_dp_sinks_on_a_net_across_the_die_is_built() {
     kn.dp_sinks = 4;
     let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
     assert_ne!(b.plan.buffers.len(), 0);
     let places: Vec<(&str, Point)> = names
@@ -1022,7 +1072,6 @@ fn a_run_above_the_gain_of_a_stage_is_halved() {
 fn no_pull_for_the_repeaters_above_dp_sinks() {
     let f = fills_entry(20_000, 0);
     let b = &f.b;
-    assert!(!b.given_up, "{:?}", b.notes);
     assert!(on_net(b, f.a1).is_empty(), "{:?}", b.plan.buffers);
     let msg = &b
         .notes

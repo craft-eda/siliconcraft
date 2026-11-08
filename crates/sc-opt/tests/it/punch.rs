@@ -63,7 +63,6 @@ fn run_builder(u: &mut TwoPorts, punch: bool, limit: f64) -> sc_opt::NetBuild {
 fn two_ports_beyond_one_stage_get_one_new_port() {
     let mut u = two_ports(5);
     let b = run_builder(&mut u, true, 4.0);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0032", &b), 1, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 1);
@@ -139,7 +138,6 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
 fn without_the_knob_each_port_gets_a_buffer_at_the_driver() {
     let mut u = two_ports(5);
     let b = run_builder(&mut u, false, 4.0);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 0);
     let mut reads: Vec<NetId> = b
@@ -186,7 +184,6 @@ fn the_top_cannot_get_a_port() {
     reads.sort_unstable();
     assert_eq!(reads, vec![u.a, u.b], "{:?}", b.plan.buffers);
     assert_eq!(count("OPT0032", &b), 0, "{:?}", b.notes);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(b.root_load_ff, 2.0);
 }
 
@@ -390,9 +387,8 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
     assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0032", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
-    // The net is built around the fixed loads, not given up, and the message names why no
+    // The net is built around the fixed loads, and the message names why no
     // port was made, port by port.
-    assert!(!b.given_up, "{:?}", b.notes);
     let msg = &b.notes[0].message;
     for want in [
         "0 of the ports lead to segments of the parent module that can move, fewer than two \
@@ -439,7 +435,6 @@ fn fixed_loads_over_a_stage_do_not_leave_the_sinks_unbuffered() {
     input.segments[0].port_loads[2] = (12.0, 12.0);
     let b = build_net(&input).unwrap();
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
-    assert!(!b.given_up, "{:?}", b.notes);
     assert!(
         !b.plan.buffers.is_empty(),
         "the five sinks get a buffer: {:?}",
@@ -546,7 +541,6 @@ fn spread_places() -> [(&'static str, Point); 5] {
 fn a_punch_bridges_far_loads_with_repeaters() {
     let mut s = spread(64);
     let b = s.b.clone();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 1, "{:?}", b.notes);
     assert_eq!(count("OPT0032", &b), 1, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
@@ -598,7 +592,6 @@ fn a_punch_bridges_far_loads_with_repeaters() {
 fn a_failed_punch_leaves_the_plan_as_it_was() {
     let mut s = spread(1);
     let b = s.b.clone();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);

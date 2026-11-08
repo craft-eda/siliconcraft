@@ -129,7 +129,7 @@ pub struct Measurement {
     /// The buffers `opt.buffer` committed in the reference run, trees alone.
     pub tree_buffers: u64,
     /// The `OPT` diagnostics of the reference run, trees alone, counted by code (`OPT0024` nets
-    /// given up, `OPT0032` punched ports, and the rest).
+    /// with fixed loads over their limit, `OPT0032` punched ports, and the rest).
     pub tree_notes: BTreeMap<String, u64>,
     /// The same for the run with the repair rounds.
     pub repaired_notes: BTreeMap<String, u64>,

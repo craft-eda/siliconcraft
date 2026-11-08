@@ -572,13 +572,13 @@ fn written(reg: &std::sync::Arc<sc_app::Registry>, c: &mut Ctx, path: &Path) -> 
 fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
     let dir = tempfile::tempdir().unwrap();
     // Without the knob the fixed loads stay over their limit (`OPT0024`) and the rest of the
-    // net still gets its tree: it is not given up.
+    // net still gets its tree.
     let (reg, mut c) = setup(dir.path(), &many_ports(80, 100), 1000);
     c.env
         .knobs
         .insert("opt.buffer.punch".into(), KnobValue::Bool(false));
     let off = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(off["nets_given_up"], 0, "{off}");
+    assert_eq!(off["nets_buffered"], 1, "{off}");
     assert!(codes(&mut c).contains(&"OPT0024".to_owned()));
     // With it the net is buffered, the limits are met and a port was added to `child`.
     let dir = tempfile::tempdir().unwrap();
@@ -586,7 +586,6 @@ fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
     let ports_before = c.db.snapshot().design.ports.len();
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
-    assert_eq!(out["nets_given_up"], 0, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["drc_after"]["transition"], 0, "{out}");
     assert_eq!(out["drc_after"]["fanout"], 0, "{out}");
@@ -767,7 +766,7 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
     t.set_extension(std::sync::Arc::new(golden)).unwrap();
     let _ = t.commit("golden");
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["nets_given_up"], 0, "{out}");
+    assert_eq!(out["nets_buffered"], 1, "{out}");
     assert!(codes(&mut c).contains(&"OPT0032".to_owned()));
     let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(checked["modules"], 2, "{checked}");
@@ -804,7 +803,7 @@ fn ports_with_nothing_behind_them_are_not_punched() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &verilog, 1, &loads);
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["nets_given_up"], 0, "{out}");
+    assert_eq!(out["nets_buffered"], 0, "{out}");
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0024".to_owned()), "{cs:?}");
     assert!(!cs.contains(&"OPT0032".to_owned()), "{cs:?}");

@@ -88,6 +88,8 @@ pub const TOPOLOGY_UNUSED: Code = Code::note("OPT0042");
 pub const RECOVER_UNDO: Code = Code::error("OPT0043");
 /// How far the cells `opt.repair_design` inserted or resized moved to free sites.
 pub const CHANGED_MOVES: Code = Code::note("OPT0044");
+/// The load behind a pin that leads into a child module is too large for any buffer.
+pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -223,6 +225,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LARGE_SINK,
         summary: "sink larger than any buffer can drive",
         explanation: "The input capacitance of the pin alone is above the capacitance limit of every allowed buffer. The pin is put alone behind the largest allowed buffer. The message names the pin, its capacitance and the largest limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: LARGE_EXPOSURE,
+        summary: "load behind an instance pin larger than any buffer can drive",
+        explanation: "A pin of an instance in a module leads to a net of a child module, and the load that the child's part of the net leaves on its input side (its pin capacitances, the wire and the buffers the tree builds there) is above the capacitance limit of every allowed buffer. The pin is put alone behind the largest allowed buffer. The message names the pin, the net and the exposed load. Severity: warning.",
     },
     CodeInfo {
         code: NO_PROGRESS,
@@ -366,6 +373,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 44);
+        assert_eq!(CODES.len(), 45);
     }
 }

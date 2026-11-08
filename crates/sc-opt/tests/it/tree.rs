@@ -594,7 +594,6 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     let drv = driver(4.0);
     let input = input_of(&w, &segs, &at, 1.0, Some(drv), knobs(), &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     assert!(b.plan.buffers.is_empty());
     let msg = &b.notes[0].message;
@@ -654,7 +653,6 @@ fn a_middle_module_without_sinks_is_not_placed_at_the_corner() {
         y: 500_000,
     };
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
 }
 
@@ -743,7 +741,6 @@ fn generated_nets_are_served_by_stages_within_their_limits() {
             };
             let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), k, &m);
             let b = build_net(&input).unwrap();
-            assert!(!b.given_up, "{n} {random} {curve}: {:?}", b.notes);
             assert_eq!(count("OPT0018", &b), 0, "{n} {random}: {:?}", b.notes);
             // The load of each new net: the pins that moved to it and the inputs of buffers.
             let mut load = vec![0.0_f64; b.plan.nets.len()];
@@ -992,7 +989,7 @@ fn a_long_two_point_net_gets_a_repeater_chain_meeting_the_limits() {
 /// 100,000 units away, 0.0001 fF per unit; no port can be punched. The fixed load (3 fF at the
 /// sinks) fits one stage of `BUF2` (8 fF) at its own place, but not with the 10 fF of wire from
 /// the driver. A buffer at the sinks drives the port net and repeaters reach it from the driver,
-/// each stage within its limit; the net is not given up.
+/// each stage within its limit.
 #[test]
 fn a_long_wire_to_a_small_fixed_port_gets_repeaters() {
     let mut w = World::new();
@@ -1025,7 +1022,6 @@ fn a_long_wire_to_a_small_fixed_port_gets_repeaters() {
     kn.punch = false;
     let input = input_of(&w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
     let b = build_net(&input).unwrap();
-    assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
     // The buffer at the sinks drives the port net; the others are the chain to it.

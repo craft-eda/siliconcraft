@@ -37,7 +37,8 @@
 //!    side of that boundary.
 //!
 //! A sink whose pin capacitance alone is above the capacitance limit of every allowed buffer
-//! is put alone behind the largest buffer (`OPT0016`).
+//! is put alone behind the largest buffer (`OPT0016`); so is the load a child module exposes
+//! at a pin when it is above that limit (`OPT0045`).
 //!
 //! A new buffer is placed with its origin at its place; its pins are at the offsets of
 //! `BufferCell`, as the timer places them. Every stage of a buffer starts at its output pin
@@ -62,7 +63,9 @@ use sc_core::geom::Point;
 use sc_core::id::{LibCellId, ModuleId};
 use sc_steiner::Lut;
 
-use crate::codes::{DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_SINK, NO_PROGRESS, PUNCHED};
+use crate::codes::{
+    DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_EXPOSURE, LARGE_SINK, NO_PROGRESS, PUNCHED,
+};
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
 use crate::segment::{Entry, Link};
 use crate::tree::{NetBuild, NetInput};
@@ -205,8 +208,7 @@ struct Builder<'a> {
     vg_candidates: u64,
 }
 
-/// Builds the tree of one flat net. The plan is empty when the net needs nothing; with
-/// `given_up` the fixed loads stay over their limit (`OPT0024`).
+/// Builds the tree of one flat net. The plan is empty when the net needs nothing.
 ///
 /// # Errors
 /// What the stage model reports; `STN0001` for the FLUTE tables.
@@ -235,24 +237,13 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         vg_candidates: 0,
     };
     for &s in &input.segs.post {
-        if !b.segment(s as usize)? {
-            return Ok(NetBuild {
-                plan: BufferPlan::default(),
-                notes: b.notes,
-                levels: 0,
-                root_load_ff: 0.0,
-                given_up: true,
-                vg_work: 0,
-                vg_candidates: 0,
-            });
-        }
+        b.segment(s as usize)?;
     }
     Ok(NetBuild {
         plan: b.plan,
         notes: b.notes,
         levels: b.levels,
         root_load_ff: b.root_load,
-        given_up: false,
         vg_work: b.vg_work,
         vg_candidates: b.vg_candidates,
     })
@@ -1165,12 +1156,12 @@ impl Builder<'_> {
         Ok(Err(Some(why)))
     }
 
-    /// Processes segment `s`. `false` gives the net up.
+    /// Processes segment `s`.
     #[allow(
         clippy::too_many_lines,
         reason = "one pass over a segment, in the order of its rules"
     )]
-    fn segment(&mut self, s: usize) -> Result<bool, Diagnostic> {
+    fn segment(&mut self, s: usize) -> Result<(), Diagnostic> {
         let input = self.input;
         let seg = &input.segs.segs[s];
         let inp = &input.segments[s];
@@ -1289,15 +1280,29 @@ impl Builder<'_> {
             if terms[i].cap_ff > cap_max {
                 let t = terms[i].clone();
                 if let Src::Pin(p) = t.src {
-                    self.notes.push(Diagnostic::new(
-                        LARGE_SINK,
-                        format!(
-                            "pin {p} of net `{}` has an input capacitance of {} fF, above the \
-                             largest capacitance limit of the allowed buffers, {cap_max} fF; it \
-                             goes alone behind `{}`",
-                            input.net_name, t.cap_ff, input.buffers[self.big].name
-                        ),
-                    ));
+                    // The terminals after the sinks are the pins that lead into a child.
+                    let note = if i < seg.sinks.len() {
+                        Diagnostic::new(
+                            LARGE_SINK,
+                            format!(
+                                "pin {p} of net `{}` has an input capacitance of {} fF, above \
+                                 the largest capacitance limit of the allowed buffers, \
+                                 {cap_max} fF; it goes alone behind `{}`",
+                                input.net_name, t.cap_ff, input.buffers[self.big].name
+                            ),
+                        )
+                    } else {
+                        Diagnostic::new(
+                            LARGE_EXPOSURE,
+                            format!(
+                                "pin {p} of net `{}` leads into a child module that puts {} fF \
+                                 on the net, above the largest capacitance limit of the \
+                                 allowed buffers, {cap_max} fF; it goes alone behind `{}`",
+                                input.net_name, t.cap_ff, input.buffers[self.big].name
+                            ),
+                        )
+                    };
+                    self.notes.push(note);
                 }
                 terms[i] = self.buffer_for(seg.module, &[&t], Some(self.big))?;
             }
@@ -1645,6 +1650,6 @@ impl Builder<'_> {
             self.behind[s] = behind;
         }
         self.expo[s] = expo;
-        Ok(true)
+        Ok(())
     }
 }

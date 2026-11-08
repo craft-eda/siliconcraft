@@ -92,8 +92,6 @@ pub struct BufferOut {
     pub nets_selected: u64,
     /// The nets that got a tree.
     pub nets_buffered: u64,
-    /// The nets given up (none now: `OPT0024` keeps the tree) because fixed ports exceed one stage (`OPT0024`).
-    pub nets_given_up: u64,
     /// The buffers inserted.
     pub buffers: u64,
     /// The buffers inserted, by library cell.
@@ -203,7 +201,7 @@ params = {}
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011",
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
-            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0035", "OPT0036", "OPT0037", "OPT0038", "OPT0039", "OPT0040", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "FLP0044", "KRN0002",
+            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0035", "OPT0036", "OPT0037", "OPT0038", "OPT0039", "OPT0040", "OPT0045", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208", "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048", "IO0002", "TIM0419", "FLP0044", "KRN0002",
             "KRN0003",
         ])
         .with_outputs(&["def_out"])
@@ -313,7 +311,7 @@ params = {}
         .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
-            "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0014", "OPT0016",
+            "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0014", "OPT0016", "OPT0045",
             "OPT0017", "OPT0018", "OPT0020", "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028",
             "OPT0029", "OPT0030", "OPT0031", "OPT0032", "OPT0033", "OPT0034", "OPT0039", "OPT0040",
             "OPT0042", "OPT0043", "OPT0044", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "TIM0419",
@@ -486,7 +484,6 @@ fn run_inner(
     let mut out = BufferOut {
         nets_selected: 0,
         nets_buffered: 0,
-        nets_given_up: 0,
         buffers: 0,
         by_cell: BTreeMap::new(),
         area_by_cell: BTreeMap::new(),
@@ -917,20 +914,13 @@ fn trees(
         // A driver that was tried is not asked for another tree by the repair.
         buffered.extend(Drv::of(job));
         // Notes of a tree that was built (a punch, a fallback of the builder) do not say why
-        // the net is left; those of a tree given up or with no buffer do.
-        if had_notes && (b.given_up || b.plan.buffers.is_empty()) {
-            with_notes.extend(Drv::of(job));
-        } else if !b.given_up
-            && b.plan.buffers.is_empty()
-            && let Some(k) = Drv::of(job)
-        {
-            st.tree_why.insert(k, no_tree_why(b.root_load_ff));
-        }
-        if b.given_up {
-            out.nets_given_up += 1;
-            continue;
-        }
+        // the net is left; those of a net with no buffer do.
         if b.plan.buffers.is_empty() {
+            if had_notes {
+                with_notes.extend(Drv::of(job));
+            } else if let Some(k) = Drv::of(job) {
+                st.tree_why.insert(k, no_tree_why(b.root_load_ff));
+            }
             continue;
         }
         let mut plan = b.plan;
@@ -1029,7 +1019,6 @@ fn skip_notes(ctx: &mut Ctx, s: &Skipped) {
 fn record(ctx: &mut Ctx, o: &BufferOut) {
     count(ctx, "opt.buffer.nets_selected", o.nets_selected);
     count(ctx, "opt.buffer.nets_buffered", o.nets_buffered);
-    count(ctx, "opt.buffer.nets_given_up", o.nets_given_up);
     count(ctx, "opt.buffer.buffers", o.buffers);
     metric(ctx, "opt.buffer.area_um2", o.buffer_area_um2);
     metric(ctx, "opt.buffer.levels", f64::from(o.max_levels));

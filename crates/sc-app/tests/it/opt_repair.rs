@@ -675,7 +675,6 @@ fn a_feedthrough_over_one_stage_keeps_its_load_and_the_sinks_get_a_tree() {
         ),
     );
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["nets_given_up"], 0, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     assert_eq!(
@@ -684,7 +683,7 @@ fn a_feedthrough_over_one_stage_keeps_its_load_and_the_sinks_get_a_tree() {
         "the port drives the root of the tree of the sinks and the feedthrough"
     );
     let ds = emitted(&mut c);
-    assert!(!diag(&ds, "OPT0024").is_empty(), "{ds:?}");
+    assert_eq!(diag(&ds, "OPT0024").len(), 2, "{ds:?}");
     assert_eq!(diag(&ds, "OPT0034"), Vec::<String>::new());
     assert_eq!(diag(&ds, "OPT0035"), Vec::<String>::new(), "{ds:?}");
 }
@@ -710,12 +709,11 @@ fn an_output_port_bound_to_the_input_port_stays_on_its_net_and_the_sinks_get_a_t
         ),
     );
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["nets_given_up"], 0, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     // The buffers of the sinks and `q` stay on the net of the port, whatever the tree needs.
     let load = port_load(&c, "hid");
-    assert!(load >= 2, "{load}");
+    assert_eq!(load, 4, "{load}");
     let ds = emitted(&mut c);
     assert_eq!(diag(&ds, "OPT0024").len(), 1, "{ds:?}");
     assert_eq!(diag(&ds, "OPT0035"), Vec::<String>::new(), "{ds:?}");

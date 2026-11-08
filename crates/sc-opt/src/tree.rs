@@ -57,14 +57,12 @@ pub struct NetInput<'a> {
 pub struct NetBuild {
     /// The edit. Empty when nothing was built.
     pub plan: BufferPlan,
-    /// The notes of the build: `OPT0016`, `OPT0017`, `OPT0018`, `OPT0024`, `OPT0031`.
+    /// The notes of the build: `OPT0016`, `OPT0045`, `OPT0017`, `OPT0018`, `OPT0024`, `OPT0031`.
     pub notes: Vec<Diagnostic>,
     /// The most levels of any segment.
     pub levels: u32,
     /// The load left on the driver side of the root segment in fF.
     pub root_load_ff: f64,
-    /// Whether the net was given up (`OPT0024`): the plan is empty.
-    pub given_up: bool,
     /// The work of the dynamic programs of the net: one unit per solution pair merged and per
     /// solution and buffer tried at a candidate.
     pub vg_work: u64,
