@@ -214,10 +214,11 @@ pub enum Action {
         /// experiments: `--record` is refused.
         #[arg(long, value_name = "FILE")]
         macro_def: Option<std::path::PathBuf>,
-        /// An automatic macro placer (`hier`): `floorplan.place_macros` places and fixes the
-        /// memory macros right after the floorplan with the halo and channel of the kit, the
-        /// halos follow, and the cells are placed around them without the mixed-size
-        /// placement. For experiments: `--record` is refused, and so is `--macro-def` with it.
+        /// The macro placer instead of the one of `bench/corpus/pulp-macros.toml`:
+        /// `floorplan.place_macros` with this `placer` places and fixes the memory macros right
+        /// after the floorplan with the halo and channel of the kit, the halos follow, and the
+        /// cells are placed around them; `mixed` selects the mixed-size global placement. For
+        /// experiments: `--record` is refused, and so is `--macro-def` with it.
         #[arg(long, value_name = "NAME")]
         macro_placer: Option<String>,
     },

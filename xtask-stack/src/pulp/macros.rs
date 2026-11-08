@@ -30,6 +30,9 @@ const MACROS_TOML: &str = include_str!("../../../bench/corpus/pulp-macros.toml")
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MacroData {
+    /// The macro placer of the corpus flow (`floorplan.place_macros` `placer`), unless
+    /// `--macro-placer` or `--macro-def` says otherwise.
+    pub placer: String,
     /// The kits that have views.
     pub kit: Vec<KitMacros>,
     /// The variants with black boxes that have views.
@@ -279,6 +282,8 @@ mod tests {
     use super::*;
 
     const ONE: &str = r#"
+placer = "hier"
+
 [[kit]]
 name = "sky130"
 profile = "sky130-openram-v1"

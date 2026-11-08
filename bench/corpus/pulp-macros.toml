@@ -11,6 +11,13 @@
 # for `equiv.netlist`). The values of a view are our choices; size, pins, timing and leakage are
 # outputs of the generator.
 
+# The macro placer of the corpus flow: `floorplan.place_macros` with this `placer` places and
+# fixes the memory macros right after the floorplan (`hier`, the hierarchical placer; the design
+# page `design/floorplan/automatic-macro-placement` has the measurement). `bench corpus pnr
+# --macro-placer NAME` overrides it, `--macro-placer mixed` selects the mixed-size global
+# placement instead, and `--macro-def FILE` the positions of a placed DEF.
+placer = "hier"
+
 [[kit]]
 name = "sky130"
 profile = "sky130-openram-v1"

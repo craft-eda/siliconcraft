@@ -93,3 +93,9 @@ subject = "feat(bench): corpus pnr has a CPU budget per flow stage"
 date = "2026-11-08"
 text = "Each stage of the flow has its own CPU budget, measured; the single limit of 2,200 s is gone."
 stages = ["placement", "cts", "routing"]
+
+[[change]]
+subject = "feat(corpus): the corpus flow places the memory macros with the hier placer"
+date = "2026-11-08"
+text = "Variants with memory macros get floorplan.place_macros with the hier placer right after the floorplan, the halos and channels of the kit, instead of the mixed-size global placement: on cva6 sky130 HPWL after detailed placement 45.5e9 to 22.5e9 DBU and global routing overflow 10.8e6 to 1.7e6 um."
+stages = ["placement", "cts", "routing"]

@@ -4,8 +4,9 @@
 //! and no memory macro or views for the memory macros). A variant with memory macros gets the
 //! views of `bench/corpus/pulp-macros.toml` (`macros::MacroData::views`): one library per view
 //! is loaded with the kit library, `synth.elaborate` takes the entries as `black_boxes`, so
-//! each black box is an instance of its view, and `floorplan.init` places the macros as
-//! movable blocks for the mixed-size global placement. Each variant runs the synthesis steps of `bench corpus synth` (full
+//! each black box is an instance of its view, `floorplan.init` takes the macros as movable
+//! blocks, and `floorplan.place_macros` with the placer of the macro data places and fixes them
+//! right after it (`--macro-placer mixed`: the mixed-size global placement does). Each variant runs the synthesis steps of `bench corpus synth` (full
 //! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
@@ -274,6 +275,23 @@ const AUTO_MACRO_STEPS: [(&str, &str); 2] = [
     ("halos", "floorplan.macro_halos"),
 ];
 
+/// The automatic macro placer of a run: none with a placed DEF (`--macro-def`) or with
+/// `--macro-placer mixed` (the mixed-size global placement), the name of `--macro-placer`, else
+/// the placer of the corpus macro data (`bench/corpus/pulp-macros.toml`).
+fn macro_placer(o: &Options, data: &str) -> Option<String> {
+    if o.macro_def.is_some() {
+        return None;
+    }
+    match o.macro_placer.as_deref() {
+        Some(MIXED) => None,
+        Some(name) => Some(name.to_owned()),
+        None => Some(data.to_owned()),
+    }
+}
+
+/// The `--macro-placer` value that selects the mixed-size global placement.
+pub(crate) const MIXED: &str = "mixed";
+
 /// How the flow places the memory macros of a variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MacroFlow {
@@ -486,9 +504,9 @@ pub(crate) struct Options {
     /// (`floorplan.place_macro`, fixed, right after the floorplan) instead of the mixed-size
     /// placement. None: the mixed-size placement places them.
     pub macro_def: Option<PathBuf>,
-    /// An automatic macro placer (`floorplan.place_macros` with this `placer`, fixed, right
-    /// after the floorplan) instead of the mixed-size placement. None: the mixed-size placement
-    /// or `macro_def` places them.
+    /// The automatic macro placer (`floorplan.place_macros` with this `placer`, fixed, right
+    /// after the floorplan) instead of the one of the macro data; [`MIXED`] selects the
+    /// mixed-size placement. None: the placer of the macro data, or `macro_def`.
     pub macro_placer: Option<String>,
 }
 
@@ -1518,7 +1536,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
             lefs: views.files.values().map(|f| f.0.clone()).collect(),
             libertys: views.files.values().map(|f| f.1.clone()).collect(),
             placement: env.o.macro_def.clone(),
-            placer: env.o.macro_placer.clone(),
+            placer: macro_placer(env.o, &super::macros::MacroData::builtin()?.placer),
             channel_um: Some(views.channel_um),
         });
     }
@@ -2300,7 +2318,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             "--record does not take --macro-placer: a recorded run uses the flow's own macro steps"
         );
     }
-    if o.macro_def.is_some() && o.macro_placer.is_some() {
+    if o.macro_def.is_some() && o.macro_placer.as_deref().is_some_and(|p| p != MIXED) {
         bail!("--macro-def and --macro-placer are two sources of macro positions; give one");
     }
     let budgets = budget::Budgets::load()?;
@@ -3136,6 +3154,43 @@ mod tests {
         assert_eq!(at("global_first"), at("taps") + 1);
         assert!(!all.contains(&"legalize_halo"));
         assert_eq!(all.iter().filter(|s| **s == "halos").count(), 1);
+    }
+
+    /// The placer of the macro data unless `--macro-placer` names another; `mixed` and a
+    /// placed DEF select no placer.
+    #[test]
+    fn the_macro_placer_comes_from_the_data_unless_the_option_names_one() {
+        let mut o = Options {
+            variants: Vec::new(),
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: None,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: crate::pulp::kit::Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            stop_after: None,
+            keep_steps: Vec::new(),
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+        };
+        assert_eq!(macro_placer(&o, "hier").as_deref(), Some("hier"));
+        o.macro_placer = Some("re2map".into());
+        assert_eq!(macro_placer(&o, "hier").as_deref(), Some("re2map"));
+        o.macro_placer = Some(MIXED.into());
+        assert_eq!(macro_placer(&o, "hier"), None);
+        o.macro_placer = None;
+        o.macro_def = Some(PathBuf::from("/x/orfs.def"));
+        assert_eq!(macro_placer(&o, "hier"), None);
+        assert_eq!(
+            crate::pulp::macros::MacroData::builtin().unwrap().placer,
+            "hier"
+        );
     }
 
     /// With an automatic macro placer the macros are placed and fixed right after the
