@@ -4,8 +4,10 @@
 //! run of one layer and owner is split into polygons (touching rectangles, union-find over bins
 //! of the box of the run) and each polygon gets its geometry ([`crate::poly::build`]); the runs
 //! are processed in parallel in tasks of about equal shape count and the polygons numbered in
-//! run order, so polygon numbers do not depend on the thread count. The serial parts are the
-//! join of the polygons of the tasks (a move per polygon) and the list of tasks. A cut
+//! run order, so polygon numbers do not depend on the thread count. A first pass finds the groups
+//! of shapes, a second writes the polygons into slots of one list sized by the groups, and the
+//! index items are written in place by tasks into one list, so no list is copied or joined. The
+//! serial part is the list of tasks. A cut
 //! layer keeps every cut as its own polygon (equal cuts of one owner become one), the rule of
 //! the reference checker (`TritonRoute`). Memory: the shapes, the polygons and the index.
 //!

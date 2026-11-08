@@ -1,14 +1,16 @@
 //! A region index over the items of the check (shapes, maximal rectangles, boundary edges),
 //! per layer.
 //!
-//! One uniform bin grid per layer over the area of the layout, stored as a sorted list of
-//! (layer, bin row, bin column, item) keys, one per bin an item touches: memory grows with the
-//! items and the bins they touch, not with the area, and a query is one binary search per bin
-//! row. The list
-//! is built in parallel (keys per chunk of items, then the stable parallel sort), so it is the
+//! One uniform bin grid per layer over the area of the layout. The built items are a counting
+//! sort into a compressed layout: one `u64` offset per bin (the bins of all layers in one
+//! numbering, row by row) and one `u32` item number per bin an item touches, ascending within a
+//! bin. A query reads one contiguous run of entries per bin row. Memory grows with the items and
+//! the bins they touch, not with the area, at 4 bytes per entry. The build counts the entries per
+//! bin (atomic adds), scans the counts, places every item at a cursor of its bins (atomic
+//! decrements) and sorts each bin, in parallel tasks over items and over bins; the layout is the
 //! same at any thread count. Items added after the build (edits) are kept in an ordered map from
-//! the same keys, so a query reads the added items of its bins only and an edit costs its own
-//! items, never the design; [`crate::Engine::compact`] folds them in.
+//! (layer, bin row, bin column, item) keys, so a query reads the added items of its bins only and
+//! an edit costs its own items, never the design; [`crate::Engine::compact`] folds them in.
 //!
 //! The bin side of a layer is a speed choice with no effect on a result: about eight items of
 //! the layer per bin, and at least the rule distance of the layer. A common side would put the
@@ -169,7 +171,9 @@ impl Index {
         let ends = ends_of(&counts);
         drop(counts);
         let total = ends.last().copied().unwrap_or(0) as usize;
-        let cursor: Vec<AtomicU64> = map_range(nbins + 1, |b| AtomicU64::new(if b < nbins { ends[b] } else { 0 }));
+        let cursor: Vec<AtomicU64> = map_range(nbins + 1, |b| {
+            AtomicU64::new(if b < nbins { ends[b] } else { 0 })
+        });
         drop(ends);
         let slots: Vec<AtomicU32> = map_range(total, |_| AtomicU32::new(0));
         try_map(&chunks, |_, &(s, e)| {
