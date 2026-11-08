@@ -84,10 +84,6 @@ pub(crate) struct BlackBoxEntry {
     /// The words per array row on a kit where it differs from `view.mux`, by kit name.
     #[serde(default)]
     pub kit_mux: BTreeMap<String, u32>,
-    /// Generate the view when it is more than a factor of two outside the envelope of the
-    /// profile (`sram gen --force`); the entry says why.
-    #[serde(default)]
-    pub force: bool,
 }
 
 /// The views of a variant on a kit, ready for the flow.
@@ -188,7 +184,7 @@ impl MacroData {
             if files.contains_key(&spec.name) {
                 continue;
             }
-            let views = generate(spec, &profile, &tech, b.force)
+            let views = generate(spec, &profile, &tech, false)
                 .with_context(|| format!("{id}: view `{}`", spec.name))?;
             let lef = dir.join(format!("{}.lef", spec.name));
             let lib = dir.join(format!("{}.lib", spec.name));
@@ -345,11 +341,9 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
             let p = Profile::named(&k.profile).unwrap();
             for v in &d.variant {
                 for b in &v.black_box {
-                    let g = generate(&kit_spec(b, k), &p, &tech, b.force)
+                    let g = generate(&kit_spec(b, k), &p, &tech, false)
                         .unwrap_or_else(|e| panic!("{} {}: {e:#}", k.name, b.view.name));
-                    if !b.force {
-                        assert_eq!(g.warnings, Vec::<String>::new(), "{}", b.view.name);
-                    }
+                    assert_eq!(g.warnings, Vec::<String>::new(), "{}", b.view.name);
                     sizes.insert((k.name.clone(), b.view.name.clone()), g.summary);
                 }
             }

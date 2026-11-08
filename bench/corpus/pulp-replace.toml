@@ -1,0 +1,18 @@
+# Sources of the PULP corpus that our flows read from a copy in `bench/corpus/` instead of the
+# package, written by hand as corpus data (`xtask-stack/src/pulp/filelist.rs` reads this file).
+# Each entry names the variant, the source in its file list (relative to the package root), the
+# SHA-256 of that source as the copy was made from it, the copy and the reason. A package whose
+# source has another hash stops the variant at `setup`, so the copy is compared with the new
+# source before it is used again. `bench corpus elaborate` reads the package as it is.
+
+[[replace]]
+variant = "cva6.default"
+source = "cva6/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "cva6-tc_sram_stubs.sv"
+# All data arrays of the corpus CVA6 use a memory of 256 x 128 (an owner decision). The data
+# cache banks are one `tc_sram` of 512 bits (`gen_data_banks` of `wt_dcache_mem.sv`, set
+# associativity times the data width), four times the widest memory of the sky130 view model.
+# The copy makes such a `tc_sram` four columns of 128 bits (`cva6_tc_sram_split512`), with the
+# byte enables of each column's own bytes; every other `tc_sram` is the original leaf.
+reason = "the data cache banks of 512 bits as four columns of 256 x 128"

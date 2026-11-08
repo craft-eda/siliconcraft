@@ -39,7 +39,10 @@ power = "VDD"
 ground = "VSS"
 
 # CVA6, write-through caches of the default configuration (cv64a6_imafdc_sv39): every memory
-# is a `tc_sram` of 256 words, one port and a latency of one cycle (`sram_cache`). Every view
+# is a `tc_sram` of 256 words, one port and a latency of one cycle (`sram_cache`). The data
+# cache banks of 512 bits are four columns of 128 bits (`bench/corpus/pulp-replace.toml`), so the
+# memories are the instruction cache data arrays and the columns of 128 bits, and the tag arrays
+# of 45 bits. Every view
 # is `1rw` with the pin names of the `tc_sram_blackbox` ports, so a port binds to its pins by
 # name (`rst_ni` is a pin without a timing arc: the memory has no reset); the byte enables
 # `be_i` are the write mask of 8-bit lanes (`ByteWidth`). `mux = 1` is what the generator's
@@ -56,7 +59,7 @@ id = "cva6.default"
 # prints it), and the derived `AddrWidth` and `BeWidth`.
 ignore_parameters = ["SimInit", "PrintSimCfg", "FPGAImplKey"]
 
-# The instruction cache data arrays: 128 bits a line.
+# The instruction cache data arrays and the columns of the data cache banks: 128 bits.
 [[variant.black_box]]
 module = "tc_sram_blackbox"
 parameters = [
@@ -107,41 +110,6 @@ kit_mux = { asap7 = 2 }
 name = "cva6_sram_256x45"
 words = 256
 bits = 45
-mux = 1
-ports = "1rw"
-write_mask = 8
-
-[variant.black_box.view.pin_names]
-clk = "clk_i"
-select = "req_i"
-write_enable = "we_i"
-addr = "addr_i"
-din = "wdata_i"
-dout = "rdata_o"
-wmask = "be_i"
-extra_inputs = ["rst_ni"]
-
-# The data cache data banks: 512 bits a line. 512 bits is four times the widest macro of the
-# profile's data (128), so the view is an extrapolation of the fit (`force`): one black box is
-# one instance, and the corpus RTL gives the bank as one memory of 512 bits.
-[[variant.black_box]]
-module = "tc_sram_blackbox"
-parameters = [
-  "NumWords=32'd256",
-  "DataWidth=32'd512",
-  "ByteWidth=32'd8",
-  "NumPorts=32'd1",
-  "Latency=32'd1",
-  "ImplKey=32'd1852796517",
-  "AddrWidth=32'd8",
-  "BeWidth=32'd64",
-]
-force = true
-
-[variant.black_box.view]
-name = "cva6_sram_256x512"
-words = 256
-bits = 512
 mux = 1
 ports = "1rw"
 write_mask = 8

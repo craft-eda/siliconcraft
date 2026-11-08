@@ -1521,8 +1521,21 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBu
     }
     let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
     let dir = env.pkg.join(family).join("variants").join(name);
-    let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
-    let job = filelist::job(env.pkg, &list, &v.top)?;
+    let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
+    // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
+    // `CORPUS`.
+    let corpus = env.root.join(filelist::CORPUS_DIR);
+    let replaced = filelist::replace_sources(
+        &mut list,
+        &filelist::replacements()?,
+        env.pkg,
+        &corpus,
+        &v.id,
+    )?;
+    let mut job = filelist::job(env.pkg, &list, &v.top)?;
+    if replaced {
+        job.roots.push(format!("CORPUS={}", corpus.display()));
+    }
     let work = env.logs.join(&v.id);
     std::fs::create_dir_all(work.join("out"))?;
     let sdc = dir.join("asap7/default.sdc");

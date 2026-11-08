@@ -64,3 +64,9 @@ subject = "feat(opt): the repairs on a legal placement place only the cells they
 date = "2026-11-08"
 text = "The repairs after detailed placement and after the clock tree put the cells they inserted or resized on free sites and move no other cell, instead of a legalisation of the illegal cells: wirelength, skew and the design-rule numbers after them step."
 stages = ["placement", "cts", "routing"]
+
+[[change]]
+subject = "feat(corpus): CVA6 data cache banks as four columns of 256x128"
+date = "2026-11-08"
+text = "The CVA6 data cache banks of 512 bits are four macros of 256x128 each (the memory stubs read from their corpus copy): the macro count, area, placement and timing numbers of cva6 step."
+stages = ["synth", "placement", "cts", "routing"]

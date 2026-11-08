@@ -7,11 +7,99 @@
 //! the including file and then in the include directories.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::corpus::Job;
+
+/// The file of the replaced sources, relative to the repository root.
+pub(crate) const REPLACE: &str = "bench/corpus/pulp-replace.toml";
+
+/// The folder of the copies, relative to the repository root; the root `CORPUS` of `rtl.read`.
+pub(crate) const CORPUS_DIR: &str = "bench/corpus";
+
+/// The replaced sources, read at build time.
+const REPLACE_TOML: &str = include_str!("../../../bench/corpus/pulp-replace.toml");
+
+/// The file of the replaced sources.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaceFile {
+    replace: Vec<Replace>,
+}
+
+/// One source of a variant read from a copy.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replace {
+    /// `design.variant`.
+    pub variant: String,
+    /// The source in the file list, relative to the package root.
+    pub source: String,
+    /// The SHA-256 of the source the copy was made from, in hex.
+    pub sha256: String,
+    /// The copy, relative to `bench/corpus`.
+    pub with: String,
+    /// Why.
+    pub reason: String,
+}
+
+/// The replaced sources of the repository.
+pub(crate) fn replacements() -> Result<Vec<Replace>> {
+    let f: ReplaceFile = toml::from_str(REPLACE_TOML).with_context(|| format!("bad {REPLACE}"))?;
+    Ok(f.replace)
+}
+
+/// `bytes` as lower case hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// Puts the copies of `entries` for the variant `id` in place of their sources in `list`. The
+/// package is `pkg`, the copies are under `corpus`. Returns whether a source was replaced.
+///
+/// # Errors
+/// The file list has no such source, or the source has another SHA-256 than the entry.
+pub(crate) fn replace_sources(
+    list: &mut FileList,
+    entries: &[Replace],
+    pkg: &Path,
+    corpus: &Path,
+    id: &str,
+) -> Result<bool> {
+    let mut replaced = false;
+    for r in entries.iter().filter(|r| r.variant == id) {
+        let from = join_clean(pkg, &r.source);
+        let Some(slot) = list.sources.iter_mut().find(|s| **s == from) else {
+            bail!("{REPLACE}: {id}: the file list has no {}", r.source);
+        };
+        let bytes =
+            std::fs::read(&from).with_context(|| format!("cannot read {}", from.display()))?;
+        let got: String = hex(&Sha256::digest(&bytes));
+        if got != r.sha256 {
+            bail!(
+                "{REPLACE}: {id}: {} has the SHA-256 {got}, the copy {} was made from {}; compare the copy with the new source",
+                r.source,
+                r.with,
+                r.sha256
+            );
+        }
+        println!(
+            "{id}: {} read from bench/corpus/{}: {}",
+            r.source, r.with, r.reason
+        );
+        *slot = corpus.join(&r.with);
+        replaced = true;
+    }
+    Ok(replaced)
+}
 
 /// A parsed file list.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -134,6 +222,127 @@ pub(crate) fn job(pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_source_is_the_copy_and_a_changed_source_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkg, corpus) = (tmp.path().join("pkg"), tmp.path().join("corpus"));
+        std::fs::create_dir_all(pkg.join("d/support")).unwrap();
+        std::fs::write(pkg.join("d/support/s.sv"), "module s; endmodule\n").unwrap();
+        let hash: String = hex(&Sha256::digest(b"module s; endmodule\n"));
+        let entry = |sha256: &str, source: &str| Replace {
+            variant: "d.v".to_owned(),
+            source: source.to_owned(),
+            sha256: sha256.to_owned(),
+            with: "d-s.sv".to_owned(),
+            reason: "r".to_owned(),
+        };
+        let list = || FileList {
+            sources: vec![pkg.join("d/a.sv"), pkg.join("d/support/s.sv")],
+            ..FileList::default()
+        };
+        let mut l = list();
+        assert!(
+            replace_sources(
+                &mut l,
+                &[entry(&hash, "d/support/s.sv")],
+                &pkg,
+                &corpus,
+                "d.v"
+            )
+            .unwrap()
+        );
+        assert_eq!(l.sources, [pkg.join("d/a.sv"), corpus.join("d-s.sv")]);
+        // Another variant keeps the package source.
+        let mut l = list();
+        assert!(
+            !replace_sources(
+                &mut l,
+                &[entry(&hash, "d/support/s.sv")],
+                &pkg,
+                &corpus,
+                "d.w"
+            )
+            .unwrap()
+        );
+        assert_eq!(l, list());
+        let e = replace_sources(
+            &mut list(),
+            &[entry("00", "d/support/s.sv")],
+            &pkg,
+            &corpus,
+            "d.v",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains(&format!(
+                "d.v: d/support/s.sv has the SHA-256 {hash}, the copy d-s.sv was made from 00"
+            )),
+            "{e}"
+        );
+        let e = replace_sources(
+            &mut list(),
+            &[entry(&hash, "d/other.sv")],
+            &pkg,
+            &corpus,
+            "d.v",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("d.v: the file list has no d/other.sv"), "{e}");
+    }
+
+    /// The copy of the CVA6 memory stubs: `tc_sram` of 512 bits is four columns of 128 bits, and
+    /// column `k` takes bits `128k` up of the data and the byte enables `16k` up, the enables of
+    /// exactly its own bytes.
+    #[test]
+    fn the_cva6_columns_take_their_own_bytes_and_enables() {
+        let r = replacements().unwrap();
+        let e = r.iter().find(|r| r.variant == "cva6.default").unwrap();
+        let text =
+            std::fs::read_to_string(crate::xtask_dir().join("..").join(CORPUS_DIR).join(&e.with))
+                .unwrap();
+        let split = &text[text.find("module cva6_tc_sram_split512").unwrap()..];
+        assert!(split.contains("input  logic [0:0][511:0]           wdata_i,"));
+        assert!(split.contains("input  logic [0:0][63:0]            be_i,"));
+        assert!(split.contains("output logic [0:0][511:0]           rdata_o"));
+        assert_eq!(split.matches("tc_sram_blackbox #(").count(), 4);
+        assert_eq!(split.matches(".DataWidth   (32'd128),").count(), 4);
+        assert_eq!(split.matches(".ByteWidth   (32'd8),").count(), 4);
+        for k in 0..4_u32 {
+            let column = &split[split.find(&format!(") i_column{k} (")).unwrap()..];
+            let column = &column[..column.find(");").unwrap()];
+            let (lo, hi) = (128 * k, 128 * k + 127);
+            assert!(
+                column.contains(&format!(".wdata_i (wdata_i[0][{hi}:{lo}])")),
+                "{column}"
+            );
+            assert!(
+                column.contains(&format!(".rdata_o (rdata_o[0][{hi}:{lo}])")),
+                "{column}"
+            );
+            // 16 enables of 8 bits: the 128 bits of this column and no other.
+            let (be_lo, be_hi) = (16 * k, 16 * k + 15);
+            assert_eq!((be_hi - be_lo + 1) * 8, hi - lo + 1);
+            assert_eq!(be_lo * 8, lo);
+            assert!(
+                column.contains(&format!(".be_i    (be_i[0][{be_hi}:{be_lo}])")),
+                "{column}"
+            );
+            for shared in ["clk_i", "rst_ni", "req_i", "we_i", "addr_i"] {
+                assert!(
+                    column.contains(&format!(".{shared:<7} ({shared})")),
+                    "{column}"
+                );
+            }
+        }
+        // `tc_sram` takes the columns for 512 bits, one port and 8-bit bytes only.
+        assert!(text.contains(
+            "if (DataWidth == 32'd512 && NumPorts == 32'd1 && ByteWidth == 32'd8) begin : gen_split512"
+        ));
+        assert!(e.reason.contains("256 x 128"));
+    }
 
     #[test]
     fn paths_resolve_against_the_variant_directory() {
