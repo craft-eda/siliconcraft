@@ -1,9 +1,10 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
-//! The flow is the one of `bench synth-area` without the timing and placement legs:
-//! `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`,
-//! `synth.logic_opt`, `io.read_sdc` (the SDC of the variant, which `synth.map` requires), `synth.map`,
-//! `synth.insert_ties`, `synth.check` and `io.write_verilog`. Each step is one
+//! The flow: `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`,
+//! `synth.remove_unread`, `synth.logic_opt`, `io.read_sdc` (the SDC of the variant, which
+//! `synth.map` requires), `synth.map`, `design.uniquify`, `synth.map` for delay,
+//! `synth.insert_ties`, the design-rule steps of stage C (`BACK_STEPS`), `synth.check` and
+//! `io.write_verilog`. Each step is one
 //! `sc run --from S --to S` that resumes from the run of the step before, and runs under
 //! the hidden `bench corpus measure`, so every step has its wall time, CPU time and peak memory,
 //! and the time limit of the variant (shared by its steps) and the memory cap kill the whole
@@ -134,19 +135,29 @@ pub(crate) enum StageC {
 pub(crate) const DRC_KNOBS: &str =
     "knobs = { \"timing.delay_calc\" = \"correlate\", \"timing.wire\" = \"none\" }\n";
 
+/// The step knobs of `map_delay`, the second `synth.map`: it maps again for delay over the
+/// uniquified area netlist, with the required times of the provider in `gain` mode (decision
+/// X8 of the page "Mapping with timing"); `map.gain` and `map.relax` keep their defaults. Step
+/// knobs, never a `--set`, which would replace the knob in the area map too.
+pub(crate) const DELAY_MAP_KNOBS: &str =
+    "knobs = { \"map.objective\" = \"delay\", \"synth.provider.delay\" = \"gain\" }\n";
+
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the least
 /// stage C mode that runs it. `drc_before` and `drc_after` count the violations of the design
 /// rules without wires (`timing.wire = none`) and with the Liberty tables
 /// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
-/// output of `opt.buffer`.
-const BACK_STEPS: [(&str, &str, StageC); 12] = [
+/// output of `opt.buffer`. `map_delay` maps again for delay ([`DELAY_MAP_KNOBS`]) over the
+/// area netlist that `uniquify` copied: the timer of its provider refuses a shared module
+/// (`TIM0101`), so it runs only with the copies, and `--stage-c off` maps for area only.
+const BACK_STEPS: [(&str, &str, StageC); 13] = [
     ("lower", "synth.lower", StageC::Off),
     ("sweep", "synth.remove_unread", StageC::Off),
     ("opt", "synth.logic_opt", StageC::Off),
     ("constraints", "io.read_sdc", StageC::Off),
     ("map", "synth.map", StageC::Off),
-    ("ties", "synth.insert_ties", StageC::Off),
     ("uniquify", "design.uniquify", StageC::Uniquify),
+    ("map_delay", "synth.map", StageC::Uniquify),
+    ("ties", "synth.insert_ties", StageC::Off),
     ("drc_before", "timing.drc", StageC::Full),
     ("buffer", "opt.buffer", StageC::Full),
     ("drc_after", "timing.drc", StageC::Full),
@@ -155,7 +166,7 @@ const BACK_STEPS: [(&str, &str, StageC); 12] = [
 ];
 
 /// The steps in order, with stage C in full.
-pub(crate) const STEPS: [&str; 15] = [
+pub(crate) const STEPS: [&str; 16] = [
     "load",
     "read",
     "elaborate",
@@ -164,8 +175,9 @@ pub(crate) const STEPS: [&str; 15] = [
     "opt",
     "constraints",
     "map",
-    "ties",
     "uniquify",
+    "map_delay",
+    "ties",
     "drc_before",
     "buffer",
     "drc_after",
@@ -694,6 +706,9 @@ fn back_steps(
             // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
             text += DRC_KNOBS;
+        }
+        if path == "map_delay" {
+            text += DELAY_MAP_KNOBS;
         }
         text.push('\n');
     }
@@ -2320,6 +2335,10 @@ mod tests {
                     if !steps.contains(&"sweep") {
                         expected.retain(|x| *x != "sweep");
                     }
+                    if !steps.contains(&"map_delay") {
+                        // A file from before the delay map: the ties before the copies.
+                        expected = before_delay_map(&expected);
+                    }
                     if s.target_id.starts_with("sc-synth-equiv-") {
                         expected.push(EQUIV_STEP);
                     }
@@ -2355,6 +2374,31 @@ mod tests {
             n += 1;
         }
         assert!(n >= 1);
+    }
+
+    /// The steps of a flow from before the delay map: no `map_delay`, and `ties` right after
+    /// `map`.
+    fn before_delay_map<'a>(steps: &[&'a str]) -> Vec<&'a str> {
+        let mut v: Vec<&'a str> = steps
+            .iter()
+            .copied()
+            .filter(|s| !matches!(*s, "map_delay" | "ties"))
+            .collect();
+        if let Some(m) = v.iter().position(|s| *s == "map") {
+            v.insert(m + 1, "ties");
+        }
+        v
+    }
+
+    #[test]
+    fn the_flow_before_the_delay_map_had_the_ties_before_the_copies() {
+        assert_eq!(before_delay_map(&steps_of(StageC::Off)), LEGACY_STEPS);
+        let f = before_delay_map(&steps_of(StageC::Full));
+        let at = |k: &str| f.iter().position(|s| *s == k).unwrap();
+        assert_eq!(
+            &f[at("map")..=at("buffer")],
+            ["map", "ties", "uniquify", "drc_before", "buffer"]
+        );
     }
 
     /// Keys of `issues` that are not a failure class of a row: findings of the flow on a
@@ -2824,16 +2868,58 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // Off is the flow without stage C.
         assert_eq!(steps_of(StageC::Off), LEGACY_STEPS);
         let u = steps_of(StageC::Uniquify);
-        assert_eq!(u.len(), LEGACY_STEPS.len() + 1);
+        assert_eq!(u.len(), LEGACY_STEPS.len() + 2);
         let at = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
-        // The copies are made after the map and the ties and before the buffers and the check.
-        assert_eq!(at(&u, "uniquify"), at(&u, "ties") + 1);
-        assert_eq!(at(&u, "check"), at(&u, "uniquify") + 1);
+        // The copies are made after the area map; the delay map needs them (`TIM0101`) and
+        // keeps them; the ties come after it.
+        assert_eq!(
+            &u[at(&u, "map")..=at(&u, "check")],
+            ["map", "uniquify", "map_delay", "ties", "check"]
+        );
         let f = steps_of(StageC::Full);
         assert_eq!(
-            &f[at(&f, "uniquify")..=at(&f, "check")],
-            ["uniquify", "drc_before", "buffer", "drc_after", "check"]
+            &f[at(&f, "map")..=at(&f, "check")],
+            [
+                "map",
+                "uniquify",
+                "map_delay",
+                "ties",
+                "drc_before",
+                "buffer",
+                "drc_after",
+                "check"
+            ]
         );
+    }
+
+    #[test]
+    fn the_delay_map_has_its_own_knobs() {
+        let text = |m| back_steps(Path::new("/c.sdc"), None, m, false).unwrap();
+        let full = text(StageC::Full);
+        let parsed: toml::Value = toml::from_str(&full).unwrap();
+        // The second `synth.map` maps for delay, and only it has the delay-map knobs.
+        let maps: Vec<_> = parsed["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["command"].as_str() == Some("synth.map"))
+            .collect();
+        assert_eq!(maps.len(), 2);
+        assert!(maps[0].get("knobs").is_none(), "{}", maps[0]);
+        assert_eq!(maps[1]["path"].as_str(), Some("map_delay"));
+        assert_eq!(
+            maps[1]["knobs"]["map.objective"].as_str(),
+            Some("delay"),
+            "{}",
+            maps[1]
+        );
+        assert_eq!(
+            maps[1]["knobs"]["synth.provider.delay"].as_str(),
+            Some("gain")
+        );
+        assert_eq!(full.matches(DELAY_MAP_KNOBS.trim()).count(), 1);
+        assert_eq!(full.matches("command = \"design.uniquify\"").count(), 1);
+        assert!(!text(StageC::Off).contains("map.objective"));
     }
 
     #[test]

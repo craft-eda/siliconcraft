@@ -105,3 +105,9 @@ subject = "feat(route): price the vias of one net that leave a gap under the spa
 date = "2026-11-08"
 text = "The detailed search prices a via whose pad would face earlier metal of its own net across a gap under the spacing: metal spacing violations of the first pass fall by a fifth on sky130."
 stages = ["routing"]
+
+[[change]]
+subject = "feat(bench): the corpus flows map for delay after the area map"
+date = "2026-11-08"
+text = "The corpus synthesis and placement flows map again for delay (map.objective = delay, provider in gain mode) after design.uniquify, and the ties come after it: cells, area and every timing number step."
+stages = ["synth", "placement", "cts", "routing"]

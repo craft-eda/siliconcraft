@@ -5,8 +5,8 @@
 //! Two measurement points, each from a checkpoint of the corpus place-and-route flow
 //! (`bench corpus pnr`, run here up to the step that is needed, with its `stop_after` option):
 //!
-//! - `trial`: the checkpoint of `uniquify`, the unbuffered netlist, at `opt.buffer`'s trial
-//!   placement. The real side is the reference entry point (`sc_app::reference`): the trees of
+//! - `trial`: the checkpoint of `ties`, the unbuffered netlist (the step before `drc_before`),
+//!   at `opt.buffer`'s trial placement. The real side is the reference entry point (`sc_app::reference`): the trees of
 //!   `opt.buffer` and, as a second column, its repair rounds, built in a database of its own and
 //!   read.
 //! - `committed`: the checkpoint of `global`, after global placement of the netlist with its
@@ -355,11 +355,11 @@ fn flow_sets(logs: &Path, variant: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Runs the flow of `design` up to `stop`, keeping the checkpoints of `uniquify` and `global`.
+/// Runs the flow of `design` up to `stop`, keeping the checkpoints of `ties` and `global`.
 fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> {
-    let keep: Vec<String> = ["uniquify", "global"]
+    let keep: Vec<String> = ["ties", "global"]
         .iter()
-        .filter(|s| **s == "uniquify" || stop == "global")
+        .filter(|s| **s == "ties" || stop == "global")
         .map(|s| (*s).to_owned())
         .collect();
     crate::pulp::pnr::run(
@@ -429,7 +429,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         let last_step = if points.contains(&"committed") {
             "global"
         } else {
-            "uniquify"
+            "ties"
         };
         let logs = match &o.sweep {
             Some(s) => s.clone(),
@@ -441,7 +441,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         let scratch = tempfile::tempdir()?;
         for p in &points {
             let (which, step) = if *p == "trial" {
-                (Point::Trial, "uniquify")
+                (Point::Trial, "ties")
             } else {
                 (Point::Committed, "global")
             };
