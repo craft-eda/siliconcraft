@@ -51,6 +51,12 @@ clock = ["clk_i", "posedge"]
 resets = { rst_ni = "low" }
 
 [[variant]]
+id = "cva6.narrow"
+# The ports of `cva6.default`, the variant it is made from.
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }
+
+[[variant]]
 id = "snitch_cluster.minimal"
 # `snitch_cluster/main/hw/snitch_cluster/src/snitch_cluster_wrapper.sv` lines 8 and 9
 # (`clk_i`, `rst_ni`, active low: the `FF` macro of `common_cells/registers.svh` line 48 is

@@ -124,6 +124,49 @@ dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
 
+# CVA6 with every memory as columns of 256 x 16 (`cva6.narrow`, the copy of the memory stubs of
+# `bench/corpus/pulp-replace.toml`): one parameter set, the column. The data arrays fill their
+# columns; a tag array of 45 bits is three columns, the third with 13 bits and 3 bits of zeros.
+# Same pin names and parameters left out as for `cva6.default`. `mux = 4` is what the generator's
+# rule takes for 256 words of 16 bits on sky130 (the smallest power of two with array rows at most
+# twice the columns); on ASAP7 two words per row, as for every macro of the platform of 256 words
+# of up to 64 bits.
+[[variant]]
+id = "cva6.narrow"
+ignore_parameters = ["SimInit", "PrintSimCfg", "FPGAImplKey"]
+
+[[variant.black_box]]
+module = "tc_sram_blackbox"
+parameters = [
+  "NumWords=32'd256",
+  "DataWidth=32'd16",
+  "ByteWidth=32'd8",
+  "NumPorts=32'd1",
+  "Latency=32'd1",
+  "ImplKey=32'd1852796517",
+  "AddrWidth=32'd8",
+  "BeWidth=32'd2",
+]
+kit_mux = { asap7 = 2 }
+
+[variant.black_box.view]
+name = "cva6_sram_256x16"
+words = 256
+bits = 16
+mux = 4
+ports = "1rw"
+write_mask = 8
+
+[variant.black_box.view.pin_names]
+clk = "clk_i"
+select = "req_i"
+write_enable = "we_i"
+addr = "addr_i"
+din = "wdata_i"
+dout = "rdata_o"
+wmask = "be_i"
+extra_inputs = ["rst_ni"]
+
 # Snitch cluster, minimal configuration: every black-box memory is a `tc_sram` of 512 words of
 # 64 bits, one port, a latency of one cycle (one parameter set, as the message of `RTL0266`
 # lists it); the other memories of the variant are register files written as logic. Same pin

@@ -1374,8 +1374,7 @@ struct Prepared {
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
 /// from the file of the package (`Period::in_sdc`).
 fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepared> {
-    let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
-    let dir = env.pkg.join(family).join("variants").join(name);
+    let dir = v.package_dir(env.pkg)?;
     let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
     // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
     // `CORPUS`.
@@ -3449,6 +3448,7 @@ mod tests {
     fn variant(id: &str, cells: u64, size: &str, macros: &[&str], targets: &[&str]) -> Variant {
         Variant {
             id: id.into(),
+            base: None,
             design: "D".into(),
             description: "d".into(),
             top: "t".into(),
@@ -3652,6 +3652,7 @@ mod tests {
         };
         let mut v = crate::pulp::manifest::Variant {
             id: "a.p".into(),
+            base: None,
             design: "D".into(),
             description: "d".into(),
             top: "t".into(),

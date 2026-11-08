@@ -4,7 +4,9 @@
 # (a file list), synth (a Yosys script for a technology), full-flow (an SDC and no
 # memory macro) and pnr (an SDC, and no memory macro or views for the memory macros
 # in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from
-# bench/corpus/pulp-periods.toml, not from the package.
+# bench/corpus/pulp-periods.toml, not from the package. A variant with a `base` is a
+# corpus variant made from that variant of the package by the source copies of
+# bench/corpus/pulp-replace.toml (`[[derived]]`).
 
 [[variant]]
 id = "ara.default"
@@ -353,3 +355,18 @@ technologies = ["asap7"]
 slang_args = []
 macros = []
 targets = ["elaborate", "synth", "full-flow", "pnr"]
+
+[[variant]]
+id = "cva6.narrow"
+base = "cva6.default"
+design = "CVA6"
+description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."
+top = "cva6"
+size = "200k"
+cells = 200000
+period = "1.0 ns"
+asap7_period_ps = 1000
+technologies = ["asap7"]
+slang_args = []
+macros = ["tc_sram_blackbox$*"]
+targets = ["elaborate", "synth", "pnr"]

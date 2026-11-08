@@ -30,6 +30,21 @@ const REPLACE_TOML: &str = include_str!("../../../bench/corpus/pulp-replace.toml
 #[serde(deny_unknown_fields)]
 struct ReplaceFile {
     replace: Vec<Replace>,
+    #[serde(default)]
+    derived: Vec<Derived>,
+}
+
+/// A corpus variant that the package does not have: a variant of the package read with copies
+/// of its own (`[[replace]]` entries of this id).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Derived {
+    /// `design.variant` of the new variant.
+    pub id: String,
+    /// The variant of the package it is made from.
+    pub base: String,
+    /// The description of the manifest.
+    pub description: String,
 }
 
 /// One source of a variant read from a copy.
@@ -52,6 +67,23 @@ pub(crate) struct Replace {
 pub(crate) fn replacements() -> Result<Vec<Replace>> {
     let f: ReplaceFile = toml::from_str(REPLACE_TOML).with_context(|| format!("bad {REPLACE}"))?;
     Ok(f.replace)
+}
+
+/// The derived variants of the repository. Each has at least one copy of its own.
+///
+/// # Errors
+/// The file does not parse, or a derived variant has no `[[replace]]` entry.
+pub(crate) fn derived() -> Result<Vec<Derived>> {
+    let f: ReplaceFile = toml::from_str(REPLACE_TOML).with_context(|| format!("bad {REPLACE}"))?;
+    for d in &f.derived {
+        if !f.replace.iter().any(|r| r.variant == d.id) {
+            bail!(
+                "{REPLACE}: derived variant {} has no [[replace]] entry",
+                d.id
+            );
+        }
+    }
+    Ok(f.derived)
 }
 
 /// `bytes` as lower case hexadecimal.
@@ -342,6 +374,58 @@ mod tests {
             "if (DataWidth == 32'd512 && NumPorts == 32'd1 && ByteWidth == 32'd8) begin : gen_split512"
         ));
         assert!(e.reason.contains("256 x 128"));
+    }
+
+    /// The copy of the CVA6 memory stubs of `cva6.narrow`: every `tc_sram` of one port and 8-bit
+    /// bytes is columns of 16 bits, column `k` with bits `16k` up of the data and the enables
+    /// `2k` and `2k+1`, the enables of exactly its own bytes, padded with zeros above the memory;
+    /// clock, reset, request, write enable and address shared.
+    #[test]
+    fn the_cva6_narrow_columns_take_their_own_bytes_and_enables() {
+        let r = replacements().unwrap();
+        let e = r.iter().find(|r| r.variant == "cva6.narrow").unwrap();
+        assert_eq!(e.source, "cva6/support/tc_sram_stubs.sv");
+        let text =
+            std::fs::read_to_string(crate::xtask_dir().join("..").join(CORPUS_DIR).join(&e.with))
+                .unwrap();
+        assert!(
+            text.contains("if (NumPorts == 32'd1 && ByteWidth == 32'd8) begin : gen_columns16")
+        );
+        let split = &text[text.find("module cva6_tc_sram_columns16").unwrap()..];
+        assert!(split.contains("parameter int unsigned BeWidth   = (DataWidth + 32'd7) / 32'd8,"));
+        assert!(split.contains("parameter int unsigned Columns   = (DataWidth + 32'd15) / 32'd16"));
+        // The padded buses: 16 bits and 2 enables a column, zero-extended from the memory.
+        assert!(split.contains("typedef logic [16*Columns-1:0] data_pad_t;"));
+        assert!(split.contains("typedef logic [2*Columns-1:0]  be_pad_t;"));
+        assert!(split.contains("assign wdata_pad  = data_pad_t'(wdata_i[0]);"));
+        assert!(split.contains("assign be_pad     = be_pad_t'(be_i[0]);"));
+        assert!(split.contains("assign rdata_o[0] = rdata_pad[DataWidth-1:0];"));
+        assert_eq!(split.matches("tc_sram_blackbox #(").count(), 1);
+        let column = &split[split.find("for (genvar k = 0; k < Columns; k++)").unwrap()..];
+        let column = &column[..column.find("  end\n").unwrap()];
+        assert!(column.contains(".DataWidth   (32'd16),"), "{column}");
+        assert!(column.contains(".ByteWidth   (32'd8),"), "{column}");
+        // Two enables of 8 bits each: the 16 bits of this column and no other.
+        assert!(
+            column.contains(".wdata_i (wdata_pad[16*k +: 16])"),
+            "{column}"
+        );
+        assert!(
+            column.contains(".rdata_o (rdata_pad[16*k +: 16])"),
+            "{column}"
+        );
+        assert!(column.contains(".be_i    (be_pad[2*k +: 2])"), "{column}");
+        for shared in ["clk_i", "rst_ni", "req_i", "we_i", "addr_i"] {
+            assert!(
+                column.contains(&format!(".{shared:<7} ({shared})")),
+                "{column}"
+            );
+        }
+        // The variant exists only by this copy, made from `cva6.default`.
+        let d = derived().unwrap();
+        let n = d.iter().find(|d| d.id == "cva6.narrow").unwrap();
+        assert_eq!(n.base, "cva6.default");
+        assert!(e.reason.contains("256 x 16"));
     }
 
     #[test]

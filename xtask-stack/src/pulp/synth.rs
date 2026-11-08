@@ -1522,8 +1522,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBu
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
-    let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
-    let dir = env.pkg.join(family).join("variants").join(name);
+    let dir = v.package_dir(env.pkg)?;
     let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
     // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
     // `CORPUS`.
@@ -1690,7 +1689,8 @@ fn clean(work: &Path) {
 
 /// The constraint file of the variant in the package.
 fn variant_sdc(env: &Env, v: &Variant) -> PathBuf {
-    let (family, name) = v.id.split_once('.').unwrap_or((&v.id, ""));
+    let id = v.base.as_deref().unwrap_or(&v.id);
+    let (family, name) = id.split_once('.').unwrap_or((id, ""));
     env.pkg
         .join(family)
         .join("variants")
@@ -2340,6 +2340,7 @@ mod tests {
     fn broken_variant(id: &str) -> Variant {
         Variant {
             id: id.into(),
+            base: None,
             design: "D".into(),
             description: "d".into(),
             top: "t".into(),

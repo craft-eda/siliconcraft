@@ -86,6 +86,10 @@ pub(crate) struct Manifest {
 pub(crate) struct Variant {
     /// `design.variant`, the name of `targets.mk` and the stable key in results.
     pub id: String,
+    /// The variant of the package this corpus variant is made from, by the copies of
+    /// `bench/corpus/pulp-replace.toml` (`[[derived]]`). Absent: a variant of the package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// The design name of the README table.
     pub design: String,
     /// The description of the README table.
@@ -119,6 +123,16 @@ pub(crate) struct Variant {
 }
 
 impl Variant {
+    /// The directory of the variant in the package `pkg`: that of `base` for a derived variant.
+    ///
+    /// # Errors
+    /// The id is not `design.variant`.
+    pub(crate) fn package_dir(&self, pkg: &Path) -> Result<std::path::PathBuf> {
+        let id = self.base.as_deref().unwrap_or(&self.id);
+        let (family, name) = id.split_once('.').context("id is not design.variant")?;
+        Ok(pkg.join(family).join("variants").join(name))
+    }
+
     /// The clock period in ps the flow of `kit` runs at, and where it comes from. `over` is the
     /// period of `--period-ps` (a measurement, say so where it is used).
     ///
@@ -209,7 +223,9 @@ impl Manifest {
              # (a file list), synth (a Yosys script for a technology), full-flow (an SDC and no\n\
              # memory macro) and pnr (an SDC, and no memory macro or views for the memory macros\n\
              # in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from\n\
-             # bench/corpus/pulp-periods.toml, not from the package.\n\n{body}"
+             # bench/corpus/pulp-periods.toml, not from the package. A variant with a `base` is a\n\
+             # corpus variant made from that variant of the package by the source copies of\n\
+             # bench/corpus/pulp-replace.toml (`[[derived]]`).\n\n{body}"
         ))
     }
 }
@@ -473,6 +489,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
         });
         variants.push(Variant {
             id: id.clone(),
+            base: None,
             design: row.design.clone(),
             description: row.description.clone(),
             top,
@@ -496,6 +513,12 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             targets,
         });
     }
+    add_derived(
+        &mut variants,
+        &super::filelist::derived()?,
+        &periods,
+        |id| views.has_views(id),
+    )?;
     if let Some(e) = periods
         .period
         .iter()
@@ -507,6 +530,46 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
         );
     }
     Ok(Manifest { variant: variants })
+}
+
+/// Adds the derived variants `derived` to `variants`, the package variants: each is a copy of
+/// its base with its own id, description, base and sky130 period. A base with memory macros
+/// keeps `pnr` only when the derived variant has views of its own (`has_views`).
+///
+/// # Errors
+/// A base is not a variant of the package, or an id is.
+fn add_derived(
+    variants: &mut Vec<Variant>,
+    derived: &[super::filelist::Derived],
+    periods: &Periods,
+    has_views: impl Fn(&str) -> bool,
+) -> Result<()> {
+    for d in derived {
+        if variants.iter().any(|v| v.id == d.id) {
+            bail!("pulp-replace.toml: {} is a variant of the package", d.id);
+        }
+        let base = variants
+            .iter()
+            .find(|v| v.id == d.base && v.base.is_none())
+            .with_context(|| {
+                format!(
+                    "pulp-replace.toml: {}: base {} is not a variant of the package",
+                    d.id, d.base
+                )
+            })?;
+        let mut v = base.clone();
+        v.id.clone_from(&d.id);
+        v.base = Some(d.base.clone());
+        v.description.clone_from(&d.description);
+        if !v.macros.is_empty() && !has_views(&d.id) {
+            v.targets.retain(|t| t != "pnr");
+        }
+        let p = periods.period.iter().find(|e| e.variant == d.id);
+        v.sky130_period_ps = p.map(|e| e.sky130_period_ps);
+        v.sky130_period_source = p.map(|e| e.source.clone());
+        variants.push(v);
+    }
+    Ok(())
 }
 
 /// Writes the manifest of `pkg`, or with `check` compares it with the file and fails on a
@@ -657,6 +720,7 @@ mod tests {
     fn variant(id: &str) -> Variant {
         Variant {
             id: id.into(),
+            base: None,
             design: "D".into(),
             description: "d".into(),
             top: "t".into(),
@@ -671,6 +735,57 @@ mod tests {
             macros: vec![],
             targets: vec!["elaborate".into()],
         }
+    }
+
+    #[test]
+    fn a_derived_variant_copies_its_base_and_needs_views_of_its_own_for_pnr() {
+        let mut base = variant("c.default");
+        base.macros = vec!["m".into()];
+        base.targets = vec!["elaborate".into(), "synth".into(), "pnr".into()];
+        let d = |id: &str, b: &str| super::super::filelist::Derived {
+            id: id.into(),
+            base: b.into(),
+            description: "narrow".into(),
+        };
+        let periods = Periods::parse(
+            "[[period]]\nvariant = \"c.narrow\"\nsky130_period_ps = 5\nsource = \"s\"\n",
+        )
+        .unwrap();
+        let mut vs = vec![base.clone()];
+        add_derived(&mut vs, &[d("c.narrow", "c.default")], &periods, |_| true).unwrap();
+        let n = &vs[1];
+        assert_eq!(n.id, "c.narrow");
+        assert_eq!(n.base.as_deref(), Some("c.default"));
+        assert_eq!(n.description, "narrow");
+        assert_eq!(n.top, base.top);
+        assert_eq!(n.targets, base.targets);
+        assert_eq!(n.sky130_period_ps, Some(5));
+        assert_eq!(vs[0], base);
+        let mut vs = vec![base.clone()];
+        add_derived(&mut vs, &[d("c.narrow", "c.default")], &periods, |_| false).unwrap();
+        assert_eq!(vs[1].targets, ["elaborate", "synth"]);
+        let e = add_derived(
+            &mut vec![base.clone()],
+            &[d("c.x", "c.none")],
+            &periods,
+            |_| true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "pulp-replace.toml: c.x: base c.none is not a variant of the package"
+        );
+        let e = add_derived(
+            &mut vec![base.clone()],
+            &[d("c.default", "c.default")],
+            &periods,
+            |_| true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "pulp-replace.toml: c.default is a variant of the package"
+        );
     }
 
     #[test]

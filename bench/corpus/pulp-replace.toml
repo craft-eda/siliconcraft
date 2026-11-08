@@ -16,3 +16,24 @@ with = "cva6-tc_sram_stubs.sv"
 # The copy makes such a `tc_sram` four columns of 128 bits (`cva6_tc_sram_split512`), with the
 # byte enables of each column's own bytes; every other `tc_sram` is the original leaf.
 reason = "the data cache banks of 512 bits as four columns of 256 x 128"
+
+[[replace]]
+variant = "cva6.narrow"
+source = "cva6/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "cva6-narrow-tc_sram_stubs.sv"
+# Every memory of CVA6 cut into columns of 256 x 16, the one memory of the CVA6 design of the
+# nangate45 platform of OpenROAD-flow-scripts (`ariane133`, `fakeram45_256x16`): many small
+# macros instead of few large ones, for the placer and the router. The copy makes every `tc_sram`
+# of one port and 8-bit bytes `cva6_tc_sram_columns16`, columns of 16 bits with the byte enables
+# of each column's own bytes; a width that is not a multiple of 16 (the tags of 45 bits) has
+# zeros above the data in its last column.
+reason = "every memory as columns of 256 x 16"
+
+# Corpus variants that the package does not have: a variant of the package read with its own
+# copies (the `[[replace]]` entries of the same id). `bench corpus manifest` adds them to
+# `bench/corpus/pulp.toml` with the fields of `base`.
+[[derived]]
+id = "cva6.narrow"
+base = "cva6.default"
+description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."

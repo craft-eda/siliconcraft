@@ -127,8 +127,7 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> R
         .iter()
         .find(|v| v.id == id)
         .with_context(|| format!("{id} is not in {MANIFEST}"))?;
-    let (family, name) = id.split_once('.').context("id is not design.variant")?;
-    let dir = pkg.join(family).join("variants").join(name);
+    let dir = v.package_dir(&pkg)?;
     let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
     let mut job = filelist::job(&pkg, &list, &v.top)?;
     slang_args::check_package_args(&read(&pkg.join("common/yosys.tcl"))?)?;
@@ -701,6 +700,7 @@ mod tests {
     fn variant(id: &str, size: &str, cells: u64, targets: &[&str]) -> Variant {
         Variant {
             id: id.into(),
+            base: None,
             design: "D".into(),
             description: "d".into(),
             top: "t".into(),
