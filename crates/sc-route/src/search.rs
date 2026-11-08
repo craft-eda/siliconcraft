@@ -84,6 +84,11 @@ struct Dial {
 
 impl Dial {
     fn reset(&mut self, size: usize) {
+        // The ring size is a power of two, so a slot is a mask, not a division.
+        assert!(
+            size.is_power_of_two(),
+            "the ring size {size} is not a power of two"
+        );
         if self.ring.len() == size {
             for &s in &self.touched {
                 self.ring[s].clear();
@@ -107,8 +112,6 @@ impl Dial {
 
     #[inline]
     fn slot(&self, f: u64) -> usize {
-        // The ring size is a power of two: a mask, not a division.
-        debug_assert!(self.ring.len().is_power_of_two());
         usize::try_from(f & (self.ring.len() as u64 - 1)).unwrap_or(0)
     }
 
@@ -195,6 +198,21 @@ pub struct SearchWork {
 }
 
 impl SearchWork {
+    /// A work that holds records for `n` nodes, for tests of whoever keeps it.
+    #[cfg(test)]
+    pub(crate) fn sized(n: usize) -> SearchWork {
+        SearchWork {
+            recs: vec![FRESH; n],
+            ..SearchWork::default()
+        }
+    }
+
+    /// The records held.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.recs.len()
+    }
+
     /// A search over `graph` with the start nodes `sources` (node and start cost), then the
     /// path from the returned node back with [`SearchWork::parent`].
     #[inline(never)]
@@ -300,7 +318,7 @@ impl SearchWork {
 #[cfg(test)]
 #[allow(clippy::many_single_char_names, reason = "test code")]
 mod tests {
-    use super::{EPOCH_MAX, Found, Rec, SearchGraph, SearchWork};
+    use super::{CLOSED, EPOCH_MAX, Found, Rec, SearchGraph, SearchWork};
 
     /// A graph from an edge list with stops and a heuristic per node.
     struct List {
@@ -480,8 +498,10 @@ mod tests {
 
     #[test]
     fn the_epochs_wrap_without_a_stale_state_surviving() {
-        // 0 -1-> 1 -1-> 2 -1-> 3, stop at 3. The work has seen the node 1 closed under the last
-        // epoch; after the wrap the same epoch number comes again, and node 1 must be open.
+        // 0 -1-> 1 -1-> 2 -1-> 3, stop at 3. Before the wrap the records hold what an old search
+        // number 1 left: node 1 closed and node 2 open with a cost of zero, parent 3. The wrap
+        // brings the number 1 again; if those records survived, node 1 would be skipped and node
+        // 2 would keep its cost and parent.
         let g = List {
             adj: vec![vec![(1, 1)], vec![(2, 1)], vec![(3, 1)], vec![]],
             stops: vec![(3, 0)],
@@ -493,10 +513,21 @@ mod tests {
         };
         assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 3, cost: 3 }));
         assert_eq!(w.epoch, EPOCH_MAX);
+        w.recs[1] = Rec {
+            g: 0,
+            parent: 0,
+            epoch: 1 | CLOSED,
+        };
+        w.recs[2] = Rec {
+            g: 0,
+            parent: 3,
+            epoch: 1,
+        };
         assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 3, cost: 3 }));
         assert_eq!(w.epoch, 1);
-        assert_eq!(w.run(&g, [(0, 0)]), Some(Found { node: 3, cost: 3 }));
         assert_eq!(w.parent(3), Some(2));
+        assert_eq!(w.parent(2), Some(1));
+        assert_eq!(w.parent(1), Some(0));
     }
 
     #[test]

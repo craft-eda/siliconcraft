@@ -159,19 +159,29 @@ pub(super) struct Grid {
 /// high half of the product with the reciprocal rounded up to 64 bits (D. Lemire, O. Kaser,
 /// N. Kurz, "Faster Remainder by Direct Computation", Software: Practice and Experience 2019,
 /// doi 10.1002/spe.2689), exact for every dividend below 2^32.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Div {
     d: u32,
     m: u64,
 }
 
+impl Default for Div {
+    /// The division by one, which a grid not built yet holds.
+    fn default() -> Div {
+        Div::new(1)
+    }
+}
+
 impl Div {
-    /// The division by `d`, which is not zero.
+    /// The division by `d`.
+    ///
+    /// # Panics
+    /// When `d` is zero.
     pub fn new(d: u32) -> Div {
-        debug_assert!(d > 0);
+        assert!(d > 0, "division by zero");
         Div {
             d,
-            m: (u64::MAX / u64::from(d.max(1))).wrapping_add(1),
+            m: (u64::MAX / u64::from(d)).wrapping_add(1),
         }
     }
 
@@ -1134,7 +1144,15 @@ mod tests {
     fn the_reciprocal_division_equals_division_for_every_divisor_and_the_edges_of_u32() {
         // Multiples of the divisor, the values next to them and the ends of the range are where
         // a reciprocal rounded the wrong way is off by one.
-        for d in 1..=300u32 {
+        let large = [
+            1 << 31,
+            u32::MAX,
+            (1 << 31) - 1,
+            4_294_967_291,
+            65_537,
+            1_000_003,
+        ];
+        for d in (1..=300u32).chain(large) {
             let div = Div::new(d);
             let mut ns = vec![
                 0,
@@ -1142,7 +1160,7 @@ mod tests {
                 u32::MAX,
                 u32::MAX - 1,
                 u32::MAX / d * d,
-                u32::MAX / d * d - 1,
+                (u32::MAX / d * d).saturating_sub(1),
             ];
             for q in [1u32, 2, 3, 7, 100, 4095, 65_535, 1 << 20, 1 << 27] {
                 let m = q.saturating_mul(d);
@@ -1152,6 +1170,12 @@ mod tests {
                 assert_eq!(div.quot(n), n / d, "{n} / {d}");
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "division by zero")]
+    fn a_division_by_zero_is_refused() {
+        let _ = Div::new(0);
     }
 
     fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {

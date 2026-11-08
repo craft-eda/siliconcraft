@@ -1098,18 +1098,67 @@ pub(super) struct PieceRoute {
     pub searches: u64,
 }
 
-thread_local! {
-    /// The search memory of the last window this thread routed: a window takes it and gives it
-    /// back when its `Search` is dropped, so it does not allocate and clear its records. What it
-    /// holds never reaches a result (epochs separate the searches), and it is the size of the
-    /// largest window the thread routed, so the peak is the threads times the largest window.
-    static WORK: std::cell::Cell<Option<SearchWork>> = const { std::cell::Cell::new(None) };
+/// The search memories not in use. A window takes one and gives it back when its `Search` is
+/// dropped, so it does not allocate and clear its records. What they hold never reaches a result
+/// (epochs separate the searches). A memory has the size of the largest window it served and at
+/// most one per running window exists, so the peak is the threads times the largest window during
+/// the step; [`Release`] empties the pool when the step ends, so nothing stays after it.
+pub(super) struct Pool(std::sync::Mutex<Vec<SearchWork>>);
+
+impl Pool {
+    const fn new() -> Pool {
+        Pool(std::sync::Mutex::new(Vec::new()))
+    }
+
+    fn take(&self) -> SearchWork {
+        self.0
+            .lock()
+            .map_or_else(|e| e.into_inner().pop(), |mut v| v.pop())
+            .unwrap_or_default()
+    }
+
+    fn give(&self, work: SearchWork) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(work);
+    }
+
+    fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+}
+
+static POOL: Pool = Pool::new();
+
+/// Empties a pool when dropped, on every way out of a step.
+pub(super) struct Release<'a>(&'a Pool);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// The guard that empties the search memories of this pass when the step ends.
+pub(super) fn release_at_end() -> Release<'static> {
+    Release(&POOL)
 }
 
 impl Drop for Search {
     fn drop(&mut self) {
-        let work = std::mem::take(&mut self.work);
-        WORK.with(|w| w.set(Some(work)));
+        POOL.give(std::mem::take(&mut self.work));
     }
 }
 
@@ -1142,7 +1191,7 @@ impl Search {
         margin: u16,
     ) -> Search {
         Search {
-            work: WORK.with(std::cell::Cell::take).unwrap_or_default(),
+            work: POOL.take(),
             target: vec![0; nodes],
             price: vec![0; nodes],
             pad: vec![false; nodes],
@@ -1695,7 +1744,21 @@ mod tests {
     use sc_core::geom::Point;
     use sc_drc::Tech;
 
-    use super::{Kit, RoutedWire, segments};
+    use super::{Kit, Pool, Release, RoutedWire, SearchWork, segments};
+
+    #[test]
+    fn the_pool_keeps_a_memory_until_the_step_releases_it() {
+        let pool = Pool::new();
+        pool.give(SearchWork::sized(64));
+        assert_eq!(pool.len(), 1);
+        // A memory taken again is the one given back: it is not allocated anew.
+        let w = pool.take();
+        assert_eq!((pool.len(), w.held()), (0, 64));
+        pool.give(w);
+        drop(Release(&pool));
+        assert_eq!(pool.len(), 0);
+        assert_eq!(pool.take().held(), 0);
+    }
 
     fn at(x: i32, y: i32) -> (u8, Point) {
         (0, Point { x, y })

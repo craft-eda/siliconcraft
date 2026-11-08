@@ -425,6 +425,8 @@ pub fn route(
     options: &DetailedOptions,
     job: &Job,
 ) -> Result<DetailedResult, Diagnostic> {
+    // The search memories of the windows are freed when the step ends, however it ends.
+    let _release = window::release_at_end();
     let tech_arc = engine.tech.clone();
     let tech: &Tech = &tech_arc;
     let mut clock = crate::access::Clock {

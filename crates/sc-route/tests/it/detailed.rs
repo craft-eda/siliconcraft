@@ -740,7 +740,15 @@ fn the_repair_is_the_same_at_any_thread_count() {
 /// between the pads of one net, on `m1` and `m2`. The guide covers the die on all three layers, so
 /// every track is a choice.
 fn pins_on_neighbouring_rows(gap_cost: u32) -> (Tech, DetailedInput, DetailedResult) {
-    let mut n = net(1, vec![term(300, 500, 0), term(1500, 700, 0)]);
+    pins_at(gap_cost, [(300, 500), (1500, 700)])
+}
+
+/// As [`pins_on_neighbouring_rows`], with the pins at `pins`.
+fn pins_at(gap_cost: u32, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, DetailedResult) {
+    let mut n = net(
+        1,
+        vec![term(pins[0].0, pins[0].1, 0), term(pins[1].0, pins[1].1, 0)],
+    );
     n.wires = vec![(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)];
     let mut i = input(1, vec![n]);
     for v in &mut i.vias {
@@ -776,6 +784,22 @@ fn without_a_price_the_pads_of_one_net_on_neighbouring_rows_leave_a_gap_under_th
             "layer {layer}: {bad:?}"
         );
     }
+}
+
+#[test]
+fn off_track_pins_route_with_the_gap_hops_on() {
+    // The heuristic handed with every edge is checked against the graph in the debug build: this
+    // run takes the hop states, the stubs to off-track pins and the vias in one search.
+    let (t, i, r) = pins_at(64, [(310, 550), (1490, 750)]);
+    assert!(
+        r.routes[0]
+            .wires
+            .iter()
+            .any(|w| w.a.x == 310 && w.b.x == 310),
+        "{:?}",
+        r.routes[0]
+    );
+    assert_eq!(rules_of(&t, &i, &r).len(), 0);
 }
 
 #[test]
