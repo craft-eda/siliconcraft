@@ -2778,7 +2778,7 @@ mod unroll_tests {
         assert_eq!(plan[0].nodes, [0, 1, 2, 4]);
         assert_eq!(plan[0].passes, 3);
         unroll_cycles(&mut m, &mut origin, &known()).unwrap();
-        assert!(word_stuck(&m, &known()).is_empty());
+        assert_eq!(word_stuck(&m, &known()), Vec::<usize>::new());
         // The zero placeholder of the join (first read, by the slice) and two copies of four nodes, mapped to their nodes.
         assert_eq!(m.nodes.len(), 5 + 2 * 4 + 1);
         assert_eq!(origin.len(), m.nodes.len());

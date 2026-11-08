@@ -1840,6 +1840,10 @@ fn join_module(reverse: bool, bits: u32) -> (Module, SigId) {
 }
 
 /// As `join_module`; with `select` the join is a one-item `Select` instead of a `Mux`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the signals of a small circuit"
+)]
 fn join_module_with(reverse: bool, bits: u32, select: bool) -> (Module, SigId) {
     let mut b = B::new("top");
     let c = b.input("c", 1);
@@ -1890,6 +1894,10 @@ fn join_module_with(reverse: bool, bits: u32, select: bool) -> (Module, SigId) {
     (b.0, s)
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the signals of a small circuit"
+)]
 #[test]
 fn a_struct_joined_through_a_mux_is_ordered_by_bit() {
     // s[0] = n and s[1] = c ? u & n : n: acyclic at bit level, cyclic at word level through
@@ -1904,6 +1912,10 @@ fn a_struct_joined_through_a_mux_is_ordered_by_bit() {
     }
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the signals of a small circuit"
+)]
 #[test]
 fn a_chain_of_reads_against_the_node_order_takes_one_copy_per_backward_step() {
     // s[k] = c ? u & s[k - 1] : n, s[0] = n; the nodes in reverse put every read of `s`
@@ -1926,6 +1938,10 @@ fn a_chain_of_reads_against_the_node_order_takes_one_copy_per_backward_step() {
     }
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the signals of a small circuit"
+)]
 #[test]
 fn a_bit_loop_through_a_join_is_eqv0303() {
     // s = c ? {u & s[1], n} : {n, n}: bit 1 reads itself. The encoder never sees it; its
@@ -1950,6 +1966,10 @@ fn a_bit_loop_through_a_join_is_eqv0303() {
     assert_eq!(d[0].code(), &EQV0303);
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the signals of a small circuit"
+)]
 #[test]
 fn a_struct_joined_through_a_select_is_ordered_by_bit() {
     for reverse in [false, true] {
@@ -1970,6 +1990,10 @@ fn a_struct_joined_through_a_select_is_ordered_by_bit() {
     }
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the signals of a small circuit"
+)]
 #[test]
 fn a_cycle_through_the_x_rail_of_a_sum_is_still_refused_by_the_encoder() {
     use sc_equiv_model::aig::AigBuilder;
