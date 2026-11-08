@@ -874,7 +874,8 @@ impl<'a> State<'a> {
         }
         let uses = |r: &GRoot| est[r.node as usize];
         let sum = uses(&g.roots[0]) + uses(&g.roots[1]);
-        let me = g.roots.iter().find(|r| r.node as usize == n)?;
+        // `group_at` is set at the two roots only, so `n` is one of them.
+        let me = &g.roots[usize::from(g.roots[0].node as usize != n)];
         Some((gi, usize::from(me.phase), total * uses(me) / sum))
     }
 
@@ -1286,10 +1287,7 @@ impl<'a> State<'a> {
 
     /// Undoes the changes of `log` after `mark`, last first: the uses come back exactly.
     fn undo(&mut self, log: &mut Vec<(usize, usize, Imp)>, mark: usize) {
-        while log.len() > mark {
-            let Some((n, p, old)) = log.pop() else {
-                break;
-            };
+        for (n, p, old) in log.drain(mark..).rev() {
             let cur = self.imp[n][p];
             self.release(n, p, cur);
             self.imp[n][p] = old;

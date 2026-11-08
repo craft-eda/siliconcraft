@@ -329,3 +329,80 @@ fn the_knob_off_takes_no_group() {
     let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
     assert_eq!((out.pairs.taken, out.pairs.taken_pairs), (0, 0));
 }
+
+/// The cover of `m` over `lib` with the groups the pair search chooses (`on`), or without any.
+fn cover_in(ir: &BitIr, m: BModuleId, lib: &sc_synth::MatchLib, on: bool) -> Cover {
+    let nodes = ir.nodes_of(m);
+    let demands: Vec<Lit> = comb_cut(ir, m).outputs.iter().map(|o| o.1).collect();
+    let cuts = enumerate_slot_nodes(ir, m, &nodes, 6, 8, lib);
+    let (groups, _) = find(ir, &cuts, lib);
+    assert!(groups.iter().any(|g| g.size == 2), "{groups:?}");
+    let groups = if on { groups } else { Vec::new() };
+    cover_groups(ir, m, &cuts, lib, 2, &demands, &groups).unwrap()
+}
+
+/// The half-adder sum `s = a ^ b` is read in its complement only, by six gates (so the area flow
+/// gives the group's cell almost entirely to the sum), and the carry `a & b` is read once: the
+/// sum root has no use in the phase that `ha_1` gives.
+fn latent_sum_design() -> (BitIr, BModuleId) {
+    let (mut ir, m, i) = inputs(8);
+    let s = ir.xor(m, i[0], i[1], None).unwrap();
+    let c = ir.and(m, i[0], i[1], None).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    for (k, x) in i[2..].iter().enumerate() {
+        let y = ir.and(m, s, x.not(), None).unwrap();
+        ir.add_output(m, "y", k as u32, y).unwrap();
+    }
+    (ir, m)
+}
+
+fn names_of(c: &Cover) -> Vec<String> {
+    let mut n: Vec<String> = c.gates.iter().map(|g| name(g.cell)).collect();
+    n.sort();
+    n
+}
+
+#[test]
+fn a_root_whose_group_phase_has_no_uses_takes_the_group_through_an_inverter_when_it_saves_area() {
+    // The sum is read as `!s` only. Without `and2_1` the carry costs `nor2_1` and two inverters
+    // (11.26): the half adder (12.51) with an inverter on its sum (3.75) gives both for 16.26,
+    // against 20.02 for `xnor2_1` and the carry. The area flow gives the sum root most of the
+    // cell and keeps `xnor2_1`; only the latent branch of `take_all` prices the group with the
+    // inverter, and takes it.
+    let (ir, m) = latent_sum_design();
+    let lib = only(&["ha_1", "inv_1", "xnor2_1", "nor2_1"]);
+    let on = cover_in(&ir, m, &lib, true);
+    let off = cover_in(&ir, m, &lib, false);
+    let mut want = vec!["ha_1".to_owned(), "inv_1".to_owned()];
+    want.extend(vec!["nor2_1".to_owned(); 6]);
+    assert_eq!(names_of(&on), want, "{:?}", on.gates);
+    let area = area_of("ha_1") + area_of("inv_1") + 6.0 * area_of("nor2_1");
+    assert!((on.area - area).abs() < 1e-9, "{}", on.area);
+    assert!(on.area < off.area - 1.0, "{} against {}", on.area, off.area);
+    check(&ir, m, &on);
+}
+
+#[test]
+fn a_latent_group_that_loses_leaves_the_cover_as_it_was() {
+    // With `and2_1` the carry is 6.26 and `xnor2_1` 8.76: 15.02 against 16.26 for the half
+    // adder with the inverter. The group is priced as taken through the latent root, loses, and
+    // everything comes back: the cover is the one without groups, and its area is the sum of
+    // its cells (`check`).
+    let (ir, m) = latent_sum_design();
+    let lib = only(&["ha_1", "inv_1", "xnor2_1", "nor2_1", "and2_1"]);
+    let on = cover_in(&ir, m, &lib, true);
+    let off = cover_in(&ir, m, &lib, false);
+    assert!(
+        on.gates.iter().all(|g| name(g.cell) != "ha_1"),
+        "{:?}",
+        on.gates
+    );
+    assert_eq!(names_of(&on), names_of(&off));
+    assert!(
+        (on.area - off.area).abs() < 1e-9,
+        "{} {}",
+        on.area,
+        off.area
+    );
+    check(&ir, m, &on);
+}

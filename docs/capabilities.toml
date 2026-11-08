@@ -466,9 +466,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Multi-output cell matching (adders, compressors)"
 need = "Use full and half adder cells; map onto multi-output cells such as half and full adders"
 reference = "Yosys techmap"
-status = "planned"
+status = "in-progress"
 issues = [103]
-note = "Expected impact: medium. Published source: Tempia Calvino and De Micheli ICCAD 2023 (variant of)."
+note = "Area map only, knob map.multi_output (default off): pairs found on small cuts, groups priced and taken by the area cover, one cell written once. The delay map ignores groups. Published source: Tempia Calvino and De Micheli ICCAD 2023 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
