@@ -138,5 +138,43 @@ sc_api::knobs! {
         /// The price of the wrong-way stub from an off-track point to a track. Proposed: our own
         /// value.
         wrong_way: i64 = 2, range(0, 100_000), proposed, experimental, semantic;
+        /// The most iterations of the repair after the first pass; 0 runs the first pass only.
+        /// Proposed: our own value.
+        iterations: i64 = 64, range(0, 10_000), proposed, experimental, semantic;
+        /// The iterations without fewer violations than the best state before the repair stops,
+        /// also the span of the stall test. Proposed: our own value.
+        patience: i64 = 8, range(1, 10_000), proposed, experimental, semantic;
+        /// The repair stops when the fewest violations fell by less than this share of
+        /// themselves over the last `patience` iterations. Proposed: our own value.
+        stall_fraction: f64 = 0.0, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The side of a repair window in GCells.
+        repair_window: i64 = 7, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021, p. 6: clips of 7 by 7 GCells"), experimental, semantic;
+        /// The iterations a violation stays before its window grows by half a side and rips
+        /// more nets. Proposed: our own value.
+        stuck: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
+        /// The start price of a short over its place, in pitches. Proposed: our own value.
+        marker_short: i64 = 32, range(0, 100_000), proposed, experimental, semantic;
+        /// The start price of a spacing violation over its place. Proposed: our own value.
+        marker_spacing: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
+        /// The start price of a line-end or corner violation over its place. Proposed: our own
+        /// value.
+        marker_end: i64 = 16, range(0, 100_000), proposed, experimental, semantic;
+        /// The start price of a violation of one shape (area, step, width, enclosure) over its
+        /// place. Proposed: our own value.
+        marker_shape: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
+        /// The factor per iteration of the short prices: the marker and `short_cost`. Proposed:
+        /// our own value.
+        growth_short: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
+        /// The factor per iteration of the spacing prices: the marker and `spacing_cost`.
+        /// Proposed: our own value.
+        growth_spacing: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
+        /// The factor per iteration of the line-end and corner marker price. Proposed: our own
+        /// value.
+        growth_end: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
+        /// The factor per iteration of the one-shape marker price. Proposed: our own value.
+        growth_shape: f64 = 1.25, range(1.0, 16.0), proposed, experimental, semantic;
+        /// The history a violation adds to its place every iteration it is there, in pitches
+        /// (the history term of PathFinder; it never decays). Proposed: our own value.
+        history_step: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
     }
 }

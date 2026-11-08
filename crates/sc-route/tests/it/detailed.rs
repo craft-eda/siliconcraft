@@ -13,6 +13,7 @@ use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Tech};
 use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
+use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
     Terminal, route, window_plan,
@@ -93,6 +94,14 @@ fn options() -> DetailedOptions {
         outside_guide: 1,
         min_area_cost: 8,
         wrong_way: 2,
+        iterations: 0,
+        patience: 8,
+        stall_fraction: 0.0,
+        repair_window: 7,
+        stuck: 3,
+        marker: [32, 16, 16, 8],
+        growth: [1.25; 4],
+        history_step: 8,
         timed: false,
     }
 }
@@ -119,7 +128,7 @@ fn engine(t: Tech, fixed: Vec<Shape>) -> Engine {
 }
 
 fn pass(i: &DetailedInput, e: &Engine, o: &DetailedOptions) -> DetailedResult {
-    route(i, e, o, &Job::default()).unwrap()
+    route(i, &mut e.clone(), o, &Job::default()).unwrap()
 }
 
 /// The shapes of a result.
@@ -165,7 +174,18 @@ fn shapes_of(i: &DetailedInput, r: &DetailedResult) -> Vec<Shape> {
 }
 
 fn rules_of(t: &Tech, i: &DetailedInput, r: &DetailedResult) -> Vec<(Rule, u16, Rect)> {
-    let (e, _) = Engine::build(t.clone(), shapes_of(i, r), Scope::Routed).unwrap();
+    rules_with(t, i, r, Vec::new())
+}
+
+/// The violations of a result over the fixed shapes `fixed`, by an engine of its own.
+fn rules_with(
+    t: &Tech,
+    i: &DetailedInput,
+    r: &DetailedResult,
+    mut fixed: Vec<Shape>,
+) -> Vec<(Rule, u16, Rect)> {
+    fixed.extend(shapes_of(i, r));
+    let (e, _) = Engine::build(t.clone(), fixed, Scope::Routed).unwrap();
     sc_drc::check_full(&e, Partition::Adaptive)
         .unwrap()
         .into_iter()
@@ -550,7 +570,7 @@ fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
     let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     i.vias.retain(|v| v.name != "v23");
     let e = engine(tech(|_| {}), Vec::new());
-    let err = route(&i, &e, &options(), &Job::default()).unwrap_err();
+    let err = route(&i, &mut e.clone(), &options(), &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0020");
     assert!(err.message.contains("layers 2 and 4"), "{}", err.message);
 }
@@ -560,7 +580,148 @@ fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
     let mut i = input(1, Vec::new());
     i.layers[1].horizontal = true;
     let e = engine(tech(|_| {}), Vec::new());
-    let err = route(&i, &e, &options(), &Job::default()).unwrap_err();
+    let err = route(&i, &mut e.clone(), &options(), &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0021");
     assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
 }
+
+/// Options whose first pass prices a short at one pitch, so that it leaves shorts, and a repair
+/// whose prices grow eightfold per iteration.
+fn cheap(iterations: u32) -> DetailedOptions {
+    DetailedOptions {
+        short_cost: 1,
+        spacing_cost: 1,
+        iterations,
+        patience: 4,
+        growth: [8.0; 4],
+        ..options()
+    }
+}
+
+#[test]
+fn the_repair_clears_a_short_the_first_pass_left() {
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = engine(t.clone(), Vec::new());
+    let first = pass(&i, &e, &cheap(0));
+    let left = rules_of(&t, &i, &first);
+    assert!(left.iter().any(|x| x.0 == Rule::Short), "{left:?}");
+    assert_eq!(first.repair.stop, RepairStop::Off);
+    let r = pass(&i, &e, &cheap(8));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_of(&t, &i, &r), []);
+    let rep = &r.repair;
+    assert_eq!(rep.stop, RepairStop::Clean);
+    // The repair counts what an engine of the routes alone counts.
+    assert_eq!(rep.iterations[0].violations, left.len() as u64);
+    assert!(
+        rep.iterations[0].rules.iter().any(|x| x.0 == Rule::Short),
+        "{rep:?}"
+    );
+    let last = rep.iterations.last().unwrap();
+    assert_eq!(last.violations, 0);
+    assert_eq!(rep.best, last.iteration);
+    assert!(rep.iterations[1].ripped >= 1, "{rep:?}");
+    assert_eq!(rep.iterations[1].failed, 0);
+    // Wire and vias as the routes have them.
+    let wire: i32 = r.routes.iter().map(length).sum();
+    let vias: usize = r.routes.iter().map(|x| x.vias.len()).sum();
+    assert_eq!(last.wire_dbu, wire as u64);
+    assert_eq!(last.vias, vias as u64);
+}
+
+#[test]
+fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
+    // The pin of net 1 lies under a blockage: every route to it shorts.
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(1750, 450, 1950, 550),
+        class: Class::Fixed,
+    };
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = engine(t.clone(), vec![block]);
+    let r = pass(&i, &e, &cheap(30));
+    let rep = &r.repair;
+    assert_eq!(rep.stop, RepairStop::Patience, "{rep:?}");
+    let least = rep.iterations.iter().map(|x| x.violations).min().unwrap();
+    assert!(least > 0);
+    let best = &rep.iterations[rep.best as usize];
+    assert_eq!(best.violations, least);
+    assert_eq!(
+        rep.iterations.iter().position(|x| x.violations == least),
+        Some(rep.best as usize)
+    );
+    // The routes returned are those of the best state.
+    assert_eq!(rules_with(&t, &i, &r, vec![block]).len() as u64, least);
+    assert_eq!(
+        rep.iterations.len() as u32,
+        rep.best + 1 + 4,
+        "patience 4 after the best: {rep:?}"
+    );
+}
+
+#[test]
+fn the_repair_is_the_same_at_any_thread_count() {
+    let mut r = stream(5);
+    let mut nets = Vec::new();
+    for k in 0..120 {
+        let (x0, x1) = (r(16_000) as i32, r(16_000) as i32);
+        let (y0, y1) = (r(16_000) as i32, r(16_000) as i32);
+        let snap = |v: i32| 100 + v / 200 * 200;
+        let cell = |v: i32| u16::try_from(v / 2000).unwrap();
+        let (x0, x1, y0, y1) = (snap(x0), snap(x1), snap(y0), snap(y1));
+        let mut n = net(k, vec![term(x0, y0, 0), term(x1, y1, 0)]);
+        let (cx0, cx1, cy0, cy1) = (cell(x0), cell(x1), cell(y0), cell(y1));
+        if cx0 != cx1 {
+            n.wires.push((0, cy0, cx0.min(cx1), cx0.max(cx1)));
+        }
+        if cy0 != cy1 {
+            n.wires.push((1, cx1, cy0.min(cy1), cy0.max(cy1)));
+            n.vias.push((0, cx1, cy0));
+        }
+        nets.push(n);
+    }
+    let i = input(8, nets);
+    let t = tech(|r| {
+        r[0].spacing.push(sc_db::library::Spacing {
+            min: 150,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    });
+    let e = engine(t.clone(), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 2,
+        ..cheap(6)
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            (x.routes, x.opens, x.repair.iterations)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert!(one.2.len() > 2, "{:?}", one.2);
+    assert!(one.2[1].colours > 1 && one.2[1].windows > 4, "{:?}", one.2[1]);
+    assert!(one.2[0].violations > one.2.iter().map(|x| x.violations).min().unwrap());
+    assert_eq!(one.1, Vec::<u32>::new());
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+}
+

@@ -25,6 +25,7 @@
 
 pub(crate) mod graph;
 pub(crate) mod prep;
+pub mod repair;
 pub(crate) mod window;
 
 use sc_api::diag::Diagnostic;
@@ -99,7 +100,7 @@ pub struct DetailedInput {
 }
 
 /// The knobs of a pass; see `RouteDetailedKnobs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetailedOptions {
     /// The cost a window may hold before it is split.
     pub window_cost: u32,
@@ -119,6 +120,23 @@ pub struct DetailedOptions {
     pub min_area_cost: u32,
     /// The price of a wrong-way stub from an off-track point.
     pub wrong_way: u32,
+    /// The most iterations of the repair; 0 runs the first pass only.
+    pub iterations: u32,
+    /// The iterations without a better state before the repair stops.
+    pub patience: u32,
+    /// The least share the fewest violations must fall by over `patience` iterations.
+    pub stall_fraction: f64,
+    /// The side of a repair window, in `GCell`s.
+    pub repair_window: u32,
+    /// The iterations a violation stays before its window rises a level.
+    pub stuck: u32,
+    /// The start price of a violation per rule group (see [`repair::GROUPS`]), in pitches.
+    pub marker: [u32; 4],
+    /// The growth per iteration of the price of each rule group; the groups `short` and
+    /// `spacing` also grow `short_cost` and `spacing_cost`.
+    pub growth: [f64; 4],
+    /// The history a violation adds to its place per iteration, in pitches.
+    pub history_step: u32,
     /// Record phase times.
     pub timed: bool,
 }
@@ -188,6 +206,8 @@ pub struct DetailedResult {
     pub stats: DetailedStats,
     /// The phase times, when asked for.
     pub times: Vec<PhaseTime>,
+    /// The repair, per iteration.
+    pub repair: repair::RepairReport,
 }
 
 fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
@@ -371,7 +391,9 @@ pub fn window_plan(
         .collect())
 }
 
-/// Routes `input` around the shapes of `engine` (fixed shapes and the access vias).
+/// Routes `input` around the shapes of `engine` (fixed shapes and the access vias), then repairs
+/// the violations for at most `options.iterations` iterations. With a repair, `engine` holds the
+/// routed shapes too afterwards.
 ///
 /// # Errors
 /// `KRN0003` when `job` is cancelled, `RTE0020` or `RTE0021` for a library without what the search
@@ -379,11 +401,12 @@ pub fn window_plan(
 #[allow(clippy::too_many_lines, reason = "the phases of a pass in order")]
 pub fn route(
     input: &DetailedInput,
-    engine: &Engine,
+    engine: &mut Engine,
     options: &DetailedOptions,
     job: &Job,
 ) -> Result<DetailedResult, Diagnostic> {
-    let tech = &engine.tech;
+    let tech_arc = engine.tech.clone();
+    let tech: &Tech = &tech_arc;
     let mut clock = crate::access::Clock {
         on: options.timed,
         times: Vec::new(),
@@ -419,7 +442,12 @@ pub fn route(
             .map(|k| prep::pieces_of(&kit, k as u32, &guides[k], &of))
             .collect::<Vec<_>>())
     })?;
-    drop(guides);
+    let guides = if options.iterations > 0 {
+        guides
+    } else {
+        drop(guides);
+        Vec::new()
+    };
     let mut crossings: Vec<Crossing> = Vec::new();
     let mut flat: Vec<Piece> = Vec::new();
     for part in parts {
@@ -503,7 +531,7 @@ pub fn route(
                 .map(|&o| &results[o as usize])
                 .collect();
             let cx = Context {
-                engine,
+                engine: &*engine,
                 earlier,
                 crossings: &crossings,
             };
@@ -547,6 +575,19 @@ pub fn route(
         }
     }
     drop(results);
+    let mut report = repair::RepairReport::default();
+    if options.iterations > 0 {
+        let r = repair::Repair {
+            kit: &kit,
+            input,
+            guides: &guides,
+            options,
+        };
+        let (kept, rep) = r.run(engine, routes, job, &mut clock)?;
+        routes = kept;
+        report = rep;
+    }
+    drop(guides);
     // Access vias, and the canonical order, per net.
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
@@ -583,6 +624,7 @@ pub fn route(
         opens,
         stats,
         times: clock.times,
+        repair: report,
     })
 }
 

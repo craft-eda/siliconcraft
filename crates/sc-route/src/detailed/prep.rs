@@ -78,7 +78,7 @@ pub(super) struct NetGuide {
     pub wish: Point,
 }
 
-fn cell_of(bounds: &[i32], v: i32) -> u16 {
+pub(super) fn cell_of(bounds: &[i32], v: i32) -> u16 {
     bounds
         .partition_point(|&b| b <= v)
         .clamp(1, bounds.len() - 1)

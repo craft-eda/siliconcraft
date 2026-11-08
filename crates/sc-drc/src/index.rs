@@ -6,12 +6,15 @@
 //! items and the bins they touch, not with the area, and a query is one binary search per bin
 //! row. The list
 //! is built in parallel (keys per chunk of items, then the stable parallel sort), so it is the
-//! same at any thread count. Items added after the build (edits) are kept in a short list that
-//! every query scans; [`crate::Engine::compact`] folds them in.
+//! same at any thread count. Items added after the build (edits) are kept in an ordered map from
+//! the same keys, so a query reads the added items of its bins only and an edit costs its own
+//! items, never the design; [`crate::Engine::compact`] folds them in.
 //!
 //! The bin side of a layer is a speed choice with no effect on a result: about eight items of
 //! the layer per bin, and at least the rule distance of the layer. A common side would put the
 //! dense lower layers in bins as wide as the rules of the top layers.
+
+use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
@@ -58,6 +61,10 @@ pub struct Index {
     keys: Vec<(u64, u32)>,
     items: Vec<Item>,
     extra: Vec<Item>,
+    /// The added items by key: (key, index into `extra`).
+    extra_keys: BTreeSet<(u64, u32)>,
+    /// Added items on a layer without a grid.
+    extra_loose: Vec<u32>,
 }
 
 /// True when `a` and `b` meet (closed intervals).
@@ -87,6 +94,8 @@ impl Index {
             keys: Vec::new(),
             items,
             extra: Vec::new(),
+            extra_keys: BTreeSet::new(),
+            extra_loose: Vec::new(),
         };
         let chunks: Vec<(usize, usize)> = (0..ix.items.len())
             .step_by(GRAIN)
@@ -159,22 +168,41 @@ impl Index {
     }
 
     /// Adds an item after the build.
+    #[allow(clippy::cast_possible_truncation, reason = "item counts below 2^32")]
     pub fn add(&mut self, it: Item) {
+        let id = self.extra.len() as u32;
         self.extra.push(it);
+        match self.span(it.layer, it.rect) {
+            Some((c0, c1, r0, r1)) => {
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        self.extra_keys.insert((Self::key(it.layer, r, c), id));
+                    }
+                }
+            }
+            None => self.extra_loose.push(id),
+        }
     }
 
     /// The items on `layer` that meet `q` (closed), in a fixed order (by item).
     #[must_use]
     pub fn query(&self, layer: u16, q: Rect) -> Vec<Item> {
         let mut ids: Vec<u32> = Vec::new();
+        let mut added: Vec<u32> = Vec::new();
         if let Some((c0, c1, r0, r1)) = self.span(layer, q) {
             for r in r0..=r1 {
                 let (a, b) = (Self::key(layer, r, c0), Self::key(layer, r, c1));
                 let s = self.keys.partition_point(|k| k.0 < a);
                 let e = self.keys.partition_point(|k| k.0 <= b);
                 ids.extend(self.keys[s..e].iter().map(|k| k.1));
+                if !self.extra_keys.is_empty() {
+                    added.extend(self.extra_keys.range((a, 0)..=(b, u32::MAX)).map(|k| k.1));
+                }
             }
         }
+        added.extend(self.extra_loose.iter().copied());
+        added.sort_unstable();
+        added.dedup();
         ids.sort_unstable();
         ids.dedup();
         let mut out: Vec<Item> = ids
@@ -183,10 +211,10 @@ impl Index {
             .filter(|it| meets(it.rect, q))
             .collect();
         out.extend(
-            self.extra
-                .iter()
-                .filter(|it| it.layer == layer && meets(it.rect, q))
-                .copied(),
+            added
+                .into_iter()
+                .map(|i| self.extra[i as usize])
+                .filter(|it| it.layer == layer && meets(it.rect, q)),
         );
         out
     }

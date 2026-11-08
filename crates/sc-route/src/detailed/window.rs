@@ -35,7 +35,7 @@ use sc_drc::{Engine, Owner};
 
 use super::graph::{EMPTY, Kit, LayerUse, MANY, NONE, WindowGraph};
 use super::prep::{Crossing, Piece, Window};
-use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
+use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire};
 use crate::search::{SearchGraph, SearchWork, ring_for};
 
 /// The tree nodes that start a search are those whose heuristic is within this many track
@@ -114,8 +114,30 @@ struct NetView<'a> {
     pad: &'a [bool],
     /// Per node what stopping there costs.
     price: &'a [u32],
+    /// The marker prices of the window.
+    extra: &'a Extra,
     states: usize,
     ring: usize,
+}
+
+/// The marker prices of a window, per node: the wire step to the next coordinate and the via
+/// site, from the violations and their history over it. Empty vectors cost nothing.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Extra {
+    pub wire: Vec<u32>,
+    pub via: Vec<u32>,
+}
+
+impl Extra {
+    #[inline]
+    fn wire(&self, n: usize) -> u64 {
+        self.wire.get(n).map_or(0, |&v| u64::from(v))
+    }
+
+    #[inline]
+    fn via(&self, n: usize) -> u64 {
+        self.via.get(n).map_or(0, |&v| u64::from(v))
+    }
 }
 
 impl NetView<'_> {
@@ -303,6 +325,7 @@ impl SearchGraph for NetView<'_> {
             }
             cost += self.conflict(marks.wire_short[mark], self.prices.short);
             cost += self.conflict(marks.wire_space[mark], self.prices.space);
+            cost += self.extra.wire(mark);
             let tk = (k as i32 + len / g.q).min(g.k as i32 - 1) as u32;
             f(self.state(l, i, to_c, tk), cost);
         };
@@ -321,6 +344,7 @@ impl SearchGraph for NetView<'_> {
                     let mut cost = self.prices.via + self.overhead(l, i, c, k);
                     cost += self.conflict(marks.via_short[node], self.prices.short);
                     cost += self.conflict(marks.via_space[node], self.prices.space);
+                    cost += self.extra.via(node);
                     if !self.in_guide(l + 1, j, d) {
                         cost += self.prices.via;
                     }
@@ -339,6 +363,7 @@ impl SearchGraph for NetView<'_> {
                     let mut cost = self.prices.via + self.overhead(l, i, c, k);
                     cost += self.conflict(marks.via_short[site], self.prices.short);
                     cost += self.conflict(marks.via_space[site], self.prices.space);
+                    cost += self.extra.via(site);
                     if !self.in_guide(l - 1, j, d) {
                         cost += self.prices.via;
                     }
@@ -372,15 +397,15 @@ pub(super) struct Router<'a> {
 /// A terminal of a piece: the nodes where it is reached (one for a pin or a crossing the other
 /// window fixed, the tracks of a panel for a free crossing).
 #[derive(Clone, Debug, Default)]
-struct Term {
-    nodes: Vec<u32>,
+pub(super) struct Term {
+    pub nodes: Vec<u32>,
     /// Stopping there takes the area price.
-    pad: bool,
+    pub pad: bool,
     /// The crossing it is, when the point is for this window to choose.
-    free: Option<u32>,
+    pub free: Option<u32>,
     /// What a free crossing costs per node: the distance from where the pins of the net are, so
     /// that the windows of a long wire choose one track without knowing each other.
-    price: Vec<u32>,
+    pub price: Vec<u32>,
 }
 
 impl Router<'_> {
@@ -429,7 +454,7 @@ pub(super) fn moved(r: Rect, at: Point) -> Rect {
 }
 
 /// The rectangle `r` grown by `m`.
-fn grown(r: Rect, m: i32) -> Rect {
+pub(super) fn grown(r: Rect, m: i32) -> Rect {
     Rect {
         lo: Point {
             x: r.lo.x - m,
@@ -442,7 +467,7 @@ fn grown(r: Rect, m: i32) -> Rect {
     }
 }
 
-fn touches(a: Rect, b: Rect) -> bool {
+pub(super) fn touches(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
@@ -451,6 +476,23 @@ fn owner_mark(o: Owner) -> u32 {
     match o {
         Owner::Net(n) => n,
         _ => MANY,
+    }
+}
+
+/// Marks what the polygons of `engine` within `q` do to the graph: every maximal rectangle of a
+/// routing layer and of the cut layer above it, with its owner.
+pub(super) fn mark_engine(graph: &mut WindowGraph, kit: &Kit<'_>, engine: &Engine, q: Rect) {
+    for (l, info) in kit.layers.iter().enumerate() {
+        for (p, _, piece) in engine.maxrects(info.lib, q) {
+            let owner = owner_mark(engine.polys[p as usize].owner);
+            graph.mark_metal(kit, l, piece.rect, owner);
+        }
+        if let Some(pair) = kit.pairs.get(l) {
+            for (p, _, piece) in engine.maxrects(pair.cut_lib, q) {
+                let owner = owner_mark(engine.polys[p as usize].owner);
+                graph.mark_cut(kit, l, piece.rect, owner);
+            }
+        }
     }
 }
 
@@ -527,40 +569,11 @@ pub(super) fn route_window(
             }
         }
     }
-    let force_near = |uses: &mut Vec<LayerUse>, t: &Terminal| {
-        let l = usize::from(t.layer);
-        let info = &kit.layers[l];
-        let (a, b) = if info.horizontal {
-            (t.at.y, t.at.x)
-        } else {
-            (t.at.x, t.at.y)
-        };
-        let k = info.tracks.partition_point(|&v| v < a);
-        let (lo, hi) = if info.horizontal {
-            (w.rect.lo.y, w.rect.hi.y)
-        } else {
-            (w.rect.lo.x, w.rect.hi.x)
-        };
-        for q in [k.checked_sub(1), Some(k)].into_iter().flatten() {
-            if let Some(&v) = info.tracks.get(q)
-                && v >= lo
-                && v < hi
-            {
-                uses[l].forced.push(v);
-            }
-        }
-        for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
-            if let Some(i) = kit.layers.get(o)
-                && i.tracks.binary_search(&b).is_ok()
-            {
-                uses[o].forced.push(b);
-            }
-        }
-    };
     for p in pieces {
         let net = &input.nets[p.net as usize];
         for &t in &p.pins {
-            force_near(&mut uses, &net.terminals[t as usize]);
+            let t = &net.terminals[t as usize];
+            force_near(kit, &mut uses, w.rect, usize::from(t.layer), t.at);
         }
         for &c in &p.crosses {
             if let Some((l, at)) = fixed_cross(cx, c) {
@@ -658,18 +671,7 @@ pub(super) fn route_window(
     // the crossings. The order does not change a mark.
     let halo = kit.tech.max_halo();
     let q = grown(w.rect, halo);
-    for (l, info) in kit.layers.iter().enumerate() {
-        for (p, _, piece) in cx.engine.maxrects(info.lib, q) {
-            let owner = owner_mark(cx.engine.polys[p as usize].owner);
-            graph.mark_metal(kit, l, piece.rect, owner);
-        }
-        if let Some(pair) = kit.pairs.get(l) {
-            for (p, _, piece) in cx.engine.maxrects(pair.cut_lib, q) {
-                let owner = owner_mark(cx.engine.polys[p as usize].owner);
-                graph.mark_cut(kit, l, piece.rect, owner);
-            }
-        }
-    }
+    mark_engine(&mut graph, kit, cx.engine, q);
     for e in &cx.earlier {
         let mut wire = 0usize;
         let mut via = 0usize;
@@ -719,21 +721,7 @@ pub(super) fn route_window(
     };
     let nodes = out.nodes as usize;
     let states = out.states as usize;
-    let mut search = Search {
-        work: SearchWork::default(),
-        target: vec![0; nodes],
-        price: vec![0; nodes],
-        pad: vec![false; nodes],
-        guide: vec![false; nl * size.0 * size.1],
-        in_tree: vec![0; nodes],
-        epoch: 0,
-        region: vec![(0, 0, 0, 0); nl],
-        tree: Vec::new(),
-        path: Vec::new(),
-        states,
-        size,
-        margin: options.margin as u16,
-    };
+    let mut search = Search::new(nodes, states, nl, size, options.margin as u16);
     let mut router = Router {
         kit,
         input,
@@ -742,8 +730,30 @@ pub(super) fn route_window(
         rect: w.rect,
     };
     let mut routes: Vec<PieceRoute> = Vec::with_capacity(pieces.len());
+    let none = Extra::default();
     for (k, p) in pieces.iter().enumerate() {
-        routes.push(route_piece(&mut router, w, p, &terms[k], &mut search));
+        // The box of the piece and the window.
+        let m = search.margin;
+        let bx = Rect {
+            lo: Point {
+                x: kit.xs[usize::from(p.lo.0.saturating_sub(m).max(w.lo.0))],
+                y: kit.ys[usize::from(p.lo.1.saturating_sub(m).max(w.lo.1))],
+            },
+            hi: Point {
+                x: kit.xs[usize::from(p.hi.0.saturating_add(m).min(w.hi.0)) + 1],
+                y: kit.ys[usize::from(p.hi.1.saturating_add(m).min(w.hi.1)) + 1],
+            },
+        };
+        routes.push(grow_tree(
+            &mut router,
+            w.lo,
+            p.net,
+            &p.cells,
+            bx,
+            &terms[k],
+            &none,
+            &mut search,
+        ));
     }
     // The minimum area, then the output in the order of the pieces.
     for (k, p) in pieces.iter().enumerate() {
@@ -753,7 +763,15 @@ pub(super) fn route_window(
             out.failed.push(p.net);
         }
         out.searches += r.searches;
-        out.extended += fix_min_area(&mut router, net, p, &mut r.wires, &r.vias, &r.cross, cx);
+        let mut fixed: Vec<(u8, Point)> = Vec::new();
+        for &c in &p.crosses {
+            if let Some(x) = fixed_cross(cx, c)
+                .or_else(|| r.cross.iter().find(|x| x.0 == c).map(|x| (x.1, x.2)))
+            {
+                fixed.push(x);
+            }
+        }
+        out.extended += fix_min_area(&mut router, net, &p.pins, &fixed, &mut r.wires, &r.vias);
         out.cross.extend(r.cross.iter().copied());
         out.wires.extend_from_slice(&r.wires);
         out.vias.extend_from_slice(&r.vias);
@@ -765,6 +783,38 @@ pub(super) fn route_window(
     out.cross.dedup_by_key(|x| x.0);
     out.pops = search.work.pops;
     out
+}
+
+/// Keeps the tracks next to a point `at` of layer `l` in the window `rect`, and its coordinate
+/// on the layers above and below when it is a track there, so that the point has a line.
+pub(super) fn force_near(kit: &Kit<'_>, uses: &mut [LayerUse], rect: Rect, l: usize, at: Point) {
+    let info = &kit.layers[l];
+    let (a, b) = if info.horizontal {
+        (at.y, at.x)
+    } else {
+        (at.x, at.y)
+    };
+    let k = info.tracks.partition_point(|&v| v < a);
+    let (lo, hi) = if info.horizontal {
+        (rect.lo.y, rect.hi.y)
+    } else {
+        (rect.lo.x, rect.hi.x)
+    };
+    for q in [k.checked_sub(1), Some(k)].into_iter().flatten() {
+        if let Some(&v) = info.tracks.get(q)
+            && v >= lo
+            && v < hi
+        {
+            uses[l].forced.push(v);
+        }
+    }
+    for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
+        if let Some(i) = kit.layers.get(o)
+            && i.tracks.binary_search(&b).is_ok()
+        {
+            uses[o].forced.push(b);
+        }
+    }
 }
 
 /// The point the other window chose at crossing `c`, when it has run.
@@ -779,19 +829,19 @@ fn fixed_cross(cx: &Context<'_>, c: u32) -> Option<(u8, Point)> {
 
 /// The route of one piece in this window.
 #[derive(Clone, Debug, Default)]
-struct PieceRoute {
-    wires: Vec<RoutedWire>,
-    vias: Vec<RoutedVia>,
+pub(super) struct PieceRoute {
+    pub wires: Vec<RoutedWire>,
+    pub vias: Vec<RoutedVia>,
     /// Some search found no path.
-    failed: bool,
+    pub failed: bool,
     /// The points it chose at free crossings.
-    cross: Vec<(u32, u8, Point)>,
+    pub cross: Vec<(u32, u8, Point)>,
     /// The searches.
-    searches: u64,
+    pub searches: u64,
 }
 
 /// The working memory of the searches of a window.
-struct Search {
+pub(super) struct Search {
     work: SearchWork,
     target: Vec<u32>,
     /// Per node what stopping there costs, when the target epoch is current.
@@ -808,6 +858,34 @@ struct Search {
     margin: u16,
 }
 
+impl Search {
+    /// The memory of a window of `nodes` nodes and `states` search states over `layers` layers
+    /// and `size` `GCell`s.
+    pub(super) fn new(
+        nodes: usize,
+        states: usize,
+        layers: usize,
+        size: (usize, usize),
+        margin: u16,
+    ) -> Search {
+        Search {
+            work: SearchWork::default(),
+            target: vec![0; nodes],
+            price: vec![0; nodes],
+            pad: vec![false; nodes],
+            guide: vec![false; layers * size.0 * size.1],
+            in_tree: vec![0; nodes],
+            epoch: 0,
+            region: vec![(0, 0, 0, 0); layers],
+            tree: Vec::new(),
+            path: Vec::new(),
+            states,
+            size,
+            margin,
+        }
+    }
+}
+
 /// Marks the shapes of a route.
 fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
     for x in &r.wires {
@@ -821,38 +899,39 @@ fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
     }
 }
 
-/// Grows the tree of one piece over its terminals and marks it.
-#[allow(clippy::too_many_lines, reason = "one tree growth from start to marks")]
-fn route_piece(
+/// Grows the tree of net `net` over its terminals `t` inside the box `bx`, with the guide
+/// `cells` (layer, column, row; those outside the window `lo`, size of `s`, are left out) and the
+/// marker prices `extra`, and marks it.
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one tree growth from start to marks"
+)]
+pub(super) fn grow_tree(
     router: &mut Router<'_>,
-    w: &Window,
-    p: &Piece,
+    lo: (u16, u16),
+    net: u32,
+    cells: &[(u8, u16, u16)],
+    bx: Rect,
     t: &[Term],
+    extra: &Extra,
     s: &mut Search,
 ) -> PieceRoute {
     let kit = router.kit;
-    let net = &router.input.nets[p.net as usize];
-    let me = net.id;
+    let me = router.input.nets[net as usize].id;
     let mut out = PieceRoute::default();
     let (nx, ny) = s.size;
+    let inside = |x: u16, y: u16| {
+        x >= lo.0 && y >= lo.1 && usize::from(x - lo.0) < nx && usize::from(y - lo.1) < ny
+    };
     let cell = |l: u8, x: u16, y: u16| {
-        (usize::from(l) * ny + usize::from(y - w.lo.1)) * nx + usize::from(x - w.lo.0)
+        (usize::from(l) * ny + usize::from(y - lo.1)) * nx + usize::from(x - lo.0)
     };
-    for &(l, x, y) in &p.cells {
-        s.guide[cell(l, x, y)] = true;
+    for &(l, x, y) in cells {
+        if inside(x, y) {
+            s.guide[cell(l, x, y)] = true;
+        }
     }
-    // The box of the piece and the window.
-    let m = s.margin;
-    let bx = Rect {
-        lo: Point {
-            x: kit.xs[usize::from(p.lo.0.saturating_sub(m).max(w.lo.0))],
-            y: kit.ys[usize::from(p.lo.1.saturating_sub(m).max(w.lo.1))],
-        },
-        hi: Point {
-            x: kit.xs[usize::from(p.hi.0.saturating_add(m).min(w.hi.0)) + 1],
-            y: kit.ys[usize::from(p.hi.1.saturating_add(m).min(w.hi.1)) + 1],
-        },
-    };
     for (l, r) in s.region.iter_mut().enumerate() {
         let g = &router.graph.grids[l];
         let (a0, a1, b0, b1) = if kit.layers[l].horizontal {
@@ -947,6 +1026,7 @@ fn route_piece(
                 epoch,
                 pad: &s.pad,
                 price: &s.price,
+                extra,
                 states: s.states,
                 ring,
             };
@@ -1024,8 +1104,10 @@ fn route_piece(
             }
         }
     }
-    for &(l, x, y) in &p.cells {
-        s.guide[cell(l, x, y)] = false;
+    for &(l, x, y) in cells {
+        if inside(x, y) {
+            s.guide[cell(l, x, y)] = false;
+        }
     }
     out
 }
@@ -1079,21 +1161,20 @@ fn point_pos(r: &Router<'_>, n: u32) -> (i64, i64, i64) {
 
 /// Settles the minimum area of what a piece has: per layer the touching rectangles of its wires
 /// and vias form polygons, and one below the rule grows at a wire end, or a via pad grows a wire,
-/// on the side with room. A polygon that holds a crossing or a planar terminal is not touched:
-/// its metal goes on beyond the window or into the pin. Returns the ends extended.
+/// on the side with room. A polygon that holds a point of `fixed_points` (a crossing, a cut at
+/// the window edge) or a planar terminal of `pins` is not touched: its metal goes on beyond the
+/// window or into the pin. Returns the ends extended.
 #[allow(
-    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "the polygons of one piece and the choice of a side"
 )]
-fn fix_min_area(
+pub(super) fn fix_min_area(
     router: &mut Router<'_>,
     net: &super::DetailedNet,
-    p: &Piece,
+    pins: &[u32],
+    fixed_points: &[(u8, Point)],
     wires: &mut Vec<RoutedWire>,
     vias: &[RoutedVia],
-    chosen: &[(u32, u8, Point)],
-    cx: &Context<'_>,
 ) -> u64 {
     let kit = router.kit;
     let mut count = 0u64;
@@ -1121,7 +1202,7 @@ fn fix_min_area(
         }
         // Access vias land their pad here too.
         let mut fixed: Vec<Rect> = Vec::new();
-        for &pin in &p.pins {
+        for &pin in pins {
             let tm = &net.terminals[pin as usize];
             if usize::from(tm.layer) != l {
                 continue;
@@ -1137,12 +1218,8 @@ fn fix_min_area(
                 });
             }
         }
-        for &c in &p.crosses {
-            let at =
-                fixed_cross(cx, c).or_else(|| chosen.iter().find(|x| x.0 == c).map(|x| (x.1, x.2)));
-            if let Some((cl, at)) = at
-                && usize::from(cl) == l
-            {
+        for &(cl, at) in fixed_points {
+            if usize::from(cl) == l {
                 fixed.push(Rect { lo: at, hi: at });
             }
         }

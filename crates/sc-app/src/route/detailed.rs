@@ -547,7 +547,7 @@ params = { }
         }
         access_shapes(&input, &mut shapes);
         ctx.env.job.charge(shapes.len() as u64)?;
-        let (engine, warns) = Engine::build(tech, shapes, Scope::Routed)?;
+        let (mut engine, warns) = Engine::build(tech, shapes, Scope::Routed)?;
         for w in warns {
             ctx.env.emit(w);
         }
@@ -562,9 +562,27 @@ params = { }
             outside_guide: clamp(knobs.outside_guide),
             min_area_cost: clamp(knobs.min_area_cost),
             wrong_way: clamp(knobs.wrong_way),
+            iterations: clamp(knobs.iterations),
+            patience: clamp(knobs.patience),
+            stall_fraction: knobs.stall_fraction,
+            repair_window: clamp(knobs.repair_window),
+            stuck: clamp(knobs.stuck),
+            marker: [
+                clamp(knobs.marker_short),
+                clamp(knobs.marker_spacing),
+                clamp(knobs.marker_end),
+                clamp(knobs.marker_shape),
+            ],
+            growth: [
+                knobs.growth_short,
+                knobs.growth_spacing,
+                knobs.growth_end,
+                knobs.growth_shape,
+            ],
+            history_step: clamp(knobs.history_step),
             timed: p.times_out.is_some(),
         };
-        let r = route(&input, &engine, &o, &ctx.env.job)?;
+        let r = route(&input, &mut engine, &o, &ctx.env.job)?;
         drop(engine);
         let s = r.stats;
         if !r.opens.is_empty() || missing > 0 {
@@ -647,8 +665,27 @@ params = { }
                 ("route.detailed.opens", r.opens.len() as u64),
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.violations", violations.len() as u64),
+                ("route.detailed.repair.kept_iteration", u64::from(r.repair.best)),
             ] {
                 ev.metric(None, n, v as f64);
+            }
+            for it in &r.repair.iterations {
+                let tag = Some(it.iteration);
+                for (n, v) in [
+                    ("route.detailed.repair.violations", it.violations),
+                    ("route.detailed.repair.windows", it.windows),
+                    ("route.detailed.repair.colours", it.colours),
+                    ("route.detailed.repair.escalated", it.escalated),
+                    ("route.detailed.repair.ripped", it.ripped),
+                    ("route.detailed.repair.failed", it.failed),
+                    ("route.detailed.repair.wire_dbu", it.wire_dbu),
+                    ("route.detailed.repair.vias", it.vias),
+                ] {
+                    ev.metric(tag, n, v as f64);
+                }
+                for (rule, n) in &it.rules {
+                    ev.metric(tag, &format!("route.detailed.repair.{}", rule.name()), *n as f64);
+                }
             }
         }
         if let Some(out) = &p.times_out {
