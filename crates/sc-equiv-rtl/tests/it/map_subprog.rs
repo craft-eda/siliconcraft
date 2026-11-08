@@ -44,7 +44,10 @@ fn ok(name: &str) -> Model {
 }
 
 fn err(name: &str) -> Vec<Diagnostic> {
-    map_with(name, &Rules::exact()).expect_err(name)
+    // A tool without a search refuses the obligations the model carries.
+    map_with(name, &Rules::exact())
+        .and_then(|m| m.refuse_open(1).map(|()| m))
+        .expect_err(name)
 }
 
 fn top(m: &Model) -> &Module {

@@ -89,8 +89,10 @@ pub fn survey_json(json: &[u8], top: &str) -> Result<Survey> {
                 .join("; ")
         ),
     };
-    let first = match sc_equiv_rtl::map::map(&ast, top, None, &Rules::exact()) {
-        Ok(_) => None,
+    let mapped =
+        sc_equiv_rtl::map::map(&ast, top, None, &Rules::exact()).and_then(|m| m.refuse_open(1));
+    let first = match mapped {
+        Ok(()) => None,
         Err(d) => Some(
             d.iter()
                 .map(|x| format!("{} {}", x.code().as_str(), x.message))

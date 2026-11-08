@@ -350,6 +350,7 @@ fn model(modules: Vec<Module>) -> Model {
     Model {
         modules,
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     }
 }
 

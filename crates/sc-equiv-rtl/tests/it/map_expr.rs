@@ -238,6 +238,7 @@ impl Harness {
         Model {
             modules: vec![m],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     }
 

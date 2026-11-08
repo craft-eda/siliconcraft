@@ -169,6 +169,13 @@ pub(crate) struct Flat {
     pub reg_mux: Vec<Option<(usize, SigId)>>,
     /// The module of each path, parallel to `paths`.
     pub path_mod: Vec<ModuleId>,
+    /// The number of the first signal of each path before the signals joined by instance ports
+    /// are merged, parallel to `paths`.
+    pub path_base: Vec<u32>,
+    /// The two-state obligations of the model ([`Model::x_obligations`]) in every instance of
+    /// their module: the obligation, the path and the flat signal, in obligation order then
+    /// instance order.
+    pub x_sigs: Vec<(usize, u32, SigId)>,
     /// The named net bits that a one-bit signal drives, see [`NameSrc`].
     pub net_bits: Vec<(SigId, u32, NameSrc)>,
 }
@@ -386,6 +393,7 @@ impl Flattener<'_> {
                     names.push(inst.name.clone());
                     self.flat.path_names.push(names);
                     self.flat.path_mod.push(*c);
+                    self.flat.path_base.push(cbase);
                     self.expand(*c, cbase, cpath)?;
                     for conn in &inst.conns {
                         let Some(ps) = self.port_sig(*c, &conn.port) else {
@@ -533,6 +541,8 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             cell_out_kind: Vec::new(),
             reg_mux: Vec::new(),
             path_mod: vec![m.top],
+            path_base: vec![0],
+            x_sigs: Vec::new(),
             net_bits: Vec::new(),
         },
         ports: vec![None; m.modules.len()],
@@ -577,6 +587,35 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
     }
     for b in &mut flat.net_bits {
         b.0 = f(b.0);
+    }
+    // The obligations, by instance: one pass over the instances and one over the obligations,
+    // linear in the result.
+    let mut paths_of: BTreeMap<ModuleId, Vec<u32>> = BTreeMap::new();
+    for (p, mid) in flat.path_mod.iter().enumerate() {
+        paths_of
+            .entry(*mid)
+            .or_default()
+            .push(u32::try_from(p).unwrap_or(u32::MAX));
+    }
+    for (k, o) in m.x_obligations.iter().enumerate() {
+        let known = m
+            .modules
+            .get(o.module.index())
+            .is_some_and(|md| o.sig.index() < md.sigs.len());
+        if !known {
+            return Err(one(Diagnostic::new(
+                EQV0320,
+                format!(
+                    "the two-state obligation {k} names signal {} of module {}, which the model \
+                     does not have",
+                    o.sig.0, o.module.0
+                ),
+            )));
+        }
+        for &p in paths_of.get(&o.module).map_or(&[][..], Vec::as_slice) {
+            let at = flat.path_base[p as usize] + o.sig.0;
+            flat.x_sigs.push((k, p, SigId(rep[at as usize])));
+        }
     }
     let top = &m.modules[m.top.index()];
     flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
@@ -1332,6 +1371,21 @@ pub struct Encoded {
     pub regs: Vec<Vec<RegBit>>,
     /// The bits of every signal of the flattened design, in signal order.
     pub all: Vec<XLit>,
+    /// The signal of every two-state obligation of the model in every instance of its module,
+    /// in obligation order then instance order.
+    pub x_signals: Vec<XSignalBits>,
+}
+
+/// The bits of the signal of a two-state obligation in one instance of its module.
+#[derive(Clone, Debug)]
+pub struct XSignalBits {
+    /// The obligation, by position in [`Model::x_obligations`].
+    pub obligation: usize,
+    /// The path of the instance: the names along it, each followed by `/`; empty for the top
+    /// module.
+    pub instance: String,
+    /// The value and x literals of the bits, bit 0 first.
+    pub bits: Vec<XLit>,
 }
 
 /// One pin of a library cell instance of the flattened design, before encoding.
@@ -1745,6 +1799,24 @@ fn encode(
             cells: Vec::new(),
             regs: Vec::new(),
             all: Vec::new(),
+            x_signals: Vec::new(),
+        });
+    }
+    let mut x_signals = Vec::with_capacity(flat.x_sigs.len());
+    for &(k, p, sig) in &flat.x_sigs {
+        let Some(bits) = values.get(&sig) else {
+            return Err(one(Diagnostic::new(
+                EQV0320,
+                format!(
+                    "the signal of the two-state obligation {k} has no value in instance `{}`",
+                    flat.paths[p as usize]
+                ),
+            )));
+        };
+        x_signals.push(XSignalBits {
+            obligation: k,
+            instance: flat.paths[p as usize].clone(),
+            bits: bits.clone(),
         });
     }
     let mut cells = Vec::new();
@@ -1818,6 +1890,7 @@ fn encode(
         cells,
         regs,
         all,
+        x_signals,
     })
 }
 
@@ -2475,6 +2548,7 @@ mod name_tests {
         Model {
             modules: vec![top, cell],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     }
 

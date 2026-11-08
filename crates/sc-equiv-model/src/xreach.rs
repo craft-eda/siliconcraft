@@ -8,22 +8,41 @@
 //! step relation moves an x only along the edges below. By induction over the steps, and over a
 //! topological order of the combinational graph inside a step, an unreached bit is never x.
 //!
-//! Sources: the x and z bits of a constant; every bit of an undriven net, a division or
-//! remainder whose divisor is not a two-valued nonzero constant, a dynamic slice whose index
-//! may fall outside the value, a free value, a three-state driver or resolution, an output of a
-//! library cell instance, and a signal that nothing drives; the x and z bits of the initial
-//! value of a register, and every bit of a register whose synchronous reset value has an x or
-//! z bit. Fail closed: a connection or port that the instance and its callee do not pair is a
-//! source too (`verify` refuses it with `EQV0308`).
+//! Two runs share the code, selected by [`Sources`]. [`Sources::All`] is the run above: every
+//! source of the model's x rails. [`Sources::Unmodelled`] is the run for the sources whose x
+//! the model does not carry; it is described after the edges.
+//!
+//! Sources of [`Sources::All`]: the x and z bits of a constant; every bit of an undriven net, a
+//! division or remainder whose divisor is not a two-valued nonzero constant, a dynamic slice
+//! whose index may fall outside the value, a free value, a three-state driver or resolution,
+//! and a signal that nothing drives; the x and z bits of the initial value of a register, and
+//! every bit of a register whose synchronous reset value has an x or z bit. Fail closed: a
+//! connection or port that the instance and its callee do not pair is a source too (`verify`
+//! refuses it with `EQV0308`). The outputs of library cell instances and black boxes are no
+//! source: they are two-valued by rule, free 0 or 1 like the top inputs (the miter gives gold
+//! the shared defined value).
 //!
 //! Edges: bit by bit through concatenation, replication, slices and extension and the data of
 //! a conditional or select; every result bit for any other op with a reached operand bit, and
 //! for a conditional or select with a reached selector bit or a reached label bit that no
-//! wildcard covers. `TwoState` stops it. A register output bit from its data bit, and every bit
+//! wildcard covers. `TwoState` stops [`Sources::All`] (its x rail is structurally 0) and is an
+//! edge to every result bit in [`Sources::Unmodelled`]. A register output bit from its data bit, and every bit
 //! from its clock, enable, synchronous reset, asynchronous reset or asynchronous reset value
 //! (an x clock edge, from a gate enable through a latch or a clock gate, merges hold and next);
 //! a latch output from its data and enable; a gated clock from the clock, enable and test
 //! enable; an instance output from the callee's summary.
+//!
+//! [`Sources::Unmodelled`] has only the sources whose real x the model does not carry, because
+//! the miter reads a defined value for them: `Op::Free`, `Op::Tristate`, `Op::Resolve`, and the
+//! fail-closed ones (a connection or port that is not paired, an input an instance leaves
+//! unbound, the inputs of a module nothing instantiates). They stay filtered as caution until
+//! their blasting is shown exact in the dual encoding. `Op::Undriven`, the x and z constants,
+//! the out-of-range reads, the divisions, the nets nothing drives and the x initial and reset
+//! values are modelled: they are no source of this run. `TwoState` is an edge here: a real x
+//! that a local rule turns into 0 is a value the model does not compute, so a modelled source
+//! downstream of the conversion can fire in reality and not in the model. An obligation that
+//! this run reaches is refused at mapping; one that only [`Sources::All`] reaches is proved
+//! by the search.
 //!
 //! Hierarchy: each module is analysed once, children first, into a summary of each output
 //! port: the bits its own sources reach (through its children too) and the input ports that
@@ -53,7 +72,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::ir::{Base, Bit4, Dir, InstTarget, Model, Module, ModuleId, Op, SigId};
+use crate::ir::{Base, Bit4, Dir, InstTarget, Model, Module, ModuleId, Op, SigId, XObligation};
 
 mod explain;
 
@@ -64,6 +83,15 @@ type Labels = Vec<u64>;
 
 /// The states of the signals of a module and its summary.
 type Analysed = (Vec<SigState>, Summary);
+
+/// The sources a run of the reach starts from (see the module documentation).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sources {
+    /// Every source of the model's x rails; `TwoState` stops the reach.
+    All,
+    /// Only the sources the model does not carry; `TwoState` is an edge.
+    Unmodelled,
+}
 
 fn set_bit(l: &mut Labels, i: usize) -> bool {
     let (w, b) = (i / 64, i % 64);
@@ -112,6 +140,8 @@ pub struct XReach {
     reached_inputs: Vec<Labels>,
     /// By module: its summary, for [`XReach::explain`].
     sums: Vec<Option<Summary>>,
+    /// The run.
+    sources: Sources,
 }
 
 impl XReach {
@@ -142,12 +172,15 @@ enum Reader {
     InstIn(usize, usize),
 }
 
-/// Whether node `n` of `m` is a source of every bit of its result (a constant is a source of
-/// its x and z bits only).
-fn is_source(module: &Module, producer: &[u32], node: &crate::ir::Node) -> bool {
+/// Whether node `n` of `m` is a source of every bit of its result in the run `sources` (a
+/// constant is a source of its x and z bits only, of [`Sources::All`] only).
+fn is_source(module: &Module, producer: &[u32], node: &crate::ir::Node, sources: Sources) -> bool {
     let (m, n) = (module, node);
+    let all = sources == Sources::All;
     match &n.op {
-        Op::Undriven | Op::Free | Op::Tristate { .. } | Op::Resolve => true,
+        Op::Free | Op::Tristate { .. } | Op::Resolve => true,
+        Op::Undriven => all,
+        _ if !all => false,
         Op::Div { .. } | Op::Mod { .. } => {
             // Defined for a divisor that is a two-valued nonzero constant (11.4.3, p. 275).
             let divisor = n
@@ -230,6 +263,7 @@ struct Analysis<'m> {
     m: &'m Module,
     /// Whether `m` is the top module.
     top: bool,
+    sources: Sources,
     sums: &'m [Option<Summary>],
     sigs: Vec<SigState>,
     pend_x: Vec<Vec<u32>>,
@@ -336,7 +370,9 @@ impl Analysis<'_> {
         let m = self.m;
         let n = &m.nodes[i];
         let out = n.out;
-        if matches!(n.op, Op::Const(_) | Op::TwoState) {
+        if matches!(n.op, Op::Const(_))
+            || (self.sources == Sources::All && matches!(n.op, Op::TwoState))
+        {
             return;
         }
         if dl.iter().any(|w| *w != 0) {
@@ -494,8 +530,9 @@ impl Analysis<'_> {
                 mark(c.sig);
             }
         }
+        let all = self.sources == Sources::All;
         for (s, d) in driven.iter().enumerate() {
-            if !d {
+            if !d && all {
                 self.add_all(SigId(u32::try_from(s).unwrap_or(u32::MAX)));
             }
         }
@@ -511,15 +548,15 @@ impl Analysis<'_> {
         for n in &m.nodes {
             if let Op::Const(b) = &n.op {
                 for (i, v) in b.bits().iter().enumerate() {
-                    if matches!(v, Bit4::X | Bit4::Z) {
+                    if all && matches!(v, Bit4::X | Bit4::Z) {
                         self.add_bit(n.out, u32::try_from(i).unwrap_or(u32::MAX));
                     }
                 }
-            } else if is_source(m, producer, n) {
+            } else if is_source(m, producer, n, self.sources) {
                 self.add_all(n.out);
             }
         }
-        for r in &m.regs {
+        for r in m.regs.iter().filter(|_| all) {
             if let Some(init) = &r.init {
                 for (i, v) in init.bits().iter().enumerate() {
                     if matches!(v, Bit4::X | Bit4::Z) {
@@ -535,15 +572,17 @@ impl Analysis<'_> {
     }
 
     /// The sources at the instances: the bits of each output connection that the summary of
-    /// the callee reaches by itself, every bit of a cell output and of an unpaired output
-    /// connection, and every output tied to a callee input the instance leaves unbound.
+    /// the callee reaches by itself, every bit of an unpaired output connection, and every
+    /// output tied to a callee input the instance leaves unbound. The outputs of a library cell
+    /// are no source.
     fn seed_instances(&mut self) {
         let m = self.m;
         let sums = self.sums;
         for inst in &m.insts {
             let sum = match &inst.target {
                 InstTarget::Module(c) => sums.get(c.index()).and_then(Option::as_ref),
-                InstTarget::Cell(_) => None,
+                // A library cell or black box: its outputs are two-valued by rule.
+                InstTarget::Cell(_) => continue,
             };
             for c in inst.conns.iter().filter(|c| c.dir == Dir::Out) {
                 match sum.and_then(|s| s.out.get(&c.port)) {
@@ -554,7 +593,7 @@ impl Analysis<'_> {
                             }
                         }
                     }
-                    // A cell output, or a connection the callee does not pair: fail closed.
+                    // A connection the callee does not pair: fail closed.
                     None => self.add_all(c.sig),
                 }
             }
@@ -743,6 +782,12 @@ fn reached_inputs(
 /// `threads`.
 #[must_use]
 pub fn reach(model: &Model, threads: usize) -> XReach {
+    reach_with(model, threads, Sources::All)
+}
+
+/// As [`reach`], from the sources `sources`.
+#[must_use]
+pub fn reach_with(model: &Model, threads: usize, sources: Sources) -> XReach {
     let count = model.modules.len();
     let level = levels(model);
     let inputs: Vec<BTreeMap<String, usize>> = model
@@ -773,6 +818,7 @@ pub fn reach(model: &Model, threads: usize) -> XReach {
             let a = Analysis {
                 m: module,
                 top: mi == model.top.index(),
+                sources,
                 sums,
                 sigs: vec![SigState::default(); module.sigs.len()],
                 pend_x: vec![Vec::new(); module.sigs.len()],
@@ -821,5 +867,75 @@ pub fn reach(model: &Model, threads: usize) -> XReach {
             .collect(),
         reached_inputs: reached,
         sums,
+        sources,
     }
+}
+
+/// Sorts the `obligations` of a mapper that the local rule could not clear. One that
+/// [`Sources::All`] does not reach is cleared (x is never there) and dropped. One that
+/// [`Sources::Unmodelled`] reaches is refused with its own diagnostic, the source and one path:
+/// the model does not carry that x, so the search cannot prove it. The rest are returned for
+/// `Model::x_obligations`, without a second obligation for a signal (the first diagnostic
+/// stays). The second run happens only when an obligation is left after the first.
+///
+/// # Errors
+///
+/// The refusals, in the order of the obligations.
+pub fn discharge(
+    model: &Model,
+    obligations: Vec<XObligation>,
+    threads: usize,
+) -> Result<Vec<XObligation>, Vec<sc_api::diag::Diagnostic>> {
+    if obligations.is_empty() {
+        return Ok(obligations);
+    }
+    let all = reach(model, threads);
+    let mut open: Vec<XObligation> = obligations
+        .into_iter()
+        .filter(|o| all.may_be_x(o.module, o.sig))
+        .collect();
+    if open.is_empty() {
+        return Ok(open);
+    }
+    let unmodelled = reach_with(model, threads, Sources::Unmodelled);
+    let refused = refusals(
+        model,
+        &unmodelled,
+        open.iter()
+            .map(|o| (o.module, o.sig, o.refusal.clone(), o.at.as_str())),
+    );
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    open.retain(|o| seen.insert((o.module, o.sig)));
+    Ok(open)
+}
+
+/// The most refusals whose message names the x source and a path.
+pub const EXPLAINED: usize = 64;
+
+/// The refusals of the `obligations` (module, signal, diagnostic) that `reach` reaches, in
+/// order, each with the source and one path in its message (the first [`EXPLAINED`] of them;
+/// each search costs up to the bits of the modules on its path).
+#[must_use]
+pub fn refusals<'a>(
+    model: &Model,
+    reach: &XReach,
+    obligations: impl IntoIterator<Item = (ModuleId, SigId, sc_api::diag::Diagnostic, &'a str)>,
+) -> Vec<sc_api::diag::Diagnostic> {
+    obligations
+        .into_iter()
+        .filter(|(m, s, _, _)| reach.may_be_x(*m, *s))
+        .enumerate()
+        .map(|(k, (m, s, mut d, at))| {
+            if k < EXPLAINED
+                && let Some(path) = reach.explain(model, m, s)
+            {
+                d.message = format!("{} ({path})", d.message);
+            }
+            d.message.push_str(at);
+            d
+        })
+        .collect()
 }

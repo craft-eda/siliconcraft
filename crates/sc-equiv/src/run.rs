@@ -53,7 +53,7 @@ pub use sc_equiv_model::cells::BlackBoxEntry;
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
-use sc_equiv_model::miter::{Miter, MiterSpec, OutputBitRef, StartPair, build};
+use sc_equiv_model::miter::{BadKind, Miter, MiterSpec, OutputBitRef, StartPair, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
@@ -975,6 +975,10 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
             sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
                 |(m, notes, facts)| {
                     verify(&m)?;
+                    // The run has no stage that proves the two-state obligations of the
+                    // mapping yet: it refuses them as the mapping did before they were carried
+                    // in the model. The miter lowers them to bads (`Model::x_obligations`).
+                    m.refuse_open(job.budget.jobs.get())?;
                     // The notes and warnings of the mapping (ignored constructs, `EQV0193`).
                     st.diags.extend(notes);
                     st.facts = facts;
@@ -1909,24 +1913,25 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     }
 }
 
-/// Whether every cell input bad (`inst:<instance>.<pin>`) of `outputs` is in `proves`
-/// (increasing). The shared outputs of the library cells are sound only while the cells read
-/// the same values on both sides, which those bads say.
+/// Whether every cell input bad (kind [`BadKind::CellInput`], never the label: an escaped
+/// identifier can be named `inst:b`) of `outputs` is in `proves` (increasing). The shared
+/// outputs of the library cells are sound only while the cells read the same values on both
+/// sides, which those bads say.
 fn cell_inputs_held(outputs: &[OutputBitRef], proves: &[u32]) -> bool {
     outputs
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.port.starts_with("inst:"))
+        .filter(|(_, o)| o.kind == BadKind::CellInput)
         .all(|(k, _)| u32::try_from(k).is_ok_and(|k| proves.binary_search(&k).is_ok()))
 }
 
-/// A bit of a three-state port owns two bads, `port[i].en` and then `port[i]`
-/// (`miter::build`): it counts as proved only when both are, so each such pair of `proved`
-/// keeps the and of the two.
+/// A bit of a three-state port owns two bads, the enable (kind [`BadKind::TristateEnable`])
+/// and right after it its value (`miter::build` makes them together): it counts as proved only
+/// when both are, so each such pair of `proved` keeps the and of the two. The kind names the
+/// enable; no label is read, and an enable is never paired with a bad of another bit.
 fn owned_together(outputs: &[OutputBitRef], proved: &mut [bool]) {
     for k in 0..outputs.len().saturating_sub(1) {
-        let (en, v) = (&outputs[k], &outputs[k + 1]);
-        if en.port == v.port && en.bit.strip_suffix(".en") == Some(v.bit.as_str()) {
+        if outputs[k].kind == BadKind::TristateEnable {
             let both = proved[k] && proved[k + 1];
             proved[k] = both;
             proved[k + 1] = both;
@@ -2581,7 +2586,7 @@ fn bits(
 
 #[cfg(test)]
 mod tests {
-    use super::{OutputBitRef, cell_inputs_held, owned_together};
+    use super::{BadKind, OutputBitRef, cell_inputs_held, owned_together};
 
     #[test]
     fn unsupported_memory_limit_is_not_an_internal_defect() {
@@ -2632,7 +2637,12 @@ mod tests {
     }
 
     fn out(port: &str, bit: &str) -> OutputBitRef {
+        of_kind(BadKind::Output, port, bit)
+    }
+
+    fn of_kind(kind: BadKind, port: &str, bit: &str) -> OutputBitRef {
         OutputBitRef {
+            kind,
             port: port.to_owned(),
             bit: bit.to_owned(),
         }
@@ -2641,9 +2651,9 @@ mod tests {
     #[test]
     fn a_three_state_bit_is_proved_only_with_its_enable() {
         let outs = [
-            out("q", "q[0].en"),
+            of_kind(BadKind::TristateEnable, "q", "q[0].en"),
             out("q", "q[0]"),
-            out("q", "q[1].en"),
+            of_kind(BadKind::TristateEnable, "q", "q[1].en"),
             out("q", "q[1]"),
             out("y", "y"),
         ];
@@ -2657,9 +2667,34 @@ mod tests {
 
     #[test]
     fn a_partial_proof_needs_every_cell_input_bad() {
-        let outs = [out("y", "y"), out("inst:u.A", "inst:u.A[0]"), out("z", "z")];
+        let outs = [
+            out("y", "y"),
+            of_kind(BadKind::CellInput, "inst:u.A", "inst:u.A[0]"),
+            out("z", "z"),
+        ];
         assert!(!cell_inputs_held(&outs, &[0, 2]));
         assert!(cell_inputs_held(&outs, &[0, 1]));
         assert!(cell_inputs_held(&[out("y", "y")], &[]));
+    }
+
+    #[test]
+    fn escaped_names_are_classified_by_kind_not_by_label() {
+        // A port named `inst:b` is an output; a port whose bits end in `.en` is no enable.
+        let outs = [
+            out("inst:b", "inst:b"),
+            out("x:a", "x:a"),
+            out("q", "q.en"),
+            out("q", "q"),
+        ];
+        assert!(cell_inputs_held(&outs, &[]));
+        let mut p = vec![true, true, true, false];
+        owned_together(&outs, &mut p);
+        assert_eq!(p, vec![true, true, true, false]);
+        // The last enable of the outputs has no partner; it is never paired with the bad after
+        // them (an obligation bad is no output).
+        let outs = [out("y", "y"), of_kind(BadKind::TristateEnable, "q", "q.en")];
+        let mut p = vec![true, true];
+        owned_together(&outs, &mut p);
+        assert_eq!(p, vec![true, true]);
     }
 }

@@ -25,8 +25,9 @@
 //!   store of an `if` or `case` (see `proc_comb`). A signal is provably free of x only if it is the result of nodes of defined operands
 //!   or the caller marked it with [`ExprCtx::mark_defined`]; everything else may be x. With
 //!   [`ExprCtx::defer_two_state`] (every body of a design) a conversion of a value that may be x
-//!   is made too and recorded as an obligation, which the design proves with the x reach of the
-//!   whole model (`sc_equiv_model::xreach`) or refuses with `EQV0114`.
+//!   is made too and recorded as an obligation: the design drops it when no x source of the
+//!   whole model reaches the operand, refuses it (`EQV0114`) when a source the model does not
+//!   carry does, and else carries it in `Model::x_obligations` (`sc_equiv_model::xreach`).
 //! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
 //!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a
 //!   defined operand (`EQV0120`, 20.9 p. 634).
@@ -309,12 +310,14 @@ pub struct ExprCtx<'a> {
     pub facts: Vec<crate::map::facts::RawFact>,
     /// Whether a two-state conversion of a value the local rule cannot show free of x is
     /// deferred instead of refused: the conversion is made (`Op::TwoState`) and the operand
-    /// recorded in [`ExprCtx::obligations`], which the caller proves on the whole model
-    /// (`sc_equiv_model::xreach`) or refuses with the recorded `EQV0114`. Off by default, so a
+    /// recorded in [`ExprCtx::obligations`], which the caller sorts on the whole model
+    /// (`sc_equiv_model::xreach::discharge`): dropped, refused with the recorded code or carried
+    /// in the model. Off by default, so a
     /// context that does not prove the obligations refuses at once.
     pub defer_two_state: bool,
-    /// The deferred conversions: the operand and the `EQV0114` that refuses it when an x
-    /// source can reach the operand.
+    /// The deferred conversions: the operand (never the output of the conversion) and the
+    /// `EQV0114` (or `EQV0151`, `EQV0194`) that refuses it when an x source can reach the
+    /// operand.
     pub obligations: Vec<(SigId, Diagnostic)>,
 }
 

@@ -98,6 +98,7 @@ impl B {
         Model {
             modules: vec![self.0],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     }
 }

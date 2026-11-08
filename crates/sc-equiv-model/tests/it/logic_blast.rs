@@ -113,6 +113,7 @@ fn select_model(w: &[u32], args: Vec<u32>, out: u32) -> Model {
     Model {
         modules: vec![m],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     }
 }
 
@@ -187,6 +188,7 @@ fn verify_rejects_a_case_built_as_a_mux_and_a_select_in_the_mux_forms() {
         Model {
             modules: vec![m],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     };
     for ok in [SelectForm::Cond, SelectForm::If, SelectForm::Unique] {
@@ -566,6 +568,7 @@ fn z_from_a_child_module_reaches_logic_in_the_parent() {
     let m = Model {
         modules: vec![child, parent],
         top: ModuleId(1),
+        x_obligations: Vec::new(),
     };
     assert!(m.has_z_source());
     let inputs = [(0, 1), (1, 1)];
@@ -579,6 +582,7 @@ fn z_from_a_child_module_reaches_logic_in_the_parent() {
     let clean = Model {
         modules: vec![module(&[1], vec![]), parent_with_input_logic(Op::And)],
         top: ModuleId(1),
+        x_obligations: Vec::new(),
     };
     assert!(!clean.has_z_source());
     assert_eq!(
@@ -618,6 +622,7 @@ fn has_z_source_rules() {
     let wrap = |m: Module| Model {
         modules: vec![m],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     // A tristate driver is a source.
     let tri = module(
@@ -681,6 +686,7 @@ fn verify_checks_the_wildcard_ops_and_masks() {
         Model {
             modules: vec![m],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     };
     assert_eq!(verify(&wild(3, 3)), Ok(()));
@@ -897,6 +903,7 @@ fn a_z_wildcard_that_reaches_a_label_through_pass_through_ops_is_no_source() {
         Model {
             modules: vec![module(&[5, 2, 3, 3, 5, 1, 1, 1, 2, 2], nodes)],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     };
     let mask = vec![false, false, true, true, false];

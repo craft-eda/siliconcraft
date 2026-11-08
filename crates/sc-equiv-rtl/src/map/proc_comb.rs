@@ -1907,8 +1907,20 @@ impl Lower<'_, '_> {
         });
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
-        if d.index_four_state && !conds_defined {
-            self.refuse_two_state_index(d.symbol, at)?;
+        // A placement whose condition may be x, written into a two-state variable: an x
+        // condition must never happen. The condition is converted (6.11.2, p. 110) and its
+        // operand, not the conversion, is the obligation; the merge below reads the converted
+        // condition. Without deferral (`ExprCtx::defer_two_state`) it is refused (`EQV0151`).
+        let mut placements = d.placements.clone();
+        if d.index_four_state
+            && !conds_defined
+            && let Some(refusal) = self.two_state_index_refusal(d.symbol, at)?
+        {
+            for p in &mut placements {
+                if !self.ctx.is_defined(p.cond) {
+                    p.cond = self.ctx.two_state_or_refuse(p.cond, refusal.clone())?;
+                }
+            }
         }
         let total = as_u32(st.written.len());
         let mut cur = st.cur;
@@ -1916,7 +1928,7 @@ impl Lower<'_, '_> {
             let mut parts = Vec::new();
             let mut pos = total;
             for &i in order.iter().rev() {
-                let p = d.placements[i];
+                let p = placements[i];
                 let end = p.dest + p.width;
                 if end < pos {
                     parts.push(self.slice(cur, end, pos - end)?);
@@ -1937,7 +1949,7 @@ impl Lower<'_, '_> {
             }
             cur = self.concat(&parts)?;
         } else {
-            for p in &d.placements {
+            for p in &placements {
                 let old = self.slice(cur, p.dest, p.width)?;
                 let new = self.slice(value, p.src, p.width)?;
                 let m = self.ctx.emit(
@@ -1951,7 +1963,7 @@ impl Lower<'_, '_> {
             }
         }
         st.cur = cur;
-        for p in &d.placements {
+        for p in &placements {
             for b in p.dest as usize..(p.dest + p.width) as usize {
                 st.written[b] = true;
                 st.def[b] = st.def[b] && conds_defined && value_defined;
@@ -2234,21 +2246,24 @@ impl Lower<'_, '_> {
         out
     }
 
-    /// Refuses a write through an index that may be x into the two-state variable `sym`: the
-    /// merge of the elements it can name would leave a gold x in it, and a two-state value never
-    /// carries one. The diagnostic names the position of `at`.
-    fn refuse_two_state_index(&mut self, sym: NodeId, at: &Node) -> R<()> {
-        if !self.four_state(sym)? {
-            let name = self.ctx.ast.node(sym).map_err(one)?.name.clone();
-            return Err(one(Diagnostic::new(
+    /// The refusal of a write through an index that may be x into the two-state variable `sym`
+    /// (`None` for a four-state variable): the merge of the elements it can name would leave a
+    /// gold x in it, and a two-state value never carries one. The diagnostic names the
+    /// position of `at`.
+    fn two_state_index_refusal(&mut self, sym: NodeId, at: &Node) -> R<Option<Diagnostic>> {
+        if self.four_state(sym)? {
+            return Ok(None);
+        }
+        let name = self.ctx.ast.node(sym).map_err(one)?.name.clone();
+        Ok(Some(
+            Diagnostic::new(
                 EQV0151,
                 format!(
                     "the index may be x and the construct assigns the two-state variable `{name}`"
                 ),
             )
-            .with_payload(crate::ast::at_payload(at))));
-        }
-        Ok(())
+            .with_payload(crate::ast::at_payload(at)),
+        ))
     }
 
     /// The two-state variables among `syms` (leaving out `inner`, the variables declared inside

@@ -988,6 +988,7 @@ fn two_instances_with_one_name_are_eqv0332() {
     let e = verify(&Model {
         modules: vec![top, sub],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     })
     .unwrap_err();
     assert_eq!(e.len(), 1);
@@ -1049,4 +1050,203 @@ fn a_path_and_a_name_with_a_slash_are_two_instances() {
     assert!(d[1].1.contains("`a/b` is in impl"), "{d:?}");
     // The same structure on both sides pairs.
     mk(&gold, &gold, &nospec());
+}
+
+// ---- two-state obligations of gold lowered to bads ----
+
+fn named(m: &mut sc_equiv_model::ir::Module, s: SigId, n: &str) {
+    m.sigs[s.index()].name = Some(sc_equiv_model::ir::DeclName::parse(n).unwrap());
+}
+
+fn obligation(module: u32, sig: SigId) -> sc_equiv_model::ir::XObligation {
+    sc_equiv_model::ir::XObligation {
+        module: ModuleId(module),
+        sig,
+        refusal: Diagnostic::new(sc_equiv_model::codes::EQV0320, "converted".to_owned()),
+        at: String::new(),
+    }
+}
+
+fn bad_index(a: &Aig, name: &str) -> usize {
+    a.bads().iter().position(|(n, _)| n == name).unwrap()
+}
+
+/// A top with a clock, a reset `rst`, an input `a` and a register `q <= a`; with `x`, the
+/// signal `s = rst ? 1'bx : 1'b0` exists and is obligation 0. Returns the model and `s`.
+fn reset_phase_x(x: bool) -> Model {
+    let mut b = B::new("top");
+    let c = b.input("clk", 1);
+    let rst = b.input("rst", 1);
+    let a = b.input("a", 1);
+    let s = if x {
+        let xc = b.konst(Bits4::new(vec![Bit4::X]));
+        let z = b.konst(Bits4::from_u64(1, 0));
+        let s = b.node(
+            Op::Mux {
+                form: sc_equiv_model::ir::SelectForm::If,
+            },
+            &[rst, xc, z],
+            1,
+        );
+        named(&mut b.0, s, "s");
+        Some(s)
+    } else {
+        None
+    };
+    let (_, q) = b.reg(c, a, 1);
+    b.output("y", q);
+    let mut m = model(vec![b.0]);
+    if let Some(s) = s {
+        m.x_obligations.push(obligation(0, s));
+    }
+    m
+}
+
+#[test]
+fn an_obligation_bad_holds_in_the_reset_phase_without_a_mask() {
+    let gold = reset_phase_x(true);
+    let imp = reset_phase_x(false);
+    let s = spec(clk(), &[("rst", Level::High)]);
+    let m = mk(&gold, &imp, &s);
+    let k = bad_index(&m.model, "x:s");
+    assert_eq!(m.obligations.len(), 1);
+    assert_eq!(m.obligations[0].bad, k);
+    assert_eq!(m.obligations[0].label, "x:s");
+    // The reset is held active in step 0, so the x reaches `s` there; after the phase the
+    // input is free and 0.
+    let r = bads_at(
+        &m.model,
+        &[&[("a", false)], &[("a", false), ("rst", false)]],
+    );
+    assert!(r[0][k], "x in the reset phase must raise the bad");
+    assert!(!r[1][k]);
+    // The output bad keeps the phase mask and no target is added to the cover model.
+    assert_eq!(m.cover.bads().len(), m.outputs.len());
+    assert_eq!(m.model.bads().len(), m.outputs.len() + 1);
+    assert!(
+        m.outputs
+            .iter()
+            .all(|o| o.kind == sc_equiv_model::miter::BadKind::Output)
+    );
+}
+
+/// A top that instantiates `leaf` three times; `leaf` has `s = p ? 1'bx : 1'b0` (obligation 0).
+/// `u1` reads the input `a`, the others a constant 0.
+fn three_instances(x: bool) -> Model {
+    let mut leaf = B::new("leaf");
+    let p = leaf.input("p", 1);
+    let xc = leaf.konst(Bits4::new(vec![Bit4::X]));
+    let z = leaf.konst(Bits4::from_u64(1, 0));
+    let s = leaf.node(
+        Op::Mux {
+            form: sc_equiv_model::ir::SelectForm::If,
+        },
+        &[p, xc, z],
+        1,
+    );
+    named(&mut leaf.0, s, "s");
+    leaf.output("o", s);
+    let mut top = B::new("top");
+    let a = top.input("a", 1);
+    let zero = top.konst(Bits4::from_u64(1, 0));
+    let mut outs = vec![];
+    for (name, src) in [("u0", zero), ("u1", a), ("u2", zero)] {
+        let o = top.sig(1);
+        top.0.insts.push(Inst {
+            name: name.to_owned(),
+            target: InstTarget::Module(ModuleId(1)),
+            conns: vec![
+                Conn {
+                    port: "p".to_owned(),
+                    dir: Dir::In,
+                    sig: src,
+                },
+                Conn {
+                    port: "o".to_owned(),
+                    dir: Dir::Out,
+                    sig: o,
+                },
+            ],
+        });
+        outs.push(o);
+    }
+    let y = top.node(Op::Or, &[outs[0], outs[1]], 1);
+    let y = top.node(Op::Or, &[y, outs[2]], 1);
+    top.output("y", y);
+    let mut m = model(vec![top.0, leaf.0]);
+    if x {
+        m.x_obligations.push(obligation(1, SigId(3)));
+    }
+    m
+}
+
+#[test]
+fn an_obligation_gets_one_bad_per_instance_and_only_the_reached_one_fires() {
+    let gold = three_instances(true);
+    let imp = three_instances(false);
+    let m = mk(&gold, &imp, &nospec());
+    let labels: Vec<&str> = m.obligations.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["x:u0.s", "x:u1.s", "x:u2.s"]);
+    assert_eq!(
+        m.obligations
+            .iter()
+            .map(|o| o.instance.as_str())
+            .collect::<Vec<_>>(),
+        ["u0/", "u1/", "u2/"]
+    );
+    let at: Vec<usize> = labels.iter().map(|l| bad_index(&m.model, l)).collect();
+    // The input `a` reaches only the second instance.
+    let r = bads_at(&m.model, &[&[("a", true)]]);
+    let fired: Vec<bool> = at.iter().map(|&k| r[0][k]).collect();
+    assert_eq!(fired, [false, true, false]);
+    let r = bads_at(&m.model, &[&[("a", false)]]);
+    assert!(at.iter().all(|&k| !r[0][k]));
+}
+
+#[test]
+fn obligation_bads_come_last_and_change_nothing_else() {
+    let with = mk(&three_instances(true), &three_instances(false), &nospec());
+    let without = {
+        let mut g = three_instances(true);
+        g.x_obligations.clear();
+        mk(&g, &three_instances(false), &nospec())
+    };
+    assert!(without.obligations.is_empty());
+    assert_eq!(without.model.bads().len(), without.outputs.len());
+    // The bads of the outputs keep their places and the cover model is the same bytes.
+    let names = |m: &Miter| {
+        bad_names(&m.model)
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&with)[..without.outputs.len()], names(&without)[..]);
+    assert_eq!(with.outputs, without.outputs);
+    let bytes = |a: &Aig| {
+        let mut v = Vec::new();
+        write(a, &mut v, Form::Ascii).unwrap();
+        v
+    };
+    assert_eq!(bytes(&with.cover), bytes(&without.cover));
+    // The implementation's obligations are dropped: they add no bad.
+    let mut imp = three_instances(false);
+    imp.x_obligations.push(obligation(1, SigId(3)));
+    let both = mk(&three_instances(true), &imp, &nospec());
+    assert_eq!(both.obligations.len(), 3);
+    assert_eq!(both.model.bads().len(), with.model.bads().len());
+}
+
+#[test]
+fn an_obligation_naming_a_signal_the_model_does_not_have_is_refused() {
+    let mut gold = three_instances(true);
+    gold.x_obligations[0].sig = SigId(99);
+    let d = refused(build(
+        &gold,
+        &three_instances(false),
+        &nospec(),
+        &Rules::exact(),
+    ));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].0, "EQV0320");
+    assert!(d[0].1.contains("two-state obligation 0"), "{d:?}");
 }

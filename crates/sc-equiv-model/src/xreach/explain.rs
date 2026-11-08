@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use super::{SigState, Summary, XReach, is_source, meets};
+use super::{SigState, Sources, Summary, XReach, is_source, meets};
 use crate::ir::{Bit4, Dir, InstTarget, Model, Module, ModuleId, Op, SigId};
 
 /// One step of an x path.
@@ -180,6 +180,7 @@ struct Search<'a> {
     sums: &'a [Option<Summary>],
     drv: Vec<Vec<Drv>>,
     producer: Vec<u32>,
+    sources: Sources,
 }
 
 impl Search<'_> {
@@ -255,14 +256,16 @@ impl Search<'_> {
         let width = |a: &SigId| m.sigs.get(a.index()).map_or(0, |x| x.width);
         match &n.op {
             Op::Const(bits) => {
-                if matches!(bits.bits().get(b as usize), Some(Bit4::X | Bit4::Z)) {
+                if self.sources == Sources::All
+                    && matches!(bits.bits().get(b as usize), Some(Bit4::X | Bit4::Z))
+                {
                     out.push(Pred::End(End::Source(
                         "an x or z bit of a constant".to_owned(),
                     )));
                 }
             }
-            Op::TwoState => {}
-            op if is_source(m, &self.producer, n) => {
+            Op::TwoState if self.sources == Sources::All => {}
+            op if is_source(m, &self.producer, n, self.sources) => {
                 out.push(Pred::End(End::Source(source_words(op).to_owned())));
             }
             Op::Concat => {
@@ -336,13 +339,8 @@ impl Search<'_> {
         let port = &inst.conns[k].port;
         let sum = match &inst.target {
             InstTarget::Module(c) => self.sums.get(c.index()).and_then(Option::as_ref),
-            InstTarget::Cell(_) => {
-                out.push(Pred::End(End::Source(format!(
-                    "the output `{port}` of library cell instance `{}`",
-                    inst.name
-                ))));
-                return;
-            }
+            // The outputs of a library cell are two-valued by rule: no source.
+            InstTarget::Cell(_) => return,
         };
         let Some(sum) = sum else {
             out.push(Pred::End(End::Source(format!(
@@ -383,7 +381,7 @@ impl Search<'_> {
         let m = self.m;
         let mut out = Vec::new();
         let drv = self.drv.get(s.index()).map_or(&[][..], Vec::as_slice);
-        if drv.is_empty() {
+        if drv.is_empty() && self.sources == Sources::All {
             out.push(Pred::End(End::Source(
                 "a signal that nothing drives".to_owned(),
             )));
@@ -396,13 +394,15 @@ impl Search<'_> {
                     let x_init = r.init.as_ref().is_some_and(|v| {
                         matches!(v.bits().get(b as usize), Some(Bit4::X | Bit4::Z))
                     });
-                    if x_init {
+                    if x_init && self.sources == Sources::All {
                         out.push(Pred::End(End::Source(format!(
                             "an x or z bit of the initial value of register `{}`",
                             r.name
                         ))));
                     }
-                    if r.sync_rst.as_ref().is_some_and(|(_, v)| !v.is_two_valued()) {
+                    if self.sources == Sources::All
+                        && r.sync_rst.as_ref().is_some_and(|(_, v)| !v.is_two_valued())
+                    {
                         out.push(Pred::End(End::Source(format!(
                             "the synchronous reset value of register `{}`, which has an x or z \
                              bit",
@@ -447,7 +447,9 @@ impl Search<'_> {
             match *d {
                 Drv::Node(i) => {
                     let n = &m.nodes[i];
-                    if !matches!(n.op, Op::Const(_) | Op::TwoState) {
+                    if !(matches!(n.op, Op::Const(_))
+                        || (self.sources == Sources::All && matches!(n.op, Op::TwoState)))
+                    {
                         args.extend(n.args.iter().copied());
                     }
                 }
@@ -667,6 +669,7 @@ impl XReach {
             sums: &self.sums,
             drv: drivers(m),
             producer,
+            sources: self.sources,
         })
     }
 

@@ -35,8 +35,10 @@ pub mod tristate;
 ///
 /// The diagnostics of the first body that cannot be mapped (`EQV0101`, `EQV0111`, `EQV0112`,
 /// `EQV0113`, `EQV0141` and the codes of the expression rules); when every body maps, the
-/// `EQV0114` of each two-state conversion whose operand an x source of the design can reach,
-/// in the order the bodies were mapped.
+/// `EQV0114` of each two-state conversion whose operand a source that the model does not
+/// carry can reach, in the order the bodies were mapped. The conversions that only modelled
+/// sources reach are in `Model::x_obligations` of the result; a caller without a search calls
+/// `Model::refuse_open`.
 #[allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "the signature of the entry is fixed"

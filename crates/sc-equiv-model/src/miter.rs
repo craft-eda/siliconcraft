@@ -40,6 +40,21 @@
 //! `first` excuse). A gold input bit that is x is not compared; its cover target is then
 //! unreachable and the run is vacuous there instead of passing.
 //!
+//! # Two-state obligations
+//!
+//! Each obligation of the gold model ([`Model::x_obligations`]) becomes, for every instance of
+//! its module, one more bad of `model.aig`, after the output and cell input bads, in obligation
+//! order then instance order: the or of the x literals of the bits of its signal, named
+//! `x:<instance path><signal>`. It has no reset phase mask and no `first` excuse: it must hold
+//! in step 0 and in every step of the reset phase, like a cell input bad. `cover.aig` has no
+//! target for it, so `outputs` stays one to one with the targets and the obligation bads come
+//! after them ([`Miter::obligations`]). The obligations of the implementation are dropped: its
+//! encoding is two-valued, where `TwoState` is the identity. A model without obligations gives
+//! the bytes it gave before.
+//!
+//! The kind of a bad comes from [`BadKind`], never from its label: an escaped identifier can be
+//! named `x:a` or `inst:b`.
+//!
 //! # Cost
 //!
 //! Linear in the sizes of both models and in the number of ports, pins, resets and registers:
@@ -64,6 +79,7 @@ use crate::codes::{
 };
 use crate::ir::{Dir, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
+use crate::seq::XSignalBits;
 use crate::seq::{
     CellPin, CellPinInfo, ClockSpec, Encoded, Shared, bit_name, clock_nets_with, one_clock_shared,
 };
@@ -112,9 +128,25 @@ pub struct StartPair {
     pub inverted: bool,
 }
 
+/// What a bad of `model.aig` stands for. Consumers read this, never the label.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BadKind {
+    /// An output bit: gold is defined and impl differs.
+    Output,
+    /// The enable bad `port[i].en` of a three-state port bit. The bad right after it in
+    /// [`Miter::outputs`] is its value bad `port[i]`, the partner built with it.
+    TristateEnable,
+    /// A bit of a library cell input pin.
+    CellInput,
+    /// A two-state obligation of one instance: an x reaches the signal ([`Miter::obligations`]).
+    XObligation,
+}
+
 /// The output bit (or the cell input bit) behind a bad.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OutputBitRef {
+    /// What the bad stands for.
+    pub kind: BadKind,
     /// The port, by the text of its name; `inst:<instance>.<pin>` for a cell input.
     pub port: String,
     /// The bit, named by the declared index of gold (`q[7]`); `inst:<instance>.<pin>[i]` for a
@@ -122,11 +154,25 @@ pub struct OutputBitRef {
     pub bit: String,
 }
 
+/// The bad of a two-state obligation in one instance of its module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ObligationBad {
+    /// The bad, by position in `model.aig`.
+    pub bad: usize,
+    /// The obligation, by position in [`Model::x_obligations`] of gold.
+    pub obligation: usize,
+    /// The instance: the names along its path, each followed by `/`; empty for the top module.
+    pub instance: String,
+    /// The label of the bad, `x:<instance path><signal>`.
+    pub label: String,
+}
+
 /// The miter and the cover model of a pair of models.
 #[derive(Clone, Debug)]
 pub struct Miter {
     /// The bads say that gold is defined and impl differs: one per output bit in port then bit
-    /// order, then one per bit of every library cell input pin.
+    /// order, then one per bit of every library cell input pin, then one per instance of every
+    /// two-state obligation of gold.
     pub model: Aig,
     /// The same circuit; one bad per entry of `outputs`, in the same order, that says gold is
     /// defined after the reset phase, or after step 0 for a cell input bit (cell input bits are
@@ -136,6 +182,9 @@ pub struct Miter {
     pub first: Option<Lit>,
     /// What each bad of `model` and each target of `cover` stands for, one to one.
     pub outputs: Vec<OutputBitRef>,
+    /// The bads of the two-state obligations of gold: the bads of `model` after the first
+    /// `outputs.len()`, in order. `cover` has no target for them.
+    pub obligations: Vec<ObligationBad>,
     /// The declared bit behind each register latch, by side.
     pub names: NameTable,
     /// The x literal of each gold value literal.
@@ -644,7 +693,16 @@ pub fn build(
             for (i, (gx, ix)) in gb.iter().zip(ib).enumerate() {
                 let label = bit_label(gold, gp, u32::try_from(i).unwrap_or(u32::MAX));
                 if gd.is_none() && id.is_none() {
-                    props.add(&mut g, first, phase, *gx, *ix, &name, label);
+                    props.add(
+                        &mut g,
+                        first,
+                        phase,
+                        BadKind::Output,
+                        *gx,
+                        *ix,
+                        &name,
+                        label,
+                    );
                 } else {
                     // Either side can leave the bit undriven: a bit that has no drive entry is
                     // driven (a plain net).
@@ -664,12 +722,20 @@ pub fn build(
             }
         }
         cell_input_props(&ge.cells, &ie.cells, &mut g, first, &mut props)?;
+        // Last, so that the bads of the outputs and the cell inputs keep their places.
+        props.add_obligations(&mut g, gold, &ge.x_signals);
     }
     let Props {
         model_bads,
         cover_bads,
         outputs,
+        mut obligations,
     } = props;
+    // The obligation bads are the last ones of `model_bads`.
+    let first_obligation = model_bads.len() - obligations.len();
+    for (k, o) in obligations.iter_mut().enumerate() {
+        o.bad = first_obligation + k;
+    }
 
     let rails = rail_map(&mut b, &ge);
     let mut cover = b.clone();
@@ -692,6 +758,7 @@ pub fn build(
         cover,
         first,
         outputs,
+        obligations,
         names,
         rails,
         reg_bits,
@@ -793,6 +860,7 @@ struct Props {
     model_bads: Vec<(String, Lit)>,
     cover_bads: Vec<(String, Lit)>,
     outputs: Vec<OutputBitRef>,
+    obligations: Vec<ObligationBad>,
 }
 
 impl Props {
@@ -826,6 +894,7 @@ impl Props {
         let known = after(g, phase, known);
         self.cover_bads.push((en_label.clone(), known));
         self.outputs.push(OutputBitRef {
+            kind: BadKind::TristateEnable,
             port: port.to_owned(),
             bit: en_label,
         });
@@ -844,6 +913,7 @@ impl Props {
         };
         self.cover_bads.push((label.clone(), defined));
         self.outputs.push(OutputBitRef {
+            kind: BadKind::Output,
             port: port.to_owned(),
             bit: label,
         });
@@ -860,6 +930,7 @@ impl Props {
         g: &mut G<'_>,
         first: Option<Lit>,
         phase: Option<Lit>,
+        kind: BadKind,
         gold: XLit,
         imp: XLit,
         port: &str,
@@ -872,9 +943,48 @@ impl Props {
         let defined = after(g, phase, defined);
         self.cover_bads.push((label.clone(), defined));
         self.outputs.push(OutputBitRef {
+            kind,
             port: port.to_owned(),
             bit: label,
         });
+    }
+
+    /// Adds the bads of the two-state obligations of gold, one for each instance of the module
+    /// of an obligation: the or of the x literals of the signal, in step 0 and every later
+    /// step. There is no cover target.
+    fn add_obligations(&mut self, g: &mut G<'_>, gold: &Model, bits: &[XSignalBits]) {
+        let mut taken: BTreeSet<String> = BTreeSet::new();
+        for xs in bits {
+            let name = gold.x_obligations.get(xs.obligation).and_then(|o| {
+                gold.modules
+                    .get(o.module.index())
+                    .and_then(|m| m.sigs.get(o.sig.index()))
+                    .and_then(|s| s.name.as_ref())
+                    .map(ToString::to_string)
+            });
+            let sig = gold.x_obligations.get(xs.obligation).map_or(0, |o| o.sig.0);
+            let mut label = format!(
+                "x:{}{}",
+                xs.instance.replace('/', "."),
+                name.unwrap_or_else(|| format!("sig{sig}"))
+            );
+            // Two signals of one module can share a declared name: the label stays unique.
+            if !taken.insert(label.clone()) {
+                label = format!("{label}#{sig}");
+                taken.insert(label.clone());
+            }
+            let mut any = Lit::FALSE;
+            for bit in &xs.bits {
+                any = g.or(any, bit.x);
+            }
+            self.obligations.push(ObligationBad {
+                bad: usize::MAX,
+                obligation: xs.obligation,
+                instance: xs.instance.clone(),
+                label: label.clone(),
+            });
+            self.model_bads.push((label, any));
+        }
     }
 }
 
@@ -917,7 +1027,7 @@ fn cell_input_props(
             let bit = bit_name(&base, w, u32::try_from(i).unwrap_or(u32::MAX));
             // No reset phase mask: the shared cell outputs are sound only while the cell inputs
             // agree in every step (see the module description).
-            props.add(g, first, None, *a, *c, &base, bit);
+            props.add(g, first, None, BadKind::CellInput, *a, *c, &base, bit);
         }
     }
     if used != theirs.len() {
@@ -1093,6 +1203,7 @@ mod tests {
             cells: Vec::new(),
             regs: Vec::new(),
             all: vec![XLit { v, x: p }, XLit { v: !v, x: q }],
+            x_signals: Vec::new(),
         };
         let rails = rail_map(&mut b, &enc);
         let x = rails.get(v).unwrap();

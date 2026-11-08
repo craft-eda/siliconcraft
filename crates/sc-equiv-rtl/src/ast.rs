@@ -104,22 +104,27 @@ pub(crate) fn locate(files: &[String], diags: Vec<Diagnostic>) -> Vec<Diagnostic
     diags
         .into_iter()
         .map(|mut d| {
-            let s = d.payload.get("span").and_then(|s| {
-                let f = |k: &str| s.get(k).and_then(serde_json::Value::as_u64);
-                Some(Span {
-                    file: u32::try_from(f("file")?).ok()?,
-                    line: u32::try_from(f("line")?).ok()?,
-                    column: u32::try_from(f("column")?).ok()?,
-                    end_line: 0,
-                    end_column: 0,
-                })
-            });
-            if let Some(s) = s {
-                d.message = format!("{} at {}", d.message, place_of(files, s));
-            }
+            d.message = format!("{}{}", d.message, place_suffix(files, &d));
             d
         })
         .collect()
+}
+
+/// ` at file:line:column` for a diagnostic whose payload holds a position ([`at_payload`]),
+/// else the empty string.
+#[must_use]
+pub(crate) fn place_suffix(files: &[String], d: &Diagnostic) -> String {
+    let s = d.payload.get("span").and_then(|s| {
+        let f = |k: &str| s.get(k).and_then(serde_json::Value::as_u64);
+        Some(Span {
+            file: u32::try_from(f("file")?).ok()?,
+            line: u32::try_from(f("line")?).ok()?,
+            column: u32::try_from(f("column")?).ok()?,
+            end_line: 0,
+            end_column: 0,
+        })
+    });
+    s.map_or_else(String::new, |s| format!(" at {}", place_of(files, s)))
 }
 
 /// A link to another symbol of the file. The only way to follow it is [`Ast::target`].

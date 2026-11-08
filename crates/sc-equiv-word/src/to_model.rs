@@ -140,7 +140,11 @@ fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnosti
     }
     let top = ids.get(&top_id).copied().unwrap_or(ModuleId(0));
     Ok(Mapped {
-        model: Model { modules, top },
+        model: Model {
+            modules,
+            top,
+            x_obligations: Vec::new(),
+        },
         notes,
     })
 }

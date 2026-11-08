@@ -285,15 +285,17 @@ pub const CODES: &[CodeInfo] = &[
                       a constant, and an x source of the design can reach it: an x or z \
                       constant, an undriven net, a division or remainder by a value that \
                       is not a nonzero constant, a dynamic part select that may read \
-                      outside the value, a three-state driver, a library cell output or \
+                      outside the value, a three-state driver, a free value or \
                       a signal nothing drives, through logic, registers (and their \
                       clocks, enables and resets) and instance ports. The mapping \
                       converts a value that may be x (the model operator `TwoState`) in \
                       the select of a two-state value, in the store of an `if` or `case` \
                       that may be x and in a `?:` on a condition that may be x over arms \
                       free of x; any other conversion is checked on the whole design \
-                      after the mapping, and refused when an x source reaches its \
-                      operand. The message of each of the first 64 such refusals names the \
+                      after the mapping, and refused when a source the model does not \
+                      carry (a three-state driver, a free value, a port or connection \
+                      that is not paired) reaches its operand, or, by a tool without a \
+                      search, when any x source does. The message of each of the first 64 such refusals names the \
                       source and one path from it to the operand (the named signals and \
                       instance ports on it). A constant is \
                       converted exactly. Make the source two-state or remove the x source. \

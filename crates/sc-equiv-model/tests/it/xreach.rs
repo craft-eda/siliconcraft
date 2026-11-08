@@ -7,11 +7,12 @@
     reason = "test helpers; short names for the signals of small hand-built modules"
 )]
 
+use sc_equiv_model::ir::XObligation;
 use sc_equiv_model::ir::{
     Base, Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch,
     Level, Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
 };
-use sc_equiv_model::xreach::reach;
+use sc_equiv_model::xreach::{Sources, discharge, reach, reach_with};
 
 struct B(Module);
 
@@ -93,6 +94,7 @@ fn one(m: Module) -> Model {
     Model {
         modules: vec![m],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     }
 }
 
@@ -293,6 +295,7 @@ fn each_instance_of_a_callee_has_its_own_outputs_and_the_callee_the_union() {
     let model = Model {
         modules: vec![b.0, c],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     let r = reach(&model, 1);
     assert!(r.may_be_x(top(), o1));
@@ -313,6 +316,7 @@ fn each_instance_of_a_callee_has_its_own_outputs_and_the_callee_the_union() {
     let model = Model {
         modules: vec![b.0, c],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     let r = reach(&model, 1);
     assert!(!r.may_be_x(top(), o1));
@@ -354,6 +358,7 @@ fn a_source_inside_a_grandchild_reaches_the_top_and_a_register_in_between() {
     let model = Model {
         modules: vec![t.0, m.0, l.0],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     for threads in [1, 4] {
         let r = reach(&model, threads);
@@ -364,7 +369,7 @@ fn a_source_inside_a_grandchild_reaches_the_top_and_a_register_in_between() {
 }
 
 #[test]
-fn a_cell_output_and_an_unbound_input_are_reached() {
+fn a_cell_output_is_no_source_and_an_unbound_input_is() {
     let (c, w) = child();
     let mut b = B::new("t");
     let a = b.input("a", 2);
@@ -378,9 +383,17 @@ fn a_cell_output_and_an_unbound_input_are_reached() {
     let model = Model {
         modules: vec![b.0, c],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
+    // The output of a library cell is two-valued by rule: no source in either run.
+    for sources in [Sources::All, Sources::Unmodelled] {
+        let r = reach_with(&model, 1, sources);
+        assert!(!r.may_be_x(top(), co), "{sources:?}");
+        assert!(r.may_be_x(ModuleId(1), w), "{sources:?}");
+        // The output the summary ties to the unbound input: fail closed in both runs.
+        assert!(r.may_be_x(top(), o1), "{sources:?}");
+    }
     let r = reach(&model, 1);
-    assert!(r.may_be_x(top(), co));
     assert!(r.may_be_x(ModuleId(1), w));
     // The output the summary ties to the unbound input: fail closed.
     assert!(r.may_be_x(top(), o1));
@@ -452,6 +465,7 @@ fn an_x_reaches_a_grandchild_through_the_labels_of_the_middle_module() {
         let model = Model {
             modules: vec![t.0, mid, leaf],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         };
         let r = reach(&model, 1);
         assert_eq!(r.may_be_x(ModuleId(1), mw), x);
@@ -467,6 +481,7 @@ fn a_module_that_nothing_instantiates_has_unknown_inputs() {
     let model = Model {
         modules: vec![t, other],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     let r = reach(&model, 1);
     assert!(r.may_be_x(ModuleId(1), w));
@@ -514,6 +529,7 @@ fn the_result_does_not_depend_on_the_thread_count() {
     let model = Model {
         modules,
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     let one = all(&model, 1);
     assert_eq!(one, all(&model, 4));
@@ -662,6 +678,7 @@ fn explain_follows_the_bits_of_own_sources_down_into_the_instances() {
     let model = Model {
         modules: vec![t.0, m.0, l.0],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     let r = reach(&model, 1);
     assert_eq!(r.explain(&model, top(), a), None);
@@ -737,6 +754,7 @@ fn explain_follows_a_label_up_to_the_instance_that_reaches_the_input() {
     let model = Model {
         modules: vec![t.0, mid, leaf],
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
     let r = reach(&model, 1);
     let p = r.explain(&model, ModuleId(2), lw).unwrap();
@@ -770,5 +788,194 @@ fn explain_names_a_register_initial_value_and_a_signal_nothing_drives() {
     assert_eq!(
         p.to_string(),
         "the x source is a signal that nothing drives in `t`, on the path `t`.`n` bit 0"
+    );
+}
+
+// ---- the run for the sources the model does not carry, and the sorting of obligations ----
+
+fn obligation(m: u32, sig: SigId, msg: &str) -> XObligation {
+    XObligation {
+        module: ModuleId(m),
+        sig,
+        refusal: sc_api::diag::Diagnostic::new(sc_equiv_model::codes::EQV0320, msg.to_owned()),
+        at: " at t.sv:1:1".to_owned(),
+    }
+}
+
+fn with_obligations(mut model: Model, os: Vec<XObligation>) -> Model {
+    model.x_obligations = os;
+    model
+}
+
+#[test]
+fn undriven_and_constants_are_modelled_free_tristate_and_resolve_are_filtered() {
+    let mut b = B::new("t");
+    let a = b.input("a", 1);
+    let u = b.op(Op::Undriven, &[], 1);
+    let nobody = b.sig(1);
+    let k = b.konst(x_const(1, 0));
+    let dv = b.konst(Bits4::from_u64(1, 1));
+    let f = b.op(Op::Free, &[], 1);
+    let t = b.op(Op::Tristate { en: a, d: a }, &[], 1);
+    let rs = b.op(Op::Resolve, &[t, t], 1);
+    let d = b.op(Op::Div { signed: false }, &[a, a], 1);
+    let model = one(b.0);
+    let all = reach_with(&model, 1, Sources::All);
+    let un = reach_with(&model, 1, Sources::Unmodelled);
+    for s in [u, nobody, k, f, t, rs, d] {
+        assert!(all.may_be_x(top(), s), "all {s:?}");
+    }
+    for s in [u, nobody, k, d, dv, a] {
+        assert!(!un.may_be_x(top(), s), "unmodelled {s:?}");
+    }
+    for s in [f, t, rs] {
+        assert!(un.may_be_x(top(), s), "unmodelled {s:?}");
+    }
+}
+
+#[test]
+fn registers_with_x_starts_are_modelled_not_filtered() {
+    let mut b = B::new("t");
+    let clk = b.input("clk", 1);
+    let a = b.input("a", 2);
+    let (q, ri) = b.reg(clk, a);
+    b.0.regs[ri].init = Some(x_const(2, 1));
+    let (q2, ri2) = b.reg(clk, a);
+    let v = b.konst(x_const(2, 0));
+    let r = b.input("rst", 1);
+    b.0.regs[ri2].sync_rst = Some((r, x_const(2, 0)));
+    let _ = v;
+    let model = one(b.0);
+    for s in [q, q2] {
+        assert!(reach_with(&model, 1, Sources::All).may_be_x(top(), s));
+        assert!(!reach_with(&model, 1, Sources::Unmodelled).may_be_x(top(), s));
+    }
+}
+
+/// `c` (a free value) selects the index `i` in 1..2 of an 8-bit value; `i` is converted to
+/// two-state and the dynamic slice `y = v[i +: 8]` may read outside the value (a modelled
+/// source); `z = ~y`. No cell output is involved.
+fn free_index_model() -> (Model, SigId, SigId, SigId) {
+    let mut b = B::new("t");
+    let v = b.input("v", 8);
+    let c = b.op(Op::Free, &[], 1);
+    let k2 = b.konst(Bits4::from_u64(2, 2));
+    let k1 = b.konst(Bits4::from_u64(2, 1));
+    let i = b.op(
+        Op::Mux {
+            form: SelectForm::If,
+        },
+        &[c, k2, k1],
+        2,
+    );
+    let i2 = b.op(Op::TwoState, &[i], 2);
+    let y = b.op(
+        Op::DynSlice {
+            width: 8,
+            base: Base::Up,
+        },
+        &[v, i2],
+        8,
+    );
+    name(&mut b.0, y, "y");
+    let z = b.op(Op::Not, &[y], 8);
+    name(&mut b.0, z, "z");
+    (one(b.0), c, y, z)
+}
+
+#[test]
+fn two_state_is_an_edge_of_the_unmodelled_run() {
+    let (model, c, y, z) = free_index_model();
+    // The dynamic slice is a modelled source: the full run reaches y and z by itself.
+    let all = reach_with(&model, 1, Sources::All);
+    assert!(all.may_be_x(top(), y) && all.may_be_x(top(), z));
+    // The unmodelled run reaches them only through the conversion of the free value.
+    let un = reach_with(&model, 1, Sources::Unmodelled);
+    assert!(un.may_be_x(top(), c));
+    assert!(
+        un.may_be_x(top(), y),
+        "TwoState must pass the free value on"
+    );
+    assert!(un.may_be_x(top(), z));
+    // The full run stops at the conversion: an operand free of modelled sources is clear.
+    let mut b = B::new("t");
+    let f = b.op(Op::Free, &[], 2);
+    let t = b.op(Op::TwoState, &[f], 2);
+    let n = b.op(Op::Not, &[t], 2);
+    let m2 = one(b.0);
+    assert!(reach_with(&m2, 1, Sources::All).may_be_x(top(), f));
+    assert!(!reach_with(&m2, 1, Sources::All).may_be_x(top(), n));
+    assert!(reach_with(&m2, 1, Sources::Unmodelled).may_be_x(top(), n));
+}
+
+#[test]
+fn discharge_refuses_what_a_free_value_reaches_through_a_conversion() {
+    let (model, _, y, z) = free_index_model();
+    let os = vec![obligation(0, y, "operand y"), obligation(0, z, "operand z")];
+    let ds = discharge(&model, os, 1).unwrap_err();
+    assert_eq!(ds.len(), 2);
+    assert_eq!(ds[0].code().as_str(), "EQV0320");
+    assert!(
+        ds[0]
+            .message
+            .starts_with("operand y (the x source is a free value in `t`")
+    );
+    assert!(
+        ds[1]
+            .message
+            .starts_with("operand z (the x source is a free value in `t`")
+    );
+}
+
+#[test]
+fn discharge_clears_carries_and_orders() {
+    // `clear` reads defined inputs only; `modelled` is reached by an x constant; `again` is
+    // a second obligation on the same signal.
+    let mut b = B::new("t");
+    let a = b.input("a", 2);
+    let clear = b.op(Op::Not, &[a], 2);
+    let k = b.konst(x_const(2, 0));
+    let modelled = b.op(Op::Not, &[k], 2);
+    let u = b.op(Op::Undriven, &[], 2);
+    let model = one(b.0);
+    let os = vec![
+        obligation(0, clear, "clear"),
+        obligation(0, modelled, "first"),
+        obligation(0, u, "undriven"),
+        obligation(0, modelled, "again"),
+    ];
+    for threads in [1, 4] {
+        let kept = discharge(&model, os.clone(), threads).unwrap();
+        let got: Vec<(u32, &str)> = kept
+            .iter()
+            .map(|o| (o.sig.0, o.refusal.message.as_str()))
+            .collect();
+        assert_eq!(got, vec![(modelled.0, "first"), (u.0, "undriven")]);
+    }
+}
+
+#[test]
+fn refuse_open_raises_the_recorded_refusal_with_the_source_and_path() {
+    let mut b = B::new("t");
+    let k = b.konst(x_const(2, 0));
+    name(&mut b.0, k, "k");
+    let n = b.op(Op::Not, &[k], 2);
+    let a = b.input("a", 2);
+    let clear = b.op(Op::Not, &[a], 2);
+    let m = with_obligations(
+        one(b.0),
+        vec![obligation(0, n, "converted"), obligation(0, clear, "never")],
+    );
+    let ds = m.refuse_open(1).unwrap_err();
+    assert_eq!(ds.len(), 1);
+    assert_eq!(ds[0].code().as_str(), "EQV0320");
+    assert_eq!(
+        ds[0].message,
+        "converted (the x source is an x or z bit of a constant in `t`, on the path `t`.`k` bit 0) at t.sv:1:1"
+    );
+    assert!(
+        with_obligations(one(B::new("e").0), vec![])
+            .refuse_open(1)
+            .is_ok()
     );
 }

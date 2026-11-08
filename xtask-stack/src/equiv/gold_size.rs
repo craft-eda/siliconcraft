@@ -79,6 +79,8 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
         &sc_equiv_rtl::map::MapOptions::default(),
     )
     .map_err(|d| diags(&d))?;
+    // These measurements encode the model without a miter, which would lower the obligations.
+    gold.refuse_open(1).map_err(|d| diags(&d))?;
     let src = std::fs::read(o.netlist).with_context(|| o.netlist.display().to_string())?;
     let (nl, _) = sc_io::verilog::read(&src, "netlist.v").map_err(|d| diags(&d))?;
     let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
@@ -465,6 +467,7 @@ mod tests {
         Model {
             modules: vec![m],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     }
 
@@ -554,6 +557,7 @@ mod tests {
         Model {
             modules: vec![m],
             top: ModuleId(0),
+            x_obligations: Vec::new(),
         }
     }
 

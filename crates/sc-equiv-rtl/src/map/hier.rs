@@ -56,7 +56,7 @@ use sc_equiv_model::cells::CellLib;
 use sc_equiv_model::facts::Facts;
 use sc_equiv_model::ir::{
     Bit4, Bits4, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId, Node as ModelNode,
-    Op, Port, Selector, SigId,
+    Op, Port, Selector, SigId, XObligation,
 };
 use sc_equiv_model::rules::Rules;
 
@@ -2605,42 +2605,34 @@ pub(crate) fn map_design(
     map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
 }
 
-/// The most refused two-state conversions whose message names the x source and a path.
-const EXPLAINED_REFUSALS: usize = 64;
+/// The deferred conversions of a body as obligations of module `id`.
+fn as_obligations(
+    id: ModuleId,
+    taken: Vec<(SigId, Diagnostic)>,
+) -> impl Iterator<Item = XObligation> {
+    taken.into_iter().map(move |(sig, refusal)| XObligation {
+        module: id,
+        sig,
+        refusal,
+        at: String::new(),
+    })
+}
 
-/// The deferred two-state conversions (`ExprCtx::defer_two_state`): each is refused with its
-/// `EQV0114` when an x source of the model can reach its operand
-/// (`sc_equiv_model::xreach`), in the order the bodies were mapped. Without obligations the
-/// reach does not run.
-fn prove_two_state(
-    model: &Model,
-    obligations: Vec<(ModuleId, SigId, Diagnostic)>,
+/// Sorts the deferred two-state conversions (`ExprCtx::defer_two_state`): cleared by the reach,
+/// refused where a source the model does not carry reaches them, else carried in the model for
+/// the miter (`Model::x_obligations`), each with its place in the source for the refusal of a
+/// tool without a search.
+fn carry_obligations(
+    model: &mut Model,
+    ast: &Ast,
+    obligations: Vec<XObligation>,
     threads: usize,
 ) -> R<()> {
-    if obligations.is_empty() {
-        return Ok(());
+    model.x_obligations = sc_equiv_model::xreach::discharge(model, obligations, threads)?;
+    for o in &mut model.x_obligations {
+        o.at = crate::ast::place_suffix(&ast.files, &o.refusal);
     }
-    let reach = sc_equiv_model::xreach::reach(model, threads);
-    let refused: Vec<Diagnostic> = obligations
-        .into_iter()
-        .filter(|(m, s, _)| reach.may_be_x(*m, *s))
-        .enumerate()
-        .map(|(k, (m, s, mut d))| {
-            // Each refusal names the source it reached and one path, up to a bound on the
-            // searches (each costs up to the bits of the modules on its path).
-            if k < EXPLAINED_REFUSALS
-                && let Some(path) = reach.explain(model, m, s)
-            {
-                d.message = format!("{} ({path})", d.message);
-            }
-            d
-        })
-        .collect();
-    if refused.is_empty() {
-        Ok(())
-    } else {
-        Err(refused)
-    }
+    Ok(())
 }
 
 fn map_design_inner(
@@ -2695,7 +2687,7 @@ fn map_design_inner(
     let mut counts = crate::map::facts::Resolved::default();
     let mut mapped = 0usize;
     let mut notes = Vec::new();
-    let mut obligations: Vec<(ModuleId, SigId, Diagnostic)> = Vec::new();
+    let mut obligations: Vec<XObligation> = Vec::new();
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
             continue;
@@ -2703,11 +2695,7 @@ fn map_design_inner(
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         notes.append(&mut bm.ctx.notes);
         let id = ModuleId(u32::try_from(i).map_err(|_| internal("too many modules".into()))?);
-        obligations.extend(
-            std::mem::take(&mut bm.ctx.obligations)
-                .into_iter()
-                .map(|(s, d)| (id, s, d)),
-        );
+        obligations.extend(as_obligations(id, std::mem::take(&mut bm.ctx.obligations)));
         let raw = std::mem::take(&mut bm.ctx.facts);
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
@@ -2735,11 +2723,12 @@ fn map_design_inner(
             "a module body instantiates itself",
         )));
     }
-    let model = Model {
+    let mut model = Model {
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
+        x_obligations: Vec::new(),
     };
-    prove_two_state(&model, obligations, opts.threads)?;
+    carry_obligations(&mut model, ast, obligations, opts.threads)?;
     Ok((
         model,
         notes,

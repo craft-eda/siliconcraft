@@ -569,6 +569,28 @@ pub struct Module {
     pub insts: Vec<Inst>,
 }
 
+/// A two-state obligation of the mapping: signal `sig` of module `module` has x rail 0 in every
+/// reachable step, in every instance of the module. A mapper makes one where a conversion to a
+/// two-state value (`Op::TwoState`) reads an operand its local rule cannot show free of x and
+/// the structural reach ([`crate::xreach`]) cannot clear. The conversion is exact only on the
+/// runs that satisfy it, so the miter ([`crate::miter::build`]) lowers each obligation to one
+/// bad per instance, and a tool that has no search refuses it ([`Model::refuse_open`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct XObligation {
+    /// The module.
+    pub module: ModuleId,
+    /// The signal that must be free of x (the operand of the conversion, never its output).
+    pub sig: SigId,
+    /// The refusal for a tool that cannot prove it, with the code and message of the construct.
+    pub refusal: sc_api::diag::Diagnostic,
+    /// The place in the source, such as ` at file.sv:12:3`, that [`Model::refuse_open`] appends
+    /// to the message after the explained path; empty when the mapper has none.
+    pub at: String,
+}
+
+// The diagnostic holds text, numbers and JSON without NaN, so equality is reflexive.
+impl Eq for XObligation {}
+
 /// A model: modules with their hierarchy, and the top module.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Model {
@@ -576,9 +598,41 @@ pub struct Model {
     pub modules: Vec<Module>,
     /// The top module.
     pub top: ModuleId,
+    /// The two-state obligations the structural reach did not clear, in the order the mapper
+    /// made them. The miter lowers them of the gold model; none is dropped by a caller, because
+    /// they are part of the model.
+    pub x_obligations: Vec<XObligation>,
 }
 
 impl Model {
+    /// The refusals of the obligations ([`Model::x_obligations`]) for a tool that has no search
+    /// to prove them: each obligation that an x source of the model reaches
+    /// ([`crate::xreach::reach`]) gives its recorded diagnostic, with the source and one path
+    /// in the message, the first [`crate::xreach::EXPLAINED`] of them. `threads` is the
+    /// parallelism of the reach; the result does not depend on it.
+    ///
+    /// # Errors
+    ///
+    /// The refusals, in the order of the obligations.
+    pub fn refuse_open(&self, threads: usize) -> Result<(), Vec<sc_api::diag::Diagnostic>> {
+        if self.x_obligations.is_empty() {
+            return Ok(());
+        }
+        let reach = crate::xreach::reach(self, threads);
+        let refused = crate::xreach::refusals(
+            self,
+            &reach,
+            self.x_obligations
+                .iter()
+                .map(|o| (o.module, o.sig, o.refusal.clone(), o.at.as_str())),
+        );
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(refused)
+        }
+    }
+
     /// Whether any module has a z source, see [`Module::has_z_source`]. The bit-blasters use it
     /// as the safe default for the inputs of a module (see `blast::comb`): a z can travel
     /// through ports, registers and instances.
