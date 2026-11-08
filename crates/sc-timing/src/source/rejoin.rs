@@ -136,14 +136,16 @@ impl Boundary {
     }
 
     /// The classes of joined nets of `d` that hold the nets `seeds`, each ascending, in the
-    /// order of their lowest net. Seeds past the nets of `d` are left out. The work is the
-    /// members of the classes and their joining pins.
+    /// order of their lowest net. Seeds past the nets of `d` and dead nets are left out. The
+    /// work is the members of the classes and their joining pins.
     pub(crate) fn classes(&self, d: &Design, seeds: &BTreeSet<u32>) -> Vec<Vec<u32>> {
+        // A deleted net has no pin and no port, so it joins nothing and has no flat net.
+        let live = |n: u32| n < d.nets.len() && d.nets.is_alive(NetId::new(n));
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         let mut out: Vec<Vec<u32>> = Vec::new();
         let mut next = Vec::new();
         for &s in seeds {
-            if s >= d.nets.len() || seen.contains(&s) {
+            if !live(s) || seen.contains(&s) {
                 continue;
             }
             seen.insert(s);
@@ -153,7 +155,7 @@ impl Boundary {
                 next.clear();
                 self.neighbours(d, class[i], &mut next);
                 for &m in &next {
-                    if m < d.nets.len() && seen.insert(m) {
+                    if live(m) && seen.insert(m) {
                         class.push(m);
                     }
                 }

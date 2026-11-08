@@ -5,10 +5,10 @@
 //! modules and the hierarchy, and changes a master only for one of the same shape
 //! ([`same_shape`]). Within that it may change the flat netlist of any module the source
 //! reaches from the top (one instance path each, as the design is uniquified): add or remove
-//! instances of plain combinational cells ([`plain`]: a buffer insertion or removal), add nets,
-//! connect the pins of library cells otherwise, and connect the pins of module instances
-//! otherwise, which splits and joins flat nets across the hierarchy ([`Topo`], patched into the
-//! graph by `incr::edit`). Anything else changes the graph in a way the timer builds again: a
+//! instances of plain combinational cells ([`plain`]: a buffer insertion or removal), add or
+//! delete nets, connect the pins of library cells otherwise, and connect the pins of module
+//! instances otherwise, which splits and joins flat nets across the hierarchy ([`Topo`],
+//! patched into the graph by `incr::edit`). Anything else changes the graph in a way the timer builds again: a
 //! port added, removed or connected otherwise (a port punched through the hierarchy) among it.
 
 use std::sync::Arc;
@@ -58,10 +58,11 @@ pub struct Topo {
     /// Instances of modules, there before and after with the same pins, whose pins are
     /// connected otherwise, ascending: their flat nets split and join.
     pub boundary: Vec<InstId>,
-    /// Nets added, ascending: nets of modules the source reaches that are no constant.
+    /// Nets added or alive again (an undo of a deletion), ascending: nets of modules the
+    /// source reaches that are no constant.
     pub nets_added: Vec<NetId>,
-    /// Nets whose rows an undo took away, ascending: nets of modules the source reaches that
-    /// were no constant.
+    /// Nets deleted or whose rows an undo took away, ascending: nets of modules the source
+    /// reaches that were no constant.
     pub nets_removed: Vec<NetId>,
 }
 
@@ -362,12 +363,22 @@ pub fn classify(
             topo.nets_added.push(n);
             continue;
         }
-        if old.nets.is_alive(n) != new.nets.is_alive(n)
-            || old.nets.parent.get(r) != new.nets.parent.get(r)
+        if old.nets.parent.get(r) != new.nets.parent.get(r)
             || old.nets.name.get(r) != new.nets.name.get(r)
             || old.nets.constant_of(n) != new.nets.constant_of(n)
         {
             return Plan::Rebuild(Rebuild::Topology);
+        }
+        match (old.nets.is_alive(n), new.nets.is_alive(n)) {
+            // A net deleted (`Txn::delete_nets`, which needs it free of pins, ports and
+            // routing) is a net taken away, and the undo of that deletion a net added.
+            (true, false) | (false, true) if !reached(*new.nets.parent.get(r)) => {
+                return Plan::Rebuild(Rebuild::Topology);
+            }
+            (true, false) if old.nets.constant_of(n).is_none() => topo.nets_removed.push(n),
+            (false, true) if new.nets.constant_of(n).is_none() => topo.nets_added.push(n),
+            (a, b) if a == b => {}
+            _ => return Plan::Rebuild(Rebuild::Topology),
         }
     }
     if topo != Topo::default() {

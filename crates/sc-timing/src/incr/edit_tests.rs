@@ -91,24 +91,7 @@ fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], bulk: bool)
 /// Removes the buffer `name`: the pins on its output net move to the net of its input. One
 /// commit.
 pub(crate) fn remove_buf(db: &mut Db, name: &str) {
-    let (a, y) = (pin(db, name, "A"), pin(db, name, "X"));
-    let (nin, nout) = (net(db, a), net(db, y));
-    let snap = db.snapshot();
-    let sinks: Vec<PinId> = snap
-        .design
-        .net_pins()
-        .row(nout.index())
-        .iter()
-        .copied()
-        .filter(|&p| p != y)
-        .collect();
-    let b = inst(db, name);
-    let mut x = db.begin();
-    for p in sinks {
-        x.connect(p, Some(nin)).unwrap();
-    }
-    x.delete_inst(b).unwrap();
-    let _ = x.commit("remove buffer");
+    remove_buf_commit(db, name, None);
 }
 
 /// The setup and hold slacks of the named pins, as bits, and the worst slacks.
@@ -626,7 +609,69 @@ fn undo_of_a_buffer_removal_is_patched() {
     t.sync_db(&db, &Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    // The output net of the buffer stays (with no pin), so no flat net is numbered again.
+    assert_eq!((s.renumbers, s.nets_renumbered), (0, 0), "{s:?}");
     assert!(t.vertex("g2/X").is_some());
+    assert_fresh(&mut t, &db);
+}
+
+/// Removes the buffer `name` as the recovery of `opt.repair_design` does
+/// (`sc_opt::remove::apply`): the pins on its output net move to the net of its input, the
+/// buffer is deleted and its output net too. One commit.
+fn remove_buf_and_net(db: &mut Db, name: &str) {
+    let y = pin(db, name, "X");
+    let nout = net(db, y);
+    remove_buf_commit(db, name, Some(nout));
+}
+
+/// `remove_buf`, deleting `dead` in the same commit.
+fn remove_buf_commit(db: &mut Db, name: &str, dead: Option<NetId>) {
+    let (a, y) = (pin(db, name, "A"), pin(db, name, "X"));
+    let (nin, nout) = (net(db, a), net(db, y));
+    let snap = db.snapshot();
+    let sinks: Vec<PinId> = snap
+        .design
+        .net_pins()
+        .row(nout.index())
+        .iter()
+        .copied()
+        .filter(|&p| p != y)
+        .collect();
+    let b = inst(db, name);
+    let mut x = db.begin();
+    for p in sinks {
+        x.connect(p, Some(nin)).unwrap();
+    }
+    x.delete_inst(b).unwrap();
+    if let Some(n) = dead {
+        x.delete_nets(&[n]).unwrap();
+    }
+    let _ = x.commit("remove buffer");
+}
+
+/// A buffer removal that deletes the output net of the buffer, and its undo, which brings
+/// the net back to life, are patched: no rebuild, and every value is that of a fresh timer
+/// (`timing.check_full` is on).
+#[test]
+fn a_buffer_removal_that_deletes_its_net_and_its_undo_are_patched() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    remove_buf_and_net(&mut db, "g2");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    assert!(t.vertex("g2/X").is_none());
+    assert_fresh(&mut t, &db);
+    db.undo().unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
+    assert!(t.vertex("g2/X").is_some());
+    assert_fresh(&mut t, &db);
+    db.redo().unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 3), "{s:?}");
     assert_fresh(&mut t, &db);
 }
 

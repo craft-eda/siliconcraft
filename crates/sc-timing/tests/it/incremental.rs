@@ -1489,13 +1489,15 @@ fn insert_in(t: &mut sc_db::Txn<'_>, name: &str, p: PinId, at: u64) -> Option<In
     Some(inst)
 }
 
-/// Removes buffer `inst` in the open transaction `t`.
+/// Removes buffer `inst` in the open transaction `t`, and its output net, as the recovery of
+/// `opt.repair_design` does.
 fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
     let design = t.design().clone();
     let pins = design.pins_of(inst);
     let (pa, px) = (pins[0], pins[1]);
     let nin = *design.pins.net.get(pa.raw());
-    if let Some(nout) = *design.pins.net.get(px.raw()) {
+    let nout = *design.pins.net.get(px.raw());
+    if let Some(nout) = nout {
         for &p in design.net_pins().row(nout.index()) {
             if p != px {
                 t.connect(p, nin).unwrap();
@@ -1503,6 +1505,9 @@ fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
         }
     }
     t.delete_inst(inst).unwrap();
+    if let Some(nout) = nout {
+        t.delete_nets(&[nout]).unwrap();
+    }
 }
 
 /// Whether the net on gate input `p` is a constant in the graph of `t`, tied or by
@@ -2384,8 +2389,9 @@ fn hier_edit(
             let pins = d.pins_of(b);
             let (pa, px) = (pins[0], pins[1]);
             let nin = *d.pins.net.get(pa.raw());
+            let nout = *d.pins.net.get(px.raw());
             let mut x = db.begin();
-            if let Some(nout) = *d.pins.net.get(px.raw()) {
+            if let Some(nout) = nout {
                 for &p in d.net_pins().row(nout.index()) {
                     if p != px {
                         x.connect(p, nin).unwrap();
@@ -2393,6 +2399,10 @@ fn hier_edit(
                 }
             }
             x.delete_inst(b).unwrap();
+            // The output net goes too, as in the recovery of `opt.repair_design`.
+            if let Some(nout) = nout {
+                x.delete_nets(&[nout]).unwrap();
+            }
             let _ = x.commit("remove");
             true
         }

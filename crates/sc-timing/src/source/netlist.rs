@@ -267,9 +267,10 @@ impl NetlistSource {
     /// (`incr::dirty::Topo`): the instances `added` (leaf cells of modules the source reaches,
     /// new or alive again) and `removed` (dead, or with their rows taken away by an undo), the
     /// pins of the module instances `boundary` moved onto other nets, the nets `nets_added`
-    /// and the nets `nets_removed` whose rows an undo took away. A removed cell keeps its index,
-    /// which no query finds, until its row goes; a cell alive again takes its index back; a new
-    /// cell takes the next index; so the order of cell indices is the order of a fresh source.
+    /// (new or alive again) and the nets `nets_removed` (deleted, or with their rows taken away
+    /// by an undo). A removed cell keeps its index, which no query finds, until its row goes; a
+    /// cell alive again takes its index back; a new cell takes the next index; so the order of
+    /// cell indices is the order of a fresh source.
     /// The ports keep their order; their IDs follow the number of pin rows. `None` when the
     /// indices cannot keep that order (a cell alive again that had no index, a joined net with
     /// a dead member), and the caller builds again.
