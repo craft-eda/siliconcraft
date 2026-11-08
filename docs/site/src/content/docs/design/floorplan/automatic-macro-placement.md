@@ -5,7 +5,7 @@ description: The interface of the macro placers, the hierarchical placer of the 
 
 ## Decision
 
-**One interface, several placers, chosen by name.** `floorplan.place_macros` places every block instance (LEF `CLASS BLOCK`) that is not fixed and fixes it. The placer is the required parameter `placer`; no placer is the default, because no single published method wins on every design and metric (the survey behind this page found each method best on a different metric, flow or design). The halo and the channel are required too (`halo_um`, `channel_um`): they are kit data, not tool policy.
+**One interface, several placers, chosen by name.** The corpus flow uses `hier` (the `placer` of `bench/corpus/pulp-macros.toml`); `bench corpus pnr --macro-placer NAME` selects another. `floorplan.place_macros` places every block instance (LEF `CLASS BLOCK`) that is not fixed and fixes it. The placer is the required parameter `placer`; no placer is the default, because no single published method wins on every design and metric (the survey behind this page found each method best on a different metric, flow or design). The halo and the channel are required too (`halo_um`, `channel_um`): they are kit data, not tool policy.
 
 The interface is `sc_macro::Problem` and the trait `sc_macro::Placer`. `Problem::build` reads the snapshot once; every placer gets the same problem and returns one corner and one orientation per macro, in problem order:
 
@@ -44,13 +44,31 @@ A design that does not fit is `MAC0004`: the message names the tiles, the core, 
 
 **Parallel and deterministic.** The bundling of the nets is parallel over fixed chunks of nets and objects. The annealing runs of one dead space value run in parallel (`sc_kernel::try_map`), each serial on its own random stream (`Env::rng`, task key fixed by the sweep value and the start); the run kept is the one that fits with the least cost, the lowest start on a tie. The work of a batch is charged before it starts. Positions are integer DBU; costs are `f64` summed in a fixed order with `libm`. So the result is the same at any thread count, which `tests/it/place_macros.rs` checks at 1, 8 and 16 threads. Serial parts: the clustering (the size of the logical hierarchy), the merge of the bundled nets (the nets that cross clusters, sorted once) and the pusher and flips (the pins of the macro nets, a few times); each is small next to the annealing. Peak memory is the problem (the placement model) plus, per thread, one annealing state of the blocks and nodes, which is independent of the design size.
 
-**The direction-aware term is off.** On a stack whose layers above the macros run in one direction (sky130 keeps one free layer above the memory obstructions), a wide macro away from the bottom and top edges cuts the vertical routes across its width. `floorplan.macro_hier.wide_weight` adds, per tile, its width times its distance from the nearer of the bottom and top edges. It is our own and not published, so it is off (0) until a measurement here says otherwise.
+**The direction-aware term is off.** On a stack whose layers above the macros run in one direction (sky130 keeps one free layer above the memory obstructions), a wide macro away from the bottom and top edges cuts the vertical routes across its width. `floorplan.macro_hier.wide_weight` adds, per tile, its width times its distance from the nearer of the bottom and top edges. It is our own and not published. Measured on cva6 sky130 (below) at a weight of 50, it made the wirelength 21 % longer and the global routing overflow 62 % larger than the run without it, so it is off (0).
 
 **Crates.** None fits (checked on crates.io for the survey, 2026-11-07): the annealing crates (`simulated_annealing` 0.2.1, `anneal-core`, `frostfire`, `argmin` 0.11) take neither moves over permutations nor our task-keyed random streams and work charges, and no crate implements the sequence pair or a B*-tree. The annealer is a few hundred lines here, as macro legalisation's is in `sc-place`. Partitioning (`mt-kahypar`, `metis`) is not needed at one level.
 
 ## Evidence
 
-The command tests (`crates/sc-app/tests/it/place_macros.rs`) run the placer on a generated sky130 design of 1200 cells with blocks of 40 by 54.4 um whose one pin is on the bottom edge: twelve macros end fixed, upright, on the grid, inside the core, at least two halos apart and the same at 1, 8 and 16 threads; no pin side faces a core edge closer than half the channel (taking out that rule fails the test); the cells then place legally around them. A channel wider than the core is `MAC0004` with the levers in the message and changes nothing; a negative halo is `MAC0001`; a design without macros is the note `MAC0003`.
+The command tests (`crates/sc-app/tests/it/place_macros.rs`) run the placer on a generated sky130 design of 1200 cells with blocks of 40 by 54.4 um whose one pin is on the bottom edge: twelve macros end fixed, upright, on the grid, inside the core, at least two halos apart and the same at 1, 8 and 16 threads; no pin side faces a core edge closer than half the channel (taking out that rule fails the test); the cells then place legally around them. Sixteen macros at utilisation 0.85 pack with the placer, while the mixed-size global placement on the same design ends with `PLC0502`. A channel wider than the core is `MAC0004` with the levers in the message and changes nothing; a negative halo is `MAC0001`; a design without macros is the note `MAC0003`.
+
+### cva6 on sky130
+
+Inputs: `cva6.default` (24 macros: 12 of 256 x 128, 1115.96 by 660.96 um, and 12 of 256 x 45, 392.38 by 660.96 um, nearly all signal pins on the bottom edge), the corpus flow at target density 0.7, period 65 ns, halo 2 um, channel 80 um, 8 threads. One netlist for all rows: our runs come from one commit and synthesis gives the same netlist (SHA-256 52459507..., equal in every run). Commands: `bench corpus pnr --kit sky130 --variant cva6.default --period-ps 65000 --jobs 1 --threads 8 --cpu-limit 30000 --mem-cap 14` with `--macro-placer mixed` (the mixed-size flow), `--macro-def <orfs-repair.def>` (the macros of the reference flow) or `--macro-placer hier`; `bench ref-pnr --variant cva6.default --kit sky130 --threads 8 --timeout 7200` for the reference; timing by `bench place-eval --check-openroad --timeout 7200 --macros <views>` on each `placed.def` (after the clock tree), read from the OpenROAD log after its timing lines (OpenSTA, `estimate_parasitics -placement`). Measured 2026-11-08 on one host with 28 cores and other jobs running (load 10 to 110).
+
+| Placement | HPWL after detailed placement (DBU) | Over the macros of the reference | Over the reference flow | Global routing overflow (um) | Over the macros of the reference | WNS (ns) | Achieved period (ns) | Transition, capacitance violations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mixed-size flow | 45 475 028 298 | 1.518 | 2.183 | 10 803 577 | 3.540 | +11.79 | 53.21 | 42, 1857 |
+| Macros of the reference flow | 29 955 916 305 | 1 | 1.438 | 3 051 937 | 1 | +16.09 | 48.91 | 218, 1211 |
+| `hier` | 22 463 177 453 | 0.750 | 1.078 | 1 729 881 | 0.567 | +16.66 | 48.34 | 171, 1030 |
+| `hier`, `wide_weight` 50 | 27 170 335 018 | 0.907 | 1.304 | 2 796 666 | 0.916 | | | |
+| Reference flow, its own placement and repair | 20 833 827 842 | | 1 | | | +30.26 | 34.74 | 3907, 53 |
+
+The reference flow's HPWL is its `HPWL_PROC` after its `repair_design` and detailed placement; its timing comes from its own timing-driven placement and repair, so its row is not a comparison of macro placement, and the row with its macros is. Our global routing is `route.global` of the flow (after the clock tree). No row has a violating endpoint at 65 ns. The spread of the timing over seeds was not measured.
+
+Against the macros of the reference flow, `hier` has 25 % less wirelength, 43 % less overflow and a 0.57 ns shorter achieved period. The step `place_macros` took 2.2 s wall and 5.9 s CPU; the macro step of the reference flow (`2_2_floorplan_macro`) took 17.4 s wall at the same 8 threads. The macro positions were the same at 1, 8 and 16 threads on cva6 and on snitch (an earlier netlist of each on sky130; SHA-256 of the macro components of the written DEF).
+
+Not fully measured: snitch on sky130 (the reference flow and our run on its macros did not finish) and both designs on ASAP7.
 
 ## Revisit when
 
