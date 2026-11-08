@@ -941,10 +941,7 @@ mod tests {
         let mut out = Vec::new();
         // A horizontal wire of width 100 from x = 100 to 700: its left and right edges are ends.
         end_regions(&t, 0, rect(100, 450, 700, 550), &mut out);
-        assert_eq!(
-            out,
-            [rect(700, 400, 1000, 600), rect(-200, 400, 100, 600)]
-        );
+        assert_eq!(out, [rect(700, 400, 1000, 600), rect(-200, 400, 100, 600)]);
         // A wide shape has no end.
         out.clear();
         end_regions(&t, 0, rect(100, 300, 700, 700), &mut out);

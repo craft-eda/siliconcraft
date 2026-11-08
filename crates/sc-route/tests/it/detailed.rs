@@ -721,11 +721,13 @@ fn the_repair_is_the_same_at_any_thread_count() {
     };
     let one = at(1);
     assert!(one.2.len() > 2, "{:?}", one.2);
-    assert!(one.2[1].colours > 1 && one.2[1].windows > 4, "{:?}", one.2[1]);
+    assert!(
+        one.2[1].colours > 1 && one.2[1].windows > 4,
+        "{:?}",
+        one.2[1]
+    );
     assert!(one.2[0].violations > one.2.iter().map(|x| x.violations).min().unwrap());
     assert_eq!(one.1, Vec::<u32>::new());
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
 }
-
-

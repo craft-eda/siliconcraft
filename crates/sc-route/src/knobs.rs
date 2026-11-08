@@ -150,7 +150,7 @@ sc_api::knobs! {
         patience: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
         /// The repair stops when the fewest violations fell by less than this share of
         /// themselves over the last `patience` iterations. Proposed: our own value.
-        stall_fraction: f64 = 0.02, range(0.0, 1.0), proposed, experimental, semantic;
+        stall_fraction: f64 = 0.05, range(0.0, 1.0), proposed, experimental, semantic;
         /// The side of a repair window in GCells.
         repair_window: i64 = 7, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021: clips of 7 by 7 GCells"), experimental, semantic;
         /// The GCells a repair search may go beyond the box of its terminals, inside its window,

@@ -12,10 +12,10 @@
 //! 1. The windows are the squares of side `repair_window` `GCell`s of a grid shifted by
 //!    `k - 1` steps of about half a side, so a violation at a window edge lies inside a window of
 //!    a later iteration. A window holds the violations whose centre lies in it. A violation seen
-//!    in `stuck` iterations in a row lifts its window one level, at most three: each level grows
-//!    the window by half a side on every side and rips more nets: level 0 the nets that own a
-//!    violation of the window, level 1 also the nets with metal next to a violation, level 2 and
-//!    more every net with metal in the window.
+//!    in `stuck` iterations in a row lifts its window one level, at most two: a window above
+//!    level 0 grows by half a side on every side, and it rips more nets: level 0 the nets that
+//!    own a violation of the window, level 1 also the nets with metal next to a violation,
+//!    level 2 every net with metal in the window.
 //! 2. The windows are coloured as those of the first pass (two windows closer than the reach of
 //!    a read and a write share no colour), greedily in key order. Per colour: the plans in
 //!    parallel (what each ripped net loses inside the window and where its kept metal meets
@@ -85,7 +85,7 @@ use crate::negotiate::stalled;
 /// The most price of one step or via site, in cost units: sums stay far below `u64::MAX`.
 const PRICE_CAP: f64 = (1u64 << 26) as f64;
 /// The most levels of a stuck window.
-const MAX_LEVEL: u32 = 3;
+const MAX_LEVEL: u32 = 2;
 
 /// The groups of rule kinds, each with its own price schedule.
 pub const GROUPS: [&str; 4] = ["short", "spacing", "end", "shape"];
@@ -326,7 +326,8 @@ fn plan_of(
                 && q.y <= w.a.y.max(w.b.y)
         }) || p.inside_vias.iter().any(|v| {
             v.at == q
-                && via_layer(kit, input, v).is_some_and(|b| b == usize::from(l) || b + 1 == usize::from(l))
+                && via_layer(kit, input, v)
+                    .is_some_and(|b| b == usize::from(l) || b + 1 == usize::from(l))
         })
     };
     let mut terms: Vec<(u8, Point, Option<u32>)> = Vec::new();
@@ -461,7 +462,7 @@ fn windows_of(
     }
     let mut out = Vec::with_capacity(of.len());
     for ((wy, wx), (level, list)) in of {
-        let grow = level as usize * side.div_ceil(2);
+        let grow = level.min(1) as usize * side.div_ceil(2);
         let span = |w: usize, n: usize| {
             let a = (w * side).saturating_sub(off);
             let b = ((w + 1) * side).saturating_sub(off + 1).min(n - 1);
@@ -631,7 +632,15 @@ impl MarkerIndex {
 }
 
 /// Raises to `price` every via site of grid `l` whose rectangle `pad` (about the site) meets `r`.
-fn add_sites(g: &WindowGraph, l: usize, horizontal: bool, pad: Rect, r: Rect, price: u64, out: &mut [u32]) {
+fn add_sites(
+    g: &WindowGraph,
+    l: usize,
+    horizontal: bool,
+    pad: Rect,
+    r: Rect,
+    price: u64,
+    out: &mut [u32],
+) {
     let grid = &g.grids[l];
     let (x0, x1) = (r.lo.x - pad.hi.x, r.hi.x - pad.lo.x);
     let (y0, y1) = (r.lo.y - pad.hi.y, r.hi.y - pad.lo.y);
@@ -694,7 +703,15 @@ fn extra_of(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker]) -> Extra {
                 }
                 if l > 0 {
                     let below = &kit.layers[l - 1];
-                    add_sites(g, l - 1, below.horizontal, kit.pairs[l - 1].top, r, price, &mut e.via);
+                    add_sites(
+                        g,
+                        l - 1,
+                        below.horizontal,
+                        kit.pairs[l - 1].top,
+                        r,
+                        price,
+                        &mut e.via,
+                    );
                 }
             }
             if let Some(p) = kit.pairs.get(l)
@@ -739,7 +756,14 @@ fn route_once(
         })
         .collect();
     for p in plans {
-        use_cells(kit, &mut uses, w.lo, w.hi, &guides[p.net as usize].cells, o.margin as usize);
+        use_cells(
+            kit,
+            &mut uses,
+            w.lo,
+            w.hi,
+            &guides[p.net as usize].cells,
+            o.margin as usize,
+        );
     }
     for p in plans {
         for &(l, at, _) in &p.terms {
@@ -837,8 +861,14 @@ fn route_once(
             lo = (lo.0.min(cx), lo.1.min(cy));
             hi = (hi.0.max(cx), hi.1.max(cy));
         }
-        let lo = (lo.0.saturating_sub(m).max(w.lo.0), lo.1.saturating_sub(m).max(w.lo.1));
-        let hi = (hi.0.saturating_add(m).min(w.hi.0), hi.1.saturating_add(m).min(w.hi.1));
+        let lo = (
+            lo.0.saturating_sub(m).max(w.lo.0),
+            lo.1.saturating_sub(m).max(w.lo.1),
+        );
+        let hi = (
+            hi.0.saturating_add(m).min(w.hi.0),
+            hi.1.saturating_add(m).min(w.hi.1),
+        );
         let bx = Rect {
             lo: Point {
                 x: kit.xs[usize::from(lo.0)],
@@ -951,7 +981,10 @@ fn route_plans(
     let mut ms: Vec<Marker> = markers.to_vec();
     let mut searches = 0u64;
     let mut cur: Option<Vec<Routed>> = None;
-    let ids: Vec<u32> = plans.iter().map(|p| input.nets[p.net as usize].id).collect();
+    let ids: Vec<u32> = plans
+        .iter()
+        .map(|p| input.nets[p.net as usize].id)
+        .collect();
     let mut rip = vec![true; plans.len()];
     for _ in 0..o.inner.max(1) {
         let fixed = cur.as_deref().map(|c| (c, rip.as_slice()));
@@ -1215,7 +1248,11 @@ impl Repair<'_> {
                                     lo = lo.min(x);
                                     hi = hi.max(x);
                                 }
-                                if lo > hi { 0 } else { i64::from(hi) - i64::from(lo) }
+                                if lo > hi {
+                                    0
+                                } else {
+                                    i64::from(hi) - i64::from(lo)
+                                }
                             };
                             span(&mut xs.into_iter()) + span(&mut ys.into_iter())
                         };
@@ -1234,8 +1271,13 @@ impl Repair<'_> {
                         let mut add: Vec<Shape> = Vec::new();
                         for p in ps.iter_mut() {
                             let g = &store[p.net as usize];
-                            let live = p.remove_wires.iter().all(|id| g.wires.iter().any(|x| x.1 == *id))
-                                && p.remove_vias.iter().all(|id| g.vias.iter().any(|x| x.1 == *id));
+                            let live = p
+                                .remove_wires
+                                .iter()
+                                .all(|id| g.wires.iter().any(|x| x.1 == *id))
+                                && p.remove_vias
+                                    .iter()
+                                    .all(|id| g.vias.iter().any(|x| x.1 == *id));
                             if !live {
                                 // An earlier window of the colour changed its metal: plan again.
                                 if let Some(q) = plan_of(kit, input, g, p.net, rect) {
@@ -1259,7 +1301,8 @@ impl Repair<'_> {
                             }
                             for &s in &p.remove_vias {
                                 if let Some(i) = g.vias.iter().position(|x| x.1 == s) {
-                                    let n = input.vias[g.vias[i].0.via as usize].pieces.len() as u32;
+                                    let n =
+                                        input.vias[g.vias[i].0.via as usize].pieces.len() as u32;
                                     remove.extend(s..s + n);
                                     g.vias.swap_remove(i);
                                     n_vias -= 1;
@@ -1332,7 +1375,8 @@ impl Repair<'_> {
                         let mut add: Vec<Shape> = Vec::new();
                         let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
                         for (p, r) in ps.iter().zip(routed) {
-                            if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty() {
+                            if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty()
+                            {
                                 continue;
                             }
                             stat.ripped += 1;
@@ -1379,7 +1423,21 @@ impl Repair<'_> {
                     }
                 });
             }
-            if engine.index.added() > engine.index.all().count() / 2 {
+            // The removed shapes and polygons stay in the engine until it is built again: once
+            // they are as many as the live ones, build it from the live shapes and renumber.
+            let live = engine.shape_alive.iter().filter(|a| **a).count();
+            if engine.shapes.len() > 2 * live {
+                let (e, map) = clock.serial("rebuild", || rebuild(engine))?;
+                *engine = e;
+                for g in &mut store {
+                    for w in &mut g.wires {
+                        w.1 = map[w.1 as usize];
+                    }
+                    for v in &mut g.vias {
+                        v.1 = map[v.1 as usize];
+                    }
+                }
+            } else if engine.index.added() > engine.index.all().count() / 2 {
                 clock.serial("compact", || engine.compact())?;
             }
             // The regions whose shapes changed, checked again.
@@ -1430,6 +1488,21 @@ impl Repair<'_> {
         report.best = best.1;
         Ok((best_routes, report))
     }
+}
+
+/// A new engine of the live shapes of `e`, in their order, and the new index of each old shape
+/// (`u32::MAX` for a removed one).
+fn rebuild(e: &Engine) -> Result<(Engine, Vec<u32>), Diagnostic> {
+    let mut map = vec![u32::MAX; e.shapes.len()];
+    let mut shapes = Vec::new();
+    for (k, (s, a)) in e.shapes.iter().zip(&e.shape_alive).enumerate() {
+        if *a {
+            map[k] = shapes.len() as u32;
+            shapes.push(*s);
+        }
+    }
+    let (n, _) = Engine::build(e.tech.clone(), shapes, e.scope)?;
+    Ok((n, map))
 }
 
 /// The violations of all regions in the canonical order, each once: a violation on the edge of
@@ -1562,7 +1635,10 @@ mod tests {
             ]
         );
         assert_eq!(p.inside, [wire(0, at(4000, 500), at(6000, 500))]);
-        assert_eq!(p.terms, [(0, at(4000, 500), None), (0, at(6000, 500), None)]);
+        assert_eq!(
+            p.terms,
+            [(0, at(4000, 500), None), (0, at(6000, 500), None)]
+        );
     }
 
     #[test]
@@ -1655,6 +1731,29 @@ mod tests {
         );
         assert_ne!(p.groups[0], p.groups[1]);
         assert_eq!(p.groups[1], p.groups[2]);
+    }
+
+    #[test]
+    fn a_rebuilt_engine_keeps_the_live_shapes_in_order_and_maps_them() {
+        use sc_drc::{Class, Engine, Scope, Shape};
+        let s = |x: i32, n: u32| Shape {
+            layer: 0,
+            owner: Owner::Net(n),
+            rect: rect(x, 0, x + 100, 100),
+            class: Class::Routed,
+        };
+        let tech = Tech::new(&[], &[], 1000, 1).0;
+        let (mut e, _) =
+            Engine::build(tech, vec![s(0, 1), s(1000, 2), s(2000, 3)], Scope::Routed).unwrap();
+        let (added, _, _) = e.edit(&[1], &[s(3000, 4)]);
+        assert_eq!(added, [3]);
+        let (n, map) = super::rebuild(&e).unwrap();
+        assert_eq!(map, [0, u32::MAX, 1, 2]);
+        assert_eq!(n.shapes, [s(0, 1), s(2000, 3), s(3000, 4)]);
+        assert_eq!(
+            n.check_region(rect(-10_000, -10_000, 10_000, 10_000)),
+            e.check_region(rect(-10_000, -10_000, 10_000, 10_000))
+        );
     }
 
     fn short(x: i32, y: i32) -> Violation {

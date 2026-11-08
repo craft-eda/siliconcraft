@@ -534,7 +534,14 @@ pub(super) fn route_window(
         })
         .collect();
     for p in pieces {
-        use_cells(kit, &mut uses, w.lo, w.hi, &p.cells, options.margin as usize);
+        use_cells(
+            kit,
+            &mut uses,
+            w.lo,
+            w.hi,
+            &p.cells,
+            options.margin as usize,
+        );
     }
     for p in pieces {
         let net = &input.nets[p.net as usize];
@@ -732,8 +739,8 @@ pub(super) fn route_window(
         out.searches += r.searches;
         let mut fixed: Vec<(u8, Point)> = Vec::new();
         for &c in &p.crosses {
-            if let Some(x) = fixed_cross(cx, c)
-                .or_else(|| r.cross.iter().find(|x| x.0 == c).map(|x| (x.1, x.2)))
+            if let Some(x) =
+                fixed_cross(cx, c).or_else(|| r.cross.iter().find(|x| x.0 == c).map(|x| (x.1, x.2)))
             {
                 fixed.push(x);
             }
