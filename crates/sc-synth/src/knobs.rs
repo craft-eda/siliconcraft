@@ -117,7 +117,7 @@ sc_api::knobs! {
         cut_size: i64 = 6, range(2, 6), proposed, experimental, semantic;
         /// The most cuts kept per node.
         priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
-        /// Whether the area map keeps the small cuts that the ranking drops and finds the
+        /// Whether the map keeps the small cuts that the ranking drops and finds the
         /// nodes that a cell with several outputs (a full or half adder) computes together:
         /// `off` or `on`. The area cover takes the groups when they save area; the delay cover when
         /// they arrive no later (pass D) or meet the required times (area recovery).

@@ -217,10 +217,9 @@ impl MatchDelay for CellLine {
     }
 
     fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
-        self.arcs
-            .get(&(cell, from, to))
-            .copied()
-            .or_else(|| self.pin_delay(cell, from, load_ff))
+        // Only a cell with several outputs has arcs; the load does not enter the line.
+        let _ = load_ff;
+        self.arcs.get(&(cell, from, to)).copied()
     }
 
     fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs {

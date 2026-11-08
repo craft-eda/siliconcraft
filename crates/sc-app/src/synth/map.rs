@@ -714,6 +714,10 @@ command = "synth.map"
                 ("cells_multi_pairs", p.taken_pairs),
                 ("group_ties", p.ties),
             ] {
+                // The delay cover keeps no tie count.
+                if name == "group_ties" && map.objective == "delay" {
+                    continue;
+                }
                 ctx.env
                     .events
                     .metric(None, &format!("synth.map.{name}"), v as f64);

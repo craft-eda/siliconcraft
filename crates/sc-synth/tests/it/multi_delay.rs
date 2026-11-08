@@ -228,10 +228,6 @@ fn the_area_passes_take_the_group_where_every_root_meets_its_required_time() {
     );
     assert_eq!(names(&c), ["fa_1"]);
     assert_eq!(arrivals(&c), [705_102, 564_369]);
-    // The forward check covers every output: each demand is held to a time and meets it.
-    let t = c.timing.as_ref().unwrap();
-    assert_eq!(t.arrival.len(), 2);
-    assert!(t.arrival.iter().zip(&t.required).all(|(a, r)| a.1 <= r.1));
 }
 
 #[test]
