@@ -8,7 +8,8 @@
 //! breaks the electrical check after its subtree is built is split again (re-cluster repair).
 //! A single sink is always a cluster. Basis: clustering-based zero-skew routing
 //! \[@edahiro93\] and sink pre-clustering \[@han20\]; bisection needs no seed and gives
-//! balanced clusters.
+//! balanced clusters. `groups` cuts the same way by distance and count only: the groups of a
+//! level of the level builder that gathers its nodes with repeaters.
 //!
 //! The parts of one wave are worked in parallel and kept in bisection order, so the clusters
 //! (and the IDs of their nodes) are the same at any thread count. Each part sizes its arrays by
@@ -146,4 +147,59 @@ pub fn clusters(sinks: &[Sink], part: Vec<u32>, cx: &Cx<'_>) -> Result<Vec<Clust
             Part::Todo(_) => None,
         })
         .collect())
+}
+
+/// The centroid of the sinks of `part`, rounded down.
+pub(crate) fn part_centroid(sinks: &[Sink], part: &[u32]) -> Point {
+    let (mut x, mut y) = (0i64, 0i64);
+    for &s in part {
+        x += i64::from(sinks[s as usize].at.x);
+        y += i64::from(sinks[s as usize].at.y);
+    }
+    let n = i64::try_from(part.len().max(1)).unwrap_or(1);
+    Point {
+        x: i32::try_from(x.div_euclid(n)).unwrap_or(0),
+        y: i32::try_from(y.div_euclid(n)).unwrap_or(0),
+    }
+}
+
+/// Groups of the sinks `part` by the same bisection as [`clusters`], each with at most `most`
+/// sinks, all within `reach` (rectilinear) of the centroid of the group, in bisection order.
+/// A single sink is always a group. The parts of one wave are checked in parallel.
+///
+/// # Errors
+/// What the kernel map reports; the check itself raises nothing.
+pub(crate) fn groups(
+    sinks: &[Sink],
+    part: Vec<u32>,
+    reach: i64,
+    most: usize,
+) -> Result<Vec<Vec<u32>>, Diagnostic> {
+    let fits = |p: &[u32]| {
+        if p.len() <= 1 {
+            return true;
+        }
+        if p.len() > most {
+            return false;
+        }
+        let c = part_centroid(sinks, p);
+        p.iter()
+            .all(|&s| crate::geom::manhattan(sinks[s as usize].at, c) <= reach)
+    };
+    let mut done: Vec<(bool, Vec<u32>)> = vec![(false, part)];
+    while done.iter().any(|(ok, _)| !ok) {
+        let checked = sc_kernel::try_map(&done, |_, (ok, p)| Ok(*ok || fits(p)))?;
+        let mut next = Vec::with_capacity(done.len() * 2);
+        for ((_, p), ok) in done.into_iter().zip(checked) {
+            if ok {
+                next.push((true, p));
+            } else {
+                let (l, r) = halves(sinks, p);
+                next.push((false, l));
+                next.push((false, r));
+            }
+        }
+        done = next;
+    }
+    Ok(done.into_iter().map(|(_, p)| p).collect())
 }

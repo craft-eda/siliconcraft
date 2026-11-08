@@ -227,7 +227,9 @@ fn group(x: i32, y: i32, n: i32, cap: f64) -> Vec<sc_cts::Sink> {
 
 /// Five groups on a line; the bisection leaves the middle one alone in its cluster on the next
 /// level. That group is heavy, so its buffer must stay strong: the buffer of the next level goes
-/// above it and does not replace it with the cell that a light load would take.
+/// above it and does not replace it with the cell that a light load would take. The six buffers
+/// of the second level gather at one point over wires of 0 to 1.7 mm, so the bound also holds
+/// the delay stage a node with a short wire takes there: without it the skew is 180 ps.
 #[test]
 fn a_lone_node_keeps_its_buffer_and_gets_the_buffer_of_the_level() {
     let m = model_130();
@@ -374,4 +376,50 @@ fn clusters_are_split_by_the_electrical_limits() {
         (0, 0, 0),
         "{ev:?}"
     );
+}
+
+/// 35,000 sinks spread over a 5 mm square, as the registers of a large design without macros:
+/// above the first levels the buffers are about as far apart as one stage reaches, so a level
+/// of clusters drives two or three of them. Such levels must gather the nodes with repeaters
+/// instead (two levels of repeaters and a cluster beat four levels of clusters at a ratio of
+/// 1.3), so the tree stays shallow: the stages from the root pin to any sink, the repeaters of
+/// distance included, are bounded by the distance over the reach of a stage plus the levels of
+/// fanout.
+#[test]
+fn sparse_upper_levels_gather_and_keep_the_tree_shallow() {
+    let side = 5_000_000;
+    let sinks = random_sinks(35_000, side, 7);
+    let m = model_130();
+    let lim = far_limits();
+    let at = Point { x: 0, y: side / 2 };
+    let run = || {
+        LevelCluster
+            .build(
+                &TreeInput {
+                    root: at,
+                    sinks: &sinks,
+                },
+                &m,
+                &lim,
+                &sc_kernel::Job::new(None),
+            )
+            .unwrap()
+    };
+    // The gathers plan their groups in parallel: the tree is the same at any thread count.
+    let key = sc_kernel::determinism_check(|| {
+        run()
+            .nodes
+            .iter()
+            .map(|n| (n.kind, n.parent, n.at, n.wire_dbu, n.detour_dbu))
+            .collect::<Vec<_>>()
+    });
+    let b = run();
+    assert_eq!(key.len(), b.nodes.len());
+    check_shape(&b);
+    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(e.reached.iter().all(|&r| r == 1));
+    let depth = buffers_to_sinks(&b).into_iter().max().unwrap();
+    let late = e.latency.iter().copied().fold(f64::MIN, f64::max);
+    assert!(depth <= 16, "{depth} buffers on the deepest path");
+    assert!(late < 5_000.0, "latency {late:.0} ps");
 }

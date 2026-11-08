@@ -19,9 +19,15 @@
 //!   wire above some nodes does not leave the others behind for good. The share is ours,
 //!   measured on the design page.
 //! - **Far nodes.** A cluster of one node that already has its buffer gets the buffer of the
-//!   level above it. A level that cannot reduce its nodes (they are too far apart for one
-//!   stage) gives each node a repeater on the way to their centroid, at most the longest wire
-//!   the strongest cell drives within the limits; the same holds for the way to the root pin.
+//!   level above it. Where the nodes of a level are about as far apart as one stage reaches, its
+//!   clusters drive two or three nodes each; such a level gathers instead
+//!   (`gather_targets`): the nodes are grouped so that each group meets at its centroid
+//!   within `k` stages, and every node gets a repeater toward that centroid, at most the
+//!   longest wire the strongest cell drives within the limits, until the next level drives the
+//!   whole group from one point. The step with the larger reduction of nodes per level wins. A
+//!   level that cannot reduce at all always gathers (a node alone toward the centroid of the
+//!   level); the way to the root pin gets repeaters the same way. The repeaters of a level take
+//!   the ways (cell, and a delay stage at the node or not) that equalise their arrivals.
 //! - **Gates.** A gate input (a sink with the latency of the tree below it as offset) joins the
 //!   level whose latest delay is the closest to its offset. While a single node is left and a
 //!   gate still waits for a later level, that node gets a delay buffer (the weakest cell).
@@ -234,35 +240,213 @@ fn append_chain(
     Ok(fix(nodes, below, at, model))
 }
 
-/// Every node of a level gets a repeater on the way to `center`. The repeaters are planned in
-/// parallel (`sc_kernel::try_map`, one task per node) and appended in node order.
+/// One way to take a node of a level to its repeater: an optional delay stage at the node (the
+/// cell index) and the repeater's cell, with the arrival at the repeater's input.
+#[derive(Clone, Copy)]
+struct Way {
+    arrival: f64,
+    delay: Option<usize>,
+    cell: usize,
+}
+
+/// The ways of taking the node `v` to a repeater `d` away from its point that keep the
+/// limits: the repeater alone, or a delay stage at the node with the repeater above it.
+fn ways(v: &Node, d: i64, m: &dyn DelayModel, lim: &BuildLimits) -> Vec<Way> {
+    let (s, w0) = v.above(m);
+    let wire = m.wire();
+    let n = m.cells().len();
+    let mut out = Vec::new();
+    for delay in std::iter::once(None).chain((0..n).map(Some)) {
+        let (dt, pin, w) = match delay {
+            None => (0.0, s.cap, w0 + wire.elmore(d, s.cap)),
+            Some(j) => {
+                if !stage_fits(m, lim, j, s.cap, w0) {
+                    continue;
+                }
+                let pin = m.cells()[j].in_cap_ff;
+                (m.delay(j, s.cap), pin, wire.elmore(d, pin))
+            }
+        };
+        let load = pin + wire.cap(d);
+        let base = s.tmax + dt + wire.elmore(d, pin);
+        for cell in 0..n {
+            if stage_fits(m, lim, cell, load, w) {
+                out.push(Way {
+                    arrival: base + m.delay(cell, load),
+                    delay,
+                    cell,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The chain of a way: the delay stage at the node, if any, and the repeater at `q`, `d` away
+/// from it, each driving the one before it.
+fn way_chain(v: &Node, at: Point, q: Point, d: i64, way: Way, m: &dyn DelayModel) -> Vec<Node> {
+    let (s, w0) = v.above(m);
+    let wire = m.wire();
+    let mut chain = Vec::with_capacity(2);
+    let (below, w) = match way.delay {
+        None => (s, w0),
+        Some(j) => {
+            let dn = Node {
+                arc: Trr::point(at),
+                below: s,
+                w: w0,
+                kids: [NONE, NONE],
+                e: [0, 0],
+                sink: NONE,
+                cell: u16::try_from(j).unwrap_or(NO_CELL),
+            };
+            let (sd, _) = dn.above(m);
+            chain.push(dn);
+            (sd, 0.0)
+        }
+    };
+    let e = wire.elmore(d, below.cap);
+    chain.push(Node {
+        arc: Trr::point(q),
+        below: crate::merge::Side {
+            tmax: below.tmax + e,
+            tmin: below.tmin + e,
+            cap: below.cap + wire.cap(d),
+        },
+        w: w + e,
+        kids: [NONE, NONE],
+        e: [d, 0],
+        sink: NONE,
+        cell: u16::try_from(way.cell).unwrap_or(NO_CELL),
+    });
+    chain
+}
+
+/// Every node of a level gets a repeater on the way to its target, at most `reach` from it.
+/// The arrivals at the repeaters are equalised as [`level_cells`] does for clusters, with a
+/// delay stage at the node as a further choice: the target is the latest arrival that the
+/// slowest node reaches with its fastest way, and each node takes the way closest to it (ties:
+/// no delay stage, then the weaker cells). A node with no way within the limits gets the
+/// strongest cell alone (counted). The ways are planned in parallel (`sc_kernel::try_map`, one
+/// task per node) and appended in node order.
 fn repeaters_toward(
     nodes: &mut Vec<Node>,
     items: &[Item],
-    center: Point,
+    targets: &[Point],
     reach: i64,
     model: &dyn DelayModel,
     lim: &BuildLimits,
     over: &mut u32,
 ) -> Result<Vec<Item>, Diagnostic> {
     let arena: &[Node] = nodes;
-    let planned = sc_kernel::try_map(items, |_, it| {
-        Ok(repeater_node(
-            &arena[it.node as usize],
-            it,
-            center,
-            reach,
-            model,
-            lim,
-        ))
+    let planned = sc_kernel::try_map(items, |k, it| {
+        let q = step_toward(it.sink.at, targets[k], reach);
+        let d = manhattan(it.sink.at, q);
+        Ok((q, d, ways(&arena[it.node as usize], d, model, lim)))
     })?;
+    let target = planned
+        .iter()
+        .filter_map(|(_, _, w)| w.iter().map(|x| x.arrival).reduce(f64::min))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let strongest = model.cells().len().saturating_sub(1);
     let mut next = Vec::with_capacity(items.len());
-    for (it, (n, fits)) in items.iter().zip(planned) {
-        *over += u32::from(!fits);
-        let at = n.arc.nearest(it.sink.at);
-        next.push(append_chain(nodes, it, vec![n], at, model)?);
+    for (it, (q, d, w)) in items.iter().zip(planned) {
+        let best = w.iter().min_by(|a, b| {
+            (a.arrival - target)
+                .abs()
+                .total_cmp(&(b.arrival - target).abs())
+                .then(
+                    a.delay
+                        .map_or(0, |j| j + 1)
+                        .cmp(&b.delay.map_or(0, |j| j + 1)),
+                )
+                .then(a.cell.cmp(&b.cell))
+        });
+        let way = best.copied().unwrap_or(Way {
+            arrival: 0.0,
+            delay: None,
+            cell: strongest,
+        });
+        *over += u32::from(best.is_none());
+        let chain = way_chain(&nodes[it.node as usize], it.sink.at, q, d, way, model);
+        let at = chain[chain.len() - 1].arc.nearest(it.sink.at);
+        next.push(append_chain(nodes, it, chain, at, model)?);
     }
     Ok(next)
+}
+
+/// The most repeater levels a gather plans before its groups meet ([`gather_targets`]); the
+/// bound of a search, not a choice of the build: a group wider than this many stages is no
+/// better than the clusters of the levels it spans.
+const GATHER_STEPS: i64 = 4;
+
+/// The targets of a level that clusters poorly, or `None` when its clusters are the better
+/// step. A gather puts the nodes in groups ([`crate::cluster::groups`]) of at most the inputs
+/// the strongest cell drives at one point (and `cluster_size`), each within `k` stages
+/// (`k * reach`) of the centroid of its group; a node of a group of several steps toward that
+/// centroid, a node alone toward `center`. After `k` levels of repeaters the nodes of a group
+/// meet at one point and the next level drives the group from there: a reduction of the mean
+/// group over `k + 1` levels. The clusters reduce by `clustered` this level. The step with the
+/// larger reduction per level wins (ties: the clusters, then the smaller `k`). A level whose
+/// clusters do not reduce always gathers.
+fn gather_targets(
+    sinks: &[Sink],
+    clustered: usize,
+    center: Point,
+    reach: i64,
+    model: &dyn DelayModel,
+    lim: &BuildLimits,
+) -> Result<Option<Vec<Point>>, Diagnostic> {
+    let n = model.cells().len();
+    let pin = model.cells()[n - 1].in_cap_ff;
+    let mut most = 1usize;
+    while most < lim.cluster_size {
+        #[allow(clippy::cast_precision_loss, reason = "a count of pins")]
+        let load = (most + 1) as f64 * pin;
+        if !stage_fits(model, lim, n - 1, load, 0.0) {
+            break;
+        }
+        most += 1;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "counts of nodes")]
+    let rate = |nodes: usize, after: usize, levels: i64| {
+        (nodes as f64 / after.max(1) as f64).ln() / levels as f64
+    };
+    let stuck = clustered >= sinks.len();
+    let by_clusters = rate(sinks.len(), clustered, 1);
+    #[allow(clippy::cast_precision_loss, reason = "a count of pins")]
+    if !stuck && by_clusters >= (most as f64).ln() / 2.0 {
+        // No group can beat the clusters even at one stage.
+        return Ok(None);
+    }
+    let all: Vec<u32> = (0..id(sinks.len())?).collect();
+    let mut best: Option<(f64, Vec<Vec<u32>>)> = None;
+    for k in 1..=GATHER_STEPS {
+        let gs = crate::cluster::groups(sinks, all.clone(), k.saturating_mul(reach), most)?;
+        let r = rate(sinks.len(), gs.len(), k + 1);
+        if r > best.as_ref().map_or(0.0, |b| b.0) {
+            best = Some((r, gs));
+        }
+    }
+    let gs = match best {
+        Some((r, gs)) if stuck || r > by_clusters => gs,
+        None if stuck => Vec::new(),
+        _ => return Ok(None),
+    };
+    let mut targets = vec![center; sinks.len()];
+    for g in gs.iter().filter(|g| g.len() > 1) {
+        let c = crate::cluster::part_centroid(sinks, g);
+        for &k in g {
+            targets[k as usize] = c;
+        }
+    }
+    // A gather in which no node moves (each already at the centre of its group) would only
+    // add a stage: the clusters take the level, or, when they cannot reduce, every node goes
+    // toward the centre of the level.
+    if targets.iter().zip(sinks).all(|(t, s)| *t == s.at) {
+        return Ok(stuck.then(|| vec![center; sinks.len()]));
+    }
+    Ok(Some(targets))
 }
 
 /// Delay buffers of the weakest cell on the nodes of a level that are behind the latest of the
@@ -455,16 +639,24 @@ impl TreeBuilder for LevelCluster {
             }
             let center = centroid(items.iter().map(|x| x.sink.at));
             let reach = stage_reach(model, lim);
-            if cl.len() >= items.len()
+            let targets = if (level > 0 || cl.len() >= items.len())
                 && reach > 0
                 && lim.cluster_size > 1
                 && items.iter().any(|x| manhattan(x.sink.at, center) > 0)
                 && (level as usize) < MAX_DELAY_LEVELS
             {
-                // No reduction: the nodes are too far apart for one stage. Each gets a
-                // repeater on the way to the centre, so all of them stay on one level.
+                gather_targets(&sinks, cl.len(), center, reach, model, lim)?
+            } else {
+                None
+            };
+            if let Some(targets) = targets {
+                // Little or no reduction: the nodes are too far apart for one stage to drive
+                // many of them. Each gets a repeater toward the centre of its group, so the
+                // next level drives the group from one point, and all of them stay on one
+                // level.
                 let mut over = 0;
-                items = repeaters_toward(&mut nodes, &items, center, reach, model, lim, &mut over)?;
+                items =
+                    repeaters_toward(&mut nodes, &items, &targets, reach, model, lim, &mut over)?;
                 out.over_limit += over;
                 balance_level(&mut nodes, &mut items, model, lim, &mut out.over_limit)?;
                 let t2 = items
