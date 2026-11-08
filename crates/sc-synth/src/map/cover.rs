@@ -963,6 +963,7 @@ impl<'a> State<'a> {
     /// Resets the uses and takes one for each demand.
     fn select(&mut self, demands: &[Lit]) {
         self.refs.iter_mut().for_each(|r| *r = [0; 2]);
+        self.grefs.iter_mut().for_each(|r| *r = 0);
         for d in demands {
             self.bump(self.loc(d.node().raw()), usize::from(d.is_compl()), true);
         }
@@ -1143,6 +1144,9 @@ impl<'a> State<'a> {
         let group = Imp::Group(gi as u32);
         let mut sum = 0.0;
         for &(n, p) in used {
+            if self.refs[n][p] == 0 {
+                continue;
+            }
             if self.imp[n][p] != group {
                 sum += self.set_imp(n, p, group, log);
             }
@@ -1150,9 +1154,18 @@ impl<'a> State<'a> {
         }
         for &(n, p) in latent {
             // The phase has no uses, so its implementation is the group's and nothing is
-            // released; the other phase then reads it through an inverter.
+            // released; the other phase reads it through an inverter when that saves area.
+            // Taking the used roots may have released the uses of the other phase.
+            if self.refs[n][p] != 0 || self.refs[n][1 - p] == 0 {
+                continue;
+            }
+            let old = self.imp[n][p];
             self.imp[n][p] = group;
-            sum += self.set_imp(n, 1 - p, Imp::Inv, log);
+            let d = self.try_inverter(n, 1 - p, log);
+            if self.imp[n][1 - p] != Imp::Inv {
+                self.imp[n][p] = old;
+            }
+            sum += d;
         }
         sum
     }
