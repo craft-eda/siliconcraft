@@ -1357,6 +1357,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             keep_steps: Vec::new(),
             period_ps: None,
             macro_def: None,
+            macro_placer: None,
         },
     )?;
     let row: pnr::Row = serde_json::from_str(

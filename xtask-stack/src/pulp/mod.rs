@@ -214,6 +214,12 @@ pub enum Action {
         /// experiments: `--record` is refused.
         #[arg(long, value_name = "FILE")]
         macro_def: Option<std::path::PathBuf>,
+        /// An automatic macro placer (`hier`): `floorplan.place_macros` places and fixes the
+        /// memory macros right after the floorplan with the halo and channel of the kit, the
+        /// halos follow, and the cells are placed around them without the mixed-size
+        /// placement. For experiments: `--record` is refused, and so is `--macro-def` with it.
+        #[arg(long, value_name = "NAME")]
+        macro_placer: Option<String>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -418,6 +424,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             set,
             period_ps,
             macro_def,
+            macro_placer,
         } => pnr::run(
             root,
             &pnr::Options {
@@ -443,6 +450,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                             .map_err(|e| anyhow::anyhow!("--macro-def {}: {e}", p.display()))
                     })
                     .transpose()?,
+                macro_placer: macro_placer.clone(),
             },
         )
         .map(|_| ()),
@@ -473,6 +481,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
                 macro_def: None,
+                macro_placer: None,
             },
         )
         .map(|_| ()),

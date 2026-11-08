@@ -49,6 +49,9 @@ pub(crate) struct KitMacros {
     pub tech_lef: String,
     /// The halo around each macro, in microns.
     pub halo_um: f64,
+    /// The minimum channel between macros along x and y, in microns: the platform value of
+    /// the reference macro placer, for `floorplan.place_macros`.
+    pub channel_um: [f64; 2],
     /// The power pin of the views.
     pub power: String,
     /// The ground pin of the views.
@@ -97,6 +100,8 @@ pub(crate) struct VariantViews {
     pub black_boxes: serde_json::Value,
     /// The halo of the kit, in microns.
     pub halo_um: f64,
+    /// The channel of the kit, in microns.
+    pub channel_um: [f64; 2],
     /// The summary line of the generator for each view.
     pub summaries: Vec<String>,
 }
@@ -118,6 +123,12 @@ impl MacroData {
         for k in &d.kit {
             if !(k.halo_um.is_finite() && k.halo_um >= 0.0) {
                 bail!("{MACROS}: kit `{}` has a halo that is not a length", k.name);
+            }
+            if !k.channel_um.iter().all(|c| c.is_finite() && *c >= 0.0) {
+                bail!(
+                    "{MACROS}: kit `{}` has a channel that is not a length",
+                    k.name
+                );
             }
             Profile::named(&k.profile).with_context(|| format!("{MACROS}: kit `{}`", k.name))?;
         }
@@ -218,6 +229,7 @@ impl MacroData {
             files,
             black_boxes: black_boxes_param(v),
             halo_um: k.halo_um,
+            channel_um: k.channel_um,
             summaries,
         })
     }
@@ -272,6 +284,7 @@ name = "sky130"
 profile = "sky130-openram-v1"
 tech_lef = "t.tlef"
 halo_um = 10.0
+channel_um = [20.0, 30.0]
 power = "VPWR"
 ground = "VGND"
 

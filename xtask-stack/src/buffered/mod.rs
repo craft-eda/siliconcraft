@@ -381,6 +381,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             stop_after: Some(stop.to_owned()),
             keep_steps: keep,
             macro_def: None,
+            macro_placer: None,
         },
     )
 }

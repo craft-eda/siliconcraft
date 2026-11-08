@@ -2,9 +2,9 @@
 # that maps a black box to a view; `xtask-stack/src/pulp/macros.rs` reads this file).
 #
 # `[[kit]]`: the view generator profile of a kit (`cargo xtask sram`), the technology LEF it
-# reads its site and pin tracks from (relative to the kit directory), the halo of a macro and the
-# supply pins of the views. `[[variant]]`: one `[[variant.black_box]]` per parameter set of a
-# black-box module of the variant. `parameters` select the set (`NAME=VALUE`, the value as slang
+# reads its site and pin tracks from (relative to the kit directory), the halo of a macro, the
+# minimum channel between macros and the supply pins of the views. `[[variant]]`: one
+# `[[variant.black_box]]` per parameter set of a black-box module of the variant. `parameters` select the set (`NAME=VALUE`, the value as slang
 # prints it, as the message of `RTL0266` lists them); `view` is the `[[macro]]` spec of `cargo
 # xtask sram gen` that stands for it; `kit_mux` its words per row on a kit where they differ; and
 # `split` makes one memory several instances of the view (`split` of `synth.elaborate`, the same
@@ -19,6 +19,10 @@ tech_lef = "sky130_fd_sc_hd__nom.tlef"
 # power grid have a halo of 2.0 um on every side (`flow/platforms/sky130hd/pdn.tcl`,
 # `-halo {2.0 2.0 2.0 2.0}`), the one published value of the kit.
 halo_um = 2.0
+# The minimum macro channel of the sky130hd platform of OpenROAD-flow-scripts,
+# `RTLMP_MIN_CHANNEL_SIZE ?= 80 80` (`flow/platforms/sky130hd/config.mk`, line 106), for
+# `floorplan.place_macros`.
+channel_um = [80.0, 80.0]
 # The names that the power grid of the sky130hd platform connects (`add_global_connection` of
 # `pdn.tcl`), so the reference flow connects the macros as it does the cells.
 power = "VPWR"
@@ -34,6 +38,9 @@ tech_lef = "asap7_tech_1x_201209.lef"
 # (lines 55 and 56), which `openRoad/tapcell.tcl` and the macro grid of
 # `openRoad/pdn/BLOCKS_grid_strategy.tcl` read.
 halo_um = 2.0
+# `RTLMP_MIN_CHANNEL_SIZE ?= 20 20` of `flow/platforms/asap7/config.mk` (line 51), for
+# `floorplan.place_macros`.
+channel_um = [20.0, 20.0]
 # The pins of the FakeRAM2.0 views, which `add_global_connection` of that file connects.
 power = "VDD"
 ground = "VSS"
