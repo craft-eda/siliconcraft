@@ -1237,6 +1237,7 @@ fn sc_timing_argv(
 fn run_timing(
     env: &Env,
     v: &Variant,
+    libs: &FlowLibs,
     work: &Path,
     sdc: &Path,
     spent: (f64, f64),
@@ -1304,7 +1305,7 @@ fn run_timing(
         let argv: Result<Vec<String>> = (|| match job {
             TimingJob::Mode(mode) => {
                 let flow =
-                    timing::flow_text(env.sclibs, &netlist, &sdc, &format!("timing-{mode}"))?;
+                    timing::flow_text(&libs.sclibs, &netlist, &sdc, &format!("timing-{mode}"))?;
                 std::fs::write(work.join(format!("timing-{mode}.toml")), flow)?;
                 Ok(sc_timing_argv(
                     env.sc,
@@ -1319,7 +1320,7 @@ fn run_timing(
                 // is the summary and, for the correlate mode, `endpoint_slacks.tsv`
                 // (`read_ours_endpoints`); no path is walked.
                 let flow = timing::flow_text_design(
-                    env.sclibs,
+                    &libs.sclibs,
                     &netlist,
                     &design_sdc,
                     &format!("timing-{mode}-design"),
@@ -1345,7 +1346,7 @@ fn run_timing(
                 std::fs::write(
                     &script,
                     timing::sta_script(
-                        env.libertys,
+                        &libs.libertys,
                         &netlist,
                         &v.top,
                         &sdc,
@@ -1367,7 +1368,7 @@ fn run_timing(
                     .as_ref()
                     .and_then(|m| m.setup_worst.endpoint.as_deref())
                     .context("OpenSTA found no setup endpoint, or did not run")?;
-                let flow = timing::cross_flow_text(env.sclibs, &netlist, &sdc, end)?;
+                let flow = timing::cross_flow_text(&libs.sclibs, &netlist, &sdc, end)?;
                 std::fs::write(work.join("timing-cross.toml"), flow)?;
                 let mut a = sc_timing_argv(
                     env.sc,
@@ -1515,7 +1516,11 @@ fn thread_set(threads: u32) -> [String; 2] {
 ///
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
 /// from the file of the package (`Period::in_sdc`).
-fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBuf, Vec<String>)> {
+fn prepare(
+    env: &Env,
+    v: &Variant,
+    sdc_period_ps: Option<u64>,
+) -> Result<(PathBuf, Vec<String>, FlowLibs)> {
     let stage = (env.o.stage_c == StageC::Full).then_some(env.stage_c_kit);
     let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
     sets.extend(thread_set(env.o.threads));
@@ -1559,34 +1564,55 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBu
     if env.o.signoff {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
-    let data = super::macros::MacroData::builtin()?;
-    let mut libertys = env.libertys.to_vec();
-    let (sclibs, black_boxes) = if takes_views(env.o.stage_c, &data, &v.id) {
-        let views = data.views(&v.id, env.o.kit, env.sc, &work.join("views"))?;
-        for s in &views.summaries {
-            println!("{}: {s}", v.id);
-        }
-        let mut all = env.sclibs.to_vec();
-        all.extend(views.sclibs);
-        libertys.extend(views.files.values().map(|f| f.1.clone()));
-        (all, Some(views.black_boxes))
-    } else {
-        (env.sclibs.to_vec(), None)
-    };
+    let libs = flow_libs(env, &v.id, &work)?;
     let equiv = env.o.equiv.as_ref().map(|_| EquivStep {
         top: v.top.as_str(),
-        libertys,
-        black_boxes: black_boxes.as_ref(),
+        libertys: libs.libertys.clone(),
+        black_boxes: libs.black_boxes.as_ref(),
     });
     let flow = flow_text_with(
         &job,
-        &sclibs,
+        &libs.sclibs,
         &back_steps(&sdc, equiv, env.o.stage_c, env.o.signoff)?,
-        black_boxes.as_ref(),
+        libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
-    Ok((work, sets))
+    Ok((work, sets, libs))
+}
+
+/// The libraries every step that reads the netlist of a variant gets: the kit and, when the flow
+/// takes the views of the memory macros, one library per view.
+struct FlowLibs {
+    /// The compiled libraries, in load order.
+    sclibs: Vec<PathBuf>,
+    /// The Liberty files of the libraries.
+    libertys: Vec<PathBuf>,
+    /// The `black_boxes` of `synth.elaborate`; none without views.
+    black_boxes: Option<serde_json::Value>,
+}
+
+/// The libraries of variant `id`, generating its views into `work/views` when the flow takes
+/// them (`takes_views`). The synthesis flow, the equivalence check and every timing step get
+/// their libraries from here, so a netlist with view instances reads in all of them.
+fn flow_libs(env: &Env, id: &str, work: &Path) -> Result<FlowLibs> {
+    let data = super::macros::MacroData::builtin()?;
+    let mut libs = FlowLibs {
+        sclibs: env.sclibs.to_vec(),
+        libertys: env.libertys.to_vec(),
+        black_boxes: None,
+    };
+    if takes_views(env.o.stage_c, &data, id) {
+        let views = data.views(id, env.o.kit, env.sc, &work.join("views"))?;
+        for s in &views.summaries {
+            println!("{id}: {s}");
+        }
+        libs.sclibs.extend(views.sclibs);
+        libs.libertys
+            .extend(views.files.values().map(|f| f.1.clone()));
+        libs.black_boxes = Some(views.black_boxes);
+    }
+    Ok(libs)
 }
 
 /// Whether a flow in `mode` takes the views of the memory macros of variant `id`: stage C in
@@ -1720,7 +1746,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
             (vec![row], Some(fail), None, None, None)
         }
-        Ok((_, sets)) => {
+        Ok((_, sets, libs)) => {
             let (mut steps, mut failed) = run_steps(env, v, &work, &sets);
             // The netlist exists when the flow got past its last synthesis step, also when the
             // netlist check after it failed.
@@ -1763,8 +1789,15 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                         steps.iter().map(|s| s.cpu_s).sum(),
                         steps.iter().map(|s| s.wall_s).sum(),
                     );
-                    let (rows, t) =
-                        run_timing(env, v, &work, &sdc, spent, period.as_ref().map(|p| p.ps));
+                    let (rows, t) = run_timing(
+                        env,
+                        v,
+                        &libs,
+                        &work,
+                        &sdc,
+                        spent,
+                        period.as_ref().map(|p| p.ps),
+                    );
                     steps.extend(rows);
                     timing = Some(t);
                 }
@@ -3168,6 +3201,19 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(t.correlate.is_none() && t.opensta.is_none());
     }
 
+    /// Every timing flow reads the view libraries, as the synthesis flow does.
+    fn assert_flows_read_the_view(work: &Path) {
+        for f in [
+            "timing-estimate.toml",
+            "timing-correlate.toml",
+            "timing-estimate-design.toml",
+            "timing-correlate-design.toml",
+        ] {
+            let text = std::fs::read_to_string(work.join(f)).unwrap();
+            assert!(text.contains("/v/view.sclib"), "{f}: {text}");
+        }
+    }
+
     #[test]
     fn a_failed_timer_is_a_failed_step_and_without_opensta_its_columns_are_absent() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3221,7 +3267,27 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             mem_cap_mib: 1024,
             opensta: None,
         };
-        let (rows, t) = run_timing(&env, &broken_variant("a.x"), &work, &sdc, (0.0, 0.0), None);
+        // The libraries of the flow, with the view of a memory macro.
+        let libs = FlowLibs {
+            sclibs: vec![
+                PathBuf::from("/nonexistent/lib.sclib"),
+                PathBuf::from("/v/view.sclib"),
+            ],
+            libertys: vec![
+                PathBuf::from("/nonexistent/lib.lib"),
+                PathBuf::from("/v/view.lib"),
+            ],
+            black_boxes: None,
+        };
+        let (rows, t) = run_timing(
+            &env,
+            &broken_variant("a.x"),
+            &libs,
+            &work,
+            &sdc,
+            (0.0, 0.0),
+            None,
+        );
         let steps: Vec<&str> = rows.iter().map(|r| r.step.as_str()).collect();
         assert_eq!(steps, ["timing_estimate", "timing_correlate"]);
         assert!(rows.iter().all(|r| r.status == Status::Error));
@@ -3237,6 +3303,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let (rows, _) = run_timing(
             &env,
             &broken_variant("a.x"),
+            &libs,
             &work,
             &sdc,
             (0.0, 0.0),
@@ -3244,6 +3311,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         );
         let design = std::fs::read_to_string(work.join("timing-design.sdc")).unwrap();
         assert!(design.contains("set clk_period 8\n"), "{design}");
+        assert_flows_read_the_view(&work);
         assert!(rows.iter().any(|r| r.step == "timing_correlate_design"));
     }
 }
