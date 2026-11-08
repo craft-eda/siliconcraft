@@ -107,7 +107,9 @@ The kit data (`[kit.asap7.pdn]` of `bench/reference/synth.toml`) states the plan
 | `add_pdn_stripe -layer {M6} -width {0.288} -spacing {0.096} -pitch {5.4} -offset {0.513}` | `straps` on `M6`, nets `VSS`, `VDD` |
 | `add_pdn_connect -layers {M1 M2}`, `{M2 M5}`, `{M5 M6}` | `connects` |
 | The vias its generator makes, from the routed fixture `bench/reference/routed-def/asap7-routed.def` | `via_arrays`, with cut size, pitch, count and enclosures copied |
-| `-pins {M6}`, the macro grids | Not expressed |
+| `-pins {M6}` | Not expressed |
+
+A variant with memory macros takes the plan of the strategy for blocks of the platform (`BLOCKS_grid_strategy.tcl`, the `macro_patterns` of the kit data): the same rails, `M5` straps of pitch 2.16 and offset 1.5, `M6` straps of pitch 4.32 and offset 1.504. Its macro grid only has `add_pdn_connect -layers {M5 M6}` over a macro, which the `connects` of the plan do too, since the straps pass over the macros, whose obstructions end at `M4`; so neither connects the `M4` straps of a FakeRAM2.0 view. Its ring (`add_pdn_ring -layers {M5 M6}`) is not expressed. The reference flow gets the same strategy (`PDN_TCL`).
 
 `M1` to `M2` is one via along each rail from the generate rule `M2_M1`: on a rail overlap of 4968 by 18 DBU it gives the 1 by 138 cuts of the reference. On `M3` the reference adds a fill of 90 by 34 DBU over its two via pads; here both pads are that rectangle, the same metal.
 

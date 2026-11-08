@@ -6,6 +6,8 @@ title: Abstract SRAM views
 
 A flow with no memory macro for its process can still place and time a design: `cargo xtask sram gen` writes a LEF and a Liberty file for a black-box SRAM from a small TOML spec. The files are ordinary views, written as the OpenRAM sky130 macros are [@openram16; @efabless-sram], so `sc`, OpenSTA and OpenROAD read the same bytes. Area, timing and leakage come from a model fitted to published sky130 OpenRAM macros, and every error bound below is a measured leave-one-out error, stated with the places where the data miss the bound. A view is marked `estimated` in `sc`'s reports.
 
+There are two profiles. `sky130-openram-v1` is the fitted model below. `asap7-fakeram2-v1` has the rules and sample values of FakeRAM2.0 [@fakeram2], which the asap7 platform of OpenROAD-flow-scripts uses for its macros; its values are not realistic (see [The ASAP7 profile](#the-asap7-profile)).
+
 **The spec.** A TOML file with `[profile] name` and one `[[macro]]` per memory: `name`, `words` (a power of two), `bits`, `ports` (`1rw` or `1rw1r`), `write_mask` (bits per lane, 0 for none) and optionally `mux` (words per array row, a power of two that divides `words`). A `1rw` memory may take `pin_names` (`clk`, `select`, `write_enable`, `addr`, `din`, `dout`, `wmask` when `write_mask` is not 0, `extra_inputs`, and optionally `power` and `ground` in place of `vccd1` and `vssd1`): the pins then have these names in place of `clk0`, `csb0`, `web0`, `addr0`, `din0`, `dout0` and `wmask0`, so the views fit the ports of the instances that the RTL writes (a black box of the corpus, `bench/corpus/pulp-macros.toml`). The views carry no logic function, so the active level of a select or write enable is not in them. An extra input is a pin on the left edge with the input capacitance and no timing arc, for an input the memory does not use, such as a reset. The geometry and the numbers do not change with the names. Unknown keys, a name that is not an identifier, a `mux` that does not divide `words` and a `write_mask` above `bits` are errors. A `write_mask` that does not divide `bits` gives a last lane with the bits that remain (`bits / write_mask` lanes rounded up, the byte enables of a memory whose width is not a whole number of bytes); the OpenRAM macros have whole lanes only. Without `mux` the generator takes the smallest power of two for which the array has at most twice as many rows as columns, and prints that it did. That rule reproduces the array shape in the OpenRAM logs of the three efabless macros (256 x 32 gives 2, 1024 x 8 gives 8, 512 x 32 gives 4). The profile has an envelope: 64 to 4096 words, 2 to 128 bits and 2048 to 65536 stored bits, which is the range of the three efabless macros widened by a factor of four each way (the factor is proposed, not measured; the fit error is known only inside the range of the data). Outside the envelope the generator warns, and past a factor of two it refuses unless `--force`.
 
 **The model** (profile `sky130-openram-v1`, `xtask-stack/data/sram/sky130-openram-v1.toml`, TT 1.8 V 25 C only; other corners and processes need their own profile). With $\mathrm{rows} = \mathrm{words} / \mathrm{mux}$:
@@ -39,6 +41,37 @@ The size is snapped up: height to whole rows of the `CORE` site (2.72 um), width
 **Floorplan and placement.** `floorplan.init` takes `macros = "movable"` or `"fixed"`; without it a block instance is still `FLP0005`. The core area is the cell area plus the block area over the utilisation. `fixed` places the macros along the bottom edge of the core, left to right in instance order on the site grid, in shelves of whole rows, and fixes them (a convention of ours, not a published one); `movable` leaves them to the placer. A block larger than the core, or fixed blocks that do not fit together, is `FLP0016`. An unplaced block instance is a movable macro for `place.global` (mixed-size placement, which needs the height to be whole rows: the generator snaps it); an unplaced pad, cover or ring instance is still `PLC0002`.
 
 **Reports.** `floorplan.init` gives the note `FLP0017` and lists the estimated masters. The timer gives `TIM0707` ("timing through estimated macro views"). `timing.report` puts the line `Estimated macro views: <master> x <count>` into `summary.txt`, and a path through a macro has the line in `paths.txt` and `estimated_macros` in `paths.json`.
+
+## The ASAP7 profile
+
+`asap7-fakeram2-v1` (`xtask-stack/data/sram/asap7-fakeram2-v1.toml`) gives views of the size, pin layout and timing that FakeRAM2.0 gives, written by this generator. The configuration file of the platform opens with `SAMPLE INPUT FILE; VALUES NOT REALISTIC`, and the same holds for the views: the numbers let a flow run, they say nothing about a real ASAP7 memory. The LEF property `sc_abstract` says so, and `sc` marks the views `estimated`.
+
+**Why a profile and not the tool.** FakeRAM2.0 is a few files of Python with no dependency, so running it is cheap, but its output does not fit: it has no byte write mask and no reset pin, while `tc_sram_blackbox` has `be_i` and `rst_ni`, its pins have their own names, while the corpus binds ports to pins by name, and its Liberty file has a time stamp. Its rules are short (below), so they are in the generator, the same views go to `sc` and to the reference flow, and a test checks them against the published files.
+
+**The rules** (`utils/area.py`, `utils/create_lef.py`, `utils/class_memory.py` of FakeRAM2.0, BSD-3-Clause), with the values of `flow/platforms/asap7/fakeram.cfg`:
+
+| Quantity | Rule |
+|---|---|
+| Bit cell | 2 contacted poly pitches (54 nm) by 10 fin pitches (27 nm) |
+| Height, width | $1.2 \cdot 270\,\mathrm{nm} \cdot \mathrm{words} / \mathrm{mux}$, $1.2 \cdot 108\,\mathrm{nm} \cdot \mathrm{bits} \cdot \mathrm{mux}$, snapped up to 1400 nm and 190 nm |
+| Liberty area | height times width before the snap |
+| Signal pins | `M4`, 24 nm wide, on the left edge, read data, write data, address, controls; the largest whole number of 48 nm tracks per pin, the tracks left over between the groups |
+| Supply pins | `VDD`, `VSS`: `M4` straps across the macro, 96 nm wide, 384 nm apart in turn |
+| Obstructions | `M1` to `M4` over the whole macro |
+| Timing | Clock to q 0.218 ns on the rising edge, flat in load; setup and hold 0.05 ns; minimum period 0.157 ns; input capacitance 0.005 pF, clock 0.025 pF; output slew 0.009 ns at 0.005 pF to 0.227 ns at 0.5 pF |
+| Leakage | 0.1289 mW per macro |
+
+`mux` is the `banks` of FakeRAM2.0: words per array row. A write mask lane group after the write data and extra inputs after the controls are ours. There is no row or site snap: the macro has the published size, and it is placed on the row and site grid. The views have `pg_pin` groups and bus groups as the sky130 ones have; FakeRAM2.0 writes no `pg_pin`. The Liberty file is in ps and fF, the units of the kit, where FakeRAM2.0 writes ns and pF: the timer refuses libraries that disagree when the constraint file has no `set_units` (`TIM0212`), as the files of the corpus have not.
+
+**Evidence.** A test generates `fakeram_256x128` with the rules and compares it with the published LEF of the platform (`xtask-stack/data/sram/fakeram2/`): size 16.72 by 84.0 um and every pin shape equal, Liberty area 1375.941 um^2. The profile lists the `SIZE` and `banks` of the other published macros with their source (16 rows, from 32 x 46 to 2048 x 128, with the height snap of the configuration file of the macro), and a test gives each of them from the rules. `fakeram7_64x256` is left out: it has an `additional_height` that the views do not model.
+
+**The views of the corpus** (`bench/corpus/pulp-macros.toml`):
+
+| Memory | Words per row | Size um | Source |
+|---|---|---|---|
+| 256 x 128 | 1 | 16.72 x 84.0 | as published, `fakeram_256x128`, with 16 mask pins and a reset pin more |
+| 256 x 45 | 2 | 11.78 x 42.0 | by the rules; two words per row as the published 256 x 32, 256 x 34 and 256 x 64 |
+| 512 x 64 | 2 | 16.72 x 84.0 | by the rules; two words per row as 256 x 128 has the same bits at one, and 512 x 128 has four |
 
 ## Evidence
 
@@ -83,10 +116,11 @@ Errors of the efabless macros alone (in-sample / leave-one-out):
 
 **The demo** (`cargo xtask sram demo`, `nix develop .#ref`): a netlist of 76 flip-flops and one 128 x 32 `1rw` SRAM (419.06 by 266.56 um, 111704.6 um^2, clock to q 0.330 ns) goes through `floorplan.init` with `macros = "movable"`, `place.global` (mixed size), `place.legalize`, `place.detailed`, `place.check` and `timing.report`. The SRAM ends on the row and site grid inside the core, the report marks the estimated view, and the paths through `u_ram/clk0` to `u_ram/dout0[n]` carry the clock-to-q arc. On the same netlist, SDC and Liberty files OpenSTA gives a worst setup slack of 1.5680 ns and `sc` 1.5574 ns (a difference of 10.6 ps, 0.7 percent of the slack), the same 146 endpoints and a worst hold slack of 0.3479 ns against 0.3509 ns.
 
-**Prior art and crates.** bsg_fakeram [@bsg-fakeram] and FakeRAM2.0 [@fakeram2] (both BSD-3-Clause, Python) write a LEF and a Liberty file from a configuration, but their timing numbers are constants or come from a CACTI run and they model one port only. A fitted model with a stated error and the OpenRAM pin set and two ports is the point here, and a Python tool would be one more dependency, so the generator is Rust in `xtask-stack`. The fit is least squares on at most three terms and seven points; the normal equations with Gaussian elimination are a few lines (`fit.rs`), and a linear algebra crate would add more than it saves. `toml` and `serde` are already dependencies.
+**Prior art and crates.** bsg_fakeram [@bsg-fakeram] and FakeRAM2.0 [@fakeram2] (both BSD-3-Clause, Python) write a LEF and a Liberty file from a configuration, but their timing numbers are constants or come from a CACTI run and they model one port only, so they are the rules of the ASAP7 profile and not the sky130 model. A fitted model with a stated error and the OpenRAM pin set and two ports is the point here, and a Python tool would be one more dependency, so the generator is Rust in `xtask-stack`. The fit is least squares on at most three terms and seven points; the normal equations with Gaussian elimination are a few lines (`fit.rs`), and a linear algebra crate would add more than it saves. `toml` and `serde` are already dependencies.
 
 ## Revisit when
 
-- OpenRAM runs in nix and gives more calibration sizes (the area bound can then be met or the model changed), other corners and processes need profiles, or the FakeRAM2.0 output is added to the comparison.
+- OpenRAM runs in nix and gives more calibration sizes (the area bound can then be met or the model changed), or other corners and processes need profiles.
+- A characterised ASAP7 memory is published: it replaces the sample values of `asap7-fakeram2-v1`.
 - The Liberty reader reads `memory_read`, `memory_write` or internal power, so the views can carry them.
 - Macro placement (halos, channels, pin-aware placement) lands: the shelf packing of `fixed` and the stub pins are placeholders for it.

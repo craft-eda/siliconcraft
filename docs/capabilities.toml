@@ -143,7 +143,7 @@ need = "Place and time a design for a process with no memory macro"
 reference = "bsg_fakeram, FakeRAM2.0, OpenRAM"
 status = "in-progress"
 issues = [402, 483, 484, 485]
-note = "`cargo xtask sram`: sky130 model fitted to OpenRAM macros, views marked as estimated in the reports; one corner, error bounds on the design page"
+note = "`cargo xtask sram`: sky130 model fitted to OpenRAM macros and ASAP7 views with the rules and sample values of FakeRAM2.0, not realistic; views marked as estimated in the reports; one corner, error bounds on the design page"
 
 [[capability]]
 area = "Formats"
@@ -423,7 +423,7 @@ need = "Keep a memory macro that the RTL writes as an empty module as an instanc
 reference = "Yosys blackbox"
 status = "in-progress"
 issues = [1021]
-note = "`black_boxes` of `synth.elaborate`: a module of a named definition with matching parameter values is an instance of a library cell, its ports bound to bus pins by bit; the Bit IR loop check reads the combinational arcs of the cell. The PULP corpus maps its memory black boxes to generated SRAM views in its own data file; the sign-off equivalence check does not take black boxes"
+note = "`black_boxes` of `synth.elaborate`: a module of a named definition with matching parameter values is an instance of a library cell, its ports bound to bus pins by bit; the Bit IR loop check reads the combinational arcs of the cell. The PULP corpus maps its memory black boxes to generated SRAM views in its own data file; `equiv.netlist` takes the same entries"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
