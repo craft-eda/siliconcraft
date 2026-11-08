@@ -1,0 +1,116 @@
+//! The read view of the timing results: [`Timer::timing_ready`] brings every value up to date
+//! once and hands out a [`TimingReady`], which holds the timer shared. Its queries take `&self`,
+//! so many threads read the same timing, and nothing can leave a value pending while the view
+//! lives. The view is for the optimisers that walk many paths after one update: setup repair
+//! reads the slack of every endpoint and the worst path of each violating one in parallel.
+//!
+//! The values are those of the lazy readers (`Timer::slack`, `Timer::endpoint_slacks`,
+//! `Timer::critical_paths`) bit for bit: a path of the view is the path
+//! `critical_paths(1, ..)` gives for the endpoint, and the output does not depend on the
+//! thread count (every query writes one slot per input, in input order).
+
+use sc_api::diag::Diagnostic;
+use sc_kernel::map_range;
+
+use crate::path::Path;
+use crate::timer::Timer;
+use crate::types::{El, VertexId};
+
+/// The timer, up to date to the end and borrowed shared ([`Timer::timing_ready`]).
+#[derive(Clone, Copy)]
+pub struct TimingReady<'a> {
+    t: &'a Timer,
+}
+
+impl std::ops::Deref for TimingReady<'_> {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        self.t
+    }
+}
+
+impl Timer {
+    /// Brings every value up to date (as [`Timer::update`] does) and returns the read view:
+    /// `&self` queries of slacks and worst paths that run in parallel. The view borrows the
+    /// timer, so no sync or edit can run while it lives.
+    ///
+    /// # Errors
+    /// The errors of [`Timer::update`].
+    pub fn timing_ready(&mut self) -> Result<TimingReady<'_>, Diagnostic> {
+        self.ensure()?;
+        debug_assert!(!self.values_pending(), "a timing view with a value pending");
+        Ok(TimingReady { t: self })
+    }
+}
+
+impl<'a> TimingReady<'a> {
+    /// The timer, for reading.
+    #[must_use]
+    pub fn timer(&self) -> &'a Timer {
+        self.t
+    }
+
+    /// The slack of vertex `v` for `el` by edge, as [`Timer::slack`]: `None` when no edge has
+    /// a constrained path.
+    #[must_use]
+    pub fn slack(&self, v: VertexId, el: El) -> Option<[f64; 2]> {
+        self.t.slack_of(v, el)
+    }
+
+    /// The hold slack of vertex `v` by edge ([`TimingReady::slack`] for early).
+    #[must_use]
+    pub fn hold_slack(&self, v: VertexId) -> Option<[f64; 2]> {
+        self.t.slack_of(v, El::Early)
+    }
+
+    /// The worst slack in ps of endpoint `ei` (an index of [`Timer::endpoints`]) for `el`;
+    /// `None` for an endpoint with no capture clock or no launch.
+    #[must_use]
+    pub fn endpoint_slack(&self, ei: usize, el: El) -> Option<f64> {
+        if !self.t.is_constrained(ei) {
+            return None;
+        }
+        self.t.worst(ei, el).map(|c| c.slack + 0.0)
+    }
+
+    /// The worst slack of every timed endpoint for `el`, in endpoint order with the index of
+    /// the endpoint, as [`Timer::endpoint_slacks`]; computed in parallel.
+    #[must_use]
+    pub fn endpoint_slacks(&self, el: El) -> Vec<(usize, f64)> {
+        map_range(self.t.endpoints().len(), |i| {
+            self.endpoint_slack(i, el).map(|s| (i, s))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The worst path of endpoint `ei` for `el`: the path `critical_paths(1, ..)` gives with
+    /// the endpoint as filter. `None` for an endpoint with no slack. The notes of
+    /// [`Timer::path_notes`] are not made.
+    ///
+    /// # Errors
+    /// `TIM0001` when a walk finds no arc.
+    pub fn worst_path(&self, ei: usize, el: El) -> Result<Option<Path>, Diagnostic> {
+        if !self.t.is_constrained(ei) {
+            return Ok(None);
+        }
+        let Some(c) = self.t.worst(ei, el) else {
+            return Ok(None);
+        };
+        let walk = self.t.walk(self.t.endpoints()[ei].vertex, c.slot, el, c.rf)?;
+        self.t.build_path(ei, &walk, el).map(Some)
+    }
+
+    /// The worst paths of the endpoints `eis` for `el`, walked in parallel, one result per
+    /// input in input order. One task per endpoint (a walk costs its length, so the threads
+    /// steal); the memory is the paths asked for plus one walk per thread.
+    ///
+    /// # Errors
+    /// The first error in input order, as [`TimingReady::worst_path`].
+    pub fn worst_paths(&self, eis: &[usize], el: El) -> Result<Vec<Option<Path>>, Diagnostic> {
+        map_range(eis.len(), |k| self.worst_path(eis[k], el))
+            .into_iter()
+            .collect()
+    }
+}

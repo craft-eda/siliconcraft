@@ -488,6 +488,13 @@ impl Timer {
             || (self.pending.latches && !self.latches.is_empty())
     }
 
+    /// Whether any value (arrival, slew, endpoint check or required time) is not up to date.
+    /// `Timer::timing_ready` asserts that this is false when it makes the view.
+    #[must_use]
+    pub fn values_pending(&self) -> bool {
+        self.forward_pending() || !self.pending.ends.is_empty() || !self.pending.bwd.is_empty()
+    }
+
     /// Marks the load, the wire model and every vertex of every net, as a bulk placement
     /// change does, after the locations that the source gives changed; the models come from
     /// `para` at the positions of `placement`.

@@ -843,6 +843,112 @@ fn local_edits(seed: u64, n: usize) -> Vec<Edit> {
         .collect()
 }
 
+/// What the read view gives after one update, as text and bits: the slack of every vertex and
+/// endpoint for both checks, and the worst path of every endpoint with a slack, in the text
+/// form of the reports.
+fn view_dump(t: &mut Timer) -> (Vec<u64>, String) {
+    let opts = sc_timing::report::ReportOpts {
+        digits: 6,
+        fanout: true,
+        cap: true,
+        nets: true,
+    };
+    let v = t.timing_ready().unwrap();
+    let mut bits = Vec::new();
+    let mut text = String::new();
+    for el in El::ALL {
+        for x in 0..v.graph().vertices() {
+            match v.slack(VertexId(u32::try_from(x).unwrap()), el) {
+                Some(s) => bits.extend(s.iter().map(|y| y.to_bits())),
+                None => bits.push(u64::MAX),
+            }
+        }
+        let slacks = v.endpoint_slacks(el);
+        bits.extend(slacks.iter().flat_map(|&(i, s)| [i as u64, s.to_bits()]));
+        let eis: Vec<usize> = slacks.iter().map(|s| s.0).collect();
+        let walked = v.walks();
+        let found = v.worst_paths(&eis, el).unwrap();
+        // One walk per path asked for, and none for the slacks.
+        assert_eq!(v.walks() - walked, eis.len() as u64);
+        let paths: Vec<_> = found
+            .into_iter()
+            .map(|p| p.expect("an endpoint with a slack has a path"))
+            .collect();
+        text += &sc_timing::report::text::paths_text(&paths, &opts);
+    }
+    (bits, text)
+}
+
+/// The same figures from the lazy readers: `endpoint_slacks`, `slack` and `critical_paths`
+/// with the endpoint as filter.
+fn lazy_dump(t: &mut Timer) -> (Vec<u64>, String) {
+    let opts = sc_timing::report::ReportOpts {
+        digits: 6,
+        fanout: true,
+        cap: true,
+        nets: true,
+    };
+    let mut bits = Vec::new();
+    let mut text = String::new();
+    for el in El::ALL {
+        for x in 0..t.graph().vertices() {
+            match t.slack(VertexId(u32::try_from(x).unwrap()), SC, el).unwrap() {
+                Some(s) => bits.extend(s.iter().map(|y| y.to_bits())),
+                None => bits.push(u64::MAX),
+            }
+        }
+        let slacks = t.endpoint_slacks(SC, el).unwrap();
+        bits.extend(slacks.iter().flat_map(|&(i, s)| [i as u64, s.to_bits()]));
+        let mut paths = Vec::new();
+        for &(i, _) in &slacks {
+            let f = PathFilter {
+                clock: None,
+                endpoint: Some(t.endpoints()[i].vertex),
+                through: None,
+                tag: None,
+                el,
+            };
+            paths.extend(t.critical_paths(1, &f).unwrap());
+        }
+        text += &sc_timing::report::text::paths_text(&paths, &opts);
+    }
+    (bits, text)
+}
+
+/// The read view after one update equals the lazy readers bit for bit and byte for byte
+/// (slacks of vertices and endpoints, setup and hold, the worst path of every endpoint), after
+/// random edits, and is the same at 1, 8 and 16 threads.
+#[test]
+fn the_read_view_equals_the_lazy_readers_at_any_thread_count() {
+    let k = knobs("correlate");
+    let run = |threads: usize| {
+        run_at(threads, || {
+            let mut d = design(2_000, 20_261_108, libs());
+            let (mut t, _) =
+                crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+            let mut seen = Vec::new();
+            for (i, e) in edits(41, 12).into_iter().enumerate() {
+                apply(&mut d, e);
+                t.sync_db(&d.db, &Job::new(None)).unwrap();
+                if i % 4 == 3 {
+                    let view = view_dump(&mut t);
+                    let lazy = lazy_dump(&mut t);
+                    assert!(view.0 == lazy.0, "slacks differ after edit {i}");
+                    assert_eq!(view.1, lazy.1, "paths differ after edit {i}");
+                    assert!(view.1.len() > 1_000, "{}", view.1.len());
+                    seen.push(view);
+                }
+            }
+            seen
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    for threads in [8, 16] {
+        assert!(run(threads) == one, "{threads} threads differ from 1 thread");
+    }
+}
+
 /// Undo and redo publish epochs of their own; a timer synced after each reads what a fresh
 /// timer reads.
 #[test]

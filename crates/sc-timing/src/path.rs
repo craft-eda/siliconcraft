@@ -381,7 +381,7 @@ struct Hop {
 }
 
 /// The vertices of a path from the endpoint back to the start, and what starts it.
-struct Walk {
+pub(crate) struct Walk {
     hops: Vec<Hop>,
     start: Start,
 }
@@ -464,7 +464,7 @@ impl Timer {
     }
 
     /// The worst candidate of endpoint `ei` for `el`.
-    fn worst(&self, ei: usize, el: El) -> Option<Cand> {
+    pub(crate) fn worst(&self, ei: usize, el: El) -> Option<Cand> {
         self.candidates(ei, el).into_iter().min_by(cmp_cand)
     }
 
@@ -790,7 +790,7 @@ impl Timer {
     }
 
     /// Walks back from slot `slot` of endpoint vertex `end` for edge `rf`.
-    fn walk(&self, end: VertexId, slot: usize, el: El, rf: Rf) -> Result<Walk, Diagnostic> {
+    pub(crate) fn walk(&self, end: VertexId, slot: usize, el: El, rf: Rf) -> Result<Walk, Diagnostic> {
         self.walked
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut hops = Vec::new();
@@ -1040,7 +1040,7 @@ impl Timer {
         clippy::too_many_lines,
         reason = "one arm per kind of start and per kind of arc"
     )]
-    fn build_path(&self, ei: usize, walk: &Walk, el: El) -> Result<Path, Diagnostic> {
+    pub(crate) fn build_path(&self, ei: usize, walk: &Walk, el: El) -> Result<Path, Diagnostic> {
         let ep = &self.endpoints[ei];
         let last = walk.hops[0];
         let (slot, rf) = (last.slot, last.rf);
