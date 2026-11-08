@@ -80,6 +80,37 @@ fn it_stores_regular_wiring_with_no_net_open() {
 }
 
 #[test]
+fn the_kept_iteration_of_the_repair_counts_what_the_step_reports() {
+    let (mut ctx, out) = routed();
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let get = |name: &str, iter: Option<u32>| {
+        metrics
+            .iter()
+            .find(|m| m.name == name && m.iter == iter)
+            .map(|m| m.value)
+    };
+    let kept = get("route.detailed.repair.kept_iteration", None).unwrap();
+    let first = get("route.detailed.repair.violations", Some(0)).unwrap();
+    // The repair ran: the first pass is iteration 0 and later iterations have windows.
+    let iters: Vec<u32> = metrics
+        .iter()
+        .filter(|m| m.name == "route.detailed.repair.violations")
+        .filter_map(|m| m.iter)
+        .collect();
+    assert_eq!(iters[0], 0, "{iters:?}");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a count")]
+    let at_kept = get("route.detailed.repair.violations", Some(kept as u32)).unwrap();
+    assert!(at_kept <= first, "{at_kept} {first}");
+    assert_eq!(Some(at_kept), out["violations"].as_f64(), "{out}");
+    if first > 0.0 {
+        assert!(
+            get("route.detailed.repair.windows", Some(1)).unwrap() >= 1.0,
+            "{iters:?}"
+        );
+    }
+}
+
+#[test]
 fn the_rule_engine_sees_what_the_step_reports() {
     let reg = standard();
     let (mut ctx, out) = routed();

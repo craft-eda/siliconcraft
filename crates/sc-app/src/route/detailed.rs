@@ -1,4 +1,5 @@
-//! `route.detailed`: the first detailed routing pass, stored as regular wiring of the design.
+//! `route.detailed`: the first detailed routing pass and the repair of its violations, stored as
+//! regular wiring of the design.
 
 #![allow(
     clippy::many_single_char_names,
@@ -414,7 +415,7 @@ impl Command<Ctx> for RouteDetailedCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "route.detailed",
-            "Detailed routing, first pass: track-level wires and vias along the global route",
+            "Detailed routing: track-level wires and vias along the global route, then repair of the violations",
             CommandKind::Mutation,
             Stability::Experimental,
             &["route.detailed", "route.pin_access"],
@@ -422,7 +423,7 @@ impl Command<Ctx> for RouteDetailedCmd {
         )
         .with_outputs(&["violations_out", "times_out"])
         .with_description(
-            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Spacing and end-of-line violations between nets are expected: this pass has no rip-up. `sc-drc` counts them.\n\n\
+            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then, for at most `route.detailed.iterations` iterations, the violations of `sc-drc` choose windows on a shifted grid; the nets that own a violation are ripped up inside a window and routed again with a price on the places of the violations and their history, and a window keeps its best try or its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::flow(
@@ -642,7 +643,7 @@ params = { }
             ctx.env.emit(Diagnostic::new(
                 sc_drc::codes::REPORT,
                 format!(
-                    "{} rule violations after the first pass: {}",
+                    "{} rule violations after detailed routing: {}",
                     violations.len(),
                     counts.join(", ")
                 ),

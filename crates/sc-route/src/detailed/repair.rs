@@ -1,7 +1,7 @@
 //! The repair of the first pass: rip-up and reroute driven by the violations of `sc-drc`.
 //!
 //! The scheme is the search and repair of `TritonRoute` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD
-//! 2021, doi 10.1109/TCAD.2020.3003234, pp. 6-8): square windows of `GCell`s whose offset moves
+//! 2021, doi 10.1109/TCAD.2020.3003234): square windows of `GCell`s whose offset moves
 //! every iteration, and in each window with a violation the nets that own one are ripped up
 //! inside it and routed again, with a price on the places of the violations. The history of
 //! every violation stays on its place (the history term of `PathFinder`: L. `McMurchie`,
@@ -31,7 +31,7 @@
 //!    the prices of the first pass, the short and spacing prices growing by their own factors
 //!    every iteration, and on every step and via site the largest price of the violations over
 //!    it (by rule group, each with its start and growth) plus their history.
-//! 4. A window tries up to `inner` times, as the worker of `TritonRoute` (p. 8): each try checks
+//! 4. A window tries up to `inner` times, as the worker of `TritonRoute`: each try checks
 //!    the window with an engine of the shapes around it, the next try routes again only the
 //!    nets of the violations it found, with those as more markers, and the window keeps the
 //!    try with the fewest violations owned inside it, or its old metal when no try has fewer.
@@ -653,8 +653,8 @@ fn add_sites(g: &WindowGraph, l: usize, horizontal: bool, pad: Rect, r: Rect, pr
 }
 
 /// The marker prices of a window graph: per step and via site the largest price of the markers it
-/// meets, so a crowd of violations costs as one (the marker cost of `TritonRoute` is an indicator,
-/// IEEE TCAD 2021, p. 9).
+/// meets, so a crowd of violations costs as one (the marker cost of `TritonRoute` is an indicator
+/// in IEEE TCAD 2021).
 fn extra_of(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker]) -> Extra {
     let nodes = g.first_extra as usize;
     let mut e = Extra {
@@ -926,7 +926,7 @@ fn local_check(
 
 /// Routes the plans of a window in up to `inner` tries and keeps the best of them and the old
 /// metal, by the violations owned inside the window (the worker of `TritonRoute`, IEEE TCAD
-/// 2021, p. 8: a clip rips up and routes again the nets of its own violations, and keeps its
+/// 2021: a clip rips up and routes again the nets of its own violations, and keeps its
 /// best). The first try routes every plan; a later one keeps the nets of the try before that own
 /// no violation and routes the others again, with the violations of every try before as more
 /// markers. Returns per plan the new metal (`None` keeps the old one), the searches, and whether
