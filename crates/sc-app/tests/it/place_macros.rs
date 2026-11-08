@@ -326,3 +326,26 @@ fn bad_levers_and_designs_without_macros() {
     );
     assert_eq!(ctx.db.snapshot().epoch, epoch);
 }
+
+/// Dense packing: sixteen macros take most of a core at utilisation 0.85. The placer packs
+/// them legally; the mixed-size global placement on the same design leaves them overlapping
+/// (`PLC0502`).
+#[test]
+fn a_dense_packing_that_the_mixed_size_legaliser_misses() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let base = floorplanned(&reg, dir.path(), 16, 0.85);
+    let mut ctx = ctx_with_knobs();
+    ctx.db = base.db.fork();
+    let out = place(
+        &reg,
+        &mut ctx,
+        json!({"placer": "hier", "halo_um": 1.0, "channel_um": [2.0, 2.0]}),
+    )
+    .unwrap();
+    assert_eq!(out["placed"], json!(16));
+    let mut ctx = ctx_with_knobs();
+    ctx.db = base.db.fork();
+    let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0502", "{}", e.message);
+}
