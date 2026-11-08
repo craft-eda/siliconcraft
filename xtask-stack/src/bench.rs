@@ -432,6 +432,10 @@ pub enum Suite {
         /// Leave out `cts.refine`: our tree as `cts.build` leaves it.
         #[arg(long)]
         no_refine: bool,
+        /// A folder of generated macro views (`<name>.sclib`, `.lef` and `.lib`), for placements
+        /// with memory macros.
+        #[arg(long, value_name = "DIR")]
+        macros: Option<PathBuf>,
     },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
@@ -1143,6 +1147,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             set,
             ours_only,
             no_refine,
+            macros,
         } => {
             return crate::cts_compare::run(
                 root,
@@ -1157,6 +1162,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     set: set.clone(),
                     ours_only: *ours_only,
                     refine: !*no_refine,
+                    macros: macros.clone(),
                 },
             )
             .map(|_| ());

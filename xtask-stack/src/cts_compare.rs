@@ -53,6 +53,8 @@ pub struct Options {
     pub ours_only: bool,
     /// Run `cts.refine` after `cts.build`.
     pub refine: bool,
+    /// The folder of the generated macro views (`--macros`).
+    pub macros: Option<PathBuf>,
 }
 
 /// The time and memory of one run.
@@ -680,7 +682,18 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
         .with_context(|| format!("kit `{kit_name}` has no clock tree data (`cts_cells`)"))?;
     let sc = crate::ref_designs::sc_binary(root)?;
-    let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
+    // The views of the macros join the kit: their libraries for `sc`, their LEF and Liberty
+    // files for `OpenROAD`.
+    let mut macro_lefs = Vec::new();
+    if let Some(dir) = &o.macros {
+        let dir = std::path::absolute(dir)
+            .with_context(|| format!("cannot resolve {}", dir.display()))?;
+        let (sclibs, lefs, libs) = crate::place_eval::macro_views(&dir)?;
+        kit.sclibs.extend(sclibs);
+        kit.libertys.extend(libs);
+        macro_lefs = lefs;
+    }
     let exe = std::env::current_exe().context("the xtask binary")?;
     let (or_bin, files, version) = if o.ours_only {
         (None, None, None)
@@ -695,7 +708,11 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         (
             Some(bin),
             Some(OrFiles {
-                lefs: lefs.iter().map(|l| dir.join(l)).collect(),
+                lefs: lefs
+                    .iter()
+                    .map(|l| dir.join(l))
+                    .chain(macro_lefs.iter().cloned())
+                    .collect(),
                 libertys: kit.libertys.clone(),
                 set_rc: dir.join("setRC.tcl"),
                 time_unit_ns: o.kit.time_unit_ns(),
