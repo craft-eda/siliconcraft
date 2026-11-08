@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318};
+use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0348};
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind};
@@ -80,6 +80,8 @@ enum Read {
     /// 0 enable, 1 test enable.
     GateData(u32, u8),
     Cell(u32),
+    /// A clock pin of a library cell instance (`Flat::cell_clock`).
+    CellClock(u32),
     Out(u32),
 }
 
@@ -349,6 +351,9 @@ fn build_reads(flat: &Flat) -> Vec<(SigId, Read)> {
     for (i, c) in flat.cell_in.iter().enumerate() {
         reads.push((c.3, Read::Cell(u(i))));
     }
+    for (i, c) in flat.cell_clock.iter().enumerate() {
+        reads.push((c.3, Read::CellClock(u(i))));
+    }
     for (i, o) in flat.outputs.iter().enumerate() {
         reads.push((o.1, Read::Out(u(i))));
     }
@@ -534,6 +539,25 @@ pub(crate) fn trace(
                         flat.paths[*path as usize]
                     )
                 }
+                Read::CellClock(i) => {
+                    let mut at = n;
+                    while let Some(NetSrc::Alias(src)) = t.gates.nets.get(&at) {
+                        at = *src;
+                    }
+                    if matches!(t.gates.nets.get(&at), Some(NetSrc::Root)) {
+                        continue;
+                    }
+                    let (path, inst, port, _) = &flat.cell_clock[i as usize];
+                    diags.push(Diagnostic::new(
+                        EQV0348,
+                        format!(
+                            "the clock pin `{port}` of library cell instance `{}{inst}` is on \
+                             a gated clock (sig {}); it needs the clock of the run itself",
+                            flat.paths[*path as usize], n.0
+                        ),
+                    ));
+                    continue;
+                }
                 Read::GateData(i, k) => format!(
                     "the {} of {}",
                     if k == 0 { "enable" } else { "test enable" },
@@ -566,6 +590,17 @@ pub(crate) fn trace(
                 format!(
                     "{} is not clocked by the clock of the run or a clock gated from it",
                     flat.gate_label(i)
+                ),
+            ));
+        }
+    }
+    for (path, inst, port, sig) in &flat.cell_clock {
+        if !t.gates.nets.contains_key(sig) && !derived.contains(sig) {
+            diags.push(Diagnostic::new(
+                EQV0344,
+                format!(
+                    "clock pin `{port}` of library cell instance `{}{inst}` is not on the clock of the run",
+                    flat.paths[*path as usize]
                 ),
             ));
         }

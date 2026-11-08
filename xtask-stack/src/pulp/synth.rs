@@ -653,12 +653,22 @@ fn step_status(m: &Measured, log: &str) -> Status {
 /// constraint file the flow read). `clean` keeps it.
 pub(crate) const SIGNOFF_DIR: &str = "signoff";
 
+/// What the step `equiv` checks.
+struct EquivStep<'a> {
+    /// The top module.
+    top: &'a str,
+    /// The Liberty files of the kit and of the views of the memory macros.
+    libertys: Vec<PathBuf>,
+    /// The `black_boxes` that `synth.elaborate` took.
+    black_boxes: Option<&'a serde_json::Value>,
+}
+
 /// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
 /// (`synth.map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
 /// placement to `SIGNOFF_DIR/design.def`.
 fn back_steps(
     sdc: &Path,
-    equiv: Option<(&str, &[PathBuf])>,
+    equiv: Option<EquivStep<'_>>,
     mode: StageC,
     signoff: bool,
 ) -> Result<String> {
@@ -684,17 +694,21 @@ fn back_steps(
         }
         text.push('\n');
     }
-    if let Some((top, libertys)) = equiv {
-        let liberty: Vec<String> = libertys
+    if let Some(e) = equiv {
+        let liberty: Vec<String> = e
+            .libertys
             .iter()
             .map(|l| l.to_string_lossy().into_owned())
             .collect();
-        let params = serde_json::json!({
-            "top": top,
+        let mut params = serde_json::json!({
+            "top": e.top,
             "netlist": "out/netlist.v",
             "liberty": liberty,
             "out_dir": "out/equiv",
         });
+        if let Some(b) = e.black_boxes {
+            params["black_boxes"] = b.clone();
+        }
         text += &crate::corpus::step_text(EQUIV_STEP, "equiv.netlist", &params)?;
         text.push('\n');
     }
@@ -1515,7 +1529,6 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBu
     if !sdc.is_file() {
         bail!("no {}", sdc.display());
     }
-    let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.libertys));
     // The design-rule steps build the timer, which refuses the driving cell of a kit that does
     // not have it (`TIM0205`). A kit with a reference cell reads the constraint file with the
     // driving cell and the load of that cell and the other values in the units of the kit, as
@@ -1532,6 +1545,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBu
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
     let data = super::macros::MacroData::builtin()?;
+    let mut libertys = env.libertys.to_vec();
     let (sclibs, black_boxes) = if takes_views(env.o.stage_c, &data, &v.id) {
         let views = data.views(&v.id, env.o.kit, env.sc, &work.join("views"))?;
         for s in &views.summaries {
@@ -1539,10 +1553,16 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<(PathBu
         }
         let mut all = env.sclibs.to_vec();
         all.extend(views.sclibs);
+        libertys.extend(views.files.values().map(|f| f.1.clone()));
         (all, Some(views.black_boxes))
     } else {
         (env.sclibs.to_vec(), None)
     };
+    let equiv = env.o.equiv.as_ref().map(|_| EquivStep {
+        top: v.top.as_str(),
+        libertys,
+        black_boxes: black_boxes.as_ref(),
+    });
     let flow = flow_text_with(
         &job,
         &sclibs,
@@ -2936,9 +2956,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(paths, STEPS);
         assert!(text.contains("command = \"io.write_verilog\""), "{text}");
         assert!(text.contains("files = [\"/c.sdc\"]"), "{text}");
+        let black_boxes = serde_json::json!([{"module": "m", "cell": "v"}]);
         let with = back_steps(
             Path::new("/c.sdc"),
-            Some(("t", &[PathBuf::from("/hd.lib")][..])),
+            Some(EquivStep {
+                top: "t",
+                libertys: vec![PathBuf::from("/hd.lib"), PathBuf::from("/view.lib")],
+                black_boxes: Some(&black_boxes),
+            }),
             StageC::Full,
             false,
         )
@@ -2952,6 +2977,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(last, Some(EQUIV_STEP));
         assert!(text.contains("command = \"equiv.netlist\""), "{text}");
         assert!(text.contains("\"/hd.lib\""), "{text}");
+        assert!(text.contains("\"/view.lib\""), "{text}");
+        assert!(text.contains("cell = \"v\""), "{text}");
         assert!(text.contains("out/netlist.v"), "{text}");
     }
 

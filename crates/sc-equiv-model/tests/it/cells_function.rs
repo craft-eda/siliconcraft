@@ -1185,6 +1185,10 @@ library (t) {
     bus (D) { bus_type : t4; direction : input; }
     pin (Z) { direction : output; function : "D[0]"; }
   }
+  cell (BUSF) {
+    pin (A) { direction : input; }
+    bus (Q) { bus_type : t4; direction : output; function : "A"; }
+  }
   cell (STT) {
     pin (A) { direction : input; }
     pin (Z) { direction : output; function : "A"; }
@@ -1207,6 +1211,13 @@ library (t) {
     refused(&lib, "BAD", "EQV0336", "function of pin `Z`");
     refused(&lib, "HALF", "EQV0336", "pin `Y` has no function");
     refused(&lib, "BUS", "EQV0336", "bus");
+    // A function on the bus itself: the cell is no black box either.
+    refused(
+        &lib,
+        "BUSF",
+        "EQV0336",
+        "a function and a bus or bundle group",
+    );
     refused(&lib, "STT", "EQV0336", "statetable");
     assert!(functional_module(&lib, "FILLER").unwrap().is_none());
     // Constants: no inputs, outputs from constant nodes.

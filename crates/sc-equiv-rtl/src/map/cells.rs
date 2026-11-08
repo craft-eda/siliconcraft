@@ -21,16 +21,24 @@
 //!   ([`sc_equiv_model::cells::GateSplit::keeps_instance`]); otherwise the gate node is
 //!   the whole cell and the miter compares its enable through the registers it clocks.
 //!
+//! - A module that a black-box entry names ([`CellLib::with_black_boxes`], the `black_boxes` of
+//!   `equiv.netlist`) is not mapped: each instance is an `InstTarget::Cell` of the entry, in the
+//!   scope of the instance, with the connections of the instance. Without a match of its
+//!   parameters such an instance is `EQV0195`.
+//!
 //! Cost: one library lookup, one expression mapping per connected input and one lvalue per
 //! connected output; `O(pins)` per instance.
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::cells::CellLib;
-use sc_equiv_model::ir::{Bit4, Bits4, CellTarget, ClockGate, Conn, Dir, Inst, InstTarget, Op};
+use sc_equiv_model::cells::{BlackBoxEntry, CellLib};
+use sc_equiv_model::codes::{EQV0347, EQV0349};
+use sc_equiv_model::ir::{Bit4, Bits4, ClockGate, Conn, Dir, Inst, InstTarget, Op};
 
 use crate::ast::{Node, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0115, EQV0116, EQV0139, EQV0148, EQV0149, EQV0150};
+use crate::codes::{
+    EQV0101, EQV0104, EQV0115, EQV0116, EQV0139, EQV0148, EQV0149, EQV0150, EQV0195, EQV0196,
+};
 use crate::map::expr::{LvPart, map_expr};
 use crate::map::hier::BodyMap;
 
@@ -165,6 +173,7 @@ pub fn map_cell_inst(
         match dir {
             Dir::In => {
                 let sig = map_expr(&mut bm.ctx, en)?;
+                check_width(lib, def, pin, name, bm.ctx.width(sig))?;
                 conns.push(Conn {
                     port: pin.to_owned(),
                     dir: Dir::In,
@@ -174,6 +183,7 @@ pub fn map_cell_inst(
             Dir::Out => {
                 let lv = bm.ctx.lvalue_parts(en)?;
                 let total: u32 = lv.iter().map(|p| p.width).sum();
+                check_width(lib, def, pin, name, total)?;
                 let sig = bm.ctx.new_sig(total)?;
                 drive_parts(bm, sig, &lv)?;
                 conns.push(Conn {
@@ -184,7 +194,7 @@ pub fn map_cell_inst(
             }
         }
     }
-    let target = InstTarget::Cell(CellTarget::new(def));
+    let target = InstTarget::Cell(lib.target(def));
     if info.clock_gate.is_some() {
         // A gate output that the instance leaves open still gates a clock.
         let gate = info.clock_gate.as_ref().map(|g| g.out.clone());
@@ -226,6 +236,201 @@ pub fn map_cell_inst(
     bm.ctx.module.insts.push(Inst {
         name: name.to_owned(),
         target,
+        conns,
+    });
+    Ok(())
+}
+
+/// Refuses a connection of `got` bits on the pin `pin` of the cell `cell` when the library gives
+/// the pin another width (`EQV0196`), a bus that does not run down to bit 0 (`EQV0347`) or a bus
+/// whose type does not number its members (`EQV0349`). A pin
+/// the library does not describe is left to the pairing of the cells.
+fn check_width(lib: &CellLib, cell: &str, pin: &str, inst: &str, got: u32) -> R<()> {
+    let shape = match lib.pin_shape(cell, pin) {
+        None => return Ok(()),
+        Some(Ok(shape)) => shape,
+        Some(Err(why)) => {
+            return Err(one(Diagnostic::new(
+                EQV0349,
+                format!("instance `{inst}` of `{cell}`, pin `{pin}`: {why}"),
+            )));
+        }
+    };
+    if !shape.runs_down {
+        return Err(one(Diagnostic::new(
+            EQV0347,
+            format!(
+                "instance `{inst}` of `{cell}`, pin `{pin}`: the bus of the cell does not run \
+                 down to bit 0"
+            ),
+        )));
+    }
+    if shape.width != got {
+        return Err(one(Diagnostic::new(
+            EQV0196,
+            format!(
+                "instance `{inst}` of `{cell}`, pin `{pin}`: the pin has {} bits and the \
+                 connection {got}",
+                shape.width
+            ),
+        )));
+    }
+    Ok(())
+}
+
+/// The position of the black-box entry of the instance `inst`: `None` when no entry names its
+/// definition.
+///
+/// # Errors
+/// `EQV0195` when entries name the definition but none matches the parameters or several match.
+pub(crate) fn black_box_entry(
+    ast: &crate::ast::Ast,
+    lib: Option<&CellLib>,
+    inst: &Node,
+) -> R<Option<usize>> {
+    let Some(lib) = lib.filter(|l| !l.black_boxes().is_empty()) else {
+        return Ok(None);
+    };
+    let body = match inst.get("body") {
+        Some(Value::Node(id)) => *id,
+        Some(Value::Link(l)) => ast.target(l).map_err(one)?,
+        _ => return Err(malformed(inst, "body")),
+    };
+    let body = ast.node(body).map_err(one)?;
+    let Some(Value::Link(def)) = body.get("definition") else {
+        return Err(malformed(body, "definition"));
+    };
+    let def = ast.node(ast.target(def).map_err(one)?).map_err(one)?;
+    if !lib.black_boxes().iter().any(|b| b.module == def.name) {
+        return Ok(None);
+    }
+    let mut params = Vec::new();
+    if let Some(Value::List(members)) = body.get("members") {
+        for m in members {
+            let Value::Node(id) = m else {
+                return Err(malformed(body, "members"));
+            };
+            let n = ast.node(*id).map_err(one)?;
+            if n.kind == "Parameter" && matches!(n.get("isLocal"), Some(Value::Bool(false))) {
+                let Some(Value::Const(v)) = n.get("value") else {
+                    return Err(malformed(n, "value"));
+                };
+                params.push((n.name.clone(), v.clone()));
+            }
+        }
+    }
+    let found: Vec<usize> = lib
+        .black_boxes()
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.module == def.name && b.matches(&params))
+        .map(|(k, _)| k)
+        .collect();
+    let text = || {
+        params
+            .iter()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match found.as_slice() {
+        [entry] => Ok(Some(*entry)),
+        [] => Err(one(Diagnostic::new(
+            EQV0195,
+            format!(
+                "instance `{}` of `{}`: black-box entries name the module, but none matches its parameters: {}",
+                inst.name,
+                def.name,
+                text()
+            ),
+        ))),
+        more => Err(one(Diagnostic::new(
+            EQV0195,
+            format!(
+                "instance `{}` of `{}`: {} black-box entries match its parameters: {}",
+                inst.name,
+                def.name,
+                more.len(),
+                text()
+            ),
+        ))),
+    }
+}
+
+/// Maps an instance of a module that `entry` makes a library cell into `bm`, in the scope of the
+/// instance, as the synthesis frontend does on its side: the instance `name` is the cell, with
+/// the connections of the instance.
+///
+/// # Errors
+/// `EQV0101` for an inout port, `EQV0196` and `EQV0347` for a connection that does not fit its
+/// pin, and the errors of the connected expressions.
+pub(crate) fn map_black_box_inst(
+    bm: &mut BodyMap<'_>,
+    inst: &Node,
+    name: &str,
+    lib: &CellLib,
+    entry: &BlackBoxEntry,
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    let list: &[Value] = match inst.get("connections") {
+        None | Some(Value::Null) => &[],
+        Some(Value::List(l)) => l,
+        Some(_) => return Err(malformed(inst, "connections")),
+    };
+    let mut conns: Vec<Conn> = Vec::new();
+    for c in list {
+        let Value::Obj(fields) = c else {
+            return Err(malformed(inst, "connections"));
+        };
+        let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        let Some(Value::Node(pid)) = field("port") else {
+            return Err(malformed(inst, "connections"));
+        };
+        let port = ast.node(*pid).map_err(one)?;
+        let input = match port.get("direction") {
+            Some(Value::Str(d)) if d == "In" => true,
+            Some(Value::Str(d)) if d == "Out" => false,
+            Some(Value::Str(_)) => {
+                return Err(unsupported(
+                    port,
+                    "a port of a black-box module that is neither an input nor an output",
+                ));
+            }
+            _ => return Err(malformed(port, "direction")),
+        };
+        let expr = match field("expr") {
+            Some(Value::Node(e)) => ast.node(*e).map_err(one)?,
+            None | Some(Value::Null) => continue,
+            Some(_) => return Err(malformed(inst, "connections")),
+        };
+        if input {
+            let sig = map_expr(&mut bm.ctx, expr)?;
+            check_width(lib, &entry.cell, &port.name, name, bm.ctx.width(sig))?;
+            conns.push(Conn {
+                port: port.name.clone(),
+                dir: Dir::In,
+                sig,
+            });
+        } else {
+            let left = ast
+                .child(expr, "left")
+                .map_err(one)?
+                .ok_or_else(|| malformed(expr, "left"))?;
+            let lv = bm.ctx.lvalue_parts(left)?;
+            let whole: u32 = lv.iter().map(|p| p.width).sum();
+            check_width(lib, &entry.cell, &port.name, name, whole)?;
+            let sig = bm.ctx.new_sig(whole)?;
+            drive_parts(bm, sig, &lv)?;
+            conns.push(Conn {
+                port: port.name.clone(),
+                dir: Dir::Out,
+                sig,
+            });
+        }
+    }
+    bm.ctx.module.insts.push(Inst {
+        name: name.to_owned(),
+        target: InstTarget::Cell(lib.target(&entry.cell)),
         conns,
     });
     Ok(())

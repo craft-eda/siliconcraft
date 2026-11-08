@@ -285,7 +285,7 @@ fn finish(
 }
 
 /// The black boxes of the param, checked (`RTL0011`, `RTL0012`).
-fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
+pub(crate) fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
     let mut out = Vec::with_capacity(list.len());
     for b in list {
         if !is_identifier(&b.module) || b.cell.is_empty() {

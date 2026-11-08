@@ -230,6 +230,7 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         resets: f.resets,
         reset_steps: f.reset_steps,
         liberty: vec![sky130_lib()],
+        black_boxes: Vec::new(),
         run_dir: f.run_dir,
         budget: f.budget,
         sim_rounds: f.sim_rounds,

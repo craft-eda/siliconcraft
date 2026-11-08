@@ -155,6 +155,10 @@ pub const EQV0191: Code = Code::error("EQV0191");
 pub const EQV0192: Code = Code::note("EQV0192");
 /// Continuous assignments drive the same bits of a variable with the same constant.
 pub const EQV0193: Code = Code::warning("EQV0193");
+/// Black-box entries name a module of the gold RTL, but not exactly one matches an instance.
+pub const EQV0195: Code = Code::error("EQV0195");
+/// A connection of a library cell instance of the gold RTL has another width than its pin.
+pub const EQV0196: Code = Code::error("EQV0196");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -812,6 +816,25 @@ pub const CODES: &[CodeInfo] = &[
                       the signals at that time, which hardware does not have. Give the \
                       variable a constant initial value, or assign it with a continuous \
                       assignment or a procedural block. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0195,
+        summary: "instance of a black-box module without one matching entry",
+        explanation: "The `black_boxes` of `equiv.netlist` name the definition of an instance of \
+                      the gold RTL, but not exactly one entry matches its parameters. An entry \
+                      matches when it lists every parameter of the module outside `ignore`, \
+                      with the value slang gives, and no parameter the module lacks. The \
+                      message names the instance and lists its parameter values. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0196,
+        summary: "connection width differs from the pin of a library cell",
+        explanation: "An instance of the gold RTL that stands for a library cell (an instance \
+                      of a module without a definition, or of a black-box module) connects a \
+                      pin or bus to an expression of another width than the pin or bus has in \
+                      the Liberty library. The mapping does not extend or truncate. The \
+                      message names the instance, the pin and both widths. Severity: error.",
     },
     CodeInfo {
         code: EQV0192,

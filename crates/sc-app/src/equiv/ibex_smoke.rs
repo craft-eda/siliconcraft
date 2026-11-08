@@ -91,6 +91,7 @@ fn ibex_small_smoke() {
         resets: vec![("rst_ni".to_owned(), Level::Low)],
         reset_steps: 1,
         liberty: vec![lib],
+        black_boxes: Vec::new(),
         run_dir,
         budget: Budget {
             time: Duration::from_secs(secs),

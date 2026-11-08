@@ -111,6 +111,18 @@ pub const EQV0341: Code = Code::error("EQV0341");
 pub const EQV0342: Code = Code::error("EQV0342");
 /// A flip-flop of a library cell needs its second state variable to hold its own value.
 pub const EQV0343: Code = Code::error("EQV0343");
+/// A clock pin of a library cell that is not modelled is not on the clock of the run.
+pub const EQV0344: Code = Code::error("EQV0344");
+/// A clock pin of a library cell that is not modelled is not bound.
+pub const EQV0345: Code = Code::error("EQV0345");
+/// The clock is `none`, but a library cell that is not modelled has a clock pin.
+pub const EQV0346: Code = Code::error("EQV0346");
+/// A bus of a library cell that is not modelled does not run down to bit 0.
+pub const EQV0347: Code = Code::error("EQV0347");
+/// A clock pin of a library cell that is not modelled is on a gated clock.
+pub const EQV0348: Code = Code::error("EQV0348");
+/// The `type` group of a bus of a library cell that is not modelled does not number its members.
+pub const EQV0349: Code = Code::error("EQV0349");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -468,9 +480,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The checker builds a model module from the `function` and \
                       `three_state` attributes of a library cell, and cannot do it for this \
                       cell: the library has no such cell, an expression does not parse, the \
-                      cell has a bus, bundle or statetable group, a function names something \
-                      that is not an input pin or a state variable it may read, or an output \
-                      pin has no function next to outputs that have one. The message names the \
+                      cell has a function (on a pin or a bus) and a bus or bundle group, or a \
+                      statetable group (a cell without any function, bus or not, is a black \
+                      box and needs no module), a function names something that is not an \
+                      input pin or a state variable it may read, or an output pin has no \
+                      function next to outputs that have one. The message names the \
                       cell and the reason. Fix the library or leave the cell out of the \
                       netlist. Severity: error.",
     },
@@ -553,5 +567,65 @@ pub const CODES: &[CodeInfo] = &[
                       which is the held value only for (H, L) and (L, H). The message names \
                       the cell and the pair. Fix the Liberty cell, or leave it out of the \
                       netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0344,
+        summary: "clock pin of a library cell is not on the clock of the run",
+        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
+                      such as a memory view, is not driven by the clock of the run or an \
+                      identity copy of it. Such a pin takes no value in a step and is not a \
+                      property; it stands for the edges of the run, so both sides must give \
+                      the cell those edges. A pin on a gated clock is `EQV0348`. The message \
+                      names the instance and the pin. Connect the pin to the clock of the run, \
+                      or check the design in another clock mode. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0345,
+        summary: "clock pin of a library cell is not bound",
+        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
+                      such as a memory view, is left open by its instance. The pin is no \
+                      property, so an open pin would let one side give the cell no edge at all \
+                      while the other does. The message names the instance and the pin. Bind \
+                      the pin to the clock of the run. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0346,
+        summary: "library cell with a clock pin under clock none",
+        explanation: "The clock of the run is `none`, but an instance of a library cell that \
+                      is not modelled has a clock pin (`clock : true`), so the cell has a state \
+                      the run has no step for. The message names the instance and the pin. \
+                      Name the clock and its edge. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0347,
+        summary: "bus of a library cell does not run down to bit 0",
+        explanation: "A connection binds a bus of a library cell that is not modelled whose \
+                      `type` group does not run from the most significant bit down to bit 0 \
+                      (`bit_from` = width - 1, `bit_to` = 0; Liberty Reference Manual \
+                      R-2020.09, p. 91). \
+                      Bit `k` of the value is the member `k`, so only such a bus is read. The \
+                      message names the cell and the bus. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0348,
+        summary: "clock pin of a library cell is on a gated clock",
+        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
+                      such as a memory view, is driven by a gated clock. Such a pin takes no \
+                      value in a step and is not a property: it stands for the edges of the \
+                      run itself, and a gated clock gives the cell fewer edges than the run, \
+                      which the check would not see. The message names the instance and the \
+                      pin. Connect the pin to the clock of the run and use the enable of the \
+                      cell. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0349,
+        summary: "bus type of a library cell does not number its members",
+        explanation: "A connection binds a bus of a library cell that is not modelled whose \
+                      `type` group does not give the member numbers: `bit_from` or `bit_to` \
+                      is missing or not a whole number, `bit_width` differs from the range \
+                      they give, or `downto` contradicts their order (Liberty Reference \
+                      Manual R-2020.09, p. 91), or the bus names no `type` group the cell or \
+                      its file defines. The check takes no default for the numbers. The \
+                      message names the cell, the bus and the reason. Severity: error.",
     },
 ];

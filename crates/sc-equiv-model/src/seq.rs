@@ -39,7 +39,10 @@
 //!
 //! A clock net has no value inside a step. It may clock a register, enter a gate, pass an
 //! instance port or an identity copy, and nothing else: an input of a library cell is a read as
-//! data and is refused like any other (`EQV0316`).
+//! data and is refused like any other (`EQV0316`). A clock pin of a cell that is not modelled
+//! (`CellTarget::clock_pins`, a memory view) is the exception: on the clock of the run or an
+//! identity copy of it, it reads no value and is no property; both sides then give the cell the
+//! same edges. On a gated clock it is `EQV0348`, on any other net `EQV0344`.
 //!
 //! # Latches
 //!
@@ -79,7 +82,9 @@ use crate::aig::{AigBuilder, Init, LatchId, Lit};
 use crate::blast::logic::{self, G};
 use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
 use crate::clock_gate::{self, Gates, NetSrc};
-use crate::codes::{EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340};
+use crate::codes::{
+    EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340, EQV0345, EQV0346,
+};
 use crate::ir::{
     Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
 };
@@ -148,6 +153,13 @@ pub(crate) struct Flat {
     pub cell_in: Vec<(u32, String, String, SigId)>,
     /// The signals driven by outputs of library cell instances: path, instance, port, signal.
     pub cell_out: Vec<(u32, String, String, SigId)>,
+    /// The signals bound to the clock pins of library cell instances (`CellTarget::clock_pins`):
+    /// path, instance, port, signal. They are not in `cell_in`.
+    pub cell_clock: Vec<(u32, String, String, SigId)>,
+    /// The ordinal of the instance of each entry of `cell_clock`.
+    pub cell_clock_ord: Vec<u32>,
+    /// The library cell name of each entry of `cell_clock`.
+    pub cell_clock_kind: Vec<Arc<str>>,
     /// The library cell name of each entry of `cell_in`.
     pub cell_in_kind: Vec<Arc<str>>,
     /// The library cell name of each entry of `cell_out`.
@@ -394,12 +406,36 @@ impl Flattener<'_> {
                 InstTarget::Cell(kind) => {
                     let ordinal = self.flat.cell_count;
                     self.flat.cell_count += 1;
+                    // A clock pin is no property; an open one would let the cell see no edge.
+                    if let Some(pin) = kind
+                        .clock_pins
+                        .iter()
+                        .find(|p| !inst.conns.iter().any(|c| c.port == **p))
+                    {
+                        return Err(vec![Diagnostic::new(
+                            EQV0345,
+                            format!(
+                                "the clock pin `{pin}` of library cell instance `{prefix}{}` is not bound",
+                                inst.name
+                            ),
+                        )]);
+                    }
                     for conn in &inst.conns {
                         match conn.dir {
                             Dir::Out => {
                                 self.flat.cell_out_ord.push(ordinal);
                                 self.flat.cell_out_kind.push(kind.name.clone());
                                 self.flat.cell_out.push((
+                                    path,
+                                    inst.name.clone(),
+                                    conn.port.clone(),
+                                    sh(conn.sig),
+                                ));
+                            }
+                            Dir::In if kind.clock_pins.contains(&conn.port) => {
+                                self.flat.cell_clock_ord.push(ordinal);
+                                self.flat.cell_clock_kind.push(kind.name.clone());
+                                self.flat.cell_clock.push((
                                     path,
                                     inst.name.clone(),
                                     conn.port.clone(),
@@ -490,6 +526,9 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             gate_org: Vec::new(),
             cell_in: Vec::new(),
             cell_out: Vec::new(),
+            cell_clock: Vec::new(),
+            cell_clock_ord: Vec::new(),
+            cell_clock_kind: Vec::new(),
             cell_in_kind: Vec::new(),
             cell_out_kind: Vec::new(),
             reg_mux: Vec::new(),
@@ -528,7 +567,12 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
     for g in &mut flat.module.clock_gates {
         map_gate(g, &f);
     }
-    for c in flat.cell_in.iter_mut().chain(flat.cell_out.iter_mut()) {
+    for c in flat
+        .cell_in
+        .iter_mut()
+        .chain(flat.cell_out.iter_mut())
+        .chain(flat.cell_clock.iter_mut())
+    {
         c.3 = f(c.3);
     }
     for b in &mut flat.net_bits {
@@ -686,6 +730,15 @@ pub fn clock_nets_with(
                         "the clock is `none`, but the design has {} clock gates, the first is {}",
                         fm.clock_gates.len(),
                         flat.gate_label(0)
+                    ),
+                ));
+            }
+            if let Some((path, inst, port, _)) = flat.cell_clock.first() {
+                diags.push(Diagnostic::new(
+                    EQV0346,
+                    format!(
+                        "the clock is `none`, but `{port}` of library cell instance `{}{inst}` is a clock pin",
+                        flat.paths[*path as usize]
                     ),
                 ));
             }
@@ -1302,8 +1355,9 @@ pub struct CellPinInfo {
 }
 
 impl ClockNets {
-    /// The pins of the library cell instances of the flattened design, inputs first, in the
-    /// order of the flattened design.
+    /// The pins of the library cell instances of the flattened design, inputs first, then the
+    /// outputs, then the clock pins (as inputs: the pairing compares them by name, though they
+    /// are no property), in the order of the flattened design.
     #[must_use]
     pub fn cell_pins(&self) -> Vec<CellPinInfo> {
         let f = &self.flat;
@@ -1328,6 +1382,13 @@ impl ClockNets {
                     .zip(&f.cell_out_kind)
                     .zip(&f.cell_out_ord)
                     .map(|((c, k), o)| one(c, k, *o, Dir::Out)),
+            )
+            .chain(
+                f.cell_clock
+                    .iter()
+                    .zip(&f.cell_clock_kind)
+                    .zip(&f.cell_clock_ord)
+                    .map(|((c, k), o)| one(c, k, *o, Dir::In)),
             )
             .collect()
     }

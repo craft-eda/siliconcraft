@@ -49,6 +49,7 @@ use sc_equiv_aig::{
     Aig, Form, Init, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace,
 };
 use sc_equiv_model::blast::mul::MulArch;
+pub use sc_equiv_model::cells::BlackBoxEntry;
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
@@ -239,6 +240,10 @@ pub struct NetlistJob {
     pub reset_steps: u32,
     /// Liberty files, at least one: the cells of the netlist are library cells.
     pub liberty: Vec<PathBuf>,
+    /// The modules of the gold RTL that stand for library cells (`black_boxes` of
+    /// `synth.elaborate`). The cells are not modelled: their inputs are properties and their
+    /// outputs are shared by both sides.
+    pub black_boxes: Vec<BlackBoxEntry>,
     /// The directory the files of the run are written below (`equiv/`).
     pub run_dir: PathBuf,
     /// The budget of the run.
@@ -284,6 +289,7 @@ struct Params<'a> {
     resets: &'a [(String, Level)],
     reset_steps: u32,
     liberty: &'a [PathBuf],
+    black_boxes: &'a [BlackBoxEntry],
     run_dir: &'a Path,
     budget: &'a Budget,
     sim_rounds: u32,
@@ -308,6 +314,7 @@ impl<'a> Params<'a> {
             resets: &j.resets,
             reset_steps: j.reset_steps,
             liberty: &j.liberty,
+            black_boxes: &[],
             run_dir: &j.run_dir,
             budget: &j.budget,
             sim_rounds: j.sim_rounds,
@@ -332,6 +339,7 @@ impl<'a> Params<'a> {
             resets: &j.resets,
             reset_steps: j.reset_steps,
             liberty: &j.liberty,
+            black_boxes: &j.black_boxes,
             run_dir: &j.run_dir,
             budget: &j.budget,
             sim_rounds: j.sim_rounds,
@@ -916,8 +924,24 @@ fn liberty(
                 st.diags.extend(notes);
                 match &mut merged {
                     None => merged = Some(lib),
-                    // When a name repeats, the first cell counts (`CellLib`).
-                    Some(m) => m.cells.extend(lib.cells),
+                    // When a name repeats, the first cell counts (`CellLib`). The `type` group of
+                    // the file that a bus of a cell names goes with the cell, after the cell's
+                    // own groups, so the bus finds the type of its file: one copy per bus.
+                    Some(m) => {
+                        let sc_io::liberty::Library { cells, types, .. } = lib;
+                        m.cells.extend(cells.into_iter().map(|mut c| {
+                            for b in &c.buses {
+                                let Some(name) = &b.bus_type else { continue };
+                                let own = c.types.iter().any(|t| t.name == name.value);
+                                if let Some(t) = types.iter().find(|t| t.name == name.value)
+                                    && !own
+                                {
+                                    c.types.push(t.clone());
+                                }
+                            }
+                            c
+                        }));
+                    }
                 }
             }
             Err(ds) => {
@@ -975,7 +999,18 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
     st.input_hashes.push(("ast".to_owned(), hash(job.ast_json)));
     st.input_hashes
         .push(("bundle".to_owned(), job.bundle_hash.to_owned()));
-    let libs = liberty(job.liberty, st).ok()?;
+    st.input_hashes.push((
+        "black_boxes".to_owned(),
+        hash(format!("{:?}", job.black_boxes).as_bytes()),
+    ));
+    let libs = liberty(job.liberty, st).ok()?.map(|(cells, lib)| {
+        let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
+        let targets = lib.cells.iter().map(|c| deps.target(&c.name));
+        let cells = cells
+            .with_black_boxes(job.black_boxes.to_vec())
+            .with_targets(targets);
+        (cells, lib)
+    });
     match job.imp {
         ImplSrc::Word(path) => {
             let word = read_input(st, path)?;

@@ -374,6 +374,9 @@ enum Raw {
     Sub(NodeId),
     /// An instance of a module the compilation does not define.
     Cell(NodeId),
+    /// An instance of a module that a black-box entry makes library cells: the position of the
+    /// entry in the library.
+    BlackBox(NodeId, usize),
     /// A variable with an initial value.
     VarInit(NodeId),
 }
@@ -1129,6 +1132,7 @@ struct BodyInfo {
 /// The discovery of the bodies.
 struct Disc<'a> {
     ast: &'a Ast,
+    cells: Option<&'a CellLib>,
     by_body: BTreeMap<NodeId, usize>,
     bms: Vec<Option<BodyMap<'a>>>,
     infos: Vec<BodyInfo>,
@@ -1281,6 +1285,11 @@ fn declare_scope<'a>(
                     declare_iface_instance(d, bm, body_idx, id, m, path, depth, nest)?;
                     continue;
                 }
+                if let Some(entry) = cells::black_box_entry(ast, d.cells, m)? {
+                    bm.raw
+                        .push((Raw::BlackBox(id, entry), qualified(path, &m.name)));
+                    continue;
+                }
                 let callee = discover(d, body_of(ast, m)?, depth + 1, iface_conns_of(ast, m)?)?;
                 d.infos[body_idx].children.push(callee);
                 bm.raw
@@ -1415,9 +1424,17 @@ fn declare_inst_array<'a>(
                         ),
                     )));
                 }
+                let piece = name_piece(name, sels.clone());
+                if let Some(entry) = cells::black_box_entry(ast, d.cells, m)? {
+                    bm.raw.push((
+                        Raw::BlackBox(*id, entry),
+                        qualified(path, &piece.to_string()),
+                    ));
+                    sels.pop();
+                    continue;
+                }
                 let callee = discover(d, body_of(ast, m)?, depth + 1, iface_conns_of(ast, m)?)?;
                 d.infos[body_idx].children.push(callee);
-                let piece = name_piece(name, sels.clone());
                 bm.raw
                     .push((Raw::Inst(*id, callee), qualified(path, &piece.to_string())));
             }
@@ -2193,7 +2210,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                 writes,
             }))
         }
-        Raw::Proc(_) | Raw::Sub(_) | Raw::Cell(_) | Raw::VarInit(_) => Ok(None),
+        Raw::Proc(_) | Raw::Sub(_) | Raw::Cell(_) | Raw::BlackBox(..) | Raw::VarInit(_) => Ok(None),
     }
 }
 
@@ -2439,6 +2456,13 @@ fn map_body(
             Raw::Cell(id) => {
                 cells::map_cell_inst(bm, ast.node(id).map_err(one)?, &r.1, cells)?;
             }
+            Raw::BlackBox(id, entry) => {
+                let inst = ast.node(id).map_err(one)?;
+                let (lib, entry) = cells
+                    .and_then(|l| Some((l, l.black_boxes().get(entry)?)))
+                    .ok_or_else(|| internal("a black-box instance without its entry".to_owned()))?;
+                cells::map_black_box_inst(bm, inst, &r.1, lib, entry)?;
+            }
             Raw::VarInit(id) => init::map_variable_init(bm, id, ast.node(id).map_err(one)?)?,
             Raw::Assign(_) | Raw::NetInit(..) | Raw::Inst(..) => {}
         }
@@ -2617,6 +2641,7 @@ fn map_design_inner(
     };
     let mut d = Disc {
         ast,
+        cells,
         by_body: BTreeMap::new(),
         bms: Vec::new(),
         infos: Vec::new(),

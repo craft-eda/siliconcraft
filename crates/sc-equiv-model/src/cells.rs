@@ -31,7 +31,7 @@ use sc_io::liberty::expr::Expr;
 use sc_io::liberty::{Cell, Library, Pin, SeqKind};
 
 use crate::codes::EQV0334;
-use crate::ir::{Conn, Dir, SigId};
+use crate::ir::{CellTarget, Conn, Dir, SigId};
 
 /// The pins of an integrated clock gate cell, by the text of their names.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -117,6 +117,58 @@ pub struct CellLib {
     /// [`CellLib::from_cells`].
     logic: Vec<CellLogic>,
     index: BTreeMap<String, usize>,
+    /// The modules of the gold RTL that stand for library cells.
+    black_boxes: Vec<BlackBoxEntry>,
+    /// The width and bit order of every pin and bus of a cell of a Liberty file, by cell and
+    /// pin name, or why the `type` group of a bus gives none.
+    shapes: BTreeMap<(String, String), Result<PinShape, String>>,
+    /// The dependencies and clock pins of the cells that are not modelled, by cell name.
+    targets: BTreeMap<String, CellTarget>,
+}
+
+/// The width of a pin or bus of a cell and whether its members run from `width - 1` down to 0
+/// (a scalar pin does). A bus that does not is refused where a connection binds it
+/// (`EQV0347`), so a bit `k` of a pin is always bit `k` of its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinShape {
+    /// The number of bits.
+    pub width: u32,
+    /// The members run from `width - 1` down to 0.
+    pub runs_down: bool,
+    /// The pin is a bus (a scalar pin has no bits to bind one by one).
+    pub bus: bool,
+}
+
+/// A module definition of the gold RTL that stands for a library cell, as `synth.elaborate`
+/// states it for the implementation: each module of definition `module` whose parameters are
+/// exactly `parameters`, apart from those named in `ignore`, is not mapped, and its instances
+/// are instances of `cell`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackBoxEntry {
+    /// The name of the module definition.
+    pub module: String,
+    /// Parameter names and values, as the text that slang gives for the value.
+    pub parameters: Vec<(String, String)>,
+    /// The parameters a module may have with any value.
+    pub ignore: Vec<String>,
+    /// The library cell.
+    pub cell: String,
+}
+
+impl BlackBoxEntry {
+    /// Whether a module with the parameters `params` is this entry: every parameter outside
+    /// `ignore` is listed with its value, and the entry lists no parameter the module lacks.
+    #[must_use]
+    pub fn matches(&self, params: &[(String, String)]) -> bool {
+        let kept = params
+            .iter()
+            .filter(|(n, _)| !self.ignore.contains(n))
+            .count();
+        kept == self.parameters.len()
+            && self.parameters.iter().all(|(n, v)| {
+                !self.ignore.contains(n) && params.iter().any(|(pn, pv)| pn == n && pv == v)
+            })
+    }
 }
 
 impl CellLib {
@@ -132,7 +184,52 @@ impl CellLib {
             cells,
             logic: Vec::new(),
             index,
+            black_boxes: Vec::new(),
+            shapes: BTreeMap::new(),
+            targets: BTreeMap::new(),
         }
+    }
+
+    /// Adds the dependencies and clock pins of the cells that are not modelled.
+    #[must_use]
+    pub fn with_targets(mut self, targets: impl IntoIterator<Item = CellTarget>) -> CellLib {
+        for t in targets {
+            self.targets.insert(t.name.to_string(), t);
+        }
+        self
+    }
+
+    /// The cell target of `name`: with its dependencies and clock pins when the library has
+    /// them, else a cell without them.
+    #[must_use]
+    pub fn target(&self, name: &str) -> CellTarget {
+        self.targets
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| CellTarget::new(name))
+    }
+
+    /// The width and bit order of the pin or bus `pin` of the cell `cell`, when the library came
+    /// from a Liberty file and has the pin: `Err` with the reason when the `type` group of the
+    /// bus does not number its members (`EQV0349` where a connection binds it).
+    #[must_use]
+    pub fn pin_shape(&self, cell: &str, pin: &str) -> Option<Result<PinShape, &str>> {
+        self.shapes
+            .get(&(cell.to_owned(), pin.to_owned()))
+            .map(|s| s.as_ref().copied().map_err(String::as_str))
+    }
+
+    /// Adds the modules of the gold RTL that stand for cells of this library.
+    #[must_use]
+    pub fn with_black_boxes(mut self, entries: Vec<BlackBoxEntry>) -> CellLib {
+        self.black_boxes = entries;
+        self
+    }
+
+    /// The modules of the gold RTL that stand for cells of this library.
+    #[must_use]
+    pub fn black_boxes(&self) -> &[BlackBoxEntry] {
+        &self.black_boxes
     }
 
     /// What the cell named `name` computes, when the library came from a Liberty file and has
@@ -284,6 +381,20 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
         };
         if !out.index.contains_key(&cell.name) {
             out.index.insert(cell.name.clone(), out.cells.len());
+            for p in &pins {
+                // A bus whose members the type does not number is refused where it is bound.
+                let shape = if cell.buses.iter().any(|b| b.attrs.name == p.name) {
+                    bus_shape(lib, cell, &p.name)
+                } else {
+                    Ok(PinShape {
+                        width: 1,
+                        runs_down: true,
+                        bus: false,
+                    })
+                };
+                out.shapes
+                    .insert((cell.name.clone(), p.name.clone()), shape);
+            }
         }
         out.logic.push(logic_of(cell, &pins));
         out.cells.push(CellInfo {
@@ -293,6 +404,85 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
         });
     }
     if errs.is_empty() { Ok(out) } else { Err(errs) }
+}
+
+/// The shape of the bus `name` of `cell` from its `type` group (the cell's, else the library's):
+/// `bit_from` is the most significant bit and `bit_to` the least (Liberty Reference Manual
+/// R-2020.09, p. 91). Both must be given as whole numbers; a `bit_width` must equal the range they
+/// give and a `downto` must agree with their order. There is no default: `Err` with the reason
+/// otherwise.
+///
+/// # Errors
+/// The reason, as text, when the type does not number the members of the bus.
+pub fn bus_shape(lib: &Library, cell: &Cell, name: &str) -> Result<PinShape, String> {
+    let bus = cell
+        .buses
+        .iter()
+        .find(|b| b.attrs.name == name)
+        .ok_or_else(|| format!("`{name}` is no bus of the cell"))?;
+    let ty = bus
+        .bus_type
+        .as_ref()
+        .ok_or_else(|| "the bus names no `type` group".to_owned())?;
+    let t = cell
+        .types
+        .iter()
+        .chain(&lib.types)
+        .find(|t| t.name == ty.value)
+        .ok_or_else(|| {
+            format!(
+                "the cell and its file define no `type` group `{}`",
+                ty.value
+            )
+        })?;
+    let int = |what: &str, n: Option<f64>| -> Result<i64, String> {
+        match n {
+            None => Err(format!("the type `{}` has no `{what}`", t.name)),
+            Some(v) if v.fract() == 0.0 && (0.0..4_294_967_296.0).contains(&v) =>
+            {
+                #[allow(clippy::cast_possible_truncation, reason = "range checked")]
+                Ok(v as i64)
+            }
+            Some(v) => Err(format!(
+                "`{what}` of the type `{}` is {v}, not a whole number from 0 below 2^32",
+                t.name
+            )),
+        }
+    };
+    let from = int("bit_from", t.bit_from.as_ref().map(|n| n.value))?;
+    let to = int("bit_to", t.bit_to.as_ref().map(|n| n.value))?;
+    let width = (from - to).abs() + 1;
+    // Exact: the width is at most 2^32, well inside the 52 bits of an `f64`.
+    #[allow(clippy::cast_precision_loss, reason = "at most 2^32")]
+    let width_f = width as f64;
+    if let Some(w) = &t.bit_width
+        && (w.value - width_f).abs() > 0.0
+    {
+        return Err(format!(
+            "`bit_width` of the type `{}` is {}, but `bit_from` {from} and `bit_to` {to} give {width}",
+            t.name, w.value
+        ));
+    }
+    match t.downto {
+        Some(true) if from < to => {
+            return Err(format!(
+                "the type `{}` has `downto : true`, but `bit_from` {from} is below `bit_to` {to}",
+                t.name
+            ));
+        }
+        Some(false) if from > to => {
+            return Err(format!(
+                "the type `{}` has `downto : false`, but `bit_from` {from} is above `bit_to` {to}",
+                t.name
+            ));
+        }
+        _ => {}
+    }
+    Ok(PinShape {
+        width: u32::try_from(width).map_err(|_| "the bus is too wide".to_owned())?,
+        runs_down: to == 0,
+        bus: true,
+    })
 }
 
 /// Parses an expression, with the reason as text when it does not parse.
@@ -306,8 +496,9 @@ fn opt_expr(what: &str, text: Option<&sc_io::Spanned<String>>) -> Result<Option<
 }
 
 /// The `function`, `three_state` and `ff` or `latch` data of a cell. A function that does not
-/// parse, a bus or a state table gives a `problem` instead, so that one odd cell of a library
-/// does not keep the library from being read.
+/// parse, a bus with a function or a state table gives a `problem` instead, so that one odd cell
+/// of a library does not keep the library from being read. A bus without a function (a memory
+/// view) is a pin of a black box.
 fn logic_of(cell: &Cell, pins: &[PinRow<'_>]) -> CellLogic {
     let mut out = CellLogic::default();
     if let Err(why) = fill_logic(cell, pins, &mut out) {
@@ -317,8 +508,18 @@ fn logic_of(cell: &Cell, pins: &[PinRow<'_>]) -> CellLogic {
 }
 
 fn fill_logic(cell: &Cell, pins: &[PinRow<'_>], out: &mut CellLogic) -> Result<(), String> {
-    if !cell.buses.is_empty() {
-        return Err("the cell has a bus or bundle group, which the checker does not blast".into());
+    let has_function = |p: &Pin| p.function.is_some() || p.three_state.is_some();
+    let functional = cell.seq.is_some()
+        || cell.pins.iter().any(has_function)
+        || cell
+            .buses
+            .iter()
+            .any(|b| has_function(&b.attrs) || b.pins.iter().any(has_function));
+    if functional && !cell.buses.is_empty() {
+        return Err(
+            "the cell has a function and a bus or bundle group, which the checker does not blast"
+                .into(),
+        );
     }
     if cell.has_statetable {
         return Err("the cell has a statetable group, which the checker does not blast".into());

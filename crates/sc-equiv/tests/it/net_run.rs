@@ -4,6 +4,7 @@
 
 use crate::common;
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use common::{netlist_job, no_runner, partial_runner, runner};
@@ -11,7 +12,9 @@ use sc_equiv::aig::read_trace;
 use sc_equiv::codes::{EQV0005, EQV0007, EQV0008};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{NetlistJob, Report, run_netlist, run_netlist_corrupting_traces};
+use sc_equiv::run::{
+    BlackBoxEntry, NetlistJob, Report, run_netlist, run_netlist_corrupting_traces,
+};
 use sc_equiv::testing::CountingMeter;
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
@@ -851,6 +854,408 @@ fn a_partial_proof_without_the_cell_inputs_proves_no_bit() {
     assert_eq!(rn.calls().len(), 0, "no partial certificate is asked for");
 }
 
+/// Memory views: cells without a function, with buses as the generated views have them.
+const MEM_LIB: &str = "library (mem) {
+  type (byte) { base_type : array; data_type : bit; bit_width : 8; bit_from : 7; bit_to : 0; }
+  type (nibble) { base_type : array; data_type : bit; bit_width : 4; bit_from : 3; bit_to : 0; }
+  cell (MEM8) {
+    pin (clk) { direction : input; clock : true; }
+    pin (en) { direction : input; }
+    bus (d) { bus_type : byte; direction : input; }
+    bus (q) { bus_type : byte; direction : output;
+      pin (q[7:0]) { timing () { related_pin : \"clk\"; timing_type : rising_edge; } } }
+  }
+  cell (MEM4) {
+    pin (clk) { direction : input; clock : true; }
+    pin (en) { direction : input; }
+    bus (d) { bus_type : nibble; direction : input; }
+    bus (q) { bus_type : nibble; direction : output;
+      pin (q[3:0]) { timing () { related_pin : \"clk\"; timing_type : rising_edge; } } }
+  }
+}
+";
+
+/// The netlist of `net_bbmem`, the memories as `synth.elaborate` writes them.
+const BBMEM: &str = "module net_bbmem (clk_i, en_i, d_i, q_o, w_o);
+  input clk_i, en_i;
+  input [7:0] d_i;
+  output [7:0] q_o;
+  output [3:0] w_o;
+  MEM8 wide (.clk(clk_i), .en(en_i), .d(d_i), .q(q_o));
+  MEM4 narrow (.clk(clk_i), .en(en_i), .d(d_i[3:0]), .q(w_o));
+endmodule
+";
+
+/// The job of `net_bbmem` with the entries of the memories.
+fn bbmem_job(d: &Path, text: &str) -> NetlistJob {
+    let lib = d.join("mem.lib");
+    std::fs::write(&lib, MEM_LIB).unwrap();
+    let mut j = netlist_job(d, "net_bbmem", text);
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.liberty.push(lib);
+    let entry = |n: &str, cell: &str| BlackBoxEntry {
+        module: "net_bbmem_ram".to_owned(),
+        parameters: vec![("N".to_owned(), n.to_owned())],
+        ignore: vec!["Sim".to_owned()],
+        cell: cell.to_owned(),
+    };
+    j.black_boxes = vec![entry("32'd8", "MEM8"), entry("32'd4", "MEM4")];
+    j
+}
+
+#[test]
+fn a_black_box_is_proved_cell_by_cell() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(&bbmem_job(d.path(), BBMEM), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    // The bits of the outputs and every input bit of each cell are properties; the clock pins
+    // are not.
+    let bits: Vec<&str> = r.verdict.bits().iter().map(|b| b.bit.as_str()).collect();
+    for want in [
+        "q_o[7]",
+        "w_o[0]",
+        "inst:wide.d[7]",
+        "inst:wide.en",
+        "inst:narrow.d[0]",
+    ] {
+        assert!(bits.contains(&want), "{want} in {bits:?}");
+    }
+    assert!(!bits.iter().any(|b| b.contains(".clk")), "{bits:?}");
+}
+
+/// The netlist that `io.write_verilog` writes for the memories: every bit of a bus pin bound on
+/// its own, under its escaped name.
+fn bbmem_by_bits(swap: bool) -> String {
+    let mut text = String::from(
+        "module net_bbmem (clk_i, en_i, d_i, q_o, w_o);
+  input clk_i, en_i;
+  input [7:0] d_i;
+  output [7:0] q_o;
+  output [3:0] w_o;
+  MEM8 wide (.clk(clk_i), .en(en_i),",
+    );
+    for k in 0..8 {
+        let src = if swap && k < 2 { 1 - k } else { k };
+        let _ = write!(text, " .\\d[{k}] (d_i[{src}]), .\\q[{k}] (q_o[{k}]),");
+    }
+    text.pop();
+    text += ");\n  MEM4 narrow (.clk(clk_i), .en(en_i), .d(d_i[3:0]), .q(w_o));\nendmodule\n";
+    text
+}
+
+#[test]
+fn bits_of_a_bus_pin_bound_one_by_one_are_the_bus() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(&bbmem_job(d.path(), &bbmem_by_bits(false)), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    // Bit 1 of the pin is bit 1 of the bus: two bits swapped are a difference.
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(
+        &bbmem_job(d.path(), &bbmem_by_bits(true)),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    let diff: Vec<&str> = r
+        .verdict
+        .bits()
+        .iter()
+        .filter(|b| b.status == BitStatus::Different)
+        .map(|b| b.bit.as_str())
+        .collect();
+    assert_eq!(diff, ["inst:wide.d[0]", "inst:wide.d[1]"]);
+}
+
+/// The first diagnostic of `code` of a refused run of the memories, for the netlist `text`.
+fn bbmem_refusal(text: &str, code: &str) -> String {
+    bbmem_refusal_job(&|d: &Path| bbmem_job(d, text), code)
+}
+
+/// [`bbmem_refusal`] for the job that `job` builds in a fresh directory.
+fn bbmem_refusal_job(job: &dyn Fn(&Path) -> NetlistJob, code: &str) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&job(d.path()), &no_runner(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Refused,
+        "{:?}",
+        r.diagnostics
+    );
+    r.diagnostics
+        .iter()
+        .find(|d| d.code().as_str() == code)
+        .unwrap_or_else(|| panic!("{code} in {:?}", r.diagnostics))
+        .message
+        .clone()
+}
+
+/// The bits that the run of the memories on `text` finds different.
+fn bbmem_differences(text: &str) -> Vec<String> {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&bbmem_job(d.path(), text), &no_runner(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    r.verdict
+        .bits()
+        .iter()
+        .filter(|b| b.status == BitStatus::Different)
+        .map(|b| b.bit.clone())
+        .collect()
+}
+
+#[test]
+fn an_input_bit_left_out_of_a_bus_pin_is_undriven() {
+    // `io.write_verilog` leaves an unconnected bit out; the bus keeps its width.
+    let text = bbmem_by_bits(false).replace(" .\\d[3] (d_i[3]),", "");
+    assert_eq!(bbmem_differences(&text), ["inst:wide.d[3]"]);
+}
+
+#[test]
+fn an_output_bit_left_out_of_a_bus_pin_drives_nothing() {
+    let text = bbmem_by_bits(false).replace(" .\\q[5] (q_o[5]),", "");
+    // The bit and its known-value companion.
+    assert_eq!(bbmem_differences(&text), ["q_o[5].en", "q_o[5]"]);
+}
+
+#[test]
+fn a_bus_bit_past_the_bus_is_eqv0414() {
+    let text =
+        bbmem_by_bits(false).replace(" .\\d[3] (d_i[3]),", " .\\d[3] (d_i[3]), .\\d[8] (en_i),");
+    let msg = bbmem_refusal(&text, "EQV0414");
+    assert!(
+        msg.contains(
+            "instance `wide` of `MEM8`, pin `d`: the bit 8 is bound, but the bus has 8 bits"
+        ),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_bus_bit_bound_twice_is_eqv0409() {
+    let text =
+        bbmem_by_bits(false).replace(" .\\d[3] (d_i[3]),", " .\\d[3] (d_i[3]), .\\d[3] (d_i[2]),");
+    let msg = bbmem_refusal(&text, "EQV0409");
+    assert!(msg.contains("pin `d`: the bit 3 is bound twice"), "{msg}");
+}
+
+#[test]
+fn a_bus_pin_bound_whole_and_by_bits_is_eqv0409() {
+    let text = BBMEM.replace(".d(d_i), .q(q_o)", ".d(d_i), .\\d[0] (en_i), .q(q_o)");
+    let msg = bbmem_refusal(&text, "EQV0409");
+    assert!(
+        msg.contains("pin `d`: the pin is bound whole and by bits"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_bus_pin_of_another_width_is_eqv0413() {
+    let msg = bbmem_refusal(
+        &BBMEM.replace(".d(d_i), .q(q_o)", ".d(d_i[6:0]), .q(q_o)"),
+        "EQV0413",
+    );
+    assert!(
+        msg.contains("instance `wide` of `MEM8`, pin `d`: the pin has 8 bits and the connection 7"),
+        "{msg}"
+    );
+    let msg = bbmem_refusal(
+        &BBMEM.replace(".d(d_i), .q(q_o)", ".d(d_i), .q(q_o[6:0])"),
+        "EQV0413",
+    );
+    assert!(
+        msg.contains("pin `q`: the pin has 8 bits and the connection 7"),
+        "{msg}"
+    );
+    // A scalar pin has one bit.
+    let msg = bbmem_refusal(
+        &BBMEM.replace(
+            "wide (.clk(clk_i), .en(en_i)",
+            "wide (.clk(clk_i), .en(d_i[1:0])",
+        ),
+        "EQV0413",
+    );
+    assert!(
+        msg.contains("pin `en`: the pin has 1 bits and the connection 2"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_bus_that_runs_up_is_eqv0347() {
+    let job = |d: &Path| {
+        let j = bbmem_job(d, BBMEM);
+        let up = MEM_LIB.replace("bit_from : 7; bit_to : 0;", "bit_from : 0; bit_to : 7;");
+        std::fs::write(&j.liberty[j.liberty.len() - 1], up).unwrap();
+        j
+    };
+    let msg = bbmem_refusal_job(&job, "EQV0347");
+    assert!(
+        msg.contains("the bus of the cell does not run down to bit 0"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn an_open_clock_pin_is_eqv0345() {
+    let text = BBMEM.replace("wide (.clk(clk_i), .en(en_i)", "wide (.en(en_i)");
+    let msg = bbmem_refusal(&text, "EQV0345");
+    assert!(
+        msg.contains("the clock pin `clk` of library cell instance `wide` is not bound"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_clock_pin_without_a_clock_is_eqv0346() {
+    let job = |d: &Path| {
+        let mut j = bbmem_job(d, BBMEM);
+        j.clock = ClockSpec::None;
+        j
+    };
+    let msg = bbmem_refusal_job(&job, "EQV0346");
+    assert!(msg.contains("`clk`"), "{msg}");
+}
+
+#[test]
+fn the_gold_connection_of_another_width_is_eqv0196() {
+    // The memory of 4 bits made the cell of 8 bits.
+    let job = |d: &Path| {
+        let mut j = bbmem_job(d, BBMEM);
+        j.black_boxes[1].cell = "MEM8".to_owned();
+        j
+    };
+    let msg = bbmem_refusal_job(&job, "EQV0196");
+    assert!(
+        msg.contains(
+            "instance `narrow` of `MEM8`, pin `d`: the pin has 8 bits and the connection 4"
+        ),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_black_box_with_another_input_is_a_difference() {
+    let d = tempfile::tempdir().unwrap();
+    let text = BBMEM.replace(".d(d_i[3:0]), .q(w_o)", ".d(d_i[7:4]), .q(w_o)");
+    let r = run_netlist(&bbmem_job(d.path(), &text), &no_runner(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    let status = |bit: &str| {
+        r.verdict
+            .bits()
+            .iter()
+            .find(|b| b.bit == bit)
+            .unwrap_or_else(|| panic!("{bit}"))
+            .status
+    };
+    assert_eq!(status("inst:narrow.d[0]"), BitStatus::Different);
+    assert_ne!(status("inst:wide.d[0]"), BitStatus::Different);
+}
+
+/// The error of a netlist whose first memory cell has its clock pin on another net.
+fn clock_pin_refusal(wide_clock: &str, extra: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let text = BBMEM
+        .replace("wide (.clk(clk_i)", &format!("wide (.clk({wide_clock})"))
+        .replace("  MEM8 wide", &format!("{extra}  MEM8 wide"));
+    let r = run_netlist(&bbmem_job(d.path(), &text), &no_runner(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Refused,
+        "{:?}",
+        r.diagnostics
+    );
+    let d = r
+        .diagnostics
+        .iter()
+        .find(|d| {
+            matches!(
+                d.code().as_str(),
+                "EQV0316" | "EQV0317" | "EQV0344" | "EQV0348"
+            )
+        })
+        .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+    (d.code().as_str().to_owned(), d.message.clone())
+}
+
+#[test]
+fn a_clock_pin_on_a_gated_clock_is_eqv0348() {
+    let (code, msg) = clock_pin_refusal(
+        "gclk",
+        "  wire gclk;\n  sky130_fd_sc_hd__dlclkp_1 g0 (.CLK(clk_i), .GATE(en_i), .GCLK(gclk));\n",
+    );
+    assert_eq!(code, "EQV0348");
+    assert!(
+        msg.contains("the clock pin `clk` of library cell instance `wide` is on a gated clock"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_clock_pin_off_the_clock_is_eqv0344() {
+    let (code, msg) = clock_pin_refusal("en_i", "");
+    assert_eq!(code, "EQV0344");
+    assert!(
+        msg.contains(
+            "clock pin `clk` of library cell instance `wide` is not on the clock of the run"
+        ),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_black_box_without_its_entries_has_no_partner_in_gold() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = bbmem_job(d.path(), BBMEM);
+    j.black_boxes.clear();
+    let r = run_netlist(&j, &no_runner(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Refused,
+        "{:?}",
+        r.diagnostics
+    );
+    let d = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code().as_str() == "EQV0325")
+        .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+    assert!(
+        d.message
+            .contains("impl, gold has no instance of that name"),
+        "{}",
+        d.message
+    );
+}
+
 fn count_of(r: &Report, name: &str) -> u64 {
     r.stats
         .counts
@@ -942,4 +1347,114 @@ fn a_false_enum_fact_is_dropped() {
     assert!(dropped_clause, "{table}");
     let kept = rows.iter().filter(|row| row[2] == "kept").count() as u64;
     assert_eq!(kept, count_of(&r, "lemmas-paired"), "{table}");
+}
+
+/// The netlist of `net_bbloop`: `mem` reads its own output, `arr` is the instance array.
+const BBLOOP: &str = "module net_bbloop (clk_i, d_i, q_o, r_o);
+  input clk_i;
+  input [7:0] d_i;
+  output [3:0] q_o;
+  output [7:0] r_o;
+  MEM4 mem (.clk(clk_i), .d(q_o), .q(q_o));
+  MEM4 \\arr[1]  (.clk(clk_i), .d(d_i[7:4]), .q(r_o[7:4]));
+  MEM4 \\arr[0]  (.clk(clk_i), .d(d_i[3:0]), .q(r_o[3:0]));
+endmodule
+";
+
+/// The run of `net_bbloop` with `lib` as the Liberty file of the memories.
+fn bbloop_run(lib: &str) -> Report {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("mem.lib");
+    std::fs::write(&path, lib).unwrap();
+    let mut j = netlist_job(d.path(), "net_bbloop", BBLOOP);
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.liberty.push(path);
+    j.black_boxes = vec![BlackBoxEntry {
+        module: "net_bbloop_ram".to_owned(),
+        parameters: vec![("N".to_owned(), "32'd4".to_owned())],
+        ignore: Vec::new(),
+        cell: "MEM4".to_owned(),
+    }];
+    let rn = runner(d.path(), "accept");
+    run_netlist(&j, &rn, &meter())
+}
+
+#[test]
+fn a_loop_through_a_registered_memory_output_is_no_loop() {
+    let r = bbloop_run(MEM_LIB);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    // The elements of the instance array are cells of their own on both sides.
+    let bits: Vec<&str> = r.verdict.bits().iter().map(|b| b.bit.as_str()).collect();
+    assert!(
+        bits.iter().any(|b| b.starts_with("inst:arr[1].d")),
+        "{bits:?}"
+    );
+}
+
+#[test]
+fn a_loop_through_a_memory_bit_without_an_edge_is_eqv0303() {
+    // `q[0]` has no timing group: it may follow `d` in the same step.
+    let lib = MEM_LIB.replace(
+        "pin (q[3:0]) { timing () { related_pin : \"clk\"; timing_type : rising_edge; } } }",
+        "pin (q[3:1]) { timing () { related_pin : \"clk\"; timing_type : rising_edge; } }\n      pin (q[0]) { } }",
+    );
+    assert_ne!(lib, MEM_LIB);
+    let r = bbloop_run(&lib);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Refused,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(
+        r.diagnostics.iter().any(|d| d.code().as_str() == "EQV0303"),
+        "{:?}",
+        r.diagnostics
+    );
+}
+
+#[test]
+fn one_type_name_in_two_files_keeps_the_width_of_each_file() {
+    // Each memory in its own file, both buses of a type named `w`: 8 bits in one, 4 in the other.
+    let one = |cell: &str, n: u32| {
+        format!(
+            "library ({cell}) {{
+  type (w) {{ base_type : array; data_type : bit; bit_width : {n}; bit_from : {}; bit_to : 0; }}
+  cell ({cell}) {{
+    pin (clk) {{ direction : input; clock : true; }}
+    pin (en) {{ direction : input; }}
+    bus (d) {{ bus_type : w; direction : input; }}
+    bus (q) {{ bus_type : w; direction : output;
+      pin (q[{}:0]) {{ timing () {{ related_pin : \"clk\"; timing_type : rising_edge; }} }} }}
+  }}
+}}
+",
+            n - 1,
+            n - 1
+        )
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut j = bbmem_job(d.path(), BBMEM);
+    j.liberty.pop();
+    for (cell, n) in [("MEM8", 8), ("MEM4", 4)] {
+        let path = d.path().join(format!("{cell}.lib"));
+        std::fs::write(&path, one(cell, n)).unwrap();
+        j.liberty.push(path);
+    }
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(&j, &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
 }

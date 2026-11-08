@@ -1426,3 +1426,103 @@ fn manifest_dir() -> &'static str {
         })
     })
 }
+
+// ---- buses of cells without a function (memory views) ----------------------------------------
+
+/// A memory view whose bus `d` has the type group `ty` (the body of `type (t) { .. }`).
+fn mem_lib(ty: &str) -> String {
+    format!(
+        "library (mem) {{
+  type (t) {{ base_type : array; data_type : bit; {ty} }}
+  cell (MEM) {{
+    pin (clk) {{ direction : input; clock : true; }}
+    pin (en) {{ direction : input; }}
+    bus (d) {{ bus_type : t; direction : input; }}
+  }}
+}}"
+    )
+}
+
+/// The first diagnostic of `code` from mapping `src` with the Liberty text `lib`.
+fn mem_refusal(lib: &str, src: &str, code: &str) -> String {
+    let (liberty, _) = sc_io::liberty::read(lib.as_bytes(), "mem.lib").unwrap();
+    let cells = from_liberty(&liberty).unwrap();
+    let deps = CellDeps::from_liberty(&liberty);
+    let d = map_netlist_with(&parse(src), "top", &cells, &deps, &Rules::exact())
+        .expect_err("a refusal");
+    d.iter()
+        .find(|d| d.code().as_str() == code)
+        .unwrap_or_else(|| panic!("{code} not in {d:?}"))
+        .message
+        .clone()
+}
+
+const MEM_BY_BITS: &str = "module top (clk, a, b);
+  input clk, a, b;
+  MEM m (.clk(clk), .en(a), .\\d[0] (a), .\\d[1] (b));
+endmodule
+";
+
+#[test]
+fn a_bus_of_a_huge_width_bound_by_bits_is_refused_without_allocating() {
+    // Two bits bound of a bus of 2e9: the width is refused before anything is sized by it.
+    let lib = mem_lib("bit_width : 2000000000; bit_from : 1999999999; bit_to : 0;");
+    let msg = mem_refusal(&lib, MEM_BY_BITS, "EQV0415");
+    assert!(
+        msg.contains("pin `d`: the bus of the cell has 2000000000 bits, more than 16777216"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_bus_type_that_does_not_number_its_members_is_eqv0349() {
+    for (ty, why) in [
+        (
+            "bit_width : 4; bit_from : 1; bit_to : 0;",
+            "`bit_width` of the type `t` is 4, but `bit_from` 1 and `bit_to` 0 give 2",
+        ),
+        ("bit_width : 1;", "the type `t` has no `bit_from`"),
+        (
+            "bit_width : 2; bit_from : 1;",
+            "the type `t` has no `bit_to`",
+        ),
+        (
+            "bit_from : 1.5; bit_to : 0;",
+            "`bit_from` of the type `t` is 1.5",
+        ),
+        (
+            "bit_from : 0; bit_to : 1; downto : true;",
+            "has `downto : true`, but `bit_from` 0 is below `bit_to` 1",
+        ),
+        (
+            "bit_from : 1; bit_to : 0; downto : false;",
+            "has `downto : false`, but `bit_from` 1 is above `bit_to` 0",
+        ),
+    ] {
+        let msg = mem_refusal(&mem_lib(ty), MEM_BY_BITS, "EQV0349");
+        assert!(msg.contains(why), "{ty}: {msg}");
+        // Bound whole, the same refusal.
+        let whole = "module top (clk, a, b);
+  input clk, a, b;
+  MEM m (.clk(clk), .en(a), .d({a, b}));
+endmodule
+";
+        let msg = mem_refusal(&mem_lib(ty), whole, "EQV0349");
+        assert!(msg.contains(why), "{ty}: {msg}");
+    }
+}
+
+#[test]
+fn a_scalar_pin_bound_as_a_bit_is_eqv0409() {
+    let lib = mem_lib("bit_width : 2; bit_from : 1; bit_to : 0;");
+    let src = "module top (clk, a, b);
+  input clk, a, b;
+  MEM m (.clk(clk), .\\en[0] (a), .d({a, b}));
+endmodule
+";
+    let msg = mem_refusal(&lib, src, "EQV0409");
+    assert!(
+        msg.contains("pin `en`: the pin is no bus of the cell, so it has no bits to bind"),
+        "{msg}"
+    );
+}

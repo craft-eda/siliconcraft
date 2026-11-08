@@ -31,7 +31,12 @@
 //!   reads an undriven net or drives a signal that nothing reads. A cell that cannot be built
 //!   (`EQV0336` to `EQV0338` and `EQV0343`) stops the run, reported once for the cell. A cell without a
 //!   function is an `InstTarget::Cell` black box with the pin directions of the Liberty
-//!   library; pins the netlist leaves unconnected are not bound. An integrated clock gate
+//!   library; pins the netlist leaves unconnected are not bound. A connection of such a cell
+//!   has the width of its pin or bus in the library (`EQV0413`), a bus runs down to bit 0
+//!   (`EQV0347`) and its type numbers its members (`EQV0349`). A bus, and only a bus, may be
+//!   bound bit by bit (`.\d[3] (x)`): each bit once (`EQV0409`, also for a scalar pin) and
+//!   below its width (`EQV0414`), at most `MAX_BITS` wide (`EQV0415`); a bit left out is an
+//!   open pin. An integrated clock gate
 //!   cell becomes a `ClockGate`, and a cell instance of the other pins only when one of them is
 //!   neither the enable nor the test enable ([`CellLib::split_gate`], `GateSplit::keeps_instance`).
 //!
@@ -47,7 +52,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::cells::{CellLib, PinShape};
+use sc_equiv_model::codes::{EQV0347, EQV0349};
 use sc_equiv_model::ir::{
     Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId,
     NamePiece, Node, Op, Port, Selector, Sig, SigId,
@@ -60,7 +66,7 @@ use sc_io::verilog::model::{
 
 use crate::codes::{
     EQV0401, EQV0402, EQV0403, EQV0404, EQV0405, EQV0406, EQV0407, EQV0408, EQV0409, EQV0410,
-    EQV0411, EQV0412,
+    EQV0411, EQV0412, EQV0413, EQV0414, EQV0415,
 };
 use crate::deps::CellDeps;
 
@@ -344,6 +350,13 @@ impl<'a> Cache<'a> {
         };
         Some(CellEntry { dirs, gate, target })
     }
+}
+
+/// The bus name and the bit of a pin name `base[k]`.
+fn bus_bit(name: &str) -> Option<(&str, u32)> {
+    let open = name.rfind('[')?;
+    let k = name.get(open + 1..)?.strip_suffix(']')?.parse().ok()?;
+    Some((&name[..open], k))
 }
 
 /// The declared name of a port or net: the name as one identifier and the bounds.
@@ -931,6 +944,11 @@ impl<'a> Cx<'_, 'a, '_> {
         if !self.flatten(e, &mut parts, what) {
             return None;
         }
+        self.drive_parts(&parts, width, what)
+    }
+
+    /// [`Self::drive`] for the flattened bits `parts`, the most significant first.
+    fn drive_parts(&mut self, parts: &[P], width: Option<u32>, what: &str) -> Option<SigId> {
         let w = u32::try_from(parts.len()).unwrap_or(u32::MAX);
         if parts.iter().any(|p| matches!(p, P::Const(_))) {
             self.err(
@@ -969,7 +987,7 @@ impl<'a> Cx<'_, 'a, '_> {
         // A pin of one bit that drives one net bit carries the declared name of that bit: the
         // net has no signal of its own (its bit is an alias of the pin), and the name is what
         // pairs a flop with the register of the other design.
-        let name = match parts.as_slice() {
+        let name = match parts {
             [P::Net(n, off)] => {
                 let net = &self.local.nets[*n];
                 let idx = i32::try_from(net.index(*off)).unwrap_or(0);
@@ -1119,6 +1137,160 @@ impl<'a> Cx<'_, 'a, '_> {
         });
     }
 
+    /// The width of the bus pin bound bit by bit (`v`, sorted, each bit once) from its `shape`
+    /// in the library: a bus (`EQV0409` for a scalar pin or a pin the library gives no shape)
+    /// whose type numbers its members (`EQV0349`), down to bit 0 (`EQV0347`), not wider than
+    /// the mapping accepts (`EQV0415`), each bit below its width (`EQV0414`).
+    fn bus_width<T>(
+        &mut self,
+        pwhat: &str,
+        shape: Option<Result<PinShape, &str>>,
+        v: &[(u32, T)],
+    ) -> Option<u32> {
+        let shape = match shape {
+            Some(Ok(s)) if s.bus => s,
+            Some(Ok(_)) | None => {
+                self.err(
+                    EQV0409,
+                    format!("{pwhat}: the pin is no bus of the cell, so it has no bits to bind"),
+                );
+                return None;
+            }
+            Some(Err(why)) => {
+                self.err(EQV0349, format!("{pwhat}: {why}"));
+                return None;
+            }
+        };
+        if !shape.runs_down {
+            self.err(
+                EQV0347,
+                format!("{pwhat}: the bus of the cell does not run down to bit 0"),
+            );
+            return None;
+        }
+        if u64::from(shape.width) > MAX_BITS {
+            self.err(
+                EQV0415,
+                format!(
+                    "{pwhat}: the bus of the cell has {} bits, more than {MAX_BITS}",
+                    shape.width
+                ),
+            );
+            return None;
+        }
+        if let Some((k, _)) = v.iter().find(|(k, _)| *k >= shape.width) {
+            self.err(
+                EQV0414,
+                format!(
+                    "{pwhat}: the bit {k} is bound, but the bus has {} bits",
+                    shape.width
+                ),
+            );
+            return None;
+        }
+        Some(shape.width)
+    }
+
+    /// The connection of the bus pin `base` of direction `dir` bound bit by bit (`v`: bit and
+    /// expression), as one value. With the `shape` of the bus from the library each bit is
+    /// below its width and bound once; a bit the instance leaves out is undriven on an input
+    /// and drives nothing on an output, as a whole bus pin left open would. Without a shape the
+    /// bits are `0` up to the highest, each once.
+    fn bus_bits(
+        &mut self,
+        base: &str,
+        dir: Dir,
+        shape: Option<Result<PinShape, &str>>,
+        mut v: Vec<(u32, &'a Expr)>,
+        what: &str,
+    ) -> Option<Conn> {
+        let pwhat = format!("{what}, pin `{base}`");
+        v.sort_by_key(|(k, _)| *k);
+        if let Some(pair) = v.windows(2).find(|p| p[0].0 == p[1].0) {
+            self.err(
+                EQV0409,
+                format!("{pwhat}: the bit {} is bound twice", pair[0].0),
+            );
+            return None;
+        }
+        let width = self.bus_width(&pwhat, shape, &v)?;
+        // One net bit or constant per bound bit.
+        let mut bit: Vec<(u32, P)> = Vec::with_capacity(v.len());
+        for (k, e) in &v {
+            let mut one = Vec::new();
+            if !self.flatten(e, &mut one, &pwhat) {
+                return None;
+            }
+            if one.len() != 1 {
+                self.err(
+                    EQV0413,
+                    format!("{pwhat}: bit {k} is connected to {} bits", one.len()),
+                );
+                return None;
+            }
+            bit.push((*k, one[0]));
+        }
+        let sig = match dir {
+            Dir::In => {
+                // The most significant bit first; a run of bits left out is one undriven piece,
+                // so the cost follows the bits bound, not the width of the bus.
+                let mut pieces = Vec::new();
+                let mut run: Vec<Q> = Vec::new();
+                let mut next = width;
+                for (k, p) in bit.iter().rev() {
+                    if *k + 1 < next {
+                        pieces.extend(Self::pieces(&run));
+                        run.clear();
+                        pieces.push(Piece::Undriven(next - 1 - k));
+                    }
+                    run.push(match *p {
+                        P::Net(n, o) => Q::Sig(self.net_sig(n), o),
+                        P::Const(b) => Q::Const(b),
+                    });
+                    next = *k;
+                }
+                pieces.extend(Self::pieces(&run));
+                if next > 0 {
+                    pieces.push(Piece::Undriven(next));
+                }
+                self.emit(&pieces, None)
+            }
+            Dir::Out => {
+                if bit.iter().any(|(_, p)| matches!(p, P::Const(_))) {
+                    self.err(
+                        EQV0411,
+                        format!("{pwhat}: an output pin is connected to a constant"),
+                    );
+                    return None;
+                }
+                let pin = self.new_sig(width, None);
+                let mut ok = true;
+                for (k, p) in &bit {
+                    let P::Net(n, off) = *p else { continue };
+                    if matches!(self.state(n, off), BitState::Free) {
+                        self.set_state(n, off, BitState::Src(pin, *k));
+                    } else {
+                        self.two_drivers(n, off, &pwhat);
+                        ok = false;
+                    }
+                }
+                if !ok {
+                    return None;
+                }
+                pin
+            }
+        };
+        Some(Conn {
+            port: base.to_owned(),
+            dir,
+            sig,
+        })
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the pins, the bus pins bound bit by bit and the gate split of one instance"
+    )]
     fn cell_inst(&mut self, inst: &'a Instance, what: &str) {
         let master = inst.master.text(self.src);
         let w = self.w;
@@ -1138,9 +1310,21 @@ impl<'a> Cx<'_, 'a, '_> {
         };
         let mut conns: Vec<Conn> = Vec::with_capacity(list.len());
         let mut seen: HashSet<&str> = HashSet::with_capacity(list.len());
+        // Bits of a bus pin bound one by one (`.\d[3] (x)`), by bus in the order first seen.
+        let mut bits: Vec<(&str, Vec<(u32, &'a Expr)>)> = Vec::new();
         for (pin, e) in list {
             let pname = pin.text(self.src);
             let Some(e) = e else { continue };
+            if !entry.dirs.contains_key(pname)
+                && let Some((base, k)) = bus_bit(pname)
+                && entry.dirs.contains_key(base)
+            {
+                match bits.iter_mut().find(|(b, _)| *b == base) {
+                    Some((_, v)) => v.push((k, e)),
+                    None => bits.push((base, vec![(k, e)])),
+                }
+                continue;
+            }
             let Some(&dir) = entry.dirs.get(pname) else {
                 self.err(
                     EQV0409,
@@ -1153,16 +1337,62 @@ impl<'a> Cx<'_, 'a, '_> {
                 continue;
             }
             let pwhat = format!("{what}, pin `{pname}`");
-            let sig = match dir {
-                Dir::In => self.read(e, &pwhat).map(|(s, _)| s),
-                Dir::Out => self.drive(e, None, &pwhat),
+            // A cell that is not modelled has no module whose ports state the widths.
+            let shape = match entry.target {
+                InstTarget::Cell(_) => match w.cells.pin_shape(master, pname) {
+                    Some(Err(why)) => {
+                        self.err(EQV0349, format!("{pwhat}: {why}"));
+                        continue;
+                    }
+                    Some(Ok(s)) => Some(s),
+                    None => None,
+                },
+                InstTarget::Module(_) => None,
             };
-            if let Some(sig) = sig {
+            if shape.is_some_and(|s| !s.runs_down) {
+                self.err(
+                    EQV0347,
+                    format!("{pwhat}: the bus of the cell does not run down to bit 0"),
+                );
+                continue;
+            }
+            let sig = match dir {
+                Dir::In => self.read(e, &pwhat),
+                Dir::Out => self
+                    .drive(e, None, &pwhat)
+                    .map(|s| (s, self.sigs[s.0 as usize].width)),
+            };
+            if let (Some((_, got)), Some(shape)) = (sig, shape)
+                && got != shape.width
+            {
+                self.err(
+                    EQV0413,
+                    format!(
+                        "{pwhat}: the pin has {} bits and the connection {got}",
+                        shape.width
+                    ),
+                );
+                continue;
+            }
+            if let Some((sig, _)) = sig {
                 conns.push(Conn {
                     port: pname.to_owned(),
                     dir,
                     sig,
                 });
+            }
+        }
+        for (base, v) in bits {
+            if !seen.insert(base) {
+                self.err(
+                    EQV0409,
+                    format!("{what}, pin `{base}`: the pin is bound whole and by bits"),
+                );
+                continue;
+            }
+            let shape = w.cells.pin_shape(master, base);
+            if let Some(c) = self.bus_bits(base, entry.dirs[base], shape, v, what) {
+                conns.push(c);
             }
         }
         let name = inst.name.text(self.src).to_owned();

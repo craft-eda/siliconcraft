@@ -11,11 +11,11 @@
 use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::cells::{CellInfo, CellLib, GatePins};
+use sc_equiv_model::cells::{BlackBoxEntry, CellInfo, CellLib, GatePins};
 use sc_equiv_model::ir::{Bit4, Dir, Model, Op};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0115, EQV0116, EQV0148, EQV0149, EQV0150};
+use sc_equiv_rtl::codes::{EQV0115, EQV0116, EQV0148, EQV0149, EQV0150, EQV0195};
 use sc_equiv_rtl::json::read;
 
 type J = serde_json::Value;
@@ -189,4 +189,133 @@ fn pin_connected_twice_is_eqv0149() {
         assert!(d.message.contains(pin), "{}", d.message);
         assert!(d.message.contains("more than once"), "{}", d.message);
     }
+}
+
+fn mem_lib(entries: Vec<BlackBoxEntry>) -> CellLib {
+    let cell = |name: &str| CellInfo {
+        name: name.to_owned(),
+        pins: vec![
+            pin("clk", Dir::In),
+            pin("en", Dir::In),
+            pin("d", Dir::In),
+            pin("q", Dir::Out),
+        ],
+        clock_gate: None,
+    };
+    CellLib::from_cells(vec![cell("MEM8"), cell("MEM4")]).with_black_boxes(entries)
+}
+
+fn mem_entry(n: &str, cell: &str) -> BlackBoxEntry {
+    BlackBoxEntry {
+        module: "net_bbmem_ram".to_owned(),
+        parameters: vec![("N".to_owned(), n.to_owned())],
+        ignore: vec!["Sim".to_owned()],
+        cell: cell.to_owned(),
+    }
+}
+
+/// The entries of `net_bbmem`: the memory of 8 bits is `MEM8`, that of 4 bits `MEM4`.
+fn mem_entries() -> Vec<BlackBoxEntry> {
+    vec![mem_entry("32'd8", "MEM8"), mem_entry("32'd4", "MEM4")]
+}
+
+#[test]
+fn a_black_box_of_the_gold_rtl_is_its_cell() {
+    let m = map("net_bbmem", Some(&mem_lib(mem_entries()))).unwrap_or_else(|d| panic!("{d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{d:?}"));
+    let t = &m.modules[m.top.index()];
+    let cells: Vec<(&str, &str)> = t
+        .insts
+        .iter()
+        .map(|i| match &i.target {
+            sc_equiv_model::ir::InstTarget::Cell(c) => (i.name.as_str(), &*c.name),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(cells, [("wide", "MEM8"), ("narrow", "MEM4")]);
+    // No module of the memory is mapped: the cells are in the top.
+    assert_eq!(m.modules.len(), 1);
+    for inst in &t.insts {
+        let pins: Vec<&str> = inst.conns.iter().map(|c| c.port.as_str()).collect();
+        assert_eq!(pins, ["clk", "en", "d", "q"], "{}", inst.name);
+    }
+    // The input of `narrow` is the low half of `d_i`; the clock is the port itself.
+    let d = t.insts[1].conns[2].sig;
+    let node = t
+        .nodes
+        .iter()
+        .find(|n| n.out == d)
+        .expect("a node makes the slice");
+    assert!(
+        matches!(node.op, Op::Slice { lo: 0, width: 4 }),
+        "{:?}",
+        node.op
+    );
+    assert_eq!(t.insts[0].conns[0].sig, t.insts[1].conns[0].sig);
+}
+
+#[test]
+fn a_black_box_instance_needs_exactly_one_entry() {
+    let d = only(
+        map(
+            "net_bbmem",
+            Some(&mem_lib(vec![mem_entry("32'd4", "MEM4")])),
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(*d.code(), EQV0195);
+    assert!(
+        d.message.contains("instance `wide` of `net_bbmem_ram`"),
+        "{}",
+        d.message
+    );
+    assert!(d.message.contains("N=32'd8"), "{}", d.message);
+    let twice = vec![
+        mem_entry("32'd8", "MEM8"),
+        mem_entry("32'd8", "MEM8"),
+        mem_entry("32'd4", "MEM4"),
+    ];
+    let d = only(map("net_bbmem", Some(&mem_lib(twice))).unwrap_err());
+    assert_eq!(*d.code(), EQV0195);
+    assert!(
+        d.message.contains("2 black-box entries match"),
+        "{}",
+        d.message
+    );
+}
+
+/// The cell target of `MEM8` with its clock pin, as the run reads it from the Liberty file.
+fn mem8_with_clock() -> sc_equiv_model::ir::CellTarget {
+    let mut t = sc_equiv_model::ir::CellTarget::new("MEM8");
+    t.clock_pins = std::sync::Arc::from(vec!["clk".to_owned()]);
+    t
+}
+
+#[test]
+fn a_library_cell_instance_of_the_rtl_has_the_clock_pins_of_the_library() {
+    let lib = mem_lib(Vec::new()).with_targets([mem8_with_clock()]);
+    let m = map("net_bbcell", Some(&lib)).unwrap_or_else(|d| panic!("{d:?}"));
+    let t = &m.modules[m.top.index()];
+    let sc_equiv_model::ir::InstTarget::Cell(c) = &t.insts[0].target else {
+        panic!("{:?}", t.insts[0].target)
+    };
+    assert_eq!(&*c.clock_pins, ["clk".to_owned()]);
+}
+
+#[test]
+fn a_black_box_with_an_inout_port_is_refused() {
+    let entry = BlackBoxEntry {
+        module: "net_bbinout_ram".to_owned(),
+        parameters: vec![("N".to_owned(), "32'd4".to_owned())],
+        ignore: Vec::new(),
+        cell: "MEM4".to_owned(),
+    };
+    let d = only(map("net_bbinout", Some(&mem_lib(vec![entry]))).unwrap_err());
+    assert_eq!(*d.code(), sc_equiv_rtl::codes::EQV0101);
+    assert!(
+        d.message
+            .contains("a port of a black-box module that is neither an input nor an output"),
+        "{}",
+        d.message
+    );
 }

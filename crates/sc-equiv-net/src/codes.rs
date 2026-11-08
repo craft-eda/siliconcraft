@@ -27,6 +27,12 @@ pub const EQV0410: Code = Code::error("EQV0410");
 pub const EQV0411: Code = Code::error("EQV0411");
 /// An instance of a clock gate cell does not bind the pins of the gate.
 pub const EQV0412: Code = Code::error("EQV0412");
+/// A connection of a library cell that is not modelled has another width than its pin or bus.
+pub const EQV0413: Code = Code::error("EQV0413");
+/// A bit bound one by one is outside the bus of a library cell that is not modelled.
+pub const EQV0414: Code = Code::error("EQV0414");
+/// A bus of a library cell bound bit by bit is wider than the mapping accepts.
+pub const EQV0415: Code = Code::error("EQV0415");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -128,5 +134,31 @@ pub const CODES: &[CodeInfo] = &[
                       clock gate does not bind its clock, its enable or its gated clock pin \
                       with the direction of the library. The message names the module, the \
                       instance and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0413,
+        summary: "connection width differs from the pin of a library cell",
+        explanation: "An instance of a library cell that is not modelled (a cell without a \
+                      function, such as a memory view) binds a pin or a whole bus to an \
+                      expression of another width than the pin or bus has in the Liberty \
+                      library, or binds one bit of a bus to more than one bit. The mapping \
+                      does not extend or truncate. The message names the module, the \
+                      instance, the pin and both widths. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0414,
+        summary: "bus bit outside the bus of a library cell",
+        explanation: "An instance of a library cell that is not modelled binds a bit of a bus \
+                      one by one (`.\\d[9] (x)`) whose index the bus of the Liberty library \
+                      does not have. The message names the module, the instance, the bus, the \
+                      bit and the width of the bus. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0415,
+        summary: "bus of a library cell too wide",
+        explanation: "An instance binds a bus of a library cell bit by bit, and the `type` \
+                      group of the bus in the Liberty library gives it more bits than the \
+                      widest net the mapping accepts (2^24). The message names the module, \
+                      the instance, the bus and its width. Severity: error.",
     },
 ];

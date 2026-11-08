@@ -12,7 +12,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::live::PhaseGuard;
-use sc_equiv::run::{NetlistJob, run_netlist_observed};
+use sc_equiv::run::{BlackBoxEntry, NetlistJob, run_netlist_observed};
 use sc_equiv::runner::Runner;
 use sc_equiv::search::sim::SimScope;
 use sc_equiv::verdict::RunStatus;
@@ -28,6 +28,7 @@ use super::meter::JobMeter;
 use crate::builtin::fail;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
 use crate::registry::Registry;
+use crate::synth::elaborate::BlackBoxParam;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(NetlistCmd));
@@ -43,6 +44,10 @@ pub struct NetlistParams {
     pub netlist: String,
     /// The Liberty files of the cells of the netlist, at least one.
     pub liberty: Vec<String>,
+    /// The modules of the RTL that stand for library cells: the `black_boxes` that
+    /// `synth.elaborate` of the netlist took, whose cells the Liberty files hold.
+    #[serde(default)]
+    pub black_boxes: Vec<BlackBoxParam>,
     /// The directory of the run. It is created if it is missing. The command writes
     /// `bundle.json` there and the files of the check below `equiv/`, which it clears first.
     pub out_dir: String,
@@ -81,6 +86,7 @@ impl Command<Ctx> for NetlistCmd {
             "Checks that the RTL of the design and a gate-level Verilog netlist compute the same value at every output bit of the top module after the reset phase, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent (kept in the design as `slang.bundle`). The netlist is read from the file and its cells from the Liberty files, by the checker's own mapping, not from the design. Both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools).\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
+            `black_boxes` takes the entries that `synth.elaborate` of the netlist took, with the Liberty files of their cells in `liberty`: a module of the RTL that an entry matches is not mapped, and each of its instances is the cell. The cells are not modelled: both sides read the same output values, and every input bit of a cell is a property. An instance of such a module with no single matching entry is `EQV0195`, and a connection of another width than its pin `EQV0196`. A malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
             `out_dir` is the directory of the run: `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets.",
         )
         .with_examples(const { &[
@@ -139,10 +145,17 @@ params = { top = "sel_reg", netlist = "out/help/sel_reg.v", liberty = ["out/help
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1007", "APP1008", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
-            "EQV0014", "EQV0015", "EQV0017", "EQV0020", "EQV0021", "EQV0022",
+            "EQV0014", "EQV0015", "EQV0017", "EQV0020", "EQV0021", "EQV0022", "EQV0195",
+            "EQV0196", "RTL0011", "RTL0012",
         ])
         .with_outputs(&["out_dir"])
-        .with_plain_strings(&["top"])
+        .with_plain_strings(&[
+            "top",
+            "black_boxes[].module",
+            "black_boxes[].parameters",
+            "black_boxes[].ignore",
+            "black_boxes[].cell",
+        ])
         .with_phases(&["read"])
         .with_optional_phases(&["miter", "induct", "cert", "ric3", "bmc", "cover"])
         .with_progress(&[
@@ -205,6 +218,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         resets: set.resets.clone(),
         reset_steps: set.reset_steps,
         liberty: p.liberty.iter().map(Into::into).collect(),
+        black_boxes: gold_black_boxes(&p.black_boxes)?,
         run_dir: out.to_owned(),
         budget: set.budget,
         sim_rounds: set.sim_rounds,
@@ -220,6 +234,20 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         gold_mul: set.gold_mul,
     };
     check(ctx, p, &job, runner.as_ref())
+}
+
+/// The black boxes of the param in the form of the check; checked as `synth.elaborate` checks
+/// them (`RTL0011`, `RTL0012`).
+fn gold_black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBoxEntry>, Diagnostic> {
+    Ok(crate::synth::elaborate::black_boxes(list)?
+        .into_iter()
+        .map(|b| BlackBoxEntry {
+            module: b.module,
+            parameters: b.parameters,
+            ignore: b.ignore,
+            cell: b.cell,
+        })
+        .collect())
 }
 
 /// Runs the check, shows its phases and progress, and turns the verdict into the result of the
@@ -328,6 +356,7 @@ endmodule
             top: "net_comb".into(),
             netlist: netlist.to_string_lossy().into_owned(),
             liberty: vec![liberty()],
+            black_boxes: Vec::new(),
             out_dir: dir.to_string_lossy().into_owned(),
         }
     }

@@ -3,7 +3,7 @@
 use crate::registry::Registry;
 
 mod check;
-mod elaborate;
+pub(crate) mod elaborate;
 mod logic_opt;
 mod lower;
 mod map;

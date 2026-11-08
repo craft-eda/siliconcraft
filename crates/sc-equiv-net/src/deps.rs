@@ -10,8 +10,18 @@
 //! is the state variable of an `ff` group is a registered value and reads nothing in the same
 //! step. The variables of a `three_state` attribute count as inputs of the pin. Every other case
 //! reads every input, which only adds edges: a pin without a
-//! `function`, a function that does not parse, a name that is no pin, the state variable of a
-//! `latch` group (it is transparent), a cell with a bus.
+//! `function` (apart from the registered outputs of a cell without any function, below), a
+//! function that does not parse, a name that is no pin, the state variable of a `latch` group
+//! (it is transparent), a cell with a bus.
+//!
+//! A cell without any function (a memory view) has its timing groups instead: an output pin is
+//! registered and reads nothing in the same step when it has timing groups and all are clock
+//! edges (`rising_edge`, `falling_edge`). An output bus is when every timing group of the bus
+//! and of its member pins is a clock edge and every member has one: the bus has a group of its
+//! own (it holds for each member), or the member pins with groups (`d[7:0]`, `d[3]`) name every
+//! bit of the bus. A member without a group reads every input, so such a bus does too. The cell
+//! is not modelled, so this only keeps the loop check from seeing a path through a memory where
+//! the view has none.
 //!
 //! Cost: one pass over the pins of the library, `O(size of the functions)`. A lookup is
 //! `O(1)`; an instance clones an `Arc`.
@@ -39,7 +49,7 @@ impl CellDeps {
             if by_cell.contains_key(&cell.name) {
                 continue;
             }
-            by_cell.insert(cell.name.clone(), target_of(cell));
+            by_cell.insert(cell.name.clone(), target_of(lib, cell));
         }
         CellDeps { by_cell }
     }
@@ -59,9 +69,25 @@ fn is_input(text: Option<&str>) -> bool {
     text.is_some_and(|t| t.trim() == "input")
 }
 
-fn target_of(cell: &Cell) -> CellTarget {
+fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
     let mut out = CellTarget::new(&cell.name);
-    if !cell.buses.is_empty() {
+    if !cell.buses.is_empty()
+        || cell.seq.is_none() && cell.pins.iter().all(|p| p.function.is_none())
+    {
+        let table = edge_only_outputs(lib, cell);
+        if !table.is_empty() {
+            out.deps = Some(Arc::new(table));
+        }
+        // A clock pin of a cell that is not modelled.
+        if cell.seq.is_none() && cell.clock_gating_integrated_cell.is_none() {
+            let clocks: Vec<String> = cell
+                .pins
+                .iter()
+                .filter(|p| p.clock && is_input(p.direction.as_deref()))
+                .map(|p| p.name.clone())
+                .collect();
+            out.clock_pins = Arc::from(clocks);
+        }
         return out;
     }
     let inputs: Vec<&str> = cell
@@ -117,6 +143,76 @@ fn target_of(cell: &Cell) -> CellTarget {
     out
 }
 
+/// The outputs of a cell without functions whose timing groups are all clock edges: they read
+/// nothing in the same step. A bus with a function keeps every input.
+fn edge_only_outputs(lib: &Library, cell: &Cell) -> BTreeMap<String, Vec<String>> {
+    let edges = |t: &[sc_io::liberty::Timing]| {
+        t.iter().all(|t| {
+            matches!(
+                t.timing_type.as_deref().map(str::trim),
+                Some("rising_edge" | "falling_edge")
+            )
+        })
+    };
+    let output = |p: &sc_io::liberty::Pin| p.direction.as_deref().map(str::trim) == Some("output");
+    let mut table = BTreeMap::new();
+    for p in &cell.pins {
+        if output(p) && p.function.is_none() && !p.timing.is_empty() && edges(&p.timing) {
+            table.insert(p.name.clone(), Vec::new());
+        }
+    }
+    for b in &cell.buses {
+        let is_output = output(&b.attrs) || b.pins.iter().any(output);
+        let parts = std::iter::once(&b.attrs).chain(&b.pins);
+        let all_edges = parts
+            .clone()
+            .all(|p| p.function.is_none() && edges(&p.timing));
+        if !is_output || !all_edges {
+            continue;
+        }
+        let every_bit = if b.attrs.timing.is_empty() {
+            let timed = b.pins.iter().filter(|p| !p.timing.is_empty());
+            sc_equiv_model::cells::bus_shape(lib, cell, &b.attrs.name)
+                .is_ok_and(|shape| covers(timed.map(|p| p.name.as_str()), shape.width))
+        } else {
+            true
+        };
+        if every_bit {
+            table.insert(b.attrs.name.clone(), Vec::new());
+        }
+    }
+    table
+}
+
+/// Whether the member pins `names` (`d[7:0]`, `d[3]`) name every bit `0` to `width - 1`. A name
+/// that does not parse names nothing. The ranges are sorted and merged: no allocation by a count
+/// read from the file.
+fn covers<'n>(names: impl Iterator<Item = &'n str>, width: u32) -> bool {
+    let range = |n: &str| -> Option<(u32, u32)> {
+        let inner = n.get(n.rfind('[')? + 1..)?.strip_suffix(']')?;
+        let (a, b) = if let Some((a, b)) = inner.split_once(':') {
+            (a.trim().parse().ok()?, b.trim().parse().ok()?)
+        } else {
+            let k: u32 = inner.trim().parse().ok()?;
+            (k, k)
+        };
+        Some((a.min(b), a.max(b)))
+    };
+    let mut ranges: Vec<(u32, u32)> = names.filter_map(range).collect();
+    ranges.sort_unstable();
+    let mut next: u64 = 0;
+    for (lo, hi) in ranges {
+        if next >= u64::from(width) {
+            break;
+        }
+        if u64::from(lo) > next {
+            return false;
+        }
+        next = next.max(u64::from(hi) + 1);
+    }
+    width > 0 && next >= u64::from(width)
+}
+
 /// The variable names of `e`, in tree order. An explicit stack: a function can be deep.
 fn collect(e: &Expr, out: &mut Vec<String>) {
     let mut todo = vec![e];
@@ -130,5 +226,110 @@ fn collect(e: &Expr, out: &mut Vec<String>) {
                 todo.push(b);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deps(text: &str) -> CellTarget {
+        let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+        CellDeps::from_liberty(&lib).target("MEM")
+    }
+
+    const TYPE: &str =
+        "type (d) { base_type : array; data_type : bit; bit_width : 2; bit_from : 1; bit_to : 0; }";
+
+    #[test]
+    fn a_memory_output_with_clock_edge_arcs_reads_nothing_in_the_step() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               pin (clk) {{ direction : input; clock : true; }}
+               bus (a) {{ bus_type : d; direction : input; }}
+               bus (q) {{ bus_type : d; direction : output;
+                 pin (q[1:0]) {{ timing () {{ related_pin : \"clk\"; timing_type : rising_edge; }} }} }}
+             }} }}"
+        ));
+        assert_eq!(&*t.clock_pins, ["clk".to_owned()]);
+        let table = t.deps.expect("a table");
+        assert_eq!(table.get("q"), Some(&Vec::new()));
+    }
+
+    #[test]
+    fn a_memory_output_with_a_combinational_arc_reads_every_input() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               pin (clk) {{ direction : input; clock : true; }}
+               bus (a) {{ bus_type : d; direction : input; }}
+               bus (q) {{ bus_type : d; direction : output;
+                 pin (q[1:0]) {{
+                   timing () {{ related_pin : \"clk\"; timing_type : rising_edge; }}
+                   timing () {{ related_pin : \"a\"; timing_type : combinational; }} }} }}
+             }} }}"
+        ));
+        assert_eq!(t.deps, None);
+    }
+
+    #[test]
+    fn a_memory_output_without_timing_reads_every_input() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               bus (a) {{ bus_type : d; direction : input; }}
+               bus (q) {{ bus_type : d; direction : output; }}
+             }} }}"
+        ));
+        assert_eq!(t.deps, None);
+    }
+
+    #[test]
+    fn a_memory_bus_with_an_untimed_bit_reads_every_input() {
+        // q[1] has an edge, q[0] has no timing group: q[0] may be a path through the memory.
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               pin (clk) {{ direction : input; clock : true; }}
+               bus (a) {{ bus_type : d; direction : input; }}
+               bus (q) {{ bus_type : d; direction : output;
+                 pin (q[1]) {{ timing () {{ related_pin : \"clk\"; timing_type : rising_edge; }} }}
+                 pin (q[0]) {{ }} }}
+             }} }}"
+        ));
+        assert_eq!(t.deps, None);
+    }
+
+    #[test]
+    fn a_memory_bus_with_every_bit_timed_one_by_one_is_registered() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               pin (clk) {{ direction : input; clock : true; }}
+               bus (a) {{ bus_type : d; direction : input; }}
+               bus (q) {{ bus_type : d; direction : output;
+                 pin (q[1]) {{ timing () {{ related_pin : \"clk\"; timing_type : rising_edge; }} }}
+                 pin (q[0]) {{ timing () {{ related_pin : \"clk\"; timing_type : falling_edge; }} }} }}
+             }} }}"
+        ));
+        assert_eq!(t.deps.expect("a table").get("q"), Some(&Vec::new()));
+    }
+
+    #[test]
+    fn a_memory_bus_with_its_own_edge_group_is_registered() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               pin (clk) {{ direction : input; clock : true; }}
+               bus (a) {{ bus_type : d; direction : input; }}
+               bus (q) {{ bus_type : d; direction : output;
+                 timing () {{ related_pin : \"clk\"; timing_type : rising_edge; }} }}
+             }} }}"
+        ));
+        assert_eq!(t.deps.expect("a table").get("q"), Some(&Vec::new()));
+    }
+
+    #[test]
+    fn a_member_range_past_the_bus_does_not_hide_a_gap() {
+        assert!(covers(["q[1:0]"].into_iter(), 2));
+        assert!(covers(["q[0]", "q[1]", "q[5]"].into_iter(), 2));
+        assert!(!covers(["q[1]", "q[5]"].into_iter(), 2));
+        assert!(!covers(["q[0]"].into_iter(), 2));
+        assert!(!covers(std::iter::empty(), 0));
     }
 }
