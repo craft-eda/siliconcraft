@@ -12,7 +12,7 @@ pub use names::{NameTable, RailMap, Side};
 
 pub use trace::{
     Claim, Evaluation, ShapeError, Trace, TraceError, TraceFormatError, TraceVerdict, check_trace,
-    eval, read_trace, write_trace,
+    eval, first_hits, read_trace, write_trace,
 };
 pub use vcd::write_vcd;
 pub use write::{Form, file_vars, write};

@@ -8,6 +8,7 @@ mod hier_e2e;
 mod miter;
 mod mutation_run;
 mod net_run;
+mod obligations;
 mod ric3_run;
 mod run;
 

@@ -4,7 +4,7 @@
 
 use sc_equiv_aig::{
     Aig, Claim, Evaluation, Form, Init, Lit, ShapeError, Trace, TraceError, TraceFormatError,
-    TraceVerdict, check_trace, eval, write,
+    TraceVerdict, check_trace, eval, first_hits, write,
 };
 
 /// A 2-bit counter with bads `three` (q1 and q0) and `two` (q1 and not q0).
@@ -532,4 +532,27 @@ fn aigsim_real_agrees_with_check_trace_on_the_first_hit() {
     }
     assert!(hit > 50 && miss > 50, "hit {hit}, miss {miss}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn first_hits_names_the_first_step_of_each_property() {
+    let m = bytes(&counter(), Form::Binary);
+    // `two` holds in step 2 and `three` in step 3 (and `two` again in step 6).
+    let t = counter_trace(7, "b0");
+    assert_eq!(first_hits(&m, &t, &[0, 1]), Ok(vec![Some(3), Some(2)]));
+    assert_eq!(first_hits(&m, &t, &[1]), Ok(vec![Some(2)]));
+    // A property that holds in no step of a short trace.
+    assert_eq!(
+        first_hits(&m, &counter_trace(2, "b0"), &[0, 1]),
+        Ok(vec![None, None])
+    );
+    assert_eq!(first_hits(&m, &t, &[]), Ok(vec![]));
+    assert_eq!(
+        first_hits(&m, &t, &[0, 7]),
+        Err(TraceError::NoSuchProperty { index: 7, count: 2 })
+    );
+    assert_eq!(
+        first_hits(&m, "1\nb0\n00\n.\n", &[0]),
+        Err(TraceError::NoSteps)
+    );
 }

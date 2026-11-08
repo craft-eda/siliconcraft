@@ -53,7 +53,9 @@ pub use sc_equiv_model::cells::BlackBoxEntry;
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
-use sc_equiv_model::miter::{BadKind, Miter, MiterSpec, OutputBitRef, StartPair, build};
+use sc_equiv_model::miter::{
+    BadKind, Miter, MiterSpec, ObligationBad, OutputBitRef, StartPair, build,
+};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
@@ -72,7 +74,7 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023,
+    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0024,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -612,6 +614,18 @@ struct State {
     claims: ClaimStats,
     /// The facts the RTL mapping read off the gold source, for the search.
     facts: sc_equiv_model::facts::Facts,
+    /// For each obligation bad of the miter (`Miter::obligations`, same order): the first
+    /// replayed trace in which it holds. A refused obligation.
+    obligation_hits: Vec<Option<ObligationHit>>,
+}
+
+/// A trace that shows an obligation bad: the x it forbids reaches the operand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ObligationHit {
+    /// The first step of the trace in which the bad holds.
+    step: usize,
+    /// The file name of the trace, below `equiv/cex/`.
+    trace: String,
 }
 
 /// What the gold start checks of one search cost.
@@ -975,10 +989,9 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
             sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
                 |(m, notes, facts)| {
                     verify(&m)?;
-                    // The run has no stage that proves the two-state obligations of the
-                    // mapping yet: it refuses them as the mapping did before they were carried
-                    // in the model. The miter lowers them to bads (`Model::x_obligations`).
-                    m.refuse_open(job.budget.jobs.get())?;
+                    // The two-state obligations of the mapping stay in the model: the miter
+                    // lowers them to bads (`Model::x_obligations`) and the run decides them
+                    // (`report_obligations`).
                     // The notes and warnings of the mapping (ignored constructs, `EQV0193`).
                     st.diags.extend(notes);
                     st.facts = facts;
@@ -1339,6 +1352,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     }
     lap(cx, st, "miter", t);
     model_counts(st, &m);
+    st.obligation_hits = vec![None; m.obligations.len()];
     // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
     if m.outputs.is_empty() {
         return;
@@ -1356,6 +1370,8 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     // The bits an accepted certificate covers, also short of a full proof.
     let mut proved_bits: Vec<bool> = vec![false; n];
     let mut different: Vec<bool> = vec![false; n];
+    // The bads an accepted certificate covers (`Proof::certified`), obligation bads included.
+    let mut certified: Vec<u32> = Vec::new();
     let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
     lap(cx, st, "write", t);
     let t = cx.clock.ms();
@@ -1374,6 +1390,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
             },
         };
         proved = proof.full;
+        certified.clone_from(&proof.certified);
         for &k in &proof.certified {
             if let Some(b) = proved_bits.get_mut(k as usize) {
                 *b = true;
@@ -1391,6 +1408,14 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
             // The bads rIC3 refuted keep its trace; the bounded search looks at the others.
             let mut skip: Vec<u32> = lemmas.clone();
             skip.extend((0u32..).zip(&refuted).filter(|(_, r)| **r).map(|(k, _)| k));
+            // An obligation bad that a trace already shows needs no search of its own.
+            skip.extend(
+                m.obligations
+                    .iter()
+                    .zip(&st.obligation_hits)
+                    .filter(|(_, h)| h.is_some())
+                    .filter_map(|(o, _)| u32::try_from(o.bad).ok()),
+            );
             skip.sort_unstable();
             skip.dedup();
             different = counterexamples(cx, st, &m, &skip, unpaired);
@@ -1400,6 +1425,14 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         }
         cover = covered(cx, st, &m);
     }
+    // Rule "obligations": an output bit counts as proved only when every obligation bad is
+    // covered too. `prove` already builds no partial certificate otherwise; this keeps the
+    // bookkeeping closed whatever the stages above did.
+    let obligations_covered = proved || obligations_held(&m.obligations, &certified);
+    if !obligations_covered {
+        proved_bits.iter_mut().for_each(|b| *b = false);
+    }
+    report_obligations(cx, st, &gold, &m, obligations_covered);
     st.accepted = proved;
     if proved {
         proved_bits = vec![true; n];
@@ -1512,6 +1545,7 @@ fn model_counts(st: &mut State, m: &Miter) {
         ("impl-register-bits", imp),
         ("ands", m.model.num_ands()),
         ("bads", m.model.bads().len()),
+        ("obligation-bads", m.obligations.len()),
         ("cover-targets", m.cover.bads().len()),
     ] {
         st.counts.push((name.to_owned(), n as u64));
@@ -1826,6 +1860,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     if !full && !cell_inputs_held(&m.outputs, &proves) {
         return none;
     }
+    // A partial certificate keeps every obligation bad: the two-state conversions of gold are
+    // exact only on the runs where none of them sees an x. One bad unproved, no output bit is.
+    if !full && !obligations_held(&m.obligations, &proves) {
+        return none;
+    }
 
     (cx.begin)("cert");
     let t = cx.clock.ms();
@@ -1923,6 +1962,14 @@ fn cell_inputs_held(outputs: &[OutputBitRef], proves: &[u32]) -> bool {
         .enumerate()
         .filter(|(_, o)| o.kind == BadKind::CellInput)
         .all(|(k, _)| u32::try_from(k).is_ok_and(|k| proves.binary_search(&k).is_ok()))
+}
+
+/// Whether every obligation bad of `obligations` (by position in `model.aig`, never by label)
+/// is in `proves` (increasing).
+fn obligations_held(obligations: &[ObligationBad], proves: &[u32]) -> bool {
+    obligations
+        .iter()
+        .all(|o| u32::try_from(o.bad).is_ok_and(|b| proves.binary_search(&b).is_ok()))
 }
 
 /// A bit of a three-state port owns two bads, the enable (kind [`BadKind::TristateEnable`])
@@ -2136,6 +2183,7 @@ fn ric3_witness(
     };
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
     let gold_budget = cx.bmc_budget(st, "ric3-confirm");
+    let mut n_obligations = 0u64;
     for k in claimed {
         let Ok(target) = u32::try_from(k) else {
             continue;
@@ -2150,7 +2198,7 @@ fn ric3_witness(
             ));
             continue;
         }
-        if confirmed_from(
+        let Some(text) = confirmed_from(
             cx,
             st,
             &bytes,
@@ -2158,8 +2206,25 @@ fn ric3_witness(
             Claim::Bad(target),
             &cx.layout.cex(target),
             Source::Ric3,
-        )
-        .is_some()
+        ) else {
+            continue;
+        };
+        if k >= m.outputs.len() {
+            // An obligation bad: the trace is a refusal (`report_obligations`), no difference.
+            if !note_obligation_hits(cx, st, m, &bytes, &text, target) {
+                n_obligations += 1;
+                write_waveform(
+                    st,
+                    &m.model,
+                    &m.names,
+                    &trace,
+                    target,
+                    &cx.layout.cex_vcd(target),
+                );
+            }
+            continue;
+        }
+        if difference_free_of_obligations(cx, st, m, &bytes, &text, target)
             && claim_refuted(cx, st, m, unpaired, &trace, target, &gold_budget)
         {
             out.different[k] = true;
@@ -2176,6 +2241,8 @@ fn ric3_witness(
     let n_confirmed = out.different.iter().filter(|d| **d).count();
     st.counts
         .push(("ric3-confirmed".to_owned(), n_confirmed as u64));
+    st.counts
+        .push(("ric3-obligations".to_owned(), n_obligations));
 }
 
 /// Step 5: bounded search for the bads not in `skip` (sorted: the bads the lemmas prove and
@@ -2224,7 +2291,26 @@ fn counterexamples(
         if let BmcResult::Trace(trace) = r {
             let trace = sub.trace_back(&trace);
             let claim = Claim::Bad(target);
-            if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some()
+            let Some(text) = confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target))
+            else {
+                continue;
+            };
+            if target as usize >= m.outputs.len() {
+                // An obligation bad: the trace is a refusal (`report_obligations`), no
+                // difference.
+                if !note_obligation_hits(cx, st, m, &bytes, &text, target) {
+                    write_waveform(
+                        st,
+                        &m.model,
+                        &m.names,
+                        &trace,
+                        target,
+                        &cx.layout.cex_vcd(target),
+                    );
+                }
+                continue;
+            }
+            if difference_free_of_obligations(cx, st, m, &bytes, &text, target)
                 && claim_refuted(cx, st, m, unpaired, &trace, target, &budget)
             {
                 found[target as usize] = true;
@@ -2244,6 +2330,131 @@ fn counterexamples(
     st.times.push(("bmc-claims".to_owned(), st.claims.ms));
     lap(cx, st, "bmc", t);
     found
+}
+
+/// Reads the replay of a confirmed trace for the obligation bads: records, for each obligation
+/// bad that holds in some step of `text` and has no trace yet, the first such step and the
+/// trace file of bad `target` (`ObligationHit`). `true` when no obligation bad holds in any
+/// step of the trace (also without obligations). A trace ends at the failing step of its bad,
+/// so "any step of the trace" is "up to and including the failing step". A replay that fails
+/// is an internal error (`EQV0007`) and reads as a hit, so no difference rests on it.
+fn note_obligation_hits(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    m: &Miter,
+    model: &[u8],
+    text: &str,
+    target: u32,
+) -> bool {
+    if m.obligations.is_empty() {
+        return true;
+    }
+    let bads: Vec<u32> = m
+        .obligations
+        .iter()
+        .map(|o| u32::try_from(o.bad).unwrap_or(u32::MAX))
+        .collect();
+    match sc_equiv_aig::first_hits(model, text, &bads) {
+        Ok(hits) => {
+            let file = file_name(&cx.layout.cex(target));
+            let mut clean = true;
+            for (slot, hit) in st.obligation_hits.iter_mut().zip(hits) {
+                if let Some(step) = hit {
+                    clean = false;
+                    if slot.is_none() {
+                        *slot = Some(ObligationHit {
+                            step,
+                            trace: file.clone(),
+                        });
+                    }
+                }
+            }
+            clean
+        }
+        Err(e) => {
+            st.internal_errors += 1;
+            st.diags.push(Diagnostic::new(
+                EQV0007,
+                format!(
+                    "the obligation bads of the trace for {} could not be replayed: {e}",
+                    file_name(&cx.layout.cex(target))
+                ),
+            ));
+            false
+        }
+    }
+}
+
+/// Rule "difference": a confirmed trace of output bad `target` counts as a difference only when
+/// no obligation bad holds in any of its steps (`note_obligation_hits`); otherwise it is a trace
+/// of an obligation, which the run refuses.
+fn difference_free_of_obligations(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    m: &Miter,
+    model: &[u8],
+    text: &str,
+    target: u32,
+) -> bool {
+    note_obligation_hits(cx, st, m, model, text, target)
+}
+
+/// The end of the obligation rules: each obligation bad that no accepted certificate covers
+/// (`covered` says all are) and that a replayed trace shows is a refusal with the code of its
+/// construct (`EQV0114`, `EQV0151`, `EQV0194`), the message with the site, the structural path of
+/// the x, the instance, the step and the trace file; each one neither covered nor shown is
+/// `EQV0024`. Both in the order of the obligations, so the output does not depend on the
+/// threads.
+fn report_obligations(cx: &Ctx<'_>, st: &mut State, gold: &Model, m: &Miter, covered: bool) {
+    if covered || m.obligations.is_empty() {
+        return;
+    }
+    // The structural reach explains the first `EXPLAINED` of them; it is computed once, and
+    // only when an obligation is reported.
+    let reach = sc_equiv_model::xreach::reach(gold, cx.p.budget.jobs.get());
+    let mut explained = 0usize;
+    for (k, ob) in m.obligations.iter().enumerate() {
+        let Some(x) = gold.x_obligations.get(ob.obligation) else {
+            continue;
+        };
+        let mut base = x.refusal.clone();
+        let mut path = None;
+        if explained < sc_equiv_model::xreach::EXPLAINED {
+            explained += 1;
+            path = sc_equiv_model::xreach::refusals(
+                gold,
+                &reach,
+                std::iter::once((x.module, x.sig, x.refusal.clone(), x.at.as_str())),
+            )
+            .into_iter()
+            .next();
+        }
+        match path {
+            Some(d) => base = d,
+            None => base.message.push_str(&x.at),
+        }
+        let place = if ob.instance.is_empty() {
+            "the top module".to_owned()
+        } else {
+            format!("instance `{}`", ob.instance.trim_end_matches('/'))
+        };
+        match st.obligation_hits.get(k).and_then(Clone::clone) {
+            Some(hit) => {
+                base.message = format!(
+                    "{}; the value is x in {place} in step {} of the trace cex/{} ({})",
+                    base.message, hit.step, hit.trace, ob.label
+                );
+                refuse(st, vec![base]);
+            }
+            None => {
+                let message = format!(
+                    "no certificate covers `{}` and no trace shows it: {}",
+                    ob.label, base.message
+                );
+                st.diags.push(Diagnostic::new(EQV0024, message));
+            }
+        }
+    }
 }
 
 /// Rule "paired start", the refutation of the claim: a trace fixes one gold start, so it
@@ -2448,6 +2659,8 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
     let gold_frees: std::collections::BTreeSet<u32> =
         m0.gold_frees.iter().map(|l| l.var()).collect();
     let mut all_equal = Lit::TRUE;
+    // Some obligation bad holds in some step of the trace under this gold start.
+    let mut fired = Lit::FALSE;
     for step in &trace.steps {
         let mut map = vec![Lit::FALSE; n];
         for (j, (name, var)) in m0.model.inputs().enumerate() {
@@ -2472,6 +2685,12 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
         let (_, bad) = m0.model.bads().get(target as usize)?;
         let bad = get(&map, *bad);
         all_equal = b.and(all_equal, !bad);
+        for o in &m0.obligations {
+            let (_, ob) = m0.model.bads().get(o.bad)?;
+            let ob = get(&map, *ob);
+            let none = b.and(!fired, !ob);
+            fired = !none;
+        }
         state = m0
             .model
             .latches()
@@ -2479,7 +2698,11 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
             .map(|l| get(&map, l.next))
             .collect();
     }
-    b.bad("equal", all_equal);
+    // Rule "paired start": some gold start keeps the bit equal in every step, or makes some
+    // obligation bad hold in some step (then the model and the two-valued reading of its
+    // conversions differ, and the trace says nothing about the claim).
+    let reaches = b.and(!all_equal, !fired);
+    b.bad("equal", !reaches);
     b.finish().ok()
 }
 
@@ -2696,5 +2919,103 @@ mod tests {
         let mut p = vec![true, true];
         owned_together(&outs, &mut p);
         assert_eq!(p, vec![true, true]);
+    }
+
+    fn obligation(bad: usize, label: &str) -> sc_equiv_model::miter::ObligationBad {
+        sc_equiv_model::miter::ObligationBad {
+            bad,
+            obligation: 0,
+            instance: String::new(),
+            label: label.to_owned(),
+        }
+    }
+
+    #[test]
+    fn obligation_bads_are_found_by_position_not_by_label() {
+        use super::obligations_held;
+        // The obligation is bad 3, whatever its label looks like; a port named `x:a` (bad 1)
+        // does not count as one.
+        let obl = [obligation(3, "y[0]")];
+        assert!(obligations_held(&obl, &[0, 1, 3]));
+        assert!(!obligations_held(&obl, &[0, 1, 2]));
+        assert!(!obligations_held(&obl, &[]));
+        assert!(obligations_held(&[], &[]));
+        let outs = [out("x:a", "x:a"), out("y", "y")];
+        assert!(
+            cell_inputs_held(&outs, &[]),
+            "an output named x:a is no obligation"
+        );
+        let two = [obligation(2, "x:a"), obligation(4, "inst:u.A[0]")];
+        assert!(obligations_held(&two, &[2, 4]));
+        assert!(!obligations_held(&two, &[2, 3]));
+    }
+
+    /// A hand-made miter without pairs: bad 0 is the input `in` (an output bit that differs
+    /// whenever `in` is 1, whatever the gold start), bad 1 (an obligation, if `with`) is the
+    /// free gold start `g`. The impl latch `i` has a free start.
+    fn start_miter(with: bool) -> sc_equiv_model::miter::Miter {
+        use sc_equiv_aig::names::{NameTable, RailMap};
+        use sc_equiv_model::miter::{Miter, RegBitRef};
+        let mut b = sc_equiv_aig::Aig::builder();
+        let input = b.input("in");
+        let g = b.latch("g", sc_equiv_aig::Init::Free);
+        let i = b.latch("i", sc_equiv_aig::Init::Free);
+        let (gl, il) = (b.latch_lit(g), b.latch_lit(i));
+        b.set_next(g, gl);
+        b.set_next(i, il);
+        b.bad("size", input);
+        if with {
+            b.bad("x:g", gl);
+        }
+        let model = b.finish().unwrap();
+        let cover = model.clone();
+        let mut reg_bits = std::collections::BTreeMap::new();
+        reg_bits.insert(gl, (sc_equiv_aig::Side::Gold, RegBitRef { reg: 0, bit: 0 }));
+        reg_bits.insert(il, (sc_equiv_aig::Side::Impl, RegBitRef { reg: 0, bit: 0 }));
+        Miter {
+            model,
+            cover,
+            first: None,
+            outputs: vec![out("size", "size")],
+            obligations: if with {
+                vec![obligation(1, "x:g")]
+            } else {
+                vec![]
+            },
+            names: NameTable::default(),
+            rails: RailMap::default(),
+            reg_bits,
+            start_inputs: std::collections::BTreeMap::new(),
+            gold_frees: vec![],
+            gold_reg_origins: vec![],
+        }
+    }
+
+    /// Whether some gold start makes the query bad (rule "paired start") hold.
+    fn start_query_satisfiable(m: &sc_equiv_model::miter::Miter) -> bool {
+        // The trace: impl start 1, gold start 0, input 1: the output bit differs in step 0.
+        let trace = sc_equiv_aig::Trace {
+            init: vec![false, true],
+            steps: vec![vec![true]],
+        };
+        let q = super::gold_start_query(m, m, &trace, 0).unwrap();
+        // The query has one free input per free gold start (here one).
+        assert_eq!(q.inputs().count(), 1);
+        [false, true].into_iter().any(|g| {
+            let t = sc_equiv_aig::Trace {
+                init: vec![],
+                steps: vec![vec![g]],
+            };
+            sc_equiv_aig::eval(&q, &t).bad_at(0, 0)
+        })
+    }
+
+    #[test]
+    fn the_gold_start_check_also_accepts_a_start_that_fires_an_obligation() {
+        // Every gold start differs on the output bit, but the start g = 1 fires the obligation:
+        // the trace says nothing about the claim, so the query is satisfiable (EQV0016, the bit
+        // stays undecided). Without the obligation no gold start matches (a difference).
+        assert!(start_query_satisfiable(&start_miter(true)));
+        assert!(!start_query_satisfiable(&start_miter(false)));
     }
 }

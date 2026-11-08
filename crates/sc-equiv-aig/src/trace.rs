@@ -537,10 +537,9 @@ fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, TraceError> {
     b.finish().map_err(TraceError::Graph)
 }
 
-/// Whether bad property `index` of `aig` holds in the last step of `trace`. This is the
-/// evaluation of [`eval`] with two rows of values, the current step and the previous one,
-/// instead of every step.
-fn bad_in_last_step(aig: &Aig, trace: &Trace, index: usize) -> bool {
+/// Replays `trace` on `aig` with two rows of values, the current step and the one before, and
+/// calls `each(step, row)` with the row of every variable in each step.
+fn replay(aig: &Aig, trace: &Trace, mut each: impl FnMut(usize, &[bool])) {
     let num_vars = aig.num_vars();
     let n = num_vars as usize + 1;
     let (mut prev, mut cur) = (vec![false; n], vec![false; n]);
@@ -562,12 +561,92 @@ fn bad_in_last_step(aig: &Aig, trace: &Trace, index: usize) -> bool {
                 None => false,
             };
         }
+        each(t, &cur);
         std::mem::swap(&mut prev, &mut cur);
     }
-    // After the last swap the last step is in `prev`.
-    aig.bads()
-        .get(index)
-        .is_some_and(|(_, lit)| value(&prev, *lit))
+}
+
+/// Whether bad property `index` of `aig` holds in the last step of `trace`.
+fn bad_in_last_step(aig: &Aig, trace: &Trace, index: usize) -> bool {
+    let Some((_, lit)) = aig.bads().get(index) else {
+        return false;
+    };
+    let mut last = false;
+    replay(aig, trace, |_, row| {
+        last = row[lit.var() as usize] ^ lit.is_negated();
+    });
+    last
+}
+
+/// The first step in which each of the bad-state properties `bads` of the AIGER file `model`
+/// holds on the witness text `trace`, or `None` when it holds in no step. This is the replay
+/// of [`check_trace`] looking at every step, for a caller that must know whether a property
+/// held *before* the step another one is claimed in.
+///
+/// Cost: as [`check_trace`], plus one value per property.
+///
+/// # Errors
+///
+/// Returns an error for a model the reader refuses, a property the model does not have, and a
+/// trace that is malformed, does not fit the model or has no step.
+pub fn first_hits(
+    model: &[u8],
+    trace: &str,
+    bads: &[u32],
+) -> Result<Vec<Option<usize>>, TraceError> {
+    let (aig, trace) = load(model, trace)?;
+    let mut lits = Vec::with_capacity(bads.len());
+    for &index in bads {
+        match aig.bads().get(index as usize) {
+            Some((_, lit)) => lits.push(*lit),
+            None => {
+                return Err(TraceError::NoSuchProperty {
+                    index,
+                    count: aig.bads().len(),
+                });
+            }
+        }
+    }
+    if trace.steps.is_empty() {
+        return Err(TraceError::NoSteps);
+    }
+    let mut first = vec![None; lits.len()];
+    replay(&aig, &trace, |t, row| {
+        for (f, lit) in first.iter_mut().zip(&lits) {
+            if f.is_none() && row[lit.var() as usize] ^ lit.is_negated() {
+                *f = Some(t);
+            }
+        }
+    });
+    Ok(first)
+}
+
+/// Reads the model and the witness text and checks that the trace fits the model.
+fn load(model: &[u8], trace: &str) -> Result<(Aig, Trace), TraceError> {
+    let m = sc_aiger::read(model, "model").map_err(|d| {
+        TraceError::Model(
+            d.iter()
+                .map(|x| ModelIssue {
+                    code: x.code().as_str().to_owned(),
+                    message: x.message.clone(),
+                })
+                .collect(),
+        )
+    })?;
+    for (present, section) in [
+        (!m.constraints.is_empty(), "constraint"),
+        (!m.justice.is_empty(), "justice"),
+        (!m.fairness.is_empty(), "fairness"),
+    ] {
+        if present {
+            return Err(TraceError::Unsupported { section });
+        }
+    }
+    let aig = graph_of(&m)?;
+    drop(m);
+    let (_, trace) = read_witness(trace).map_err(TraceError::Witness)?;
+    trace.check_shape(&aig).map_err(TraceError::Shape)?;
+    Ok((aig, trace))
 }
 
 /// Checks that the witness text `trace` replays on the AIGER file `model` and that the claimed

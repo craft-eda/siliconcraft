@@ -48,6 +48,8 @@ pub const EQV0021: Code = Code::note("EQV0021");
 pub const EQV0022: Code = Code::note("EQV0022");
 /// The output folder `equiv/` holds files the run did not write.
 pub const EQV0023: Code = Code::error("EQV0023");
+/// A two-state obligation of gold is neither proved nor refuted.
+pub const EQV0024: Code = Code::error("EQV0024");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -243,6 +245,18 @@ pub const CODES: &[CodeInfo] = &[
                       writes nothing. Choose another run directory, or move or remove \
                       `equiv` yourself. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0024,
+        summary: "a two-state obligation is undecided",
+        explanation: "A two-state conversion of gold reads a value that may be x, and the \
+                      mapping is exact only if that value is never x in a reachable step. The \
+                      run neither proved this (no certificate covers the obligation) nor \
+                      found a trace in which the value is x, because a budget or a limit \
+                      stopped the search. No output bit of the run counts as proved. The \
+                      message names the site, the instance and the structural path of the x. \
+                      Raise the work budget of the induction or of the bounded search, or \
+                      change the source so the value cannot be x. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -271,7 +285,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 23);
+        assert_eq!(seen.len(), 24);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -296,6 +310,7 @@ mod tests {
             (EQV0021, Severity::Note),
             (EQV0022, Severity::Note),
             (EQV0023, Severity::Error),
+            (EQV0024, Severity::Error),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {
