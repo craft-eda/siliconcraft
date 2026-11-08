@@ -16,6 +16,11 @@ sky130_period_ps = 14000
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 
 [[period]]
+variant = "cva6.default"
+sky130_period_ps = 65000
+source = "v0, 2026-11-08, main 5afa8546f: 0.9 x 72.032 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow; one run at 60 ns (WNS -12.032 ns, the clmul path); our flow does not read the period, so the achieved period does not depend on it; ORFS not run (200k cells with memory macros); rounded to 2 significant digits; not from the package"
+
+[[period]]
 variant = "cvfpu.fp32_fma"
 sky130_period_ps = 28000
 source = "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
