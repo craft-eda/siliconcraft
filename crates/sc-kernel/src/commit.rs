@@ -28,6 +28,12 @@ pub struct Round<P> {
 /// Engines loop: propose in parallel, call this, apply `won`, and retry `lost` in the
 /// next round. The result does not depend on thread count.
 ///
+/// `resources` only bounds the resource IDs. The round keeps its own index of the claimed
+/// resources (a sorted vector of the distinct claims and one flag each), so time and memory
+/// follow the claims of the round, not `resources`. The index is never iterated for output.
+/// The work is serial: one sort and one pass over the claims, small compared with the
+/// proposals that were made in parallel.
+///
 /// # Errors
 ///
 /// `KRN0006` when a proposal claims a resource `>= resources`. The first such proposal
@@ -38,14 +44,9 @@ pub fn commit_round<P>(
     claims: impl Fn(&P) -> &[u32],
 ) -> Result<Round<P>, Diagnostic> {
     proposals.sort_by_key(|(k, _)| *k);
-    let mut taken = vec![false; resources];
-    let mut round = Round {
-        won: Vec::new(),
-        lost: Vec::new(),
-    };
-    for (key, p) in proposals {
-        let list = claims(&p);
-        for &r in list {
+    let mut index: Vec<u32> = Vec::new();
+    for (key, p) in &proposals {
+        for &r in claims(p) {
             if r as usize >= resources {
                 return Err(Diagnostic::new(
                     codes::INVALID,
@@ -55,10 +56,22 @@ pub fn commit_round<P>(
                     ),
                 ));
             }
+            index.push(r);
         }
-        if list.iter().all(|&r| !taken[r as usize]) {
+    }
+    index.sort_unstable();
+    index.dedup();
+    let slot = |r: u32| index.binary_search(&r).unwrap_or(0);
+    let mut taken = vec![false; index.len()];
+    let mut round = Round {
+        won: Vec::new(),
+        lost: Vec::new(),
+    };
+    for (_, p) in proposals {
+        let list = claims(&p);
+        if list.iter().all(|&r| !taken[slot(r)]) {
             for &r in list {
-                taken[r as usize] = true;
+                taken[slot(r)] = true;
             }
             round.won.push(p);
         } else {
@@ -120,6 +133,14 @@ mod tests {
     fn bad_resource() {
         let e = commit_round(vec![(key(0, 0), (0, vec![5]))], 5, claims).unwrap_err();
         assert_eq!(e.code().as_str(), "KRN0006");
+        // The first invalid proposal in key order is reported, not the first in input order.
+        let props = vec![(key(1, 0), (0, vec![9])), (key(0, 3), (1, vec![7]))];
+        let e = commit_round(props, 5, claims).unwrap_err();
+        let m = format!("{e:?}");
+        assert!(
+            m.contains("priority 0, id 3") && m.contains("resource 7"),
+            "{m}"
+        );
     }
 
     /// Proposals with many equal priorities and many equal keys, so that the tie-break

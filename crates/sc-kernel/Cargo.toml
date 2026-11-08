@@ -23,6 +23,11 @@ divan = "0.1.21"
 name = "csr_from_pairs"
 harness = false
 
+# Own binary: the allocation witness of commit_round installs a global allocator.
+[[test]]
+name = "commit_memory"
+path = "tests/commit_memory.rs"
+
 # Own process, no libtest: the ownership witness counts every allocation of the process, and
 # the libtest main thread allocates when it blocks waiting for a running test. The binary
 # implements the part of the libtest protocol that nextest uses (`--list`, `--exact`).
