@@ -2881,3 +2881,12 @@ doi = "10.1145/337292.337541"
 title = "Re2MaP, the code of the paper"
 url = "https://github.com/lamda-bbo/Re2MaP/tree/e099bd7e1bf27d69f88d2e2af2c10e0c846e6baa"
 note = "At commit e099bd7e1bf27d69f88d2e2af2c10e0c846e6baa; the repository has no licence. remap/ReMaP.py: the target density and the ellipse ratio fall by the share of macros placed, ceil(macros / 10) per round; remap/ABPlace.py: SGD on the angles with a learning rate of 1e-6 and decay 0.98, 500 steps; remap/relocating/relocator/PackingBasedRelocator.py: the preference is a softmax of the closeness to the corner, of one minus the corner use (the I/O keep-out area counted as used) and of the group area; remap/relocating/evaluation/WeightedScorer.py: each cost term is scaled between its smallest and largest value seen so far."
+
+[lemire19]
+authors = ["Daniel Lemire", "Owen Kaser", "Nathan Kurz"]
+title = "Faster Remainder by Direct Computation: Applications to Compilers and Software Libraries"
+venue = "Software: Practice and Experience"
+volume = "49(6)"
+pages = "953-970"
+year = 2019
+doi = "10.1002/spe.2689"
