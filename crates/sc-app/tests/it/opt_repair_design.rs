@@ -334,6 +334,9 @@ fn a_try_drops_the_buffer_that_got_worse_and_keeps_the_others() {
     assert_eq!(out["recovery"]["candidates"], 2, "{out}");
     // Both, then `k2` alone (kept); the next pass `k` alone (undone).
     assert_eq!(out["recovery"]["tries"], 3, "{out}");
+    // One measure before the edits of each wave, which both tries of the first pass share
+    // (the undo restores it), and one after each edit.
+    assert_eq!(out["recovery"]["measures"], 5, "{out}");
     assert_eq!(out["recovery"]["removed"], 1, "{out}");
     let d = c.db.snapshot().design;
     assert_eq!(marked(&d), vec![inst(&d, "k")]);

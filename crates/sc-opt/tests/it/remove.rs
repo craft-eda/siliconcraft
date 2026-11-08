@@ -322,3 +322,50 @@ fn the_check_refuses_a_deleted_buffer_with_another_pin() {
     assert_eq!(check_of(&e), "b");
     assert!(e.message.contains("another connected pin"), "{}", e.message);
 }
+
+/// A removal by `apply_cells` leaves the nets of the tree with no pin: `verify_cells` passes
+/// it and `verify` refuses it (the nets were not deleted); deleting them later gives the
+/// netlist of a whole removal.
+#[test]
+fn a_removal_of_the_cells_alone_leaves_its_nets_with_no_pin() {
+    let (mut f, before) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let libs = f.w.libs.clone();
+    let hier = Hier::new(&d, &libs).unwrap();
+    let mut txn = f.w.db.begin();
+    remove::apply_cells(&mut txn, &plan).unwrap();
+    let r = remove::verify_cells(&hier, &txn).unwrap();
+    assert_eq!((r.buffers, r.moved, r.nets), (3, 3, 0));
+    assert_eq!(check_of(&remove::verify(&hier, &txn).unwrap_err()), "d");
+    let _ = txn.commit("remove cells");
+    let mut txn = f.w.db.begin();
+    txn.delete_nets(&plan.nets()).unwrap();
+    let _ = txn.commit("remove nets");
+    assert_eq!(text(&f.w.db.snapshot().design), text(&before));
+}
+
+/// `verify_cells` refuses a deleted net, and a net of a deleted buffer that keeps a pin.
+#[test]
+fn the_cell_check_refuses_a_net_left_with_a_pin_or_deleted() {
+    let (mut f, _) = with_tree();
+    let (d, mut plan) = plan_of(&f);
+    let libs = f.w.libs.clone();
+    let hier = Hier::new(&d, &libs).unwrap();
+    let nets = plan.nets();
+    let mut txn = f.w.db.begin();
+    remove::apply_cells(&mut txn, &plan).unwrap();
+    txn.delete_nets(&nets).unwrap();
+    let e = remove::verify_cells(&hier, &txn).unwrap_err();
+    assert_eq!(check_of(&e), "d");
+    assert!(e.message.contains("was deleted"), "{}", e.message);
+    drop(txn);
+    // Leave the sink of one leaf net where it is.
+    let t = &mut plan.trees[0];
+    let last = *t.nets.last().unwrap();
+    t.moves.retain(|&p| *d.pins.net.get(p.raw()) != Some(last));
+    let mut txn = f.w.db.begin();
+    remove::apply_cells(&mut txn, &plan).unwrap();
+    let e = remove::verify_cells(&hier, &txn).unwrap_err();
+    assert_eq!(check_of(&e), "d");
+    assert!(e.message.contains("keeps the pin"), "{}", e.message);
+}

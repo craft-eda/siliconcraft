@@ -4,7 +4,9 @@
 //! A buffer is a candidate when the driver above it, given the buffer's loads, still meets
 //! `opt.buffer.limit_share` of its limits by the stage estimate (computed per buffer in parallel). A pass takes, in instance
 //! order, the candidates whose input net no other chosen candidate drives (siblings may share an
-//! input net), takes them out in one transaction (`sc_opt::remove`), syncs the timer and keeps
+//! input net), takes them out in one transaction (`sc_opt::remove::apply_cells`: the nets they
+//! drove stay with no pin until the end, where one commit deletes them all, since a deleted
+//! net makes the timer number the flat nets again), syncs the timer and keeps
 //! the edit when, for each of them, no watched net (the input net, and the nets the cells of
 //! the loads of the input and output net drive) has a class above its limit by more than
 //! before, and the worst late slack at the driver of the input net is not below
@@ -64,6 +66,9 @@ pub struct RecoveryOut {
     pub candidates: u64,
     /// The edits tried (each a set of buffers).
     pub tries: u64,
+    /// The states of the timer measured: one at the start of each wave, for every try of the
+    /// wave (an undo restores it), and one after each edit.
+    pub measures: u64,
     /// The buffers taken out.
     pub removed: u64,
 }
@@ -277,9 +282,9 @@ fn driver_slack(tm: &mut Timer, n: NetId) -> Result<f64, Diagnostic> {
         .map_or(f64::INFINITY, |s| s[0].min(s[1])))
 }
 
-/// What a try compares: the excess of each watched net and the slack at the driver of each
-/// input net.
-type Measure = (BTreeMap<NetId, [f64; 3]>, Vec<f64>);
+/// What a try compares: the excess of each watched net and the slack at the driver of the
+/// input net of each candidate.
+type Measure = (BTreeMap<NetId, [f64; 3]>, BTreeMap<InstId, f64>);
 
 /// The state of the timer for the checks of a try, on the latest snapshot `snap`.
 fn measure(
@@ -288,7 +293,9 @@ fn measure(
     inp: &RecoverIn<'_>,
     snap: &Snapshot,
     cands: &[Cand],
+    out: &mut RecoveryOut,
 ) -> Result<Measure, Diagnostic> {
+    out.measures += 1;
     let at = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let sync = ctx.env.live.phase("sync");
     let (tm, _) = st.timers.get(&ctx.db, &at, inp.cfg, &ctx.env.job)?;
@@ -300,9 +307,9 @@ fn measure(
     let e = excess(tm, &ctx.env.job, &at, &nets)?;
     drop(watch);
     let slack = ctx.env.live.phase("slack");
-    let mut s = Vec::with_capacity(cands.len());
+    let mut s = BTreeMap::new();
     for c in cands {
-        s.push(driver_slack(tm, c.input)?);
+        s.insert(c.inst, driver_slack(tm, c.input)?);
     }
     drop(slack);
     Ok((e, s))
@@ -326,7 +333,10 @@ fn worse(before: &BTreeMap<NetId, [f64; 3]>, after: &BTreeMap<NetId, [f64; 3]>, 
 /// run on the result makes the same tries and takes nothing out. `hier` is the index of the
 /// design at the start of the pass, and it stays exact: a pass ends at its first kept edit, so
 /// every try of a pass starts from the pass-start design, restored by `Db::undo` with the same
-/// IDs. A change that lets a pass go on after a kept edit must build the index again.
+/// IDs. A change that lets a pass go on after a kept edit must build the index again. For the
+/// same reason the state before the edit is measured once, for every member, and each try
+/// compares with it: the timer after an undo equals a full update of the restored design bit
+/// for bit, so a measure after the undo would read the same values.
 #[allow(
     clippy::too_many_arguments,
     reason = "the state of the pass and the set"
@@ -339,14 +349,24 @@ fn try_set(
     routed: &BTreeSet<NetId>,
     cands: &[Cand],
     out: &mut RecoveryOut,
+    dead: &mut Vec<NetId>,
 ) -> Result<u64, Diagnostic> {
+    if cands.is_empty() {
+        return Ok(0);
+    }
     let mut set: Vec<Cand> = cands.to_vec();
+    let snap = ctx.db.snapshot();
+    let before = measure(ctx, st, inp, &snap, &set, out)?;
+    drop(snap);
     loop {
         if set.is_empty() {
             return Ok(0);
         }
-        match try_once(ctx, st, inp, hier, routed, &set, out)? {
-            Tried::Kept(took) => return Ok(took),
+        match try_once(ctx, st, inp, hier, routed, &set, &before, out)? {
+            Tried::Kept(took, nets) => {
+                dead.extend(nets);
+                return Ok(took);
+            }
             Tried::Worse(bad) => set.retain(|c| !bad.contains(&c.inst)),
         }
     }
@@ -354,8 +374,8 @@ fn try_set(
 
 /// The outcome of one try.
 enum Tried {
-    /// The edit is kept; the buffers taken out.
-    Kept(u64),
+    /// The edit is kept; the buffers taken out and the nets they drove, left with no pin.
+    Kept(u64, Vec<NetId>),
     /// The edit was undone; the members that got worse.
     Worse(BTreeSet<InstId>),
 }
@@ -371,11 +391,11 @@ fn try_once(
     hier: &Hier<'_>,
     routed: &BTreeSet<NetId>,
     cands: &[Cand],
+    before: &Measure,
     out: &mut RecoveryOut,
 ) -> Result<Tried, Diagnostic> {
     out.tries += 1;
-    let snap = ctx.db.snapshot();
-    let (v0, s0) = measure(ctx, st, inp, &snap, cands)?;
+    let (v0, s0) = before;
     let edit = ctx.env.live.phase("edit");
     let insts: Vec<InstId> = cands.iter().map(|c| c.inst).collect();
     let plan = sc_opt::remove::plan_routed(hier, &insts, routed);
@@ -384,11 +404,11 @@ fn try_once(
         return Ok(Tried::Worse(insts.into_iter().collect()));
     }
     let mut txn = ctx.db.begin();
-    if let Err(e) = sc_opt::remove::apply(&mut txn, &plan) {
+    if let Err(e) = sc_opt::remove::apply_cells(&mut txn, &plan) {
         drop(txn);
         return Err(e);
     }
-    if let Err(e) = sc_opt::remove::verify(hier, &txn) {
+    if let Err(e) = sc_opt::remove::verify_cells(hier, &txn) {
         drop(txn);
         return Err(e);
     }
@@ -396,21 +416,21 @@ fn try_once(
     st.commits += 1;
     drop(edit);
     let after = ctx.db.snapshot();
-    let (v1, s1) = measure(ctx, st, inp, &after, cands)?;
+    let (v1, s1) = measure(ctx, st, inp, &after, cands, out)?;
     let removed: BTreeSet<InstId> = plan.trees.iter().flat_map(|t| t.insts.clone()).collect();
     // A member the plan kept is no candidate in this pass.
     let bad: BTreeSet<InstId> = cands
         .iter()
-        .zip(s0.iter().zip(&s1))
-        .filter(|(c, (b, a))| {
+        .filter(|c| {
+            let (b, a) = (s0[&c.inst], s1[&c.inst]);
             !removed.contains(&c.inst)
-                || c.watch.iter().any(|&n| worse(&v0, &v1, n))
-                || **a < b.min(0.0)
+                || c.watch.iter().any(|&n| worse(v0, &v1, n))
+                || a < b.min(0.0)
         })
-        .map(|(c, _)| c.inst)
+        .map(|c| c.inst)
         .collect();
     if bad.iter().all(|i| !removed.contains(i)) {
-        return Ok(Tried::Kept(took as u64));
+        return Ok(Tried::Kept(took as u64, plan.nets()));
     }
     let undo = ctx.env.live.phase("undo");
     ctx.db.undo().map_err(|e| {
@@ -434,6 +454,8 @@ pub(super) fn recover(
     st: &mut RepairState,
 ) -> Result<RecoveryOut, Diagnostic> {
     let mut out = RecoveryOut::default();
+    // The nets of the kept removals, deleted together at the end.
+    let mut dead: Vec<NetId> = Vec::new();
     loop {
         out.passes += 1;
         let phase = ctx.env.live.phase("recover");
@@ -491,7 +513,7 @@ pub(super) fn recover(
                 set.push(c);
             }
             let tries = ctx.env.live.phase("tries");
-            took = try_set(ctx, st, inp, &hier, &routed, &set, &mut out)?;
+            took = try_set(ctx, st, inp, &hier, &routed, &set, &mut out, &mut dead)?;
             drop(tries);
             cands = rest;
         }
@@ -500,6 +522,21 @@ pub(super) fn recover(
         if took == 0 {
             break;
         }
+    }
+    // The nets the kept removals left with no pin, in one commit: a net deleted in the middle
+    // of the order of the flat nets makes the timer number the flat nets after it again (in
+    // the size of the design), so the tries keep them and the timer patches only cells.
+    dead.sort_unstable();
+    dead.dedup();
+    if !dead.is_empty() {
+        let _p = ctx.env.live.phase("edit");
+        let mut txn = ctx.db.begin();
+        if let Err(e) = txn.delete_nets(&dead) {
+            drop(txn);
+            return Err(e.into());
+        }
+        let _ = txn.commit("opt.repair_design recover nets");
+        st.commits += 1;
     }
     Ok(out)
 }

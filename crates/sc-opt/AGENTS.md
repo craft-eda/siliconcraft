@@ -22,7 +22,7 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only
 
 ## Invariants
 
-- `apply` marks every buffer it adds with the origin its caller gives (`Repair` for the design-rule steps, `Netlist` for clock trees). A removal (`remove.rs`) deletes marked buffers and the nets they drive and moves pins only; it is checked by `remove::verify`, never by `verify`.
+- `apply` marks every buffer it adds with the origin its caller gives (`Repair` for the design-rule steps, `Netlist` for clock trees). A removal (`remove.rs`) deletes marked buffers and the nets they drive and moves pins only; it is checked by `remove::verify`, never by `verify`. `remove::apply_cells` leaves the nets with no pin for a caller that deletes them later (`RemovePlan::nets`).
 - An edit adds instances (`g<k>`, buffers by function), scalar nets and pins, connects pins and changes masters; the one other change is a punched port (`BufferPlan::punches`: a new scalar output port of a module with one instance, bound to a new net, with the pin of that instance on a new net of the parent). No old port is rebound, no instance is deleted, no net is set constant, and `verify` refuses a bulk transaction. A net with a segment in a guarded module is skipped (`OPT0023`), so a punch never meets the guard of the database.
 - `verify` is stated by the old driver: every pin that moved, and every net whose driver changed, must be driven through new buffers only by the driver the net had before, and every net on the way has exactly one driver.
 - `apply` takes plans in ascending order of `BufferPlan::net` (a plan without one is not ordered).

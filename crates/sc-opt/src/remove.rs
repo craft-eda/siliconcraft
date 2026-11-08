@@ -100,6 +100,19 @@ impl RemovePlan {
     pub fn buffers(&self) -> usize {
         self.trees.iter().map(|t| t.insts.len()).sum()
     }
+
+    /// The nets that go, ascending.
+    #[must_use]
+    pub fn nets(&self) -> Vec<NetId> {
+        let mut nets: Vec<NetId> = self
+            .trees
+            .iter()
+            .flat_map(|t| t.nets.iter().copied())
+            .collect();
+        nets.sort_unstable();
+        nets.dedup();
+        nets
+    }
 }
 
 /// The instance rows of one block of [`inserted`]: `BLOCK` rows each.
@@ -404,22 +417,31 @@ fn plan_tree(
 /// # Errors
 /// A database error.
 pub fn apply(txn: &mut Txn<'_>, plan: &RemovePlan) -> Result<(), Diagnostic> {
+    apply_cells(txn, plan)?;
+    let nets = plan.nets();
+    if !nets.is_empty() {
+        txn.delete_nets(&nets)?;
+    }
+    Ok(())
+}
+
+/// [`apply`] without the deletion of the nets: they stay with no pin, for a caller that
+/// deletes the nets of many removals in one call later ([`RemovePlan::nets`]). A net deleted
+/// in the middle of the order of the flat nets makes the timer number the flat nets after it
+/// again, so a caller that times each removal keeps the nets until it is done.
+///
+/// # Errors
+/// A database error.
+pub fn apply_cells(txn: &mut Txn<'_>, plan: &RemovePlan) -> Result<(), Diagnostic> {
     for t in &plan.trees {
         for &p in &t.moves {
             txn.connect(p, Some(t.root))?;
         }
     }
-    let mut nets = Vec::new();
     for t in &plan.trees {
         for &i in &t.insts {
             txn.delete_inst(i)?;
         }
-        nets.extend(t.nets.iter().copied());
-    }
-    nets.sort_unstable();
-    nets.dedup();
-    if !nets.is_empty() {
-        txn.delete_nets(&nets)?;
     }
     Ok(())
 }
@@ -487,8 +509,24 @@ pub struct Removed {
 ///
 /// # Errors
 /// `OPT0040` naming the check and the object.
-#[allow(clippy::too_many_lines, reason = "the checks in order")]
 pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
+    check(hier, txn, true)
+}
+
+/// [`verify`] of a removal made by [`apply_cells`]: (d) is that no net was deleted and that
+/// every net a deleted buffer drove is left with no pin and no port: each of its pins in
+/// `before` is a pin of a deleted buffer or a moved pin, and no port was on it. The cost adds
+/// the pins of those nets.
+///
+/// # Errors
+/// `OPT0040` naming the check and the object.
+pub fn verify_cells(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
+    check(hier, txn, false)
+}
+
+/// [`verify`] with the nets deleted (`deleted_nets`) or left with no pin.
+#[allow(clippy::too_many_lines, reason = "the checks in order")]
+fn check(hier: &Hier<'_>, txn: &Txn<'_>, deleted_nets: bool) -> Result<Removed, Diagnostic> {
     let (before, libs) = (hier.design, hier.libs);
     let Some(ops) = txn.ops() else {
         return Err(fail("a", "the edit is a bulk transaction".to_owned()));
@@ -615,7 +653,29 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
         }
     }
     // (d)
-    for z in up.keys() {
+    if !deleted_nets {
+        if let Some(n) = nets.first() {
+            return Err(fail("d", format!("the net {n} was deleted")));
+        }
+        for &z in up.keys() {
+            let left = hier.net_pins.row(z.index()).iter().find(|&&p| {
+                !moved.contains_key(&p) && !deleted.contains(before.pins.inst.get(p.raw()))
+            });
+            if let Some(p) = left {
+                return Err(fail(
+                    "d",
+                    format!("the net {z} of a deleted buffer keeps the pin {p}"),
+                ));
+            }
+            if !hier.ports_of(z).is_empty() {
+                return Err(fail(
+                    "d",
+                    format!("the net {z} of a deleted buffer keeps a port"),
+                ));
+            }
+        }
+    }
+    for z in up.keys().filter(|_| deleted_nets) {
         if !nets.contains(z) {
             return Err(fail(
                 "d",
