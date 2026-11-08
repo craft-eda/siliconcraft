@@ -11,6 +11,9 @@ pub mod rtl;
 pub mod sat;
 pub mod sim;
 pub mod witness;
+pub mod xprove;
+#[cfg(test)]
+mod xprove_tests;
 pub mod xrate;
 
 pub use sc_equiv_aig as aig;

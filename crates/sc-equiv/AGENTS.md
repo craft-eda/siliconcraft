@@ -17,6 +17,7 @@ Layer 3, see `xtask/layers.toml`. The run API of formal equivalence: inputs, ver
 - Tests that need both `sc-equiv-model` and `sc-equiv-search` live in `tests/` of this crate, never in `sc-equiv-model`.
 - `tests/it/run.rs`, `tests/it/mutation_run.rs`: the run end to end on recorded ASTs (`sc-equiv-rtl/tests/ast/run_*.json`) with a fake certifaiger.
 - `tests/it/obligations.rs`: the verdict and difference rules for the two-state obligation bads (`hier_xr_div`); the rIC3 case is in `ric3_run.rs`, the gold start rule and the kind lookups are unit tests in `src/run.rs`.
+- `tests/it/xprove.rs`: the obligation stage end to end (`run_x_guard`, `run_x_open`): proof by an invariant, the partial certificate that keeps a proved obligation bad, a trace `cex/x<k>.witness`, the budget shares and the thread count.
 - `tests/it/ric3_run.rs`: the engines `ric3` and `both` with a fake rIC3 and a fake certifaiger. The runs with the real rIC3 are in `cert_real` of `sc-app` (ignored, `nix develop .#synth`).
 - `tests/it/net_run.rs`: the netlist run on recorded gold ASTs (`net_*`, recorded with `cargo xtask equiv record --case net_comb` and the others in `nix develop .#synth`) and hand-written Sky130 netlists (needs `SC_SKY130_HD`). The smoke run on ibex-small with the real certifaiger is `ibex_smoke` in `sc-app` (it needs `ProcessRunner`).
 - Feature `testing` holds `FakeRunner` (answers from a table, panics on a call not in it), `CountingMeter` and the other fakes and `fuzz_one` entry points for other tests.

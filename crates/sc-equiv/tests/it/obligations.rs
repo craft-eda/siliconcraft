@@ -108,7 +108,7 @@ fn an_obligation_trace_is_a_refusal_with_its_code_and_a_replayed_trace() {
         .find(|x| *x.code() == EQV0114)
         .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
     for part in [
-        "the value is x in the top module in step 0 of the trace cex/b32.witness",
+        "the value is x in the top module in step 0 of the trace cex/x0.witness",
         "x:sig8",
         "hier_xr_div.sv:12:22",
         "division or remainder",
@@ -118,12 +118,12 @@ fn an_obligation_trace_is_a_refusal_with_its_code_and_a_replayed_trace() {
     assert!(!has(&r, &EQV0024));
     // The trace replays on the model file and shows the obligation bad.
     let model = std::fs::read(d.path().join("equiv/cert/model.aig")).unwrap();
-    let text = std::fs::read_to_string(d.path().join("equiv/cex/b32.witness")).unwrap();
+    let text = std::fs::read_to_string(d.path().join("equiv/cex/x0.witness")).unwrap();
     assert_eq!(
         check_trace(&model, &text, Claim::Bad(OBLIGATION_BAD)),
         Ok(TraceVerdict::Confirmed { step: 0 })
     );
-    assert!(d.path().join("equiv/cex/b32.vcd").is_file());
+    assert!(d.path().join("equiv/cex/x0.vcd").is_file());
 }
 
 #[test]

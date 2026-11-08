@@ -67,6 +67,7 @@ use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds_with};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
+use sc_equiv_search::xprove::{self, mask_bads};
 use sc_equiv_search::xrate::x_rate;
 use sc_equiv_search::{SearchBudget, SearchStop};
 
@@ -617,6 +618,10 @@ struct State {
     /// For each obligation bad of the miter (`Miter::obligations`, same order): the first
     /// replayed trace in which it holds. A refused obligation.
     obligation_hits: Vec<Option<ObligationHit>>,
+    /// The work units the obligation stage used of `equiv.induct_work` (comb checks and unit
+    /// loops) and of `equiv.bmc_work` (traces); the main searches get the rest.
+    stage_induct: u64,
+    stage_bmc: u64,
 }
 
 /// A trace that shows an obligation bad: the x it forbids reaches the operand.
@@ -667,7 +672,13 @@ impl Ctx<'_> {
     /// limit for each call ([`BMC_CONFLICTS`] or the conflicts of the run's budget). Recorded
     /// as `budget-<phase>-work` and `budget-<phase>-conflicts`.
     fn bmc_budget(&self, st: &mut State, phase: &str) -> SearchBudget {
-        let mut b = self.search_budget(st, phase, self.p.budget.bmc_work);
+        // The obligation stage's searches come out of the same pool.
+        let work = if phase == "bmc" {
+            self.p.budget.bmc_work.saturating_sub(st.stage_bmc)
+        } else {
+            self.p.budget.bmc_work
+        };
+        let mut b = self.search_budget(st, phase, work);
         let limit = b.conflicts.unwrap_or(BMC_CONFLICTS);
         b.conflicts = Some(limit);
         st.counts.push((format!("budget-{phase}-conflicts"), limit));
@@ -1799,7 +1810,15 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     lap(cx, st, "candidates", t);
     let t = cx.clock.ms();
     let n_cands = paired.len() + simulated.len();
-    let budget = cx.search_budget(st, "induct", cx.p.budget.induct_work);
+    // The obligation stage: it decides what it can of the obligation bads first, and the main
+    // induction gets the rest of the pool and a model in which those bads are constant 0.
+    let stage = obligation_stage(cx, st, m, &red, &paired);
+    let masked = (!stage.proved.is_empty()).then(|| mask_bads(&red.aig, &stage.proved));
+    let budget = cx.search_budget(
+        st,
+        "induct",
+        cx.p.budget.induct_work.saturating_sub(st.stage_induct),
+    );
     // The name and register pairs go to a fixed point on their own first, then their lemmas
     // with the simulation candidates (`induct_staged`). Both loops share the budget.
     let cover = CoverParams::new(Simulation {
@@ -1808,7 +1827,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         seed: cx.p.seed,
     });
     let staged = induct_covered(
-        &red.aig,
+        masked.as_ref().unwrap_or(&red.aig),
         &red.rails,
         red.first,
         paired,
@@ -1859,11 +1878,16 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         st.diags.push(d);
     }
     let bads = m.model.bads().len();
-    let proves = if ind.stopped.is_some() {
+    // The proofs of the stage and of the main loop; each lemma set is inductive by itself, so
+    // the union is (the checker decides it anyway).
+    let mut proves = if ind.stopped.is_some() {
         Vec::new()
     } else {
         ind.proves.clone()
     };
+    proves.extend(&stage.proved);
+    proves.sort_unstable();
+    proves.dedup();
     let none = Proof {
         full: false,
         certified: Vec::new(),
@@ -1888,7 +1912,15 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let t = cx.clock.ms();
     // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
     let mut lemmas = red.zero_lemmas();
+    let before = lemmas.len();
+    lemmas.extend(stage.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
+    st.counts.push((
+        "witness-lemmas-stage".to_owned(),
+        (lemmas.len() - before) as u64,
+    ));
     lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
+    st.counts
+        .push(("witness-lemmas".to_owned(), lemmas.len() as u64));
     // A proof of some bads only is checked against the cone of influence of those bads in
     // `model.aig` (`cone::cut`), with a witness for exactly those and the lemmas that lie in
     // the cone, in its literals.
@@ -1968,6 +2000,88 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         certified: if ok { proves.clone() } else { Vec::new() },
         proves,
     }
+}
+
+/// The obligation stage (`sc_equiv_search::xprove`) on the search AIG `red`: a combinational
+/// check and a loop per unit, then a bounded search for a trace of each bad left open. A trace
+/// that replays on `model.aig` is written as `cex/x<k>.witness` and `.vcd` and recorded as the
+/// hit of its obligations. Its budget is at most half of `equiv.induct_work` and of
+/// `equiv.bmc_work`; the main searches get the rest. Without obligations it does nothing.
+fn obligation_stage(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    m: &Miter,
+    red: &Reduced,
+    seeds: &[Candidate],
+) -> xprove::Stage {
+    if m.obligations.is_empty() {
+        return xprove::Stage::default();
+    }
+    let t = cx.clock.ms();
+    let bads: Vec<u32> = m
+        .obligations
+        .iter()
+        .filter_map(|o| u32::try_from(o.bad).ok())
+        .collect();
+    let params = xprove::StageParams {
+        induct_work: cx.p.budget.induct_work / 2,
+        bmc_work: cx.p.budget.bmc_work / 2,
+        step_conflicts: cx.p.budget.conflicts.unwrap_or(STEP_CONFLICTS),
+        bmc_conflicts: cx.p.budget.conflicts.unwrap_or(BMC_CONFLICTS),
+        backstop: cx.remaining(),
+        check: cx.step_check(),
+        sim: Simulation {
+            rounds: cx.p.sim_rounds,
+            steps: SIM_STEPS,
+            seed: cx.p.seed,
+        },
+        scope: cx.p.sim_scope,
+        depth: cx.p.bmc_depth,
+        threads: cx.p.budget.jobs.get(),
+    };
+    let stage = xprove::prove_obligations(&red.aig, &red.rails, red.first, &bads, seeds, &params);
+    st.stage_induct = stage.stats.work_comb + stage.stats.work_induct;
+    st.stage_bmc = stage.stats.work_bmc;
+    let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
+    for r in &stage.refuted {
+        let Some(k) = bads.iter().position(|b| *b == r.bad) else {
+            continue;
+        };
+        let trace = red.trace_back(&r.trace_in(&red.aig));
+        let path = cx.layout.cex_x(k);
+        let Some(text) = confirmed(cx, st, &bytes, &trace, Claim::Bad(r.bad), &path) else {
+            continue;
+        };
+        note_obligation_hits(st, m, &bytes, &text, &path);
+        write_waveform(
+            st,
+            &m.model,
+            &m.names,
+            &trace,
+            r.bad,
+            &cx.layout.cex_x_vcd(k),
+        );
+    }
+    let s = stage.stats;
+    for (name, n) in [
+        ("xprove-obligations", s.obligations),
+        ("xprove-comb-proved", s.comb_proved),
+        ("xprove-units", s.units),
+        ("xprove-largest-unit", s.largest_unit),
+        ("xprove-unit-proved", s.unit_proved),
+        ("xprove-refuted", s.refuted),
+        ("xprove-open", s.open),
+        ("xprove-lemmas", s.lemmas),
+        ("xprove-rounds", s.rounds),
+        ("xprove-ctis", s.ctis),
+        ("work-xprove-comb", s.work_comb),
+        ("work-xprove-induct", s.work_induct),
+        ("work-xprove-bmc", s.work_bmc),
+    ] {
+        st.counts.push((name.to_owned(), n));
+    }
+    lap(cx, st, "xprove", t);
+    stage
 }
 
 /// Whether every cell input bad (kind [`BadKind::CellInput`], never the label: an escaped
@@ -2229,7 +2343,7 @@ fn ric3_witness(
         };
         if k >= m.outputs.len() {
             // An obligation bad: the trace is a refusal (`report_obligations`), no difference.
-            if !note_obligation_hits(cx, st, m, &bytes, &text, target) {
+            if !note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
                 n_obligations += 1;
                 write_waveform(
                     st,
@@ -2242,7 +2356,7 @@ fn ric3_witness(
             }
             continue;
         }
-        if note_obligation_hits(cx, st, m, &bytes, &text, target)
+        if note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target))
             && claim_refuted(cx, st, m, unpaired, &trace, target, &gold_budget)
         {
             out.different[k] = true;
@@ -2316,7 +2430,7 @@ fn counterexamples(
             if target as usize >= m.outputs.len() {
                 // An obligation bad: the trace is a refusal (`report_obligations`), no
                 // difference.
-                if !note_obligation_hits(cx, st, m, &bytes, &text, target) {
+                if !note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
                     write_waveform(
                         st,
                         &m.model,
@@ -2328,7 +2442,7 @@ fn counterexamples(
                 }
                 continue;
             }
-            if note_obligation_hits(cx, st, m, &bytes, &text, target)
+            if note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target))
                 && claim_refuted(cx, st, m, unpaired, &trace, target, &budget)
             {
                 found[target as usize] = true;
@@ -2352,18 +2466,11 @@ fn counterexamples(
 
 /// Reads the replay of a confirmed trace for the obligation bads: records, for each obligation
 /// bad that holds in some step of `text` and has no trace yet, the first such step and the
-/// trace file of bad `target` (`ObligationHit`). `true` when no obligation bad holds in any
+/// trace file `path` (`ObligationHit`). `true` when no obligation bad holds in any
 /// step of the trace (also without obligations). A trace ends at the failing step of its bad,
 /// so "any step of the trace" is "up to and including the failing step". A replay that fails
 /// is an internal error (`EQV0007`) and reads as a hit, so no difference rests on it.
-fn note_obligation_hits(
-    cx: &Ctx<'_>,
-    st: &mut State,
-    m: &Miter,
-    model: &[u8],
-    text: &str,
-    target: u32,
-) -> bool {
+fn note_obligation_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, path: &Path) -> bool {
     if m.obligations.is_empty() {
         return true;
     }
@@ -2374,7 +2481,7 @@ fn note_obligation_hits(
         .collect();
     match sc_equiv_aig::first_hits(model, text, &bads) {
         Ok(hits) => {
-            let file = file_name(&cx.layout.cex(target));
+            let file = file_name(path);
             let mut clean = true;
             for (slot, hit) in st.obligation_hits.iter_mut().zip(hits) {
                 if let Some(step) = hit {
@@ -2395,7 +2502,7 @@ fn note_obligation_hits(
                 EQV0007,
                 format!(
                     "the obligation bads of the trace for {} could not be replayed: {e}",
-                    file_name(&cx.layout.cex(target))
+                    file_name(path)
                 ),
             ));
             false

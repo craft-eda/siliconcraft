@@ -489,7 +489,7 @@ fn ric3_sat_on_an_obligation_bad_is_a_refusal() {
             "{:?}",
             r.diagnostics
         );
-        let text = std::fs::read_to_string(d.path().join("equiv/cex/b32.witness")).unwrap();
+        let text = std::fs::read_to_string(d.path().join("equiv/cex/x0.witness")).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 5, "{text}");
         format!("1\nb32\n{}\n{}\n{}\n.\n", lines[2], lines[3], lines[3])
