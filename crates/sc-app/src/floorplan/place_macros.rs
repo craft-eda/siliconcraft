@@ -8,12 +8,12 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use sc_api::knob::{KnobValues, Knobs as _};
 use sc_db::PlaceStatus;
 use sc_floorplan::macro_place::{MacroAt, place_macros};
 use sc_kernel::Ctx;
 use sc_macro::hier::MacroHierKnobs;
-use sc_macro::{Problem, Request, verify};
+use sc_macro::{Problem, Request, Settings, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -34,10 +34,11 @@ pub enum PlacerParam {
 }
 
 impl PlacerParam {
-    fn name(self) -> &'static str {
-        match self {
-            PlacerParam::Hier => "hier",
-        }
+    /// The placer with its settings from the knobs.
+    fn settings(self, knobs: &KnobValues) -> Result<Settings, Diagnostic> {
+        Ok(match self {
+            PlacerParam::Hier => Settings::Hier(MacroHierKnobs::from_values(knobs)?.settings()?),
+        })
     }
 }
 
@@ -118,14 +119,9 @@ params = { placer = "hier", halo_um = 2.0, channel_um = [80.0, 80.0] }
     }
 
     fn run(&self, ctx: &mut Ctx, p: PlaceMacrosParams) -> Result<PlaceMacrosOut, Diagnostic> {
-        let hier = MacroHierKnobs::from_values(&ctx.env.knobs)?.settings()?;
-        let name = p.placer.name();
-        let Some(placer) = sc_macro::placer(name, hier) else {
-            return Err(Diagnostic::new(
-                sc_macro::codes::BAD_LEVER,
-                format!("`{name}` is not a macro placer"),
-            ));
-        };
+        let settings = p.placer.settings(&ctx.env.knobs)?;
+        let name = settings.name();
+        let placer = sc_macro::placer(&settings);
         let snap = ctx.db.snapshot();
         let req = Request {
             halo_um: p.halo_um,
