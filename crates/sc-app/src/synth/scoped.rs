@@ -146,6 +146,20 @@ fn group_slack(
     Ok(out)
 }
 
+/// The gates of the table `e` as instances: for each row the position of its unit, and for each
+/// unit the least slack over its rows (NaN when none has one) and the instance ID. A cell with
+/// several outputs has a row for each root and is one gate.
+fn unit_slacks(e: &ModuleNets, rows: &[f64]) -> (Vec<usize>, Vec<f64>, Vec<u32>) {
+    let (unit_of, insts) = e.units();
+    let mut per = vec![f64::NAN; insts.len()];
+    for (&u, &s) in unit_of.iter().zip(rows) {
+        if !s.is_nan() && (per[u].is_nan() || s < per[u]) {
+            per[u] = s;
+        }
+    }
+    (unit_of, per, insts.iter().map(|i| i.raw()).collect())
+}
+
 /// The least finite slack of the gates of `groups`, in ps.
 pub(super) fn worst_gate_slack(
     prov: &mut NetlistTiming,
@@ -369,11 +383,18 @@ pub(super) fn plan(
     let groups = groups(design, &nets).map_err(one)?;
     // The slack of every gate, in module order, then gate order: the least over the copies,
     // so the critical set is the union over the copies.
+    // A gate is an instance: a cell with several outputs has a row for each root in the table
+    // and counts once, with the least slack of its roots.
     let mut slack = Vec::new();
     let mut ids = Vec::new();
+    let mut row_unit: Vec<Vec<usize>> = Vec::with_capacity(groups.len());
     for g in &groups {
-        slack.extend(group_slack(&mut prov, g, job).map_err(one)?);
-        ids.extend(g[0].gates.iter().map(|x| x.1.raw()));
+        let rows = group_slack(&mut prov, g, job).map_err(one)?;
+        let (unit_of, per, unit_ids) = unit_slacks(&g[0], &rows);
+        let base = slack.len();
+        slack.extend(per);
+        ids.extend(unit_ids);
+        row_unit.push(unit_of.iter().map(|u| base + u).collect());
     }
     let picked = critical.pick(&slack, &ids);
     let worst = slack
@@ -393,16 +414,15 @@ pub(super) fn plan(
     let halo = if crit { map.scope_halo as u32 } else { 0 };
     let mut jobs: Vec<Job1> = Vec::new();
     let mut notes = Vec::new();
-    let mut k = 0;
+    let mut excluded_seen: BTreeSet<u32> = BTreeSet::new();
     let mut n_excluded = 0u32;
-    for g in groups {
+    for (g, units) in groups.into_iter().zip(&row_unit) {
         let e = &g[0];
         let mut roots = Vec::new();
-        for &(l, i) in &e.gates {
-            let p = picked[k];
-            k += 1;
+        for (&(l, i), &u) in e.gates.iter().zip(units) {
+            let p = picked[u];
             if is_excluded(i) {
-                n_excluded += 1;
+                n_excluded += u32::from(excluded_seen.insert(i.raw()));
             } else if p == crit {
                 roots.push((l, i));
             }
@@ -603,4 +623,31 @@ pub(super) fn store(
     t.set_extension(Arc::new(record))
         .map_err(Diagnostic::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_core::id::{ModuleId, NetId};
+
+    #[test]
+    fn a_cell_with_two_outputs_is_one_gate_with_the_least_slack_of_its_roots() {
+        let e = ModuleNets {
+            bit: BModuleId::new(0),
+            module: ModuleId::new(0),
+            nets: vec![(Lit::from_raw(4), NetId::new(0))],
+            gates: vec![
+                (Lit::from_raw(4), InstId::new(30)),
+                (Lit::from_raw(6), InstId::new(31)),
+                (Lit::from_raw(8), InstId::new(30)),
+            ],
+        };
+        let (unit_of, per, ids) = unit_slacks(&e, &[5.0, -2.0, f64::NAN]);
+        assert_eq!(unit_of, vec![0, 1, 0]);
+        assert_eq!(per, vec![5.0, -2.0]);
+        assert_eq!(ids, vec![30, 31]);
+        // The other root has the smaller slack: it decides.
+        let (_, per, _) = unit_slacks(&e, &[5.0, -2.0, -9.0]);
+        assert_eq!(per, vec![-9.0, -2.0]);
+    }
 }

@@ -198,6 +198,8 @@ pub const SYN0531: Code = Code::error("SYN0531");
 pub const SYN0532: Code = Code::error("SYN0532");
 /// The frozen Word IR has no module for the top of the netlist.
 pub const SYN0533: Code = Code::error("SYN0533");
+/// A gate lists other outputs than the output pins of its cell.
+pub const SYN0534: Code = Code::error("SYN0534");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -724,6 +726,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0533,
         summary: "the frozen Word IR has no module for the top of the netlist",
         explanation: "`synth.check` compares the modules of the netlist with the modules of the frozen Word IR of the same name, starting at the top of the netlist. The frozen Word IR has no module with the name of that top, so nothing would be compared and the check would pass without checking. The message names the top. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0534,
+        summary: "a gate drives other outputs than the output pins of its cell",
+        explanation: "A gate of the cover has outputs (a position among the output pins of its cell, in pin order, and a literal each), and one of them is not an output pin of the cell, or the positions are not ascending and distinct. A cell with several outputs, as a full or half adder, is one gate with a root for each output that is read; an output that nothing reads has no root and stays unconnected. The cover builds each gate from a match of that cell, so this is a fault of the caller. The message names the module, the gate, the cell and the output. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0601,

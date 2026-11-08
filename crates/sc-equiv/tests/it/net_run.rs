@@ -1458,3 +1458,45 @@ fn one_type_name_in_two_files_keeps_the_width_of_each_file() {
         r.diagnostics
     );
 }
+
+/// Cells with two outputs as the mapper writes them: a full adder, a half adder whose carry is
+/// open and a full adder whose sum is open.
+const ADDERS: &str = "module net_adders (a, b, c, d, s, co, hs, co2);
+  input a, b, c, d;
+  output s, co, hs, co2;
+  sky130_fd_sc_hd__fa_1 g0 (.A(a), .B(b), .CIN(c), .COUT(co), .SUM(s));
+  sky130_fd_sc_hd__ha_1 g1 (.A(c), .B(d), .COUT(), .SUM(hs));
+  sky130_fd_sc_hd__fa_1 g2 (.A(a), .B(b), .CIN(d), .COUT(co2), .SUM());
+endmodule
+";
+
+#[test]
+fn cells_with_two_outputs_and_an_open_output_are_equivalent() {
+    assert_equivalent("net_adders", ADDERS, false);
+}
+
+#[test]
+fn a_full_adder_with_its_outputs_exchanged_is_different() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = no_runner();
+    let text = ADDERS.replace(".COUT(co), .SUM(s)", ".COUT(s), .SUM(co)");
+    let r = run_netlist(&netlist_job(d.path(), "net_adders", &text), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    let status = |port: &str| {
+        r.verdict
+            .bits()
+            .iter()
+            .find(|b| b.port == port)
+            .unwrap()
+            .status
+    };
+    assert_eq!(status("s"), BitStatus::Different);
+    assert_eq!(status("co"), BitStatus::Different);
+    assert_ne!(status("hs"), BitStatus::Different);
+    assert_ne!(status("co2"), BitStatus::Different);
+}

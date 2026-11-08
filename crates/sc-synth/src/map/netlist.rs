@@ -26,17 +26,17 @@ use sc_bit::{
     BInstId, BModuleId, BitIr, BitPortDir, CellId, CellKind, CutPoint, Lit, NodeKind, TriId, TriPin,
 };
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId};
-use sc_db::library::{FnVar, Function, Master, PinDirection};
+use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
-use super::cover::Cover;
+use super::cover::{Cover, Gate};
 use super::delay::ModuleTimes;
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
-    SYN0513,
+    SYN0513, SYN0534,
 };
-use crate::matchlib::comb_pins;
+use crate::matchlib::{comb_outputs, comb_pins};
 use crate::timing::{LitNets, ModuleNets};
 
 /// What [`write()`] made.
@@ -248,11 +248,52 @@ fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape,
 }
 
 /// The input pins of a combinational cell in ascending pin order, the order of `Gate::inputs`,
-/// and its output pin.
-pub(super) fn gate_pins(m: &Master) -> Option<(Vec<u16>, u16)> {
+/// and its output pins in pin order, the order of the output positions of a `Gate`. A cell with
+/// one output reads its inputs as the variables of its function; a cell with several outputs has
+/// every signal input as an input and every output a truth table over them ([`comb_outputs`]).
+pub(super) fn gate_pins(m: &Master) -> Option<(Vec<u16>, Vec<u16>)> {
+    let n_out = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Output)
+        .count();
+    if n_out >= 2 {
+        let outs = comb_outputs(m).ok()?;
+        let ins: Vec<u16> = (0u16..)
+            .zip(&m.pins)
+            .filter(|(_, p)| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+            .map(|(i, _)| i)
+            .collect();
+        if ins.is_empty() {
+            return None;
+        }
+        return Some((ins, outs.iter().map(|o| o.pin).collect()));
+    }
     let (out, mut ins) = comb_pins(m)?;
     ins.sort_unstable();
-    Some((ins, out))
+    Some((ins, vec![out]))
+}
+
+/// Checks that the outputs of `g` fit the `outs` output pins of its cell: each position is a pin
+/// of the cell and the positions ascend. The error says what differs.
+pub(super) fn check_outputs(g: &Gate, outs: &[u16], cell: &str) -> Result<(), String> {
+    let mut prev: Option<u8> = None;
+    for (pos, _) in g.outputs() {
+        if usize::from(pos) >= outs.len() {
+            return Err(format!(
+                "it drives output {pos} of cell {cell}, which has {} output pins",
+                outs.len()
+            ));
+        }
+        if prev.is_some_and(|p| p >= pos) {
+            return Err(format!(
+                "its outputs are not in pin order and distinct (output {pos} of cell {cell} after output {})",
+                prev.unwrap_or(0)
+            ));
+        }
+        prev = Some(pos);
+    }
+    Ok(())
 }
 
 /// Writes the netlist of the Bit IR into the transaction.
@@ -266,7 +307,7 @@ pub(super) fn gate_pins(m: &Master) -> Option<(Vec<u16>, u16)> {
 /// `SYN0505` when the design has a module already; `SYN0501` for a literal with no driver;
 /// `SYN0502` for a tri-state cell without pins; `SYN0503` for a cell that is not fixed;
 /// `SYN0504` for a module with no cover; `SYN0508` for an element with no binding; `SYN0509`
-/// and `SYN0510` for a gate that does not fit its cell; `SYN0511` for a pin the cell or callee
+/// and `SYN0510` for a gate that does not fit its cell, `SYN0534` for a gate whose outputs do not fit the output pins of its cell; `SYN0511` for a pin the cell or callee
 /// lacks; `SYN0512` for a port bit that does not fit a bit index. The caller drops the
 /// transaction on error.
 pub fn write(
@@ -307,7 +348,11 @@ pub fn write(
             nets: BTreeMap::new(),
             tri_nets: BTreeMap::new(),
             callees: BTreeMap::new(),
-            roots: cover.gates.iter().map(|g| g.root.raw()).collect(),
+            roots: cover
+                .gates
+                .iter()
+                .flat_map(|g| g.roots().map(Lit::raw))
+                .collect(),
             nodes: ir.nodes_of(m),
             outs: output_nodes(ir, m),
             names: Names::default(),
@@ -328,7 +373,11 @@ pub fn write(
             bit: m,
             module: w.dm,
             nets: nets.iter().map(|(&l, &n)| (Lit::from_raw(l), n)).collect(),
-            gates: std::mem::take(&mut w.gate_insts),
+            gates: {
+                let mut rows = std::mem::take(&mut w.gate_insts);
+                rows.sort_by_key(|r| r.0.raw());
+                rows
+            },
         });
         stats.modules += 1;
     }
@@ -437,7 +486,8 @@ struct Mw<'a> {
     names: Names,
     scalar: BTreeSet<String>,
     module: String,
-    /// The gate of each cover root, in cover order (ascending by root).
+    /// The gate of each cover root, one row per root (a cell with several outputs has a row for
+    /// each), sorted ascending by literal before it is stored.
     gate_insts: Vec<(Lit, InstId)>,
 }
 
@@ -726,9 +776,24 @@ impl Mw<'_> {
     fn gate_nets(&mut self, txn: &mut Txn<'_>) -> Result<(), Diagnostic> {
         let cover = self.cover;
         for (k, g) in cover.gates.iter().enumerate() {
-            if !self.nets.contains_key(&g.root.raw()) {
-                let net = self.make_net(txn, &format!("n{k}"))?;
-                self.nets.insert(g.root.raw(), net);
+            let master = self.libs.master(g.cell);
+            let outs = gate_pins(master).map(|p| p.1).unwrap_or_default();
+            for (j, (pos, root)) in g.outputs().enumerate() {
+                if self.nets.contains_key(&root.raw()) {
+                    continue;
+                }
+                // `n<k>` for the first connected output, `n<k>_<pin>` for the others.
+                let name = if j == 0 {
+                    format!("n{k}")
+                } else {
+                    let pin = outs
+                        .get(usize::from(pos))
+                        .and_then(|&p| master.pins.get(usize::from(p)))
+                        .map_or_else(|| pos.to_string(), |p| p.name.clone());
+                    format!("n{k}_{pin}")
+                };
+                let net = self.make_net(txn, &name)?;
+                self.nets.insert(root.raw(), net);
             }
         }
         Ok(())
@@ -902,7 +967,7 @@ impl Mw<'_> {
         let cover = self.cover;
         for (k, g) in cover.gates.iter().enumerate() {
             let master = self.libs.master(g.cell);
-            let Some((ins, out)) = gate_pins(master) else {
+            let Some((ins, outs)) = gate_pins(master) else {
                 return Err(self.err(
                     SYN0510,
                     &format!(
@@ -922,9 +987,15 @@ impl Mw<'_> {
                     ),
                 ));
             }
-            let region = self.ir.node_dp_region(g.root.node());
+            if let Err(why) = check_outputs(g, &outs, &master.name) {
+                return Err(self.err(SYN0534, &format!("gate {k}: {why}")));
+            }
+            // The cell takes the region tag of the root that decides the group.
+            let region = self.ir.node_dp_region(g.deciding_root().node());
             let inst = self.add_cell(txn, &format!("g{k}"), false, g.cell, region, stats)?;
-            self.gate_insts.push((g.root, inst));
+            for root in g.roots() {
+                self.gate_insts.push((root, inst));
+            }
             stats.record.push((inst, g.cell));
             stats.gates += 1;
             for (pin, lit) in ins.iter().zip(&g.inputs) {
@@ -932,8 +1003,10 @@ impl Mw<'_> {
                 let net = self.net(txn, cover.driver(*lit), &what)?;
                 self.pin(txn, inst, master, *pin, net)?;
             }
-            let root = self.net(txn, g.root, &format!("gate g{k}"))?;
-            self.pin(txn, inst, master, out, root)?;
+            for (pos, root_lit) in g.outputs() {
+                let root = self.net(txn, root_lit, &format!("gate g{k}"))?;
+                self.pin(txn, inst, master, outs[usize::from(pos)], root)?;
+            }
         }
         Ok(())
     }

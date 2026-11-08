@@ -54,25 +54,33 @@ use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
     SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,
 };
-use crate::matchlib::{SeqCell, comb_function, comb_pins, q_pin_of};
+use crate::matchlib::{CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of};
 use crate::timing::LitNets;
 
 type Res<T> = Result<T, Diagnostic>;
 
 // ---- what a cell is ----------------------------------------------------------------------------
 
-/// The function of a combinational cell: the output pin, the pins of the variables and the
-/// truth table.
+/// The function of a combinational cell: for each output, its pin, the pins of its variables
+/// and its truth table.
 struct CombFn {
-    out: u16,
-    vars: Vec<u16>,
-    bits: u64,
+    outs: Vec<CombOut>,
 }
 
-/// Reads a cell as a gate exactly when `matchlib::comb_function` does: one signal output that
-/// is not three-state, a truth table of 1 to 6 variables, every signal input a variable, no
-/// signal inout pin.
+/// Reads a cell as a gate: with one output exactly when `matchlib::comb_function` does (one
+/// signal output that is not three-state, a truth table of 1 to 6 variables, every signal input
+/// a variable, no signal inout pin); with several outputs when each is a signal that is not
+/// three-state with a truth table of 1 to 6 variables over signal input pins
+/// (`matchlib::comb_outputs`). Nothing here asks whether the mapper may choose the cell.
 fn comb_fn(m: &Master) -> Result<CombFn, String> {
+    let n_out = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Output)
+        .count();
+    if n_out >= 2 {
+        return comb_outputs(m).map(|outs| CombFn { outs });
+    }
     if comb_function(m).is_none() {
         return Err(not_a_gate(m));
     }
@@ -81,9 +89,11 @@ fn comb_fn(m: &Master) -> Result<CombFn, String> {
         return Err("its output function is not a truth table".to_owned());
     };
     Ok(CombFn {
-        out,
-        vars,
-        bits: *bits,
+        outs: vec![CombOut {
+            pin: out,
+            vars,
+            bits: *bits,
+        }],
     })
 }
 
@@ -103,9 +113,6 @@ fn not_a_gate(m: &Master) -> String {
     let Some(out) = outs.first() else {
         return "it has no output pin".to_owned();
     };
-    if outs.len() > 1 {
-        return format!("it has {} output pins, and a gate has one", outs.len());
-    }
     if out.three_state.is_some() {
         return "its output is three-state".to_owned();
     }
@@ -274,7 +281,8 @@ fn roots(d: &Design, ix: &Index) -> Vec<String> {
 
 struct GateDef {
     f: Arc<CombFn>,
-    ins: Vec<NetId>,
+    /// The net on each pin of the master, by pin index.
+    nets: Vec<Option<NetId>>,
 }
 
 struct SeqWork {
@@ -315,7 +323,8 @@ struct Scope {
     prefix: String,
     known: BTreeMap<u32, Lit>,
     gates: Vec<GateDef>,
-    gate_of: BTreeMap<u32, usize>,
+    /// For a net that a gate drives: the gate and the position of the output in its function.
+    gate_of: BTreeMap<u32, (usize, usize)>,
     tri_of: BTreeMap<u32, usize>,
     driven: BTreeMap<u32, String>,
 }
@@ -937,7 +946,7 @@ impl Imp<'_> {
                             SeqShape::Latch(s) => s.q,
                             SeqShape::Clock(s) => s.cg.out,
                         };
-                        check_pins(&sc, &iname, master, &nets, q)?;
+                        check_pins(&sc, &iname, master, &nets, &[q])?;
                         let qph = match nets[usize::from(q)] {
                             Some(net) => {
                                 let ph = self.placeholder(bm)?;
@@ -969,7 +978,7 @@ impl Imp<'_> {
                             }
                         }
                     } else if let Some(shape) = tri {
-                        check_pins(&sc, &iname, master, &nets, shape.out)?;
+                        check_pins(&sc, &iname, master, &nets, &[shape.out])?;
                         if let Some(net) = nets[usize::from(shape.out)] {
                             let what = format!(
                                 "instance {iname} pin {}",
@@ -988,23 +997,24 @@ impl Imp<'_> {
                         let cf = self
                             .comb_of(cell)
                             .map_err(|why| unreadable(&sc, &iname, master, &why))?;
-                        check_pins(&sc, &iname, master, &nets, cf.out)?;
-                        if let Some(net) = nets[usize::from(cf.out)] {
-                            let what = format!(
-                                "instance {iname} pin {}",
-                                master.pins[usize::from(cf.out)].name
-                            );
-                            self.set_driver(&mut sc, net, None, what)?;
-                            // `check_pins` found every signal input connected, and each
-                            // variable of a gate is one.
-                            let ins = cf
-                                .vars
-                                .iter()
-                                .filter_map(|&v| nets[usize::from(v)])
-                                .collect();
-                            sc.gate_of.insert(net.raw(), sc.gates.len());
-                            sc.gates.push(GateDef { f: cf, ins });
+                        let out_pins: Vec<u16> = cf.outs.iter().map(|o| o.pin).collect();
+                        check_pins(&sc, &iname, master, &nets, &out_pins)?;
+                        // An output that is not connected is open: nothing reads it.
+                        let gi = sc.gates.len();
+                        for (oi, o) in cf.outs.iter().enumerate() {
+                            if let Some(net) = nets[usize::from(o.pin)] {
+                                let what = format!(
+                                    "instance {iname} pin {}",
+                                    master.pins[usize::from(o.pin)].name
+                                );
+                                self.set_driver(&mut sc, net, None, what)?;
+                                sc.gate_of.insert(net.raw(), (gi, oi));
+                            }
                         }
+                        sc.gates.push(GateDef {
+                            f: cf,
+                            nets: nets.clone(),
+                        });
                     } else {
                         let mut outs = Vec::new();
                         for (k, p) in master.pins.iter().enumerate() {
@@ -1297,7 +1307,7 @@ impl Imp<'_> {
                 open.remove(&n.raw());
                 continue;
             }
-            let Some(&gi) = sc.gate_of.get(&n.raw()) else {
+            let Some(&(gi, oi)) = sc.gate_of.get(&n.raw()) else {
                 return Err(if sc.tri_of.contains_key(&n.raw()) {
                     Diagnostic::new(
                         SYN0523,
@@ -1319,9 +1329,16 @@ impl Imp<'_> {
                 });
             };
             let f = Arc::clone(&sc.gates[gi].f);
-            let mut lits = Vec::with_capacity(sc.gates[gi].ins.len());
+            let out = &f.outs[oi];
+            let mut lits = Vec::with_capacity(out.vars.len());
             let mut waiting = None;
-            for &inet in &sc.gates[gi].ins {
+            // `check_pins` found every signal input connected, and each variable of a gate is
+            // one.
+            for inet in out
+                .vars
+                .iter()
+                .filter_map(|&v| sc.gates[gi].nets[usize::from(v)])
+            {
                 if let Some(v) = self.d.nets.constant_of(inet) {
                     lits.push(if v { Lit::TRUE } else { Lit::FALSE });
                 } else if let Some(&l) = sc.known.get(&inet.raw()) {
@@ -1346,7 +1363,7 @@ impl Imp<'_> {
                 open.insert(w.raw());
                 continue;
             }
-            let l = self.table(sc.bm, f.bits, lits.len(), &lits)?;
+            let l = self.table(sc.bm, out.bits, lits.len(), &lits)?;
             sc.known.insert(n.raw(), l);
             stack.pop();
             open.remove(&n.raw());
@@ -1454,7 +1471,7 @@ fn check_pins(
     inst: &str,
     master: &Master,
     nets: &[Option<NetId>],
-    out: u16,
+    outs: &[u16],
 ) -> Res<()> {
     for (k, p) in master.pins.iter().enumerate() {
         match (p.direction, nets[k]) {
@@ -1467,7 +1484,7 @@ fn check_pins(
                     ),
                 ));
             }
-            (PinDirection::Output, Some(_)) if usize::from(out) != k => {
+            (PinDirection::Output, Some(_)) if !outs.iter().any(|&o| usize::from(o) == k) => {
                 return Err(unreadable(
                     sc,
                     inst,
@@ -1475,7 +1492,7 @@ fn check_pins(
                     &format!(
                         "its output pin {} is connected, and the import reads only pin {}",
                         p.name,
-                        master.pins[usize::from(out)].name
+                        master.pins[usize::from(outs[0])].name
                     ),
                 ));
             }

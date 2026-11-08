@@ -1246,16 +1246,83 @@ fn a_three_state_cell_called_like_a_gate_is_syn0514() {
 }
 
 #[test]
-fn a_cell_with_two_outputs_called_like_a_gate_is_syn0514() {
+fn a_cell_with_two_outputs_called_like_a_gate_is_read_as_a_gate() {
+    // A half adder named like a gate is logic, whatever the mapper may choose: with no input
+    // connected the first thing the import finds is the open input.
     let h = Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
         inst(t, m, "g0", "ha_1", &[]);
     });
     assert_eq!(
-        expect(h.import(false), &SYN0514),
-        "module top: the import cannot read instance g0 of cell sky130_fd_sc_hd__ha_1: it has 2 output pins, and a gate has one"
+        expect(h.import(false), &SYN0515),
+        "module top: pin A of instance g0 (cell sky130_fd_sc_hd__ha_1) is not connected"
     );
+}
+
+/// A half adder named `g0` with its outputs on the nets of `cout` and, unless `open_sum`, `sum`
+/// (ports `c` and `s`); `swap` puts the carry on the pin SUM and the sum on the pin COUT.
+fn half_adder_netlist(open_sum: bool, swap: bool) -> Hand {
+    Hand::new(move |t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let (a, b) = (net(t, m, "a"), net(t, m, "b"));
+        let (s, c) = (net(t, m, "s"), net(t, m, "c"));
+        port(t, m, "a", PortDir::Input, Some(a));
+        port(t, m, "b", PortDir::Input, Some(b));
+        port(t, m, "c", PortDir::Output, Some(c));
+        let (cout, sum) = if swap {
+            ("SUM", "COUT")
+        } else {
+            ("COUT", "SUM")
+        };
+        let mut pins = vec![("A", Some(a)), ("B", Some(b)), (cout, Some(c))];
+        if !open_sum {
+            port(t, m, "s", PortDir::Output, Some(s));
+            pins.push((sum, Some(s)));
+        }
+        inst(t, m, "g0", "ha_1", &pins);
+    })
+}
+
+/// The Bit IR of the half adder: `c = a & b` and, unless `open_sum`, `s = a ^ b`.
+fn half_adder_ir(open_sum: bool) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    if !open_sum {
+        let s = ir.xor(m, a, b, None).unwrap();
+        ir.add_output(m, "s", 0, s).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn both_outputs_of_a_gate_with_two_outputs_are_logic_and_an_open_one_is_skipped() {
+    for open_sum in [false, true] {
+        let h = half_adder_netlist(open_sum, false);
+        let snap = h.db.snapshot();
+        check(&half_adder_ir(open_sum), &snap.design)
+            .unwrap_or_else(|d| panic!("open_sum {open_sum}: {d:#?}"));
+    }
+}
+
+#[test]
+fn the_outputs_of_a_gate_with_two_outputs_are_not_exchangeable() {
+    // The carry on the pin SUM is a different function: the check must say so, which also
+    // shows that the pass above compares both outputs.
+    for open_sum in [false, true] {
+        let h = half_adder_netlist(open_sum, true);
+        let snap = h.db.snapshot();
+        let errs = failed(
+            check(&half_adder_ir(open_sum), &snap.design),
+            "swapped outputs passed",
+        );
+        assert!(errs.iter().any(|d| *d.code() == CHK0001), "{errs:#?}");
+    }
 }
 
 #[test]

@@ -230,7 +230,9 @@ pub struct ModuleNets {
     /// the net of its driver. Constants have none.
     pub nets: Vec<(Lit, NetId)>,
     /// The gate of each cover root, ascending by literal: the instance whose output drives the
-    /// net of the literal.
+    /// net of the literal. One row per root, not per instance: a cell with several outputs
+    /// (a full or half adder) has a row for each root it drives, all with the same instance.
+    /// Code that counts or visits gates by instance uses [`ModuleNets::units`].
     pub gates: Vec<(Lit, InstId)>,
 }
 
@@ -242,6 +244,26 @@ impl ModuleNets {
             .binary_search_by_key(&l.raw(), |e| e.0.raw())
             .ok()
             .map(|i| self.nets[i].1)
+    }
+
+    /// The gate instances as units: for each row of `gates` the position of its unit, and the
+    /// instance of each unit. Units are numbered in the order of the first row of an instance,
+    /// so a module without a cell of several outputs has the identity.
+    #[must_use]
+    pub fn units(&self) -> (Vec<usize>, Vec<InstId>) {
+        let mut at: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+        let mut insts = Vec::new();
+        let rows = self
+            .gates
+            .iter()
+            .map(|&(_, i)| {
+                *at.entry(i.raw()).or_insert_with(|| {
+                    insts.push(i);
+                    insts.len() - 1
+                })
+            })
+            .collect();
+        (rows, insts)
     }
 
     /// Whether literal `l` is the root of a gate.

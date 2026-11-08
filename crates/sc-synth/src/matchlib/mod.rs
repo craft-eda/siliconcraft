@@ -270,6 +270,84 @@ pub(crate) fn comb_pins(m: &Master) -> Option<(u16, Vec<u16>)> {
     Some((u16::try_from(out).ok()?, vars))
 }
 
+/// One signal output of a cell with several outputs: its pin, the pins of the variables of its
+/// function in variable order, and its truth table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CombOut {
+    pub(crate) pin: u16,
+    pub(crate) vars: Vec<u16>,
+    pub(crate) bits: u64,
+}
+
+/// The signal outputs of a combinational cell with two or more output pins, ascending by pin,
+/// read from the Liberty data of the cell only: no flag, pattern or special purpose decides
+/// (a netlist that holds the cell reads back whatever `usable` says). Every output must be a
+/// signal that is not three-state, with a truth table of 1 to 6 variables that are all signal
+/// input pins; the cell must be no flop, latch or clock gate and have no signal inout pin.
+/// The error says why not. A cell with fewer than two output pins is no case of this function:
+/// [`comb_pins`] reads it.
+pub(crate) fn comb_outputs(m: &Master) -> Result<Vec<CombOut>, String> {
+    if m.seq.is_some() {
+        return Err("it is a flop, latch or clock gate".to_owned());
+    }
+    if m.pins
+        .iter()
+        .any(|p| p.direction == PinDirection::Inout && p.use_ == PinUse::Signal)
+    {
+        return Err("it has a signal inout pin".to_owned());
+    }
+    let mut outs = Vec::new();
+    for (k, p) in m.pins.iter().enumerate() {
+        if p.direction != PinDirection::Output {
+            continue;
+        }
+        if p.three_state.is_some() {
+            return Err(format!("its output {} is three-state", p.name));
+        }
+        if p.use_ != PinUse::Signal {
+            return Err(format!("its output pin {} is not a signal", p.name));
+        }
+        let Some(Function::TruthTable { vars, bits }) = &p.function else {
+            return Err(format!(
+                "its output pin {} has no function that is a truth table",
+                p.name
+            ));
+        };
+        if !(1..=6).contains(&vars.len()) {
+            return Err(format!(
+                "the function of its output pin {} has {} variables, outside 1 to 6",
+                p.name,
+                vars.len()
+            ));
+        }
+        let vars = vars
+            .iter()
+            .map(|v| match v {
+                FnVar::Pin(q)
+                    if m.pins.get(usize::from(*q)).is_some_and(|x| {
+                        x.direction == PinDirection::Input && x.use_ == PinUse::Signal
+                    }) =>
+                {
+                    Some(*q)
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<u16>>>()
+            .ok_or_else(|| {
+                format!(
+                    "the function of its output pin {} reads a state variable or a pin that is not a signal input",
+                    p.name
+                )
+            })?;
+        outs.push(CombOut {
+            pin: u16::try_from(k).map_err(|_| "it has too many pins".to_owned())?,
+            vars,
+            bits: *bits,
+        });
+    }
+    Ok(outs)
+}
+
 fn pins_of(m: &Master) -> Option<Vec<u16>> {
     comb_pins(m).map(|(_, vars)| vars)
 }

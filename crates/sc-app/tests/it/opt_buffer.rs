@@ -890,3 +890,64 @@ fn timing_report_with_the_model_gives_its_note_and_counts_hold_as_not_timed() {
         assert!(m.knobs.contains(&ns), "{ns}");
     }
 }
+
+/// A full adder (`fa_1`, two outputs) with 3000 inverters on each output: `opt.buffer` makes a
+/// tree on both outputs, rooted at the pins SUM and COUT, and the timer times the arcs of both
+/// outputs, so the design rules are clean afterwards.
+#[test]
+fn a_full_adder_with_two_loaded_outputs_is_buffered_on_both_outputs_and_timed() {
+    let dir = tempfile::tempdir().unwrap();
+    let verilog = format!(
+        "module top (input clk, input a, input b, input c);\n  wire s, co;\n  \
+         sky130_fd_sc_hd__fa_1 f (.A(a), .B(b), .CIN(c), .SUM(s), .COUT(co));\n{}{}endmodule\n",
+        sinks("s", "s", 3000),
+        sinks("co", "c", 3000)
+    );
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &verilog,
+        1000,
+        "set_input_delay 1 -clock clk [get_ports b]\nset_input_delay 1 -clock clk [get_ports c]\n",
+    );
+    let drc_before = call(&reg, &mut c, "timing.drc", json!({"nets": "all"})).unwrap();
+    let violations = |v: &Value| -> u64 {
+        ["transition", "capacitance", "fanout"]
+            .iter()
+            .map(|k| v[*k]["violations"].as_u64().unwrap())
+            .sum()
+    };
+    assert!(violations(&drc_before) >= 2, "{drc_before}");
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_selected"], 2, "{out}");
+    assert_eq!(out["nets_buffered"], 2, "{out}");
+    for k in ["capacitance", "transition", "fanout"] {
+        assert_eq!(out["drc_after"][k], 0, "{k}: {out}");
+    }
+    // The design rules are clean when timed again from the written design.
+    let after = call(&reg, &mut c, "timing.drc", json!({"nets": "all"})).unwrap();
+    assert_eq!(violations(&after), 0, "{after}");
+    // Each output drives a few buffers now, not its 3000 sinks; the adder is untouched.
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let fa = (0..d.insts.len())
+        .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "f")
+        .unwrap();
+    let mut out_pins = 0;
+    for p in 0..d.pins.inst.len() {
+        if !*d.pins.alive.get(p) || d.pins.inst.get(p).raw() != fa {
+            continue;
+        }
+        let port = d.name(*d.pins.port.get(p));
+        if port != "SUM" && port != "COUT" {
+            continue;
+        }
+        let net = d.pins.net.get(p).unwrap();
+        let loads = (0..d.pins.inst.len())
+            .filter(|&q| *d.pins.alive.get(q) && *d.pins.net.get(q) == Some(net))
+            .count();
+        assert!(loads < 100, "{port} still drives {loads} pins");
+        out_pins += 1;
+    }
+    assert_eq!(out_pins, 2);
+    assert!(new_buffers(&c, "top") >= 2);
+}

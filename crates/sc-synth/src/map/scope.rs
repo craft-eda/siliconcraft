@@ -21,8 +21,8 @@ use super::MapOpts;
 use super::cover::{CoverTiming, Gate, Relax, Timed, cover_timed};
 use super::cuts::{CutRank, CutTimes, enumerate_timed};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
-use super::netlist::gate_pins;
-use crate::codes::SYN0416;
+use super::netlist::{check_outputs, gate_pins};
+use crate::codes::{SYN0416, SYN0534};
 use crate::matchlib::MatchLib;
 use crate::timing::{ModuleNets, WireModel};
 
@@ -152,7 +152,12 @@ pub fn region(
     halo: u32,
     excluded: &dyn Fn(InstId) -> bool,
 ) -> Region {
-    let mut gates: BTreeMap<u32, InstId> = roots.iter().map(|(l, i)| (l.raw(), *i)).collect();
+    // A cell with several outputs has a row for each root: a region that reaches one root
+    // takes them all, so no cell is cut in two. `by_inst` lists the rows by instance.
+    let mut by_inst: Vec<(u32, u32)> = e.gates.iter().map(|(l, i)| (i.raw(), l.raw())).collect();
+    by_inst.sort_unstable();
+    let mut gates: BTreeMap<u32, InstId> = BTreeMap::new();
+    add_group(&mut gates, &by_inst, roots.iter().copied());
     let mut level = 0;
     loop {
         let (nodes, leaves) = walk(ir, m, e, &gates);
@@ -167,13 +172,32 @@ pub fn region(
         for &l in &leaves {
             for (g, i) in gates_at(e, Lit::from_raw(l).node()) {
                 if !excluded(i) {
-                    gates.insert(g.raw(), i);
+                    add_group(&mut gates, &by_inst, std::iter::once((g, i)));
                 }
             }
         }
         level += 1;
         if gates.len() == before {
             level = halo;
+        }
+    }
+}
+
+/// Adds the rows `rows` to `gates`, and every other row of the same instances (`by_inst`
+/// ascending by (instance, literal)).
+fn add_group(
+    gates: &mut BTreeMap<u32, InstId>,
+    by_inst: &[(u32, u32)],
+    rows: impl Iterator<Item = (Lit, InstId)>,
+) {
+    for (l, i) in rows {
+        gates.insert(l.raw(), i);
+        let at = by_inst.partition_point(|r| r.0 < i.raw());
+        for &(inst, lit) in &by_inst[at..] {
+            if inst != i.raw() {
+                break;
+            }
+            gates.insert(lit, i);
         }
     }
 }
@@ -386,7 +410,7 @@ pub fn cover_region(
         if x.is_compl() { b.not() } else { b }
     };
     for (&o, &x) in outputs.iter().zip(&demands) {
-        if cover.driver(x) != x || !cover.gates.iter().any(|g| g.root == x) {
+        if cover.driver(x) != x || !cover.gates.iter().any(|g| g.roots().any(|r| r == x)) {
             return Err(err(format!(
                 "output literal {} of the region has no gate of its own in the region cover (scratch literal {}, driver {}, input {})",
                 o.raw(),
@@ -404,6 +428,8 @@ pub fn cover_region(
                 root: t(g.root),
                 cell: g.cell,
                 inputs: g.inputs.iter().map(|&x| t(x)).collect(),
+                root_out: g.root_out,
+                partners: g.partners.iter().map(|&(p, x)| (p, t(x))).collect(),
             })
             .collect(),
         wires: cover.wires.iter().map(|&(x, y)| (t(x), t(y))).collect(),
@@ -511,38 +537,47 @@ pub fn splice(
             freed.insert(n.raw());
         }
     }
+    // A cell with several outputs has a row for each root and is deleted once.
     let mut deleted = Vec::with_capacity(region.gates.len());
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
     for (_, i) in &region.gates {
-        txn.delete_inst(*i).map_err(Diagnostic::from)?;
-        deleted.push(*i);
+        if seen.insert(i.raw()) {
+            txn.delete_inst(*i).map_err(Diagnostic::from)?;
+            deleted.push(*i);
+        }
     }
     let mut spare: Vec<u32> = freed.iter().copied().collect();
     spare.reverse();
     let mut new_net: BTreeMap<u32, NetId> = BTreeMap::new();
     for g in &cover.gates {
-        let n = if outs.contains(&g.root.raw()) {
-            e.net(g.root)
-                .ok_or_else(|| err(format!("output literal {} has no net", g.root.raw())))?
-        } else if let Some(n) = spare.pop() {
-            NetId::new(n)
-        } else {
-            let n = txn
-                .add_net(&format!("n{next}"), dm)
-                .map_err(Diagnostic::from)?;
-            *next += 1;
-            n
-        };
-        new_net.insert(g.root.raw(), n);
+        for root in g.roots() {
+            let n = if outs.contains(&root.raw()) {
+                e.net(root)
+                    .ok_or_else(|| err(format!("output literal {} has no net", root.raw())))?
+            } else if let Some(n) = spare.pop() {
+                NetId::new(n)
+            } else {
+                let n = txn
+                    .add_net(&format!("n{next}"), dm)
+                    .map_err(Diagnostic::from)?;
+                *next += 1;
+                n
+            };
+            new_net.insert(root.raw(), n);
+        }
     }
     let mut created = Vec::with_capacity(cover.gates.len());
     for g in &cover.gates {
         let master = libs.master(g.cell);
-        let Some((ins, out)) = gate_pins(master) else {
+        let Some((ins, out_pins)) = gate_pins(master) else {
             return Err(err(format!(
                 "cell {} is no combinational cell",
                 master.name
             )));
         };
+        if let Err(why) = check_outputs(g, &out_pins, &master.name) {
+            return Err(Diagnostic::new(SYN0534, format!("module {mname}: {why}")));
+        }
         if ins.len() != g.inputs.len() {
             return Err(err(format!(
                 "a gate has {} inputs and cell {} has {} input pins",
@@ -555,7 +590,7 @@ pub fn splice(
             .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(g.cell))
             .map_err(Diagnostic::from)?;
         *next += 1;
-        txn.set_inst_dp_region(inst, ir.node_dp_region(g.root.node()))
+        txn.set_inst_dp_region(inst, ir.node_dp_region(g.deciding_root().node()))
             .map_err(Diagnostic::from)?;
         for (pin, lit) in ins.iter().zip(&g.inputs) {
             let net = if lit.node().raw() == 0 {
@@ -575,7 +610,15 @@ pub fn splice(
             };
             connect(txn, inst, master, *pin, net)?;
         }
-        connect(txn, inst, master, out, new_net[&g.root.raw()])?;
+        for (pos, root) in g.outputs() {
+            connect(
+                txn,
+                inst,
+                master,
+                out_pins[usize::from(pos)],
+                new_net[&root.raw()],
+            )?;
+        }
         created.push((inst, g.cell));
     }
     // The literal table: the rows of freed nets and deleted gates go, the new roots and the
@@ -602,7 +645,9 @@ pub fn splice(
         .map(|(l, i)| (l.raw(), *i))
         .collect();
     for (g, (inst, _)) in cover.gates.iter().zip(&created) {
-        gates.entry(g.root.raw()).or_insert(*inst);
+        for root in g.roots() {
+            gates.entry(root.raw()).or_insert(*inst);
+        }
     }
     Ok(Spliced {
         nets: ModuleNets {

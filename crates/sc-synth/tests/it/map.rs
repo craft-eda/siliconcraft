@@ -20,7 +20,7 @@ use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{
     SYN0402, SYN0404, SYN0419, SYN0420, SYN0421, SYN0422, SYN0501, SYN0502, SYN0503, SYN0504,
-    SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512, SYN0513,
+    SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512, SYN0513, SYN0534,
 };
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,
@@ -1740,5 +1740,416 @@ fn a_latch_whose_data_reads_the_gated_clock_stays_with_syn0422() {
     assert_eq!(
         n[0].message,
         "module top: latch u_cg.clk_en gates a clock, but its data reads the gated clock, so it stays a latch and an AND"
+    );
+}
+
+// ---- cells with several outputs ------------------------------------------------------------------
+
+/// A full adder on `a`, `b`, `c`: the sum `s` and the carry `co` (a complemented AND node), in
+/// the module `top` with outputs `carry` and, when `sum_port`, `sum`, and `z`, the sum AND-ed
+/// with `a`, when `with_z`.
+struct Adder {
+    ir: BitIr,
+    m: BModuleId,
+    a: Lit,
+    b: Lit,
+    c: Lit,
+    s: Lit,
+    co: Lit,
+    z: Option<Lit>,
+}
+
+fn adder(with_z: bool, sum_port: bool) -> Adder {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = input(&mut ir, m, "c", 0);
+    let x = ir.xor(m, a, b, None).unwrap();
+    let s = ir.xor(m, x, c, None).unwrap();
+    let t = ir.and(m, x, c, None).unwrap();
+    let u = ir.and(m, a, b, None).unwrap();
+    // carry = u | t
+    let co = ir.and(m, u.not(), t.not(), None).unwrap().not();
+    if sum_port {
+        ir.add_output(m, "sum", 0, s).unwrap();
+    }
+    ir.add_output(m, "carry", 0, co).unwrap();
+    let z = with_z.then(|| {
+        let z = ir.and(m, s, a, None).unwrap();
+        ir.add_output(m, "z", 0, z).unwrap();
+        z
+    });
+    Adder {
+        ir,
+        m,
+        a,
+        b,
+        c,
+        s,
+        co,
+        z,
+    }
+}
+
+/// The position of the output pin `pin` among the output pins of `cell`, in pin order.
+fn out_pos(cell: LibCellId, pin: &str) -> u8 {
+    let m = libs().master(cell);
+    let outs: Vec<&str> = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == sc_db::library::PinDirection::Output)
+        .map(|p| p.name.as_str())
+        .collect();
+    u8::try_from(outs.iter().position(|n| *n == pin).unwrap()).unwrap()
+}
+
+/// A gate of `cell` with the given outputs (pin name and literal) and inputs.
+fn group(cell: LibCellId, outs: &[(&str, Lit)], inputs: Vec<Lit>) -> sc_synth::Gate {
+    let mut o: Vec<(u8, Lit)> = outs.iter().map(|(p, l)| (out_pos(cell, p), *l)).collect();
+    o.sort_by_key(|x| x.0);
+    sc_synth::Gate {
+        root: o[0].1,
+        cell,
+        inputs,
+        root_out: o[0].0,
+        partners: o[1..].to_vec(),
+    }
+}
+
+/// The cover that implements the adder with one `fa_1` (and an AND gate for `z`).
+fn adder_cover(ad: &Adder, sum_open: bool) -> Cover {
+    let fa = cell("fa_1");
+    let mut outs = vec![("COUT", ad.co)];
+    if !sum_open {
+        outs.push(("SUM", ad.s));
+    }
+    let mut gates = vec![group(fa, &outs, vec![ad.a, ad.b, ad.c])];
+    if let Some(z) = ad.z {
+        gates.push(sc_synth::Gate::single(z, cell("and2_1"), vec![ad.s, ad.a]));
+    }
+    gates.sort_by_key(|g| g.root.raw());
+    Cover {
+        gates,
+        wires: Vec::new(),
+        area: 0.0,
+        passes: Vec::new(),
+        timing: None,
+    }
+}
+
+fn write_adder(ad: &Adder, cover: Cover) -> Result<(Db, NetlistStats), Diagnostic> {
+    let covers = vec![(ad.m, cover)];
+    let mut db = new_db();
+    let mut t = db.begin();
+    let stats = write(&ad.ir, &covers, &SeqMap::default(), libs(), &mut t)?;
+    let _ = t.commit("map");
+    Ok((db, stats))
+}
+
+#[test]
+fn a_full_adder_gate_writes_one_instance_with_a_net_on_each_output() {
+    let ad = adder(true, false);
+    let cover = adder_cover(&ad, false);
+    let (db, stats) = write_adder(&ad, cover).unwrap();
+    verify(&db, &ad.ir, &SeqMap::default());
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let inst = instances(d);
+    assert_eq!(inst["top/g0"], "sky130_fd_sc_hd__fa_1");
+    assert_eq!(inst["top/g1"], "sky130_fd_sc_hd__and2_1");
+    assert_eq!((stats.gates, stats.cells()), (2, 2));
+    // One record row per instance.
+    assert_eq!(stats.record.len(), 2);
+    let conn = connections(d);
+    let at = |inst: &str, pin: &str| conn[&(format!("top/{inst}"), pin.to_owned())].clone();
+    // The carry is read by a port and takes its name; the sum is read by a gate only and is
+    // `n<k>_<pin>` after the first connected output.
+    assert_eq!(at("g0", "COUT"), "carry");
+    assert_eq!(at("g0", "SUM"), "n0_SUM");
+    assert_eq!(at("g1", "A"), "n0_SUM");
+    assert_eq!(
+        (at("g0", "A"), at("g0", "B"), at("g0", "CIN")),
+        ("a".into(), "b".into(), "c".into())
+    );
+    // The table: one row for each root, both on the instance of the adder, ascending.
+    let e = stats.lit_nets.module(ad.m).unwrap();
+    let fa_inst = e
+        .gates
+        .iter()
+        .filter(|g| g.0 == ad.s || g.0 == ad.co)
+        .map(|g| g.1)
+        .collect::<Vec<_>>();
+    assert_eq!(fa_inst.len(), 2, "{:?}", e.gates);
+    assert_eq!(fa_inst[0], fa_inst[1], "one instance for both roots");
+    assert_eq!(e.gates.len(), 3);
+    for w in e.gates.windows(2) {
+        assert!(w[0].0.raw() < w[1].0.raw());
+    }
+    assert_ne!(e.net(ad.s), e.net(ad.co));
+    let (unit_of, insts) = e.units();
+    assert_eq!(insts.len(), 2, "two gate instances");
+    assert_eq!(unit_of.len(), 3);
+}
+
+#[test]
+fn an_output_that_nothing_reads_stays_unconnected() {
+    let ad = adder(false, false);
+    // The sum is read by nothing: the cover drives the carry only.
+    let (db, stats) = write_adder(&ad, adder_cover(&ad, true)).unwrap();
+    verify(&db, &ad.ir, &SeqMap::default());
+    let snap = db.snapshot();
+    let conn = connections(&snap.design);
+    let sum = conn.get(&("top/g0".to_owned(), "SUM".to_owned()));
+    assert!(sum.is_none_or(|n| n == "-"), "{sum:?}");
+    assert_eq!(conn[&("top/g0".to_owned(), "COUT".to_owned())], "carry");
+    assert_eq!(stats.lit_nets.module(ad.m).unwrap().gates.len(), 1);
+}
+
+#[test]
+fn a_gate_with_an_output_the_cell_lacks_is_syn0534() {
+    let ad = adder(false, true);
+    let mut cover = adder_cover(&ad, false);
+    cover.gates[0].partners[0].0 = 2;
+    let err = write_adder(&ad, cover).unwrap_err();
+    assert_eq!(*err.code(), SYN0534);
+    assert_eq!(
+        err.message,
+        "module top: gate 0: it drives output 2 of cell sky130_fd_sc_hd__fa_1, which has 2 output pins"
+    );
+    // Outputs out of pin order are refused too, with a message of their own.
+    let mut cover = adder_cover(&ad, false);
+    let g = &mut cover.gates[0];
+    let (pos, lit) = (g.root_out, g.root);
+    g.partners.push((pos, lit));
+    let err = write_adder(&ad, cover).unwrap_err();
+    assert_eq!(*err.code(), SYN0534);
+    assert!(
+        err.message.contains("not in pin order and distinct"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn the_region_tag_of_a_group_is_the_tag_of_the_root_that_comes_last() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let (r1, r2) = (
+        sc_core::id::DpRegionId::new(0),
+        sc_core::id::DpRegionId::new(1),
+    );
+    // Half adder: the AND comes first (region 1), the XOR later (region 2).
+    let and = ir.and(m, a, b, Some(r1)).unwrap();
+    let xor = ir.xor(m, a, b, Some(r2)).unwrap();
+    ir.add_output(m, "c", 0, and).unwrap();
+    ir.add_output(m, "s", 0, xor).unwrap();
+    let ha = cell("ha_1");
+    let cover = Cover {
+        gates: vec![group(ha, &[("COUT", and), ("SUM", xor)], vec![a, b])],
+        wires: Vec::new(),
+        area: 0.0,
+        passes: Vec::new(),
+        timing: None,
+    };
+    assert_eq!(cover.gates[0].deciding_root(), xor);
+    let mut db = new_db();
+    let mut t = db.begin();
+    assert_eq!(t.add_dp_region("r0"), r1);
+    assert_eq!(t.add_dp_region("r1"), r2);
+    let _ = t.commit("regions");
+    let mut t = db.begin();
+    write(&ir, &[(m, cover)], &SeqMap::default(), libs(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let i = (0..d.insts.len())
+        .find(|&i| d.name(*d.insts.name.get(i)) == "g0")
+        .unwrap();
+    assert_eq!(*d.insts.dp_region.get(i), Some(r2));
+}
+
+#[test]
+fn a_multi_output_netlist_reads_back_and_a_wrong_wiring_is_caught() {
+    use sc_check::{CHK0001, CheckOpts};
+    use sc_kernel::Job;
+    use sc_sat::Budget;
+    let opts = CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(200_000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 7,
+    };
+    for sum_open in [false, true] {
+        let ad = adder(false, !sum_open);
+        let (db, _) = write_adder(&ad, adder_cover(&ad, sum_open)).unwrap();
+        let snap = db.snapshot();
+        sc_synth::check_netlist(&ad.ir, &snap.design, &opts, &Job::default())
+            .unwrap_or_else(|d| panic!("sum_open {sum_open}: {d:#?}"));
+    }
+    // The carry of a full adder fed `a, b, a` is not the carry of `a + b + c`.
+    let ad = adder(false, true);
+    let mut cover = adder_cover(&ad, false);
+    cover.gates[0].inputs[2] = ad.a;
+    let (db, _) = write_adder(&ad, cover).unwrap();
+    let snap = db.snapshot();
+    let errs = sc_synth::check_netlist(&ad.ir, &snap.design, &opts, &Job::default())
+        .expect_err("a wrong wiring passed");
+    assert!(errs.iter().any(|d| *d.code() == CHK0001), "{errs:#?}");
+}
+
+/// `s = a ^ b`, `c = a & b` as one `ha_1`, both read by ports.
+fn half_adder() -> (BitIr, BModuleId, Cover, [Lit; 4]) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = ir.and(m, a, b, None).unwrap();
+    let s = ir.xor(m, a, b, None).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    let cover = Cover {
+        gates: vec![group(cell("ha_1"), &[("COUT", c), ("SUM", s)], vec![a, b])],
+        wires: Vec::new(),
+        area: 0.0,
+        passes: Vec::new(),
+        timing: None,
+    };
+    (ir, m, cover, [a, b, c, s])
+}
+
+#[test]
+fn a_splice_deletes_a_cell_with_two_outputs_once_and_keeps_the_table_right() {
+    let (ir, m, cover, [a, b, c, s]) = half_adder();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let stats = write(&ir, &[(m, cover)], &SeqMap::default(), libs(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let e = stats.lit_nets.module(m).unwrap().clone();
+    assert_eq!(e.gates.len(), 2, "one row for each root");
+    // The region of the sum alone is the whole cell: two rows, one instance.
+    let region = sc_synth::region(&ir, m, &e, &[e.gates[1]], 0, &|_| false);
+    assert_eq!(region.gates.len(), 2);
+    // Replace it by an XOR and an AND.
+    let rc = sc_synth::RegionCover {
+        gates: vec![
+            sc_synth::Gate::single(c, cell("and2_1"), vec![a, b]),
+            sc_synth::Gate::single(s, cell("xor2_1"), vec![a, b]),
+        ],
+        wires: Vec::new(),
+        area: 0.0,
+        timing: None,
+    };
+    let mut next = 1;
+    let mut t = db.begin();
+    let sp = sc_synth::splice(&ir, &mut t, libs(), &e, &region, &[c, s], &rc, &mut next).unwrap();
+    let _ = t.commit("splice");
+    assert_eq!(
+        sp.deleted.len(),
+        1,
+        "the cell is deleted once: {:?}",
+        sp.deleted
+    );
+    assert_eq!(sp.created.len(), 2);
+    assert_eq!(sp.nets.gates.len(), 2);
+    assert_ne!(sp.nets.gates[0].1, sp.nets.gates[1].1);
+    verify(&db, &ir, &SeqMap::default());
+    let snap = db.snapshot();
+    let names: BTreeSet<String> = instances(&snap.design).into_values().collect();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "sky130_fd_sc_hd__and2_1".to_owned(),
+            "sky130_fd_sc_hd__xor2_1".to_owned()
+        ])
+    );
+}
+
+#[test]
+fn a_splice_can_place_a_cell_with_two_outputs() {
+    // The same netlist with single gates, spliced back into one `ha_1`.
+    let (ir, m, cover, [a, b, c, s]) = half_adder();
+    let single = Cover {
+        gates: vec![
+            sc_synth::Gate::single(c, cell("and2_1"), vec![a, b]),
+            sc_synth::Gate::single(s, cell("xor2_1"), vec![a, b]),
+        ],
+        wires: Vec::new(),
+        area: 0.0,
+        passes: Vec::new(),
+        timing: None,
+    };
+    let mut db = new_db();
+    let mut t = db.begin();
+    let stats = write(&ir, &[(m, single)], &SeqMap::default(), libs(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let e = stats.lit_nets.module(m).unwrap().clone();
+    let region = sc_synth::region(&ir, m, &e, &e.gates.clone(), 0, &|_| false);
+    let rc = sc_synth::RegionCover {
+        gates: cover.gates.clone(),
+        wires: Vec::new(),
+        area: 0.0,
+        timing: None,
+    };
+    let mut next = 5;
+    let mut t = db.begin();
+    let sp = sc_synth::splice(&ir, &mut t, libs(), &e, &region, &[c, s], &rc, &mut next).unwrap();
+    let _ = t.commit("splice");
+    assert_eq!((sp.deleted.len(), sp.created.len()), (2, 1));
+    assert_eq!(sp.nets.gates.len(), 2);
+    assert_eq!(sp.nets.gates[0].1, sp.nets.gates[1].1);
+    verify(&db, &ir, &SeqMap::default());
+}
+
+#[test]
+fn the_table_of_a_copy_maps_both_rows_of_a_cell_with_two_outputs() {
+    let (ir, m, cover, [_, _, c, s]) = half_adder();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let stats = write(&ir, &[(m, cover)], &SeqMap::default(), libs(), &mut t).unwrap();
+    // A copy with the same instance and net names.
+    let copy = t.add_module("top_copy");
+    let origin = stats.lit_nets.module(m).unwrap().clone();
+    let d0 = t.design();
+    let names: Vec<(String, Option<i32>)> = origin
+        .nets
+        .iter()
+        .map(|(_, n)| {
+            (
+                d0.name(*d0.nets.name.get(n.raw())).to_owned(),
+                d0.nets.bit_of(*n),
+            )
+        })
+        .collect();
+    let inst_master = *d0.insts.master.get(origin.gates[0].1.raw());
+    let inst_name = d0
+        .name(*d0.insts.name.get(origin.gates[0].1.raw()))
+        .to_owned();
+    for (name, bit) in &names {
+        t.add_net_bit(name, *bit, copy).unwrap();
+    }
+    t.add_inst(&inst_name, copy, inst_master).unwrap();
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let ix = sc_synth::ModIndex::new(d);
+    let copy_id = (0..d.modules.len())
+        .find(|&i| d.name(*d.modules.name.get(i)) == "top_copy")
+        .map(sc_core::id::ModuleId::new)
+        .unwrap();
+    let got = sc_synth::copy_nets(d, &ix, &origin, copy_id).unwrap();
+    assert_eq!(got.gates.len(), 2);
+    assert_eq!(
+        got.gates[0].1, got.gates[1].1,
+        "both roots on the copy's cell"
+    );
+    assert_ne!(got.gates[0].1, origin.gates[0].1);
+    assert_eq!(
+        got.gates.iter().map(|g| g.0).collect::<Vec<_>>(),
+        vec![c, s]
     );
 }

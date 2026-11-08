@@ -116,3 +116,57 @@ fn the_map_record_keeps_the_last_row_of_an_instance_and_edits() {
         ]
     );
 }
+
+/// A half adder `s = a ^ b`, `c = a & b` on one instance (ID 30), and `z = s & c` on gate 31.
+fn adder_nets() -> (BitIr, ModuleNets, [Lit; 4]) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let s = ir.xor(m, a, b, None).unwrap();
+    let c = ir.and(m, a, b, None).unwrap();
+    let z = ir.and(m, s, c, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    let nets = vec![
+        (a, NetId::new(0)),
+        (b, NetId::new(1)),
+        (s, NetId::new(2)),
+        (c, NetId::new(3)),
+        (z, NetId::new(4)),
+    ];
+    let e = ModuleNets {
+        bit: m,
+        module: ModuleId::new(0),
+        nets,
+        gates: vec![
+            (s, InstId::new(30)),
+            (c, InstId::new(30)),
+            (z, InstId::new(31)),
+        ],
+    };
+    (ir, e, [a, b, s, c])
+}
+
+#[test]
+fn a_region_that_reaches_one_root_of_a_cell_with_two_outputs_takes_both() {
+    let (ir, e, [a, b, s, c]) = adder_nets();
+    let none = |_: InstId| false;
+    // Asked for the root `c` only, the region has the instance of both roots, so the cell is
+    // never cut in two.
+    let r = region(&ir, e.bit, &e, &[(c, InstId::new(30))], 0, &none);
+    assert_eq!(
+        r.gates,
+        vec![(s, InstId::new(30)), (c, InstId::new(30))],
+        "{r:?}"
+    );
+    assert_eq!(r.nodes, vec![s.node(), c.node()]);
+    assert_eq!(r.leaves, vec![a, b]);
+    // The halo reaches the cell from the gate that reads its roots.
+    let z = e.gates[2].0;
+    let r = region(&ir, e.bit, &e, &[(z, InstId::new(31))], 1, &none);
+    assert_eq!(r.gates.len(), 3, "{r:?}");
+    // The units of the table are the instances, not the rows.
+    let (rows, insts) = e.units();
+    assert_eq!(rows, vec![0, 0, 1]);
+    assert_eq!(insts, vec![InstId::new(30), InstId::new(31)]);
+}

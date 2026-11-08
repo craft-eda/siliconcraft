@@ -49,10 +49,14 @@ use crate::matchlib::{Excluded, Match, MatchLib, Reason};
 use crate::timing::WireModel;
 
 /// One cell of the cover.
+///
+/// A cell has one output, or several (a full or half adder): each output that a signal reads is
+/// a root, and the outputs are the output pins of the master in pin order, counted from 0
+/// (`out`). An output that nothing reads is not a root and stays unconnected in the netlist.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gate {
-    /// The literal that the output of the cell carries: `Lit::new(n, false)` is the node `n`,
-    /// `Lit::new(n, true)` its complement.
+    /// The literal that the first connected output of the cell carries: `Lit::new(n, false)` is
+    /// the node `n`, `Lit::new(n, true)` its complement.
     pub root: Lit,
     /// The cell.
     pub cell: LibCellId,
@@ -60,6 +64,46 @@ pub struct Gate {
     /// literal of a signal that is a module source or the root of another gate; wires are
     /// already followed.
     pub inputs: Vec<Lit>,
+    /// The position of the output of `root` among the output pins of the master, in pin order.
+    /// 0 for a cell with one output.
+    pub root_out: u8,
+    /// The other connected outputs: position among the output pins of the master (ascending,
+    /// each above `root_out`) and the literal. Empty for a cell with one output; no allocation.
+    pub partners: Vec<(u8, Lit)>,
+}
+
+impl Gate {
+    /// A gate of a cell with one output.
+    #[must_use]
+    pub fn single(root: Lit, cell: LibCellId, inputs: Vec<Lit>) -> Gate {
+        Gate {
+            root,
+            cell,
+            inputs,
+            root_out: 0,
+            partners: Vec::new(),
+        }
+    }
+
+    /// The connected outputs as (position among the output pins, literal), ascending by
+    /// position.
+    pub fn outputs(&self) -> impl Iterator<Item = (u8, Lit)> + '_ {
+        std::iter::once((self.root_out, self.root)).chain(self.partners.iter().copied())
+    }
+
+    /// The literals of the connected outputs, in output order.
+    pub fn roots(&self) -> impl Iterator<Item = Lit> + '_ {
+        self.outputs().map(|o| o.1)
+    }
+
+    /// The root that decides the group: the one of the node that comes last in the node order
+    /// (the highest node ID). The cell takes the region tag of that node.
+    #[must_use]
+    pub fn deciding_root(&self) -> Lit {
+        self.roots()
+            .max_by_key(|l| l.node().raw())
+            .unwrap_or(self.root)
+    }
 }
 
 /// The cover of one module.
@@ -69,7 +113,8 @@ pub struct Gate {
 /// `synth.insert_ties` after mapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cover {
-    /// The cells, ascending by `root`. A root appears once.
+    /// The cells, ascending by `root` (a cell with several outputs stands at its first root).
+    /// A root appears once, in all cells together.
     pub gates: Vec<Gate>,
     /// The wires: a literal of a node that is implemented by a plain connection, and the
     /// literal of the signal it is connected to. Ascending by the first literal. See
@@ -834,19 +879,18 @@ impl<'a> State<'a> {
                 let root = Lit::new(self.node(n), p == 1);
                 match self.imp[n][p] {
                     Imp::None | Imp::Source => {}
-                    Imp::Inv => gates.push(Gate {
+                    Imp::Inv => gates.push(Gate::single(
                         root,
-                        cell: self.inv_cell,
-                        inputs: vec![self.resolve(n, 1 - p)],
-                    }),
+                        self.inv_cell,
+                        vec![self.resolve(n, 1 - p)],
+                    )),
                     Imp::Cand(i) => {
                         let c = self.cand(n, i as usize);
                         match c.kind {
-                            Kind::Gate { cell, .. } => gates.push(Gate {
+                            Kind::Gate { cell, .. } => gates.push(Gate::single(
                                 root,
                                 cell,
-                                inputs: c
-                                    .inputs()
+                                c.inputs()
                                     .iter()
                                     .map(|l| {
                                         self.resolve(
@@ -855,7 +899,7 @@ impl<'a> State<'a> {
                                         )
                                     })
                                     .collect(),
-                            }),
+                            )),
                             Kind::Alias { .. } => wires.push((root, self.resolve(n, p))),
                         }
                     }
