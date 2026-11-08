@@ -57,6 +57,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::budget::{self, Plan, StageRow};
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
 use super::kit::{CtsKit, Kit, PdnKit, StageCKit, TapKit};
@@ -423,6 +424,14 @@ pub(crate) const FLOORPLAN_ASPECT_RATIO: f64 = 1.0;
 pub(crate) const FLOORPLAN_CORE_MARGIN_UM: f64 = 5.0;
 
 /// The target of a pnr sweep.
+/// The name of a kit in `bench/corpus/pnr-budgets.toml`.
+fn kit_name(kit: Kit) -> &'static str {
+    match kit {
+        Kit::Sky130 => "sky130",
+        Kit::Asap7 => "asap7",
+    }
+}
+
 fn target(kit: Kit) -> &'static str {
     match kit {
         Kit::Sky130 => "sc-pnr-sky130",
@@ -435,9 +444,10 @@ pub(crate) struct Options {
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
-    /// The CPU time limit of one run of the flow (the sum over its steps); each run has this
-    /// budget.
-    pub cpu_limit_s: u64,
+    /// One CPU time limit for a whole run of the flow (the sum over its steps), instead of the
+    /// stage budgets of `bench/corpus/pnr-budgets.toml` (`super::budget`). None: the stage
+    /// budgets.
+    pub cpu_limit_s: Option<u64>,
     pub mem_cap_mib: Option<u64>,
     pub jobs: usize,
     pub dry: bool,
@@ -692,6 +702,7 @@ impl Row {
             detailed: None,
             outputs: BTreeMap::new(),
             runs: Vec::new(),
+            stages: Vec::new(),
             kept_step: None,
             loadavg_start: String::new(),
             loadavg_end: String::new(),
@@ -802,6 +813,9 @@ pub(crate) struct Row {
     pub outputs: BTreeMap<String, serde_json::Value>,
     /// One entry per run: 1 thread, and `--threads N` when `N` is more than 1.
     pub runs: Vec<ThreadRun>,
+    /// The CPU and wall time of each stage of the kept run against its CPU budget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageRow>,
     /// The step of the kept checkpoint (see the module doc), when one was kept.
     pub kept_step: Option<String>,
     pub loadavg_start: String,
@@ -833,10 +847,13 @@ pub(crate) struct Sweep {
     pub tool_version: String,
     pub library: String,
     pub dont_use: Vec<String>,
-    /// The CPU time limit of one run of the flow; the wall time limit (a backstop) is
-    /// [`WALL_FACTOR`] times it.
-    pub cpu_limit_s: u64,
-    pub wall_limit_s: u64,
+    /// The CPU time limit of one run of the flow when the run had one (`--cpu-limit`), and the
+    /// wall time limit, [`WALL_FACTOR`] times it. Absent: each stage had its own budget, given
+    /// in the row (`stages`), and a wall limit of [`WALL_FACTOR`] times it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_limit_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_limit_s: Option<u64>,
     pub mem_cap_mib: u64,
     /// `run.threads` of the run of every variant.
     pub threads: u32,
@@ -881,12 +898,44 @@ impl Sweep {
         write_new(dir, &self.target_id, &self.id, &self.text()?)
     }
 
+    /// One line per stage of each row with stages: its steps, CPU time, budget, share of the
+    /// budget and wall time. Empty when no row has stages.
+    pub(crate) fn stage_table(&self) -> String {
+        let mut s = String::new();
+        if self.rows.iter().all(|r| r.stages.is_empty()) {
+            return s;
+        }
+        let _ = writeln!(
+            s,
+            "variant\tstage\tfirst_step\tsteps\tcpu_s\tbudget_cpu_s\tshare\twall_s"
+        );
+        for r in &self.rows {
+            for g in &r.stages {
+                #[allow(clippy::cast_precision_loss, reason = "a budget in whole seconds")]
+                let share = g.cpu_s / g.budget_cpu_s.max(1) as f64;
+                let _ = writeln!(
+                    s,
+                    "{}\t{}\t{}\t{}\t{:.1}\t{}\t{:.2}\t{:.1}",
+                    r.design_id,
+                    g.stage,
+                    g.first_step,
+                    g.steps,
+                    g.cpu_s,
+                    g.budget_cpu_s,
+                    share,
+                    g.wall_s
+                );
+            }
+        }
+        s
+    }
+
     /// One line per variant, then the count per status and per failed step and code.
     pub(crate) fn summary(&self) -> String {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\thpwl_after_repair_dbu\toverflow\thpwl_after_cts_dbu\tcts_skew_ps\tcts_buffers\twall_s\tcpu_s\tmax_rss_mib\tfirst_error"
+            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\thpwl_after_repair_dbu\toverflow\thpwl_after_cts_dbu\tcts_skew_ps\tcts_buffers\twall_s\tcpu_s\tmax_rss_mib\tstages_cpu_s/budget\tfirst_error"
         );
         let num = |v: Option<u64>| v.map_or("-".to_owned(), |v| v.to_string());
         let flt = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.0}"));
@@ -894,7 +943,7 @@ impl Sweep {
             let last = r.runs.last();
             let _ = writeln!(
                 s,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}",
                 r.design_id,
                 r.status.as_str(),
                 r.failed_step.as_deref().unwrap_or("-"),
@@ -911,12 +960,14 @@ impl Sweep {
                 last.map_or(0.0, |x| x.wall_s),
                 last.map_or(0.0, |x| x.cpu_s),
                 last.map_or(0, |x| x.max_rss_mib),
+                budget::cell(&r.stages),
                 r.first_error.as_deref().unwrap_or("-")
             );
         }
         for k in &self.skipped {
             let _ = writeln!(s, "{}\tskipped\t{}", k.design_id, k.reason);
         }
+        let _ = write!(s, "{}", self.stage_table());
         let mut status: BTreeMap<&str, u64> = BTreeMap::new();
         let mut failed: BTreeMap<String, u64> = BTreeMap::new();
         for r in &self.rows {
@@ -1354,6 +1405,8 @@ struct Env<'a> {
     pdn: Option<&'a PdnKit>,
     areas: &'a LibCells,
     o: &'a Options,
+    /// The stage budgets of `bench/corpus/pnr-budgets.toml`.
+    budgets: &'a budget::Budgets,
     mem_cap_mib: u64,
     /// The `knobs = ...` line of the timed steps.
     timer_knobs: &'a str,
@@ -1553,12 +1606,21 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
 }
 
 /// Runs every step of the flow, in `run_dir`, at `threads` threads, with a fresh CPU and wall
-/// budget of its own.
+/// budget per stage of `plan`: a step gets what its stage has left, and a stage that spends more
+/// than its CPU budget (or [`WALL_FACTOR`] times it in wall time) fails the run at that step,
+/// naming the stage and its budget.
 #[allow(
     clippy::too_many_lines,
     reason = "one run of the whole flow in one place, as `synth.rs`'s `run_steps`"
 )]
-fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path) -> ThreadOutcome {
+fn run_thread(
+    env: &Env,
+    v: &Variant,
+    p: &Prepared,
+    plan: &[Plan],
+    threads: u32,
+    run_dir: &Path,
+) -> ThreadOutcome {
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
@@ -1572,9 +1634,10 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         env.pdn.is_some(),
     );
     let cap_kib = env.mem_cap_mib * 1024;
-    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let stage_of = budget::stage_of(plan, &all);
     let mut rows: Vec<StepRow> = Vec::new();
-    let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
+    let mut cpu_spent = vec![0.0_f64; plan.len()];
+    let mut wall_spent = vec![0.0_f64; plan.len()];
     let mut overflow = None;
     let mut hpwl_dbu = None;
     let mut hpwl_after_repair_dbu = None;
@@ -1586,15 +1649,21 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     let mut last_ok = None;
     let mut failure = None;
     for (i, step) in all.iter().enumerate() {
-        let Some(cpu_left) = seconds_left(env.o.cpu_limit_s, cpu_spent) else {
-            let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
+        let k = stage_of[i];
+        let stage = &plan[k];
+        let wall_limit = stage.cpu_s * WALL_FACTOR;
+        let Some(cpu_left) = seconds_left(stage.cpu_s, cpu_spent[k]) else {
+            let why = budget::over_message(stage, cpu_spent[k]);
             let (row, fail) = failed_step(step, Status::Timeout, why);
             rows.push(row);
             failure = Some(fail);
             break;
         };
-        let Some(wall_left) = seconds_left(wall_limit, wall_spent) else {
-            let why = format!("wall limit of {wall_limit} s spent before the step");
+        let Some(wall_left) = seconds_left(wall_limit, wall_spent[k]) else {
+            let why = format!(
+                "stage `{}` over its wall limit of {wall_limit} s spent before the step",
+                stage.name
+            );
             let (row, fail) = failed_step(step, Status::Timeout, why);
             rows.push(row);
             failure = Some(fail);
@@ -1622,9 +1691,14 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
                 break;
             }
         };
-        cpu_spent += got.cpu_s;
-        wall_spent += got.wall_s;
+        cpu_spent[k] += got.cpu_s;
+        wall_spent[k] += got.wall_s;
         let mut status = step_status(&got, &log);
+        // A step that ended just past the budget (the limit is read every 100 ms) fails too.
+        let over = budget::over(stage, cpu_spent[k]);
+        if status == Status::Ok && over.is_some() {
+            status = Status::Timeout;
+        }
         let (step_overflow, step_hpwl) = read_output(step, status, &log);
         overflow = overflow.or(step_overflow);
         hpwl_dbu = hpwl_dbu.or(step_hpwl);
@@ -1684,15 +1758,20 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
         }
         let (first_error, code) = if let Some(e) = read_err {
             (Some(e), None)
+        } else if let (Status::Timeout, Some(o)) = (status, &over) {
+            (Some(o.clone()), None)
         } else if status == Status::Ok {
             (None, None)
         } else {
             let (line, code) = first_error_of(&log);
             let limit = match (status, got.killed) {
                 (Status::Timeout, Some(Killed::CpuLimit)) => {
-                    Some(format!("CPU limit of {} s", env.o.cpu_limit_s))
+                    Some(budget::over_message(stage, cpu_spent[k]))
                 }
-                (Status::Timeout, _) => Some(format!("wall limit of {wall_limit} s")),
+                (Status::Timeout, _) => Some(format!(
+                    "stage `{}` over its wall limit of {wall_limit} s",
+                    stage.name
+                )),
                 (Status::MemoryCap, _) => Some(format!("memory cap of {} MiB", env.mem_cap_mib)),
                 _ => None,
             };
@@ -1911,6 +1990,19 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let period = period.ok().flatten();
+    let prepared = prepared.and_then(|p| {
+        let all = steps_with(
+            env.cts.is_some(),
+            env.route.is_some(),
+            p.macros,
+            env.pdn.is_some(),
+        );
+        let plan = match env.o.cpu_limit_s {
+            Some(c) => budget::whole(all[0], c),
+            None => env.budgets.plan(kit_name(env.o.kit), &v.id, &all)?,
+        };
+        Ok((p, plan))
+    });
     let prepared = match prepared {
         Err(e) => {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
@@ -1931,6 +2023,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 route: None,
                 detailed: None,
                 outputs: BTreeMap::new(),
+                stages: Vec::new(),
                 runs: vec![ThreadRun {
                     threads: 1,
                     steps: vec![row],
@@ -1953,6 +2046,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
         Ok(p) => p,
     };
+    let (prepared, plan) = prepared;
     let all = steps_with(
         env.cts.is_some(),
         env.route.is_some(),
@@ -1963,7 +2057,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
         .iter()
-        .map(|(threads, dir)| run_thread(env, v, &prepared, *threads, dir))
+        .map(|(threads, dir)| run_thread(env, v, &prepared, &plan, *threads, dir))
         .collect();
     let determinism_mismatch = two_runs
         .then(|| compare_runs(&all, &outcomes[0], &dirs[0].1, &outcomes[1], &dirs[1].1))
@@ -2043,6 +2137,15 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         route: outcomes[kept].route.clone(),
         detailed: outcomes[kept].detailed.clone(),
         outputs: outcomes[kept].outputs.clone(),
+        stages: budget::stage_rows(
+            &plan,
+            &all,
+            &outcomes[kept]
+                .steps
+                .iter()
+                .map(|s| (s.step.as_str(), s.cpu_s, s.wall_s))
+                .collect::<Vec<_>>(),
+        ),
         runs,
         kept_step,
         loadavg_start: load_start,
@@ -2149,9 +2252,16 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.record && o.period_ps.is_some() {
         bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
     }
+    if o.record && o.cpu_limit_s.is_some() {
+        bail!(
+            "--record does not take --cpu-limit: a recorded run uses the stage budgets of {}",
+            budget::BUDGETS
+        );
+    }
     if o.record && o.macro_def.is_some() {
         bail!("--record does not take --macro-def: a recorded run places its own macros");
     }
+    let budgets = budget::Budgets::load()?;
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     if generate(&pkg)? != m {
@@ -2220,6 +2330,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         pdn: pdn.as_ref(),
         areas: &areas,
         o,
+        budgets: &budgets,
     };
     let partial = logs.join("rows.jsonl");
     let rows = run_parallel(
@@ -2253,7 +2364,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         library: kit.library.clone(),
         dont_use,
         cpu_limit_s: o.cpu_limit_s,
-        wall_limit_s: o.cpu_limit_s * WALL_FACTOR,
+        wall_limit_s: o.cpu_limit_s.map(|c| c * WALL_FACTOR),
         mem_cap_mib,
         threads: o.threads,
         machine,
@@ -3515,7 +3626,7 @@ mod tests {
             variants: Vec::new(),
             max_cells: 1,
             max_size: "1".into(),
-            cpu_limit_s: 1,
+            cpu_limit_s: None,
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: true,
@@ -3546,6 +3657,15 @@ mod tests {
         );
         let mut o = base();
         o.record = true;
+        o.cpu_limit_s = Some(20_000);
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--record does not take --cpu-limit: a recorded run uses the stage budgets of \
+             bench/corpus/pnr-budgets.toml"
+        );
+        let mut o = base();
+        o.record = true;
         o.macro_def = Some(PathBuf::from("/x/orfs.def"));
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert_eq!(
@@ -3560,7 +3680,7 @@ mod tests {
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 1,
+            cpu_limit_s: Some(1),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
@@ -3617,7 +3737,7 @@ mod tests {
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
-            cpu_limit_s: 1,
+            cpu_limit_s: Some(1),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
@@ -3647,6 +3767,7 @@ mod tests {
             pdn: None,
             areas: &areas,
             o: &o,
+            budgets: &budget::Budgets::load().unwrap(),
             mem_cap_mib: 1024,
             timer_knobs: "",
         };
@@ -3708,8 +3829,8 @@ mod tests {
             tool_version: "workers w".into(),
             library: "sky130".into(),
             dont_use: vec!["x".into()],
-            cpu_limit_s: 2200,
-            wall_limit_s: 8800,
+            cpu_limit_s: Some(2200),
+            wall_limit_s: Some(8800),
             mem_cap_mib: 24_576,
             threads: 8,
             machine: Machine {
@@ -3755,6 +3876,24 @@ mod tests {
                         sampled_peak_mib: 530,
                     },
                 ],
+                stages: vec![
+                    StageRow {
+                        stage: "synth_place".into(),
+                        first_step: "load".into(),
+                        cpu_s: 812.4,
+                        wall_s: 300.0,
+                        budget_cpu_s: 1000,
+                        steps: 31,
+                    },
+                    StageRow {
+                        stage: "cts".into(),
+                        first_step: "cts_check".into(),
+                        cpu_s: 90.0,
+                        wall_s: 20.5,
+                        budget_cpu_s: 300,
+                        steps: 10,
+                    },
+                ],
                 kept_step: Some("place_check".into()),
                 loadavg_start: "1.00 2.00 3.00".into(),
                 loadavg_end: "1.10 2.00 3.00".into(),
@@ -3766,6 +3905,67 @@ mod tests {
             }],
             issues: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn the_row_and_the_table_report_each_stage_against_its_budget() {
+        let s = sweep();
+        let text = s.text().unwrap();
+        assert!(text.contains("\"budget_cpu_s\": 300"), "{text}");
+        let summary = s.summary();
+        let mut lines = summary.lines();
+        let cols: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        let vals: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        let at = cols
+            .iter()
+            .position(|c| *c == "stages_cpu_s/budget")
+            .unwrap();
+        assert_eq!(vals[at], "synth_place 812/1000, cts 90/300");
+        assert_eq!(
+            s.stage_table(),
+            "variant\tstage\tfirst_step\tsteps\tcpu_s\tbudget_cpu_s\tshare\twall_s\n\
+             pulp/ibex.minimal\tsynth_place\tload\t31\t812.4\t1000\t0.81\t300.0\n\
+             pulp/ibex.minimal\tcts\tcts_check\t10\t90.0\t300\t0.30\t20.5\n"
+        );
+        assert!(summary.contains(&s.stage_table()), "{summary}");
+        let mut none = sweep();
+        none.rows[0].stages.clear();
+        assert_eq!(none.stage_table(), "");
+        let text = none.text().unwrap();
+        assert!(!text.contains("\"stages\""), "{text}");
+        assert_eq!(Sweep::parse(&text).unwrap(), none);
+    }
+
+    #[test]
+    fn the_committed_budgets_cover_the_flow_of_every_sky130_pnr_variant() {
+        let b = budget::Budgets::load().unwrap();
+        let m =
+            Manifest::parse(&read(&crate::xtask_dir().join("..").join(MANIFEST)).unwrap()).unwrap();
+        let mut seen = 0;
+        for v in m
+            .variant
+            .iter()
+            .filter(|v| v.targets.iter().any(|t| t == "pnr"))
+        {
+            for macros in [MacroFlow::None, MacroFlow::Mixed] {
+                let all = steps_with(true, true, macros, true);
+                let p = b.plan("sky130", &v.id, &all).unwrap();
+                assert_eq!(
+                    p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                    ["synth_place", "cts", "route"]
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+        // The boundaries: the stage before the clock tree ends at `legalize_new`, the clock
+        // tree stage ends at the placed DEF, routing runs to the routed DEF.
+        let all = steps(true, true);
+        let p = b.plan("sky130", "ibex.full", &all).unwrap();
+        let of = budget::stage_of(&p, &all);
+        let at = |n: &str| of[all.iter().position(|s| *s == n).unwrap()];
+        assert_eq!((at("legalize_new"), at("cts_check")), (0, 1));
+        assert_eq!((at("def"), at("groute"), at("routed_def")), (1, 2, 2));
     }
 
     #[test]
@@ -3850,7 +4050,7 @@ mod tests {
     fn the_summary_lists_cells_hpwl_and_overflow() {
         let s = sweep().summary();
         assert!(
-            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\t-\n"),
+            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\tsynth_place 812/1000, cts 90/300\t-\n"),
             "{s}"
         );
         assert!(s.contains("pulp/redmule.default\tskipped\t"), "{s}");
@@ -4103,7 +4303,7 @@ mod tests {
             variants: Vec::new(),
             max_cells: 1,
             max_size: "1".into(),
-            cpu_limit_s: 1,
+            cpu_limit_s: Some(1),
             mem_cap_mib: Some(1024),
             jobs: 1,
             dry: true,

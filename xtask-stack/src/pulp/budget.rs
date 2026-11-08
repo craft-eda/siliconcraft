@@ -1,0 +1,463 @@
+//! The CPU budget of each stage of the `bench corpus pnr` flow (`bench/corpus/pnr-budgets.toml`).
+//!
+//! The flow is split into stages, each named by its first step; a stage runs up to the step
+//! before the next stage's first step. Each stage of a variant has a CPU budget, the measured
+//! CPU time of a stated run times a margin, with the source of the measurement in the file. A
+//! variant takes the budget of its own entry (`[kit.<kit>.variant."<id>".<stage>]`) or else the
+//! default of the kit (`[kit.<kit>.default.<stage>]`); a stage that the flow runs and that has
+//! neither is an error naming both levers. No budget is ever made up by the harness.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// The data file, relative to the workspace root.
+pub(crate) const BUDGETS: &str = "bench/corpus/pnr-budgets.toml";
+
+/// The text of [`BUDGETS`], compiled in.
+const BUDGETS_TOML: &str = include_str!("../../../bench/corpus/pnr-budgets.toml");
+
+/// One stage: its name and its first step.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stage {
+    pub name: String,
+    pub first: String,
+}
+
+/// One budget and the measurement it comes from.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Source {
+    /// The commit the measurement ran on.
+    pub commit: String,
+    /// The day of the measurement, `YYYY-MM-DD`.
+    pub date: String,
+    /// The 1-minute load average at the start and end of the run, `start/end`.
+    pub loadavg: String,
+    /// The variant measured.
+    pub design: String,
+    /// The CPU time of the stage in that run, in s.
+    pub measured_cpu_s: f64,
+    /// The factor on the measured CPU time; at least 1.
+    pub margin: f64,
+    /// A remark on the budget, such as an approval.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Source {
+    /// The budget: the measured CPU time times the margin, rounded up to a whole second.
+    pub(crate) fn cpu_s(&self) -> u64 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a positive number of seconds, checked by `parse`"
+        )]
+        let s = (self.measured_cpu_s * self.margin).ceil() as u64;
+        s
+    }
+}
+
+/// The budgets of one kit.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KitBudgets {
+    /// By stage.
+    #[serde(default)]
+    pub default: BTreeMap<String, Source>,
+    /// By variant, then by stage.
+    #[serde(default)]
+    pub variant: BTreeMap<String, BTreeMap<String, Source>>,
+}
+
+/// The whole file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Budgets {
+    pub stage: Vec<Stage>,
+    #[serde(default)]
+    pub kit: BTreeMap<String, KitBudgets>,
+}
+
+/// The stage of a run with its budget, as the run uses it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Plan {
+    pub name: String,
+    pub first: String,
+    pub cpu_s: u64,
+    /// Where the budget comes from: `default` or `variant` of the file, or `--cpu-limit`.
+    pub from: &'static str,
+}
+
+/// One stage of a run in the row: its CPU and wall time against its budget.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StageRow {
+    pub stage: String,
+    /// The first step of the stage.
+    pub first_step: String,
+    pub cpu_s: f64,
+    pub wall_s: f64,
+    pub budget_cpu_s: u64,
+    /// The steps of the stage that ran.
+    pub steps: usize,
+}
+
+impl Budgets {
+    /// The compiled-in [`BUDGETS`].
+    pub(crate) fn load() -> Result<Budgets> {
+        Budgets::parse(BUDGETS_TOML)
+    }
+
+    /// Parses and checks a budget file: stage names unique and non-empty, first steps unique,
+    /// every budget for a named stage, with a positive measurement and a margin of at least 1.
+    pub(crate) fn parse(text: &str) -> Result<Budgets> {
+        let b: Budgets = toml::from_str(text).with_context(|| format!("bad {BUDGETS}"))?;
+        if b.stage.is_empty() {
+            bail!("{BUDGETS}: no `[[stage]]`");
+        }
+        for (i, s) in b.stage.iter().enumerate() {
+            if s.name.is_empty() || s.first.is_empty() {
+                bail!("{BUDGETS}: stage {i} has an empty name or first step");
+            }
+            if b.stage[..i].iter().any(|t| t.name == s.name) {
+                bail!("{BUDGETS}: stage `{}` is given twice", s.name);
+            }
+            if b.stage[..i].iter().any(|t| t.first == s.first) {
+                bail!("{BUDGETS}: first step `{}` is given twice", s.first);
+            }
+        }
+        for (kit, k) in &b.kit {
+            let all = k
+                .default
+                .iter()
+                .map(|(s, x)| (format!("kit.{kit}.default.{s}"), s, x))
+                .chain(k.variant.iter().flat_map(|(v, m)| {
+                    m.iter()
+                        .map(move |(s, x)| (format!("kit.{kit}.variant.\"{v}\".{s}"), s, x))
+                }));
+            for (at, stage, x) in all {
+                if !b.stage.iter().any(|s| &s.name == stage) {
+                    bail!("{BUDGETS}: `[{at}]` names no stage of `[[stage]]`");
+                }
+                if !(x.measured_cpu_s.is_finite() && x.measured_cpu_s > 0.0) {
+                    bail!("{BUDGETS}: `[{at}]` measured_cpu_s must be positive");
+                }
+                if !(x.margin.is_finite() && x.margin >= 1.0) {
+                    bail!("{BUDGETS}: `[{at}]` margin must be at least 1");
+                }
+                if x.commit.is_empty() || x.date.is_empty() || x.design.is_empty() {
+                    bail!("{BUDGETS}: `[{at}]` needs its commit, date and design");
+                }
+            }
+        }
+        Ok(b)
+    }
+
+    /// The stages of a flow of `steps` for `variant` on `kit`, in order, with their budgets:
+    /// only the stages whose first step is in the flow. The first step of the flow must be the
+    /// first step of a stage, and a stage without a budget is an error naming the levers.
+    pub(crate) fn plan(&self, kit: &str, variant: &str, steps: &[&str]) -> Result<Vec<Plan>> {
+        if let Some(first) = steps.first()
+            && !self.stage.iter().any(|s| s.first == *first)
+        {
+            bail!("{BUDGETS}: no stage starts at the first step of the flow, `{first}`");
+        }
+        let k = self.kit.get(kit);
+        let mut out = Vec::new();
+        for s in &self.stage {
+            if !steps.contains(&s.first.as_str()) {
+                continue;
+            }
+            let own = k
+                .and_then(|k| k.variant.get(variant))
+                .and_then(|m| m.get(&s.name));
+            let (src, from) = match (own, k.and_then(|k| k.default.get(&s.name))) {
+                (Some(x), _) => (x, "variant"),
+                (None, Some(x)) => (x, "default"),
+                (None, None) => bail!(
+                    "no CPU budget for stage `{}` of `{variant}` on {kit} in {BUDGETS}: add \
+                     `[kit.{kit}.default.{}]` or `[kit.{kit}.variant.\"{variant}\".{}]` from a \
+                     measurement",
+                    s.name,
+                    s.name,
+                    s.name
+                ),
+            };
+            out.push(Plan {
+                name: s.name.clone(),
+                first: s.first.clone(),
+                cpu_s: src.cpu_s(),
+                from,
+            });
+        }
+        // Stages in flow order, so a stage runs to the next one's first step.
+        out.sort_by_key(|p| steps.iter().position(|s| *s == p.first));
+        Ok(out)
+    }
+}
+
+/// The index into `plan` of the stage of each step of `steps`.
+pub(crate) fn stage_of(plan: &[Plan], steps: &[&str]) -> Vec<usize> {
+    let mut cur = 0;
+    steps
+        .iter()
+        .map(|s| {
+            if let Some(i) = plan.iter().position(|p| p.first == *s) {
+                cur = i;
+            }
+            cur
+        })
+        .collect()
+}
+
+/// The message of a stage over its budget.
+pub(crate) fn over_message(p: &Plan, spent: f64) -> String {
+    let from = match p.from {
+        "default" | "variant" => format!("{} budget in {BUDGETS}", p.from),
+        other => other.to_owned(),
+    };
+    format!(
+        "stage `{}` over its CPU budget of {} s ({spent:.1} s; {from})",
+        p.name, p.cpu_s
+    )
+}
+
+/// The one stage of a run with a CPU limit for the whole flow (`--cpu-limit`) instead of the
+/// stage budgets.
+pub(crate) fn whole(first: &str, cpu_s: u64) -> Vec<Plan> {
+    vec![Plan {
+        name: "all".to_owned(),
+        first: first.to_owned(),
+        cpu_s,
+        from: "--cpu-limit",
+    }]
+}
+
+/// A stage that has spent more than its budget fails: the message, else `None`.
+pub(crate) fn over(p: &Plan, spent: f64) -> Option<String> {
+    #[allow(clippy::cast_precision_loss, reason = "a budget in whole seconds")]
+    (spent > p.cpu_s as f64).then(|| over_message(p, spent))
+}
+
+/// The stage rows of a run: the CPU and wall time of the steps of each stage that ran, by the
+/// step names of `rows` (`(step, cpu, wall)`).
+pub(crate) fn stage_rows(
+    plan: &[Plan],
+    steps: &[&str],
+    rows: &[(&str, f64, f64)],
+) -> Vec<StageRow> {
+    let of = stage_of(plan, steps);
+    let mut out: Vec<StageRow> = plan
+        .iter()
+        .map(|p| StageRow {
+            stage: p.name.clone(),
+            first_step: p.first.clone(),
+            cpu_s: 0.0,
+            wall_s: 0.0,
+            budget_cpu_s: p.cpu_s,
+            steps: 0,
+        })
+        .collect();
+    for (step, cpu, wall) in rows {
+        if let Some(i) = steps.iter().position(|s| s == step) {
+            let r = &mut out[of[i]];
+            r.cpu_s += cpu;
+            r.wall_s += wall;
+            r.steps += 1;
+        }
+    }
+    for r in &mut out {
+        r.cpu_s = (r.cpu_s * 10.0).round() / 10.0;
+        r.wall_s = (r.wall_s * 10.0).round() / 10.0;
+    }
+    out.retain(|r| r.steps > 0);
+    out
+}
+
+/// The stage rows as one table cell: `name cpu/budget` per stage, or `-`.
+pub(crate) fn cell(rows: &[StageRow]) -> String {
+    if rows.is_empty() {
+        return "-".to_owned();
+    }
+    rows.iter()
+        .map(|r| format!("{} {:.0}/{}", r.stage, r.cpu_s, r.budget_cpu_s))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = r#"
+[[stage]]
+name = "place"
+first = "load"
+[[stage]]
+name = "cts"
+first = "cts_check"
+[[stage]]
+name = "route"
+first = "groute"
+
+[kit.sky130.default.place]
+commit = "abc"
+date = "2026-11-08"
+loadavg = "1.0/2.0"
+design = "ibex.full"
+measured_cpu_s = 100.0
+margin = 1.5
+
+[kit.sky130.default.cts]
+commit = "abc"
+date = "2026-11-08"
+loadavg = "1.0/2.0"
+design = "ibex.full"
+measured_cpu_s = 10.2
+margin = 2.0
+
+[kit.sky130.variant."big.one".cts]
+commit = "abc"
+date = "2026-11-08"
+loadavg = "1.0/2.0"
+design = "big.one"
+measured_cpu_s = 50.0
+margin = 1.2
+"#;
+
+    const STEPS: [&str; 7] = ["load", "x", "cts_check", "y", "z", "groute", "w"];
+
+    #[test]
+    fn parses_and_rounds_up() {
+        let b = Budgets::parse(TEXT).unwrap();
+        assert_eq!(b.stage.len(), 3);
+        let p = b
+            .plan("sky130", "ibex.full", &["load", "x", "cts_check", "y"])
+            .unwrap();
+        assert_eq!(
+            p.iter()
+                .map(|p| (p.name.as_str(), p.cpu_s, p.from))
+                .collect::<Vec<_>>(),
+            [("place", 150, "default"), ("cts", 21, "default")]
+        );
+    }
+
+    #[test]
+    fn variant_entry_overrides_the_default() {
+        let b = Budgets::parse(TEXT).unwrap();
+        let p = b.plan("sky130", "big.one", &["load", "cts_check"]).unwrap();
+        assert_eq!((p[1].cpu_s, p[1].from), (60, "variant"));
+        assert_eq!((p[0].cpu_s, p[0].from), (150, "default"));
+    }
+
+    #[test]
+    fn missing_budget_names_the_levers() {
+        let b = Budgets::parse(TEXT).unwrap();
+        let e = b
+            .plan("sky130", "ibex.full", &STEPS)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "no CPU budget for stage `route` of `ibex.full` on sky130 in \
+             bench/corpus/pnr-budgets.toml: add `[kit.sky130.default.route]` or \
+             `[kit.sky130.variant.\"ibex.full\".route]` from a measurement"
+        );
+        let e = b
+            .plan("asap7", "ibex.full", &["load"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("stage `place`") && e.contains("[kit.asap7.default.place]"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn refuses_bad_files() {
+        let bad = |from: &str, to: &str, want: &str| {
+            let t = TEXT.replacen(from, to, 1);
+            assert_ne!(t, TEXT, "{from}");
+            let e = format!("{:#}", Budgets::parse(&t).unwrap_err());
+            assert!(e.contains(want), "{e}");
+        };
+        bad("margin = 1.5", "margin = 0.9", "margin must be at least 1");
+        bad(
+            "measured_cpu_s = 100.0",
+            "measured_cpu_s = 0.0",
+            "must be positive",
+        );
+        bad("default.cts]", "default.ctz]", "names no stage");
+        bad(
+            "name = \"cts\"",
+            "name = \"place\"",
+            "stage `place` is given twice",
+        );
+        bad(
+            "first = \"cts_check\"",
+            "first = \"load\"",
+            "first step `load` is given twice",
+        );
+        bad(
+            "design = \"ibex.full\"",
+            "design = \"\"",
+            "needs its commit",
+        );
+        bad("margin = 1.5", "margin = 1.5\nextra = 1", "unknown field");
+        let e = Budgets::parse(TEXT)
+            .unwrap()
+            .plan("sky130", "ibex.full", &["x", "load"])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("first step of the flow, `x`"), "{e}");
+    }
+
+    #[test]
+    fn steps_belong_to_the_stage_before_the_next_first_step() {
+        let b = Budgets::parse(&TEXT.replace("[kit.sky130.variant", "[kit.sky130.default.route]\ncommit = \"a\"\ndate = \"d\"\nloadavg = \"l\"\ndesign = \"x\"\nmeasured_cpu_s = 1.0\nmargin = 1.0\n\n[kit.sky130.variant")).unwrap();
+        let p = b.plan("sky130", "ibex.full", &STEPS).unwrap();
+        assert_eq!(stage_of(&p, &STEPS), [0, 0, 1, 1, 1, 2, 2]);
+        let rows = stage_rows(
+            &p,
+            &STEPS,
+            &[
+                ("load", 1.0, 2.0),
+                ("x", 3.04, 1.0),
+                ("cts_check", 5.0, 0.5),
+                ("y", 1.0, 1.0),
+            ],
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.stage.as_str(), r.cpu_s, r.wall_s, r.budget_cpu_s, r.steps))
+                .collect::<Vec<_>>(),
+            [("place", 4.0, 3.0, 150, 2), ("cts", 6.0, 1.5, 21, 2)]
+        );
+        assert_eq!(cell(&rows), "place 4/150, cts 6/21");
+        assert_eq!(cell(&[]), "-");
+    }
+
+    #[test]
+    fn over_budget_names_the_stage_and_its_budget() {
+        let b = Budgets::parse(TEXT).unwrap();
+        let p = &b
+            .plan("sky130", "ibex.full", &["load", "cts_check"])
+            .unwrap()[1];
+        assert_eq!(over(p, 21.0), None);
+        assert_eq!(
+            over(p, 21.5).as_deref(),
+            Some(
+                "stage `cts` over its CPU budget of 21 s (21.5 s; default budget in \
+                 bench/corpus/pnr-budgets.toml)"
+            )
+        );
+    }
+
+    #[test]
+    fn committed_file_parses() {
+        Budgets::load().unwrap();
+    }
+}

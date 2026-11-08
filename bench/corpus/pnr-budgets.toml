@@ -1,0 +1,89 @@
+# The CPU budget of each stage of `bench corpus pnr` (page `benchmarks/corpus-pnr-method`).
+# A stage runs from its `first` step to the step before the next stage's first step. A budget is
+# `measured_cpu_s` times `margin`, rounded up; its source is the run it was measured on
+# (`bench corpus pnr --kit sky130 --jobs 1`, 28 threads; `loadavg` is the 1-minute load at the
+# start and end of that run).
+
+[[stage]]
+name = "synth_place"
+first = "load"
+
+[[stage]]
+name = "cts"
+first = "cts_check"
+
+[[stage]]
+name = "route"
+first = "groute"
+
+# The defaults: the most costly of ibex.full, cvfpu.full and opope.default per stage.
+# Measured CPU in s per stage (synth_place, cts, route): ibex.full 1129.9, 223.7, 1694.2;
+# cvfpu.full 911.5, 198.9, 1292.4; opope.default 1120.6, 300.3, 1629.8.
+
+[kit.sky130.default.synth_place]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "16.47/20.42"
+design = "ibex.full"
+measured_cpu_s = 1129.9
+margin = 1.25
+note = "owner approved a total above 2,200 s, 2026-11-08"
+
+[kit.sky130.default.cts]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "27.23/49.66"
+design = "opope.default"
+measured_cpu_s = 300.3
+margin = 1.25
+note = "owner approved a total above 2,200 s, 2026-11-08"
+
+[kit.sky130.default.route]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "16.47/20.42"
+design = "ibex.full"
+measured_cpu_s = 1694.2
+margin = 1.25
+note = "owner approved a total above 2,200 s, 2026-11-08"
+
+# cva6.default: its clock tree stage (274.8 s) is within the default.
+
+[kit.sky130.variant."cva6.default".synth_place]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "49.66/43.22"
+design = "cva6.default"
+measured_cpu_s = 1589.5
+margin = 1.25
+note = "owner approved a total above 2,200 s, 2026-11-08"
+
+[kit.sky130.variant."cva6.default".route]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "49.66/43.22"
+design = "cva6.default"
+measured_cpu_s = 12456.9
+margin = 1.25
+note = "owner approved a total above 2,200 s, 2026-11-08"
+
+# cva6.narrow: the same design as cva6.default with its memories as 132 columns of 256x16; not
+# measured separately, so it takes the cva6.default measurements.
+
+[kit.sky130.variant."cva6.narrow".synth_place]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "49.66/43.22"
+design = "cva6.default"
+measured_cpu_s = 1589.5
+margin = 1.25
+note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"
+
+[kit.sky130.variant."cva6.narrow".route]
+commit = "7a9c5a061"
+date = "2026-11-08"
+loadavg = "49.66/43.22"
+design = "cva6.default"
+measured_cpu_s = 12456.9
+margin = 1.25
+note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"

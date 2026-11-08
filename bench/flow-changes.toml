@@ -88,3 +88,8 @@ subject = "feat(bench): the corpus flows remove the unread registers (#842)"
 date = "2026-11-08"
 text = "The corpus synthesis and place-and-route flows run synth.remove_unread after synth.lower: flops, cells and area drop where registers are unread."
 stages = ["synth", "placement", "cts", "routing"]
+[[change]]
+subject = "feat(bench): corpus pnr has a CPU budget per flow stage"
+date = "2026-11-08"
+text = "Each stage of the flow has its own CPU budget, measured; the single limit of 2,200 s is gone."
+stages = ["placement", "cts", "routing"]

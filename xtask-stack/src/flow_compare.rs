@@ -1344,7 +1344,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             variants: vec![o.variant.clone()],
             max_cells: u64::MAX,
             max_size: "no limit".to_owned(),
-            cpu_limit_s: o.cpu_limit_s.unwrap_or(DEFAULT_CPU_LIMIT_S),
+            cpu_limit_s: Some(o.cpu_limit_s.unwrap_or(DEFAULT_CPU_LIMIT_S)),
             mem_cap_mib: None,
             jobs: 1,
             dry: false,

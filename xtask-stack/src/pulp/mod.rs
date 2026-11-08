@@ -5,6 +5,7 @@
 //! runs one elaboration target over the variants and writes a result file under
 //! `bench/results/corpus/pulp/` with `--record`, else `target/bench/`. Results are tracking only.
 
+pub(crate) mod budget;
 pub(crate) mod elaborate;
 pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod endpoints;
@@ -169,10 +170,12 @@ pub enum Action {
         /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
         #[arg(long, value_name = "CELLS", default_value = "5M")]
         max_size: String,
-        /// The CPU time limit of one run of the flow (the sum over its steps and their
-        /// processes), in seconds. The wall time limit is 4 times this.
-        #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
-        cpu_limit: u64,
+        /// One CPU time limit for a whole run of the flow (the sum over its steps and their
+        /// processes), in seconds, instead of the stage budgets of
+        /// `bench/corpus/pnr-budgets.toml`; for measurements, refused with `--record`. The wall
+        /// time limit is 4 times the limit or budget.
+        #[arg(long, value_name = "SECONDS")]
+        cpu_limit: Option<u64>,
         /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
         /// Default: the memory of the host divided by `--jobs`.
         #[arg(long, value_name = "GIB")]
@@ -226,9 +229,10 @@ pub enum Action {
         /// The thread count to compare with 1. Default: the physical cores of the host.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
-        /// The CPU time limit of one run of the flow, in seconds.
-        #[arg(long, value_name = "SECONDS", default_value_t = 2200)]
-        cpu_limit: u64,
+        /// One CPU time limit for a whole run of the flow, in seconds, instead of the stage
+        /// budgets, as for `pnr`.
+        #[arg(long, value_name = "SECONDS")]
+        cpu_limit: Option<u64>,
         /// The memory cap of one step, in GiB. Default: the memory of the host.
         #[arg(long, value_name = "GIB")]
         mem_cap: Option<u64>,

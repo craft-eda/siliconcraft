@@ -368,7 +368,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             variants: vec![design.to_owned()],
             max_cells: u64::MAX,
             max_size: "no limit".to_owned(),
-            cpu_limit_s: 20_000,
+            cpu_limit_s: Some(20_000),
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
