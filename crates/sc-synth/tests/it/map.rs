@@ -40,7 +40,7 @@ fn file(path: &std::path::Path) -> SourceFile {
     }
 }
 
-fn libs() -> &'static LibSet {
+pub(super) fn libs() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
         let dir = sc_io::testdata::sky130_hd();
@@ -64,7 +64,7 @@ fn libs() -> &'static LibSet {
     })
 }
 
-fn match_lib() -> &'static MatchLib {
+pub(super) fn match_lib() -> &'static MatchLib {
     static M: OnceLock<MatchLib> = OnceLock::new();
     M.get_or_init(|| MatchLib::new(libs(), &DontUse::new(&[]).unwrap()).unwrap())
 }
@@ -157,7 +157,7 @@ fn and_design() -> BitIr {
     ir
 }
 
-fn new_db() -> Db {
+pub(super) fn new_db() -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs().clone()).unwrap();
@@ -182,6 +182,7 @@ fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
             notes,
             builds: sc_synth::BuildCounts::default(),
             timing: Vec::new(),
+            pairs: sc_synth::map::multi::PairStats::default(),
         },
     )
 }

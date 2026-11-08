@@ -17,7 +17,7 @@ use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{SYN0005, SYN0412, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
     CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MAP_RECORD, MapKnobs,
@@ -549,7 +549,25 @@ command = "synth.map"
             priority_cuts: u16::try_from(map.priority_cuts)
                 .expect("map.priority_cuts is in 1..=64"),
             node_limit: MAX_NODES,
+            multi_output: map.multi_output == "on",
         };
+        let mut opts = opts;
+        if opts.multi_output {
+            let why = if map.scope == "all" {
+                (map.objective == "delay").then_some("`map.objective` is `delay`")
+            } else {
+                Some("`map.scope` is not `all`")
+            };
+            if let Some(why) = why {
+                opts.multi_output = false;
+                ctx.env.emit(Diagnostic::new(
+                    SYN0423,
+                    format!(
+                        "`map.multi_output` is on and ignored: {why}; the knob acts on the area map of the whole design only"
+                    ),
+                ));
+            }
+        }
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
@@ -675,6 +693,23 @@ command = "synth.map"
         }
         let _ = t.commit("synth.map");
         record(ctx, &out);
+        if opts.multi_output && map.objective == "area" {
+            let p = &mapped.pairs;
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "a count of records is far below 2^53"
+            )]
+            for (name, v) in [
+                ("pair_records", p.records),
+                ("pair_groups", p.groups),
+                ("pairs_3", p.chosen3),
+                ("pairs_2", p.chosen2),
+            ] {
+                ctx.env
+                    .events
+                    .metric(None, &format!("synth.map.{name}"), v as f64);
+            }
+        }
         if let Some(i) = inputs {
             if let (Some(r), Some(w)) = (out.relaxed, out.worst_arrival_ps) {
                 ctx.env

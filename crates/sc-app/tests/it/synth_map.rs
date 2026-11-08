@@ -1125,3 +1125,57 @@ fn the_trial_wire_without_a_layer_is_pin0005_and_changes_nothing() {
     );
     assert_eq!(c.db.snapshot().epoch, before);
 }
+
+fn multi_notes(c: &mut Ctx) -> Vec<Diagnostic> {
+    emitted(c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "SYN0423")
+        .collect()
+}
+
+#[test]
+fn multi_output_on_with_a_delay_map_is_syn0423() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
+    objective(&mut c, "delay");
+    call(&reg, &mut c).unwrap();
+    let notes = multi_notes(&mut c);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "`map.multi_output` is on and ignored: `map.objective` is `delay`; the knob acts on the area map of the whole design only"
+    );
+}
+
+#[test]
+fn multi_output_on_with_a_scoped_map_is_syn0423() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1_000_000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
+    objective(&mut c, "delay");
+    scoped(&mut c, &reg, "critical", "slack").unwrap();
+    let notes = multi_notes(&mut c);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the area map of the whole design only"
+    );
+}
+
+#[test]
+fn multi_output_on_with_an_area_map_says_nothing_and_off_says_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
+    call(&reg, &mut c).unwrap();
+    assert_eq!(multi_notes(&mut c).len(), 0);
+    knob(&mut c, "map.multi_output", KnobValue::Str("off".into()));
+    objective(&mut c, "delay");
+    call(&reg, &mut c).unwrap();
+    assert_eq!(multi_notes(&mut c).len(), 0);
+}

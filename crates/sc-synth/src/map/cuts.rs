@@ -26,6 +26,10 @@ use crate::timing::WireModel;
 /// The most leaves of a cut: the largest function that a `u64` truth table holds.
 pub const MAX_LEAVES: usize = 6;
 
+/// The most leaves of a cut that a cell with several outputs takes (every full and half adder
+/// of sky130 and ASAP7 has three inputs or two).
+pub const MULTI_K: u8 = 3;
+
 /// A cut: leaves in ascending node ID order and the function of the node over them.
 ///
 /// Row `r` of `tt` is the value of the node when leaf `i` has the value of bit `i` of `r`.
@@ -305,7 +309,7 @@ impl Price for Priced<'_> {
 /// clamped to 2 to 6 and `keep` to at least 1.
 #[must_use]
 pub fn enumerate(ir: &BitIr, m: BModuleId, k: u8, keep: u16) -> Cuts {
-    run(ir, m, &ir.nodes_of(m), k, keep, &mut Unit, None)
+    run(ir, m, &ir.nodes_of(m), (k, keep, false), &mut Unit, None)
 }
 
 /// As [`enumerate`], with each cut priced at the smallest cell that implements its function
@@ -325,6 +329,35 @@ pub fn enumerate_priced_nodes(
     keep: u16,
     lib: &MatchLib,
 ) -> Cuts {
+    priced(ir, m, nodes, (k, keep, false), lib)
+}
+
+/// As [`enumerate_priced_nodes`] with the small-cut slot of multi-output matching: every cut
+/// of at most [`MULTI_K`] leaves that the ranking drops is kept as well, the best ranked first
+/// and at most `keep` of them, after the ranked cuts and before the trivial cut. A cell with
+/// several outputs matches the cuts of its roots over one leaf set, and a cut of a root is
+/// merged from kept cuts of its fanins, so the slot must protect the small cuts of every node
+/// and not those of the roots alone. A node has up to `2 * keep + 1` cuts, so a merge has at
+/// most `(2 * keep + 1)^2` candidates whatever the circuit.
+#[must_use]
+pub fn enumerate_slot_nodes(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    lib: &MatchLib,
+) -> Cuts {
+    priced(ir, m, nodes, (k, keep, true), lib)
+}
+
+fn priced(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    limits: (u8, u16, bool),
+    lib: &MatchLib,
+) -> Cuts {
     let est = lib.estimate();
     let gate = est
         .and2_um2
@@ -335,8 +368,7 @@ pub fn enumerate_priced_nodes(
         ir,
         m,
         nodes,
-        k,
-        keep,
+        limits,
         &mut Priced {
             lib,
             cache: BTreeMap::new(),
@@ -386,10 +418,10 @@ pub fn enumerate_timed(
         gate,
     };
     match t.rank {
-        CutRank::Area => run(ir, m, nodes, k, keep, &mut price, None),
+        CutRank::Area => run(ir, m, nodes, (k, keep, false), &mut price, None),
         CutRank::Arrival { area_slot } => {
             let mut clock = Arrivals::new(lib, t, area_slot);
-            run(ir, m, nodes, k, keep, &mut price, Some(&mut clock))
+            run(ir, m, nodes, (k, keep, false), &mut price, Some(&mut clock))
         }
     }
 }
@@ -570,8 +602,7 @@ fn run(
     ir: &BitIr,
     m: BModuleId,
     nodes: &[NodeId],
-    k: u8,
-    keep: u16,
+    (k, keep, slot): (u8, u16, bool),
     price: &mut dyn Price,
     mut clock: Option<&mut Arrivals<'_>>,
 ) -> Cuts {
@@ -634,7 +665,7 @@ fn run(
                 ir,
                 n,
                 (at(n), &at),
-                (k, keep),
+                (k, keep, slot),
                 price,
                 clock.as_deref_mut(),
                 &mut cuts,
@@ -761,7 +792,7 @@ fn node_cuts(
     ir: &BitIr,
     n: NodeId,
     (ni, at): (usize, &dyn Fn(NodeId) -> usize),
-    (k, keep): (usize, usize),
+    (k, keep, slot): (usize, usize, bool),
     price: &mut dyn Price,
     mut clock: Option<&mut Arrivals<'_>>,
     cuts: &mut Cuts,
@@ -847,7 +878,22 @@ fn node_cuts(
         } else {
             None
         };
+        // The small cuts the ranking drops, in ranked order, for the multi-output slot.
+        let small: Vec<Cut> = if slot {
+            cand.iter().filter(|c| c.len <= MULTI_K).copied().collect()
+        } else {
+            Vec::new()
+        };
         keep_with(cand, keep, [fanin, area]);
+        // At most `keep` of them, best ranked first, so a node has at most `2 * keep + 1`
+        // cuts and a merge at most `(2 * keep + 1)^2` candidates.
+        let mut extra = 0;
+        for c in small {
+            if extra < keep && !cand.contains(&c) {
+                cand.push(c);
+                extra += 1;
+            }
+        }
     }
     cuts.flow[ni] = cand
         .iter()

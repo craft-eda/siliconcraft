@@ -15,6 +15,7 @@ pub mod cuts;
 pub mod delay;
 pub mod gates;
 pub mod import;
+pub mod multi;
 pub mod netlist;
 pub mod scope;
 pub mod seq;
@@ -27,7 +28,7 @@ pub use cover::{
 };
 pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
-    enumerate_priced_nodes, enumerate_timed,
+    enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
 };
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use gates::take_clock_gates;
@@ -83,6 +84,10 @@ pub struct MapOpts {
     /// The most nodes a Bit IR holds while mapping, at most `MAX_NODES`. The sequential mapping
     /// checks its worst case against it before it edits a module.
     pub node_limit: u32,
+    /// Keep the small cuts the ranking drops and find the pairs of nodes that a cell with
+    /// several outputs computes together (`map.multi_output`). The cover does not use them
+    /// yet; with the area objective only.
+    pub multi_output: bool,
 }
 
 impl Default for MapOpts {
@@ -91,6 +96,7 @@ impl Default for MapOpts {
             cut_size: 6,
             priority_cuts: 8,
             node_limit: MAX_NODES,
+            multi_output: false,
         }
     }
 }
@@ -107,6 +113,8 @@ pub struct Mapped {
     /// The times of the cover of each module of a delay map, in module order; empty for an
     /// area map.
     pub timing: Vec<(BModuleId, CoverTiming)>,
+    /// The pairs found over all modules, when `MapOpts::multi_output` is on.
+    pub pairs: multi::PairStats,
 }
 
 /// Maps every module of `ir` and writes the netlist into `txn`, in one pass.
@@ -193,11 +201,13 @@ pub fn map_design_timed(
     let done = Mutex::new(modules.len() as u64);
     let work_ref = &work;
     let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
-    let covers: Vec<(BModuleId, Cover)> = try_map(&items, |_, &(m, map)| {
+    let found: Vec<(BModuleId, Cover, multi::PairStats)> = try_map(&items, |_, &(m, map)| {
+        let mut stats = multi::PairStats::default();
         let demands = netlist::demands(work_ref, m, map, libs)?;
         let cover = match delay {
             None => {
-                let cuts = enumerate_priced(work_ref, m, opts.cut_size, opts.priority_cuts, lib);
+                let (cuts, found) = area_cuts(work_ref, m, *opts, lib);
+                stats = found;
                 cover_demands(work_ref, m, &cuts, lib, 2, &demands)?
             }
             Some(run) => {
@@ -235,12 +245,20 @@ pub fn map_design_timed(
             *d += 1;
             progress(*d, steps);
         }
-        Ok((m, cover))
+        Ok((m, cover, stats))
     })
     .map_err(|d| vec![d])?;
     if let Some(e) = early {
         return Err(e);
     }
+    let mut pairs = multi::PairStats::default();
+    let covers: Vec<(BModuleId, Cover)> = found
+        .into_iter()
+        .map(|(m, c, s)| {
+            pairs.add(&s);
+            (m, c)
+        })
+        .collect();
     for map in maps {
         merged.notes.extend(map.notes);
         merged.builds.add(&map.builds);
@@ -266,7 +284,28 @@ pub fn map_design_timed(
         notes,
         builds: merged.builds,
         timing,
+        pairs,
     })
+}
+
+/// The cuts of the area cover of module `m`, and with `opts.multi_output` the pairs found on
+/// them (the small-cut slot of [`enumerate_slot_nodes`] and [`multi::find`]).
+fn area_cuts(ir: &BitIr, m: BModuleId, opts: MapOpts, lib: &MatchLib) -> (Cuts, multi::PairStats) {
+    if opts.multi_output {
+        let cuts = enumerate_slot_nodes(
+            ir,
+            m,
+            &ir.nodes_of(m),
+            opts.cut_size,
+            opts.priority_cuts,
+            lib,
+        );
+        let stats = multi::find(ir, &cuts, lib).1;
+        (cuts, stats)
+    } else {
+        let cuts = enumerate_priced(ir, m, opts.cut_size, opts.priority_cuts, lib);
+        (cuts, multi::PairStats::default())
+    }
 }
 
 /// `SYN0410` for module `m` when its cover relaxed outputs: their count and the missed output
