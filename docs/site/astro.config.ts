@@ -204,6 +204,7 @@ export default defineConfig({
                 "design/floorplan/routing-tracks",
                 "design/floorplan/power-grid",
                 "design/floorplan/macro-placement",
+                "design/floorplan/automatic-macro-placement",
               ],
             },
             {

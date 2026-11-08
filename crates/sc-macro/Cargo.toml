@@ -15,3 +15,4 @@ sc-db = { path = "../sc-db" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-kernel = { path = "../sc-kernel" }
 sc-place = { path = "../sc-place" }
+libm = { workspace = true }

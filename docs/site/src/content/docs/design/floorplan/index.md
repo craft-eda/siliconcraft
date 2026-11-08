@@ -31,3 +31,4 @@ flowchart TD
 4. [Routing tracks](/design/floorplan/routing-tracks/): the track rule, the platform rules and the one query of the tracks of a layer.
 5. [Power grid](/design/floorplan/power-grid/): supply nets, patterns, strategies, execution, the check, tap and end cap cells and the default plan.
 6. [Macro placement](/design/floorplan/macro-placement/): macros placed by hand with checks, and the share of the wirelength gap to the reference flow that its macro positions explain.
+7. [Automatic macro placement](/design/floorplan/automatic-macro-placement/): the interface of the macro placers and the hierarchical placer.

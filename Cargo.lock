@@ -4198,6 +4198,7 @@ dependencies = [
 name = "sc-macro"
 version = "0.0.0"
 dependencies = [
+ "libm",
  "sc-api",
  "sc-core",
  "sc-db",

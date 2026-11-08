@@ -636,9 +636,9 @@ area = "Floorplanning"
 name = "Macro placement"
 need = "Automatic macro placement with halos and channels"
 reference = "mpl (hierarchical macro placer)"
-status = "planned"
-issues = [75, 109]
-note = "Macros move in the mixed-size global placement; `floorplan.macro_halos` fixes them afterwards and blocks a halo around each, which legalisation and detailed placement keep clear"
+status = "in-progress"
+issues = [75, 109, 1088, 1089]
+note = "`floorplan.place_macros`, sc-macro: the placer is a required parameter; `hier` is one level of clusters from the recorded hierarchy, sequence pair annealing in parallel runs, tiles of one master with pin-aware channels from required halo and channel levers, tiles pushed to the core edges and mirrored on real pins, the same result at any thread count; macros also move in the mixed-size global placement, and `floorplan.macro_halos` fixes them and blocks a halo around each"
 
 [[capability]]
 area = "Floorplanning"

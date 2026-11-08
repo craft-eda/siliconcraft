@@ -1709,7 +1709,50 @@ note = "src/mpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e, Pl
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: hierarchical macro placement, src/mpl/src/clusterEngine.cpp"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/mpl/src/clusterEngine.cpp"
-note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: kMaxNumOfMasters = 15 (line 36); a design with fixed macros sets max_level to 1 (line 357); with fewer than kMaxNumOfMasters macro masters max_level is set to 1 (lines 367 and 368) whatever -max_num_level says; the debug print of multilevel_autoclustering reports the number of levels."
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: kMaxNumOfMasters = 15 (line 36); a design with fixed macros sets max_level to 1 (line 357); with fewer than kMaxNumOfMasters macro masters max_level is set to 1 (lines 367 and 368) whatever -max_num_level says; the base thresholds are min_std_cell = max(floor(cells / ratio^levels), 1000), max_std_cell = min_std_cell * ratio / 2, min_macro = max(floor(macros / ratio^levels), 1), max_macro = min_macro * ratio / 2 (lines 371 to 389); buildPinAwareHalo gives each side that is the nearest side of a signal pin shape half the minimum channel, the other sides the minimum spacing (lines 2182 to 2248); the debug print of multilevel_autoclustering reports the number of levels."
+
+[openroad-mpl-anneal]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: hierarchical macro placement, src/mpl/src/SACoreSoftMacro.cpp and SimulatedAnnealingCore.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/mpl/src/SACoreSoftMacro.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: SACoreSoftMacro::initialize runs one step of perturbations, sets each normalisation factor to the mean of its term over them (1.0 when at most 1e-4) and the initial temperature to minus the mean absolute cost change over ln of the initial acceptance probability (lines 295 to 413); SimulatedAnnealingCore::fastSA cools geometrically from it to 1e-10 over max_num_step steps and keeps the best result (lines 709 to 770 of SimulatedAnnealingCore.cpp)."
+
+[openroad-mpl-pusher]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: hierarchical macro placement, src/mpl/src/pusher.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/mpl/src/pusher.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: each macro cluster moves toward the nearer of left and right and the nearer of bottom and top when that distance is less than the width (height) of its macros, and moves back when it then overlaps another macro or an I/O blockage (lines 51 to 213)."
+
+[openroad-mpl-rtlmp]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: hierarchical macro placement, src/mpl/src/hier_rtlmp.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/mpl/src/hier_rtlmp.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: after placement each macro is tried flipped about y, then about x, on the half-perimeter wirelength, and kept flipped when that is shorter; with pin-aware channels whole rows and columns are flipped instead (lines 2395 to 2487)."
+
+[hier-rtlmp-arxiv]
+authors = ["Andrew B. Kahng", "Ravi Varadarajan", "Zhiang Wang"]
+title = "Hier-RTLMP: A Hierarchical Automatic Macro Placer for Large-scale Complex IP Blocks"
+url = "https://arxiv.org/abs/2304.11761v2"
+year = 2023
+note = "arXiv 2304.11761v2, 3 Dec 2023; the version of IEEE TCAD 43(5), 2024."
+
+[murata-seqpair]
+authors = ["Hiroshi Murata", "Kunihiro Fujiyoshi", "Shigetoshi Nakatake", "Yoji Kajitani"]
+title = "VLSI Module Placement Based on Rectangle-Packing by the Sequence-Pair"
+venue = "IEEE TCAD"
+volume = "15(12)"
+pages = "1518-1524"
+year = 1996
+doi = "10.1109/43.552084"
+
+[adya-markov-fixed-outline]
+authors = ["Saurabh N. Adya", "Igor L. Markov"]
+title = "Fixed-Outline Floorplanning: Enabling Hierarchical Design"
+venue = "IEEE Transactions on Very Large Scale Integration (VLSI) Systems"
+volume = "11(6)"
+pages = "1120-1135"
+year = 2003
+doi = "10.1109/TVLSI.2003.817546"
 
 [orfs-macro-place]
 authors = ["The OpenROAD Project"]

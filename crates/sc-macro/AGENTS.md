@@ -2,11 +2,12 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`; may use `sc-floorplan` and `sc-place`, its same-layer exceptions. Owns automatic macro placement: the interface every placer implements and the placers. `problem.rs` is the interface: `Problem::build` reads a snapshot once into what every placer gets (the macros to place, which are the block instances that are not fixed, with their masters, the upright orientations their `SYMMETRY` allows and their signal pin count per side; the fixed macros grown by their keep-outs and the hard blockages as obstacles; the core; the halo and the channel in DBU; the scopes of the recorded hierarchy with their own cells; the scope of every object; the `sc_place::PlaceModel` of the netlist), `Placer` is the trait (`name`, `place(&Problem, &Env) -> Outcome`), `Placement` is one corner (the DEF component location) and one orientation per macro in problem order, `verify` checks a result (`MAC0005`), and `Problem::keepout` is the pin-aware keep-out rule every placer uses: half the channel of the side's direction on a side with pins (at least the halo), the halo elsewhere. `lib.rs` selects a placer by name (`placer`, `PLACERS`).
+Layer 3, see `xtask/layers.toml`; may use `sc-floorplan` and `sc-place`, its same-layer exceptions. Owns automatic macro placement: the interface every placer implements and the placers. `problem.rs` is the interface: `Problem::build` reads a snapshot once into what every placer gets (the macros to place, which are the block instances that are not fixed, with their masters, the upright orientations their `SYMMETRY` allows and their signal pin count per side; the fixed macros grown by their keep-outs and the hard blockages as obstacles; the core; the halo and the channel in DBU; the scopes of the recorded hierarchy with their own cells; the scope of every object; the `sc_place::PlaceModel` of the netlist), `Placer` is the trait (`name`, `place(&Problem, &Env) -> Outcome`), `Placement` is one corner (the DEF component location) and one orientation per macro in problem order, `verify` checks a result (`MAC0005`), and `Problem::keepout` is the pin-aware keep-out rule every placer uses: half the channel of the side's direction on a side with pins (at least the halo), the halo elsewhere. `lib.rs` selects a placer by name (`placer`, `PLACERS`). `hier/` is the placer `hier` (Hier-RTLMP family, one level): `cluster.rs` (clusters from the scopes), `tile.rs` (tilings of the macros of one master in one cluster, four row and column patterns), `nets.rs` (bundled nets), `anneal.rs` (sequence pair annealing), `finish.rs` (tiles to macros, pusher, pattern and mirror on real pins, grid), `knobs.rs` (`floorplan.macro_hier`). `seqpair.rs` is the sequence pair packing. The command `floorplan.place_macros` in `sc-app` takes the placer name as a required parameter.
 
-- Depends on `sc-api`, `sc-core`, `sc-db`, `sc-floorplan` (`allowed_orients`), `sc-kernel` and `sc-place` (the placement model).
+- Depends on `sc-api`, `sc-core`, `sc-db`, `sc-floorplan` (`allowed_orients`), `sc-kernel`, `sc-place` (the placement model) and `libm`.
 - Codes use the prefix `MAC`, in `CODES`.
-- Test: `nix develop -c cargo nextest run -p sc-macro`.
+- Design page: `design/floorplan/automatic-macro-placement.md`.
+- Test: `nix develop -c cargo nextest run -p sc-macro`; the command tests are `crates/sc-app/tests/it/place_macros.rs`.
 
 ## Invariants
 
@@ -15,6 +16,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-floorplan` and `sc-place`, its sam
 - A placer gives the same result at any thread count. Parallel work goes through `sc_kernel::try_map`; each annealing run is serial on its own random stream (`Env::rng` with a task key fixed by the run index), runs are chosen by (fits, cost, index), and the work is charged before the parallel batch, so a budget stops at the same place on every run.
 - Positions are integer DBU; floats only for costs, summed in a fixed order, with `libm` for `exp` and `log`.
 - Macros stay upright (`N`, `FN`, `FS`, `S`): Hier-RTLMP keeps the orientation of the poly, and the reference implementation allows those four.
+- The direction-aware term (`floorplan.macro_hier.wide_weight`) is our own and unpublished; it stays off by default unless a measurement on the design page says otherwise.
 
 ## Recurring mistakes
 

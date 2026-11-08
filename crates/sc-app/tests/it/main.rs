@@ -23,6 +23,7 @@ mod opt_signoff;
 mod opt_stores;
 mod pdn_sky130;
 mod place_congestion;
+mod place_macros;
 mod place_resume;
 mod place_sky130;
 mod query_steps;
