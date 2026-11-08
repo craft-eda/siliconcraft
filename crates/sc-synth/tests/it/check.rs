@@ -1374,3 +1374,173 @@ fn a_top_that_reads_the_pin_of_the_opposite_polarity_fails() {
     assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
     assert_eq!(errs[0].payload["module"], "top", "{errs:?}");
 }
+
+// ---- copies changed apart ----------------------------------------------------------------------
+
+/// `leaf` (the logic of `design_ir`) instantiated twice in `top`, as `u0` on `a`, `b` and `u1`
+/// on `b`, `a`; the top has the outputs of both.
+fn two_leaves_ir() -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let (_, q, y) = logic(&mut ir, leaf, false);
+    output(&mut ir, leaf, "q", q);
+    output(&mut ir, leaf, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let ins: Vec<ValueId> = [
+        ("clk", 1),
+        ("rst", 1),
+        ("en", 1),
+        ("sel", 1),
+        ("a", 4),
+        ("b", 4),
+    ]
+    .iter()
+    .map(|(n, w)| input(&mut ir, top, n, *w))
+    .collect();
+    let mut swapped = ins.clone();
+    swapped.swap(4, 5);
+    for (name, args) in [("u0", &ins), ("u1", &swapped)] {
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: leaf,
+                    name,
+                    args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+        output(&mut ir, top, &format!("q_{name}"), rs[0]);
+        output(&mut ir, top, &format!("y_{name}"), rs[1]);
+    }
+    ir
+}
+
+/// How `copied` changes the copy `leaf_1` that `design.uniquify` makes for `u1`.
+#[derive(Clone, Copy)]
+enum CopyEdit {
+    /// The two inputs of an XNOR gate swap: the same function on another structure.
+    SwapInputs,
+    /// A NAND3 gate gets the NOR3 cell: the copy is wrong.
+    Dual,
+}
+
+/// `two_leaves_ir` mapped with its literal table, uniquified (the copy `leaf_1` is `u1`'s) and
+/// the copy edited as `edit` says, so that it no longer has the structure of `leaf`; and the
+/// edited gate.
+fn copied(edit: CopyEdit) -> (WordIr, Db, BitIr, LitNets, InstId) {
+    use sc_core::names::NameLookup;
+    let ir = two_leaves_ir();
+    let (mut db, bit, table) = mapped_with_table(&ir);
+    let mut t = db.begin();
+    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    let _ = t.commit("uniquify");
+    let mut t = db.begin();
+    let d = t.design();
+    let copy = module_named(d, "leaf_1");
+    let target = match edit {
+        CopyEdit::SwapInputs => "sky130_fd_sc_hd__xnor2_1",
+        CopyEdit::Dual => "sky130_fd_sc_hd__nand3_1",
+    };
+    let in_copy: Vec<InstId> = (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i) && *d.insts.parent.get(i.raw()) == copy)
+        .collect();
+    let master = |i: InstId| match *d.insts.master.get(i.raw()) {
+        MasterRef::LibCell(c) => libs().master(c).name.clone(),
+        MasterRef::Module(m) => format!("module {}", m.raw()),
+    };
+    let gate = in_copy
+        .iter()
+        .copied()
+        .find(|&i| master(i) == target)
+        .unwrap_or_else(|| {
+            let all: Vec<String> = in_copy.iter().map(|&i| master(i)).collect();
+            panic!("no {target} in the copy: {all:?}")
+        });
+    match edit {
+        CopyEdit::SwapInputs => {
+            let pin = |name: &str| {
+                d.pins_of(gate)
+                    .into_iter()
+                    .find(|&p| d.name(*d.pins.port.get(p.raw())) == name)
+                    .unwrap()
+            };
+            let (pa, pb) = (pin("A"), pin("B"));
+            let (na, nb) = (*d.pins.net.get(pa.raw()), *d.pins.net.get(pb.raw()));
+            assert_ne!(na, nb);
+            t.connect(pa, nb).unwrap();
+            t.connect(pb, na).unwrap();
+        }
+        CopyEdit::Dual => t
+            .set_master(gate, MasterRef::LibCell(cell("nor3_1")))
+            .unwrap(),
+    }
+    let _ = t.commit("edit the copy");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let origins = sc_synth::copy_origins(d);
+    let leaf = module_named(d, "leaf");
+    let copy = module_named(d, "leaf_1");
+    assert_eq!(origins.get(&copy.raw()), Some(&leaf));
+    let ix = sc_synth::ModIndex::new(d);
+    assert!(sc_synth::same_structure(d, &ix, &origins, copy, leaf).is_err());
+    (ir, db, bit, table, gate)
+}
+
+#[test]
+fn the_hints_of_a_copy_changed_apart_are_read_by_name() {
+    // No conflict allowed: without hints the copy, checked on its own against the module of
+    // `leaf`, leaves outputs open (as `the_hints_of_the_mapping_decide_what_the_budget_leaves_open`
+    // shows for one module); the table of the origin, read by net name in the copy, decides
+    // them.
+    let (ir, db, bit, table, _) = copied(CopyEdit::SwapInputs);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 0).unwrap_err();
+    assert_eq!(*errs.last().unwrap().code(), SYN0531, "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.code().as_str() == "CHK0002"
+            && e.message
+                .starts_with("synth.check: module leaf_1: output `")),
+        "{errs:?}"
+    );
+    let c = check_hinted(&ir, &snap.design, 0, (&bit, &table)).unwrap_or_else(|d| panic!("{d:#?}"));
+    // `top`, `leaf` and the copy `leaf_1` on its own.
+    assert_eq!(c.modules, 3);
+}
+
+#[test]
+fn a_wrong_copy_still_fails_with_the_hints_read_by_name() {
+    // The table read by name hints the copy's gate with the node of the origin's gate; the
+    // copy computes another function there, so the hint is refuted and the output differs.
+    use sc_core::names::NameLookup;
+    let (ir, db, bit, table, gate) = copied(CopyEdit::Dual);
+    let snap = db.snapshot();
+    // The output net of the wrong gate has a hint: the table of `leaf` read by name in the copy.
+    let d = &snap.design;
+    let y = d
+        .pins_of(gate)
+        .into_iter()
+        .find(|&p| d.name(*d.pins.port.get(p.raw())) == "Y")
+        .and_then(|p| *d.pins.net.get(p.raw()))
+        .unwrap();
+    let leaf = module_named(d, "leaf");
+    let entry = table.modules.iter().find(|e| e.module == leaf).unwrap();
+    let ix = sc_synth::ModIndex::new(d);
+    let by_name = sc_synth::copy_nets_by_name(d, &ix, entry, module_named(d, "leaf_1"));
+    assert!(by_name.iter().any(|&(_, n)| n == y), "{by_name:?}");
+    let errs = check_hinted(&ir, &snap.design, 200_000, (&bit, &table)).unwrap_err();
+    let e = &errs[0];
+    assert_eq!(e.code().as_str(), "CHK0001", "{errs:?}");
+    assert!(
+        e.message
+            .starts_with("synth.check: module leaf_1: output `")
+            && e.message.contains("differs; counterexample: "),
+        "{}",
+        e.message
+    );
+    assert_eq!(e.payload["module"], "leaf_1");
+}

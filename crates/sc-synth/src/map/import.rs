@@ -1692,17 +1692,19 @@ pub fn check_netlist_with(
 /// module of `gold` and whose origin's is: the origin's name of each, by copy name, and the
 /// copies that are to be checked on their own against the module of `gold` they were copied
 /// from, with the name of that module. A copy with the structure of its origin
-/// (`same_structure`, linear) is not checked again: the origin is.
+/// (`same_structure`, linear) is not checked again: the origin is. Each copy to check comes
+/// with its module of the netlist, and the module index of the design is returned when there
+/// are copies.
 fn copies_to_check(
     gold: &BitIr,
     design: &Design,
     by_name: &BTreeMap<String, BModuleId>,
-) -> (BTreeMap<String, String>, Vec<(String, BModuleId)>) {
+) -> CopiesToCheck {
     let origins = super::copies::copy_origins(design);
     let mut canon = BTreeMap::new();
     let mut extra = Vec::new();
     if origins.is_empty() {
-        return (canon, extra);
+        return (canon, extra, None);
     }
     let ix = super::copies::ModIndex::new(design);
     let gold_names: BTreeSet<&str> = gold
@@ -1723,12 +1725,21 @@ fn copies_to_check(
         let same = by_name.contains_key(&on)
             && super::copies::same_structure(design, &ix, &origins, c, o).is_ok();
         if !same {
-            extra.push((on.clone(), im));
+            extra.push((on.clone(), im, c));
         }
         canon.insert(cn, on);
     }
-    (canon, extra)
+    (canon, extra, Some(ix))
 }
+
+/// What [`copies_to_check`] finds: the origin's name of each copy by copy name, the copies to
+/// check on their own (the origin's name, the module of the import, the module of the
+/// netlist) and the module index of the design.
+type CopiesToCheck = (
+    BTreeMap<String, String>,
+    Vec<(String, BModuleId, ModuleId)>,
+    Option<super::copies::ModIndex>,
+);
 
 /// The command that asks for the comparison. It names the pass in a message and decides what
 /// an undecided output and a register without a partner are.
@@ -1935,11 +1946,21 @@ struct Side<'a> {
     nets: &'a NetLits,
     /// The origin of each copy of the netlist, by module name.
     canon: &'a BTreeMap<String, String>,
+    /// The design, for the hints of a copy checked on its own.
+    design: &'a Design,
+    /// The module index of the design, when the hints of a copy need it.
+    copy_ix: Option<&'a super::copies::ModIndex>,
+    /// The netlist module of each copy checked on its own, by its module of the import.
+    copies: &'a BTreeMap<u32, ModuleId>,
 }
 
 /// The hints of module `gm` of the Bit IR against module `im` of the import: for each net that
 /// the literal table of the mapping names for a node of the Bit IR before the comparison, its
 /// literal there and the literal that the import read for the net, in the order of the table.
+///
+/// The table names the nets of the module that the mapping wrote (the origin). A copy that is
+/// checked on its own against the origin's module of the Bit IR has nets of its own, so its
+/// nets are found by the names of the origin's nets ([`super::copies::copy_nets_by_name`]).
 fn hints_of(ctx: &Side<'_>, gold: &BitIr, gm: BModuleId, im: BModuleId) -> Vec<Hint> {
     let (Some(mn), Some(known)) = (
         ctx.cover.and_then(|c| c.module(gm)),
@@ -1947,8 +1968,15 @@ fn hints_of(ctx: &Side<'_>, gold: &BitIr, gm: BModuleId, im: BModuleId) -> Vec<H
     ) else {
         return Vec::new();
     };
-    mn.nets
-        .iter()
+    let copied;
+    let nets: &[(Lit, NetId)] = match (ctx.copies.get(&im.raw()), ctx.copy_ix) {
+        (Some(&c), Some(ix)) => {
+            copied = super::copies::copy_nets_by_name(ctx.design, ix, mn, c);
+            &copied
+        }
+        _ => &mn.nets,
+    };
+    nets.iter()
         .filter(|(l, _)| l.node().raw() < ctx.base && gold.is_alive(l.node()))
         .filter_map(|&(a, net)| known.get(&net.raw()).map(|&b| Hint { a, b }))
         .collect()
@@ -2225,7 +2253,7 @@ pub(crate) fn compare_netlist(
         .into_iter()
         .map(|m| (imp.module_name(m).to_owned(), m))
         .collect();
-    let (canon, extra) = copies_to_check(gold, design, &by_name);
+    let (canon, extra, copy_ix) = copies_to_check(gold, design, &by_name);
     let mut gold = gold.clone();
     // A clock gate is compared in its latch form on both sides, so a latch in clock-gate form
     // that the mapping took as a clock gate pairs with the latch of its read-back.
@@ -2266,7 +2294,7 @@ pub(crate) fn compare_netlist(
                     .map_err(|e| vec![e])?;
             }
             // A copy proved on its own: against the module it was copied from.
-            for (_, im) in extra.iter().filter(|(on, _)| on == gold.module_name(gm)) {
+            for (_, im, _) in extra.iter().filter(|(on, ..)| on == gold.module_name(gm)) {
                 compare_structure(pass, &gold, gm, &imp, *im, (libs, &canon))
                     .map_err(|e| vec![e])?;
             }
@@ -2274,6 +2302,8 @@ pub(crate) fn compare_netlist(
     }
     let gold_modules = gold.modules();
     let total = u64::try_from(gold_modules.len() + extra.len()).unwrap_or(u64::MAX);
+    // The hints of a copy checked on its own read the table of its origin by name.
+    let copies: BTreeMap<u32, ModuleId> = extra.iter().map(|(_, im, c)| (im.raw(), *c)).collect();
     let ctx = Side {
         pass,
         libs,
@@ -2283,6 +2313,9 @@ pub(crate) fn compare_netlist(
         base,
         nets: &nets,
         canon: &canon,
+        design,
+        copy_ix: copy_ix.as_ref(),
+        copies: &copies,
     };
     // The modules are prepared in order (the folding adds nodes, in the same order as one
     // module after the other), checked in parallel, and their results read in order, so the
@@ -2303,7 +2336,7 @@ pub(crate) fn compare_netlist(
                 .collect();
             extra
                 .iter()
-                .filter_map(|(on, im)| gold_of.get(on.as_str()).map(|&g| (g, Some(*im))))
+                .filter_map(|(on, im, _)| gold_of.get(on.as_str()).map(|&g| (g, Some(*im))))
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();

@@ -263,3 +263,22 @@ pub fn copy_nets(
         gates,
     })
 }
+
+/// The nets of `e` that copy `c` has by name (and bit), each with its net in `c`, in the order
+/// of `e`; a net that `c` lacks is left out. A copy that a later step changed apart from its
+/// origin (`opt.buffer`) keeps most names, and a name that now carries another signal only
+/// makes a wrong guess. For hints, never for edits: [`copy_nets`] is the strict form.
+#[must_use]
+pub fn copy_nets_by_name(
+    d: &Design,
+    ix: &ModIndex,
+    e: &ModuleNets,
+    c: ModuleId,
+) -> Vec<(sc_bit::Lit, NetId)> {
+    let key = |n: NetId| (d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n));
+    let nets_of_c: BTreeMap<_, NetId> = ix.nets(c).iter().map(|&n| (key(n), n)).collect();
+    e.nets
+        .iter()
+        .filter_map(|&(l, n)| nets_of_c.get(&key(n)).map(|&net| (l, net)))
+        .collect()
+}
