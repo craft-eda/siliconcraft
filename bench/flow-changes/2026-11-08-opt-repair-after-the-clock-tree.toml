@@ -1,0 +1,5 @@
+subject = "feat(opt): repair after the clock tree, margins on the limits, levels above dp_sinks split"
+commit = "83e32526f10bb5a48e39b51ec68dbdede361aad1"
+date = "2026-11-08"
+text = "Four repair rounds after the clock tree with a 5 % margin on the limits; recovery in the first only."
+stages = ["placement", "cts", "routing"]

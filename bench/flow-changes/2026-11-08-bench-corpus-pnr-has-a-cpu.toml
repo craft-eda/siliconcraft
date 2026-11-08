@@ -1,0 +1,4 @@
+subject = "feat(bench): corpus pnr has a CPU budget per flow stage"
+date = "2026-11-08"
+text = "Each stage of the flow has its own CPU budget, measured; the single limit of 2,200 s is gone."
+stages = ["placement", "cts", "routing"]

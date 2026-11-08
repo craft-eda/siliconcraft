@@ -1,0 +1,4 @@
+subject = "feat(bench): corpus pnr places at target density 0.7"
+date = "2026-11-08"
+text = "Both global placements of the corpus flow place at a target density of 0.7 instead of 1.0: wirelength, legalisation moves, the clock tree and routing step."
+stages = ["placement", "cts", "routing"]

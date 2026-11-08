@@ -1,0 +1,4 @@
+subject = "feat(bench): corpus pnr routes with route.detailed, flow-compare runs ORFS side by side"
+date = "2026-11-08"
+text = "route.detailed runs after route.global, and the routed DEF is written."
+stages = ["routing"]

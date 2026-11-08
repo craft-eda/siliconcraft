@@ -87,7 +87,7 @@ export interface Run {
   rows: Row[];
 }
 
-/** One change of the flow (`bench/flow-changes.toml`): the rows of its stages do not compare with
+/** One change of the flow (a file of `bench/flow-changes/`): the rows of its stages do not compare with
  *  the rows before it. */
 export interface FlowChange {
   /** The subject of the commit, by which the generator finds it. */

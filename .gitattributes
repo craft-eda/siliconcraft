@@ -1,3 +1,1 @@
 crates/sc-steiner/data/flute/*.dat -text
-# Branches add flow changes at the end of the file; a union merge keeps the entries of both sides.
-bench/flow-changes.toml merge=union

@@ -1,0 +1,5 @@
+subject = "fix(route): long wires go up: wire cost by layer resistance, via cost in GCell sides"
+commit = "3d988ddaa807820901dfae1ece14aee959f4db19"
+date = "2026-11-07"
+text = "Global routing costs a wire by the resistance of its layer and a via in GCell sides."
+stages = ["routing"]

@@ -1,0 +1,5 @@
+subject = "fix(bench): corpus pnr keeps the buffers of stage C through global placement"
+commit = "361458f472b6e4bb04413358738393f4f712886e"
+date = "2026-11-07"
+text = "The buffers of stage C stay through global placement."
+stages = ["placement", "cts", "routing"]

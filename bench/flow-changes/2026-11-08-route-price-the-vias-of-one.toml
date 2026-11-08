@@ -1,0 +1,4 @@
+subject = "feat(route): price the vias of one net that leave a gap under the spacing"
+date = "2026-11-08"
+text = "The detailed search prices a via whose pad would face earlier metal of its own net across a gap under the spacing: metal spacing violations of the first pass fall by a fifth on sky130."
+stages = ["routing"]

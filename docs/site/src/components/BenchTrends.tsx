@@ -10,7 +10,7 @@
 // picked in the picker is the accent, because more hues cannot be told apart. Nothing animates, so
 // reduced motion is respected by construction.
 //
-// A flow change (`bench/flow-changes.toml`) of the stage is a dashed vertical line before the first
+// A flow change (a file of `bench/flow-changes/`) of the stage is a dashed vertical line before the first
 // run that contains it, and a line joins runs of one flow only, so rows that do not compare are not
 // joined. The page lists the changes in plain HTML too.
 //

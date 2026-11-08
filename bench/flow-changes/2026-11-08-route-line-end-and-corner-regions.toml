@@ -1,0 +1,4 @@
+subject = "feat(route): line-end and corner regions in the window marks, repair search box, bench iteration table"
+date = "2026-11-08"
+text = "The first detailed routing pass prices the regions ahead of the line ends and corners of other nets: on ASAP7 its violations, wire and vias step (ibex 49976 to 39979 violations by our checker, 5 % more wire, 15 % more vias). The repair after it is off in the corpus flow."
+stages = ["routing"]

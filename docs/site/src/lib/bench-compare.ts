@@ -105,7 +105,7 @@ export const likeLabel = (key: string): string => {
 };
 
 /** One section of the page: the rows of one part of the flow. `flowStages` are the stages of
- *  `bench/flow-changes.toml` whose changes split its trend lines. */
+ *  `bench/flow-changes/` whose changes split its trend lines. */
 export interface CompareGroup {
   id: string;
   title: string;

@@ -1,0 +1,4 @@
+subject = "feat(opt): the repairs on a legal placement place only the cells they changed"
+date = "2026-11-08"
+text = "The repairs after detailed placement and after the clock tree put the cells they inserted or resized on free sites and move no other cell, instead of a legalisation of the illegal cells: wirelength, skew and the design-rule numbers after them step."
+stages = ["placement", "cts", "routing"]

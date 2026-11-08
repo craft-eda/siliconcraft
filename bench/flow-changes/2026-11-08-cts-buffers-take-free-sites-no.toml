@@ -1,0 +1,5 @@
+subject = "fix(cts): buffers take free sites, no placed cell moves"
+commit = "fde41393314546e98272f85d1f4c986b5ef05e67"
+date = "2026-11-08"
+text = "The clock buffers take free sites and no placed cell moves: the clock tree and wirelength numbers after it step."
+stages = ["cts", "routing"]
