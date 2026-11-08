@@ -5,7 +5,7 @@ description: Pin access, track assignment, the sparse graph, windows, the rule c
 
 ## Decision
 
-Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker, pin access and the first routing pass (`route.detailed`) are built; track assignment, negotiation, escalation and repair are the design the code follows.
+Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker, pin access, the first routing pass and the repair driven by the violations (`route.detailed`) are built; track assignment and the repairs of antennas, ECO and redundant vias are the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -74,11 +74,11 @@ Panel by panel (one GCell row on a horizontal layer, one column on a vertical la
 
 ## The first pass
 
-`route.detailed` routes every net once, on the stored global route, and stores regular wiring. It runs pin access itself and reads the layers and the grid of `route.global`. Without a stored route it stops with `RTE0022`, on a routed design with `RTE0025`, without a via between two layers with `RTE0020`, on layers that do not alternate with `RTE0021`, on a layer without tracks with `RTE0024`. Nets it leaves open are the warning `RTE0023`. There is no rip-up: `sc-drc` counts what is left and the output and `DRC0090` report it.
+`route.detailed` routes every net once, on the stored global route, and stores regular wiring. It runs pin access itself and reads the layers and the grid of `route.global`. Without a stored route it stops with `RTE0022`, on a routed design with `RTE0025`, without a via between two layers with `RTE0020`, on layers that do not alternate with `RTE0021`, on a layer without tracks with `RTE0024`. Nets it leaves open are the warning `RTE0023`. The [repair](#repair-of-violations) follows; `sc-drc` counts what is left and the output and `DRC0090` report it.
 
 - **Graph.** One graph per window, shared by its nets [@drcu20, pp. 5-6]. Per layer the kept tracks cross the kept tracks of the two neighbouring layers and the window edges. A track is kept when a guide (with `route.detailed.margin`) lies in its `GCell` row or column on that layer or on one within two layers, or a terminal needs it, so memory follows the tracks in use and a node is a dense index local to the window: 16 bytes of marks per node, 20 of search state per state. A point of a terminal that is no crossing is an extra node with its own edges: along its line, by a wrong-way stub to the nearest lines if it is off-track, by a via to a line above or below. Dr. CU builds such a graph per net from its guide; a window graph is built once and read by all its nets. Dr. CU's wrong-way edges away from pins [@drcu20, p. 6] and its long edges are left out.
 - **Search.** The kernel is `sc_route::search`, generic over the trait `SearchGraph` (nodes, edges, heuristic, stops), A* on integer costs with a bucket queue and ties by node index, tested against an independent Bellman-Ford. The maze of global routing runs on it too, on a graph of `GCell`s, with its results unchanged.
-- **Costs.** A step costs its length, again its length times `route.detailed.outside_guide` outside the guide, and `short_cost` or `spacing_cost` when a shape of another owner is that close [@drcu20, p. 6]; a via costs `via_cost` and the same prices at its site. The marks are per step and via site: empty, one owner (its own shapes are free to it) or several. They come from the maximal rectangles of `sc-drc` and its spacing queries. The search stays inside the box of the piece and the window.
+- **Costs.** A step costs its length, again its length times `route.detailed.outside_guide` outside the guide, and `short_cost` or `spacing_cost` when a shape of another owner is that close [@drcu20, p. 6]; a via costs `via_cost` and the same prices at its site. The marks are per step and via site: empty, one owner (its own shapes are free to it) or several. They come from the maximal rectangles of `sc-drc` and its spacing queries. With `route.detailed.line_ends` the regions beyond a line end and a corner of another owner's metal (end-of-line spacing, `LEF58_SPACING` end of line and end-of-line keep-out ahead of an edge shorter than the rule's width, and the square of a convex corner spacing at each corner of a maximal rectangle) are spacing marks too, for wire steps and via pads in them and for via pads whose own end regions reach the metal; Dr. CU 2.0 handles end-of-line spacing in its maze search too, pessimistically, and corner spacing of vias by lookup tables [@drcu2-19, p. 5]. The search stays inside the box of the piece and the window.
 - **Via choice.** One via per pair of layers: an `ENCLOSURE` that holds, then `DEFAULT`, then the narrowest pads across the wires. Dr. CU 2.0 chooses per via among several [@drcu2-19]; that goes with negotiation.
 - **Minimum area.** Dr. CU searches over paths with a lower and an upper cost [@drcu20, pp. 6-7]. Here the same choice is an index on the node: up to seven states per node of a layer with an area rule, the wire length since the last via. Leaving by a via from a short state costs the missing wire, or `min_area_cost` when the track has no room. It is a shortest path on a larger graph, so the kernel needs nothing for it. A path may step along a line and back for that wire when the price without room is higher, so a wire spans all the points of its run and every node of a path has metal. After a window the exact area of each polygon is read (`sc_drc::poly`) and what the states rounded grows a wire end.
 - **Order.** In a window the pieces that only pass through first, then by half perimeter, small first [@drcu20, p. 9].
@@ -143,16 +143,74 @@ Parallel work of the `route` phases, ours only, 16 threads on the same host:
 
 A small design has few windows per colour at the fixed `window_cost`, so a colour ends with one window running.
 
-## Later iterations
+## Repair of violations
 
-These are the design the code follows; nothing of them is built.
+After the first pass `route.detailed` repairs what `sc-drc` finds, in iterations of search and repair after TritonRoute [@tritonroute21]: windows around the violations, the nets that own them ripped up inside a window and routed again, with prices on the places of the violations and their history [@pathfinder95; @drcu20, p. 8]. `route.detailed.iterations = 0` runs the first pass only.
 
-- **DRC cost.** A node or edge near a shape of another net costs the sum over the rule types it would break, each with a weight, plus a history per node (TritonRoute's marker cost and history [@tritonroute21], negotiation as PathFinder [@pathfinder95]). History only accumulates in PathFinder; a decay is our own choice, off by default, with a measured schedule. Rule weights are schedules (a start and an end value ramped over the iterations).
-- **Window and iteration.** Windows shift each iteration [@tritonroute21], so a violation at a window edge lands inside a window in the next one.
-- **Rip-up and reroute.** Later iterations rip up only the part inside the window of nets with a violation there. A violation that survives `route.dr.stuck` iterations escalates: a wider window, then rip-up of the cheapest neighbouring net that would clear it. Clusters of violations get a dedicated window centred on them, in a separate phase after the coloured windows, packed greedily into independent sets by the gap rule.
-- **Stop.** Zero violations, `route.dr.iterations` reached, or no improvement for `route.dr.patience` iterations. The best state is restored.
+- **Engine.** One `sc_drc::Engine` holds the fixed shapes, the access vias and the routes; each wire and via of a route keeps its shapes in it. Edits remove and add shapes and build the polygons they touch again (in parallel per owner and layer); the regions of the full check whose shapes changed are checked again, the others keep their violations.
+- **Windows.** Squares of `repair_window` `GCell`s (7 [@tritonroute21]) on a grid whose offset moves by about half a side each iteration through every value, so a violation at a window edge lies inside a window later. A window holds the violations whose centre lies in it. A violation seen in `stuck` iterations in a row escalates its window: half a side more on every side, and the nets with metal next to a violation ripped too. Ripping every net of a window, the mode of TritonRoute's first iterations, gave no window a better try on `ibex.minimal` ASAP7 (iterations 7 and 8 below: about 108000 nets ripped, all of them kept) at many times the work, so it is not used. Windows are coloured as in the first pass, greedily, overlapping ones apart.
+- **Rip-up.** A ripped net keeps its metal outside the window. Its terminals are the points where kept metal or a pin meets the metal it loses; terminals already joined by the kept metal form one terminal of several points, so a window adds no loop. The graph is that of the first pass over the guide tracks of the ripped nets; each search stays in the box of its terminals grown by `repair_margin` `GCell`s.
+- **Prices.** Those of the first pass, with `short_cost` and `spacing_cost` growing by `growth_short` and `growth_spacing` per iteration. Each violation is a marker on its rectangle with the price of its rule group (short, spacing, line end and corner, one shape; `marker_*` growing by `growth_*`) plus its history, `history_step` per iteration it was there; it never decays. A step or via site pays the largest marker over it, not their sum: summed markers make a crowd of violations dearer than a short, and the routes then fled into shorts (window (28, 28) of `ibex.minimal` sky130 below: 11101 violations after one try with summed markers, 9334 with the largest, 7101 with none).
+- **Tries.** A window tries up to `inner` times like a clip of TritonRoute [@tritonroute21]: each try is checked by an engine of the shapes around the window, the next routes again only the nets of the violations found, with them as more markers, and the window keeps the try with the fewest violations owned inside it, or its old metal when none has fewer. A net whose search fails keeps its old metal.
+- **Stop.** No violation left, `iterations` done, `patience` iterations without fewer violations than the best state, or the fewest fell by less than `stall_fraction` of themselves over the last `patience` iterations (`stalled` of global routing). The best state is restored.
 
-The stuck-violation escalation, the hotspot windows and the best-state restore are engineering choices with no published source. Their defaults are measured and recorded here, not taken from unpublished sources.
+**Parallel work.** Per colour: the plans per window in parallel, one edit per window in window order, the routes per window in parallel with the costly windows (by terminals) started first, one edit per window in order; the check per region in parallel. A window reads the engine as its colour began, so the result is the same at any thread count (`the_repair_is_the_same_at_any_thread_count`). Serial: the windows and colours (in the windows), the index items of the edits (in the shapes changed) and the copy of the best state when an iteration improves (in the routes). Peak memory beyond the first pass: the engine with the routes, one copy of the routes, the history, and threads times the largest window graph and window engine.
+
+**Decision: violation-driven windows with tries that keep their best.** Evidence, `ibex.minimal` sky130 from the stored global route, 12 threads on a shared host, violations by `sc-drc`:
+
+| Variant | After the first pass | After iteration 1 | Repair wall time per iteration |
+|---|---|---|---|
+| One try, every window keeps its result | 124128 | 239176 | not timed |
+| One try, no marker, no history | 124128 | 164954 | not timed |
+| Window keeps its best of three tries, each routing every net | 124128 | 123054 | not timed |
+| Tries route only the nets of their violations, eight tries | 124128 | 117742 | 107 s |
+| The same, two tries, `repair_margin` 1 | 124128 | 122368 | 24 s |
+
+A reroute of a window with the prices of the first pass makes it worse wherever it is dense: the nets keep their order, the boundary points stay, and the cheapest path is a short again. Keeping the best try makes every iteration a gain, and routing only the nets of the violations again is what lets a try improve. Raising the short price helps neither the first pass (`short_cost` 64: 124128; 256: 144884; 1024: 164284, more wire and vias) nor the repair much: the search does not see a large part of what it breaks, and a dearer short moves nets into places that are worse.
+
+**Decision: line-end and corner marks on by default.** Evidence, `ibex.minimal` ASAP7, first pass by `sc-drc`: 49976 violations without them (24075 end-of-line keep-out, 12636 corner spacing, 6478 `LEF58` end of line), 39979 with them (18831, 9695, 3417), at 5 % more wire and 15 % more vias. Revisit when: the first pass sees the keep-out exactly.
+
+**Measured against the reference.** `cargo xtask bench route-detailed --reference-full`: the placed DEF of `bench corpus pnr`, our flow from its own global route, the reference (`detailed_route` to its end, commit `6556255d`) from its own, back to back at 16 threads; violations by our checker per iteration, and of both final DEFs by the reference checker. Per iteration on `ibex.minimal` sky130 (default knobs; the repair stopped on the stall test):
+
+| Iteration | Violations | Short | Metal spacing | Cut short | Cut spacing | Minimum area | Wire (um) | Vias | Windows | Kept |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 (first pass) | 124128 | 62702 | 58423 | 2529 | 459 | 15 | 709490 | 171083 | | |
+| 1 | 122166 | 61217 | 58038 | 2395 | 472 | 44 | 715426 | 173669 | 83 | 47 |
+| 2 | 120812 | 60680 | 57232 | 2379 | 473 | 48 | 720114 | 175349 | 91 | 57 |
+| 3 | 119815 | 60428 | 56479 | 2375 | 476 | 57 | 723546 | 176793 | 85 | 56 |
+
+Vias are those of the routes, the access vias left out; wire is centre lines. Kept counts the windows that kept their old metal.
+
+On `ibex.minimal` ASAP7 (stopped on the stall test):
+
+| Iteration | Violations | Keep-out | Corner | `LEF58` end of line | Cut class spacing | Metal spacing | Minimum area | Short | Wire (um) | Vias | Windows | Kept |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 (first pass) | 39979 | 18831 | 9695 | 3417 | 2705 | 4562 | 191 | 562 | 86305 | 178317 | | |
+| 1 | 29037 | 13147 | 8162 | 2510 | 2019 | 2734 | 260 | 196 | 86897 | 179923 | 212 | 15 |
+| 2 | 25926 | 11264 | 7657 | 2205 | 1921 | 2449 | 253 | 168 | 87489 | 183377 | 216 | 74 |
+| 3 | 24188 | 10295 | 7355 | 2091 | 1860 | 2145 | 277 | 157 | 88039 | 187072 | 208 | 95 |
+| 4 | 21482 | 8787 | 6992 | 1829 | 1859 | 1745 | 212 | 57 | 88612 | 192159 | 211 | 109 |
+| 5 | 20361 | 8034 | 6909 | 1713 | 1930 | 1531 | 202 | 41 | 89341 | 197098 | 207 | 127 |
+| 6 | 19419 | 7431 | 6723 | 1607 | 2009 | 1420 | 190 | 38 | 90179 | 200874 | 209 | 145 |
+| 7 | 19012 | 7227 | 6649 | 1566 | 1998 | 1346 | 191 | 34 | 90596 | 202754 | 211 | 161 |
+| 8 | 18837 | 7077 | 6617 | 1539 | 2040 | 1334 | 196 | 33 | 91110 | 204767 | 209 | 173 |
+| 9 | 18684 | 7023 | 6540 | 1534 | 2065 | 1294 | 194 | 33 | 91712 | 206395 | 214 | 180 |
+
+Windows above level 0 start at iteration 4 (about 200 per iteration).
+
+The whole runs on the reference checker (summed over 8 by 8 tiles; our time is the `route.detailed` step, pin access and checks included):
+
+| Design | Tool | Violations | Wire (um) | Vias | Time | CPU | Peak | Load |
+|---|---|---|---|---|---|---|---|---|
+| `ibex.minimal` sky130 | `route.detailed` | 123931 | 716767 | 228684 | 84 s | 505 s | 3751 MB | 17 to 31 |
+| | reference, iteration 4 | 35817 | 641063 | 149790 | over 60 min, still running | | 2830 MB | 18 to 40 |
+| `ibex.minimal` ASAP7 | `route.detailed` | 19122 | 90883 | 255693 | 1145 s | 6879 s | 5471 MB | 13 to 40 |
+
+The reference counts its own vias and ours count the access vias. The reference ran its iterations at 4 to 12 minutes each on the shared host (56187, 51700, 49198, 39653, 35817 violations after iterations 0 to 4); it had not ended when this table was written. Our run on ASAP7 spends 1079 s in the repair at a parallel efficiency of 0.42 with 21 % of the time one thread busy; on sky130 54 s, 0.46 and 13 %, and 10 s of each are the serial index items of the edits.
+
+The target, zero violations by the reference checker with wire and vias within 2 % of the reference and no more time, is not met: on sky130 the repair takes 3 % off a first pass that leaves 2.4 times the violations of the first iteration of the reference, and on ASAP7 it halves them but stays at 19122 after 1145 s. What is missing: a first pass the repair can work from (the search does not see a large part of what it breaks, so a dearer short does not cut shorts), line-end and keep-out rules exactly in the search rather than as spacing marks, fewer and cheaper tries per window, and an edit with parallel index items.
+
+The windows, levels, tries and the best-state restore are engineering choices; their defaults (`iterations` 16, `patience` 3, `stall_fraction` 0.05, `inner` 2, `repair_margin` 1, `stuck` 3, the markers and growths) are our own and measured here. Revisit when: a design repairs to zero, which sets a run-time budget per iteration.
 
 ## The rule checker (sc-drc)
 
