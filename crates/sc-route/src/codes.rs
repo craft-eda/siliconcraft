@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` and `RTE0035` the capacity reserve.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -70,6 +70,11 @@ pub const GUIDE_OFF_GRID: Code = Code::error("RTE0032");
 /// A routing layer has no resistance, so the cost of the wire of a layer is off.
 pub const LAYER_NO_R: Code = Code::note("RTE0033");
 
+/// The capacity reserve is on: the free tracks are derated by pins and local wiring.
+pub const RESERVE: Code = Code::note("RTE0034");
+/// A layer of `route.estimate.reserve_layers` is not a routing layer of the estimate.
+pub const RESERVE_LAYER: Code = Code::error("RTE0035");
+
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -96,6 +101,16 @@ pub const CODES: &[CodeInfo] = &[
         code: GUIDE_BELOW_MIN,
         summary: "route guide rectangles below the route",
         explanation: "Rectangles of a route guide file lie on routing layers below `min_layer`. They are the stack down to a pin, which the pin access of detailed routing makes itself, so they are skipped. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: RESERVE,
+        summary: "capacity reserve for pins and local wiring",
+        explanation: "The router plans with a share of the free tracks of each GCell, not with all of them: the share falls from `route.estimate.reserve_max` to `reserve_min` as the pins and the wire of the nets in the GCell grow (the soft capacity of SPRoute 2.0). The message names the layers, the range of the shares and the GCells below `reserve_max`. Overflow is counted against the planned capacity. Set `reserve_max` and `reserve_min` to 1 to plan with all free tracks. Severity: note.",
+    },
+    CodeInfo {
+        code: RESERVE_LAYER,
+        summary: "reserve layer is not a routing layer",
+        explanation: "A name in `route.estimate.reserve_layers` is not one of the routing layers from `min_layer` to `max_layer`. The message names it and lists the layers. Severity: error.",
     },
     CodeInfo {
         code: LAYER_NO_R,

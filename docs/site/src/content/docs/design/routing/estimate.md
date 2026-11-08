@@ -11,7 +11,7 @@ What is built (`sc-route`, the command `route.estimate` in `sc-app`) and what is
 
 | Part | State |
 |---|---|
-| Grid and capacity | Built: the tile grid and `CapacityMap` of `sc-grid`, square GCells of the `tile_um` parameter, `route.estimate.coarsen` on top. Not built: the GCell grid from the DEF `GCELLGRID`, `route.gcell.tracks`, the pin-access reserve, power grid blockage from a plan |
+| Grid and capacity | Built: the tile grid and `CapacityMap` of `sc-grid`, square GCells of the `tile_um` parameter, `route.estimate.coarsen` on top, and the capacity reserve for pins and local wiring (`route.estimate.reserve_*`, see [global routing](/design/routing/global-routing/#the-capacity-the-router-plans-with)). Not built: the GCell grid from the DEF `GCELLGRID`, `route.gcell.tracks`, an access-point count in the reserve, power grid blockage from a plan |
 | Topology | Built: `TopologySource` with the trees of `sc-steiner` (FLUTE up to `timing.pd_degree` pins, Prim-Dijkstra above, the timer's trees). Not built: the criticality split and `given` |
 | Pattern routing and layers | Built: `LayerAssign` with the dynamic program over L, straight and local edges in the first pass and L and Z in the rip-up pass, via stacks at nodes and pins, `CostModel` with an integer table |
 | Engine | Built: `PlacedView`, `GlobalRouter::reroute(view, dirty, mode)` with the exact replay in `estimate` mode, batches of disjoint boxes |
@@ -57,7 +57,7 @@ The grid is the [grid type](/design/routing/global-routing/#the-grid-and-the-cap
 
 - **Capacity** per edge and layer: the tracks of the layer (`sc_db::tracks::tracks_of`: the track table, else the floorplan's track rule on the LEF pitch and offset with the note `GRD0014`; see [routing tracks](/design/floorplan/routing-tracks/)) that cross the edge, minus blocked tracks (routing blockages, cell obstructions, special wiring, fixed wires), with partial blockage counted by the free length fraction, minus the pin-access reserve on the two lowest routing layers. Fixed point `u32`, 1/256 track. A routing layer for which neither gives tracks is a coded error (`GRD0015`, `GRD0017`).
 - **`route.gcell.tracks`** is measured per technology (sky130, ASAP7 and a 2 nm predictive kit each get a value). ISPD designs use their `GCELLGRID`. Revisit when: one value fits all three technologies within the correlation limits.
-- **Pin access.** No access-point analysis. A reserve per GCell on the two lowest routing layers comes from pin counts, factor `route.access.reserve` (measured). The via stack from each pin's layer to the wire layer is in the layer DP cost and in the RC. The reserve is read through an `AccessDemand` trait; pin access analysis replaces pin counts by access-point counts through the same trait. Evidence: CUGR counts pin-access needs in its resource model [@cugr20]. Revisit when: no reserve value improves correlation on both sky130 (pins on `li1`) and the advanced kits.
+- **Pin access.** No access-point analysis. The capacity the router plans with is a share of the free tracks that falls with the pins and the wire of the nets in the GCell (`route.estimate.reserve_*`, the soft capacity of `SPRoute` 2.0 [@sproute2-22]; the [global routing](/design/routing/global-routing/#the-capacity-the-router-plans-with) page has the model and its measurement). The via stack from each pin's layer to the wire layer is in the layer DP cost and in the RC. Pin access analysis could replace the pin counts by access-point counts in the same term. Revisit when: access-point counts predict the detailed router's shorts better than pin counts.
 - **Power grid.** Capacity removes the tracks under special wiring: built power grid shapes and DEF `SPECIALNETS` when present; else, when a power grid plan exists but is not built, the shapes the plan would build (rails over rows, straps at pitch, via stacks at crossings), computed per GCell without building them; else no power grid blockage, with a note naming the missing plan. Backside power layers are outside `route.layers` and block nothing on the front. Evidence: sky130 rails sit on every row boundary of `met1` and straps on `met4` and `met5` remove whole tracks; a trial placement in synthesis has no built grid but can have a plan. Revisit when: plan-derived blockage differs from built-shape blockage by more than 1/256 track on any GCell; the estimate then builds the shapes in an overlay.
 
 The capacity model is CUGR's resource model [@cugr20]. OpenROAD reduces capacity by per-layer percentages instead, so its map is a reference for our gate, not our model.
@@ -213,7 +213,7 @@ The capacity is the free track length of a GCell on a layer, as `CapacityMap` co
 
 **Decision: demand per GCell, not per edge between two GCells.** Our own choice. Evidence: one map serves the overflow of `place.congestion`, the estimate and the comparison with OpenROAD per GCell; an edge resource would need a second capacity model. Revisit when: the maze of the global router needs edge costs that a GCell resource cannot give (the edge between two GCells half in each is the form to compare).
 
-What the estimate does not count yet: via demand on the wire capacity (CUGR's via model [@cugr20]), the pin-access reserve, and the demand of local edges (both ends in one GCell), whose length goes to the lowest horizontal and lowest vertical layer in the per-layer lengths, as does the part of a straight edge across its row or column.
+What the estimate does not count yet: via demand on the wire capacity (CUGR's via model [@cugr20]) and the demand of local edges (both ends in one GCell), whose length goes to the lowest horizontal and lowest vertical layer in the per-layer lengths, as does the part of a straight edge across its row or column.
 
 ## Cost
 
@@ -372,7 +372,7 @@ Each experiment records its inputs and key numbers on this page when it runs, an
 | `route.estimate.coarsen` | Correlation and runtime against the coarsening factor | sky130, ASAP7, ISPD 2018 |
 | Wire model for timing in loops | Per-net `groute` RC against calibrated tables and against `steiner` with one unit RC, against extraction; slack correlation per model | sky130, ASAP7 |
 | `route.gcell.tracks` | Correlation, runtime and memory against tracks per GCell | sky130, ASAP7, 2 nm kit |
-| `route.access.reserve` | Correlation against the reserve factor | sky130, ASAP7, 2 nm kit |
+| `route.estimate.reserve_*` | Violations of the detailed router against the shape of the reserve | sky130, ASAP7, 2 nm kit |
 | RC geometry rule | Rule P against GCell-centre geometry, against extraction after detailed routing | sky130, ASAP7 |
 | `route.estimate.local_layers` | Lowest layer pair against the DP's choice for local nets | sky130, ASAP7 |
 | `RcModel` source | LEF against the reference platform table | per technology |

@@ -29,6 +29,30 @@ sc_api::knobs! {
         /// estimate runs on a coarser grid of the same design. 1 routes on the grid as given.
         /// Proposed: the coarsening experiment sets it.
         coarsen: i64 = 1, range(1, 64), proposed, experimental, semantic;
+        /// The share of the free tracks of a GCell that the router plans with where pins and
+        /// local wiring use nothing (the soft capacity of SPRoute 2.0: about 90 % of the hard
+        /// capacity at low congestion). The rest is left for pin access and local wires, and
+        /// the overflow is counted against what is planned with. 1 with `reserve_min` 1 turns the reserve off.
+        reserve_max: f64 = 0.9, range(0.0, 1.0), literature("sproute2-22"), experimental, semantic;
+        /// The share left under the heaviest local use (the bottom line of the logistic ratio
+        /// of the soft capacity). The default equals `reserve_max`, so every GCell keeps the same
+        /// share and the pins and wires do not shape it; a kit sets a lower value from its own
+        /// measurement. Proposed: see the global routing page.
+        reserve_min: f64 = 0.9, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The local congestion (pins per routing site plus `reserve_rudy_weight` times wire per
+        /// free track length) at which the share is halfway between `reserve_max` and
+        /// `reserve_min`. Proposed: our own value, see the global routing page.
+        reserve_mid: f64 = 0.5, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The slope of the logistic ratio, per unit of local congestion. Proposed: our own
+        /// value, see the global routing page.
+        reserve_slope: f64 = 4.0, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The weight of the wire (RUDY) term of the local congestion against the pin term.
+        /// Proposed: our own value, see the global routing page.
+        reserve_rudy_weight: f64 = 1.0, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The routing layers the reserve applies to, by name. Empty: all layers of the
+        /// estimate. A name that is not one of them is `RTE0035`. Proposed: a kit chooses
+        /// its hot layers from its own measurement.
+        reserve_layers: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
     }
 }
 

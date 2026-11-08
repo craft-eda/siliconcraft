@@ -108,6 +108,9 @@ pub(crate) struct KitEntry {
     /// The highest routing layer of `route.global`.
     #[serde(default)]
     pub route_max_layer: Option<String>,
+    /// The capacity reserve of `route.global` (`route.estimate.reserve_*`).
+    #[serde(default)]
+    pub route_reserve: Option<crate::place_eval::ReserveKit>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -409,7 +412,7 @@ pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
 /// `route_min_layer`, `route_max_layer`); none when the kit lists no `route_tile_um`. A tile not
 /// above 0, or a tile without both layers, is an error.
 pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval::RouteGrid>> {
-    let (name, tile, lo, hi) = match kit {
+    let (name, tile, lo, hi, reserve) = match kit {
         Kit::Sky130 => {
             let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
             let l = cfg
@@ -421,6 +424,7 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
                 l.route_tile_um,
                 l.route_min_layer.clone(),
                 l.route_max_layer.clone(),
+                l.route_reserve.clone(),
             )
         }
         Kit::Asap7 => {
@@ -430,6 +434,7 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
                 e.route_tile_um,
                 e.route_min_layer,
                 e.route_max_layer,
+                e.route_reserve,
             )
         }
     };
@@ -449,6 +454,7 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
         tile_um: tile,
         min_layer,
         max_layer,
+        reserve,
     }))
 }
 

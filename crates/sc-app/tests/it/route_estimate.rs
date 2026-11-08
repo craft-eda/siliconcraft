@@ -257,3 +257,53 @@ fn the_weight_of_a_layer_moves_wire_up_and_a_dear_via_keeps_it_low() {
     let dear = layer_wire(50.0, 100.0);
     assert_eq!(upper(&dear), 0.0, "{dear:?}");
 }
+
+#[test]
+fn the_reserve_takes_free_tracks_from_the_chosen_layers_and_notes_it() {
+    let p = json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"});
+    let run_with = |max: f64, layers: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = placed(dir.path());
+        let k = &mut ctx.env.knobs;
+        k.insert("route.estimate.reserve_max".into(), KnobValue::Float(max));
+        k.insert(
+            "route.estimate.reserve_min".into(),
+            KnobValue::Float(if max >= 1.0 { 1.0 } else { 0.5 }),
+        );
+        k.insert(
+            "route.estimate.reserve_layers".into(),
+            KnobValue::List(layers.iter().map(|s| (*s).to_owned()).collect()),
+        );
+        let out = estimate(&mut ctx, p.clone());
+        let (diags, _) = ctx.env.events.take_sorted();
+        let codes: Vec<String> = diags
+            .iter()
+            .map(|d| d.2.code().as_str().to_owned())
+            .collect();
+        (out, codes)
+    };
+    let cap = |v: &Value, l: usize| v["layers"][l]["capacity_um"].as_f64().unwrap();
+    let (off, codes) = run_with(1.0, &[]);
+    let off = off.unwrap();
+    assert!(!codes.iter().any(|c| c == "RTE0034"), "{codes:?}");
+    let (all, codes) = run_with(0.9, &[]);
+    let all = all.unwrap();
+    assert!(codes.iter().any(|c| c == "RTE0034"), "{codes:?}");
+    for l in 0..5 {
+        assert!(cap(&all, l) < cap(&off, l), "layer {l}");
+        assert!(cap(&all, l) >= 0.5 * cap(&off, l), "layer {l}");
+    }
+    // Only met2 and met3: the others keep every free track.
+    let (some, _) = run_with(0.9, &["met2", "met3"]);
+    let some = some.unwrap();
+    for l in [0, 3, 4] {
+        assert_eq!(cap(&some, l), cap(&off, l), "layer {l}");
+    }
+    for l in [1, 2] {
+        assert!(cap(&some, l) < cap(&off, l), "layer {l}");
+    }
+    let (bad, _) = run_with(0.9, &["met9"]);
+    let e = bad.unwrap_err();
+    assert_eq!(e.code().as_str(), "RTE0035");
+    assert!(e.message.contains("met9"), "{}", e.message);
+}

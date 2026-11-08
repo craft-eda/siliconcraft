@@ -13,4 +13,5 @@ mod common;
 mod detailed;
 mod maze;
 mod pattern;
+mod reserve;
 mod router;

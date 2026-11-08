@@ -115,6 +115,14 @@ cts_max_slew_ps = 400.0
 route_tile_um = 6.9
 route_min_layer = "met1"
 route_max_layer = "met5"
+# The capacity reserve of the global route (`route.estimate.reserve_*`): the share of the free
+# tracks of a GCell the router plans with falls from 1 where pins and local wiring use nothing
+# to 0.7 under the heaviest use, around a local congestion of 0.5 (pins per routing site plus
+# the wire of the nets per free track length), on every layer. Measured on `ibex.minimal` with
+# the detailed router of the reference tool on our guides, see the design page
+# `design/routing/global-routing` ("The capacity the router plans with"). The tool's own default
+# is the published 0.9 share without a shape; this is the kit's choice.
+route_reserve = { max = 1.0, min = 0.7, mid = 0.5, slope = 4.0, rudy_weight = 1.0 }
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, stage C of
 # the corpus flows): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and

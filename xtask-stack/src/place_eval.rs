@@ -78,6 +78,50 @@ pub(crate) struct RouteGrid {
     pub tile_um: f64,
     pub min_layer: String,
     pub max_layer: String,
+    /// The capacity reserve of the kit (`route.estimate.reserve_*`); none: the knobs keep
+    /// their registered defaults.
+    #[serde(default)]
+    pub reserve: Option<ReserveKit>,
+}
+
+/// The capacity reserve of a kit in `bench/reference/synth.toml` (`route_reserve`): the shape
+/// of the share of free tracks the global router plans with and the layers it applies to. A
+/// field left out keeps the registered default of its knob.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReserveKit {
+    pub max: Option<f64>,
+    pub min: Option<f64>,
+    pub mid: Option<f64>,
+    pub slope: Option<f64>,
+    pub rudy_weight: Option<f64>,
+    #[serde(default)]
+    pub layers: Vec<String>,
+}
+
+impl ReserveKit {
+    /// The `route.estimate.reserve_*` knobs this row sets.
+    pub(crate) fn knobs(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        for (k, v) in [
+            ("max", self.max),
+            ("min", self.min),
+            ("mid", self.mid),
+            ("slope", self.slope),
+            ("rudy_weight", self.rudy_weight),
+        ] {
+            if let Some(v) = v {
+                m.insert(format!("route.estimate.reserve_{k}"), serde_json::json!(v));
+            }
+        }
+        if !self.layers.is_empty() {
+            m.insert(
+                "route.estimate.reserve_layers".into(),
+                serde_json::json!(self.layers),
+            );
+        }
+        m
+    }
 }
 
 /// The routing grid of `kit`, or `None` for a kit without one (its rows have no routing

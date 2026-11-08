@@ -25,6 +25,7 @@ pub mod knobs;
 pub mod maze;
 pub mod negotiate;
 pub mod pattern;
+pub mod reserve;
 pub mod router;
 pub mod schedule;
 pub mod search;

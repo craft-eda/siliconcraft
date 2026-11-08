@@ -1290,6 +1290,12 @@ fn back_steps_timed(
             let knobs = toml::Value::try_from(knobs)?;
             let _ = writeln!(one, "knobs = {knobs}");
         }
+        if path == "groute"
+            && let Some(r) = route.and_then(|g| g.reserve.as_ref())
+        {
+            let knobs = toml::Value::try_from(r.knobs())?;
+            let _ = writeln!(one, "knobs = {knobs}");
+        }
         if path == "droute" {
             let knobs: serde_json::Map<String, serde_json::Value> = DETAILED_ROUTE_KNOBS
                 .iter()
@@ -2541,6 +2547,7 @@ mod tests {
             tile_um: 6.9,
             min_layer: "met1".into(),
             max_layer: "met5".into(),
+            reserve: None,
         };
         for (c, r) in [(None, None), (Some(&cts), Some(&grid))] {
             let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), c, r).unwrap();
@@ -2569,6 +2576,7 @@ mod tests {
             tile_um: 6.9,
             min_layer: "met1".into(),
             max_layer: "met5".into(),
+            reserve: None,
         };
         let text = back_steps(
             Path::new("/x/s.sdc"),
@@ -3377,6 +3385,7 @@ mod tests {
             tile_um: 6.9,
             min_layer: "met1".into(),
             max_layer: "met5".into(),
+            reserve: None,
         }
     }
 
@@ -3421,6 +3430,44 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn the_kit_reserve_sets_the_knobs_of_the_global_route_step_and_nothing_else() {
+        let mut g = grid();
+        let steps = flow_steps(Some(&cts_data()), Some(&g));
+        let groute = |s: &[toml::Value]| {
+            s.iter()
+                .find(|s| s["path"].as_str() == Some("groute"))
+                .unwrap()
+                .clone()
+        };
+        // No reserve in the kit: the knobs keep their defaults.
+        assert!(groute(&steps).get("knobs").is_none());
+        g.reserve = Some(crate::place_eval::ReserveKit {
+            max: Some(1.0),
+            min: Some(0.7),
+            mid: None,
+            slope: Some(4.0),
+            rudy_weight: None,
+            layers: vec!["met2".into(), "met3".into()],
+        });
+        let steps = flow_steps(Some(&cts_data()), Some(&g));
+        let k = &groute(&steps)["knobs"];
+        assert_eq!(k["route.estimate.reserve_max"].as_float(), Some(1.0));
+        assert_eq!(k["route.estimate.reserve_min"].as_float(), Some(0.7));
+        assert_eq!(k["route.estimate.reserve_slope"].as_float(), Some(4.0));
+        assert!(k.get("route.estimate.reserve_mid").is_none());
+        assert!(k.get("route.estimate.reserve_rudy_weight").is_none());
+        assert_eq!(
+            k["route.estimate.reserve_layers"].as_array().unwrap().len(),
+            2
+        );
+        let other = steps
+            .iter()
+            .find(|s| s["path"].as_str() == Some("droute"))
+            .unwrap();
+        assert!(other["knobs"].get("route.estimate.reserve_max").is_none());
+    }
+
     /// The output of `route.detailed` on a routed design, as `--print-output` shows it.
     const DETAILED_OUT: &str = r#"{"nets": 9, "windows": 4, "colours": 3, "pieces": 20,
         "searches": 25, "crossings": 2, "max_nodes": 100, "max_states": 120, "wires": 40,
@@ -3454,7 +3501,11 @@ mod tests {
         let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
             .unwrap()
             .unwrap();
-        assert_eq!(g, grid());
+        let mut want = grid();
+        want.reserve = g.reserve.clone();
+        assert_eq!(g, want);
+        let r = g.reserve.as_ref().unwrap();
+        assert_eq!((r.max, r.min), (Some(1.0), Some(0.7)));
         let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
             .unwrap()
             .unwrap();

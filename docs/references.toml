@@ -2189,6 +2189,12 @@ pages = "1-6"
 year = 2020
 doi = "10.1109/DAC18072.2020.9218646"
 
+[sproute2-22]
+authors = ["Jiayuan He", "Udit Agarwal", "Yihang Yang", "Rajit Manohar", "Keshav Pingali"]
+title = "SPRoute 2.0: A detailed-routability-driven deterministic parallel global router with soft capacity"
+venue = "ASP-DAC 2022"
+year = 2022
+
 [cola08]
 authors = ["Tsung-Hsien Lee", "Ting-Chi Wang"]
 title = "Congestion-Constrained Layer Assignment for Via Minimization in Global Routing"

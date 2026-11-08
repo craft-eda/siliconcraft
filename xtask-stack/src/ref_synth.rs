@@ -88,6 +88,9 @@ pub struct Library {
     /// The highest routing layer of `route.global`.
     #[serde(default)]
     pub route_max_layer: Option<String>,
+    /// The capacity reserve of `route.global` (`route.estimate.reserve_*`).
+    #[serde(default)]
+    pub route_reserve: Option<crate::place_eval::ReserveKit>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

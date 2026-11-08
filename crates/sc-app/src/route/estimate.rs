@@ -16,6 +16,7 @@ use sc_io::IO0002;
 use sc_kernel::{Ctx, try_map};
 use sc_place::PlaceModel;
 use sc_route::codes::PIN_LAYER;
+use sc_route::reserve::{Reserve, local_use, reserve_capacity};
 use sc_route::{
     LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
     RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, SteinerTopology,
@@ -417,6 +418,7 @@ pub(super) fn prepare(
     if factor > 1 {
         cap = cap.coarsen(factor, factor);
     }
+    apply_reserve(ctx, &knobs, &layers, &model, &mut cap)?;
     let grid = RouteGrid::new(cap)?;
     let via_dbu = via_cost_dbu(knobs.via_gcells, p.tile_um, knobs.coarsen, dbu);
     let (extra, no_r) = layer_extra(all, &layers, knobs.layer_r_weight);
@@ -452,6 +454,65 @@ pub(super) fn prepare(
         layers,
         dbu,
     })
+}
+
+/// Takes the capacity pins and local wiring will use out of `cap` (the soft capacity of
+/// `route.estimate.reserve_*`), on the grid of `cap`; notes it as `RTE0034`.
+fn apply_reserve(
+    ctx: &mut Ctx,
+    knobs: &RouteEstimateKnobs,
+    layers: &[RoutingLayer],
+    model: &PlaceModel,
+    cap: &mut CapacityMap,
+) -> Result<(), Diagnostic> {
+    let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+    let mut on = vec![knobs.reserve_layers.is_empty(); layers.len()];
+    for want in &knobs.reserve_layers {
+        let Some(i) = names.iter().position(|n| n == want) else {
+            return Err(Diagnostic::new(
+                sc_route::codes::RESERVE_LAYER,
+                format!(
+                    "`{want}` in `route.estimate.reserve_layers` is not a routing layer of the estimate ({})",
+                    names.join(", ")
+                ),
+            ));
+        };
+        on[i] = true;
+    }
+    if knobs.reserve_max >= 1.0 && knobs.reserve_min >= 1.0 {
+        return Ok(());
+    }
+    let r = Reserve {
+        max: knobs.reserve_max,
+        min: knobs.reserve_min.min(knobs.reserve_max),
+        mid: knobs.reserve_mid,
+        slope: knobs.reserve_slope,
+        rudy_weight: knobs.reserve_rudy_weight,
+        layers: on,
+    };
+    let view = model_view(model);
+    let used = local_use(cap.grid(), &view)?;
+    reserve_capacity(cap, &used, &r);
+    let on: Vec<&str> = names
+        .iter()
+        .zip(&r.layers)
+        .filter(|&(_, &o)| o)
+        .map(|(n, _)| *n)
+        .collect();
+    ctx.env.emit(Diagnostic::new(
+        sc_route::codes::RESERVE,
+        format!(
+            "the capacity of {} keeps {} to {} of its free tracks ({} pins and {} DBU of wire spread over the nets; logistic ratio around {} with slope {})",
+            on.join(", "),
+            r.min,
+            r.max,
+            used.pins.iter().map(|&p| u64::from(p)).sum::<u64>(),
+            used.wire.iter().sum::<u64>() >> sc_route::reserve::WIRE_FRAC_BITS,
+            r.mid,
+            r.slope
+        ),
+    ));
+    Ok(())
 }
 
 /// The cost of one via level in DBU of wire: `via_gcells` sides of the `GCell` of the grid routed.
