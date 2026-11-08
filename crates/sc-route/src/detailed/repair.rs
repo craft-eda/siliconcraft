@@ -341,6 +341,8 @@ fn plan_of(
             terms.push((l, q, None));
         }
     }
+    p.remove_wires.sort_unstable();
+    p.remove_vias.sort_unstable();
     p.groups = groups_of(kit, input, g, &p, &terms);
     p.terms = terms;
     Some(p)
@@ -376,7 +378,7 @@ fn groups_of(
     let mut items: Vec<(u8, Rect)> = Vec::new();
     let mut joins: Vec<(u32, u32)> = Vec::new();
     for &(w, id) in &g.wires {
-        if !p.remove_wires.contains(&id) {
+        if p.remove_wires.binary_search(&id).is_err() {
             items.push(seg(w.layer, w.a, w.b));
         }
     }
@@ -384,7 +386,7 @@ fn groups_of(
         items.push(seg(w.layer, w.a, w.b));
     }
     for &(v, id) in &g.vias {
-        if p.remove_vias.contains(&id) {
+        if p.remove_vias.binary_search(&id).is_ok() {
             continue;
         }
         if let Some(b) = via_layer(kit, input, &v) {
@@ -1271,13 +1273,15 @@ impl Repair<'_> {
                         let mut add: Vec<Shape> = Vec::new();
                         for p in ps.iter_mut() {
                             let g = &store[p.net as usize];
-                            let live = p
-                                .remove_wires
-                                .iter()
-                                .all(|id| g.wires.iter().any(|x| x.1 == *id))
-                                && p.remove_vias
-                                    .iter()
-                                    .all(|id| g.vias.iter().any(|x| x.1 == *id));
+                            p.remove_wires.sort_unstable();
+                            p.remove_vias.sort_unstable();
+                            // In the shapes of the net: a pass over its metal, not one per shape,
+                            // which a net with many wires would pay many times.
+                            let has = |ids: &[u32], of: &mut dyn Iterator<Item = u32>| {
+                                of.filter(|s| ids.binary_search(s).is_ok()).count() == ids.len()
+                            };
+                            let live = has(&p.remove_wires, &mut g.wires.iter().map(|x| x.1))
+                                && has(&p.remove_vias, &mut g.vias.iter().map(|x| x.1));
                             if !live {
                                 // An earlier window of the colour changed its metal: plan again.
                                 if let Some(q) = plan_of(kit, input, g, p.net, rect) {
@@ -1292,22 +1296,25 @@ impl Repair<'_> {
                             }
                             let id = input.nets[p.net as usize].id;
                             let g = &mut store[p.net as usize];
-                            for &s in &p.remove_wires {
-                                remove.push(s);
-                                if let Some(i) = g.wires.iter().position(|x| x.1 == s) {
-                                    wire_dbu -= wire_len(&g.wires[i].0);
-                                    g.wires.swap_remove(i);
+                            p.remove_wires.sort_unstable();
+                            p.remove_vias.sort_unstable();
+                            remove.extend_from_slice(&p.remove_wires);
+                            g.wires.retain(|x| {
+                                let gone = p.remove_wires.binary_search(&x.1).is_ok();
+                                if gone {
+                                    wire_dbu -= wire_len(&x.0);
                                 }
-                            }
-                            for &s in &p.remove_vias {
-                                if let Some(i) = g.vias.iter().position(|x| x.1 == s) {
-                                    let n =
-                                        input.vias[g.vias[i].0.via as usize].pieces.len() as u32;
-                                    remove.extend(s..s + n);
-                                    g.vias.swap_remove(i);
+                                !gone
+                            });
+                            g.vias.retain(|x| {
+                                let gone = p.remove_vias.binary_search(&x.1).is_ok();
+                                if gone {
+                                    let n = input.vias[x.0.via as usize].pieces.len() as u32;
+                                    remove.extend(x.1..x.1 + n);
                                     n_vias -= 1;
                                 }
-                            }
+                                !gone
+                            });
                             for w in &p.keep {
                                 add.push(wire_shape(kit, w, id));
                             }
