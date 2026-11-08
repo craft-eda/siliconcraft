@@ -390,7 +390,76 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
     assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0032", &b), 0, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
-    assert!(b.given_up, "{:?}", b.notes);
+    // The net is built around the fixed loads, not given up, and the message names why no
+    // port was made, port by port.
+    assert!(!b.given_up, "{:?}", b.notes);
+    let msg = &b.notes[0].message;
+    for want in [
+        "0 of the ports lead to segments of the parent module that can move, fewer than two \
+         (1 port(s): leads nowhere in the design)",
+        "they stay on the net over the limit and the tree is built around them",
+    ] {
+        assert!(msg.contains(want), "{want}: {msg}");
+    }
+}
+
+/// The same module with five more sinks on the net inside `m1`: the fixed loads are over one
+/// stage and stay on the net as they are (`OPT0024`), and the sinks still get their buffers,
+/// so the net is not left without a tree. The plan passes the self-check.
+#[test]
+fn fixed_loads_over_a_stage_do_not_leave_the_sinks_unbuffered() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let a1 = t.add_net("a1", top).unwrap();
+    let a2 = t.add_net("a2", top).unwrap();
+    let n1 = t.add_net("n1", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    for q in ["q1", "q2", "q4"] {
+        port(&mut t, m1, q, PortDir::Output, n1);
+    }
+    inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
+    for k in 0..5 {
+        inst(&w.libs, &mut t, m1, &format!("s{k}"), "INV1", &[("A", n1)]);
+    }
+    sub(&mut t, top, "c1", m1, &[("q1", a1), ("q2", a2)]);
+    let _ = t.commit("fixed loads and sinks");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(n1).unwrap();
+    let at = |_| Point { x: 0, y: 0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let mut input = input_of(&w, &segs, &at, 1.0, Some(driver(4.0)), knobs(), &m);
+    input.segments[0].parent_inst = hier.parent_inst(m1);
+    input.segments[0].port_loads[2] = (12.0, 12.0);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert!(
+        !b.plan.buffers.is_empty(),
+        "the five sinks get a buffer: {:?}",
+        b.notes
+    );
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let libs = w.libs.clone();
+    let mut names = Names::scan(&snap.design, &[top, m1]);
+    let mut t = w.db.begin();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[b.plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+    )
+    .unwrap();
+    verify(&hier, &t).unwrap();
 }
 
 /// `top` drives `a` (driver `g0` at the origin) into the input port `i` of `c1` (module `m1`,

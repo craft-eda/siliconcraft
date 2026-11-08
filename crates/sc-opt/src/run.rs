@@ -29,7 +29,7 @@
 //!    segment entered through a port (`through_port`) instead brings the loads behind its
 //!    fixed ports to its entry (`pull`), or moves its entry to them when one stage there
 //!    fits them (below the top), whichever lies nearer the driver of the flat net first. Else
-//!    the net is given up (`OPT0024`, with the test that failed). When the fixed loads of a
+//!    the fixed loads stay on the net over their limit and the tree is built around them (`OPT0024`, with the test that failed). When the fixed loads of a
 //!    segment entered through a port fit one stage alone but the repeaters fail with them at
 //!    the entry, they are pulled to the entry and the repeaters run again
 //!    (`pull_for_repeaters`, taken back when that does not help).
@@ -206,7 +206,7 @@ struct Builder<'a> {
 }
 
 /// Builds the tree of one flat net. The plan is empty when the net needs nothing; with
-/// `given_up` the net is left as it is (`OPT0024`).
+/// `given_up` the fixed loads stay over their limit (`OPT0024`).
 ///
 /// # Errors
 /// What the stage model reports; `STN0001` for the FLUTE tables.
@@ -754,10 +754,37 @@ impl Builder<'_> {
             })
             .collect();
         if elig.len() < 2 {
+            // Why each other fixed port cannot join a new net, counted by reason.
+            let mut reasons: Vec<(&str, usize)> = Vec::new();
+            for i in (0..fixed.len()).filter(|i| !elig.contains(i)) {
+                let r = match fixed[i].child {
+                    None => "leads nowhere in the design",
+                    Some(c) if !input.segs.segs[c as usize].ports.is_empty() => {
+                        "the segment behind it has ports of its own"
+                    }
+                    Some(c)
+                        if self.roots[c as usize]
+                            .as_ref()
+                            .is_none_or(std::vec::Vec::is_empty) =>
+                    {
+                        "nothing behind it can move"
+                    }
+                    Some(_) => "it is not an output port",
+                };
+                match reasons.iter_mut().find(|(k, _)| *k == r) {
+                    Some((_, n)) => *n += 1,
+                    None => reasons.push((r, 1)),
+                }
+            }
+            let reasons: Vec<String> = reasons
+                .iter()
+                .map(|(r, n)| format!("{n} port(s): {r}"))
+                .collect();
             return Ok(Err(format!(
                 "{} of the ports lead to segments of the parent module that can move, fewer \
-                 than two",
-                elig.len()
+                 than two ({})",
+                elig.len(),
+                reasons.join(", ")
             )));
         }
         let kids: Vec<u32> = elig.iter().filter_map(|&i| fixed[i].child).collect();
@@ -1288,6 +1315,11 @@ impl Builder<'_> {
         let mut depth = 0_u32;
         let mut repeated = false;
         let mut punched_here = false;
+        // Why the last try to punch a port failed; a punch is not tried again after that.
+        let mut punch_failed: Option<String> = None;
+        // Fixed loads that no way fits in one stage: they stay on the net as they are, over
+        // the limit, and the tree is built around them.
+        let mut over_fixed: Vec<Fixed> = Vec::new();
         // A segment entered through a port: whether its far fixed loads were pulled to the
         // entry, and whether the entry was pushed to them (`through_port`).
         let mut tried = (false, false);
@@ -1341,16 +1373,18 @@ impl Builder<'_> {
                 if port_bound && !fixed.is_empty() {
                     let over = self.check(&[], &fixed, Top::Stage, entry_at)?;
                     let f_alone = over.is_none();
-                    let mut no_punch = "a port was punched already".to_owned();
-                    if !f_alone && !punched_here {
+                    if !f_alone && punch_failed.is_none() && !punched_here {
                         match self.try_punch(s, &mut terms, &mut fixed)? {
                             Ok(()) => {
                                 punched_here = true;
                                 continue;
                             }
-                            Err(why) => no_punch = why,
+                            Err(why) => punch_failed = Some(why),
                         }
                     }
+                    let no_punch = punch_failed
+                        .clone()
+                        .unwrap_or_else(|| "a port was punched already".to_owned());
                     if let Some(over) = over {
                         // Far fixed loads within one stage at their own place: a buffer there
                         // drives them, and its input joins the terminals, so the levels and the
@@ -1403,14 +1437,19 @@ impl Builder<'_> {
                                 "net `{}`, module `{}`: the {} fixed port boundaries put {load} fF \
                                  of pin load on one net, the farthest {far} database units from \
                                  the entry, and they do not fit one stage of `{}`: {over}; no \
-                                 new port: {no_punch}{why}",
+                                 new port: {no_punch}{why}; they stay on the net over the \
+                                 limit and the tree is built around them",
                                 input.net_name,
                                 inp.module_name,
                                 seg.ports.len(),
                                 big_cell.name
                             ),
                         ));
-                        return Ok(false);
+                        // The rest of the net still gets its tree: the fixed loads stay on the
+                        // net as they are (the stage that drives them is over its limit by
+                        // the amount named above), and the levels below run on the terminals.
+                        over_fixed = std::mem::take(&mut fixed);
+                        continue;
                     }
                     // Nothing can be put in front of a port-bound net entered through a port.
                     if can_move_input {
@@ -1491,6 +1530,7 @@ impl Builder<'_> {
             }
         }
         self.levels = self.levels.max(depth);
+        fixed.append(&mut over_fixed);
         // The roots go to the input net.
         let cap_t: f64 = terms.iter().map(|t| t.cap_ff).sum();
         let fo_t: f64 = terms.iter().map(|t| t.fanout).sum();

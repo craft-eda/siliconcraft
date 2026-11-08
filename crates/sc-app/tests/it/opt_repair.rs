@@ -659,8 +659,11 @@ fn feedthrough() -> String {
     )
 }
 
+/// The tree keeps the fixed load of the feedthrough as it is (`OPT0024`) and buffers the ten
+/// sinks, so the port drives the buffer of the sinks and the feedthrough within its limit, and
+/// no buffer at the port is needed.
 #[test]
-fn a_port_whose_tree_gives_up_in_a_feedthrough_gets_a_buffer_at_the_port() {
+fn a_feedthrough_over_one_stage_keeps_its_load_and_the_sinks_get_a_tree() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(
         dir.path(),
@@ -672,33 +675,25 @@ fn a_port_whose_tree_gives_up_in_a_feedthrough_gets_a_buffer_at_the_port() {
         ),
     );
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    // The only violating net: its tree is tried in the first round and gives up.
-    assert_eq!(out["drc_trees"]["capacitance"], 1, "{out}");
+    assert_eq!(out["nets_given_up"], 0, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     assert_eq!(
         port_load(&c, "hid"),
         1,
-        "the port drives the buffer input only"
+        "the port drives the root of the tree of the sinks and the feedthrough"
     );
     let ds = emitted(&mut c);
-    assert_eq!(diag(&ds, "OPT0024").len(), 1, "{ds:?}");
+    assert!(!diag(&ds, "OPT0024").is_empty(), "{ds:?}");
     assert_eq!(diag(&ds, "OPT0034"), Vec::<String>::new());
-    let port = diag(&ds, "OPT0035");
-    assert_eq!(port.len(), 1, "{port:?}");
-    assert!(
-        port[0].contains("input port `hid`: one `sky130_fd_sc_hd__buf_")
-            && port[0].contains("drives the 11 pins of the top module on the net;"),
-        "{}",
-        port[0]
-    );
+    assert_eq!(diag(&ds, "OPT0035"), Vec::<String>::new(), "{ds:?}");
 }
 
 /// Input port `hid` is bound to the top output port `q` (60 fF, above one stage of the
 /// largest buffer by the gain rule, so the tree gives up) and drives 15 sinks of `inv_4`: the
 /// buffer at the port takes the sinks, and `q` stays on the net of the port.
 #[test]
-fn an_output_port_bound_to_the_input_port_stays_on_its_net() {
+fn an_output_port_bound_to_the_input_port_stays_on_its_net_and_the_sinks_get_a_tree() {
     let v = format!(
         "module top (input clk, input a, input hid, output q);\n  assign q = hid;\n{}\
          endmodule\n",
@@ -715,19 +710,15 @@ fn an_output_port_bound_to_the_input_port_stays_on_its_net() {
         ),
     );
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["drc_trees"]["capacitance"], 1, "{out}");
+    assert_eq!(out["nets_given_up"], 0, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
-    // The buffer input and `q`.
-    assert_eq!(port_load(&c, "hid"), 2);
+    // The buffers of the sinks and `q` stay on the net of the port, whatever the tree needs.
+    let load = port_load(&c, "hid");
+    assert!(load >= 2, "{load}");
     let ds = emitted(&mut c);
-    let port = diag(&ds, "OPT0035");
-    assert_eq!(port.len(), 1, "{ds:?}");
-    assert!(
-        port[0].contains("drives the 15 pins of the top module on the net;"),
-        "{}",
-        port[0]
-    );
+    assert_eq!(diag(&ds, "OPT0024").len(), 1, "{ds:?}");
+    assert_eq!(diag(&ds, "OPT0035"), Vec::<String>::new(), "{ds:?}");
 }
 
 /// The slew at `d/Y` by `timing.drc` (no wires) in delay mode `mode`, under the SDC lines `sdc`.

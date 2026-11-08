@@ -571,13 +571,14 @@ fn written(reg: &std::sync::Arc<sc_app::Registry>, c: &mut Ctx, path: &Path) -> 
 #[test]
 fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
     let dir = tempfile::tempdir().unwrap();
-    // Without the knob the net is given up.
+    // Without the knob the fixed loads stay over their limit (`OPT0024`) and the rest of the
+    // net still gets its tree: it is not given up.
     let (reg, mut c) = setup(dir.path(), &many_ports(80, 100), 1000);
     c.env
         .knobs
         .insert("opt.buffer.punch".into(), KnobValue::Bool(false));
     let off = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(off["nets_given_up"], 1, "{off}");
+    assert_eq!(off["nets_given_up"], 0, "{off}");
     assert!(codes(&mut c).contains(&"OPT0024".to_owned()));
     // With it the net is buffered, the limits are met and a port was added to `child`.
     let dir = tempfile::tempdir().unwrap();
@@ -774,7 +775,7 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
 
 /// Two ports lead to nets with nothing behind them and thirty more reach ports of `top` with a
 /// load of 0.02 pF each, which cannot move: together the fixed ports are above one stage, and no
-/// new port would take any load, so none is made and the net is left as it is with `OPT0024`.
+/// new port would take any load, so none is made and the fixed loads stay over their limit with `OPT0024`.
 #[test]
 fn ports_with_nothing_behind_them_are_not_punched() {
     let mut child = String::from("module child (input a, output y0, output y1");
@@ -803,7 +804,7 @@ fn ports_with_nothing_behind_them_are_not_punched() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &verilog, 1, &loads);
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    assert_eq!(out["nets_given_up"], 1, "{out}");
+    assert_eq!(out["nets_given_up"], 0, "{out}");
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0024".to_owned()), "{cs:?}");
     assert!(!cs.contains(&"OPT0032".to_owned()), "{cs:?}");

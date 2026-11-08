@@ -51,7 +51,7 @@ sc_api::knobs! {
         /// The share of a limit that a built stage may use.
         limit_share: f64 = 0.9, range(0.01, 1.0), proposed, experimental, semantic;
         /// Whether a net whose fixed module-port boundaries exceed one buffer stage gets a new
-        /// output port on the module (port punching) instead of being given up (`OPT0024`).
+        /// output port on the module (port punching) instead of leaving the fixed loads over their limit (`OPT0024`).
         punch: bool = true, any, proposed, experimental, semantic;
         /// The most terminals of one level of a segment that the clustering orders along their
         /// Steiner tree; a level with more is ordered along a Hilbert curve over their places

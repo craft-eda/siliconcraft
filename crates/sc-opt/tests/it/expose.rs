@@ -489,7 +489,7 @@ fn far_fixed_loads_too_far_apart_keep_opt0024() {
         input.segments[k].port_at[0] = Some(Point { x, y: 0 });
     }
     let b = build_net(&input).unwrap();
-    assert!(b.given_up);
+    assert!(!b.given_up);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     let msg = &b.notes[0].message;
     for want in [
@@ -792,7 +792,7 @@ fn fixed_loads_far_apart_are_pulled_through_a_module_boundary() {
 fn a_pull_through_a_module_boundary_that_cannot_bridge_keeps_opt0024() {
     let d = deep();
     let b = build_deep(&d, 0);
-    assert!(b.given_up);
+    assert!(!b.given_up);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     let msg = &b
         .notes

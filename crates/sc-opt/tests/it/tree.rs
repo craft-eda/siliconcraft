@@ -594,7 +594,7 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     let drv = driver(4.0);
     let input = input_of(&w, &segs, &at, 1.0, Some(drv), knobs(), &m);
     let b = build_net(&input).unwrap();
-    assert!(b.given_up);
+    assert!(!b.given_up);
     assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
     assert!(b.plan.buffers.is_empty());
     let msg = &b.notes[0].message;
@@ -604,6 +604,7 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
         "do not fit one stage of `BUF2`: the pin load 10 fF is above the limit 8 fF",
         "no new port: the module is the top; no load behind the fixed ports can move to the \
          entry",
+        "they stay on the net over the limit and the tree is built around them",
     ] {
         assert!(msg.contains(want), "{want}: {msg}");
     }
