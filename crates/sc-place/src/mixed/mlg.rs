@@ -222,10 +222,10 @@ impl Rows {
         len
     }
 
-    /// The area of the box `(x, y, w, h)` outside the row segments; `y` is on a row edge and
-    /// `h` a whole number of rows.
+    /// The area of the box `(x, y, w, h)` outside the row segments; `y` is on a row edge. A box
+    /// that ends inside a row takes that row.
     fn blocked(&self, m: &PlaceModel, b: Box2) -> i128 {
-        let rows = b.h / self.row_h;
+        let rows = ceil_div(b.h, self.row_h);
         (0..rows)
             .map(|r| {
                 let free = b.w - self.covered(m, b.y + r * self.row_h, b.x, b.x + b.w);
@@ -262,9 +262,10 @@ impl Box2 {
     }
 }
 
-/// `PLC0503` for the first movable macro that cannot be legal anywhere: a height that is not a
-/// whole number of rows, a box larger than the core, or no row `y` of its orientation that
-/// keeps it below the top of the core.
+/// `PLC0503` for the first movable macro that cannot be legal anywhere: a box larger than the
+/// core, or no row `y` of its orientation that keeps it below the top of the core. A height that
+/// is not a whole number of rows is fine: a macro of a kit has the size of its LEF, and the row it
+/// ends in is its own.
 ///
 /// # Errors
 ///
@@ -276,8 +277,8 @@ pub fn check_macros(m: &PlaceModel) -> Result<(), Diagnostic> {
         let o = m.objs.orient[i];
         let (w, h) = m.objs.size(i, o);
         let (w, h) = (i64::from(w), i64::from(h));
-        let reason = if rows.row_h <= 0 || h % rows.row_h != 0 {
-            Some("its height is not a whole number of rows")
+        let reason = if rows.row_h <= 0 {
+            Some("the rows have no height")
         } else if w > m.region.width() || h > m.region.height() {
             Some("it is larger than the rows")
         } else if !rows

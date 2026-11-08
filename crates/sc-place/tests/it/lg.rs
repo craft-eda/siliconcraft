@@ -382,6 +382,20 @@ fn legal_multi_row_is_obstacle() {
 }
 
 #[test]
+fn a_tall_object_that_ends_inside_a_row_is_an_obstacle_of_that_row() {
+    // 6 tall on rows of 4 at (8, 0): it covers both rows, so a cell of either row goes round it.
+    let mut p = tall_design((8, 0));
+    p.nodes = nodes(&[("m", 4, 6, false), ("s", 4, 4, false), ("t", 4, 4, false)]);
+    let (m, _) = model(&design(&p));
+    assert!(m.objs.multi_row[obj(&m, "m")]);
+    let (pos, orient, _) = run(&m, Scope::All);
+    assert_eq!(at(&m, &pos, "m"), (8, 0));
+    assert_eq!(at(&m, &pos, "s"), (12, 0));
+    assert_eq!(at(&m, &pos, "t"), (12, 4));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
 fn unlegalised_multi_row_is_plc0602() {
     // Off the row boundary.
     let (m, _) = model(&design(&tall_design((3, 2))));

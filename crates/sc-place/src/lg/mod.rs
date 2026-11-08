@@ -110,11 +110,8 @@ fn multi_row_obstacles(
         let (w, h) = objs.size(i, o);
         let (w, h) = (i64::from(w), i64::from(h));
         let (x, y) = (i64::from(start[i].x), i64::from(start[i].y));
-        let rows = if h > 0 && h % row_h == 0 {
-            h / row_h
-        } else {
-            0
-        };
+        // An object that ends inside a row takes that row (a macro has the size of its LEF).
+        let rows = if h > 0 { (h + row_h - 1) / row_h } else { 0 };
         let bottom = base.containing(x, x + w, y);
         let on_rows = rows > 0
             && w > 0

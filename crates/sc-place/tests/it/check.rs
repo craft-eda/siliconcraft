@@ -336,19 +336,28 @@ fn multi_row_object_needs_every_row_it_covers() {
 
 #[test]
 fn multi_row_object_that_is_not_a_whole_number_of_rows() {
-    // 6 tall on rows of 4: both rows exist and hold it, but its top edge is inside the second
-    // row. The contest script (Type 2) requires the upper edge on a row boundary too.
+    // 6 tall on rows of 4: both rows exist and hold it and its top edge is inside the second row,
+    // as a macro of a kit may have. It is legal, and it takes that row.
     let (_, m) = tall(&[0, 4], 6, &[]);
-    assert!(m.objs.multi_row[obj(&m, "m")]);
-    let (pos, orient) = start(&m);
+    let i = obj(&m, "m");
+    assert!(m.objs.multi_row[i]);
+    let (mut pos, orient) = start(&m);
+    pos[i] = Point { x: 0, y: 0 };
+    pos[obj(&m, "s")] = Point { x: 6, y: 4 };
+    assert!(run(&m, &pos, &orient).is_legal());
+    // A cell in the row it ends in overlaps it.
+    pos[obj(&m, "s")] = Point { x: 0, y: 4 };
     let r = run(&m, &pos, &orient);
-    assert_eq!(codes_of(&r), [OFF_GRID.as_str()]);
-    assert_eq!(r.violations[0].count, 1);
+    assert_eq!(codes_of(&r), [OVERLAP.as_str()]);
     assert!(
-        r.violations[0].first[0].contains("m at (0, 0) is 6 tall on rows of 4: its top edge 6"),
+        r.violations[0].first[0].contains('m'),
         "{:?}",
         r.violations[0].first
     );
+}
+
+#[test]
+fn multi_row_object_of_whole_rows_stays_legal() {
     // Rows of 12 and a macro of 24, like bigblue3: whole rows, legal.
     let parts = Parts {
         nodes: nodes(&[("big", 4, 24, false), ("s", 2, 12, false)]),

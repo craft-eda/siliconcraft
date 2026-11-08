@@ -4,7 +4,7 @@
 //! P. Villarrubia, B. Winter, M. Yildiz, "The ISPD2005 placement contest and benchmark suite",
 //! ISPD 2005, pp. 216-220, doi 10.1145/1055137.1055182) has four error types: a terminal that
 //! moved (0), a movable object outside the image or outside the ends of the rows it covers (1),
-//! an object whose lower or upper edge is not on a row boundary (2), and an overlap (3). The
+//! an object whose lower edge is not on a row boundary (2), and an overlap (3). The
 //! kinds here follow them in the same order. Ours, beyond the script: the site alignment, the
 //! orientation in `PLC0101`, the orientation of the row in `PLC0105`, and that two fixed
 //! objects are not compared (the script compares them). The overlap search is a sweep over x
@@ -13,8 +13,9 @@
 //! 1979, doi 10.1109/TC.1979.1675432).
 //!
 //! An object taller than a row (our reading of Type 2 for it, stated on the design page): it
-//! starts and ends on row boundaries, every row it covers exists and contains it, it sits on a
-//! site of its bottom row and takes the orientation of that row.
+//! starts on a row boundary, every row it covers exists and contains it, it sits on a site of its
+//! bottom row and takes the orientation of that row. It may end inside a row, as a macro of a kit
+//! has the size of its LEF; the overlap test then keeps cells out of that part of the row.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
@@ -330,14 +331,6 @@ fn check_flagged(
                 format!(
                     "{} at ({x0}, {y0}) is not on a row boundary (row at y {})",
                     objs.name[i], s.y
-                )
-            });
-        } else if h > row_h && h % row_h != 0 {
-            flags[i] = true;
-            grid.add(|| {
-                format!(
-                    "{} at ({x0}, {y0}) is {h} tall on rows of {row_h}: its top edge {y1} is not on a row boundary",
-                    objs.name[i]
                 )
             });
         } else if let Some(row) = row {

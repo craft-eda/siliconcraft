@@ -395,8 +395,7 @@ fn cut_rows(rows: &[Segment], height: Dbu, blockers: &[Blk]) -> Vec<Segment> {
 }
 
 /// A class of master that placement never places: the instance must come placed. A block is
-/// not one: an unplaced block is a movable macro (mixed-size placement), and its height must
-/// be a whole number of rows (`PLC0503`).
+/// not one: an unplaced block is a movable macro (mixed-size placement, `PLC0503`).
 fn fixed_class(c: MasterClass) -> bool {
     matches!(c, MasterClass::Pad | MasterClass::Cover | MasterClass::Ring)
 }

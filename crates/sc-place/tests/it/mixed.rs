@@ -324,7 +324,7 @@ fn mlg_cannot_resolve_is_plc0502() {
 
 #[test]
 fn macro_off_rows_is_plc0503() {
-    // A macro 6 tall on rows of 4.
+    // A macro 6 tall on rows of 4 is placed: it ends inside a row, which it takes.
     let parts = Parts {
         nodes: nodes(&[("a", 2, 4, false), ("m0", 8, 6, false)]),
         nets: nets(&[&[("a", 0.0, 0.0), ("m0", 0.0, 0.0)]]),
@@ -332,22 +332,12 @@ fn macro_off_rows_is_plc0503() {
         scl: rows(8, 32),
     };
     let m = model(&design(&parts)).0;
-    let (r, _, met) = run(&m, &GlobalKnobs::default());
-    let e = r.unwrap_err();
-    assert_eq!(e.code(), MACRO_OFF_ROWS);
-    assert!(
-        e.message
-            .starts_with("movable macro m0 (8 by 6 DBU, N) cannot sit on the rows (4 DBU tall)"),
-        "{}",
-        e.message
-    );
-    assert!(
-        e.message.contains("not a whole number of rows"),
-        "{}",
-        e.message
-    );
-    // Refused before any iteration.
-    assert!(met.is_empty());
+    let (r, _, _) = run(&m, &GlobalKnobs::default());
+    let g = r.unwrap_or_else(|e| panic!("{e:?}"));
+    let k = obj(&m, "m0");
+    let y = g.y[k];
+    assert_eq!(y.rem_euclid(4.0), 0.0, "on a row boundary: {y}");
+    assert!(y + 6.0 <= 32.0, "inside the core: {y}");
     // A macro wider than the core.
     let parts = Parts {
         nodes: nodes(&[("a", 2, 4, false), ("m0", 40, 8, false)]),

@@ -249,7 +249,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: OFF_GRID,
         summary: "movable object not on a row or not on a site",
-        explanation: "The lower edge of a movable object is not on a row boundary, or the upper edge of an object taller than a row is not on a row boundary, or its left edge is not on a site of the row. The site test is ours; the contest script tests the row boundaries only. The report gives the count and the first ten names. Severity: error.",
+        explanation: "The lower edge of a movable object is not on a row boundary, or its left edge is not on a site of the row. The site test is ours; the contest script tests the row boundaries only. The report gives the count and the first ten names. Severity: error.",
     },
     CodeInfo {
         code: OVERLAP,
@@ -409,7 +409,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MACRO_OFF_ROWS,
         summary: "movable macro cannot sit on the rows",
-        explanation: "A movable object taller than a row cannot be legal anywhere: its height is not a whole number of rows, it is wider or taller than the rows, or no row has its orientation. Nothing is committed. The message names the macro, its size and orientation, and the row height. Fix the macro, or mark it fixed. Severity: error.",
+        explanation: "A movable object taller than a row cannot be legal anywhere: it is wider or taller than the rows, or no row has its orientation. Nothing is committed. The message names the macro, its size and orientation, and the row height. Make the core larger, or mark the macro fixed. Severity: error.",
     },
     CodeInfo {
         code: CGP_MAX_ITERS,
