@@ -186,6 +186,28 @@ struct RipPlan {
     groups: Vec<u32>,
 }
 
+/// Keeps each net in the first window of `plans` (window order) that rips it and drops its plan
+/// from the others. The terminals of a plan are joined or not by the kept metal outside its
+/// window, which a second window of the same colour may rip too; each then leaves the join to the
+/// other and the net opens. `claimed` is all false and is all false again on return.
+fn one_window_per_net(plans: &mut [Vec<RipPlan>], claimed: &mut [bool]) {
+    for ps in plans.iter_mut() {
+        ps.retain(|p| {
+            let live = !(p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty());
+            if live && claimed[p.net as usize] {
+                return false;
+            }
+            claimed[p.net as usize] |= live;
+            true
+        });
+    }
+    for ps in plans.iter() {
+        for p in ps {
+            claimed[p.net as usize] = false;
+        }
+    }
+}
+
 /// A window of an iteration.
 #[derive(Clone, Debug)]
 struct RWin {
@@ -1218,6 +1240,7 @@ impl Repair<'_> {
             };
             job.charge(wins.len() as u64)?;
             let mut dirty: Vec<Rect> = Vec::new();
+            let mut claimed = vec![false; input.nets.len()];
             for col in 0..colours {
                 let mine: Vec<u32> = (0..wins.len() as u32)
                     .filter(|&w| wins[w as usize].colour == col)
@@ -1256,8 +1279,11 @@ impl Repair<'_> {
                         Ok(v)
                     })?
                 };
-                // The rip-up, one edit per window in window order.
+                // A net is ripped in one window of a colour: two windows would each count on the
+                // kept metal that the other one lost to join its terminals.
                 let mut plans = plans;
+                one_window_per_net(&mut plans, &mut claimed);
+                // The rip-up, one edit per window in window order.
                 clock.serial("edit", || {
                     for (wi, ps) in mine.iter().zip(plans.iter_mut()) {
                         let rect = wins[*wi as usize].rect;
@@ -1537,7 +1563,7 @@ mod tests {
     use super::super::{
         DetailedInput, DetailedNet, DetailedOptions, RoutedVia, RoutedWire, Terminal,
     };
-    use super::{NetGeom, plan_of, windows_of};
+    use super::{NetGeom, RipPlan, one_window_per_net, plan_of, windows_of};
     use crate::access::{AccessVia, Piece};
 
     fn at(x: i32, y: i32) -> Point {
@@ -1763,6 +1789,39 @@ mod tests {
             rule: Rule::Short,
             owners: [Some(Owner::Net(1)), Some(Owner::Net(2))],
         }
+    }
+
+    fn live(net: u32) -> RipPlan {
+        RipPlan {
+            net,
+            terms: vec![(0, at(1, 1), None)],
+            ..RipPlan::default()
+        }
+    }
+
+    #[test]
+    fn a_net_is_ripped_in_the_first_window_of_a_colour_only() {
+        // Net 7 has metal in windows 0 and 2, net 8 in windows 1 and 2; window 1 holds an empty
+        // plan of net 7 (it only passes through), which takes nothing and is not dropped.
+        let mut plans = vec![
+            vec![live(7)],
+            vec![
+                RipPlan {
+                    net: 7,
+                    ..RipPlan::default()
+                },
+                live(8),
+            ],
+            vec![live(7), live(8), live(9)],
+        ];
+        let mut claimed = vec![false; 10];
+        one_window_per_net(&mut plans, &mut claimed);
+        let nets: Vec<Vec<u32>> = plans
+            .iter()
+            .map(|ps| ps.iter().map(|p| p.net).collect())
+            .collect();
+        assert_eq!(nets, [vec![7], vec![7, 8], vec![9]]);
+        assert!(claimed.iter().all(|c| !c), "the claims are cleared");
     }
 
     #[test]
