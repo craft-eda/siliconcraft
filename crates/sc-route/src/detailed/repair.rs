@@ -1117,7 +1117,7 @@ impl Repair<'_> {
         };
         let count = |by_tile: &[Vec<Violation>], k: u32, wire_dbu: u64, n_vias: u64| {
             let mut per = [0u64; Rule::ALL.len()];
-            for v in by_tile.iter().flatten() {
+            for v in &all_of(by_tile) {
                 per[Rule::ALL.iter().position(|r| *r == v.rule).unwrap_or(0)] += 1;
             }
             RepairIter {
@@ -1146,7 +1146,7 @@ impl Repair<'_> {
         let mut totals: Vec<i128> = vec![i128::from(best.0)];
         report.stop = RepairStop::Iterations;
         for k in 1..=o.iterations {
-            let viols: Vec<Violation> = by_tile.iter().flatten().copied().collect();
+            let viols: Vec<Violation> = all_of(&by_tile);
             if viols.is_empty() {
                 report.stop = RepairStop::Clean;
                 break;
@@ -1290,8 +1290,12 @@ impl Repair<'_> {
                 let outs: Vec<(Vec<Routed>, u64, bool)> = {
                     let e: &Engine = engine;
                     let pl = &plans;
-                    let idx: Vec<usize> = (0..mine.len()).collect();
-                    clock.map("repair", &idx, |_, &i| {
+                    // The costly windows (by the terminals of their plans) start first, so no
+                    // large one is left for the end; the results go back to their slots.
+                    let mut idx: Vec<usize> = (0..mine.len()).collect();
+                    let cost = |i: usize| pl[i].iter().map(|p| p.terms.len()).sum::<usize>();
+                    idx.sort_by_key(|&i| (std::cmp::Reverse(cost(i)), i));
+                    let got = clock.map("repair", &idx, |_, &i| {
                         job.check()?;
                         let w = &wins[mine[i] as usize];
                         let ms: Vec<Marker> = markers
@@ -1311,7 +1315,13 @@ impl Repair<'_> {
                             &ms,
                             k,
                         ))
-                    })?
+                    })?;
+                    let mut slots: Vec<Option<(Vec<Routed>, u64, bool)>> =
+                        (0..mine.len()).map(|_| None).collect();
+                    for (&i, r) in idx.iter().zip(got) {
+                        slots[i] = Some(r);
+                    }
+                    slots.into_iter().flatten().collect()
                 };
                 // The new metal, one edit per window in window order.
                 clock.serial("edit", || {
@@ -1420,6 +1430,14 @@ impl Repair<'_> {
         report.best = best.1;
         Ok((best_routes, report))
     }
+}
+
+/// The violations of all regions in the canonical order, each once: a violation on the edge of
+/// two regions may come from both.
+fn all_of(by_tile: &[Vec<Violation>]) -> Vec<Violation> {
+    let mut v: Vec<Violation> = by_tile.iter().flatten().copied().collect();
+    sc_drc::violation::canonical(&mut v);
+    v
 }
 
 /// The routes of the store, sorted.

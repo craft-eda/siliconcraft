@@ -144,22 +144,22 @@ sc_api::knobs! {
         line_ends: bool = true, any, proposed, experimental, semantic;
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
         /// Proposed: our own value.
-        iterations: i64 = 64, range(0, 10_000), proposed, experimental, semantic;
+        iterations: i64 = 16, range(0, 10_000), proposed, experimental, semantic;
         /// The iterations without fewer violations than the best state before the repair stops,
         /// also the span of the stall test. Proposed: our own value.
-        patience: i64 = 8, range(1, 10_000), proposed, experimental, semantic;
+        patience: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
         /// The repair stops when the fewest violations fell by less than this share of
         /// themselves over the last `patience` iterations. Proposed: our own value.
-        stall_fraction: f64 = 0.0, range(0.0, 1.0), proposed, experimental, semantic;
+        stall_fraction: f64 = 0.02, range(0.0, 1.0), proposed, experimental, semantic;
         /// The side of a repair window in GCells.
         repair_window: i64 = 7, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021, p. 6: clips of 7 by 7 GCells"), experimental, semantic;
         /// The GCells a repair search may go beyond the box of its terminals, inside its window,
         /// plus the level of the window. Proposed: our own value.
-        repair_margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        repair_margin: i64 = 1, range(0, 1000), proposed, experimental, semantic;
         /// The tries of a repair window: it routes again with the violations of the try before
         /// as more markers while it has any, and keeps the best try or its old metal when no try
         /// has fewer violations inside it. Proposed: our own value.
-        inner: i64 = 3, range(1, 1000), proposed, experimental, semantic;
+        inner: i64 = 2, range(1, 1000), proposed, experimental, semantic;
         /// The iterations a violation stays before its window grows by half a side and rips
         /// more nets. Proposed: our own value.
         stuck: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
