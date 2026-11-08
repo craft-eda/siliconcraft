@@ -642,6 +642,15 @@ note = "Macros move in the mixed-size global placement; `floorplan.macro_halos` 
 
 [[capability]]
 area = "Floorplanning"
+name = "Manual macro placement"
+need = "Fix macros at the positions and orientations the user gives, with checks"
+reference = "mpl place_macro"
+status = "done"
+issues = [1022]
+note = "`floorplan.place_macro`, sc-floorplan: macros from the step, a TOML file or a placed DEF, fixed or placed; unknown instances, orientations the LEF symmetry does not allow, corners off the manufacturing grid, outlines outside the core and overlapping macros are errors; halos with `floorplan.macro_halos`, and the tap cells, power grid and cell placement work around the fixed macros"
+
+[[capability]]
+area = "Floorplanning"
 name = "Block shaping and hierarchical budgeting"
 need = "Shape blocks and budget timing across them; shape hierarchical block outlines by connectivity, packing and feedthrough cost; split path slack into block budgets in proportion to variable delay"
 reference = "par partitioning, none for budgeting"

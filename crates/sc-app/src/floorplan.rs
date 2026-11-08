@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::registry::Registry;
 
 pub mod halo;
+pub mod macro_place;
 pub mod pdn;
 pub mod pins;
 pub mod place_pins;
@@ -31,6 +32,7 @@ pub(crate) fn add(reg: &mut Registry) {
     pins::add(reg);
     place_pins::add(reg);
     halo::add(reg);
+    macro_place::add(reg);
     tap::add(reg);
     tracks::add(reg);
 }

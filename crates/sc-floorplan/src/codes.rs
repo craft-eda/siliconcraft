@@ -115,8 +115,99 @@ pub const UNCONNECTED_VIA: Code = Code::error("FLP0053");
 pub const CHECK_LIST: Code = Code::note("FLP0054");
 /// A via array of the plan does not fit the wires of a crossing.
 pub const VIA_ARRAY_MISFIT: Code = Code::note("FLP0055");
+/// A macro to place names no instance of the design.
+pub const MACRO_UNKNOWN: Code = Code::error("FLP0056");
+/// A macro to place names an instance that is not a block.
+pub const MACRO_NOT_BLOCK: Code = Code::error("FLP0057");
+/// A macro is given twice.
+pub const MACRO_TWICE: Code = Code::error("FLP0058");
+/// A macro is given an orientation its symmetry does not allow.
+pub const MACRO_ORIENT: Code = Code::error("FLP0059");
+/// A macro corner is off the manufacturing grid.
+pub const MACRO_OFF_GRID: Code = Code::error("FLP0060");
+/// A macro is placed in a design without rows.
+pub const MACRO_NO_CORE: Code = Code::error("FLP0061");
+/// A macro is not inside the core.
+pub const MACRO_OFF_CORE: Code = Code::error("FLP0062");
+/// A macro outline leaves the coordinate range.
+pub const MACRO_DBU: Code = Code::error("FLP0063");
+/// Two macros overlap.
+pub const MACRO_OVERLAP: Code = Code::error("FLP0064");
+/// A macro position is not a whole number of DBU.
+pub const MACRO_VALUE: Code = Code::error("FLP0065");
+/// The macro placement file cannot be read as its format.
+pub const MACRO_FILE: Code = Code::error("FLP0066");
+/// The macro placement step has no source or more than one.
+pub const MACRO_SOURCE: Code = Code::error("FLP0067");
+/// A block component of the placed DEF has no position.
+pub const MACRO_DEF_UNPLACED: Code = Code::error("FLP0068");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: MACRO_UNKNOWN,
+        summary: "a macro to place names no instance of the design",
+        explanation: "`floorplan.place_macro` names each macro by its instance name, and the design has no live instance of that name. A placed DEF names such an instance when its component has the master of a block of the library set. The message names the instance. Check the name against the netlist; hierarchical names use `/`. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_NOT_BLOCK,
+        summary: "a macro to place names an instance that is not a block",
+        explanation: "`floorplan.place_macro` places block instances (LEF `CLASS BLOCK`) only. The named instance is a standard cell, another class or an instance of a module. The message names the instance and its master. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_TWICE,
+        summary: "a macro is given twice",
+        explanation: "One `floorplan.place_macro` step gives the same instance two positions. Give each macro once. The message names the instance. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_ORIENT,
+        summary: "a macro is given an orientation its symmetry does not allow",
+        explanation: "A macro may take `N` and the orientations that the `SYMMETRY` of its LEF master reaches from `N`: `X` mirrors about the x axis (`FS`), `Y` about the y axis (`FN`), `R90` turns by 90 degrees (`W`), and their combinations. The message names the macro, its master, its symmetry and the orientations it allows. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_OFF_GRID,
+        summary: "a macro corner is off the manufacturing grid",
+        explanation: "The lower-left corner of the placed outline of a macro must be a multiple of the manufacturing grid of the technology (LEF `MANUFACTURINGGRID`). A library set without a grid has no such check. The message gives the corner and the grid in DBU. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_NO_CORE,
+        summary: "a macro is placed in a design without rows",
+        explanation: "`floorplan.place_macro` checks that each macro lies inside the core, the box of the placement rows, and the design has no row. Run `floorplan.init` first. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_OFF_CORE,
+        summary: "a macro is not inside the core",
+        explanation: "The placed outline of a macro, its master size in its orientation from the given corner, must lie inside the core, the box of the placement rows. The message gives the outline and the core in DBU. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_DBU,
+        summary: "a macro outline leaves the coordinate range",
+        explanation: "The given corner plus the size of the master passes the largest coordinate of the database units. The message names the macro and the corner. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_OVERLAP,
+        summary: "two macros overlap",
+        explanation: "After `floorplan.place_macro` two macro outlines would share area: two given macros, or a given one and a macro already placed. Outlines that only touch do not overlap. The message names the pair that comes first in instance order and the shared rectangle in DBU. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_VALUE,
+        summary: "a macro position is not a whole number of DBU",
+        explanation: "A position of `floorplan.place_macro` in microns must be finite and a whole number of database units within the coordinate range; a placed DEF must have database units per micron that the library's are a whole multiple of. The message names the macro or the file and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_FILE,
+        summary: "the macro placement file cannot be read as its format",
+        explanation: "The `file` of `floorplan.place_macro` is not a TOML file of `[[macro]]` tables with `instance`, `at_um` and `orient` and nothing else. The message gives the parser's reason. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_SOURCE,
+        summary: "the macro placement step has no source or more than one",
+        explanation: "`floorplan.place_macro` takes its macros from exactly one of `macros`, `file` and `def`. Severity: error.",
+    },
+    CodeInfo {
+        code: MACRO_DEF_UNPLACED,
+        summary: "a block component of the placed DEF has no position",
+        explanation: "`floorplan.place_macro` with `def` takes the position of every component that is a block instance of the design, and the component is `UNPLACED` or has no status. The message names the component. Severity: error.",
+    },
     CodeInfo {
         code: HALO_PARAM,
         summary: "a macro halo is not a length",

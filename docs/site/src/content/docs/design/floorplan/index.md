@@ -30,3 +30,4 @@ flowchart TD
 3. [I/O pin assignment](/design/floorplan/pin-assignment/): the pins by the placed cells, and its place in the flow.
 4. [Routing tracks](/design/floorplan/routing-tracks/): the track rule, the platform rules and the one query of the tracks of a layer.
 5. [Power grid](/design/floorplan/power-grid/): supply nets, patterns, strategies, execution, the check, tap and end cap cells and the default plan.
+6. [Macro placement](/design/floorplan/macro-placement/): macros placed by hand with checks, and the share of the wirelength gap to the reference flow that its macro positions explain.

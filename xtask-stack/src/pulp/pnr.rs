@@ -234,6 +234,27 @@ const HALO_STEPS: [(&str, &str); 3] = [
     ("legalize_halo", "place.legalize"),
 ];
 
+/// The macro steps of a run with macro positions from a placed DEF (`Options::macro_def`):
+/// `floorplan.place_macro` fixes the macros where the file has them, right after the
+/// floorplan, and `floorplan.macro_halos` blocks the halo of the kit around each, so the tap
+/// cells, the power grid and every placement step see the macros fixed, as in the reference
+/// flow. The mixed-size placement and the halo steps after the legalisation are left out.
+const MANUAL_MACRO_STEPS: [(&str, &str); 2] = [
+    ("place_macros", "floorplan.place_macro"),
+    ("halos", "floorplan.macro_halos"),
+];
+
+/// How the flow places the memory macros of a variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MacroFlow {
+    /// The variant has none.
+    None,
+    /// The mixed-size global placement places them; the halo steps follow the legalisation.
+    Mixed,
+    /// A placed DEF gives their positions ([`MANUAL_MACRO_STEPS`]).
+    Manual,
+}
+
 /// The power grid steps, right after the tap cells as in the reference flow, for a kit with grid
 /// data (`PdnKit`). A variant with memory macros has its tap cells after the macro halos, so its
 /// grid is cut by the fixed macros there.
@@ -246,7 +267,7 @@ const PDN_STEPS: [(&str, &str); 4] = [
 
 /// The floorplan, placement, clock tree, final and routing steps in order; the clock tree steps
 /// only when `cts` (the kit has clock tree data), the routing steps only when `route` (the kit
-/// has routing data), the halo steps only when `halo` (the variant has memory macros), the grid
+/// has routing data), the macro steps of `macros` (the variant has memory macros), the grid
 /// steps only when `grid` (the kit has grid data).
 #[allow(
     clippy::fn_params_excessive_bools,
@@ -255,11 +276,18 @@ const PDN_STEPS: [(&str, &str); 4] = [
 fn place_steps(
     cts: bool,
     route: bool,
-    halo: bool,
+    macros: MacroFlow,
     grid: bool,
 ) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
-    if halo {
+    if macros == MacroFlow::Manual {
+        let at = v
+            .iter()
+            .position(|(p, _)| *p == "floorplan")
+            .map_or(v.len(), |k| k + 1);
+        v.splice(at..at, MANUAL_MACRO_STEPS);
+    }
+    if macros == MacroFlow::Mixed {
         v.retain(|(p, _)| *p != "taps");
         let at = v
             .iter()
@@ -297,22 +325,27 @@ const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 /// `route`: with the routing steps.
 #[cfg(test)]
 pub(crate) fn steps(cts: bool, route: bool) -> Vec<&'static str> {
-    steps_with(cts, route, false, false)
+    steps_with(cts, route, MacroFlow::None, false)
 }
 
 /// The steps of the flow in order, with the clock tree steps when `cts`, the routing steps when
-/// `route`, the macro halo steps when `halo` and the grid steps when `grid`.
+/// `route`, the macro steps of `macros` and the grid steps when `grid`.
 #[allow(
     clippy::fn_params_excessive_bools,
     reason = "one flag per optional group of steps"
 )]
-pub(crate) fn steps_with(cts: bool, route: bool, halo: bool, grid: bool) -> Vec<&'static str> {
+pub(crate) fn steps_with(
+    cts: bool,
+    route: bool,
+    macros: MacroFlow,
+    grid: bool,
+) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
         .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
         .chain(
-            place_steps(cts, route, halo, grid)
+            place_steps(cts, route, macros, grid)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -399,6 +432,10 @@ pub(crate) struct Options {
     /// The clock period in ps of every variant (`--period-ps`), instead of the one of the
     /// manifest: a measurement, refused with `--record`.
     pub period_ps: Option<u64>,
+    /// A placed DEF whose block components give the positions of the memory macros
+    /// (`floorplan.place_macro`, fixed, right after the floorplan) instead of the mixed-size
+    /// placement. None: the mixed-size placement places them.
+    pub macro_def: Option<PathBuf>,
 }
 
 /// One step of one run of one variant.
@@ -831,6 +868,21 @@ pub(crate) struct MacroRecord {
     pub lefs: Vec<PathBuf>,
     /// The generated Liberty files.
     pub libertys: Vec<PathBuf>,
+    /// The placed DEF whose block components give the macro positions (`--macro-def`); none:
+    /// the mixed-size placement places them.
+    #[serde(default)]
+    pub placement: Option<PathBuf>,
+}
+
+impl FloorplanRecord {
+    /// How the flow places the macros of this record.
+    fn macro_flow(&self) -> MacroFlow {
+        match &self.macros {
+            None => MacroFlow::None,
+            Some(m) if m.placement.is_some() => MacroFlow::Manual,
+            Some(_) => MacroFlow::Mixed,
+        }
+    }
 }
 
 impl FloorplanRecord {
@@ -897,7 +949,7 @@ fn back_steps_timed(
     for (path, command) in place_steps(
         cts.is_some(),
         route.is_some(),
-        fp.macros.is_some(),
+        fp.macro_flow(),
         fp.pdn.is_some(),
     ) {
         let params = match command {
@@ -960,6 +1012,11 @@ fn back_steps_timed(
             }
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "timing.drc" => serde_json::json!({"nets": "all"}),
+            "floorplan.place_macro" => serde_json::json!({
+                "def": fp.macros.as_ref().and_then(|m| m.placement.as_ref())
+                    .map(|p| p.to_string_lossy().into_owned()),
+                "status": "fixed",
+            }),
             "floorplan.macro_halos" => serde_json::json!({
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
@@ -996,7 +1053,7 @@ fn back_steps_timed(
             }
         }
         if path == "global_first" {
-            let macro_knobs: &[(&str, f64)] = if fp.macros.is_some() {
+            let macro_knobs: &[(&str, f64)] = if fp.macro_flow() == MacroFlow::Mixed {
                 &FIRST_PLACEMENT_MACRO_KNOBS
             } else {
                 &[]
@@ -1180,8 +1237,8 @@ struct Prepared {
     work: PathBuf,
     flow: PathBuf,
     sets: Vec<String>,
-    /// The variant has memory macros, so the flow has the halo steps.
-    halo: bool,
+    /// How the flow places the memory macros of the variant.
+    macros: MacroFlow,
 }
 
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
@@ -1234,6 +1291,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
             halo_um: views.halo_um,
             lefs: views.files.values().map(|f| f.0.clone()).collect(),
             libertys: views.files.values().map(|f| f.1.clone()).collect(),
+            placement: env.o.macro_def.clone(),
         });
     }
     std::fs::write(
@@ -1246,12 +1304,12 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     std::fs::write(&flow, flow_text)?;
     let sets = set_args(v, env.dont_use, env.stage_c_kit)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
-    let halo = fp.macros.is_some();
+    let macros = fp.macro_flow();
     Ok(Prepared {
         work,
         flow,
         sets,
-        halo,
+        macros,
     })
 }
 
@@ -1364,7 +1422,7 @@ fn run_thread(env: &Env, v: &Variant, p: &Prepared, threads: u32, run_dir: &Path
     let all = steps_with(
         env.cts.is_some(),
         env.route.is_some(),
-        p.halo,
+        p.macros,
         env.pdn.is_some(),
     );
     let cap_kib = env.mem_cap_mib * 1024;
@@ -1731,7 +1789,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     let all = steps_with(
         env.cts.is_some(),
         env.route.is_some(),
-        prepared.halo,
+        prepared.macros,
         env.pdn.is_some(),
     );
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
@@ -1916,6 +1974,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.record && o.period_ps.is_some() {
         bail!("--record does not take --period-ps: a recorded run uses the period of the manifest");
+    }
+    if o.record && o.macro_def.is_some() {
+        bail!("--record does not take --macro-def: a recorded run places its own macros");
     }
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
@@ -2215,7 +2276,7 @@ mod tests {
         assert!(at("floorplan.pdn_check") < at("place.global"), "{t}");
         // With memory macros it follows the tap cells after the halos, before the second
         // legalisation and the repair on the legal placement.
-        let all = steps_with(false, false, true, true);
+        let all = steps_with(false, false, MacroFlow::Mixed, true);
         let pos = |s: &str| all.iter().position(|x| *x == s).unwrap();
         assert!(pos("halos") < pos("taps"));
         assert!(pos("taps") < pos("pdn"));
@@ -2537,11 +2598,12 @@ mod tests {
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         assert!(!text.contains("floorplan.macro_halos"), "{text}");
         assert!(!text.contains("cgp_overflow_stop"), "{text}");
-        assert!(!steps_with(false, false, false, false).contains(&"halos"));
+        assert!(!steps_with(false, false, MacroFlow::None, false).contains(&"halos"));
         fp.macros = Some(MacroRecord {
             halo_um: 2.0,
             lefs: Vec::new(),
             libertys: Vec::new(),
+            placement: None,
         });
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         let step = |path: &str| {
@@ -2573,7 +2635,7 @@ mod tests {
         assert!(step("legalize").contains(r#"scope = "all""#), "{text}");
         assert!(step("legalize_halo").contains(r#"scope = "all""#), "{text}");
         assert!(step("taps").contains(r#"cover = "fixed""#), "{text}");
-        let all = steps_with(true, true, true, false);
+        let all = steps_with(true, true, MacroFlow::Mixed, false);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
         // No tap step between the floorplan and the first global placement.
         assert_eq!(at("global_first"), at("floorplan") + 1);
@@ -2597,6 +2659,56 @@ mod tests {
             .filter(|p| text.contains(&format!("path = \"{p}\"")))
             .collect();
         assert!(order.contains(&"halos") && order.contains(&"legalize_halo"));
+    }
+
+    /// With a placed DEF of macro positions the macros are fixed right after the floorplan,
+    /// their halos follow, then the tap cells and the placement; no mixed-size knob and no halo
+    /// step after the legalisation.
+    #[test]
+    fn a_macro_def_fixes_the_macros_after_the_floorplan() {
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        fp.macros = Some(MacroRecord {
+            halo_um: 2.0,
+            lefs: Vec::new(),
+            libertys: Vec::new(),
+            placement: Some(PathBuf::from("/x/orfs.def")),
+        });
+        assert_eq!(fp.macro_flow(), MacroFlow::Manual);
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let step = |path: &str| {
+            text.split("[[step]]")
+                .find(|s| s.contains(&format!("path = \"{path}\"")))
+                .unwrap_or_else(|| panic!("{path}: {text}"))
+                .to_owned()
+        };
+        let place = step("place_macros");
+        assert!(
+            place.contains(r#"command = "floorplan.place_macro""#),
+            "{place}"
+        );
+        assert!(place.contains(r#"def = "/x/orfs.def""#), "{place}");
+        assert!(place.contains(r#"status = "fixed""#), "{place}");
+        assert!(!text.contains("cgp_overflow_stop"), "{text}");
+        assert!(!text.contains("legalize_halo"), "{text}");
+        let reg =
+            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+        let all = steps_with(true, true, MacroFlow::Manual, false);
+        let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
+        assert_eq!(at("place_macros"), at("floorplan") + 1);
+        assert_eq!(at("halos"), at("place_macros") + 1);
+        assert_eq!(at("taps"), at("halos") + 1);
+        assert_eq!(at("global_first"), at("taps") + 1);
+        assert!(!all.contains(&"legalize_halo"));
+        assert_eq!(all.iter().filter(|s| **s == "halos").count(), 1);
     }
 
     /// The flow of each kit gets the tap settings of `bench/reference/synth.toml`.
@@ -3093,6 +3205,7 @@ mod tests {
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,
+            macro_def: None,
         };
         let mut o = base();
         o.extra_sets = vec!["run.threads=4".into()];
@@ -3108,6 +3221,14 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "--record does not take --set: a recorded run uses the default knobs"
+        );
+        let mut o = base();
+        o.record = true;
+        o.macro_def = Some(PathBuf::from("/x/orfs.def"));
+        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--record does not take --macro-def: a recorded run places its own macros"
         );
     }
 
@@ -3129,6 +3250,7 @@ mod tests {
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: Some(9000),
+            macro_def: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert_eq!(
@@ -3185,6 +3307,7 @@ mod tests {
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,
+            macro_def: None,
         };
         let env = Env {
             root: tmp.path(),
@@ -3665,6 +3788,7 @@ mod tests {
             stop_after: None,
             keep_steps: Vec::new(),
             period_ps: None,
+            macro_def: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");

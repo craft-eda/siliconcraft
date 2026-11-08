@@ -2785,10 +2785,6 @@ END NETS
                 "BLOCKAGES 1 ;\n - LAYER m POLYGON ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
                 "POLYGON ( 0 0 ) ( 0 1 ) ( 1 1 )",
             ),
-            ("BLOCKAGES", "COMPONENT") => (
-                "BLOCKAGES 1 ;\n - LAYER m + COMPONENT u RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
-                "COMPONENT u",
-            ),
             ("BLOCKAGES", "ONLYBLOCKS") => (
                 "BLOCKAGES 1 ;\n - PLACEMENT + ONLYBLOCKS RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\n",
                 "ONLYBLOCKS",
@@ -3220,6 +3216,25 @@ END NETS
         let (d, _) = ok(&src.replace("6.0", "5.8"));
         let (_, a, _) = shape(&d.pins[0]).unwrap();
         assert_eq!((a.x, a.y), (100, 200));
+    }
+
+    /// A blockage linked to a component (the halo blockage of a macro that the reference macro
+    /// placer writes) is read at its rectangles; the link is lost with a note.
+    #[test]
+    fn a_blockage_of_a_component_is_read_at_its_rectangles() {
+        let src = "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nBLOCKAGES 2 ;\n - PLACEMENT + SOFT + COMPONENT u\\[0\\] RECT ( 5 6 ) ( 70 80 ) ;\n - LAYER m + COMPONENT u RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert_eq!(d.blockages.len(), 2);
+        assert_eq!(
+            (d.blockages[0].kind, d.blockages[0].max_density),
+            (DefBlockageKind::Soft, 100.0)
+        );
+        assert_eq!(
+            d.blockages[0].rects,
+            [(Pt { x: 5, y: 6 }, Pt { x: 70, y: 80 })]
+        );
+        assert_eq!(d.blockages[1].kind, DefBlockageKind::Layer);
+        assert_eq!(folded(&diags, &DEF0003, "COMPONENT"), 2);
     }
 
     #[test]

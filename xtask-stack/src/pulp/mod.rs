@@ -204,6 +204,13 @@ pub enum Action {
         /// each row records its period and says it came from here.
         #[arg(long, value_name = "PS")]
         period_ps: Option<u64>,
+        /// A placed DEF (for example the macro placement of `bench ref-pnr`) whose block
+        /// components give the positions and orientations of the memory macros:
+        /// `floorplan.place_macro` fixes them right after the floorplan, the halos follow, and
+        /// the cells are placed around them without the mixed-size placement. For
+        /// experiments: `--record` is refused.
+        #[arg(long, value_name = "FILE")]
+        macro_def: Option<std::path::PathBuf>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -406,6 +413,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             threads,
             set,
             period_ps,
+            macro_def,
         } => pnr::run(
             root,
             &pnr::Options {
@@ -424,6 +432,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stop_after: None,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
+                macro_def: macro_def
+                    .as_ref()
+                    .map(|p| {
+                        std::fs::canonicalize(p)
+                            .map_err(|e| anyhow::anyhow!("--macro-def {}: {e}", p.display()))
+                    })
+                    .transpose()?,
             },
         )
         .map(|_| ()),
@@ -453,6 +468,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stop_after: None,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
+                macro_def: None,
             },
         )
         .map(|_| ()),

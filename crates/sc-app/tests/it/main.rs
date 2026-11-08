@@ -13,6 +13,7 @@ mod frontend_commands;
 mod interactive_session;
 mod kit_floorplan;
 mod live;
+mod macro_place;
 mod nested_params;
 mod opt_buffer;
 mod opt_edit;

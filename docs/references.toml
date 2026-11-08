@@ -1699,6 +1699,24 @@ title = "OpenROAD-flow-scripts: power grid script of the asap7 platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl"
 note = "flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: follow pins on M1 and M2, width 0.018 um; M5 straps width 0.12 um, spacing 0.072 um, pitch 5.4 um, offset 0.3 um; M6 straps width 0.288 um, spacing 0.096 um, pitch 5.4 um, offset 0.513 um; connections M1 to M2, M2 to M5, M5 to M6; pins on M6."
 
+[openroad-mpl]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: hierarchical macro placement, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/mpl/README.md"
+note = "src/mpl/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e, Place Macro: place_macro -macro_name -location {x y} [-orientation] [-exact]; the location is the lower left corner of the macro in microns; the orientation defaults to R0 and only R0, MY, MX and R180 are allowed."
+
+[openroad-mpl-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: hierarchical macro placement, src/mpl/src/clusterEngine.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/mpl/src/clusterEngine.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e: kMaxNumOfMasters = 15 (line 36); a design with fixed macros sets max_level to 1 (line 357); with fewer than kMaxNumOfMasters macro masters max_level is set to 1 (lines 367 and 368) whatever -max_num_level says; the debug print of multilevel_autoclustering reports the number of levels."
+
+[orfs-macro-place]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: macro placement script"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/scripts/macro_place_util.tcl"
+note = "flow/scripts/macro_place_util.tcl at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: MACRO_PLACEMENT_TCL is sourced when set; rtl_macro_placer gets -max_num_level from RTLMP_MAX_LEVEL (default 2, scripts/variables.yaml), -min_channel_size from RTLMP_MIN_CHANNEL_SIZE and -pin_aware_channels unless RTLMP_PIN_AWARE_CHANNELS is 0. The sky130hd platform sets RTLMP_MIN_CHANNEL_SIZE ?= 80 80 (flow/platforms/sky130hd/config.mk, line 106)."
+
 [openroad-tap]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: tap cell insertion, source"

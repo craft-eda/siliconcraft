@@ -7,6 +7,7 @@
 pub mod codes;
 pub mod halo;
 pub mod init;
+pub mod macro_place;
 pub mod pdn;
 pub mod tap;
 pub mod tracks;

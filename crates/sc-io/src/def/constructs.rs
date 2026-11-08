@@ -102,7 +102,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "IOWIRE", "COREWIRE", "BLOCKWIRE", "BLOCKAGEWIRE", "FILLWIRE", "FILLWIREOPC", "DRCFILL");
     Supported("BLOCKAGES", ""; "LAYER", "PLACEMENT", "SOFT", "PARTIAL", "RECT");
     Error("BLOCKAGES", "polygon blockages are not supported"; "POLYGON");
-    Error("BLOCKAGES", "a blockage that moves with a component is not supported"; "COMPONENT");
+    Ignored("BLOCKAGES", "the link of a blockage to its component is lost; the blockage stays at its rectangles";
+        "COMPONENT");
     Error("BLOCKAGES", "a placement blockage for blocks only is not supported"; "ONLYBLOCKS");
     Error("BLOCKAGES", "a partial blockage without flops is not supported"; "NOFLOPS");
     Ignored("BLOCKAGES", "blockage data is lost"; "FILLS", "SLOTS", "PUSHDOWN", "EXCEPTPGNET", "ONLYPGNET",
