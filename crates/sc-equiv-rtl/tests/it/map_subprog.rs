@@ -652,6 +652,48 @@ fn two_state_output_after_a_return_under_an_x_condition_is_eqv0151() {
         "{}",
         msgs(&d)
     );
+    // The refusal names the x source the reach found (`1'bx`) and the path to the condition.
+    assert!(
+        d[0].message
+            .contains("the x source is an x or z bit of a constant in `subprog_ret_bit`"),
+        "{}",
+        msgs(&d)
+    );
+    assert!(
+        d[0].message.contains("`subprog_ret_bit`.`c` bit 0"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+#[test]
+fn two_state_result_returned_under_conditions_no_x_source_reaches_maps() {
+    // `v` is an instance output (not locally free of x) that no x source reaches.
+    let m = ok("subprog_ret_fn");
+    let y = |len: &str, lim: &str, w: &str| {
+        crate::map_array::run_flat(&m, &[("len", len), ("lim", lim), ("w", w)])
+            .remove("y")
+            .unwrap()
+    };
+    assert_eq!(y("0101", "0011", "1"), "0", "l >= m returns 1");
+    assert_eq!(y("0001", "0011", "1"), "1", "v returns 0");
+    assert_eq!(y("0001", "0011", "0"), "1", "l <= 2 returns 0");
+    assert_eq!(y("0011", "0100", "0"), "0", "l > 2 returns 1");
+}
+
+#[test]
+fn two_state_result_returned_under_a_condition_an_x_source_reaches_is_eqv0151() {
+    let d = err("subprog_ret_fn_x");
+    assert_eq!(d[0].code(), EQV0151, "{}", msgs(&d));
+    assert_eq!(
+        d[0].message,
+        "the condition of a return may be x, and the statements after the return assign the \
+         two-state variable `f` (the x source is an x or z bit of a constant in \
+         `subprog_ret_fn_x`, on the path `subprog_ret_fn_x`.`wk` bit 0) at \
+         subprog_ret_fn_x.sv:15:7",
+        "{}",
+        msgs(&d)
+    );
 }
 
 #[test]

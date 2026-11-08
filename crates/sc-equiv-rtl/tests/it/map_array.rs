@@ -795,7 +795,7 @@ fn instance_array_names() {
 
 /// Evaluates a combinational design through its hierarchy (the flattened design of the miter)
 /// on two-valued inputs (a missing input is all 0).
-fn run_flat(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn run_flat(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
     let rules = Rules::exact();
     let nets = clock_nets_with(m, &ClockSpec::None, &rules).unwrap_or_else(|d| panic!("{d:?}"));
     let mut b = AigBuilder::new();

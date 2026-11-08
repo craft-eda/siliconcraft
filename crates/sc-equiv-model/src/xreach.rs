@@ -55,6 +55,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ir::{Base, Bit4, Dir, InstTarget, Model, Module, ModuleId, Op, SigId};
 
+mod explain;
+
+pub use explain::{XPath, XStep};
+
 /// A set of input ports of one module, as bits.
 type Labels = Vec<u64>;
 
@@ -106,6 +110,8 @@ pub struct XReach {
     mods: Vec<ModReach>,
     /// By module: the input ports (by index among the input ports) that some instance reaches.
     reached_inputs: Vec<Labels>,
+    /// By module: its summary, for [`XReach::explain`].
+    sums: Vec<Option<Summary>>,
 }
 
 impl XReach {
@@ -814,5 +820,6 @@ pub fn reach(model: &Model, threads: usize) -> XReach {
             })
             .collect(),
         reached_inputs: reached,
+        sums,
     }
 }

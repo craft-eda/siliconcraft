@@ -1660,7 +1660,7 @@ impl Lower<'_, '_> {
     /// Joins the continuation frames at `min_frame` and above, innermost first.
     pub(super) fn resolve_pending(&mut self, min_frame: usize) -> R<()> {
         while self.pend.last().is_some_and(|p| p.frame >= min_frame) {
-            let Some(p) = self.pend.pop() else { break };
+            let Some(mut p) = self.pend.pop() else { break };
             self.open_conts -= 1;
             if self.frames.len() != p.frame + 1 {
                 return Err(one(Diagnostic::new(
@@ -1677,23 +1677,39 @@ impl Lower<'_, '_> {
                 syms.extend(t.keys().copied());
             }
             // A select that may be x merges the paths; a two-state result or argument would
-            // hold the x, and a two-state value never carries one.
-            if p.arms.iter().any(|(s, _)| !self.ctx.is_defined(*s)) {
+            // hold the x, and a two-state value never carries one. Such a select must never be
+            // x: each selector that may be x is converted to two-state (6.11.2, p. 110), the
+            // identity when the x reach shows no x source reaches it, and `EQV0151` otherwise.
+            // With a selector that is never x, the `return` (13.4.1) and the `if` (12.4) take
+            // one path, which is what the join builds.
+            let mut arms = std::mem::take(&mut p.arms);
+            if arms.iter().any(|(s, _)| !self.ctx.is_defined(*s)) {
+                let mut two_state = None;
                 for sym in &syms {
                     let handed_out = self.sub.as_ref().is_some_and(|b| b.outputs.contains(sym));
                     if handed_out && !self.four_state(*sym)? {
-                        let name = self.ctx.ast.node(*sym).map_err(one)?.name.clone();
-                        return Err(one(Diagnostic::new(
+                        two_state = Some(self.ctx.ast.node(*sym).map_err(one)?.name.clone());
+                        break;
+                    }
+                }
+                if let Some(name) = two_state {
+                    for (sel, _) in &mut arms {
+                        if self.ctx.is_defined(*sel) {
+                            continue;
+                        }
+                        let refusal = Diagnostic::new(
                             EQV0151,
                             format!(
-                                "the condition may be x and the statements after its return \
-                                 assign the two-state variable `{name}`"
+                                "the condition of a return may be x, and the statements \
+                                 after the return assign the two-state variable `{name}`"
                             ),
                         )
-                        .with_payload(p.at.clone())));
+                        .with_payload(p.at.clone());
+                        *sel = self.ctx.two_state_or_refuse(*sel, refusal)?;
                     }
                 }
             }
+            p.arms = arms;
             for sym in syms {
                 let base = self.base_state(sym)?;
                 let pick = |b: &Branch| b.get(&sym).cloned().unwrap_or_else(|| base.clone());

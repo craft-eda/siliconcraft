@@ -952,4 +952,24 @@ fn cond_over_an_aggregate_with_a_defined_default_on_x_is_eqv0194() {
         "{}",
         d[0].message
     );
+    assert!(
+        d[0].message.contains(
+            "the x source is a division or remainder whose divisor is not a nonzero \
+             two-valued constant in `comb_cond_unpacked_def`"
+        ),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn cond_over_an_aggregate_with_a_defined_default_maps_when_no_x_source_reaches_it() {
+    let m = ok("comb_cond_unpacked_def_ok");
+    let y = |c: &str| {
+        crate::map_array::run_flat(&m, &[("c", c), ("a", "0011"), ("b", "1100")])
+            .remove("y")
+            .unwrap()
+    };
+    assert_eq!(y("1"), "0011");
+    assert_eq!(y("0"), "1100");
 }

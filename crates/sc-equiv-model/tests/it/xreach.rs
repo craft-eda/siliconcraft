@@ -625,3 +625,103 @@ fn a_latch_enable_and_a_gate_clock_or_test_enable_reach_their_outputs() {
         assert!(r.may_be_x(top(), out), "case {which}");
     }
 }
+
+fn name(m: &mut Module, s: SigId, n: &str) {
+    m.sigs[s.index()].name = Some(DeclName::parse(n).unwrap());
+}
+
+#[test]
+fn explain_follows_the_bits_of_own_sources_down_into_the_instances() {
+    // leaf: q = i / d (a source); mid: bit 1 of the leaf output through a named wire.
+    let mut l = B::new("leaf");
+    let i = l.input("i", 2);
+    let d = l.input("d", 2);
+    let q = l.op(Op::Div { signed: false }, &[i, d], 2);
+    name(&mut l.0, q, "q");
+    l.port("o", Dir::Out, q);
+    let mut m = B::new("mid");
+    let mi = m.input("i", 2);
+    let lo = m.sig(2);
+    m.inst(
+        "l",
+        InstTarget::Module(ModuleId(2)),
+        &[("i", Dir::In, mi), ("d", Dir::In, mi), ("o", Dir::Out, lo)],
+    );
+    let hi = m.op(Op::Slice { lo: 1, width: 1 }, &[lo], 1);
+    name(&mut m.0, hi, "hi");
+    let mo = m.op(Op::Concat, &[hi, hi], 2);
+    m.port("o", Dir::Out, mo);
+    let mut t = B::new("t");
+    let a = t.input("a", 2);
+    let to = t.sig(2);
+    t.inst(
+        "m",
+        InstTarget::Module(ModuleId(1)),
+        &[("i", Dir::In, a), ("o", Dir::Out, to)],
+    );
+    let model = Model {
+        modules: vec![t.0, m.0, l.0],
+        top: ModuleId(0),
+    };
+    let r = reach(&model, 1);
+    assert_eq!(r.explain(&model, top(), a), None);
+    let p = r.explain(&model, top(), to).unwrap();
+    assert_eq!(
+        p.to_string(),
+        "the x source is a division or remainder whose divisor is not a nonzero two-valued \
+         constant in `leaf`, on the path `leaf`.`q` bit 1 -> port `o` of instance `l` in `mid` \
+         -> `mid`.`hi` bit 0 -> port `o` of instance `m` in `t`"
+    );
+}
+
+#[test]
+fn explain_follows_a_label_up_to_the_instance_that_reaches_the_input() {
+    let mut t = B::new("t");
+    let src = t.konst(x_const(2, 0));
+    name(&mut t.0, src, "k");
+    let o = t.sig(2);
+    t.inst(
+        "m",
+        InstTarget::Module(ModuleId(1)),
+        &[("i", Dir::In, src), ("o", Dir::Out, o)],
+    );
+    let (mid, _) = pass("mid", Some(ModuleId(2)));
+    let (leaf, lw) = pass("leaf", None);
+    let model = Model {
+        modules: vec![t.0, mid, leaf],
+        top: ModuleId(0),
+    };
+    let r = reach(&model, 1);
+    let p = r.explain(&model, ModuleId(2), lw).unwrap();
+    assert_eq!(p.source, "an x or z bit of a constant in `t`");
+    assert_eq!(
+        p.to_string(),
+        "the x source is an x or z bit of a constant in `t`, on the path `t`.`k` bit 0 -> port \
+         `i` of instance `m` in `t` -> port `i` of instance `u` in `mid`"
+    );
+}
+
+#[test]
+fn explain_names_a_register_initial_value_and_a_signal_nothing_drives() {
+    let mut b = B::new("t");
+    let clk = b.input("clk", 1);
+    let a = b.input("a", 2);
+    let (q, ri) = b.reg(clk, a);
+    b.0.regs[ri].init = Some(x_const(2, 1));
+    b.0.regs[ri].name = RegName(vec![DeclName::parse("r").unwrap()]);
+    let nobody = b.sig(1);
+    name(&mut b.0, nobody, "n");
+    let o = b.op(Op::Not, &[nobody], 1);
+    let model = one(b.0);
+    let r = reach(&model, 1);
+    let p = r.explain(&model, top(), q).unwrap();
+    assert_eq!(
+        p.source,
+        "an x or z bit of the initial value of register `r` in `t`"
+    );
+    let p = r.explain(&model, top(), o).unwrap();
+    assert_eq!(
+        p.to_string(),
+        "the x source is a signal that nothing drives in `t`, on the path `t`.`n` bit 0"
+    );
+}

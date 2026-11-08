@@ -100,7 +100,8 @@ pub const EQV0148: Code = Code::error("EQV0148");
 pub const EQV0149: Code = Code::error("EQV0149");
 /// An instance of a library cell connects one pin more than once.
 pub const EQV0150: Code = Code::error("EQV0150");
-/// An x-able write index or return condition merges into a two-state variable.
+/// An x-able write index, or a return condition an x source reaches, merges into a two-state
+/// variable.
 pub const EQV0151: Code = Code::error("EQV0151");
 /// Statements nest too deeply.
 pub const EQV0152: Code = Code::error("EQV0152");
@@ -292,8 +293,11 @@ pub const CODES: &[CodeInfo] = &[
                       that may be x and in a `?:` on a condition that may be x over arms \
                       free of x; any other conversion is checked on the whole design \
                       after the mapping, and refused when an x source reaches its \
-                      operand. A constant is converted exactly. Make the source two-state \
-                      or remove the x source. Severity: error.",
+                      operand. The message of each of the first 64 such refusals names the \
+                      source and one path from it to the operand (the named signals and \
+                      instance ports on it). A constant is \
+                      converted exactly. Make the source two-state or remove the x source. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0115,
@@ -588,17 +592,21 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0151,
-        summary: "an x-able index or return condition merges into a two-state variable",
+        summary: "an x-able index, or a return condition an x source reaches, merges into a \
+                  two-state variable",
         explanation: "A write index of a procedural block has a four-state type and is \
                       not provably free of x, and the write is to a two-state variable \
                       (bit, int and the like), or the statements after a return under an \
-                      if condition that may be x assign a two-state result. On x the gold \
+                      if condition assign a two-state result and an x source of the \
+                      design reaches the condition (the x reach of EQV0114, whose first 64 \
+                      refusals name the source and one path to the condition). On x the gold \
                       design would merge the elements or paths, which leaves an x in a \
                       variable that cannot hold one, and the mapping does not read that x \
                       as 0 there. (An if condition or case selector that may be x is \
                       mapped: the merged value is stored with x as 0, IEEE 1800-2023 \
-                      6.11.2.) Make the index two-state, prove it defined, or give the \
-                      variable a four-state type. Severity: error.",
+                      6.11.2; a return condition that no x source reaches is never x.) \
+                      Make the index or condition two-state, remove the x source, or give \
+                      the variable a four-state type. Severity: error.",
     },
     CodeInfo {
         code: EQV0152,

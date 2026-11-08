@@ -2605,6 +2605,9 @@ pub(crate) fn map_design(
     map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
 }
 
+/// The most refused two-state conversions whose message names the x source and a path.
+const EXPLAINED_REFUSALS: usize = 64;
+
 /// The deferred two-state conversions (`ExprCtx::defer_two_state`): each is refused with its
 /// `EQV0114` when an x source of the model can reach its operand
 /// (`sc_equiv_model::xreach`), in the order the bodies were mapped. Without obligations the
@@ -2621,7 +2624,17 @@ fn prove_two_state(
     let refused: Vec<Diagnostic> = obligations
         .into_iter()
         .filter(|(m, s, _)| reach.may_be_x(*m, *s))
-        .map(|(_, _, d)| d)
+        .enumerate()
+        .map(|(k, (m, s, mut d))| {
+            // Each refusal names the source it reached and one path, up to a bound on the
+            // searches (each costs up to the bits of the modules on its path).
+            if k < EXPLAINED_REFUSALS
+                && let Some(path) = reach.explain(model, m, s)
+            {
+                d.message = format!("{} ({path})", d.message);
+            }
+            d
+        })
         .collect();
     if refused.is_empty() {
         Ok(())
