@@ -2,9 +2,10 @@
 //!
 //! Our rule: the buffer with the smallest area (ties: the lower cell ID) whose stage, at the
 //! centroid of the cluster, keeps the load, the worst slew and the fanout within `limit_share`
-//! times the limits and the load at most the input capacitance times the gain target
-//! `opt.fanout_gain` (the gain target is that of \[@rezvani03\]). When none does, the largest
-//! allowed buffer.
+//! times the limits. The gain target `opt.fanout_gain` (that of \[@rezvani03\]) does not enter
+//! the choice: it sets the size of the clusters, and a load per input capacitance bound on the
+//! choice would force every full cluster onto the largest buffer. When none meets the limits,
+//! the largest allowed buffer.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
@@ -70,7 +71,9 @@ pub fn pick(
     let cap: f64 = st.sinks.iter().map(|s| s.cap_ff).sum();
     for &i in order {
         let b = &buffers[i];
-        let cap_lim = (cx.knobs.share * b.out_max_cap).min(b.in_cap_ff * cx.knobs.gain);
+        // The gain target sizes the clusters (the stage of the largest buffer, `Cx::cut`); the
+        // choice is by the limits alone, so a stage of any load within them gets the least area.
+        let cap_lim = cx.knobs.share * b.out_max_cap;
         let fo_lim = cx.knobs.share * b.out_max_fanout.min(cx.knobs.max_fanout);
         if cap > cap_lim || st.fanout > fo_lim {
             continue;

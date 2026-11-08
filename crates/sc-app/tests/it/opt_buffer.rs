@@ -572,7 +572,7 @@ fn written(reg: &std::sync::Arc<sc_app::Registry>, c: &mut Ctx, path: &Path) -> 
 fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
     let dir = tempfile::tempdir().unwrap();
     // Without the knob the net is given up.
-    let (reg, mut c) = setup(dir.path(), &many_ports(30, 40), 1000);
+    let (reg, mut c) = setup(dir.path(), &many_ports(80, 100), 1000);
     c.env
         .knobs
         .insert("opt.buffer.punch".into(), KnobValue::Bool(false));
@@ -581,7 +581,7 @@ fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
     assert!(codes(&mut c).contains(&"OPT0024".to_owned()));
     // With it the net is buffered, the limits are met and a port was added to `child`.
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = setup(dir.path(), &many_ports(30, 40), 1000);
+    let (reg, mut c) = setup(dir.path(), &many_ports(80, 100), 1000);
     let ports_before = c.db.snapshot().design.ports.len();
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
@@ -603,7 +603,7 @@ fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
 }
 
 fn many_at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>) {
-    let (reg, mut c) = setup(dir, &many_ports(30, 40), 1000);
+    let (reg, mut c) = setup(dir, &many_ports(80, 100), 1000);
     c.env.knobs.insert(
         "run.threads".into(),
         KnobValue::Int(i64::try_from(threads).unwrap()),

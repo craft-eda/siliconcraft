@@ -49,9 +49,9 @@ pub(super) struct RecoverIn<'a> {
     /// `opt.buffer.limit_share`: the share of each limit the trees fill, which the estimate
     /// of a candidate keeps too, so the recovery does not take out what a tree just built.
     pub share: f64,
-    /// The gain target of the trees (`opt.fanout_gain`, else `map.gain`): a driver that is an
-    /// inserted buffer keeps a load of at most this times its input capacitance, as the trees
-    /// size their buffers.
+    /// The gain target (`opt.fanout_gain`, else `map.gain`): a driver that is an inserted
+    /// buffer keeps a load of at most this times its input capacitance. A rule of the recovery
+    /// alone; the trees size their clusters by it but choose a buffer by the limits.
     pub gain: f64,
 }
 
@@ -145,7 +145,7 @@ fn candidate(
     let Some((dpin, cell, out_pin)) = si.driver else {
         return Ok(None);
     };
-    // A driver that is an inserted buffer keeps the gain rule of the trees.
+    // A driver that is an inserted buffer keeps the gain rule of the recovery.
     let dinst = *d.pins.inst.get(dpin.raw());
     let gain_cap = if d.insts.origin_of(dinst) == sc_db::InstOrigin::Repair {
         gain * libs.master(cell).gain_cap_ff(out_pin)

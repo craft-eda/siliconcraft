@@ -1017,7 +1017,8 @@ fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
         1e-4,
         2e-5,
     );
-    let mut cells = vec![cell(0, 1.0, 1.0), cell(1, 2.0, 2.0)];
+    // The larger cell takes clusters up to 12 fF (gain 4 on 3 fF), the smaller one up to 8 fF.
+    let mut cells = vec![cell(0, 1.0, 1.0), cell(1, 2.0, 3.0)];
     cells[0].out_max_cap = 8.0;
     cells[1].out_max_cap = 12.0;
     let k = knobs(Variant::ClusterTree);

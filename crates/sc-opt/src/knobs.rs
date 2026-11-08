@@ -8,7 +8,8 @@ sc_api::knobs! {
         /// and the special-purpose flags do not exclude. An entry that is no cell is
         /// `OPT0002`, one that is no buffer `OPT0020`, and an empty result `OPT0001`.
         buffers: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
-        /// The largest load per input capacitance that a buffer stage may have. 0 takes
+        /// The largest load per input capacitance that a cluster of one stage of the largest
+        /// buffer may have; it sets the size of the clusters, not the choice of the buffer. 0 takes
         /// `map.gain`.
         fanout_gain: f64 = 0.0, range(0.0, 1.0e6), proposed, experimental, semantic;
         /// The largest fanout of a net in `fanout_load` units: the limit of a driver that has

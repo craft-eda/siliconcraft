@@ -107,6 +107,10 @@ pub struct RepairOut {
     pub buffered_nets: u64,
     /// The buffers inserted.
     pub buffers: u64,
+    /// The buffers inserted, by library cell.
+    pub by_cell: BTreeMap<String, u64>,
+    /// The area of the buffers inserted in um^2.
+    pub buffer_area_um2: f64,
     /// The drivers of data nets left above the gain range of the fit of one of their arcs
     /// (`OPT0033`).
     pub gain_overloads: u64,
@@ -875,6 +879,8 @@ pub(super) fn repair(
         upsized: 0,
         buffered_nets: 0,
         buffers: 0,
+        by_cell: BTreeMap::new(),
+        buffer_area_um2: 0.0,
         gain_overloads: 0,
     };
     // The cells that can replace each other, once.
@@ -1128,6 +1134,12 @@ pub(super) fn repair(
                 } => {
                     r_out.buffered_nets += 1;
                     r_out.buffers += plan.buffers.len() as u64;
+                    for nb in &plan.buffers {
+                        if let Some(b) = bufs.iter().find(|b| b.cell == nb.cell) {
+                            *out.by_cell.entry(b.name.clone()).or_default() += 1;
+                            out.buffer_area_um2 += b.area;
+                        }
+                    }
                     touched.extend(plan.nets.iter().copied());
                     touched.extend(plan.buffers.iter().map(|x| x.module));
                     notes.extend(p.notes);
@@ -1145,6 +1157,12 @@ pub(super) fn repair(
                     st.port_buffered.insert(port);
                     r_out.buffered_nets += 1;
                     r_out.buffers += plan.buffers.len() as u64;
+                    for nb in &plan.buffers {
+                        if let Some(b) = bufs.iter().find(|b| b.cell == nb.cell) {
+                            *out.by_cell.entry(b.name.clone()).or_default() += 1;
+                            out.buffer_area_um2 += b.area;
+                        }
+                    }
                     touched.extend(plan.nets.iter().copied());
                     touched.extend(plan.buffers.iter().map(|x| x.module));
                     notes.extend(p.notes);
