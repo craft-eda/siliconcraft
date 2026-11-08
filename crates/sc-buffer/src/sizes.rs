@@ -1,4 +1,4 @@
-//! The sizes of a cell: the cells that can stand for it and are strictly larger.
+//! The sizes of a cell: the cells that can stand for it and are strictly larger or smaller.
 
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
@@ -101,6 +101,20 @@ impl Sizes {
             .into_iter()
             .flatten()
             .filter(move |(x, _)| *x > a)
+            .map(|&(_, c)| c)
+    }
+
+    /// The cells that can stand for `cell` and have a strictly smaller area, the nearest in
+    /// size first: descending (area, ID).
+    pub fn smaller(&self, cell: LibCellId) -> impl Iterator<Item = LibCellId> + '_ {
+        let i = cell.raw() as usize;
+        let a = self.area.get(i).copied().unwrap_or(f64::NAN);
+        let g = self.group_of.get(i).copied().unwrap_or(u32::MAX);
+        self.groups
+            .get(g as usize)
+            .into_iter()
+            .flat_map(|g| g.iter().rev())
+            .filter(move |(x, _)| *x < a)
             .map(|&(_, c)| c)
     }
 }

@@ -1,0 +1,513 @@
+//! The setup candidates of a stage, on a linear stage model with exact expected figures.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use sc_api::diag::Diagnostic;
+use sc_buffer::{BufferCell, Sizes, StageDetail, StageModel, StageSink};
+use sc_core::geom::Point;
+use sc_core::id::{InstId, LibCellId, NetId};
+use sc_db::LibSet;
+use sc_opt::setup::{
+    AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, Kind, Limits, Move, Sink,
+    Stage, best, candidates, rank, score,
+};
+
+use crate::common::{cell, libset};
+
+const AT: Point = Point { x: 0, y: 0 };
+
+/// Delay = `d0 + res * load`, slew = load, no wire. (d0 ps, res ps/fF) per cell name.
+struct Linear {
+    params: Vec<(LibCellId, f64, f64)>,
+    /// A cell with no delay on either edge (no arc).
+    no_arc: Option<LibCellId>,
+}
+
+impl Linear {
+    fn new(libs: &LibSet) -> Linear {
+        let p = |n: &str, d0, res| (cell(libs, n), d0, res);
+        Linear {
+            no_arc: None,
+            params: vec![
+                p("INV1", 10.0, 2.0),
+                p("INV2", 12.0, 1.0),
+                p("BUF1", 5.0, 3.0),
+                p("BUF2", 6.0, 1.0),
+            ],
+        }
+    }
+}
+
+impl StageModel for Linear {
+    fn wire_rc(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+
+    fn stage_detail(
+        &self,
+        c: LibCellId,
+        _at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        let (_, d0, res) = *self.params.iter().find(|p| p.0 == c).unwrap();
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let delay = if self.no_arc == Some(c) {
+            f64::NAN
+        } else {
+            d0 + res * load
+        };
+        Ok(StageDetail::uniform(load, delay, load, sinks.len()))
+    }
+
+    fn driver_stage_detail(
+        &self,
+        c: LibCellId,
+        _out_pin: u16,
+        _driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail(c, at, sinks, 0.0)
+    }
+}
+
+/// The data of the inverters: area, input capacitance, limits.
+struct Lib {
+    data: Vec<(LibCellId, CellData)>,
+}
+
+impl Cells for Lib {
+    fn data(&self, _s: &Stage, c: LibCellId) -> Option<CellData> {
+        self.data.iter().find(|d| d.0 == c).map(|d| d.1)
+    }
+}
+
+fn lib(libs: &LibSet, inv2_limits: Limits) -> Lib {
+    let d = |n: &str, area, cap, limits| {
+        (
+            cell(libs, n),
+            CellData {
+                area_um2: area,
+                in_cap_ff: cap,
+                in_max_trans_ps: f64::INFINITY,
+                out_at: AT,
+                limits,
+            },
+        )
+    };
+    Lib {
+        data: vec![
+            d("INV1", 1.0, 1.0, Limits::NONE),
+            d("INV2", 1.5, 3.0, inv2_limits),
+            d("BUF1", 2.0, 1.0, Limits::NONE),
+            d("BUF2", 3.0, 1.0, Limits::NONE),
+        ],
+    }
+}
+
+fn sink(cap: f64, slack: f64) -> Sink {
+    Sink {
+        at: AT,
+        cap_ff: cap,
+        fanout: 1.0,
+        slack_ps: slack,
+    }
+}
+
+fn stage(libs: &LibSet, drv: &str, sinks: Vec<Sink>) -> Stage {
+    Stage {
+        id: 7,
+        class: Class::Data,
+        inst: InstId::new(5),
+        cell: cell(libs, drv),
+        out_pin: 1,
+        in_pin: 0,
+        driver: 0,
+        at: AT,
+        net: NetId::new(3),
+        in_nets: vec![NetId::new(1), NetId::new(2)],
+        sinks,
+        crit: 0,
+        slack_ps: -10.0,
+        sink_trans_ps: f64::INFINITY,
+        fanin: None,
+        restrict: None,
+    }
+}
+
+/// A fan-in `BUF1` with two load pins: the path pin (capacitance `pin`) and one of 2 fF.
+fn fanin(libs: &LibSet, pin: f64) -> FanIn {
+    FanIn {
+        cell: cell(libs, "BUF1"),
+        out_pin: 1,
+        driver: 0,
+        at: AT,
+        sinks: vec![
+            StageSink {
+                at: AT,
+                cap_ff: pin,
+            },
+            StageSink {
+                at: AT,
+                cap_ff: 2.0,
+            },
+        ],
+        pin: 0,
+        limits: Limits::NONE,
+        sink_trans_ps: f64::INFINITY,
+    }
+}
+
+fn bufcell(libs: &LibSet, name: &str, max_cap: f64) -> BufferCell {
+    BufferCell {
+        cell: cell(libs, name),
+        name: name.to_owned(),
+        area_um2: if name == "BUF1" { 2.0 } else { 3.0 },
+        in_cap_ff: 1.0,
+        in_fanout: 1.0,
+        in_max_trans: f64::INFINITY,
+        out_max_cap: max_cap,
+        out_max_fanout: f64::INFINITY,
+        out_max_trans: f64::INFINITY,
+        in_off: AT,
+        out_off: AT,
+    }
+}
+
+struct Fix {
+    libs: LibSet,
+    model: Linear,
+    sizes: Sizes,
+    lib: Lib,
+    buffers: Vec<BufferCell>,
+}
+
+fn fix(inv2_limits: Limits, buffers: &[&str]) -> Fix {
+    let libs = libset();
+    let buffers = buffers.iter().map(|n| bufcell(&libs, n, 100.0)).collect();
+    Fix {
+        model: Linear::new(&libs),
+        sizes: Sizes::new(&libs, |_| false),
+        lib: lib(&libs, inv2_limits),
+        libs,
+        buffers,
+    }
+}
+
+impl Fix {
+    fn env(&self) -> Env<'_> {
+        Env {
+            model: &self.model,
+            sizes: &self.sizes,
+            cells: &self.lib,
+            buffers: &self.buffers,
+            limit_share: 0.9,
+            split_margin_ps: 5.0,
+            site_um2: 0.25,
+        }
+    }
+}
+
+fn resize(c: &Candidate) -> (LibCellId, Dir) {
+    match c.mv {
+        Move::Resize { to, dir, .. } => (to, dir),
+        Move::Split { .. } => panic!("not a resize"),
+    }
+}
+
+#[test]
+fn upsize_gain_includes_the_fanin_and_the_score_is_gain_per_area() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    s.fanin = Some(fanin(&f.libs, 1.0));
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    let c = &c[0];
+    assert_eq!(resize(c), (cell(&f.libs, "INV2"), Dir::Up));
+    // Load 12 fF: INV1 10 + 2*12 = 34 ps, INV2 12 + 12 = 24 ps, gain 10 ps. Fan-in BUF1: load
+    // 1 + 2 = 3 fF gives 14 ps; the INV2 pin has 3 fF, load 5 fF, 20 ps: loss 6 ps.
+    assert_eq!(c.gain_fs, 4000);
+    // 0.5 um2 over a site of 0.25 um2.
+    assert_eq!(c.area_fp, 2 * AREA_UNIT);
+    assert_eq!(c.score, 4000 * 1024 / 3072);
+    assert_eq!(c.score, score(c.gain_fs, c.area_fp));
+    assert_eq!(c.stage, 7);
+    assert_eq!(c.claims.inst, InstId::new(5));
+    assert_eq!(c.claims.write_nets, [NetId::new(3)]);
+    assert_eq!(c.claims.read_nets, [NetId::new(1), NetId::new(2)]);
+}
+
+#[test]
+fn score_without_added_area_is_the_gain() {
+    assert_eq!(score(5000, 0), 5000);
+    assert_eq!(score(5000, -300), 5000);
+    assert_eq!(score(-5000, 0), -5000);
+    assert_eq!(score(2000, AREA_UNIT), 1000);
+}
+
+#[test]
+fn downsize_wins_through_the_fanin_and_the_no_flip_rule_stops_it() {
+    let f = fix(Limits::NONE, &[]);
+    // One 1 fF sink: INV2 12 + 1 = 13 ps, INV1 10 + 2 = 12 ps (gain 1 ps); the fan-in sees
+    // 3 fF less on the path pin: load 5 -> 3, 20 -> 14 ps (gain 6 ps).
+    let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0)]);
+    s.fanin = Some(fanin(&f.libs, 3.0));
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
+    assert_eq!(c[0].gain_fs, 7000);
+    assert_eq!(c[0].area_fp, -2 * AREA_UNIT);
+    assert_eq!(c[0].score, 7000);
+    let mut d = Dirs::new();
+    d.record(s.inst, Dir::Up);
+    assert_eq!(candidates(&s, &f.env(), &d).unwrap(), []);
+    // The same direction stays allowed, another instance is free.
+    let mut d = Dirs::new();
+    d.record(s.inst, Dir::Down);
+    assert_eq!(candidates(&s, &f.env(), &d).unwrap().len(), 1);
+    let mut d = Dirs::new();
+    d.record(InstId::new(99), Dir::Up);
+    assert_eq!(candidates(&s, &f.env(), &d).unwrap().len(), 1);
+}
+
+#[test]
+fn the_no_flip_rule_blocks_the_upsize_after_a_downsize() {
+    let f = fix(Limits::NONE, &[]);
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    let mut d = Dirs::new();
+    d.record(s.inst, Dir::Down);
+    assert_eq!(candidates(&s, &f.env(), &d).unwrap(), []);
+}
+
+#[test]
+fn a_candidate_stays_within_the_share_of_the_limits() {
+    // INV2 allows 12 fF; the share 0.9 makes it 10.8 fF, the load is 12 fF.
+    let lim = Limits {
+        max_cap_ff: 12.0,
+        ..Limits::NONE
+    };
+    let f = fix(lim, &[]);
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    // 13.5 fF * 0.9 = 12.15 fF holds it.
+    let lim = Limits {
+        max_cap_ff: 13.5,
+        ..Limits::NONE
+    };
+    let f = fix(lim, &[]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_restricted_driver_only_becomes_a_listed_cell() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    s.restrict = Some(vec![cell(&f.libs, "INV1")]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    s.restrict = Some(vec![cell(&f.libs, "INV1"), cell(&f.libs, "INV2")]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+}
+
+#[test]
+fn only_a_data_stage_has_candidates() {
+    let f = fix(Limits::NONE, &["BUF1"]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(10.0, 100.0)]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 2);
+    for class in [Class::Clock, Class::Sequential, Class::Fixed, Class::Port] {
+        s.class = class;
+        assert_eq!(
+            candidates(&s, &f.env(), &Dirs::new()).unwrap(),
+            [],
+            "{class:?}"
+        );
+        assert!(best(&s, &f.env(), &Dirs::new()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn split_moves_the_slack_rich_sinks_behind_a_buffer_and_ranks_below_the_resize() {
+    let f = fix(Limits::NONE, &["BUF1"]);
+    // Critical 4 fF (slack -10), two 10 fF sinks with slack 50 (above -10 + 5), one 10 fF
+    // sink with slack -8 (below the margin: stays).
+    let s = stage(
+        &f.libs,
+        "INV1",
+        vec![
+            sink(4.0, -10.0),
+            sink(10.0, 100.0),
+            sink(10.0, 100.0),
+            sink(10.0, -8.0),
+        ],
+    );
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 2);
+    // Resize: load 34: INV1 78 ps, INV2 46 ps: gain 32 ps, 2 sites: 32000 * 1024 / 3072.
+    assert_eq!(resize(&c[0]), (cell(&f.libs, "INV2"), Dir::Up));
+    assert_eq!(c[0].gain_fs, 32000);
+    assert_eq!(c[0].score, 10666);
+    // Split: kept 4 + 10 + buffer 1 = 15 fF: 40 ps, gain 38 ps; BUF1 2 um2 = 8 sites.
+    match &c[1].mv {
+        Move::Split { buffer, sinks, .. } => {
+            assert_eq!(*buffer, cell(&f.libs, "BUF1"));
+            assert_eq!(sinks, &[1, 2]);
+        }
+        Move::Resize { .. } => panic!("not a split"),
+    }
+    assert_eq!(c[1].gain_fs, 38000);
+    assert_eq!(c[1].area_fp, 8 * AREA_UNIT);
+    assert_eq!(c[1].score, 38000 * 1024 / (9 * 1024));
+    assert_eq!(best(&s, &f.env(), &Dirs::new()).unwrap().unwrap(), c[0]);
+}
+
+#[test]
+fn split_respects_the_limits_of_the_buffer() {
+    let mut f = fix(Limits::NONE, &["BUF1"]);
+    // The buffer would drive 20 fF; it carries 15 fF * 0.9 only.
+    f.buffers[0] = bufcell(&f.libs, "BUF1", 15.0);
+    let s = stage(
+        &f.libs,
+        "INV1",
+        vec![sink(4.0, -10.0), sink(10.0, 100.0), sink(10.0, 100.0)],
+    );
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].mv.kind(), Kind::Resize);
+    // With room the split is there.
+    f.buffers[0] = bufcell(&f.libs, "BUF1", 30.0);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 2);
+    assert_eq!(c[1].mv.kind(), Kind::Split);
+}
+
+#[test]
+fn a_cell_without_a_delay_is_not_proposed() {
+    let mut f = fix(Limits::NONE, &[]);
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    f.model.no_arc = Some(cell(&f.libs, "INV2"));
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn a_slew_above_the_share_of_the_limit_is_refused() {
+    // INV2 on 12 fF has a slew of 12 ps; 13 ps * 0.9 = 11.7 ps.
+    let lim = Limits {
+        max_trans_ps: 13.0,
+        ..Limits::NONE
+    };
+    let f = fix(lim, &[]);
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    // The transition limit of the sinks counts as well.
+    let f = fix(Limits::NONE, &[]);
+    let mut s = s;
+    s.sink_trans_ps = 13.0;
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn a_larger_input_pin_must_not_break_the_fanin_net() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    s.fanin = Some(fanin(&f.libs, 1.0));
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    // The fan-in net would carry 5 fF, a slew of 5 ps; its sinks allow 5 ps * 0.9 only.
+    s.fanin.as_mut().unwrap().sink_trans_ps = 5.0;
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn a_moved_sink_must_survive_the_delay_of_the_buffer() {
+    let f = fix(Limits::NONE, &["BUF1"]);
+    // Above the path slack plus the margin (-10 + 5), but the buffer adds 5 + 3 * 10 = 35 ps.
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(10.0, 0.0)]);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert!(c.iter().all(|c| c.mv.kind() == Kind::Resize));
+    assert_eq!(c.len(), 1);
+}
+
+#[test]
+fn the_buffer_of_a_split_sits_at_the_centroid_of_its_sinks() {
+    let f = fix(Limits::NONE, &["BUF1"]);
+    let mut s = stage(
+        &f.libs,
+        "INV1",
+        vec![sink(4.0, -10.0), sink(10.0, 100.0), sink(10.0, 100.0)],
+    );
+    s.sinks[1].at = Point { x: 10, y: 20 };
+    s.sinks[2].at = Point { x: 30, y: 40 };
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let Move::Split { at, .. } = c.iter().find(|c| c.mv.kind() == Kind::Split).unwrap().mv else {
+        panic!("a split");
+    };
+    assert_eq!(at, Point { x: 20, y: 30 });
+}
+
+#[test]
+fn rank_breaks_the_last_tie_by_instance() {
+    let f = fix(Limits::NONE, &[]);
+    let mk = |i: u32| {
+        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+        s.inst = InstId::new(i);
+        best(&s, &f.env(), &Dirs::new()).unwrap().unwrap()
+    };
+    let (a, b) = (mk(2), mk(9));
+    assert_eq!(a.score, b.score);
+    assert_eq!(rank(&a, &b), std::cmp::Ordering::Less);
+    assert_eq!(rank(&b, &a), std::cmp::Ordering::Greater);
+}
+
+#[test]
+fn equal_scores_break_by_kind_then_cell_then_instance() {
+    // Two buffers with the same area, input capacitance and delay: the same score.
+    let mut f = fix(Limits::NONE, &["BUF2", "BUF1"]);
+    f.buffers[0].area_um2 = 2.0;
+    // Make both buffers drive the same: the stage figures do not depend on the buffer output.
+    let s = stage(&f.libs, "INV2", vec![sink(4.0, -10.0), sink(10.0, 100.0)]);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let cells: Vec<_> = c
+        .iter()
+        .filter_map(|c| match c.mv {
+            Move::Split { buffer, .. } => Some(buffer),
+            Move::Resize { .. } => None,
+        })
+        .collect();
+    assert_eq!(c[0].score, c[1].score);
+    assert_eq!(cells, [cell(&f.libs, "BUF1"), cell(&f.libs, "BUF2")]);
+}
+
+#[test]
+fn candidates_do_not_depend_on_the_visiting_order() {
+    let f = fix(Limits::NONE, &["BUF1", "BUF2"]);
+    let stages: Vec<Stage> = (0..64)
+        .map(|i| {
+            let mut s = stage(
+                &f.libs,
+                if i % 3 == 0 { "INV2" } else { "INV1" },
+                (0..=i % 5)
+                    .map(|k| sink(1.0 + f64::from(k) * 2.0, if k == 0 { -10.0 } else { 40.0 }))
+                    .collect(),
+            );
+            s.id = i;
+            s.inst = InstId::new(i);
+            s.fanin = Some(fanin(&f.libs, 1.0 + f64::from(i % 4)));
+            s
+        })
+        .collect();
+    let run = |threads: usize| -> Vec<Vec<Candidate>> {
+        let env = f.env();
+        let mut out: Vec<Option<Vec<Candidate>>> = vec![None; stages.len()];
+        // The visiting order of `threads` workers that each take every `threads`-th stage.
+        for t in 0..threads {
+            for i in (t..stages.len()).step_by(threads) {
+                out[i] = Some(candidates(&stages[i], &env, &Dirs::new()).unwrap());
+            }
+        }
+        out.into_iter().map(Option::unwrap).collect()
+    };
+    let one = run(1);
+    assert!(one.iter().any(|v| !v.is_empty()));
+    assert_eq!(one, run(8));
+    assert_eq!(one, run(16));
+}

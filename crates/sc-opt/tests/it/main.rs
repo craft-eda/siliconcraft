@@ -7,5 +7,6 @@ mod expose;
 mod punch;
 mod remove;
 mod segment;
+mod setup;
 mod tree;
 mod verify;

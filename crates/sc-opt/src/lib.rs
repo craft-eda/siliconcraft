@@ -11,6 +11,7 @@
 //! - `buffers`: [`usable_buffers`].
 //! - `knobs`: [`OptKnobs`] and [`OptBufferKnobs`].
 //! - `tree`: the input and result of the tree builder of one flat net.
+//! - `setup`: the setup candidates of one path stage (plain data, no timer).
 //! - `run`: [`build_net`], the tree of one flat net, with the clustering, the buffer choice and
 //!   the dynamic program of `sc-buffer`.
 
@@ -24,6 +25,7 @@ pub mod port;
 pub mod remove;
 pub mod run;
 pub mod segment;
+pub mod setup;
 pub mod tree;
 pub mod verify;
 

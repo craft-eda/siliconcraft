@@ -6,7 +6,7 @@
 //! - `cluster`: one level of a tree, the order of the terminals and their cut into clusters.
 //! - `choose`: the buffer of a cluster.
 //! - `vg`: the dynamic program ([`vg::Vg`]) for moderate nets and repeater chains.
-//! - `sizes`: [`Sizes`], the strictly larger cells that can stand for a cell.
+//! - `sizes`: [`Sizes`], the strictly larger and smaller cells that can stand for a cell.
 //! - `buffered`: the buffered-net model, [`buffered::Characterised`] behind
 //!   [`buffered::BufferedModel`].
 

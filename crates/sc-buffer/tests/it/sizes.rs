@@ -50,3 +50,31 @@ fn blocks_without_a_function_do_not_stand_for_each_other() {
     let s = Sizes::new(&libs, none);
     assert!(s.larger(cell(&libs, "BLK1")).next().is_none());
 }
+
+#[test]
+fn smaller_cells_are_strictly_smaller_nearest_first() {
+    let libs = libset();
+    let s = Sizes::new(&libs, none);
+    assert_eq!(names(&libs, s.smaller(cell(&libs, "INV2"))), ["INV1"]);
+    assert_eq!(names(&libs, s.smaller(cell(&libs, "BUF2"))), ["BUF1"]);
+    // The smallest has none, and a cell is never smaller than itself.
+    assert!(s.smaller(cell(&libs, "INV1")).next().is_none());
+    assert!(s.smaller(cell(&libs, "BUF1")).next().is_none());
+    assert!(s.smaller(cell(&libs, "AND2")).next().is_none());
+    assert!(s.smaller(cell(&libs, "BLK1")).next().is_none());
+}
+
+#[test]
+fn an_excluded_name_is_no_smaller_target() {
+    let libs = libset();
+    let s = Sizes::new(&libs, only("BUF1"));
+    assert!(s.smaller(cell(&libs, "BUF2")).next().is_none());
+    // Larger and smaller are mirror images over the same group.
+    let s = Sizes::new(&libs, none);
+    for n in ["INV1", "INV2", "BUF1", "BUF2"] {
+        let c = cell(&libs, n);
+        for l in s.larger(c) {
+            assert!(s.smaller(l).any(|x| x == c), "{n}");
+        }
+    }
+}
