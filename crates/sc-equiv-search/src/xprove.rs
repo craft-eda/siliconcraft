@@ -385,9 +385,10 @@ fn find(parent: &mut [u32], mut i: u32) -> u32 {
 /// Groups the bads `bads` of `aig` by shared cone: the union-find over them, joined when the
 /// traversal of one reaches a gate or a latch an earlier traversal visited. The cone of `first`
 /// joins nothing, and inputs join nothing. Groups come in the order of their first bad.
-/// `O(size of the model)`: every node is expanded once.
+/// The x rail of a value variable is followed like a fan-in, as the cone of a unit does. `O(size
+/// of the model)`: every node is expanded once.
 #[must_use]
-pub fn group(aig: &Aig, first: Lit, bads: &[u32]) -> Vec<Group> {
+pub fn group(aig: &Aig, rails: &RailMap, first: Lit, bads: &[u32]) -> Vec<Group> {
     let n = aig.num_vars() as usize + 1;
     let mut owner = vec![NONE; n];
     let mut cost = vec![0u64; bads.len()];
@@ -419,6 +420,10 @@ pub fn group(aig: &Aig, first: Lit, bads: &[u32]) -> Vec<Group> {
                         stack.push(b.var());
                     }
                     Some(Node::Input(_)) | None => {}
+                }
+                // The x rail of a value is part of the cone, as in `Sub::collect`.
+                if let Some(x) = rails.get(Lit::new(v, false)) {
+                    stack.push(x.var());
                 }
             } else if o != SKIP
                 && o != mark
@@ -650,17 +655,33 @@ fn run_unit(
             out.proved.push(k);
         }
     }
-    // A bounded search on the bads the loop left open.
+    // The cone of the loop is not needed any more: the search builds its own.
+    drop(sub);
+    search_open(aig, rails, first, bads, bmc_slice, p, &mut out);
+    out
+}
+
+/// A bounded search on the bads of `bads` that `out` has not proved, with a trace for each one
+/// it reaches.
+fn search_open(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    bads: &[u32],
+    bmc_slice: u64,
+    p: &StageParams,
+    out: &mut UnitOut,
+) {
     let open: Vec<u32> = bads
         .iter()
         .copied()
         .filter(|k| out.proved.binary_search(k).is_err())
         .collect();
     if open.is_empty() || bmc_slice == 0 || p.depth == 0 {
-        return out;
+        return;
     }
     let Some(bsub) = Sub::seq(aig, rails, first, &open) else {
-        return out;
+        return;
     };
     let budget = SearchBudget {
         conflicts: Some(p.bmc_conflicts),
@@ -680,7 +701,6 @@ fn run_unit(
             });
         }
     }
-    out
 }
 
 /// Decides what it can of the obligation bads `bads` (positions in the bads of `aig`, increasing)
@@ -704,14 +724,12 @@ pub fn prove_obligations(
     // Step 1: the combinational check. A quarter of the pool, in equal slices.
     let comb_pool = p.induct_work / 4;
     let slice = comb_pool / bads.len() as u64;
-    let costs: Vec<u64> = bads
-        .iter()
-        .map(|&k| {
-            aig.bads().get(k as usize).map_or(0, |(_, l)| {
-                Sub::collect(aig, &RailMap::new(), &[*l], false).len() as u64
-            })
+    let identity: Vec<usize> = (0..bads.len()).collect();
+    let costs: Vec<u64> = par_slots(bads.len(), &identity, p.threads, |i| {
+        aig.bads().get(bads[i] as usize).map_or(0, |(_, l)| {
+            Sub::collect(aig, &RailMap::new(), &[*l], false).len() as u64
         })
-        .collect();
+    });
     let mut order: Vec<usize> = (0..bads.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(costs[i]), i));
     let combs = par_slots(bads.len(), &order, p.threads, |i| {
@@ -731,7 +749,7 @@ pub fn prove_obligations(
         return stage;
     }
     // Step 2: units, largest first.
-    let groups = group(aig, first, &open);
+    let groups = group(aig, rails, first, &open);
     stage.stats.units = groups.len() as u64;
     let total: u64 = groups.iter().map(|g| g.cost).sum();
     stage.stats.largest_unit = groups.iter().map(|g| g.cost).max().unwrap_or(0);
