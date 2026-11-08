@@ -717,6 +717,9 @@ command = "synth.map"
                 ("pair_groups", p.groups),
                 ("pairs_3", p.chosen3),
                 ("pairs_2", p.chosen2),
+                ("cells_multi", p.taken),
+                ("cells_multi_pairs", p.taken_pairs),
+                ("group_ties", p.ties),
             ] {
                 ctx.env
                     .events

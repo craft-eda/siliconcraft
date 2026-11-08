@@ -24,7 +24,8 @@ pub use copies::{
     ModIndex, copies_by_origin, copy_nets, copy_nets_by_name, copy_origins, same_structure,
 };
 pub use cover::{
-    Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_passes, cover_timed,
+    Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_groups,
+    cover_groups_counted, cover_passes, cover_timed,
 };
 pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
@@ -85,8 +86,8 @@ pub struct MapOpts {
     /// checks its worst case against it before it edits a module.
     pub node_limit: u32,
     /// Keep the small cuts the ranking drops and find the pairs of nodes that a cell with
-    /// several outputs computes together (`map.multi_output`). The cover does not use them
-    /// yet; with the area objective only.
+    /// several outputs computes together (`map.multi_output`), and let the cover take them.
+    /// With the area objective only.
     pub multi_output: bool,
 }
 
@@ -206,9 +207,9 @@ pub fn map_design_timed(
         let demands = netlist::demands(work_ref, m, map, libs)?;
         let cover = match delay {
             None => {
-                let (cuts, found) = area_cuts(work_ref, m, *opts, lib);
+                let (cover, found) = area_cover(work_ref, m, *opts, lib, &demands)?;
                 stats = found;
-                cover_demands(work_ref, m, &cuts, lib, 2, &demands)?
+                cover
             }
             Some(run) => {
                 let none = ModuleTimes::default();
@@ -288,9 +289,36 @@ pub fn map_design_timed(
     })
 }
 
+/// The area cover of module `m` for `demands`, and with `opts.multi_output` the pairs found, the
+/// groups the cover took and the ties it kept.
+fn area_cover(
+    ir: &BitIr,
+    m: BModuleId,
+    opts: MapOpts,
+    lib: &MatchLib,
+    demands: &[sc_bit::Lit],
+) -> Result<(Cover, multi::PairStats), Diagnostic> {
+    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib);
+    let (cover, ties) = cover_groups_counted(ir, m, &cuts, lib, 2, demands, &groups)?;
+    stats.ties = ties;
+    let multi = |g: &&Gate| lib.multi_cells().iter().any(|c| c.cell == g.cell);
+    stats.taken = cover.gates.iter().filter(multi).count() as u64;
+    stats.taken_pairs = cover
+        .gates
+        .iter()
+        .filter(|g| !g.partners.is_empty())
+        .count() as u64;
+    Ok((cover, stats))
+}
+
 /// The cuts of the area cover of module `m`, and with `opts.multi_output` the pairs found on
 /// them (the small-cut slot of [`enumerate_slot_nodes`] and [`multi::find`]).
-fn area_cuts(ir: &BitIr, m: BModuleId, opts: MapOpts, lib: &MatchLib) -> (Cuts, multi::PairStats) {
+fn area_cuts(
+    ir: &BitIr,
+    m: BModuleId,
+    opts: MapOpts,
+    lib: &MatchLib,
+) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
     if opts.multi_output {
         let cuts = enumerate_slot_nodes(
             ir,
@@ -300,11 +328,11 @@ fn area_cuts(ir: &BitIr, m: BModuleId, opts: MapOpts, lib: &MatchLib) -> (Cuts, 
             opts.priority_cuts,
             lib,
         );
-        let stats = multi::find(ir, &cuts, lib).1;
-        (cuts, stats)
+        let (groups, stats) = multi::find(ir, &cuts, lib);
+        (cuts, stats, groups)
     } else {
         let cuts = enumerate_priced(ir, m, opts.cut_size, opts.priority_cuts, lib);
-        (cuts, multi::PairStats::default())
+        (cuts, multi::PairStats::default(), Vec::new())
     }
 }
 

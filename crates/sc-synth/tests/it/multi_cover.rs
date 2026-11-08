@@ -1,0 +1,331 @@
+//! Groups in the area cover: a cell with several outputs is charged once, written once, decided
+//! at its later root, and dropped when its leaves cost more than it saves.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::assert_is_empty,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "tests; a, b, c are circuit nodes"
+)]
+
+use std::collections::BTreeSet;
+
+use sc_bit::{BModuleId, BitIr, Lit};
+use sc_check::comb_cut;
+use sc_synth::map::multi::{Group, find};
+use sc_synth::map::{enumerate_priced_nodes, enumerate_slot_nodes};
+use sc_synth::{Cover, MapOpts, SeqMap, cover_demands, cover_groups, map_design, write};
+
+use super::common::netlist_sim;
+use super::map::{libs, match_lib, new_db};
+
+fn inputs(n: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let ins = (0..n).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    (ir, m, ins)
+}
+
+fn xor3(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit, c: Lit) -> Lit {
+    let x = ir.xor(m, a, b, None).unwrap();
+    ir.xor(m, x, c, None).unwrap()
+}
+
+/// The majority as `ab | ac | bc`.
+fn maj(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit, c: Lit) -> Lit {
+    let ab = ir.and(m, a, b, None).unwrap();
+    let ac = ir.and(m, a, c, None).unwrap();
+    let bc = ir.and(m, b, c, None).unwrap();
+    let t = ir.and(m, ab.not(), ac.not(), None).unwrap();
+    ir.and(m, t, bc.not(), None).unwrap().not()
+}
+
+/// The cover of `m` with the groups that the pair search chooses (`on`), or without any.
+fn cover_of(ir: &BitIr, m: BModuleId, on: bool) -> (Cover, Vec<Group>) {
+    let nodes = ir.nodes_of(m);
+    let demands: Vec<Lit> = comb_cut(ir, m).outputs.iter().map(|o| o.1).collect();
+    if on {
+        let cuts = enumerate_slot_nodes(ir, m, &nodes, 6, 8, match_lib());
+        let (groups, _) = find(ir, &cuts, match_lib());
+        let c = cover_groups(ir, m, &cuts, match_lib(), 2, &demands, &groups).unwrap();
+        (c, groups)
+    } else {
+        let cuts = enumerate_priced_nodes(ir, m, &nodes, 6, 8, match_lib());
+        let c = cover_demands(ir, m, &cuts, match_lib(), 2, &demands).unwrap();
+        (c, Vec::new())
+    }
+}
+
+fn name(cell: sc_core::id::LibCellId) -> String {
+    libs()
+        .master(cell)
+        .name
+        .trim_start_matches("sky130_fd_sc_hd__")
+        .to_owned()
+}
+
+fn area_of(cell: &str) -> f64 {
+    let id = libs().cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
+    libs().master(id).area_um2.unwrap()
+}
+
+/// The invariants of the crate for any cover: a root appears once in all cells together, the area
+/// is the sum of the cells once each, and the written netlist simulates like the Bit IR.
+fn check(ir: &BitIr, m: BModuleId, c: &Cover) {
+    let mut roots = BTreeSet::new();
+    let mut area = 0.0;
+    for g in &c.gates {
+        for r in g.roots() {
+            assert!(roots.insert(r.raw()), "root {r:?} twice");
+        }
+        area += libs().master(g.cell).area_um2.unwrap();
+    }
+    assert!((area - c.area).abs() < 1e-6, "{area} against {}", c.area);
+    assert!(
+        c.gates
+            .windows(2)
+            .all(|w| w[0].root.raw() < w[1].root.raw())
+    );
+    let mut db = new_db();
+    let mut t = db.begin();
+    write(ir, &[(m, c.clone())], &SeqMap::default(), libs(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    netlist_sim::check(ir, &SeqMap::default(), libs(), &snap.design).unwrap();
+}
+
+#[test]
+fn a_full_adder_is_one_cell_charged_once() {
+    let (mut ir, m, i) = inputs(3);
+    let s = xor3(&mut ir, m, i[0], i[1], i[2]);
+    let c = maj(&mut ir, m, i[0], i[1], i[2]);
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    let (off, _) = cover_of(&ir, m, false);
+    let (on, groups) = cover_of(&ir, m, true);
+    // The sum also pairs with a half adder of its inner XOR and AND; the cover takes the full adder.
+    assert!(groups.iter().any(|g| g.size == 3), "{groups:?}");
+    assert_eq!(on.gates.len(), 1, "{:?}", on.gates);
+    let g = &on.gates[0];
+    assert_eq!(name(g.cell), "fa_1");
+    assert_eq!(g.partners.len(), 1);
+    assert!((on.area - area_of("fa_1")).abs() < 1e-9, "{}", on.area);
+    assert!((on.passes.last().unwrap() - on.area).abs() < 1e-9);
+    assert!(
+        on.passes.windows(2).all(|w| w[1] <= w[0] + 1e-9),
+        "{:?}",
+        on.passes
+    );
+    assert!(on.area < off.area - 1.0, "{} against {}", on.area, off.area);
+    check(&ir, m, &on);
+    check(&ir, m, &off);
+}
+
+#[test]
+fn a_half_adder_beats_a_xor_and_an_and() {
+    let (mut ir, m, i) = inputs(2);
+    let s = ir.xor(m, i[0], i[1], None).unwrap();
+    let c = ir.and(m, i[0], i[1], None).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    let (on, _) = cover_of(&ir, m, true);
+    assert_eq!(on.gates.len(), 1);
+    assert_eq!(name(on.gates[0].cell), "ha_1");
+    assert!((on.area - area_of("ha_1")).abs() < 1e-9);
+    check(&ir, m, &on);
+}
+
+#[test]
+fn a_group_whose_leaves_cost_more_than_it_saves_is_dropped() {
+    // The half adder over the complemented inputs needs two inverters: 12.51 + 7.5 against
+    // xor2 8.76 and nor2 3.75.
+    let (mut ir, m, i) = inputs(2);
+    let s = ir.xor(m, i[0], i[1], None).unwrap();
+    let c = ir.and(m, i[0].not(), i[1].not(), None).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    let nodes = ir.nodes_of(m);
+    let cuts = enumerate_slot_nodes(&ir, m, &nodes, 6, 8, match_lib());
+    let (groups, _) = find(&ir, &cuts, match_lib());
+    assert_eq!(groups.len(), 1, "the pair exists: {groups:?}");
+    let (on, _) = cover_of(&ir, m, true);
+    let (off, _) = cover_of(&ir, m, false);
+    for g in &on.gates {
+        assert!(!name(g.cell).starts_with("ha"), "{:?}", on.gates);
+    }
+    assert!(
+        on.area <= off.area + 1e-9,
+        "{} against {}",
+        on.area,
+        off.area
+    );
+    check(&ir, m, &on);
+}
+
+#[test]
+fn a_group_with_one_output_used_is_priced_with_the_cell_of_the_open_output() {
+    // The carry is computed and nothing reads it. `fa_1` (20.02) costs more than the two
+    // `xor2_1` (2 * 8.76) that make the sum, so the cover drops the group, whichever root is
+    // the later one.
+    for carry_first in [false, true] {
+        let (mut ir, m, i) = inputs(3);
+        let s = if carry_first {
+            let _ = maj(&mut ir, m, i[0], i[1], i[2]);
+            xor3(&mut ir, m, i[0], i[1], i[2])
+        } else {
+            let s = xor3(&mut ir, m, i[0], i[1], i[2]);
+            let _ = maj(&mut ir, m, i[0], i[1], i[2]);
+            s
+        };
+        ir.add_output(m, "s", 0, s).unwrap();
+        let (on, groups) = cover_of(&ir, m, true);
+        let (off, _) = cover_of(&ir, m, false);
+        assert!(!groups.is_empty());
+        assert!(
+            on.gates.iter().all(|g| name(g.cell) != "fa_1"),
+            "{:?}",
+            on.gates
+        );
+        assert!(
+            (on.area - off.area).abs() < 1e-9,
+            "{} {}",
+            on.area,
+            off.area
+        );
+        check(&ir, m, &on);
+    }
+}
+
+#[test]
+fn a_node_is_a_root_of_one_cell() {
+    // One sum and two majorities over the same leaves: one full adder, the other majority a
+    // cell of its own, and no root twice.
+    let (mut ir, m, i) = inputs(3);
+    let s = xor3(&mut ir, m, i[0], i[1], i[2]);
+    let c1 = maj(&mut ir, m, i[0], i[1], i[2]);
+    let c2 = maj(&mut ir, m, i[0], i[1], i[2].not());
+    for (k, l) in [s, c1, c2].into_iter().enumerate() {
+        ir.add_output(m, "o", k as u32, l).unwrap();
+    }
+    let (on, _) = cover_of(&ir, m, true);
+    let fa = on.gates.iter().filter(|g| name(g.cell) == "fa_1").count();
+    assert_eq!(fa, 1, "{:?}", on.gates);
+    check(&ir, m, &on);
+}
+
+#[test]
+fn a_chain_of_adders_is_smaller_with_groups_and_writes_every_cell_once() {
+    // A ripple adder of 6 bits. The greedy exact pass takes the stages whose polarities fit.
+    let (mut ir, m, i) = inputs(13);
+    let mut carry = i[12];
+    for k in 0..6 {
+        let (a, b) = (i[k], i[6 + k]);
+        let s = xor3(&mut ir, m, a, b, carry);
+        carry = maj(&mut ir, m, a, b, carry);
+        ir.add_output(m, "s", k as u32, s).unwrap();
+    }
+    ir.add_output(m, "c", 0, carry).unwrap();
+    let (on, _) = cover_of(&ir, m, true);
+    let (off, _) = cover_of(&ir, m, false);
+    let fa = on.gates.iter().filter(|g| name(g.cell) == "fa_1").count();
+    assert!(fa >= 1, "{:?}", on.gates);
+    assert!(on.area < off.area, "{} against {}", on.area, off.area);
+    check(&ir, m, &on);
+}
+
+/// A library of the cells in `keep` and the inverter.
+fn only(keep: &[&str]) -> sc_synth::MatchLib {
+    let keep: Vec<String> = keep
+        .iter()
+        .map(|k| format!("sky130_fd_sc_hd__{k}"))
+        .collect();
+    let patterns: Vec<String> = (0..libs().cell_count())
+        .map(|i| libs().master(sc_core::id::LibCellId::new(i)).name.clone())
+        .filter(|n| !keep.contains(n))
+        .collect();
+    sc_synth::MatchLib::new(libs(), &sc_synth::DontUse::new(&patterns).unwrap()).unwrap()
+}
+
+#[test]
+fn a_dropped_group_swaps_the_phases_when_only_the_other_phase_has_a_cell() {
+    // `s = a ^ b` is wanted in both phases and its half-adder partner `a & b` is read by dead
+    // nodes only, which makes the group's share of `s` small. The library has `ha_1`,
+    // `xnor2_1` and the inverter. The group gives `s` and an inverter gives `!s` (16.26); the
+    // group is dropped, and then `!s` is the cell `xnor2_1` and `s` its inverter (12.51), a swap
+    // of the phases: `s` has no cell without an inverter on a leaf.
+    let (mut ir, m, i) = inputs(8);
+    let s = ir.xor(m, i[0], i[1], None).unwrap();
+    let p = ir.and(m, i[0], i[1], None).unwrap();
+    for x in &i[2..] {
+        let _dead = ir.and(m, p, *x, None).unwrap();
+    }
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "ns", 0, s.not()).unwrap();
+    let lib = only(&["ha_1", "xnor2_1", "inv_1"]);
+    let nodes = ir.nodes_of(m);
+    let demands: Vec<Lit> = comb_cut(&ir, m).outputs.iter().map(|o| o.1).collect();
+    let cuts = enumerate_slot_nodes(&ir, m, &nodes, 6, 8, &lib);
+    let (groups, _) = find(&ir, &cuts, &lib);
+    assert!(groups.iter().any(|g| g.size == 2), "{groups:?}");
+    let on = cover_groups(&ir, m, &cuts, &lib, 2, &demands, &groups).unwrap();
+    let names: Vec<String> = on.gates.iter().map(|g| name(g.cell)).collect();
+    assert_eq!(names, ["inv_1", "xnor2_1"], "{:?}", on.gates);
+    assert!(
+        (on.area - area_of("xnor2_1") - area_of("inv_1")).abs() < 1e-9,
+        "{}",
+        on.area
+    );
+    check(&ir, m, &on);
+}
+
+fn adders_design() -> BitIr {
+    let mut ir = BitIr::new();
+    for k in 0..6u32 {
+        let m = ir.add_module(&format!("m{k}"));
+        let i: Vec<Lit> = (0..3 * (k + 1))
+            .map(|j| ir.add_input(m, "i", j).unwrap())
+            .collect();
+        for (n, w) in i.chunks(3).enumerate() {
+            let s = xor3(&mut ir, m, w[0], w[1], w[2]);
+            let c = maj(&mut ir, m, w[0], w[1], w[2]);
+            ir.add_output(m, "s", n as u32, s).unwrap();
+            ir.add_output(m, "c", n as u32, c).unwrap();
+        }
+    }
+    ir
+}
+
+#[test]
+fn the_netlist_does_not_depend_on_the_thread_count() {
+    let ir = adders_design();
+    let opts = MapOpts {
+        multi_output: true,
+        ..MapOpts::default()
+    };
+    let run = || {
+        let mut db = new_db();
+        let mut t = db.begin();
+        let out = map_design(&ir, match_lib(), libs(), &opts, &mut t).unwrap();
+        (out.pairs, out.stats.clone())
+    };
+    let first = sc_kernel::determinism_check(run);
+    assert_eq!((first.0.taken, first.0.taken_pairs), (21, 21));
+    assert_eq!(first.1.gates, 21);
+    for threads in [1, 8] {
+        assert_eq!(
+            sc_kernel::pool(threads).unwrap().install(run),
+            first,
+            "{threads}"
+        );
+    }
+}
+
+#[test]
+fn the_knob_off_takes_no_group() {
+    let ir = adders_design();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+    assert_eq!((out.pairs.taken, out.pairs.taken_pairs), (0, 0));
+}

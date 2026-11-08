@@ -44,6 +44,7 @@ use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of, sub};
+use super::multi::Group;
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
 use crate::timing::WireModel;
@@ -228,7 +229,52 @@ pub fn cover_demands(
     exact: u8,
     demands: &[Lit],
 ) -> Result<Cover, Diagnostic> {
-    let mut st = State::new(ir, cuts, lib, demands);
+    cover_groups(ir, m, cuts, lib, exact, demands, &[])
+}
+
+/// As [`cover_demands`], with cells that have several outputs: each [`Group`] is a candidate for
+/// both of its roots, and the cover charges its cell once.
+///
+/// A group has a reference count and a table entry of its own. It is referenced by every used
+/// (node, phase) that it implements; the cell area and the references to its leaves are taken
+/// when the count goes from 0 to 1 and released when it goes from 1 to 0. The area-flow pass
+/// gives each root its share of the group (its estimated uses over the uses of both roots). In an
+/// exact pass the root that comes later in the visit order decides the group: the cover is
+/// priced for the groups as they are (keep), with each used root on its best alternative (drop,
+/// the roots priced together), and with each used root on the group (take), and the cheapest
+/// wins (a change needs more than 1e-9 um2). A group with one output used is a candidate; the
+/// open output stays unconnected. A node is a root of at most one group (the caller's
+/// [`select`](super::multi::select)); a group that breaks this is left out.
+///
+/// # Errors
+/// As [`cover`].
+pub fn cover_groups(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    lib: &MatchLib,
+    exact: u8,
+    demands: &[Lit],
+    groups: &[Group],
+) -> Result<Cover, Diagnostic> {
+    cover_groups_counted(ir, m, cuts, lib, exact, demands, groups).map(|c| c.0)
+}
+
+/// As [`cover_groups`], and the number of groups that the last exact pass found to cost exactly
+/// as much as their alternative (a tie within 1e-9 um2, which keeps the alternative).
+///
+/// # Errors
+/// As [`cover`].
+pub fn cover_groups_counted(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    lib: &MatchLib,
+    exact: u8,
+    demands: &[Lit],
+    groups: &[Group],
+) -> Result<(Cover, u64), Diagnostic> {
+    let mut st = State::new(ir, cuts, lib, demands, groups);
     st.flow(&st.estimate(ir, demands));
     if let Some(d) = demands
         .iter()
@@ -243,13 +289,14 @@ pub fn cover_demands(
         passes.push(st.area());
     }
     let (gates, wires) = st.emit();
-    Ok(Cover {
+    let cover = Cover {
         gates,
         wires,
         area: st.area(),
         passes,
         timing: None,
-    })
+    };
+    Ok((cover, st.ties))
 }
 
 /// The cover of `demands` for delay, then for area under required times: pass D chooses per
@@ -280,7 +327,7 @@ pub fn cover_timed(
     demands: &[Lit],
     timed: &Timed<'_>,
 ) -> Result<Cover, Diagnostic> {
-    let mut st = State::new(ir, cuts, lib, demands);
+    let mut st = State::new(ir, cuts, lib, demands, &[]);
     let est = st.estimate(ir, demands);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&est, &mut t, true);
@@ -418,6 +465,8 @@ enum Imp {
     Inv,
     /// Candidate `i` of the node.
     Cand(u32),
+    /// An output of group `g` of `State::groups`.
+    Group(u32),
 }
 
 /// A cut with the leaves its function does not depend on removed: the positions in the cut of
@@ -472,12 +521,53 @@ struct State<'a> {
     ok: Vec<[bool; 2]>,
     af: Vec<[f64; 2]>,
     refs: Vec<[u32; 2]>,
+    /// The groups (cells with several outputs), and the number of used (node, phase) pairs that
+    /// each implements.
+    groups: Vec<GInfo>,
+    grefs: Vec<u32>,
+    /// The group of each node, `NO_GROUP` for none (a node is a root of at most one group).
+    group_at: Vec<u32>,
+    /// The groups of the last exact pass that cost as much as their alternative.
+    ties: u64,
+}
+
+/// No group.
+const NO_GROUP: u32 = u32::MAX;
+
+/// A root of a group in local terms.
+#[derive(Clone, Copy, Debug)]
+struct GRoot {
+    /// The local index of the node.
+    node: u32,
+    /// The phase of the node that the output carries.
+    phase: u8,
+    /// The position of the output among the output pins of the cell.
+    pos: u8,
+}
+
+/// A group in local terms: the cell, its area, the literals that feed it in cell input order
+/// and its two roots.
+#[derive(Clone, Copy, Debug)]
+struct GInfo {
+    cell: LibCellId,
+    area: f64,
+    len: u8,
+    ins: [Lit; 6],
+    roots: [GRoot; 2],
+    /// The index in `roots` of the root that comes later in the visit order: it decides.
+    late: u8,
 }
 
 const INF: f64 = f64::INFINITY;
 
 impl<'a> State<'a> {
-    fn new(ir: &BitIr, cuts: &'a Cuts, lib: &MatchLib, demands: &[Lit]) -> State<'a> {
+    fn new(
+        ir: &BitIr,
+        cuts: &'a Cuts,
+        lib: &MatchLib,
+        demands: &[Lit],
+        groups: &[Group],
+    ) -> State<'a> {
         let mut ids: Vec<u32> = cuts.known().to_vec();
         ids.extend(demands.iter().map(|d| d.node().raw()));
         ids.sort_unstable();
@@ -499,6 +589,10 @@ impl<'a> State<'a> {
             ok: vec![[false; 2]; n_nodes],
             af: vec![[INF; 2]; n_nodes],
             refs: vec![[0; 2]; n_nodes],
+            groups: Vec::new(),
+            grefs: Vec::new(),
+            group_at: vec![NO_GROUP; n_nodes],
+            ties: 0,
         };
         st.order = topological(ir, cuts)
             .into_iter()
@@ -536,7 +630,70 @@ impl<'a> State<'a> {
         st.cand_at.push(st.cands.len());
         st.cands.shrink_to_fit();
         st.cells = cells;
+        st.add_groups(lib, groups);
         st
+    }
+
+    /// Enters `groups` in the table: those whose roots and leaves the cover knows and whose
+    /// roots are logic nodes that no earlier group has taken.
+    fn add_groups(&mut self, lib: &MatchLib, groups: &[Group]) {
+        if groups.is_empty() {
+            return;
+        }
+        let mut rank = vec![u32::MAX; self.ids.len()];
+        for (i, &n) in self.order.iter().enumerate() {
+            rank[n as usize] = i as u32;
+        }
+        for g in groups {
+            let Some(cell) = lib.multi_cells().iter().find(|c| c.cell == g.cell) else {
+                continue;
+            };
+            let pad = 3 - usize::from(g.size);
+            let mut ins = [Lit::FALSE; 6];
+            let mut known = true;
+            for (i, slot) in ins.iter_mut().enumerate().take(usize::from(g.size)) {
+                let leaf = g.leaves[pad + usize::from(g.perm[i])];
+                known &= self.ids.binary_search(&leaf).is_ok();
+                *slot = Lit::new(NodeId::new(leaf), g.in_neg >> i & 1 == 1);
+            }
+            let mut roots = [GRoot {
+                node: 0,
+                phase: 0,
+                pos: 0,
+            }; 2];
+            for (slot, r) in roots.iter_mut().zip(&g.roots) {
+                let (Ok(n), Some(pos)) = (
+                    self.ids.binary_search(&r.node),
+                    cell.outputs.iter().position(|o| o.pin == r.pin),
+                ) else {
+                    known = false;
+                    break;
+                };
+                known &= self.logic[n] && self.group_at[n] == NO_GROUP;
+                *slot = GRoot {
+                    node: n as u32,
+                    phase: u8::from(r.compl),
+                    pos: pos as u8,
+                };
+            }
+            if !known || roots[0].node == roots[1].node {
+                continue;
+            }
+            let late = u8::from(rank[roots[1].node as usize] > rank[roots[0].node as usize]);
+            let gi = self.groups.len() as u32;
+            for r in &roots {
+                self.group_at[r.node as usize] = gi;
+            }
+            self.groups.push(GInfo {
+                cell: g.cell,
+                area: g.area,
+                len: g.size,
+                ins,
+                roots,
+                late,
+            });
+        }
+        self.grefs = vec![0; self.groups.len()];
     }
 
     /// The number of candidates of node `n`.
@@ -687,8 +844,38 @@ impl<'a> State<'a> {
                     }
                 }
             }
+            if let Some((gi, p, cost)) = self.group_flow(n, est)
+                && cost < direct[p].0
+            {
+                direct[p] = (cost, Imp::Group(gi));
+            }
             self.settle(n, direct);
         }
+    }
+
+    /// The area flow that node `n` would have as a root of its group: the cell area plus the
+    /// flow of its leaves, shared by the roots in proportion to their estimated uses. The group,
+    /// the phase of `n` it carries and the flow; `None` for a node without a group or with a
+    /// leaf that has no implementation yet.
+    fn group_flow(&self, n: usize, est: &[f64]) -> Option<(u32, usize, f64)> {
+        let gi = self.group_at[n];
+        if gi == NO_GROUP {
+            return None;
+        }
+        let g = &self.groups[gi as usize];
+        let mut total = g.area;
+        for l in &g.ins[..usize::from(g.len)] {
+            let x = self.loc(l.node().raw());
+            let ph = usize::from(l.is_compl());
+            if !self.ok[x][ph] {
+                return None;
+            }
+            total += self.af[x][ph] / est[x];
+        }
+        let uses = |r: &GRoot| est[r.node as usize];
+        let sum = uses(&g.roots[0]) + uses(&g.roots[1]);
+        let me = g.roots.iter().find(|r| r.node as usize == n)?;
+        Some((gi, usize::from(me.phase), total * uses(me) / sum))
     }
 
     // ---- reference counting ----
@@ -696,7 +883,7 @@ impl<'a> State<'a> {
     /// The (node, phase) pairs that implementation `imp` of phase `p` of node `n` uses.
     fn children(&self, n: usize, p: usize, imp: Imp) -> Vec<(usize, usize)> {
         match imp {
-            Imp::None | Imp::Source => Vec::new(),
+            Imp::None | Imp::Source | Imp::Group(_) => Vec::new(),
             Imp::Inv => vec![(n, 1 - p)],
             Imp::Cand(i) => {
                 let c = self.cand(n, i as usize);
@@ -731,7 +918,44 @@ impl<'a> State<'a> {
                 }
             }
             total += self.own_of(n, self.imp[n][p]);
+            if let Imp::Group(g) = self.imp[n][p] {
+                total += self.group_ref(g as usize, up, &mut stack);
+            }
             stack.extend(self.children(n, p, self.imp[n][p]));
+        }
+        total
+    }
+
+    /// Adds or removes one use of group `g`. When its count changes between 0 and 1 the cell
+    /// area is returned and the literals that feed the cell go on `stack` to be bumped the same
+    /// way.
+    fn group_ref(&mut self, g: usize, up: bool, stack: &mut Vec<(usize, usize)>) -> f64 {
+        let r = &mut self.grefs[g];
+        if up {
+            *r += 1;
+            if *r != 1 {
+                return 0.0;
+            }
+        } else {
+            *r -= 1;
+            if *r != 0 {
+                return 0.0;
+            }
+        }
+        let info = self.groups[g];
+        for l in &info.ins[..usize::from(info.len)] {
+            stack.push((self.loc(l.node().raw()), usize::from(l.is_compl())));
+        }
+        info.area
+    }
+
+    /// Adds or removes one use of group `g` with all that follows from it: the area that this
+    /// starts or stops using.
+    fn group_apply(&mut self, g: usize, up: bool) -> f64 {
+        let mut stack = Vec::new();
+        let mut total = self.group_ref(g, up, &mut stack);
+        for (c, q) in stack {
+            total += self.bump(c, q, up);
         }
         total
     }
@@ -752,6 +976,11 @@ impl<'a> State<'a> {
                 if self.refs[n][p] > 0 {
                     a += self.own_of(n, self.imp[n][p]);
                 }
+            }
+        }
+        for (g, info) in self.groups.iter().enumerate() {
+            if self.grefs[g] > 0 {
+                a += info.area;
             }
         }
         a
@@ -788,10 +1017,26 @@ impl<'a> State<'a> {
     }
 
     fn exact(&mut self) {
+        self.ties = 0;
         for oi in 0..self.order.len() {
             let n = self.order[oi] as usize;
+            // A group root on its group keeps it until the later root decides.
+            let mut held = None;
+            let mut decide = None;
+            let gi = self.group_at[n];
+            if gi != NO_GROUP {
+                let g = self.groups[gi as usize];
+                let me = usize::from(g.roots[0].node as usize != n);
+                let phase = usize::from(g.roots[me].phase);
+                if matches!(self.imp[n][phase], Imp::Group(_)) {
+                    held = Some(phase);
+                }
+                if me == usize::from(g.late) {
+                    decide = Some(gi as usize);
+                }
+            }
             for p in 0..2 {
-                if self.refs[n][p] == 0 {
+                if self.refs[n][p] == 0 || held == Some(p) {
                     continue;
                 }
                 let cur = self.imp[n][p];
@@ -806,16 +1051,245 @@ impl<'a> State<'a> {
                     }
                 }
                 self.imp[n][p] = best.1;
-                for (cn, cp) in self.children(n, p, best.1) {
-                    self.bump(cn, cp, true);
-                }
+                self.acquire(n, p, best.1);
+            }
+            if let Some(gi) = decide {
+                self.decide(gi);
             }
         }
     }
 
-    /// Stops using the children of `imp` and returns the area that frees, with the cell of `imp`
-    /// itself.
+    /// The group `gi` is decided at its later root: keep it as it is, give each used root its
+    /// best alternative (priced together), or give each used root to the group. The cheapest
+    /// wins; a change needs to save more than 1e-9 um2.
+    ///
+    /// A root is used when its group phase has uses. A root whose other phase has uses (and
+    /// reads nothing of the group yet) takes the group through an inverter when the group is
+    /// taken.
+    fn decide(&mut self, gi: usize) {
+        let g = self.groups[gi];
+        let roots: Vec<(usize, usize)> = g
+            .roots
+            .iter()
+            .map(|r| (r.node as usize, usize::from(r.phase)))
+            .collect();
+        let used: Vec<(usize, usize)> = roots
+            .iter()
+            .copied()
+            .filter(|&(n, p)| self.refs[n][p] > 0)
+            .collect();
+        let latent: Vec<(usize, usize)> = roots
+            .iter()
+            .copied()
+            .filter(|&(n, p)| self.refs[n][p] == 0 && self.refs[n][1 - p] > 0)
+            .collect();
+        if used.is_empty() && latent.is_empty() {
+            return;
+        }
+        let leaves_ok = g.ins[..usize::from(g.len)]
+            .iter()
+            .all(|l| self.ok[self.loc(l.node().raw())][usize::from(l.is_compl())]);
+        let mut log = Vec::new();
+        let drop = self.price_drop(&used, &mut log);
+        self.undo(&mut log, 0);
+        let stale: Vec<(usize, usize, Imp)> = latent
+            .iter()
+            .map(|&(n, p)| (n, p, self.imp[n][p]))
+            .collect();
+        let take = leaves_ok.then(|| {
+            let t = self.take_all(gi, &used, &latent, &mut log);
+            self.undo(&mut log, 0);
+            for &(n, p, old) in &stale {
+                self.imp[n][p] = old;
+            }
+            t
+        });
+        if let (Some(d), Some(t)) = (drop, take)
+            && (d - t).abs() <= 1e-9
+        {
+            self.ties += 1;
+        }
+        let mut best = (0.0, 0);
+        if let Some(d) = drop
+            && d < best.0 - 1e-9
+        {
+            best = (d, 1);
+        }
+        if let Some(t) = take
+            && t < best.0 - 1e-9
+        {
+            best = (t, 2);
+        }
+        match best.1 {
+            1 => {
+                self.price_drop(&used, &mut log);
+            }
+            2 => {
+                self.take_all(gi, &used, &latent, &mut log);
+            }
+            _ => {}
+        }
+    }
+
+    /// Gives every used root of group `gi` to the group, and every latent root (whose group
+    /// phase has no uses) an inverter on its group phase; returns the area added.
+    fn take_all(
+        &mut self,
+        gi: usize,
+        used: &[(usize, usize)],
+        latent: &[(usize, usize)],
+        log: &mut Vec<(usize, usize, Imp)>,
+    ) -> f64 {
+        let group = Imp::Group(gi as u32);
+        let mut sum = 0.0;
+        for &(n, p) in used {
+            if self.imp[n][p] != group {
+                sum += self.set_imp(n, p, group, log);
+            }
+            sum += self.try_inverter(n, 1 - p, log);
+        }
+        for &(n, p) in latent {
+            // The phase has no uses, so its implementation is the group's and nothing is
+            // released; the other phase then reads it through an inverter.
+            self.imp[n][p] = group;
+            sum += self.set_imp(n, 1 - p, Imp::Inv, log);
+        }
+        sum
+    }
+
+    /// Gives phase `q` of node `n`, when it has uses and no inverter, an inverter on the other
+    /// phase if that adds less than 0 area; otherwise changes nothing. Returns the area added.
+    fn try_inverter(&mut self, n: usize, q: usize, log: &mut Vec<(usize, usize, Imp)>) -> f64 {
+        if self.refs[n][q] == 0 || self.imp[n][q] == Imp::Inv || !self.ok[n][1 - q] {
+            return 0.0;
+        }
+        let mark = log.len();
+        let d = self.set_imp(n, q, Imp::Inv, log);
+        if d < -1e-9 {
+            d
+        } else {
+            self.undo(log, mark);
+            0.0
+        }
+    }
+
+    /// Moves every used root in `used` off its group, in order, and returns the area that this
+    /// adds (negative: saves), or `None` when a root has no alternative. Every change is in
+    /// `log`.
+    fn price_drop(
+        &mut self,
+        used: &[(usize, usize)],
+        log: &mut Vec<(usize, usize, Imp)>,
+    ) -> Option<f64> {
+        let mut sum = 0.0;
+        for &(n, p) in used {
+            if self.refs[n][p] == 0 {
+                continue;
+            }
+            let Some(d) = self.drop_root(n, p, log) else {
+                self.undo(log, 0);
+                return None;
+            };
+            sum += d;
+        }
+        Some(sum)
+    }
+
+    /// Gives phase `p` of node `n` its best implementation that is not a group: its own cut, or
+    /// an inverter on the other phase. When the other phase is an inverter on this one, which
+    /// the group made cheap, the two phases may swap: the other phase takes a cell and this one
+    /// the inverter (at most one phase of a node is an inverter). Returns the area added.
+    fn drop_root(&mut self, n: usize, p: usize, log: &mut Vec<(usize, usize, Imp)>) -> Option<f64> {
+        let q = 1 - p;
+        let mark = log.len();
+        let mut best: Option<(f64, bool)> = self.move_off(n, p, false, log).map(|d| (d, false));
+        self.undo(log, mark);
+        if self.imp[n][q] == Imp::Inv && self.refs[n][q] > 0 {
+            let swapped = self.move_off(n, q, true, log).and_then(|d1| {
+                if self.refs[n][p] == 0 {
+                    return Some(d1);
+                }
+                self.move_off(n, p, false, log).map(|d2| d1 + d2)
+            });
+            self.undo(log, mark);
+            if let Some(d) = swapped
+                && best.is_none_or(|b| d < b.0 - 1e-9)
+            {
+                best = Some((d, true));
+            }
+        }
+        let (cost, swap) = best?;
+        if swap {
+            self.move_off(n, q, true, log);
+            if self.refs[n][p] > 0 {
+                self.move_off(n, p, false, log);
+            }
+        } else {
+            self.move_off(n, p, false, log);
+        }
+        Some(cost)
+    }
+
+    /// Gives (`n`, `p`) the implementation of least added area among its cells, wires and, unless
+    /// `no_inv`, the inverter; a group is no option. `None` (nothing changed) when there is none.
+    fn move_off(
+        &mut self,
+        n: usize,
+        p: usize,
+        no_inv: bool,
+        log: &mut Vec<(usize, usize, Imp)>,
+    ) -> Option<f64> {
+        let cur = self.imp[n][p];
+        let freed = self.release(n, p, cur);
+        let mut best: Option<(f64, Imp)> = None;
+        for opt in self.options(n, p) {
+            if no_inv && opt == Imp::Inv {
+                continue;
+            }
+            let a = self.trial(n, p, opt);
+            if best.is_none_or(|b| a < b.0 - 1e-9) {
+                best = Some((a, opt));
+            }
+        }
+        let Some((a, opt)) = best else {
+            self.acquire(n, p, cur);
+            return None;
+        };
+        self.imp[n][p] = opt;
+        self.acquire(n, p, opt);
+        log.push((n, p, cur));
+        Some(a - freed)
+    }
+
+    /// Gives (`n`, `p`) the implementation `new`; returns the area added.
+    fn set_imp(&mut self, n: usize, p: usize, new: Imp, log: &mut Vec<(usize, usize, Imp)>) -> f64 {
+        let cur = self.imp[n][p];
+        let freed = self.release(n, p, cur);
+        self.imp[n][p] = new;
+        let added = self.acquire(n, p, new);
+        log.push((n, p, cur));
+        added - freed
+    }
+
+    /// Undoes the changes of `log` after `mark`, last first: the uses come back exactly.
+    fn undo(&mut self, log: &mut Vec<(usize, usize, Imp)>, mark: usize) {
+        while log.len() > mark {
+            let Some((n, p, old)) = log.pop() else {
+                break;
+            };
+            let cur = self.imp[n][p];
+            self.release(n, p, cur);
+            self.imp[n][p] = old;
+            self.acquire(n, p, old);
+        }
+    }
+
+    /// Stops using what `imp` uses and returns the area that frees, with the cell of `imp`
+    /// itself (for a group: its cell when this was its last use).
     fn release(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
+        if let Imp::Group(g) = imp {
+            return self.group_apply(g as usize, false);
+        }
         let own = self.own_of(n, imp);
         let kids = self.children(n, p, imp);
         own + kids
@@ -824,14 +1298,28 @@ impl<'a> State<'a> {
             .sum::<f64>()
     }
 
-    /// The area that implementing (`n`, `p`) by `imp` would add, leaving the uses as they are.
-    fn trial(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
+    /// Starts using what `imp` uses and returns the area that adds, with the cell of `imp`
+    /// itself.
+    fn acquire(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
+        if let Imp::Group(g) = imp {
+            return self.group_apply(g as usize, true);
+        }
         let kids = self.children(n, p, imp);
         let mut a = self.own_of(n, imp);
-        for &(c, q) in &kids {
+        for (c, q) in kids {
             a += self.bump(c, q, true);
         }
-        for &(c, q) in &kids {
+        a
+    }
+
+    /// The area that implementing (`n`, `p`) by `imp` would add, leaving the uses as they are.
+    fn trial(&mut self, n: usize, p: usize, imp: Imp) -> f64 {
+        let a = self.acquire(n, p, imp);
+        if let Imp::Group(g) = imp {
+            self.group_apply(g as usize, false);
+            return a;
+        }
+        for (c, q) in self.children(n, p, imp) {
             self.bump(c, q, false);
         }
         a
@@ -840,7 +1328,7 @@ impl<'a> State<'a> {
     /// The area of the cell of `imp` for phase `p` of node `n`, not counting what it uses.
     fn own_of(&self, n: usize, imp: Imp) -> f64 {
         match imp {
-            Imp::None | Imp::Source => 0.0,
+            Imp::None | Imp::Source | Imp::Group(_) => 0.0,
             Imp::Inv => self.inv_area,
             Imp::Cand(i) => {
                 let c = self.cands[self.cand_at[n] + i as usize];
@@ -871,6 +1359,8 @@ impl<'a> State<'a> {
     fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>) {
         let mut gates = Vec::new();
         let mut wires = Vec::new();
+        // The used outputs of each group: position and literal.
+        let mut outs: Vec<Vec<(u8, Lit)>> = vec![Vec::new(); self.groups.len()];
         for n in 0..self.refs.len() {
             for p in 0..2 {
                 if self.refs[n][p] == 0 {
@@ -879,6 +1369,12 @@ impl<'a> State<'a> {
                 let root = Lit::new(self.node(n), p == 1);
                 match self.imp[n][p] {
                     Imp::None | Imp::Source => {}
+                    Imp::Group(g) => {
+                        let info = &self.groups[g as usize];
+                        if let Some(r) = info.roots.iter().find(|r| r.node as usize == n) {
+                            outs[g as usize].push((r.pos, root));
+                        }
+                    }
                     Imp::Inv => gates.push(Gate::single(
                         root,
                         self.inv_cell,
@@ -906,6 +1402,23 @@ impl<'a> State<'a> {
                 }
             }
         }
+        for (info, mut o) in self.groups.iter().zip(outs) {
+            if o.is_empty() {
+                continue;
+            }
+            o.sort_by_key(|x| x.0);
+            gates.push(Gate {
+                root: o[0].1,
+                cell: info.cell,
+                inputs: info.ins[..usize::from(info.len)]
+                    .iter()
+                    .map(|l| self.resolve(self.loc(l.node().raw()), usize::from(l.is_compl())))
+                    .collect(),
+                root_out: o[0].0,
+                partners: o[1..].to_vec(),
+            });
+        }
+        gates.sort_by_key(|g| g.root.raw());
         (gates, wires)
     }
 
@@ -1144,7 +1657,7 @@ impl State<'_> {
     /// for one of its arcs.
     fn arrival_of(&self, t: &Clock<'_>, n: usize, p: usize, imp: Imp) -> Option<Fs> {
         match imp {
-            Imp::None => None,
+            Imp::None | Imp::Group(_) => None,
             Imp::Source => (p == 0).then(|| t.src[n]),
             Imp::Inv => {
                 if !self.ok[n][1 - p] {
@@ -1379,7 +1892,7 @@ impl State<'_> {
                     continue;
                 }
                 match self.imp[n][p] {
-                    Imp::None | Imp::Source => {}
+                    Imp::None | Imp::Source | Imp::Group(_) => {}
                     Imp::Inv => {
                         let d = self.inv_delay(t, n).unwrap_or(0);
                         t.req[n][1 - p] = t.req[n][1 - p].min(sub(r, d));

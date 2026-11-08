@@ -234,6 +234,13 @@ pub struct PairStats {
     pub chosen3: u64,
     /// The groups chosen, two leaves.
     pub chosen2: u64,
+    /// The cells with several outputs in the cover (one per cell, whatever outputs it connects).
+    pub taken: u64,
+    /// Of those, the cells with two connected outputs.
+    pub taken_pairs: u64,
+    /// The groups that cost exactly as much as their alternative in the last exact pass (the
+    /// alternative is kept).
+    pub ties: u64,
 }
 
 impl PairStats {
@@ -243,6 +250,9 @@ impl PairStats {
         self.groups += o.groups;
         self.chosen3 += o.chosen3;
         self.chosen2 += o.chosen2;
+        self.taken += o.taken;
+        self.taken_pairs += o.taken_pairs;
+        self.ties += o.ties;
     }
 }
 
@@ -257,6 +267,9 @@ pub fn find(ir: &BitIr, cuts: &Cuts, lib: &MatchLib) -> (Vec<Group>, PairStats) 
         groups: all.len() as u64,
         chosen3: chosen.iter().filter(|g| g.size == 3).count() as u64,
         chosen2: chosen.iter().filter(|g| g.size == 2).count() as u64,
+        taken: 0,
+        taken_pairs: 0,
+        ties: 0,
     };
     (chosen, stats)
 }

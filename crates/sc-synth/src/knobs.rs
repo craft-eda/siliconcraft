@@ -119,7 +119,7 @@ sc_api::knobs! {
         priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
         /// Whether the area map keeps the small cuts that the ranking drops and finds the
         /// nodes that a cell with several outputs (a full or half adder) computes together:
-        /// `off` or `on`. The cover does not use the pairs yet.
+        /// `off` or `on`. The cover takes the groups when they save area.
         multi_output: String = "off", one_of("off", "on"), proposed, experimental, semantic;
         /// What the cover minimises: `area` the cell area; `delay` the arrival under the
         /// timing provider's boundary times of the netlist of an earlier area map, then the
