@@ -1836,6 +1836,11 @@ fn cond() -> Op {
 /// through a `Mux` and each field reads the field below. `reverse` lists the nodes backwards,
 /// which puts every read of `s` behind the join.
 fn join_module(reverse: bool, bits: u32) -> (Module, SigId) {
+    join_module_with(reverse, bits, false)
+}
+
+/// As `join_module`; with `select` the join is a one-item `Select` instead of a `Mux`.
+fn join_module_with(reverse: bool, bits: u32, select: bool) -> (Module, SigId) {
     let mut b = B::new("top");
     let c = b.input("c", 1);
     let u = b.input("u", 1);
@@ -1861,7 +1866,20 @@ fn join_module(reverse: bool, bits: u32) -> (Module, SigId) {
     parts.push(n);
     nodes.push((Op::Concat, parts, low));
     nodes.push((Op::Repl(bits), vec![n], alt));
-    nodes.push((cond(), vec![c, low, alt], s));
+    if select {
+        let label = b.sig(1);
+        nodes.push((Op::Const(Bits4::repeat(Bit4::One, 1)), vec![], label));
+        nodes.push((
+            Op::Select {
+                form: SelectForm::Case,
+                wild: Vec::new(),
+            },
+            vec![c, label, low, alt],
+            s,
+        ));
+    } else {
+        nodes.push((cond(), vec![c, low, alt], s));
+    }
     if reverse {
         nodes.reverse();
     }
@@ -1930,4 +1948,64 @@ fn a_bit_loop_through_a_join_is_eqv0303() {
     let d = err(&model(vec![b.0]));
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code(), &EQV0303);
+}
+
+#[test]
+fn a_struct_joined_through_a_select_is_ordered_by_bit() {
+    for reverse in [false, true] {
+        let (m, s) = join_module_with(reverse, 3, true);
+        let m = model(vec![m]);
+        verify(&m).unwrap();
+        let t = truth(&m, s, 3);
+        for (a, got) in t.iter().enumerate() {
+            let (c, u, n) = (a & 1 == 1, a >> 1 & 1 == 1, a >> 2 & 1 == 1);
+            let b1 = if c { u && n } else { n };
+            let b2 = if c { u && b1 } else { n };
+            assert_eq!(
+                got,
+                &[Some(n), Some(b1), Some(b2)],
+                "reverse {reverse} {a:03b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cycle_through_the_x_rail_of_a_sum_is_still_refused_by_the_encoder() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    // sum = {hs, k} + b, l = sum[0], h = !l, s = {h, l}, hs = s[1]: the value of sum[0] reads
+    // no high bit, but one x bit makes the whole sum x, so sum.x reads hs.x = h.x = sum.x.
+    // `verify` decides on the carry chain of the value and accepts; the encoder must not seed
+    // the x rail with a placeholder.
+    let mut b = B::new("top");
+    let k = b.input("k", 1);
+    let addend = b.input("b", 2);
+    let hs = b.sig(1);
+    let a = b.sig(2);
+    let sum = b.sig(2);
+    let l = b.sig(1);
+    let h = b.sig(1);
+    let s = b.sig(2);
+    b.node(Op::Slice { lo: 1, width: 1 }, &[s], hs);
+    b.node(Op::Concat, &[hs, k], a);
+    b.node(Op::Add, &[a, addend], sum);
+    b.node(Op::Slice { lo: 0, width: 1 }, &[sum], l);
+    b.node(Op::Not, &[l], h);
+    b.node(Op::Concat, &[h, l], s);
+    b.port("s", Dir::Out, s);
+    let m = model(vec![b.0]);
+    verify(&m).unwrap();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+    let mut ab = AigBuilder::new();
+    let d = one_clock(&m, &nets, Encoding::Dual, &rules, &mut ab).unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code().as_str(), "EQV0320");
+    assert!(
+        d[0].message.contains("nodes are in a combinational loop"),
+        "{d:#?}"
+    );
 }

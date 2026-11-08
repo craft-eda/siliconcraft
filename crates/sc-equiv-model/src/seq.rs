@@ -2768,7 +2768,7 @@ mod unroll_tests {
 
     #[test]
     fn a_join_that_reads_another_field_is_copied_and_ordered() {
-        // The slice reads bit 0 (n): no loop of bits. One backward step: two copies.
+        // The slice reads bit 0 (n): no loop of bits. One backward step: the copy of the bit and the one for the checks.
         let mut m = join(0);
         let mut origin: Vec<usize> = (0..m.nodes.len()).collect();
         let stuck = word_stuck(&m, &known());
@@ -2776,13 +2776,13 @@ mod unroll_tests {
         let plan = crate::verify::unroll_plan(&m, &stuck).unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].nodes, [0, 1, 2, 4]);
-        assert_eq!(plan[0].passes, 2);
+        assert_eq!(plan[0].passes, 3);
         unroll_cycles(&mut m, &mut origin, &known()).unwrap();
         assert!(word_stuck(&m, &known()).is_empty());
-        // The zero placeholder of the join (first read, by the slice) and one copy of four nodes, mapped to their nodes.
-        assert_eq!(m.nodes.len(), 5 + 4 + 1);
+        // The zero placeholder of the join (first read, by the slice) and two copies of four nodes, mapped to their nodes.
+        assert_eq!(m.nodes.len(), 5 + 2 * 4 + 1);
         assert_eq!(origin.len(), m.nodes.len());
-        assert_eq!(origin[5..], [4, 0, 1, 2, 4]);
+        assert_eq!(origin[5..], [4, 0, 1, 2, 4, 0, 1, 2, 4]);
     }
 
     #[test]

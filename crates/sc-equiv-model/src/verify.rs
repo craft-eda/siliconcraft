@@ -1053,6 +1053,10 @@ struct Bits<'a> {
     approx: BTreeMap<u32, String>,
     /// The value of a signal that a two-valued constant drives, for the amount of a shift.
     consts: Vec<Option<u64>>,
+    /// Arithmetic reads every operand bit in every result bit (the x rail of the blaster does:
+    /// one x bit makes the whole result x), for the encoder's plan; the loop check keeps the
+    /// carry chain of the value rail.
+    x_rail: bool,
 }
 
 impl<'a> Bits<'a> {
@@ -1098,6 +1102,7 @@ impl<'a> Bits<'a> {
             edges: Vec::new(),
             approx: BTreeMap::new(),
             consts,
+            x_rail: false,
         }
     }
 
@@ -1294,6 +1299,7 @@ impl<'a> Bits<'a> {
             Op::Const(_) | Op::Free | Op::Undriven => {}
             Op::And | Op::Or => self.dominated(&n.op, args, out),
             Op::Not | Op::TwoState | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
+            Op::Add | Op::Sub | Op::Mul | Op::Neg if self.x_rail => self.all_to(args, out),
             Op::Add | Op::Sub | Op::Mul | Op::Neg => self.prefix(args, out),
             Op::Shl | Op::Shr | Op::AShr if args.len() == 2 => self.shift(&n.op, args, out),
             Op::Concat if total == u64::from(w) => {
@@ -1514,6 +1520,9 @@ fn build_bits<'a>(
     Ok(b)
 }
 
+/// The bound of the output bits of all copies that one encoder call makes.
+const UNROLL_BITS: u64 = 1 << 22;
+
 /// A cycle of words of a flat design that holds no cycle of bits, and the number of copies of
 /// its nodes that order it (see [`unroll_plan`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -1532,9 +1541,12 @@ pub(crate) struct Unroll {
 /// current copy of a node before it and the copy before of a node from itself on (the copy
 /// before the first is a placeholder). A bit is right in copy `1 + d`, where `d` is the most
 /// edges from a node to an earlier or the same node on a path of the bit graph to the bit.
-/// So the copies needed are one more than the longest such path in the bit graph of the
-/// component, `Bits::node` being the rules of the loop check (hubs of shifts and sums
-/// included, so the count is an upper bound).
+/// So the copies needed are two more than the longest such path in the bit graph of the
+/// component (one for the bits, one for the checks of the blaster on the copy before the
+/// last). The rules are those of the loop check (hubs of shifts included, so the count is an
+/// upper bound), except that arithmetic reads every operand bit in every result bit: the x
+/// rail of the blaster does, and a cycle through it is a loop here. A cycle that passes a
+/// three-state net is not planned (the placeholder has no drive).
 ///
 /// The bit graph holds the outputs of the nodes of the components only: the cost is one
 /// vector of the signals once and work in the size of the components.
@@ -1543,6 +1555,10 @@ pub(crate) struct Unroll {
 ///
 /// The reason, when the bit graph has a loop (no number of copies orders it) or passes the
 /// bound of nodes or edges.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass: word graph, bit graph, longest path, copies"
+)]
 pub(crate) fn unroll_plan(module: &Module, stuck: &[usize]) -> Result<Vec<Unroll>, String> {
     let local: HashMap<SigId, u32> = stuck
         .iter()
@@ -1570,12 +1586,21 @@ pub(crate) fn unroll_plan(module: &Module, stuck: &[usize]) -> Result<Vec<Unroll
     if regions.is_empty() {
         return Ok(Vec::new());
     }
+    if regions.iter().flatten().any(|i| {
+        matches!(
+            module.nodes[*i].op,
+            Op::Tristate { .. } | Op::Resolve | Op::Undriven
+        )
+    }) {
+        return Err("a three-state net in a cycle".to_owned());
+    }
     let limits = Limits::default();
     let mut scope = vec![false; module.sigs.len()];
     for &i in regions.iter().flatten() {
         scope[module.nodes[i].out.index()] = true;
     }
     let mut b = Bits::new(module, &scope, limits);
+    b.x_rail = true;
     // The edges each node adds, as a range of `b.edges`.
     let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
     for &i in regions.iter().flatten() {
@@ -1658,12 +1683,17 @@ pub(crate) fn unroll_plan(module: &Module, stuck: &[usize]) -> Result<Vec<Unroll
             .map(|v| dist[v as usize])
             .max()
             .unwrap_or(0);
-        let passes = deepest + 1;
-        copies += u64::from(passes) * nodes.len() as u64;
-        if copies > limits.nodes {
+        // One more than the bits need: the original node reads the copy before the last, and
+        // the checks of the blaster (z, labels) look at bits the bit graph has no edge to.
+        let passes = deepest + 2;
+        let bits: u64 = nodes
+            .iter()
+            .map(|i| u64::from(module.sigs[module.nodes[*i].out.index()].width))
+            .sum();
+        copies += u64::from(passes) * bits;
+        if copies > UNROLL_BITS {
             return Err(format!(
-                "the cycles need {copies} node copies, more than the {} allowed",
-                limits.nodes
+                "the cycles need {copies} bits of copies, more than the {UNROLL_BITS} allowed"
             ));
         }
         plan.push(Unroll { nodes, passes });
