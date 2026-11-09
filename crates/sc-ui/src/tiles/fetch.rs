@@ -1,5 +1,5 @@
 //! Tile fetching: a priority queue and a pool of workers over a [`TileSource`]. Workers also
-//! decode, so the UI thread only uploads.
+//! decode, so the UI thread only uploads. A request is for one blob: a group of a tile.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,9 +10,14 @@ use sc_tiles::{Limits, Tile, TileId, decode};
 
 use super::source::TileSource;
 
-/// A decoded tile.
+/// A blob of a tile: its group (`sc_tiles::PLACEMENT` or a technology layer) and its tile.
+pub type Key = (u16, TileId);
+
+/// A decoded blob.
 #[derive(Debug)]
 pub struct Loaded {
+    /// The group.
+    pub group: u16,
     /// Where it is.
     pub id: TileId,
     /// The content.
@@ -21,8 +26,8 @@ pub struct Loaded {
 
 /// A finished request.
 pub struct Done {
-    /// The tile.
-    pub id: TileId,
+    /// The blob.
+    pub key: Key,
     /// `Ok(None)` for an empty tile.
     pub result: Result<Option<Loaded>, String>,
 }
@@ -30,13 +35,13 @@ pub struct Done {
 /// The requests not yet sent and those in flight.
 #[derive(Default)]
 pub struct FetchQueue {
-    items: Vec<(u64, TileId)>,
-    inflight: HashSet<TileId>,
+    items: Vec<(u64, Key)>,
+    inflight: HashSet<Key>,
 }
 
 impl FetchQueue {
     /// Queues `id` unless it is queued or in flight. Lower `prio` goes first.
-    pub fn push(&mut self, prio: u64, id: TileId) -> bool {
+    pub fn push(&mut self, prio: u64, id: Key) -> bool {
         if self.inflight.contains(&id) {
             return false;
         }
@@ -49,22 +54,41 @@ impl FetchQueue {
     }
 
     /// Takes the most urgent request and marks it in flight.
-    pub fn pop(&mut self) -> Option<TileId> {
+    pub fn pop(&mut self) -> Option<Key> {
         let best = (0..self.items.len()).min_by_key(|&i| self.items[i].0)?;
         let (_, id) = self.items.swap_remove(best);
         self.inflight.insert(id);
         Some(id)
     }
 
+    /// Takes the most urgent request and with it the other queued groups of the same tile, all
+    /// marked in flight: one message asks for them. Ascending by group.
+    pub fn pop_batch(&mut self) -> Option<(TileId, Vec<u16>)> {
+        let (group, id) = self.pop()?;
+        let mut groups = vec![group];
+        let mut i = 0;
+        while i < self.items.len() {
+            if self.items[i].1.1 == id {
+                let (_, k) = self.items.swap_remove(i);
+                self.inflight.insert(k);
+                groups.push(k.0);
+            } else {
+                i += 1;
+            }
+        }
+        groups.sort_unstable();
+        Some((id, groups))
+    }
+
     /// Marks a request finished.
-    pub fn finish(&mut self, id: TileId) {
+    pub fn finish(&mut self, id: Key) {
         self.inflight.remove(&id);
     }
 
     /// Drops the requests not yet sent whose tile is not in `visible`.
     pub fn retain_visible(&mut self, visible: &HashSet<TileId>) -> usize {
         let before = self.items.len();
-        self.items.retain(|i| visible.contains(&i.1));
+        self.items.retain(|i| visible.contains(&i.1.1));
         before - self.items.len()
     }
 
@@ -82,7 +106,7 @@ impl FetchQueue {
 
     /// True when `id` is queued or in flight.
     #[must_use]
-    pub fn pending(&self, id: TileId) -> bool {
+    pub fn pending(&self, id: Key) -> bool {
         self.inflight.contains(&id) || self.items.iter().any(|i| i.1 == id)
     }
 }
@@ -141,11 +165,15 @@ impl Fetcher {
         }
     }
 
-    /// Queues a request.
-    pub fn request(&self, prio: u64, id: TileId) -> bool {
-        let added = lock(&self.shared.queue).push(prio, id);
-        if added {
-            self.shared.cv.notify_one();
+    /// Queues several requests at once, so that a worker takes the groups of a tile together.
+    /// Returns how many were new.
+    pub fn request_all(&self, items: &[(u64, Key)]) -> usize {
+        let added = {
+            let mut q = lock(&self.shared.queue);
+            items.iter().filter(|(p, k)| q.push(*p, *k)).count()
+        };
+        if added > 0 {
+            self.shared.cv.notify_all();
         }
         added
     }
@@ -157,7 +185,7 @@ impl Fetcher {
 
     /// True when `id` is queued or in flight.
     #[must_use]
-    pub fn pending(&self, id: TileId) -> bool {
+    pub fn pending(&self, id: Key) -> bool {
         lock(&self.shared.queue).pending(id)
     }
 
@@ -187,30 +215,58 @@ impl Drop for Fetcher {
     }
 }
 
-/// One tile: a stored copy that does not decode is forgotten and asked for again, once.
-fn fetch_one(
+/// Decodes one blob; one that does not decode is forgotten and asked for again, once.
+fn load(
     shared: &Shared,
     source: &dyn TileSource,
     cid: &str,
-    id: TileId,
+    (group, id): Key,
+    first: Option<Vec<u8>>,
 ) -> Result<Option<Loaded>, String> {
     let mut last = String::new();
-    for _ in 0..2 {
-        match source.get(cid, id)? {
-            None => return Ok(None),
-            Some(body) => {
-                shared.wire.fetch_add(body.len() as u64, Ordering::Relaxed);
-                match decode(&body, &Limits::default()) {
-                    Ok(tile) => return Ok(Some(Loaded { id, tile })),
-                    Err(e) => {
-                        last = e.to_string();
-                        source.forget(cid, id);
-                    }
-                }
+    let mut body = first;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            body = source.get(cid, group, id)?;
+        }
+        let Some(bytes) = &body else { return Ok(None) };
+        shared.wire.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        match decode(bytes, &Limits::default()) {
+            Ok(tile) => return Ok(Some(Loaded { group, id, tile })),
+            Err(e) => {
+                last = e.to_string();
+                source.forget(cid, group, id);
             }
         }
     }
     Err(last)
+}
+
+/// The blobs of `groups` of a tile, asked for in one message.
+fn fetch_batch(
+    shared: &Shared,
+    source: &dyn TileSource,
+    cid: &str,
+    id: TileId,
+    groups: &[u16],
+) -> Vec<(Key, Result<Option<Loaded>, String>)> {
+    match source.get_many(cid, id, groups) {
+        Ok(blobs) if blobs.len() == groups.len() => groups
+            .iter()
+            .zip(blobs)
+            .map(|(g, b)| ((*g, id), load(shared, source, cid, (*g, id), b)))
+            .collect(),
+        Ok(_) => groups
+            .iter()
+            .map(|g| {
+                (
+                    (*g, id),
+                    Err("the reply has the wrong number of blobs".to_owned()),
+                )
+            })
+            .collect(),
+        Err(e) => groups.iter().map(|g| ((*g, id), Err(e.clone()))).collect(),
+    }
 }
 
 fn worker(
@@ -221,14 +277,14 @@ fn worker(
     repaint: &(dyn Fn() + Send + Sync),
 ) {
     loop {
-        let id = {
+        let (id, groups) = {
             let mut q = lock(&shared.queue);
             loop {
                 if shared.stop.load(Ordering::Relaxed) {
                     return;
                 }
-                if let Some(id) = q.pop() {
-                    break id;
+                if let Some(batch) = q.pop_batch() {
+                    break batch;
                 }
                 q = shared
                     .cv
@@ -236,10 +292,12 @@ fn worker(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let result = fetch_one(shared, source, cid, id);
-        lock(&shared.queue).finish(id);
-        if tx.send(Done { id, result }).is_err() {
-            return;
+        let results = fetch_batch(shared, source, cid, id, &groups);
+        for (key, result) in results {
+            lock(&shared.queue).finish(key);
+            if tx.send(Done { key, result }).is_err() {
+                return;
+            }
         }
         repaint();
     }

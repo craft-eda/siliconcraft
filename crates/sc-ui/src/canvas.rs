@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use sc_render::{ObjectRole, style_for};
+use std::collections::HashMap;
+
 use sc_tiles::Layer;
 
 use crate::app::Tool;
 use crate::model::Connected;
 use crate::session::Link;
-use crate::tiles::gpu::{TileCallback, styles};
+use crate::tiles::gpu::{TileCallback, placement_styles};
 use crate::tiles::{Camera, Plan, pick};
-
-const SELECTION: Color32 = Color32::from_rgb(240, 106, 82);
 
 fn to_screen(rect: Rect, cam: &Camera, w: [f64; 2]) -> Pos2 {
     Pos2::new(
@@ -121,12 +121,13 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
     // Tiles.
     let now = ctx.input(|i| i.time);
     c.core.poll(now);
+    let shown = shown_groups(&c.tech_on, &c.core.meta().groups);
+    c.core.set_groups(&shown);
     let plan = c.core.plan(&c.cam, view_px, ppp, now);
     let work = c.core.take_gpu_work();
     let st = style_for(&ctx);
     let role = |r: ObjectRole| st.object(r).stroke.color;
-    ui.painter()
-        .rect_filled(rect, 0.0, Color32::from_rgb(18, 18, 22));
+    ui.painter().rect_filled(rect, 0.0, st.background);
     ui.painter().add(egui::Shape::Callback(
         egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -136,14 +137,19 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
                 draws: plan.draws.clone(),
                 scale: (c.cam.scale * ppp) as f32,
                 view: [view_px[0].round() as f32, view_px[1].round() as f32],
-                mask: c.mask,
-                styles: styles(
-                    role(ObjectRole::Row),
-                    role(ObjectRole::Bound),
-                    role(ObjectRole::Cell),
-                    role(ObjectRole::Macro),
-                    role(ObjectRole::Timing),
-                ),
+                center: c.cam.center,
+                origin_px: [
+                    (f64::from(rect.min.x) * ppp).round() as f32,
+                    (f64::from(rect.min.y) * ppp).round() as f32,
+                ],
+                vis: c.visibility(),
+                placement: placement_styles(&st),
+                tech: {
+                    let mut tech = st.technologies.clone();
+                    crate::view_style::with_dense_dots(&mut tech, &c.dense_dots);
+                    tech
+                },
+                unknown: st.unknown,
             },
         ),
     ));
@@ -171,7 +177,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
             painter.rect_stroke(
                 b,
                 0.0,
-                Stroke::new(2.0, Color32::from_rgb(255, 214, 10)),
+                Stroke::new(2.0, role(ObjectRole::Highlight)),
                 egui::StrokeKind::Outside,
             );
         }
@@ -180,11 +186,11 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
         painter.rect_stroke(
             rect_of(rect, &c.cam, r).expand(2.0),
             0.0,
-            Stroke::new(2.0, SELECTION),
+            Stroke::new(2.0, role(ObjectRole::Selection)),
             egui::StrokeKind::Outside,
         );
     }
-    if c.labels && plan.z == world.zmax {
+    if c.labels && labels_active(plan.z, world.zmax, plan.sharp) {
         labels(c, &painter, rect, &plan);
     }
 
@@ -209,78 +215,249 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
 }
 
 /// The largest and the smallest font of an instance label, in points.
-const LABEL_MAX: f32 = 9.0;
+const LABEL_MAX: f32 = 16.0;
 const LABEL_MIN: f32 = 7.0;
+/// The steps in which the font grows from the smallest to the largest.
+const LABEL_STEP: f32 = 0.5;
+/// The fewest characters of a name that an elided label keeps.
+const LABEL_MIN_TAIL: usize = 4;
 /// The width of a monospace character over its font size.
 const LABEL_ASPECT: f32 = 0.6;
+/// The distance of two lines of a label over its font size.
+const LABEL_LINE: f32 = 1.1;
 
-/// What to draw in an instance cell.
-#[derive(Debug, PartialEq)]
-struct LabelFit {
-    text: String,
-    size: f32,
+/// The groups to show: the placement layers and the technology layers that are on and exist.
+fn shown_groups(on: &std::collections::BTreeSet<u16>, present: &[u16]) -> Vec<u16> {
+    let mut v = vec![sc_tiles::PLACEMENT];
+    v.extend(on.iter().copied().filter(|g| present.contains(g)));
+    v
 }
 
-/// The label of an instance in a cell of `cell_w` by `cell_h` points: the last segment of its
-/// path (brackets of a bus or an array stay), at 9 points, smaller down to 7 if it is too wide,
-/// then cut to `…` and the end of the name. `None` when not even that fits. The result is never
-/// wider than the cell.
-fn fit_label(path: &str, cell_w: f32, cell_h: f32) -> Option<LabelFit> {
-    if cell_h < LABEL_MAX {
+/// Labels are drawn only when the view is shown at the finest level and every tile of it is
+/// known: then every cell of the view has its label or none has. A coarser view, or one with
+/// finer tiles cached only where it was visited before, shows none.
+fn labels_active(plan_z: u8, zmax: u8, sharp: bool) -> bool {
+    plan_z == zmax && sharp
+}
+
+/// What to draw in an instance cell.
+#[derive(Clone, Debug, PartialEq)]
+struct LabelFit {
+    /// The lines of the text, joined by `\n`.
+    text: String,
+    size: f32,
+    /// Drawn upwards, reading from the bottom.
+    rotated: bool,
+    /// The size of the drawn box on the screen, in points (after the rotation).
+    w: f32,
+    h: f32,
+}
+
+/// The lines of the trailing segments `segs`, `…/` in front when `cut`, broken after a `/` so that
+/// none is longer than `cols`; `None` when a segment alone is too long or the lines are too many.
+fn wrap(segs: &[&str], cut: bool, cols: usize, lines: usize) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let prefix = if cut { "…/" } else { "" };
+    let mut cur = prefix.to_owned();
+    let mut len = cur.chars().count();
+    for (i, seg) in segs.iter().enumerate() {
+        let piece = if i + 1 < segs.len() {
+            format!("{seg}/")
+        } else {
+            (*seg).to_owned()
+        };
+        let n = piece.chars().count();
+        if len + n > cols {
+            // Nothing before it on the line but the cut mark: it cannot move to the next line.
+            if cur.chars().count() == prefix.chars().count() || n > cols {
+                return None;
+            }
+            out.push(std::mem::take(&mut cur));
+            len = 0;
+        }
+        cur.push_str(&piece);
+        len += n;
+    }
+    out.push(cur);
+    (out.len() <= lines).then_some(out)
+}
+
+/// The text of the most trailing segments of the path that fit in `cols` by `lines`: the whole
+/// path when it fits, else `…/` and the last segments, the leaf whole. `None` when not even the
+/// leaf fits. Returns the number of segments and their lines.
+fn choose(segs: &[&str], cols: usize, lines: usize) -> Option<(usize, Vec<String>)> {
+    (1..=segs.len())
+        .rev()
+        .find_map(|k| wrap(&segs[segs.len() - k..], k < segs.len(), cols, lines).map(|l| (k, l)))
+}
+
+/// The label of a path in a space of `w` by `h` points, at the largest font in which it fits.
+fn layout(path: &str, w: f32, h: f32) -> Option<(Vec<String>, f32)> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.is_empty() {
         return None;
     }
-    let leaf = path
-        .rsplit('/')
-        .next()
-        .filter(|l| !l.is_empty())
-        .unwrap_or(path);
-    let n = leaf.chars().count();
-    if n == 0 {
+    let grid = |size: f32| {
+        (
+            (w / (LABEL_ASPECT * size)).floor().max(0.0) as usize,
+            (h / (LABEL_LINE * size)).floor().max(0.0) as usize,
+        )
+    };
+    let (cols, lines) = grid(LABEL_MIN);
+    if cols < 1 || lines < 1 {
         return None;
     }
-    let width = |chars: usize, size: f32| chars as f32 * LABEL_ASPECT * size;
-    // A little room so that rounding never pushes a glyph over the edge.
-    let room = cell_w - 1.0;
-    if width(n, LABEL_MAX) <= room {
-        return Some(LabelFit {
-            text: leaf.to_owned(),
-            size: LABEL_MAX,
-        });
-    }
-    let size = room / (n as f32 * LABEL_ASPECT);
-    if size >= LABEL_MIN {
-        return Some(LabelFit {
-            text: leaf.to_owned(),
-            size,
-        });
-    }
-    // The end of the name tells the registers of a bank apart, so the start is what goes.
-    let keep = (room / (LABEL_ASPECT * LABEL_MIN)).floor() as usize;
-    if keep < 2 {
-        return None;
-    }
-    let tail: String = leaf.chars().skip(n - (keep - 1)).collect();
-    Some(LabelFit {
-        text: format!("…{tail}"),
-        size: LABEL_MIN,
+    let Some((k, _)) = choose(&segs, cols, lines) else {
+        // The leaf alone is too long: the end of it tells the registers of a bank apart, so the
+        // start is what goes. The ellipsis takes one place; fewer than four characters are noise.
+        let leaf = segs[segs.len() - 1];
+        if cols < 1 + LABEL_MIN_TAIL {
+            return None;
+        }
+        let n = leaf.chars().count();
+        let tail: String = leaf.chars().skip(n - (cols - 1)).collect();
+        return Some((vec![format!("…{tail}")], LABEL_MIN));
+    };
+    let steps = ((LABEL_MAX - LABEL_MIN) / LABEL_STEP).round() as u32;
+    (0..=steps).rev().find_map(|i| {
+        let size = LABEL_MIN + i as f32 * LABEL_STEP;
+        let (cols, lines) = grid(size);
+        if cols < 1 || lines < 1 {
+            return None;
+        }
+        let cut = k < segs.len();
+        wrap(&segs[segs.len() - k..], cut, cols, lines).map(|l| (l, size))
     })
+}
+
+/// The label of an instance in a cell of `cell_w` by `cell_h` points. The font grows with the
+/// cell, from 7 to 16 points. The text is the whole path when it fits, else `…/` and as many
+/// trailing segments as fit, broken after a `/` over as many lines as the cell holds, the leaf
+/// whole; only a leaf wider than the cell is cut to `…` and its end. A tall thin cell shows
+/// the text turned by 90 degrees when that shows more of it. `None` when not even that fits.
+/// The result is never larger than the cell.
+fn fit_label(path: &str, cell_w: f32, cell_h: f32) -> Option<LabelFit> {
+    // A little room so that rounding never pushes a glyph over the edge.
+    let (rw, rh) = (cell_w - 1.0, cell_h - 1.0);
+    let shown = |l: &(Vec<String>, f32)| {
+        l.0.iter()
+            .flat_map(|s| s.chars())
+            .filter(|c| *c != '…')
+            .count()
+    };
+    let flat = layout(path, rw, rh);
+    let turned = layout(path, rh, rw);
+    let (lines, size, rotated) = match (flat, turned) {
+        (Some(f), Some(t)) if shown(&t) > shown(&f) => (t.0, t.1, true),
+        (Some(f), _) => (f.0, f.1, false),
+        (None, Some(t)) => (t.0, t.1, true),
+        (None, None) => return None,
+    };
+    let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let (along, across) = (
+        cols as f32 * LABEL_ASPECT * size,
+        lines.len() as f32 * LABEL_LINE * size,
+    );
+    let (w, h) = if rotated {
+        (across, along)
+    } else {
+        (along, across)
+    };
+    Some(LabelFit {
+        text: lines.join("\n"),
+        size,
+        rotated,
+        w,
+        h,
+    })
+}
+
+/// The most labels drawn: a safety limit, not a budget; what fits on the screen is decided by
+/// the collision check.
+const LABEL_LIMIT: usize = 4000;
+/// The space kept free around a placed label, in points.
+const LABEL_PAD: f32 = 1.5;
+/// The side of a cell of the grid that finds colliding labels, in points.
+const LABEL_GRID: f32 = 32.0;
+
+/// An instance name that fits its cell on the screen.
+#[derive(Clone, Debug, PartialEq)]
+struct Candidate {
+    /// The instance, for a stable order.
+    object: u64,
+    /// The area of the instance in DBU squared: the priority, which a pan or a zoom does not
+    /// change (the screen area would jitter with the rounding of the camera).
+    area: i64,
+    /// The cell of the instance on the screen.
+    cell: Rect,
+    /// What to draw in it.
+    fit: LabelFit,
+}
+
+impl Candidate {
+    /// The box of the text, centred in the cell.
+    fn text_box(&self) -> Rect {
+        Rect::from_center_size(self.cell.center(), egui::vec2(self.fit.w, self.fit.h))
+    }
+}
+
+/// The labels to draw: the candidates in the order of their cell area (largest first), then
+/// their object, each kept if its text box, with a small padding, overlaps none kept before it,
+/// at most `limit` of them. The result does not depend on the order of the input.
+fn place_labels(mut cands: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
+    cands.sort_by(|a, b| {
+        b.area
+            .cmp(&a.area)
+            .then(a.object.cmp(&b.object))
+            .then(a.cell.min.x.total_cmp(&b.cell.min.x))
+            .then(a.cell.min.y.total_cmp(&b.cell.min.y))
+    });
+    let mut grid: HashMap<(i32, i32), Vec<Rect>> = HashMap::new();
+    let mut out = Vec::new();
+    let span = |r: Rect| {
+        let g = |v: f32| (v / LABEL_GRID).floor() as i32;
+        (g(r.min.x), g(r.min.y), g(r.max.x), g(r.max.y))
+    };
+    for c in cands {
+        if out.len() >= limit {
+            break;
+        }
+        let b = c.text_box().expand(LABEL_PAD);
+        let (x0, y0, x1, y1) = span(b);
+        let free = (x0..=x1).all(|x| {
+            (y0..=y1).all(|y| {
+                grid.get(&(x, y))
+                    .is_none_or(|v| v.iter().all(|o| !o.intersects(b)))
+            })
+        });
+        if !free {
+            continue;
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                grid.entry((x, y)).or_default().push(b);
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[allow(
     clippy::many_single_char_names,
-    reason = "c is the connection, n a count"
+    reason = "c is the connection, r the rectangle of an instance"
 )]
 fn labels(c: &mut Connected, painter: &egui::Painter, rect: Rect, plan: &Plan) {
-    let mut n = 0;
     let zmax = c.core.world().zmax;
+    let mut cands = Vec::new();
     for d in &plan.draws {
-        if d.source.z != zmax || d.source != d.area {
+        if d.group != sc_tiles::PLACEMENT || d.source.z != zmax || d.source != d.area {
             continue;
         }
-        let Some(l) = c.core.loaded(d.source) else {
+        let Some(l) = c.core.loaded(d.group, d.source) else {
             continue;
         };
-        let Some(insts) = l.tile.vectors.iter().find(|v| v.0 == Layer::Instances) else {
+        let Some(insts) = l.tile.vectors.iter().find(|v| v.0 == Layer::INSTANCES) else {
             continue;
         };
         for (obj, text) in &l.tile.labels {
@@ -294,20 +471,49 @@ fn labels(c: &mut Connected, painter: &egui::Painter, rect: Rect, plan: &Plan) {
             let Some(fit) = fit_label(text, b.width(), b.height()) else {
                 continue;
             };
-            // The text fits the cell by its size; the clip is a second guard.
-            painter
-                .with_clip_rect(b.intersect(painter.clip_rect()))
-                .text(
-                    b.center(),
-                    Align2::CENTER_CENTER,
-                    fit.text,
-                    FontId::monospace(fit.size),
-                    Color32::WHITE,
-                );
-            n += 1;
-            if n >= 300 {
-                return;
-            }
+            let r = insts.1[i].rect;
+            cands.push(Candidate {
+                object: *obj,
+                area: i64::from(r[2] - r[0]) * i64::from(r[3] - r[1]),
+                cell: b,
+                fit,
+            });
+        }
+    }
+    for cand in place_labels(cands, LABEL_LIMIT) {
+        paint_label(
+            &painter.with_clip_rect(cand.cell.intersect(painter.clip_rect())),
+            &cand,
+        );
+    }
+}
+
+/// Draws a label: its lines centred in the cell, turned when the fit says so.
+fn paint_label(painter: &egui::Painter, cand: &Candidate) {
+    let ink = style_for(painter.ctx())
+        .object(ObjectRole::Text)
+        .stroke
+        .color;
+    let font = FontId::monospace(cand.fit.size);
+    let lines: Vec<&str> = cand.fit.text.split('\n').collect();
+    let pitch = LABEL_LINE * cand.fit.size;
+    let centre = cand.cell.center();
+    for (i, line) in lines.iter().enumerate() {
+        // The centre of the line across the reading direction, from the middle of the box.
+        let off = (i as f32 + 0.5 - lines.len() as f32 / 2.0) * pitch;
+        let galley = painter.layout_no_wrap((*line).to_owned(), font.clone(), ink);
+        if cand.fit.rotated {
+            let at = centre + egui::vec2(off, 0.0) - galley.size() / 2.0;
+            painter.add(
+                egui::epaint::TextShape::new(at, galley, ink)
+                    .with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, Align2::CENTER_CENTER),
+            );
+        } else {
+            painter.galley(
+                centre + egui::vec2(0.0, off) - galley.size() / 2.0,
+                galley,
+                ink,
+            );
         }
     }
 }
@@ -320,15 +526,17 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
     let w = to_world(rect, &c.cam, p);
     let world = c.core.world();
     let tol = 3.0 / (c.cam.scale * ppp);
-    for d in &plan.draws {
+    let vis = c.visibility();
+    // The topmost first: the technology layers are drawn over the placement.
+    for d in plan.draws.iter().rev() {
         let b = d.area.bounds(&world);
         if w[0] < b[0] as f64 || w[0] >= b[2] as f64 || w[1] < b[1] as f64 || w[1] >= b[3] as f64 {
             continue;
         }
-        let Some(l) = c.core.loaded(d.source) else {
+        let Some(l) = c.core.loaded(d.group, d.source) else {
             continue;
         };
-        if let Some(f) = pick(&l.tile, w, tol) {
+        if let Some(f) = pick(&l.tile, w, tol, &|k| vis.shows(d.group, k)) {
             c.select_feature(f.object, f.rect);
             return;
         }
@@ -340,22 +548,24 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
 
 /// Says in the corner what the connection and the content id are doing.
 fn state_banner(painter: &egui::Painter, rect: Rect, c: &Connected, plan: &Plan) {
+    let style = style_for(painter.ctx());
+    let tone = |r: ObjectRole| style.object(r).stroke.color;
     let shared = c.session.shared();
     let mut lines: Vec<(String, Color32)> = Vec::new();
     if let Link::Down(why) = &shared.link {
         lines.push((
             format!("Disconnected: {why}. The tiles in memory stay; reconnecting."),
-            Color32::from_rgb(255, 120, 90),
+            tone(ObjectRole::Alert),
         ));
     }
     if c.core.staging_cid().is_some() {
-        lines.push((
-            "Updating the view...".into(),
-            Color32::from_rgb(255, 214, 10),
-        ));
+        lines.push(("Updating the view...".into(), tone(ObjectRole::Highlight)));
     }
     if !plan.no_hole {
-        lines.push(("Loading tiles...".into(), Color32::from_gray(170)));
+        lines.push((
+            "Loading tiles...".into(),
+            tone(ObjectRole::Text).gamma_multiply(0.7),
+        ));
     }
     let mut y = rect.top() + 8.0;
     for (text, color) in lines {
@@ -364,7 +574,7 @@ fn state_banner(painter: &egui::Painter, rect: Rect, c: &Connected, plan: &Plan)
             Pos2::new(rect.left() + 10.0, y),
             galley.size() + Vec2::new(12.0, 6.0),
         );
-        painter.rect_filled(r, 4.0, Color32::from_black_alpha(170));
+        painter.rect_filled(r, 4.0, style.background.gamma_multiply(0.7));
         painter.galley(r.min + Vec2::new(6.0, 3.0), galley, color);
         y += r.height() + 4.0;
     }
@@ -374,59 +584,293 @@ fn state_banner(painter: &egui::Painter, rect: Rect, c: &Connected, plan: &Plan)
 mod label_tests {
     use super::*;
 
+    const PATH: &str = "u_core/u_fpu/u_cast/held_status_q_reg[1]";
+
+    fn lines(f: &LabelFit) -> Vec<&str> {
+        f.text.split('\n').collect()
+    }
+
     #[test]
-    fn a_long_path_gives_its_last_segment_and_brackets_stay() {
-        let f = fit_label("core/fpu/held_status_q_reg[1]", 400.0, 12.0).unwrap();
-        assert_eq!(f.text, "held_status_q_reg[1]");
-        assert!((f.size - LABEL_MAX).abs() < 1e-6);
-        let f = fit_label("g4558", 100.0, 10.0).unwrap();
-        assert_eq!(f.text, "g4558");
-        // No path separator, or a trailing one: the whole name.
+    fn a_wide_cell_gets_the_full_path() {
+        let f = fit_label(PATH, 700.0, 14.0).unwrap();
+        assert_eq!(f.text, PATH);
+        assert!(!f.rotated);
         assert_eq!(fit_label("plain", 100.0, 10.0).unwrap().text, "plain");
-        assert_eq!(fit_label("a/b/", 100.0, 10.0).unwrap().text, "a/b/");
+        // Empty segments are dropped.
+        assert_eq!(fit_label("a//b/", 100.0, 10.0).unwrap().text, "a/b");
     }
 
     #[test]
-    fn a_leaf_that_is_too_wide_shrinks_down_to_the_minimum() {
-        // 20 characters need 108 points at 9 and 84 at 7.
-        let f = fit_label("x/held_status_q_reg1", 95.0, 12.0).unwrap();
-        assert_eq!(f.text, "held_status_q_reg1");
-        assert!(f.size < LABEL_MAX && f.size >= LABEL_MIN, "{}", f.size);
-        let w = f.text.chars().count() as f32 * LABEL_ASPECT * f.size;
-        assert!(w <= 95.0, "{w}");
+    fn a_medium_cell_gets_the_trailing_segments_after_a_cut_mark() {
+        // The path has 40 characters; 25 columns at 7 points need 105 points.
+        let f = fit_label(PATH, 115.0, 9.0).unwrap();
+        assert_eq!(lines(&f).len(), 1);
+        assert!(f.text.starts_with("…/"), "{}", f.text);
+        assert!(f.text.ends_with("held_status_q_reg[1]"), "{}", f.text);
+        assert!(f.text.len() < PATH.len() + 4 && f.text != PATH);
+        // More room, more segments.
+        let g = fit_label(PATH, 160.0, 9.0).unwrap();
+        assert!(
+            g.text.chars().count() > f.text.chars().count(),
+            "{}",
+            g.text
+        );
     }
 
     #[test]
-    fn a_leaf_still_too_wide_keeps_the_end_after_an_ellipsis() {
+    fn a_tall_cell_wraps_at_slashes_over_several_lines() {
+        let f = fit_label(PATH, 110.0, 80.0).unwrap();
+        let l = lines(&f);
+        assert!(l.len() > 1, "{l:?}");
+        // The whole path, every line but the last ends at a slash, the leaf is on the last.
+        assert_eq!(f.text.replace('\n', ""), PATH);
+        assert!(l[..l.len() - 1].iter().all(|x| x.ends_with('/')), "{l:?}");
+        assert_eq!(*l.last().unwrap(), "held_status_q_reg[1]");
+    }
+
+    #[test]
+    fn a_tall_thin_cell_is_drawn_turned() {
+        let f = fit_label(PATH, 12.0, 400.0).unwrap();
+        assert!(f.rotated);
+        assert_eq!(f.text, PATH);
+        assert!(f.w <= 12.0 && f.h <= 400.0, "{f:?}");
+        // A wide cell is never turned.
+        assert!(!fit_label(PATH, 400.0, 12.0).unwrap().rotated);
+        // Turning is only chosen when it shows more: this leaf fits flat.
+        assert!(!fit_label("x/g12", 40.0, 40.0).unwrap().rotated);
+    }
+
+    #[test]
+    fn the_font_grows_with_the_cell_within_its_range() {
+        let mut last = 0.0;
+        for h in [9.0, 12.0, 20.0, 40.0, 80.0, 200.0] {
+            let f = fit_label("x/g12", 6.0 * h, h).unwrap();
+            assert!(f.size >= LABEL_MIN && f.size <= LABEL_MAX, "{f:?}");
+            assert!(f.size >= last, "{h}: {} < {last}", f.size);
+            last = f.size;
+        }
+        assert!((last - LABEL_MAX).abs() < 1e-6);
+        assert!((fit_label("x/g12", 60.0, 9.0).unwrap().size - LABEL_MIN).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_leaf_too_wide_keeps_its_end_after_an_ellipsis() {
         let f = fit_label("x/held_status_q_reg[12]", 50.0, 12.0).unwrap();
         assert!((f.size - LABEL_MIN).abs() < 1e-6);
         assert!(
-            f.text.starts_with('…') && f.text.ends_with("reg[12]".split_at(3).1),
+            f.text.starts_with('…') && f.text.ends_with("[12]"),
             "{}",
             f.text
         );
-        assert!(f.text.ends_with("[12]"), "{}", f.text);
         assert!(f.text.chars().count() < "held_status_q_reg[12]".chars().count());
+        // Fewer than four characters of the name: nothing.
+        assert_eq!(fit_label("x/held_status_q_reg9", 18.0, 12.0), None);
+        for w in 1..60u8 {
+            if let Some(f) = fit_label("x/held_status_q_reg[12]", f32::from(w), 12.0)
+                && f.text.starts_with('…')
+            {
+                assert!(f.text.chars().count() > LABEL_MIN_TAIL, "{w}: {}", f.text);
+            }
+        }
     }
 
     #[test]
-    fn a_label_is_never_wider_than_its_cell_and_a_tiny_cell_has_none() {
-        for w in [8.0f32, 12.0, 20.0, 33.3, 47.0, 64.0, 90.0, 140.0, 300.0] {
-            for name in [
-                "a",
-                "ab",
-                "u_core/very_long_register_name_q_reg[31]",
-                "é/ünï€ode_nämé",
-            ] {
-                if let Some(f) = fit_label(name, w, 10.0) {
-                    let width = f.text.chars().count() as f32 * LABEL_ASPECT * f.size;
-                    assert!(width <= w, "{name} in {w}: {width} ({f:?})");
-                    assert!(f.size >= LABEL_MIN - 1e-6 && f.size <= LABEL_MAX);
+    fn a_label_is_never_larger_than_its_cell_and_the_fit_is_deterministic() {
+        for w in [
+            8.0f32, 12.0, 20.0, 33.3, 47.0, 64.0, 90.0, 140.0, 300.0, 900.0,
+        ] {
+            for h in [8.0f32, 10.0, 25.0, 60.0, 400.0] {
+                for name in [
+                    "a",
+                    "ab",
+                    PATH,
+                    "u_core/very_long_register_name_q_reg[31]",
+                    "é/ünï€ode_nämé",
+                ] {
+                    let f = fit_label(name, w, h);
+                    assert_eq!(f, fit_label(name, w, h));
+                    if let Some(f) = f {
+                        assert!(f.w <= w && f.h <= h, "{name} in {w}x{h}: {f:?}");
+                        assert!(f.size >= LABEL_MIN && f.size <= LABEL_MAX);
+                    }
                 }
             }
         }
         assert_eq!(fit_label("x/long_name", 8.0, 10.0), None);
-        // A cell shorter than the largest font draws no label.
-        assert_eq!(fit_label("x/g1", 100.0, 8.9), None);
+        // A cell shorter than the smallest line draws no label.
+        assert_eq!(fit_label("x/g1", 100.0, 7.5), None);
+    }
+
+    #[test]
+    fn labels_are_off_unless_the_view_is_at_the_finest_level_and_sharp() {
+        // The view needs level 4 while level 5 tiles of an earlier visit are cached.
+        assert!(!labels_active(4, 5, true));
+        assert!(!labels_active(0, 5, true));
+        // At the finest level but with tiles still to come: none, so no patch of labels.
+        assert!(!labels_active(5, 5, false));
+        assert!(labels_active(5, 5, true));
+    }
+
+    fn cand(object: u64, x: f32, y: f32, w: f32, h: f32, text: &str) -> Candidate {
+        let cell = Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+        Candidate {
+            object,
+            area: (w * h) as i64,
+            cell,
+            fit: fit_label(text, w, h).unwrap(),
+        }
+    }
+
+    #[test]
+    fn the_priority_is_the_area_of_the_instance_not_the_rounded_screen_area() {
+        // Two cells of the same instance size whose screen sizes differ by rounding: the lower
+        // object wins at any camera, and shrinking or growing both by a hair does not change it.
+        for jitter in [0.0, 0.0003, -0.0003] {
+            let a = Candidate {
+                area: 1000,
+                ..cand(9, 0.0, 0.0, 60.0 + jitter, 14.0, "name_a")
+            };
+            let b = Candidate {
+                area: 1000,
+                ..cand(4, 5.0, 2.0, 60.0 - jitter, 14.0, "name_b")
+            };
+            let kept = place_labels(vec![a, b], LABEL_LIMIT);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].object, 4, "jitter {jitter}");
+        }
+        // A larger instance wins over a smaller one even when its screen cell is smaller.
+        let big = Candidate {
+            area: 5000,
+            ..cand(7, 0.0, 0.0, 40.0, 14.0, "big")
+        };
+        let small = Candidate {
+            area: 100,
+            ..cand(1, 5.0, 2.0, 80.0, 14.0, "small_name")
+        };
+        assert_eq!(place_labels(vec![small, big], LABEL_LIMIT)[0].object, 7);
+    }
+
+    /// A grid of equal cells, `n` by `n`, each 30 by 12 points with a 2 point gap.
+    fn grid(n: u32) -> Vec<Candidate> {
+        (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                cand(
+                    u64::from(i) * 1000 + u64::from(j),
+                    i as f32 * 32.0,
+                    j as f32 * 14.0,
+                    30.0,
+                    12.0,
+                    "u_reg_q",
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn labels_are_spread_over_the_whole_view_not_filled_from_the_middle() {
+        // 1600 cells, more than the old budget of 300 labels.
+        let cells = grid(40);
+        let placed = place_labels(cells.clone(), LABEL_LIMIT);
+        assert!(placed.len() > 300, "{}", placed.len());
+        let (w, h) = (40.0 * 32.0, 40.0 * 14.0);
+        let quadrant = |c: &Candidate| {
+            let p = c.cell.center();
+            (p.x > w / 2.0, p.y > h / 2.0)
+        };
+        for q in [(false, false), (true, false), (false, true), (true, true)] {
+            let n = placed.iter().filter(|c| quadrant(c) == q).count();
+            assert!(n > 100, "quadrant {q:?} has {n}");
+        }
+        // The old way, in the order of the tiles nearest the centre, would stop after 300.
+        let mut by_centre = cells;
+        let centre = egui::pos2(w / 2.0, h / 2.0);
+        by_centre.sort_by(|a, b| {
+            a.cell
+                .center()
+                .distance(centre)
+                .total_cmp(&b.cell.center().distance(centre))
+        });
+        let old: Vec<&Candidate> = by_centre.iter().take(300).collect();
+        assert!(
+            old.iter()
+                .all(|c| (c.cell.center().x - centre.x).abs() < w / 2.0)
+        );
+        assert!(placed.len() > old.len());
+    }
+
+    #[test]
+    fn placed_labels_never_overlap() {
+        // Cells that overlap each other, so their texts would.
+        let mut cells = Vec::new();
+        for i in 0..30u32 {
+            for j in 0..20u32 {
+                cells.push(cand(
+                    u64::from(i) * 100 + u64::from(j),
+                    i as f32 * 17.0,
+                    j as f32 * 7.0,
+                    40.0 + (i % 3) as f32 * 9.0,
+                    12.0 + (j % 2) as f32 * 4.0,
+                    "register_name_q",
+                ));
+            }
+        }
+        let placed = place_labels(cells.clone(), LABEL_LIMIT);
+        assert!(placed.len() > 10 && placed.len() < cells.len());
+        for (a, x) in placed.iter().enumerate() {
+            for y in &placed[a + 1..] {
+                assert!(
+                    !x.text_box()
+                        .expand(LABEL_PAD)
+                        .intersects(y.text_box().expand(LABEL_PAD)),
+                    "{} and {} overlap",
+                    x.object,
+                    y.object
+                );
+            }
+            // The text is inside its cell.
+            assert!(
+                x.cell.expand(0.01).contains_rect(x.text_box()),
+                "{}",
+                x.object
+            );
+        }
+        // The bigger cell wins where two compete.
+        let big = cand(7, 0.0, 0.0, 80.0, 20.0, "long_name_q_reg");
+        let small = cand(1, 5.0, 4.0, 40.0, 12.0, "name_q");
+        let kept = place_labels(vec![small, big], LABEL_LIMIT);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].object, 7);
+    }
+
+    #[test]
+    fn the_same_input_in_any_order_gives_the_same_labels() {
+        let cells = grid(25);
+        let base = place_labels(cells.clone(), LABEL_LIMIT);
+        let key = |v: &[Candidate]| -> Vec<(u64, i32, i32)> {
+            let mut k: Vec<_> = v
+                .iter()
+                .map(|c| (c.object, c.cell.min.x as i32, c.cell.min.y as i32))
+                .collect();
+            k.sort_unstable();
+            k
+        };
+        let mut shuffled = cells;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for i in (1..shuffled.len()).rev() {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            shuffled.swap(i, (state >> 33) as usize % (i + 1));
+        }
+        assert_eq!(
+            key(&base),
+            key(&place_labels(shuffled.clone(), LABEL_LIMIT))
+        );
+        // The limit keeps the first ones of the fixed order, whatever the input order.
+        let few = place_labels(shuffled, 50);
+        let few_base = place_labels(grid(25), 50);
+        assert_eq!(few.len(), 50);
+        assert_eq!(key(&few), key(&few_base));
     }
 }

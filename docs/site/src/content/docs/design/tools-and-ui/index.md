@@ -26,4 +26,5 @@ flowchart TD
 8. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
 9. [Tile pyramid](/design/tools-and-ui/view-tiles/): the tile grid, the representation per level and layer, the tile encoding and the archive.
 10. [View server](/design/tools-and-ui/view-server/): `sc serve`, its routes, limits, threading and discovery.
-11. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.
+11. [Layer colours and fill patterns](/design/tools-and-ui/layer-colours/): the token set of the layout canvas, the generated scheme, patterns by routing direction and their colour-vision check.
+12. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.

@@ -306,7 +306,7 @@ fn reconnect_after_server_kill_keeps_tiles() {
         core.poll(0.0);
         core.plan(&cam, view, 1.0, 0.0).sharp.then_some(())
     });
-    assert!(core.loaded(root).is_some());
+    assert!(core.loaded(sc_tiles::PLACEMENT, root).is_some());
 
     // The server dies: the link goes down, the tiles stay and are drawn.
     running.stop();
@@ -321,7 +321,7 @@ fn reconnect_after_server_kill_keeps_tiles() {
         plan.no_hole && !plan.draws.is_empty(),
         "the cached tiles are still drawn"
     );
-    assert!(core.loaded(root).is_some());
+    assert!(core.loaded(sc_tiles::PLACEMENT, root).is_some());
     // Requests go nowhere but do not break anything.
     let id = session.request(Req::Properties {
         cid: cid.clone(),
@@ -477,16 +477,16 @@ fn an_unknown_content_id_is_not_cached_as_an_empty_tile() {
             x: k,
             y: side - 1 - k,
         })
-        .find(|t| matches!(cached.get(&meta.cid, *t), Ok(None)))
+        .find(|t| matches!(cached.get(&meta.cid, sc_tiles::PLACEMENT, *t), Ok(None)))
         .expect("an empty tile at the finest level");
     let stored = cache
         .path()
         .join(&meta.cid)
-        .join(format!("{}_{}_{}", empty.z, empty.x, empty.y));
+        .join(format!("p_{}_{}_{}", empty.z, empty.x, empty.y));
     assert!(stored.is_file() && std::fs::metadata(&stored).unwrap().len() == 0);
     // An id the server does not serve is an error and leaves nothing on disk.
     let other = "0".repeat(64);
-    let e = cached.get(&other, empty).unwrap_err();
+    let e = cached.get(&other, sc_tiles::PLACEMENT, empty).unwrap_err();
     assert!(e.contains("unknown content id"), "{e}");
     assert!(!cache.path().join(&other).exists());
     drop(dir);
@@ -506,6 +506,12 @@ fn a_restarted_server_with_epoch_zero_replaces_the_status_it_replaces() {
         link: Link::Up,
         status: Some(status_of("old", 7, &cid)),
         meta: Some(sc_tiles::route::ClientMeta {
+            groups: vec![sc_tiles::PLACEMENT],
+            tech: Vec::new(),
+            tech_cut: Vec::new(),
+            tech_dir: Vec::new(),
+            tech_routing: Vec::new(),
+            tech_kinds: Vec::new(),
             cid: cid.clone(),
             world: sc_tiles::World {
                 origin: [0, 0],

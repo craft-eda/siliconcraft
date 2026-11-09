@@ -25,10 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use cache::ByteLru;
 #[cfg(test)]
 use fetch::FetchQueue;
-pub use fetch::{Fetcher, Loaded};
+pub use fetch::{Fetcher, Key, Loaded};
 pub use residency::{GpuOp, GpuWork, Residency};
 pub use sc_tiles::route::ClientMeta;
-use sc_tiles::{Feature, Layer, Tile, TileId, World, cover};
+use sc_tiles::{Feature, Kind, Tile, TileId, World, cover};
 pub use source::{CachedSource, DiskCache, HttpSource, TileSource, valid_cid};
 
 /// Default byte cap of decoded and uploaded data.
@@ -102,9 +102,11 @@ pub struct Camera {
     pub scale: f64,
 }
 
-/// One tile draw: the decoded tile `source`, clipped to the screen area of `area`.
+/// One tile draw: the decoded blob `source` of `group`, clipped to the screen area of `area`.
 #[derive(Clone, Copy, Debug)]
 pub struct Draw {
+    /// The group of the blob: `sc_tiles::PLACEMENT` or a technology layer.
+    pub group: u16,
     /// The tile whose data is drawn.
     pub source: TileId,
     /// The needed tile whose screen area clips the draw.
@@ -133,6 +135,17 @@ pub struct Plan {
     /// Physical pixels per DBU.
     #[allow(dead_code, reason = "read by the tests")]
     pub px_per_dbu: f64,
+}
+
+/// The paint order of a group: the placement layers first, then the technology layers from the
+/// bottom.
+#[must_use]
+pub fn group_rank(group: u16) -> u32 {
+    if group == sc_tiles::PLACEMENT {
+        0
+    } else {
+        1 + u32::from(group)
+    }
 }
 
 /// A tile of the offscreen cache accounting: bytes of decoded data plus the same again on the GPU.
@@ -173,10 +186,10 @@ const OUTBOX_MAX: usize = 4096;
 pub struct Pyramid {
     /// The pyramid.
     pub meta: ClientMeta,
-    cache: ByteLru<TileId, Entry>,
+    cache: ByteLru<Key, Entry>,
     /// The fetch pool.
     pub fetcher: Fetcher,
-    failed: HashMap<TileId, f64>,
+    failed: HashMap<Key, f64>,
     /// What the GPU still has to be told, in order: uploads of decoded tiles and the frees of
     /// tiles dropped from the cache.
     pending: Vec<GpuOp>,
@@ -202,7 +215,7 @@ impl Pyramid {
         }
     }
 
-    fn put(&mut self, id: TileId, entry: Entry, upload: bool) {
+    fn put(&mut self, id: Key, entry: Entry, upload: bool) {
         let (entry_bytes, new) = match &entry {
             Entry::Empty => (64, None),
             Entry::Loaded(l) => (loaded_bytes(&l.tile), upload.then(|| Arc::clone(l))),
@@ -220,22 +233,22 @@ impl Pyramid {
         let n = done.len();
         for d in done {
             match d.result {
-                Ok(None) => self.put(d.id, Entry::Empty, false),
+                Ok(None) => self.put(d.key, Entry::Empty, false),
                 Ok(Some(l)) => {
-                    self.failed.remove(&d.id);
-                    self.put(d.id, Entry::Loaded(Arc::new(l)), true);
+                    self.failed.remove(&d.key);
+                    self.put(d.key, Entry::Loaded(Arc::new(l)), true);
                 }
                 Err(e) => {
                     self.errors += 1;
                     self.last_error = Some(e);
-                    self.failed.insert(d.id, now);
+                    self.failed.insert(d.key, now);
                 }
             }
         }
         n
     }
 
-    fn slot(&self, id: TileId) -> Slot {
+    fn slot(&self, id: Key) -> Slot {
         match self.cache.peek(&id) {
             None => Slot::Missing,
             Some(Entry::Empty) => Slot::Empty,
@@ -243,19 +256,30 @@ impl Pyramid {
         }
     }
 
-    fn request(&mut self, prio: u64, id: TileId, now: f64) {
-        if self.failed.get(&id).is_some_and(|t| now - t < RETRY_AFTER) {
-            return;
-        }
-        if self.fetcher.request(prio, id) {
-            self.requested += 1;
-        }
+    /// Whether a blob that failed lately waits before it is asked for again.
+    fn backing_off(&self, id: Key, now: f64) -> bool {
+        self.failed.get(&id).is_some_and(|t| now - t < RETRY_AFTER)
     }
 
     /// Plans a frame: the needed tiles at the level of the scale, what to draw for each, and
     /// the requests to issue. `view_px` is the canvas size in physical pixels.
-    fn plan(&mut self, cam: &Camera, view_px: [f64; 2], ppp: f64, now: f64) -> Plan {
+    fn plan(
+        &mut self,
+        cam: &Camera,
+        view_px: [f64; 2],
+        ppp: f64,
+        now: f64,
+        groups: &[u16],
+    ) -> Plan {
         let world = self.meta.world;
+        // Only the groups this archive has: another archive may lack a shown one, and a request
+        // that names an unknown group is refused as a whole.
+        let groups: Vec<u16> = groups
+            .iter()
+            .copied()
+            .filter(|g| *g == sc_tiles::PLACEMENT || self.meta.groups.contains(g))
+            .collect();
+        let groups = groups.as_slice();
         let pxd = cam.scale * ppp;
         let half = [view_px[0] / 2.0 / pxd, view_px[1] / 2.0 / pxd];
         let view = [
@@ -279,9 +303,15 @@ impl Pyramid {
         self.fetcher.retain_visible(&visible);
 
         let mut draws = Vec::new();
+        // The requests of the frame go to the queue together, so that a worker takes the groups
+        // of a tile in one message.
+        let mut asks: Vec<(u64, Key)> = Vec::new();
         let (mut no_hole, mut sharp) = (true, true);
-        for (rank, t) in tiles.iter().enumerate() {
-            let fb = fallback(*t, &|id| self.slot(id));
+        for (group, (rank, t)) in groups
+            .iter()
+            .flat_map(|g| tiles.iter().enumerate().map(move |x| (*g, x)))
+        {
+            let fb = fallback(*t, &|id| self.slot((group, id)));
             let source = match fb {
                 Fallback::Own => Some(*t),
                 Fallback::Ancestor(a) => Some(a),
@@ -292,12 +322,19 @@ impl Pyramid {
             }
             if fb == Fallback::Hole {
                 no_hole = false;
-                if !self.fetcher.pending(root) && self.slot(root) == Slot::Missing {
-                    self.request(0, root, now);
+                if !self.fetcher.pending((group, root))
+                    && self.slot((group, root)) == Slot::Missing
+                    && !self.backing_off((group, root), now)
+                {
+                    asks.push((0, (group, root)));
                 }
             }
-            if fb != Fallback::Own && fb != Fallback::Nothing && !self.fetcher.pending(*t) {
-                self.request(1 + rank as u64, *t, now);
+            if fb != Fallback::Own
+                && fb != Fallback::Nothing
+                && !self.fetcher.pending((group, *t))
+                && !self.backing_off((group, *t), now)
+            {
+                asks.push((1 + rank as u64, (group, *t)));
             }
             let Some(src) = source else { continue };
             let sb = src.bounds(&world);
@@ -314,6 +351,7 @@ impl Pyramid {
                 continue;
             }
             draws.push(Draw {
+                group,
                 source: src,
                 area: *t,
                 clip,
@@ -323,10 +361,13 @@ impl Pyramid {
                 ],
                 tile_size: (sb[2] - sb[0]) as f32,
             });
-            let _ = self.cache.get(&src);
+            let _ = self.cache.get(&(group, src));
         }
-        // Coarse sources first so a finer tile drawn later never sits under a coarser one.
-        draws.sort_by_key(|d| d.source.z);
+        // The placement group is drawn under the technology layers, which go bottom to top;
+        // within a group the coarse sources come first, so a finer tile drawn later never sits
+        // under a coarser one.
+        draws.sort_by_key(|d| (group_rank(d.group), d.source.z));
+        self.requested += self.fetcher.request_all(&asks) as u64;
         Plan {
             z,
             needed: tiles,
@@ -357,6 +398,8 @@ impl Pyramid {
 pub struct Core {
     active: Pyramid,
     staging: Option<Pyramid>,
+    /// The groups that are shown, in paint order. Only these are fetched and drawn.
+    groups: Vec<u16>,
     source: Arc<dyn TileSource>,
     workers: usize,
     cap: usize,
@@ -386,6 +429,7 @@ impl Core {
             gpu_cid: Arc::from(meta.cid.as_str()),
             active: Pyramid::new(meta, fetcher, cap),
             staging: None,
+            groups: vec![sc_tiles::PLACEMENT],
             source,
             workers,
             cap,
@@ -395,6 +439,23 @@ impl Core {
             gpu_ack: Arc::new(AtomicU64::new(0)),
             switches: 0,
         }
+    }
+
+    /// Chooses the groups that are shown: the placement layers and the technology layers in
+    /// `groups`. A group that is not shown is neither fetched nor drawn; one that is switched on
+    /// is fetched with the usual priority, an ancestor drawn meanwhile.
+    pub fn set_groups(&mut self, groups: &[u16]) {
+        let mut v: Vec<u16> = groups.to_vec();
+        v.sort_by_key(|g| group_rank(*g));
+        v.dedup();
+        self.groups = v;
+    }
+
+    /// The groups that are shown, in paint order.
+    #[cfg(test)]
+    #[must_use]
+    pub fn groups(&self) -> &[u16] {
+        &self.groups
     }
 
     /// The pyramid on screen.
@@ -451,12 +512,12 @@ impl Core {
         let mut staging = Pyramid::new(meta, fetcher, self.cap);
         if let (true, Some(changed)) = (same_grid, changed) {
             let changed: HashSet<TileId> = changed.iter().copied().collect();
-            let keep: Vec<(TileId, Entry)> = self
+            let keep: Vec<(Key, Entry)> = self
                 .active
                 .cache
                 .keys()
-                .filter(|id| !changed.contains(id))
-                .filter_map(|id| self.active.cache.peek(id).map(|e| (*id, e.clone())))
+                .filter(|key| !changed.contains(&key.1))
+                .filter_map(|key| self.active.cache.peek(key).map(|e| (*key, e.clone())))
                 .collect();
             for (id, entry) in keep {
                 staging.put(id, entry, false);
@@ -474,18 +535,24 @@ impl Core {
     /// Puts a decoded tile or an empty marker straight into the cache on screen (tests).
     #[cfg(test)]
     pub fn insert(&mut self, id: TileId, tile: Option<Tile>) {
+        self.insert_in(sc_tiles::PLACEMENT, id, tile);
+    }
+
+    /// [`Core::insert`] for a group.
+    #[cfg(test)]
+    pub fn insert_in(&mut self, group: u16, id: TileId, tile: Option<Tile>) {
         match tile {
-            None => self.active.put(id, Entry::Empty, false),
+            None => self.active.put((group, id), Entry::Empty, false),
             Some(tile) => {
-                let l = Arc::new(Loaded { id, tile });
-                self.active.put(id, Entry::Loaded(l), true);
+                let l = Arc::new(Loaded { group, id, tile });
+                self.active.put((group, id), Entry::Loaded(l), true);
             }
         }
     }
 
-    /// The decoded tile on screen, marking it used.
-    pub fn loaded(&mut self, id: TileId) -> Option<Arc<Loaded>> {
-        match self.active.cache.get(&id) {
+    /// The decoded blob of a group on screen, marking it used.
+    pub fn loaded(&mut self, group: u16, id: TileId) -> Option<Arc<Loaded>> {
+        match self.active.cache.get(&(group, id)) {
             Some(Entry::Loaded(l)) => Some(Arc::clone(l)),
             _ => None,
         }
@@ -496,7 +563,7 @@ impl Core {
     /// when it covers the whole view (every needed tile known).
     pub fn plan(&mut self, cam: &Camera, view_px: [f64; 2], ppp: f64, now: f64) -> Plan {
         if let Some(staging) = &mut self.staging {
-            let sp = staging.plan(cam, view_px, ppp, now);
+            let sp = staging.plan(cam, view_px, ppp, now, &self.groups);
             if sp.sharp
                 && let Some(new) = self.staging.take()
             {
@@ -511,7 +578,7 @@ impl Core {
                 self.switches += 1;
             }
         }
-        self.active.plan(cam, view_px, ppp, now)
+        self.active.plan(cam, view_px, ppp, now, &self.groups)
     }
 
     /// What the GPU has to do now: every operation it has not acknowledged, in order. Call it
@@ -556,24 +623,68 @@ pub fn describe(object: u64) -> (&'static str, u32) {
         3 => "Pin",
         4 => "IoPin",
         5 => "Blockage",
+        6 | 7 => "Wire",
+        8 | 9 => "Via",
+        10 => "Obstruction",
         _ => "Object",
     };
     (kind, (object & 0xffff_ffff) as u32)
 }
 
-/// The feature under `p` (DBU), preferring pins, then I/O pins, instances, blockages, rows. A
-/// tolerance widens every rectangle so tiny pins can be hit.
+/// The net of a wire or a via (the row of its object id); `None` for any other object.
 #[must_use]
-pub fn pick(tile: &Tile, p: [f64; 2], tol: f64) -> Option<Feature> {
-    for layer in [
-        Layer::Pins,
-        Layer::IoPins,
-        Layer::Instances,
-        Layer::Blockages,
-        Layer::Rows,
+pub fn net_of(object: u64) -> Option<u32> {
+    matches!(describe(object).0, "Wire" | "Via").then(|| describe(object).1)
+}
+
+/// The slot of a kind in the draw order ([`gpu::ORDER`]); labels have none.
+#[must_use]
+pub fn slot_of(kind: Kind) -> Option<usize> {
+    gpu::ORDER.iter().position(|k| *k == kind)
+}
+
+/// What is switched on: the drawn kinds, the technology layers (groups of tiles) and, per
+/// technology layer, the kinds that are switched off. It decides what is drawn and what is picked;
+/// only the layers decide what is fetched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visibility {
+    /// The drawn kinds, by [`gpu::ORDER`] slot.
+    pub mask: [bool; gpu::SLOTS],
+    /// The technology layers that are on.
+    pub tech_on: std::collections::BTreeSet<u16>,
+    /// The kinds that are off on a technology layer.
+    pub tech_off: std::collections::BTreeSet<(u16, Kind)>,
+}
+
+impl Visibility {
+    /// True when `kind` of the blob `group` is drawn and can be picked.
+    #[must_use]
+    pub fn shows(&self, group: u16, kind: Kind) -> bool {
+        slot_of(kind).is_some_and(|s| self.mask[s])
+            && (group == sc_tiles::PLACEMENT
+                || (self.tech_on.contains(&group) && !self.tech_off.contains(&(group, kind))))
+    }
+}
+
+/// The feature under `p` (DBU), preferring pins, then I/O pins, vias, wires, instances, blockages,
+/// rows, among the kinds `shows` accepts. A tolerance widens every rectangle so tiny pins can be
+/// hit. Obstructions have no object and are not picked.
+#[must_use]
+pub fn pick(tile: &Tile, p: [f64; 2], tol: f64, shows: &dyn Fn(Kind) -> bool) -> Option<Feature> {
+    for kind in [
+        Kind::Pins,
+        Kind::IoPins,
+        Kind::Vias,
+        Kind::Wires,
+        Kind::Instances,
+        Kind::Blockages,
+        Kind::Rows,
     ] {
+        if !shows(kind) {
+            continue;
+        }
         for (l, feats) in &tile.vectors {
-            if *l != layer {
+            if l.kind != kind {
                 continue;
             }
             // Later features are drawn on top.

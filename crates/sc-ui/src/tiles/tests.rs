@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use sc_tiles::{Feature, Layer, Tile, TileId, World};
+use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
 
 use super::*;
 
@@ -43,10 +43,20 @@ fn hex(n: u8) -> String {
 }
 
 fn meta(cid: &str) -> ClientMeta {
+    meta_with(cid, vec![2, 3, sc_tiles::PLACEMENT])
+}
+
+fn meta_with(cid: &str, groups: Vec<u16>) -> ClientMeta {
     ClientMeta {
         cid: cid.into(),
         world: world(),
         die: None,
+        groups,
+        tech: Vec::new(),
+        tech_cut: Vec::new(),
+        tech_dir: Vec::new(),
+        tech_routing: Vec::new(),
+        tech_kinds: Vec::new(),
     }
 }
 
@@ -54,34 +64,70 @@ fn meta(cid: &str) -> ClientMeta {
 /// makes it fail like a server that is gone, and tiles that wait until they are released.
 #[derive(Default)]
 struct Script {
-    tiles: Mutex<HashMap<(String, TileId), Vec<u8>>>,
-    held: Mutex<HashSet<(String, TileId)>>,
+    tiles: Mutex<HashMap<(String, u16, TileId), Vec<u8>>>,
+    held: Mutex<HashSet<(String, u16, TileId)>>,
+    /// Every request, in order: group and tile.
+    requests: Mutex<Vec<(u16, TileId)>>,
     calls: AtomicUsize,
     down: AtomicBool,
+    /// Every message that asked for several groups of a tile at once: the tile and its groups.
+    batches: Mutex<Vec<(TileId, Vec<u16>)>>,
 }
+
+const P: u16 = sc_tiles::PLACEMENT;
 
 impl Script {
     fn put(&self, cid: &str, tile: &Tile) {
+        self.put_in(cid, P, tile);
+    }
+
+    fn put_in(&self, cid: &str, group: u16, tile: &Tile) {
         self.tiles
             .lock()
             .unwrap()
-            .insert((cid.into(), tile.id), sc_tiles::encode(tile));
+            .insert((cid.into(), group, tile.id), sc_tiles::encode(tile));
     }
 
     fn hold(&self, cid: &str, t: TileId) {
-        self.held.lock().unwrap().insert((cid.into(), t));
+        self.held.lock().unwrap().insert((cid.into(), P, t));
     }
 
     fn release(&self, cid: &str, t: TileId) {
-        self.held.lock().unwrap().remove(&(cid.into(), t));
+        self.held.lock().unwrap().remove(&(cid.into(), P, t));
+    }
+
+    /// The messages so far: a tile and the groups asked for in it.
+    fn batches(&self) -> Vec<(TileId, Vec<u16>)> {
+        self.batches.lock().unwrap().clone()
+    }
+
+    /// The blobs asked for so far.
+    fn asked(&self) -> Vec<(u16, TileId)> {
+        self.requests.lock().unwrap().clone()
     }
 }
 
 impl TileSource for Script {
-    fn get(&self, cid: &str, t: TileId) -> Result<Option<Vec<u8>>, String> {
+    fn get_many(
+        &self,
+        cid: &str,
+        id: TileId,
+        groups: &[u16],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        self.batches.lock().unwrap().push((id, groups.to_vec()));
+        groups.iter().map(|g| self.get(cid, *g, id)).collect()
+    }
+
+    fn get(&self, cid: &str, group: u16, t: TileId) -> Result<Option<Vec<u8>>, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.requests.lock().unwrap().push((group, t));
         for _ in 0..1000 {
-            if !self.held.lock().unwrap().contains(&(cid.to_owned(), t)) {
+            if !self
+                .held
+                .lock()
+                .unwrap()
+                .contains(&(cid.to_owned(), group, t))
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -93,7 +139,7 @@ impl TileSource for Script {
             .tiles
             .lock()
             .unwrap()
-            .get(&(cid.to_owned(), t))
+            .get(&(cid.to_owned(), group, t))
             .cloned())
     }
 }
@@ -190,23 +236,26 @@ fn fallback_picks_nearest_cached_ancestor() {
 fn fetch_queue_drops_unsent_offscreen() {
     let mut q = FetchQueue::default();
     for (p, t) in [(5, id(4, 0, 0)), (1, id(4, 1, 0)), (3, id(4, 2, 0))] {
-        assert!(q.push(p, t));
+        assert!(q.push(p, (P, t)));
     }
     // a duplicate does not queue again but keeps the better priority
-    assert!(!q.push(0, id(4, 2, 0)));
-    assert_eq!(q.pop(), Some(id(4, 2, 0)));
+    assert!(!q.push(0, (P, id(4, 2, 0))));
+    assert_eq!(q.pop(), Some((P, id(4, 2, 0))));
     assert_eq!(q.in_flight(), 1);
     // in flight is not queued again
-    assert!(!q.push(1, id(4, 2, 0)));
+    assert!(!q.push(1, (P, id(4, 2, 0))));
+    // another group of the same tile is another request
+    assert!(q.push(9, (3, id(4, 2, 0))));
     let visible: HashSet<TileId> = [id(4, 1, 0)].into_iter().collect();
-    assert_eq!(q.retain_visible(&visible), 1);
+    // The request of group 3 and the one of the tile (4, 0, 0) are not visible.
+    assert_eq!(q.retain_visible(&visible), 2);
     assert_eq!(q.queued(), 1);
-    assert_eq!(q.pop(), Some(id(4, 1, 0)));
+    assert_eq!(q.pop(), Some((P, id(4, 1, 0))));
     assert_eq!(q.pop(), None);
     // the in-flight request survives the drop and ends with finish
     assert_eq!(q.in_flight(), 2);
-    q.finish(id(4, 2, 0));
-    q.finish(id(4, 1, 0));
+    q.finish((P, id(4, 2, 0)));
+    q.finish((P, id(4, 1, 0)));
     assert_eq!(q.in_flight(), 0);
 }
 
@@ -292,7 +341,7 @@ fn plan_with_nothing_cached_asks_for_the_root_first_and_reports_a_hole() {
     let first = {
         let (queued, _) = c.pyramid().fetcher.counts();
         assert!(queued >= 2);
-        c.pyramid().fetcher.pending(id(0, 0, 0))
+        c.pyramid().fetcher.pending((P, id(0, 0, 0)))
     };
     assert!(first);
 }
@@ -308,24 +357,28 @@ fn pick_prefers_pins_and_uses_the_tolerance() {
         id: id(6, 0, 0),
         vectors: vec![
             (
-                Layer::Instances,
-                vec![feat(Layer::Instances, (2 << 56) | 7, [0, 0, 100, 200])],
+                Layer::INSTANCES,
+                vec![feat(Layer::INSTANCES, (2 << 56) | 7, [0, 0, 100, 200])],
             ),
             (
-                Layer::Pins,
-                vec![feat(Layer::Pins, (3 << 56) | 9, [10, 10, 12, 12])],
+                Layer::on(Kind::Pins, 0),
+                vec![feat(
+                    Layer::on(Kind::Pins, 0),
+                    (3 << 56) | 9,
+                    [10, 10, 12, 12],
+                )],
             ),
         ],
         rasters: vec![],
         labels: vec![],
     };
-    let hit = pick(&tile, [11.0, 11.0], 0.0).unwrap();
+    let hit = pick(&tile, [11.0, 11.0], 0.0, &|_| true).unwrap();
     assert_eq!(describe(hit.object), ("Pin", 9));
-    let hit = pick(&tile, [50.0, 50.0], 0.0).unwrap();
+    let hit = pick(&tile, [50.0, 50.0], 0.0, &|_| true).unwrap();
     assert_eq!(describe(hit.object), ("Instance", 7));
-    assert!(pick(&tile, [150.0, 50.0], 0.0).is_none());
+    assert!(pick(&tile, [150.0, 50.0], 0.0, &|_| true).is_none());
     // a pin 3 DBU away is hit with a 4 DBU tolerance
-    let hit = pick(&tile, [15.0, 11.0], 4.0).unwrap();
+    let hit = pick(&tile, [15.0, 11.0], 4.0, &|_| true).unwrap();
     assert_eq!(describe(hit.object), ("Pin", 9));
 }
 
@@ -374,7 +427,7 @@ fn full(script: &Script, cid: &str, tag: &str) {
 }
 
 fn label(core: &mut Core, t: TileId) -> String {
-    core.loaded(t).unwrap().tile.labels[0].1.clone()
+    core.loaded(P, t).unwrap().tile.labels[0].1.clone()
 }
 
 #[test]
@@ -546,8 +599,17 @@ fn a_failing_source_keeps_the_tiles_and_is_asked_again_only_after_a_pause() {
 struct Shared(Arc<Script>);
 
 impl TileSource for Shared {
-    fn get(&self, cid: &str, t: TileId) -> Result<Option<Vec<u8>>, String> {
-        self.0.get(cid, t)
+    fn get_many(
+        &self,
+        cid: &str,
+        id: TileId,
+        groups: &[u16],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        self.0.get_many(cid, id, groups)
+    }
+
+    fn get(&self, cid: &str, group: u16, t: TileId) -> Result<Option<Vec<u8>>, String> {
+        self.0.get(cid, group, t)
     }
 }
 
@@ -561,23 +623,23 @@ fn disk_cache_hits_skip_network() {
         DiskCache::new(dir.path().to_owned()),
     );
     let t = id(2, 1, 1);
-    let first = cached.get(&hex(1), t).unwrap().unwrap();
+    let first = cached.get(&hex(1), P, t).unwrap().unwrap();
     assert_eq!(script.calls.load(Ordering::SeqCst), 1);
     // A hit never reaches the source, even when the source is gone.
     script.down.store(true, Ordering::SeqCst);
-    assert_eq!(cached.get(&hex(1), t).unwrap().unwrap(), first);
+    assert_eq!(cached.get(&hex(1), P, t).unwrap().unwrap(), first);
     assert_eq!(script.calls.load(Ordering::SeqCst), 1);
     // The absence of a tile is cached too.
     script.down.store(false, Ordering::SeqCst);
-    assert_eq!(cached.get(&hex(1), id(2, 0, 0)).unwrap(), None);
+    assert_eq!(cached.get(&hex(1), P, id(2, 0, 0)).unwrap(), None);
     assert_eq!(script.calls.load(Ordering::SeqCst), 2);
     script.down.store(true, Ordering::SeqCst);
-    assert_eq!(cached.get(&hex(1), id(2, 0, 0)).unwrap(), None);
+    assert_eq!(cached.get(&hex(1), P, id(2, 0, 0)).unwrap(), None);
     assert_eq!(script.calls.load(Ordering::SeqCst), 2);
     // A failure is not cached, and another content id has its own folder.
-    assert!(cached.get(&hex(1), id(2, 0, 1)).is_err());
+    assert!(cached.get(&hex(1), P, id(2, 0, 1)).is_err());
     script.down.store(false, Ordering::SeqCst);
-    assert_eq!(cached.get(&hex(2), t).unwrap(), None);
+    assert_eq!(cached.get(&hex(2), P, t).unwrap(), None);
     assert!(dir.path().join(hex(1)).is_dir() && dir.path().join(hex(2)).is_dir());
     // The cache survives the process: a new cache over the folder hits.
     let again = CachedSource::new(
@@ -586,7 +648,7 @@ fn disk_cache_hits_skip_network() {
     );
     script.down.store(true, Ordering::SeqCst);
     let n = script.calls.load(Ordering::SeqCst);
-    assert_eq!(again.get(&hex(1), t).unwrap().unwrap(), first);
+    assert_eq!(again.get(&hex(1), P, t).unwrap().unwrap(), first);
     assert_eq!(script.calls.load(Ordering::SeqCst), n);
 }
 
@@ -596,8 +658,8 @@ fn the_disk_cache_prunes_other_content_ids_oldest_first() {
     let disk = DiskCache::new(dir.path().to_owned());
     let blob = vec![7u8; 1000];
     for (i, cid) in [hex(10), hex(11), hex(12), hex(13)].into_iter().enumerate() {
-        disk.write(&cid, id(1, 0, 0), Some(&blob));
-        disk.write(&cid, id(1, 1, 0), Some(&blob));
+        disk.write(&cid, P, id(1, 0, 0), Some(&blob));
+        disk.write(&cid, P, id(1, 1, 0), Some(&blob));
         // distinct ages
         let age = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1000 + i as u64);
         let f = std::fs::File::open(dir.path().join(&cid)).unwrap();
@@ -644,15 +706,15 @@ fn the_disk_cache_never_leaves_its_folder() {
     let disk = DiskCache::new(inner.clone());
     let blob = [1u8, 2, 3];
     for bad in ["..", "../escape", "/tmp/sc-ui-escape", "short"] {
-        disk.write(bad, id(1, 0, 0), Some(&blob));
-        assert_eq!(disk.read(bad, id(1, 0, 0)), None, "{bad}");
+        disk.write(bad, P, id(1, 0, 0), Some(&blob));
+        assert_eq!(disk.read(bad, P, id(1, 0, 0)), None, "{bad}");
     }
     assert!(!dir.path().join("escape").exists());
     assert!(!inner.exists(), "nothing was created for a bad name");
     // Through the source the same names are a miss that reaches the origin only as itself.
     let script = Arc::new(Script::default());
     let cached = CachedSource::new(Shared(script.clone()), DiskCache::new(inner.clone()));
-    assert_eq!(cached.get("../x", id(1, 0, 0)).unwrap(), None);
+    assert_eq!(cached.get("../x", P, id(1, 0, 0)).unwrap(), None);
     assert!(!inner.exists());
 }
 
@@ -664,7 +726,7 @@ fn a_cached_tile_that_does_not_decode_is_deleted_and_fetched_again() {
     let disk = DiskCache::new(dir.path().to_owned());
     // A truncated copy of a good tile is on disk.
     let good = sc_tiles::encode(&labelled(t, "fresh"));
-    disk.write(&cid, t, Some(&good[..good.len() / 2]));
+    disk.write(&cid, P, t, Some(&good[..good.len() / 2]));
     let script = Arc::new(Script::default());
     script.put(&cid, &labelled(t, "fresh"));
     let source: Arc<dyn TileSource> = Arc::new(CachedSource::new(Shared(script.clone()), disk));
@@ -674,7 +736,7 @@ fn a_cached_tile_that_does_not_decode_is_deleted_and_fetched_again() {
         1,
         &(Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>),
     );
-    fetcher.request(0, t);
+    fetcher.request_all(&[(0, (P, t))]);
     let mut done = Vec::new();
     for _ in 0..2000 {
         done = fetcher.poll();
@@ -696,7 +758,7 @@ fn a_cached_tile_that_does_not_decode_is_deleted_and_fetched_again() {
     );
     // The bad copy is gone: the file now holds the good tile.
     let again = DiskCache::new(dir.path().to_owned())
-        .read(&cid, t)
+        .read(&cid, P, t)
         .unwrap()
         .unwrap();
     assert_eq!(again, good);
@@ -779,4 +841,284 @@ fn a_lost_clear_cannot_leave_tiles_of_the_old_pyramid_on_the_gpu() {
 
 fn label_of(l: &Loaded) -> String {
     l.tile.labels[0].1.clone()
+}
+
+/// A script with the blobs of technology layer 2 as well as the placement ones.
+fn with_layer(script: &Script, cid: &str) {
+    full(script, cid, "p");
+    script.put_in(cid, 2, &labelled(id(0, 0, 0), "t2 root"));
+    for t in level1_tiles() {
+        script.put_in(cid, 2, &labelled(t, &format!("t2 {}{}", t.x, t.y)));
+    }
+}
+
+fn plan_once(core: &mut Core, step: u32) -> Plan {
+    let (cam, view) = level1();
+    core.poll(f64::from(step));
+    core.plan(&cam, view, 1.0, f64::from(step))
+}
+
+fn sharp(core: &mut Core) -> bool {
+    let mut ok = false;
+    for step in 0..1500 {
+        ok = plan_once(core, step).sharp;
+        if ok {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    ok
+}
+
+#[test]
+fn a_hidden_group_is_never_requested() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    assert_eq!(c.groups(), [P]);
+    assert!(sharp(&mut c));
+    let asked = script.asked();
+    assert_ne!(asked.len(), 0);
+    assert!(asked.iter().all(|(g, _)| *g == P), "{asked:?}");
+    // Nothing of the layer is drawn or cached either.
+    let plan = plan_once(&mut c, 9000);
+    assert!(plan.draws.iter().all(|d| d.group == P));
+    assert!(c.loaded(2, id(0, 0, 0)).is_none());
+}
+
+#[test]
+fn switching_a_group_on_fetches_only_that_group_and_off_stops_drawing_it() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    assert!(sharp(&mut c));
+    let before = script.asked().len();
+    c.set_groups(&[2, P]);
+    // The groups are in paint order: the placement layers, then the technology layer.
+    assert_eq!(c.groups(), [P, 2]);
+    assert!(sharp(&mut c));
+    let new: Vec<(u16, TileId)> = script.asked()[before..].to_vec();
+    assert_ne!(new.len(), 0);
+    assert!(
+        new.iter().all(|(g, _)| *g == 2),
+        "only the new group: {new:?}"
+    );
+    // The four tiles of the view are fetched in the layer, each once.
+    let tiles: HashSet<TileId> = new.iter().map(|(_, t)| *t).collect();
+    assert!(level1_tiles().iter().all(|t| tiles.contains(t)));
+    assert_eq!(tiles.len(), new.len(), "no blob twice");
+    let plan = plan_once(&mut c, 9000);
+    let mine: Vec<&Draw> = plan.draws.iter().filter(|d| d.group == 2).collect();
+    assert_eq!(mine.len(), 4);
+    // Drawn after the placement group.
+    let last_placement = plan.draws.iter().rposition(|d| d.group == P).unwrap();
+    let first_layer = plan.draws.iter().position(|d| d.group == 2).unwrap();
+    assert!(last_placement < first_layer);
+    // Switched off, the layer is not drawn and nothing more is asked.
+    let asked = script.asked().len();
+    c.set_groups(&[P]);
+    let plan = plan_once(&mut c, 9001);
+    assert!(plan.draws.iter().all(|d| d.group == P));
+    assert!(sharp(&mut c));
+    assert_eq!(script.asked().len(), asked);
+}
+
+#[test]
+fn a_group_switched_on_draws_an_ancestor_until_its_tiles_come() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    // The tiles of level 1 of the layer are held back; its root is there.
+    for t in level1_tiles() {
+        script.held.lock().unwrap().insert((OLD.to_owned(), 2, t));
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    assert!(sharp(&mut c));
+    c.set_groups(&[P, 2]);
+    let mut seen = false;
+    for step in 0..1500 {
+        let plan = plan_once(&mut c, step);
+        let layer: Vec<&Draw> = plan.draws.iter().filter(|d| d.group == 2).collect();
+        if layer
+            .iter()
+            .any(|d| d.source == id(0, 0, 0) && d.area.z == 1)
+        {
+            assert!(plan.no_hole, "no hole while the ancestor is drawn");
+            assert!(!plan.sharp);
+            seen = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        seen,
+        "the root of the layer is drawn over the tiles that are on their way"
+    );
+    for t in level1_tiles() {
+        script.held.lock().unwrap().remove(&(OLD.to_owned(), 2, t));
+    }
+    assert!(sharp(&mut c));
+}
+
+#[test]
+fn the_disk_cache_keys_include_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = DiskCache::new(dir.path().to_owned());
+    let t = id(3, 1, 2);
+    disk.write(&hex(5), P, t, Some(&[1, 1]));
+    disk.write(&hex(5), 4, t, Some(&[2, 2, 2]));
+    disk.write(&hex(5), 40, t, None);
+    assert_eq!(disk.read(&hex(5), P, t), Some(Some(vec![1, 1])));
+    assert_eq!(disk.read(&hex(5), 4, t), Some(Some(vec![2, 2, 2])));
+    assert_eq!(disk.read(&hex(5), 40, t), Some(None));
+    assert_eq!(disk.read(&hex(5), 5, t), None);
+}
+
+#[test]
+fn the_visible_groups_of_a_tile_are_one_request() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    for t in level1_tiles() {
+        script.put_in(OLD, 3, &labelled(t, &format!("t3 {}{}", t.x, t.y)));
+    }
+    script.put_in(OLD, 3, &labelled(id(0, 0, 0), "t3 root"));
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    c.set_groups(&[P, 2, 3]);
+    assert!(sharp(&mut c));
+    let batches = script.batches();
+    // Every tile that was fetched came in one message with all three groups, and no tile twice.
+    let mut tiles: Vec<TileId> = batches.iter().map(|b| b.0).collect();
+    tiles.sort();
+    let n = tiles.len();
+    tiles.dedup();
+    assert_eq!(tiles.len(), n, "a tile in two messages: {batches:?}");
+    assert!(level1_tiles().iter().all(|t| tiles.contains(t)));
+    for (t, groups) in &batches {
+        assert_eq!(groups, &[2, 3, P], "{t:?}");
+    }
+    assert_eq!(script.asked().len(), 3 * batches.len());
+}
+
+#[test]
+fn a_group_switched_on_after_a_batch_fetches_only_that_group() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    for t in level1_tiles() {
+        script.put_in(OLD, 3, &labelled(t, &format!("t3 {}{}", t.x, t.y)));
+    }
+    script.put_in(OLD, 3, &labelled(id(0, 0, 0), "t3 root"));
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    c.set_groups(&[P, 2]);
+    assert!(sharp(&mut c));
+    assert!(script.batches().iter().all(|b| b.1 == [2, P]));
+    let before = script.batches().len();
+    c.set_groups(&[P, 2, 3]);
+    assert!(sharp(&mut c));
+    let new = script.batches()[before..].to_vec();
+    assert_ne!(new.len(), 0);
+    assert!(new.iter().all(|b| b.1 == [3]), "{new:?}");
+    let asked: Vec<u16> = script.asked().iter().map(|a| a.0).collect();
+    assert_eq!(asked.iter().filter(|g| **g == 2).count(), before);
+}
+
+#[test]
+fn the_disk_cache_asks_only_for_the_groups_it_lacks_in_one_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let t = id(1, 0, 0);
+    for g in [P, 2, 3] {
+        script.put_in(&hex(1), g, &labelled(t, &format!("g{g}")));
+    }
+    let disk = DiskCache::new(dir.path().to_owned());
+    let cached = CachedSource::new(Shared(script.clone()), disk.clone());
+    // The placement blob is stored already.
+    let stored = cached.get(&hex(1), P, t).unwrap();
+    assert!(stored.is_some());
+    let got = cached.get_many(&hex(1), t, &[2, 3, P]).unwrap();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[2], stored);
+    assert_eq!(script.batches(), vec![(t, vec![2, 3])]);
+    // All three are stored now: the next call asks nobody.
+    script.down.store(true, Ordering::SeqCst);
+    assert_eq!(cached.get_many(&hex(1), t, &[2, 3, P]).unwrap(), got);
+    assert_eq!(script.batches().len(), 1);
+    assert!(disk.read(&hex(1), 3, t).is_some());
+}
+
+#[test]
+fn a_new_archive_without_a_shown_group_is_asked_only_for_its_own_groups() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    full(&script, NEW, "new");
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    c.set_groups(&[P, 2]);
+    assert!(sharp(&mut c));
+    assert!(script.asked().iter().any(|(g, _)| *g == 2));
+    let before = script.asked().len();
+    let batches = script.batches().len();
+    // The new archive has no technology layer 2 (say, the routing was ripped up).
+    c.begin_switch(meta_with(NEW, vec![P]), None);
+    assert!(wait_until(&mut c, |c| c.switches == 1));
+    assert_eq!(c.active_cid(), NEW);
+    // Nothing asked for the new id names the group it lacks, alone or in a batch.
+    assert_ne!(script.asked().len(), before);
+    assert!(
+        script.asked()[before..].iter().all(|(g, _)| *g == P),
+        "{:?}",
+        &script.asked()[before..]
+    );
+    assert!(script.batches()[batches..].iter().all(|b| b.1 == [P]));
+    // And the view is whole in the new archive.
+    assert!(sharp(&mut c));
+}
+
+#[test]
+fn the_draws_are_in_group_order_and_coarse_before_fine_within_a_group() {
+    let script = Arc::new(Script::default());
+    with_layer(&script, OLD);
+    for t in level1_tiles() {
+        script.put_in(OLD, 3, &labelled(t, &format!("t3 {}{}", t.x, t.y)));
+    }
+    script.put_in(OLD, 3, &labelled(id(0, 0, 0), "t3 root"));
+    // The level 1 tiles of layer 2 are held back, so its root is drawn in their place.
+    for t in level1_tiles() {
+        script.held.lock().unwrap().insert((OLD.to_owned(), 2, t));
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 1 << 24, Arc::new(|| {}));
+    // Asked for in the reverse order on purpose.
+    c.set_groups(&[3, 2, P]);
+    let mut plan = plan_once(&mut c, 0);
+    for step in 1..1500 {
+        if plan.draws.iter().any(|d| d.group == 3 && d.source.z == 1) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        plan = plan_once(&mut c, step);
+    }
+    let order: Vec<(u16, u8)> = plan.draws.iter().map(|d| (d.group, d.source.z)).collect();
+    // The placement layers first, then layer 2, then layer 3; coarse sources before fine ones.
+    let rank = |g: u16| crate::tiles::group_rank(g);
+    assert!(
+        order
+            .windows(2)
+            .all(|w| (rank(w[0].0), w[0].1) <= (rank(w[1].0), w[1].1)),
+        "{order:?}"
+    );
+    let groups: Vec<u16> = {
+        let mut g: Vec<u16> = order.iter().map(|o| o.0).collect();
+        g.dedup();
+        g
+    };
+    assert_eq!(groups, [P, 2, 3], "{order:?}");
+    // Layer 2 is drawn from its root, layer 3 from its own tiles.
+    assert!(
+        order.contains(&(2, 0)) && order.contains(&(3, 1)),
+        "{order:?}"
+    );
 }

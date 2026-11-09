@@ -10,9 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_tiles::TileId;
-
-use super::Loaded;
+use super::{Key, Loaded};
 
 /// One step the GPU takes, in order.
 #[derive(Clone)]
@@ -21,8 +19,8 @@ pub enum GpuOp {
     Clear,
     /// Upload a tile (nothing happens if it is resident).
     Upload(Arc<Loaded>),
-    /// Free a tile.
-    Evict(TileId),
+    /// Free a blob.
+    Evict(Key),
 }
 
 /// What the GPU has to do before it draws the next frame.
@@ -42,7 +40,7 @@ pub struct GpuWork {
 pub struct Residency<T> {
     cid: Option<Arc<str>>,
     /// The resident tiles.
-    pub tiles: HashMap<TileId, T>,
+    pub tiles: HashMap<Key, T>,
 }
 
 impl<T> Default for Residency<T> {
@@ -66,7 +64,7 @@ impl<T> Residency<T> {
             match op {
                 GpuOp::Clear => self.tiles.clear(),
                 GpuOp::Upload(l) => {
-                    self.tiles.entry(l.id).or_insert_with(|| make(l));
+                    self.tiles.entry((l.group, l.id)).or_insert_with(|| make(l));
                 }
                 GpuOp::Evict(id) => {
                     self.tiles.remove(id);

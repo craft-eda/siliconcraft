@@ -53,6 +53,31 @@ pub enum LayerScheme {
     Classic,
 }
 
+/// The colour of an error or a lost connection in the active scheme and theme.
+#[must_use]
+pub fn alert_color(ctx: &Context) -> Color32 {
+    sc_render::style_for(ctx)
+        .object(sc_render::ObjectRole::Alert)
+        .stroke
+        .color
+}
+
+/// The colour of a quiet message (the text colour, dimmed) in the active scheme and theme.
+#[must_use]
+pub fn quiet_color(ctx: &Context) -> Color32 {
+    sc_render::style_for(ctx)
+        .object(sc_render::ObjectRole::Text)
+        .stroke
+        .color
+        .gamma_multiply(0.7)
+}
+
+/// The colour of an empty canvas in the active scheme and theme.
+#[must_use]
+pub fn backdrop_color(ctx: &Context) -> Color32 {
+    sc_render::style_for(ctx).background
+}
+
 #[must_use]
 pub fn selected_scheme(ctx: &Context) -> LayerScheme {
     ctx.data(|data| data.get_temp(egui::Id::unique("layer-scheme")))
@@ -68,6 +93,69 @@ pub fn scheme_selector(ui: &mut egui::Ui) {
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("layer-scheme"), scheme));
+}
+
+/// The layers whose fill is switched to dense dots (the per-layer option of the layer panel):
+/// the pattern becomes the dense dots in the colour of the outline, so that names on top stay
+/// readable; the fill and the outline stay.
+pub fn with_dense_dots(
+    technologies: &mut [(u32, GeometryStyle)],
+    dense: &std::collections::BTreeSet<u16>,
+) {
+    for (id, g) in technologies.iter_mut() {
+        if u16::try_from(*id).is_ok_and(|g| dense.contains(&g)) && !g.cut {
+            g.pattern = FillPattern::DotsDense;
+            g.pattern_color = g.stroke.color.gamma_multiply(0.6);
+        }
+    }
+}
+
+/// The technology catalog of an opened archive, in library order: metal layers are routing
+/// layers with their preferred direction, cut layers take the metal below, the rest are device
+/// layers. A layer has source geometry when the archive has tiles for it.
+#[must_use]
+pub fn catalog_of(meta: &sc_tiles::route::ClientMeta) -> Vec<TechnologyLayer> {
+    let mut below = None;
+    (0..meta.tech.len())
+        .map(|i| {
+            let id = u32::try_from(i).unwrap_or(u32::MAX);
+            let routing = meta.tech_routing.get(i).copied().unwrap_or(false);
+            let cut = meta.tech_cut.get(i).copied().unwrap_or(false);
+            let kind = if routing {
+                TechnologyLayerKind::Routing
+            } else if cut {
+                TechnologyLayerKind::Cut
+            } else {
+                TechnologyLayerKind::Masterslice
+            };
+            let layer = TechnologyLayer {
+                id,
+                name: meta.tech[i].clone(),
+                kind,
+                direction: match meta.tech_dir.get(i) {
+                    Some(sc_tiles::TechDirection::Horizontal) if routing => {
+                        Some(RoutingDirection::Horizontal)
+                    }
+                    Some(sc_tiles::TechDirection::Vertical) if routing => {
+                        Some(RoutingDirection::Vertical)
+                    }
+                    _ => None,
+                },
+                stack_order: id,
+                lower_routing_layer: if cut { below } else { None },
+                content: u16::try_from(i)
+                    .ok()
+                    .filter(|g| meta.groups.contains(g))
+                    .map_or(LayerContent::NoSourceGeometry, |_| {
+                        LayerContent::SourceGeometry
+                    }),
+            };
+            if routing {
+                below = Some(id);
+            }
+            layer
+        })
+        .collect()
 }
 
 /// Bounded native review surface. Catalog semantics come from the supplied kit;
@@ -278,6 +366,7 @@ pub fn resolve(catalog: &[TechnologyLayer], dark: bool, scheme: LayerScheme) -> 
                 fill: color.gamma_multiply(if dark { 0.15 } else { 0.12 }),
                 pattern,
                 pattern_color: color.gamma_multiply(0.45),
+                tier: weight_tier(index, routing.len()),
                 ..GeometryStyle::outline(color)
             },
         ));
@@ -426,6 +515,22 @@ fn object_tokens(dark: bool, scheme: LayerScheme) -> RenderStyle {
             result.objects[role as usize] = GeometryStyle::outline(color);
         }
     }
+    // The highlight of an action and the alert are outside the layer ramp, like the selection.
+    for (role, dark_color, light_color) in [
+        (
+            sc_render::ObjectRole::Highlight,
+            rgb(245, 216, 74),
+            rgb(135, 104, 0),
+        ),
+        (
+            sc_render::ObjectRole::Alert,
+            rgb(255, 120, 90),
+            rgb(190, 50, 30),
+        ),
+    ] {
+        result.objects[role as usize] =
+            GeometryStyle::outline(if dark { dark_color } else { light_color });
+    }
     result.objects[sc_render::ObjectRole::Selection as usize] = GeometryStyle::outline(if dark {
         Color32::WHITE
     } else {
@@ -440,15 +545,33 @@ fn object_tokens(dark: bool, scheme: LayerScheme) -> RenderStyle {
     result
 }
 
+/// The weight tier of metal `index` of `count`: the lower third of the stack is fine (0), the
+/// middle normal (1), the upper third heavy (2).
+#[must_use]
+pub fn weight_tier(index: usize, count: usize) -> u8 {
+    u8::try_from((index * 3 / count.max(1)).min(2)).unwrap_or(2)
+}
+
 /// CSS Color 4 OKLCH. Reduce chroma at fixed hue/lightness until inside sRGB.
 /// Palette performs the published colour conversion; no custom conversion matrix.
 #[allow(clippy::cast_precision_loss)]
 fn generated_color(index: usize, count: usize, dark: bool) -> Color32 {
-    let lightness = if dark {
-        [0.76, 0.84, 0.68][index % 3]
+    // The lightness drifts with the position in the stack: thin lower metals are lighter, thick
+    // upper metals heavier (the weight tier of the pattern follows the same position). Neighbours
+    // alternate by a step of the same size as the whole drift, so they stay apart.
+    let position = index as f32 / count.saturating_sub(1).max(1) as f32;
+    let (middle, drift, alternate) = if dark {
+        (0.74, 0.07, 0.07)
     } else {
-        [0.48, 0.56, 0.40][index % 3]
+        (0.50, 0.07, 0.07)
     };
+    let lightness = middle
+        + drift * (1.0 - 2.0 * position)
+        + if index % 2 == 1 {
+            alternate
+        } else {
+            -alternate
+        };
     let hue = 25.0 + 360.0 * index as f32 / count.max(1) as f32;
     let mut chroma = 0.18;
     loop {
@@ -635,5 +758,322 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Machado, Oliveira and Fernandes (2009), severity 1.0, linear RGB: protanopia and
+    /// deuteranopia, and the identity for normal vision.
+    const VISION: [(&str, [[f32; 3]; 3]); 3] = [
+        (
+            "normal",
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        ),
+        (
+            "protanopia",
+            [
+                [0.152_286, 1.052_583, -0.204_868],
+                [0.114_503, 0.786_281, 0.099_216],
+                [-0.003_882, -0.048_116, 1.051_998],
+            ],
+        ),
+        (
+            "deuteranopia",
+            [
+                [0.367_322, 0.860_646, -0.227_968],
+                [0.280_085, 0.672_501, 0.047_413],
+                [-0.011_820, 0.042_940, 0.968_881],
+            ],
+        ),
+    ];
+
+    /// The `OKLab` distance of two colours as seen with `matrix`.
+    fn seen_distance(a: Color32, b: Color32, matrix: [[f32; 3]; 3]) -> f32 {
+        use palette::Oklab;
+        let lab = |c: Color32| {
+            let linear = Srgb::new(
+                f32::from(c.r()) / 255.0,
+                f32::from(c.g()) / 255.0,
+                f32::from(c.b()) / 255.0,
+            )
+            .into_linear();
+            let v = [linear.red, linear.green, linear.blue];
+            let t = matrix.map(|row| {
+                row.iter()
+                    .zip(v)
+                    .map(|(m, x)| m * x)
+                    .sum::<f32>()
+                    .clamp(0.0, 1.0)
+            });
+            let seen = palette::LinSrgb::new(t[0], t[1], t[2]);
+            Oklab::from_color_unclamped(seen)
+        };
+        let (x, y) = (lab(a), lab(b));
+        ((x.l - y.l).powi(2) + (x.a - y.a).powi(2) + (x.b - y.b).powi(2)).sqrt()
+    }
+
+    /// Adjacent metals stay apart for the two common colour-vision deficiencies. The limit is
+    /// 0.04 in `OKLab`, twice the difference that is just noticeable (about 0.02), measured on the
+    /// generated ramp; the lowest value found is 0.043 (6 metals, light theme, protanopia).
+    #[test]
+    fn adjacent_metals_stay_distinguishable_with_colour_vision_deficiency() {
+        for count in [6, 10, 16] {
+            for dark in [true, false] {
+                let style = resolve(&catalog(count), dark, LayerScheme::Generated);
+                assert_eq!(style.technologies.len(), count as usize);
+                for (name, matrix) in VISION {
+                    for pair in style.technologies.windows(2) {
+                        let d =
+                            seen_distance(pair[0].1.stroke.color, pair[1].1.stroke.color, matrix);
+                        assert!(
+                            d >= 0.04,
+                            "{count} metals, dark {dark}, {name}: layers {} and {} are {d:.3} apart",
+                            pair[0].0,
+                            pair[1].0
+                        );
+                    }
+                }
+            }
+        }
+        // The check can fail: two equal colours are zero apart, and a ramp whose neighbours are
+        // an orange and an olive of the same lightness is below the limit for deuteranopia and
+        // protanopia, so the assertion above would catch such a ramp.
+        let c = Color32::from_rgb(200, 100, 50);
+        assert!(seen_distance(c, c, VISION[1].1) < 1e-6);
+        let bad = [
+            Color32::from_rgb(160, 100, 30),
+            Color32::from_rgb(100, 120, 30),
+            Color32::from_rgb(160, 100, 30),
+        ];
+        for (name, matrix) in &VISION[1..] {
+            let d = bad
+                .windows(2)
+                .map(|w| seen_distance(w[0], w[1], *matrix))
+                .fold(f32::MAX, f32::min);
+            assert!(d < 0.04, "{name}: the bad ramp is {d:.3} apart");
+        }
+        // And the same ramp of neighbours passes for normal vision, so the control is about the
+        // deficiency and not about a ramp that is bad anyway.
+        assert!(seen_distance(bad[0], bad[1], VISION[0].1) > 0.04);
+    }
+
+    /// Prints the distances of the table on the design page.
+    #[test]
+    #[ignore = "prints numbers for the design page"]
+    fn print_adjacent_distances() {
+        for count in [6, 10, 16] {
+            let mut worst = [f32::MAX; 3];
+            for dark in [true, false] {
+                let style = resolve(&catalog(count), dark, LayerScheme::Generated);
+                for (k, (_, m)) in VISION.iter().enumerate() {
+                    for w in style.technologies.windows(2) {
+                        worst[k] = worst[k].min(seen_distance(
+                            w[0].1.stroke.color,
+                            w[1].1.stroke.color,
+                            *m,
+                        ));
+                    }
+                }
+            }
+            eprintln!(
+                "{count} metals: normal {:.3} protanopia {:.3} deuteranopia {:.3}",
+                worst[0], worst[1], worst[2]
+            );
+        }
+    }
+
+    #[test]
+    fn dense_dots_replace_the_pattern_of_the_chosen_layers_only_and_never_of_a_cut() {
+        let mut layers = catalog(3);
+        layers.push(TechnologyLayer {
+            id: 10,
+            name: "via".into(),
+            kind: TechnologyLayerKind::Cut,
+            direction: None,
+            stack_order: 10,
+            lower_routing_layer: Some(2),
+            content: LayerContent::SourceGeometry,
+        });
+        let style = resolve(&layers, true, LayerScheme::Generated);
+        let mut tech = style.technologies.clone();
+        with_dense_dots(&mut tech, &[1u16, 10].into());
+        let get = |id: u32| tech.iter().find(|t| t.0 == id).unwrap().1;
+        assert_eq!(get(1).pattern, FillPattern::DotsDense);
+        assert_eq!(get(1).stroke, style.technology(1).stroke);
+        assert_eq!(get(1).fill, style.technology(1).fill);
+        assert_eq!(get(0).pattern, style.technology(0).pattern);
+        assert_eq!(get(10).pattern, FillPattern::None);
+    }
+
+    #[test]
+    fn the_lightness_tiers_follow_the_position_in_the_stack() {
+        // Three tiers by position, lower lighter: fine lower, heavy upper.
+        assert_eq!(
+            (0..9).map(|i| weight_tier(i, 9)).collect::<Vec<_>>(),
+            [0, 0, 0, 1, 1, 1, 2, 2, 2]
+        );
+        assert_eq!(weight_tier(0, 1), 0);
+        let style = resolve(&catalog(9), true, LayerScheme::Generated);
+        assert_eq!(style.technology(0).tier, 0);
+        assert_eq!(style.technology(8).tier, 2);
+        // The lower metals are lighter than the upper ones (mean over each tier, in OKLab L).
+        let lightness = |id: u32| {
+            let c = style.technology(id).stroke.color;
+            let lab: palette::Oklab = palette::Oklab::from_color_unclamped(Srgb::new(
+                f32::from(c.r()) / 255.0,
+                f32::from(c.g()) / 255.0,
+                f32::from(c.b()) / 255.0,
+            ));
+            lab.l
+        };
+        let low: f32 = (0..3).map(lightness).sum::<f32>() / 3.0;
+        let high: f32 = (6..9).map(lightness).sum::<f32>() / 3.0;
+        assert!(low > high + 0.08, "{low} {high}");
+    }
+
+    #[test]
+    fn the_pattern_follows_the_direction_and_the_kind_of_the_layer() {
+        let mut layers = catalog(4);
+        layers.push(TechnologyLayer {
+            id: 10,
+            name: "via".into(),
+            kind: TechnologyLayerKind::Cut,
+            direction: None,
+            stack_order: 10,
+            lower_routing_layer: Some(3),
+            content: LayerContent::SourceGeometry,
+        });
+        layers.push(TechnologyLayer {
+            id: 11,
+            name: "nwell".into(),
+            kind: TechnologyLayerKind::Masterslice,
+            direction: None,
+            stack_order: 11,
+            lower_routing_layer: None,
+            content: LayerContent::SourceGeometry,
+        });
+        for dark in [true, false] {
+            let style = resolve(&layers, dark, LayerScheme::Generated);
+            // Horizontal metals (0, 2) and vertical metals (1, 3) have patterns of different
+            // directions, the same within each direction.
+            assert_eq!(style.technology(0).pattern, FillPattern::Diagonal);
+            assert_eq!(style.technology(2).pattern, FillPattern::Diagonal);
+            assert_eq!(style.technology(1).pattern, FillPattern::ReverseDiagonal);
+            assert_eq!(style.technology(3).pattern, FillPattern::ReverseDiagonal);
+            // A cut takes the hue of the metal below, has no fill and no pattern, and is drawn
+            // as an outline with a cross.
+            let cut = style.technology(10);
+            assert!(cut.cut);
+            assert_eq!(cut.stroke, style.technology(3).stroke);
+            assert_eq!(cut.fill, Color32::TRANSPARENT);
+            assert_eq!(cut.pattern, FillPattern::None);
+            // A device layer is muted: dots, a faint fill, and not a metal hue.
+            let device = style.technology(11);
+            assert_eq!(device.pattern, FillPattern::Dots);
+            assert!(!device.cut);
+            assert!((0..4).all(|m| style.technology(m).stroke != device.stroke));
+        }
+        // The fills are translucent and the outlines opaque.
+        let style = resolve(&layers, true, LayerScheme::Generated);
+        let metal = style.technology(0);
+        assert!(
+            metal.fill.a() > 0 && metal.fill.a() < 80,
+            "{:?}",
+            metal.fill
+        );
+        assert_eq!(metal.stroke.color.a(), 255);
+    }
+
+    /// The lines of non-test code that hold a colour literal: any `Color32` constant but
+    /// `TRANSPARENT`, any `Color32::from_*` constructor, or `rgb(`. The code ends at the first
+    /// `#[cfg(test)]` that is followed by a `mod` item (not at one that guards a `use`).
+    fn colour_literals(text: &str) -> Vec<(usize, String)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut end = lines.len();
+        for (n, line) in lines.iter().enumerate() {
+            if line.trim() == "#[cfg(test)]" {
+                let next = lines[n + 1..]
+                    .iter()
+                    .find(|l| !l.trim_start().starts_with("#["))
+                    .map_or("", |l| l.trim_start());
+                if next.starts_with("mod ") {
+                    end = n;
+                    break;
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (n, line) in lines[..end].iter().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            for tail in code.split("Color32::").skip(1) {
+                let ident: String = tail
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let constant = ident.chars().next().is_some_and(char::is_uppercase);
+                if (constant && ident != "TRANSPARENT") || ident.starts_with("from_") {
+                    found.push((n + 1, format!("Color32::{ident}")));
+                }
+            }
+            if code.contains("rgb(") && !code.contains("Color32::") {
+                found.push((n + 1, "rgb(".to_owned()));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_scan_for_colour_literals_sees_code_after_a_cfg_test_use_and_skips_test_modules() {
+        let planted = "use a;\n#[cfg(test)]\nuse b;\nfn f() {\n    let c = Color32::from_rgb(1, 2, 3);\n    let d = Color32::WHITE; // a comment\n    let e = Color32::TRANSPARENT;\n}\n#[cfg(test)]\nmod tests {\n    fn g() { Color32::RED; }\n}\n";
+        let found = colour_literals(planted);
+        assert_eq!(
+            found,
+            [
+                (5, "Color32::from_rgb".to_owned()),
+                (6, "Color32::WHITE".to_owned())
+            ]
+        );
+        // A literal only in a comment or a test module is not found.
+        assert_eq!(
+            colour_literals("// Color32::RED\n#[cfg(test)]\n#[allow(x)]\nmod t { Color32::RED }\n")
+                .len(),
+            0
+        );
+    }
+
+    /// The canvas, the tile renderer and its shader, the layer panel, the open dialog and the
+    /// renderer's patterns hold no colour of their own: every colour is a token of `view_style`
+    /// or of the style of `sc-render`. Not scanned: `app.rs` (the application icon, the window
+    /// shadow and the shell chrome, which are not layout colours), the token tables themselves,
+    /// and the mask pixels of the pattern textures in `fill_pattern.rs`.
+    #[test]
+    fn no_colour_literals_outside_the_token_tables() {
+        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let root = std::path::Path::new(&manifest);
+        let checked = [
+            "src/canvas.rs",
+            "src/panels.rs",
+            "src/open.rs",
+            "src/tiles/gpu.rs",
+            "src/tiles/mod.rs",
+            "src/tiles/shader.wgsl",
+            "src/preview.rs",
+            "../sc-render/src/pattern_math.rs",
+            "../sc-render/src/viewport.rs",
+            "../sc-render/src/lib.rs",
+        ];
+        for file in checked {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let found = colour_literals(&text);
+            assert!(found.is_empty(), "{file}: colour literals {found:?}");
+            if std::path::Path::new(file)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("wgsl"))
+            {
+                // No colour constants in the shader: every colour is a uniform.
+                assert!(!text.contains("vec4<f32>(1.0,") && !text.contains("vec3<f32>(1.0,"));
+            }
+        }
+        // The check can fail: the token table itself has literals.
+        let tokens = std::fs::read_to_string(root.join("src/view_style.rs")).unwrap();
+        assert_ne!(colour_literals(&tokens).len(), 0);
     }
 }

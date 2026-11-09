@@ -7,6 +7,7 @@ mod highlight;
 mod model;
 mod open;
 mod panels;
+pub mod preview;
 mod session;
 mod settings;
 mod tiles;

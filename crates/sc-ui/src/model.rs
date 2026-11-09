@@ -49,6 +49,33 @@ pub fn cache_dir() -> PathBuf {
 /// The five layers of the tiles in paint order, with the names the panels show.
 pub const LAYER_NAMES: [&str; 5] = ["Rows", "Blockages", "Instances", "Pins", "I/O pins"];
 
+/// The notes of the technology table of `meta`, as lines for the diagnostics panel.
+fn table_notes(meta: &crate::tiles::ClientMeta) -> Vec<String> {
+    meta.table_notes()
+        .iter()
+        .map(|d| format!("note[{}]: {}", d.code().as_str(), d.message))
+        .collect()
+}
+
+/// Drops the layer toggles that do not hold in a new archive: a layer that has no tiles there, or
+/// whose name is not the name the toggle was made for (`old` is the table of the archive before).
+/// A toggle made before any archive was seen (`old` empty) is kept when the layer exists.
+pub fn prune_toggles(
+    on: &mut std::collections::BTreeSet<u16>,
+    off: &mut std::collections::BTreeSet<(u16, sc_tiles::Kind)>,
+    dense: &mut std::collections::BTreeSet<u16>,
+    old: &[String],
+    new: &crate::tiles::ClientMeta,
+) {
+    let keep = |g: u16| {
+        new.groups.contains(&g)
+            && (old.is_empty() || old.get(usize::from(g)) == new.tech.get(usize::from(g)))
+    };
+    on.retain(|g| keep(*g));
+    dense.retain(|g| keep(*g));
+    off.retain(|(g, _)| keep(*g));
+}
+
 /// A node of the hierarchy tree.
 #[derive(Default, Clone)]
 pub struct Node {
@@ -113,7 +140,21 @@ pub struct Connected {
     /// False until the first frame has a size to fit to.
     pub fitted: bool,
     /// Enabled layers in paint order.
-    pub mask: [bool; 5],
+    pub mask: [bool; crate::tiles::gpu::SLOTS],
+    /// The technology layers that are shown (groups of tiles), by index. The placement layers
+    /// are always shown; a technology layer is fetched only when it is on.
+    pub tech_on: std::collections::BTreeSet<u16>,
+    /// The kinds switched off on a technology layer; they stay fetched but are not drawn or
+    /// picked.
+    pub tech_off: std::collections::BTreeSet<(u16, sc_tiles::Kind)>,
+    /// The technology layers whose fill is dense dots (a per-layer option).
+    pub dense_dots: std::collections::BTreeSet<u16>,
+    /// The technology layer names of the archive the toggles were made for.
+    tech_names: Vec<String>,
+    /// The technology catalog of the archive on screen, for the style of the canvas.
+    pub catalog: Vec<crate::view_style::TechnologyLayer>,
+    /// Notes about the technology table of the archive on screen (a fallback look of a layer).
+    pub table_notes: Vec<String>,
     /// Draw instance names at the finest level.
     pub labels: bool,
     /// The last thing picked.
@@ -175,7 +216,13 @@ impl Connected {
             cam,
             fit: cam,
             fitted: false,
-            mask: [true; 5],
+            mask: [true; crate::tiles::gpu::SLOTS],
+            tech_on: std::collections::BTreeSet::new(),
+            tech_off: std::collections::BTreeSet::new(),
+            dense_dots: std::collections::BTreeSet::new(),
+            tech_names: meta.tech.clone(),
+            catalog: crate::view_style::catalog_of(&meta),
+            table_notes: table_notes(&meta),
             labels: true,
             pick: None,
             props: None,
@@ -305,8 +352,27 @@ impl Connected {
         );
     }
 
-    /// Selects what a feature of a tile is.
+    /// What is switched on, for drawing and picking.
+    #[must_use]
+    pub fn visibility(&self) -> crate::tiles::Visibility {
+        crate::tiles::Visibility {
+            mask: self.mask,
+            tech_on: self.tech_on.clone(),
+            tech_off: self.tech_off.clone(),
+        }
+    }
+
+    /// Selects what a feature of a tile is. A wire or a via selects its net and draws it.
     pub fn select_feature(&mut self, object: u64, rect: [i32; 4]) {
+        if let Some(net) = crate::tiles::net_of(object) {
+            self.select("net", net);
+            if let Some(p) = &mut self.pick {
+                p.rect = Some(rect);
+            }
+            let cid = self.cid();
+            self.send(Req::Net { cid, id: net }, Wait::Net);
+            return;
+        }
         let (kind, id) = describe(object);
         let kind = match kind {
             "Instance" => "instance",
@@ -412,6 +478,16 @@ impl Connected {
         if self.core.switches != self.switches_applied {
             self.switches_applied = self.core.switches;
             self.switches = self.core.switches;
+            prune_toggles(
+                &mut self.tech_on,
+                &mut self.tech_off,
+                &mut self.dense_dots,
+                &self.tech_names,
+                self.core.meta(),
+            );
+            self.tech_names = self.core.meta().tech.clone();
+            self.catalog = crate::view_style::catalog_of(self.core.meta());
+            self.table_notes = table_notes(self.core.meta());
             self.tree.clear();
             self.ask_tree(None);
             if let Some(p) = self.pick.clone()
@@ -790,5 +866,60 @@ impl Model {
         if let Some(c) = &mut self.conn {
             c.pump();
         }
+    }
+}
+
+#[cfg(test)]
+mod toggle_tests {
+    use super::*;
+    use sc_tiles::Kind;
+
+    fn meta(groups: &[u16], tech: &[&str]) -> crate::tiles::ClientMeta {
+        crate::tiles::ClientMeta {
+            cid: "ab".repeat(32),
+            world: sc_tiles::World {
+                origin: [0, 0],
+                log2_side: 10,
+                zmax: 2,
+            },
+            die: None,
+            groups: groups.to_vec(),
+            tech: tech.iter().map(|s| (*s).to_owned()).collect(),
+            tech_cut: Vec::new(),
+            tech_dir: Vec::new(),
+            tech_routing: Vec::new(),
+            tech_kinds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn toggles_of_a_layer_the_new_archive_lacks_or_renamed_are_dropped() {
+        let old: Vec<String> = ["met1", "via1", "met2", "via2"].map(String::from).to_vec();
+        let mut on: std::collections::BTreeSet<u16> = [0, 1, 2, 3].into();
+        let mut off: std::collections::BTreeSet<(u16, Kind)> =
+            [(0, Kind::Wires), (2, Kind::Vias), (3, Kind::Pins)].into();
+        let mut dense: std::collections::BTreeSet<u16> = [0, 1, 2].into();
+        // Layer 1 has no tiles any more, layer 2 is another layer now (renumbered table).
+        let new = meta(
+            &[0, 2, 3, sc_tiles::PLACEMENT],
+            &["met1", "via1", "met3", "via2"],
+        );
+        prune_toggles(&mut on, &mut off, &mut dense, &old, &new);
+        assert_eq!(on.into_iter().collect::<Vec<_>>(), [0, 3]);
+        assert_eq!(dense.iter().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(
+            off.into_iter().collect::<Vec<_>>(),
+            [(0, Kind::Wires), (3, Kind::Pins)]
+        );
+        // The same archive again keeps everything.
+        let mut on: std::collections::BTreeSet<u16> = [0, 2].into();
+        let mut off = std::collections::BTreeSet::new();
+        let same = meta(&[0, 2, sc_tiles::PLACEMENT], &["met1", "via1", "met2"]);
+        prune_toggles(&mut on, &mut off, &mut dense, &same.tech.clone(), &same);
+        assert_eq!(on.len(), 2);
+        // Before any archive was seen only the existence of the layer counts.
+        let mut on: std::collections::BTreeSet<u16> = [0, 5].into();
+        prune_toggles(&mut on, &mut off, &mut dense, &[], &same);
+        assert_eq!(on.into_iter().collect::<Vec<_>>(), [0]);
     }
 }

@@ -2672,3 +2672,28 @@ title = "PMTiles Version 3 Specification"
 publisher = "Protomaps"
 year = 2023
 url = "https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md"
+
+# Colour
+
+[oklab]
+authors = ["Björn Ottosson"]
+title = "A perceptual color space for image processing"
+year = 2020
+url = "https://bottosson.github.io/posts/oklab/"
+
+[css-color-4]
+authors = ["Tab Atkins Jr.", "Chris Lilley", "Lea Verou"]
+title = "CSS Color Module Level 4"
+publisher = "W3C"
+year = 2022
+note = "Candidate Recommendation"
+url = "https://www.w3.org/TR/css-color-4/"
+
+[machado-cvd-2009]
+authors = ["Gustavo M. Machado", "Manuel M. Oliveira", "Leandro A. F. Fernandes"]
+title = "A Physiologically-based Model for Simulation of Color Vision Deficiency"
+venue = "IEEE Transactions on Visualization and Computer Graphics"
+volume = "15"
+pages = "1291-1298"
+year = 2009
+doi = "10.1109/TVCG.2009.113"

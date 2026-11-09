@@ -1,15 +1,19 @@
-// Tile drawing: instanced rectangles (outline or filled) and coverage rasters.
+// Tile drawing: instanced rectangles (translucent fill, pattern, crisp outline, cut cross) and
+// coverage rasters. Every colour comes from the uniform; the pattern formulas are the ones of
+// `sc_render::pattern_coverage`.
 struct U {
     offset: vec2<f32>,   // tile origin minus camera centre, DBU
     view: vec2<f32>,     // canvas size, px
     scale: f32,          // px per DBU
     tile_size: f32,      // DBU
-    pad: vec2<f32>,
-    color: vec4<f32>,
-    fill: f32,           // fill alpha of a rectangle
+    phase: vec2<f32>,    // window pixel to world pixel, modulo the common period (see the CPU)
+    stroke: vec4<f32>,   // outline colour, straight RGBA
+    fill: vec4<f32>,     // fill colour, straight RGBA
+    pcolor: vec4<f32>,   // pattern colour, straight RGBA
     boost: f32,          // coverage gain of a raster
-    mode: u32,           // 0 outline + fill, 1 filled, 2 outline + diagonal hatch
-    pad2: u32,
+    pattern: u32,        // pattern number, as sc_render::FillPattern::ALL
+    flags: u32,          // bit 0: a cut, drawn with a cross
+    tier: u32,           // weight of the pattern lines: 0 fine, 1 normal, 2 heavy
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -49,29 +53,76 @@ fn vs_rect(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>) -> VOut
     return o;
 }
 
+const ACROSS: f32 = 0.70710678;
+
+// Spacing and width of the lines by tier, as `sc_render::pattern_coverage_tier`.
+fn spacing() -> f32 { return select(select(8.0, 6.0, u.tier == 0u), 10.0, u.tier >= 2u); }
+fn width() -> f32 { return select(select(1.4, 1.0, u.tier == 0u), 1.8, u.tier >= 2u); }
+
+fn line(v: f32, period: f32) -> f32 {
+    let m = v - period * floor(v / period);
+    let d = min(m, period - m);
+    return clamp(width() * 0.5 - d + 0.5, 0.0, 1.0);
+}
+
+fn dots(q: vec2<f32>, spacing: f32, radius: f32) -> f32 {
+    let mx = q.x - spacing * floor(q.x / spacing);
+    let my = q.y - spacing * floor(q.y / spacing);
+    let r = length(vec2<f32>(min(mx, spacing - mx), min(my, spacing - my)));
+    return clamp(radius + 0.5 - r, 0.0, 1.0);
+}
+
+fn forward(q: vec2<f32>) -> f32 { return line((q.x + q.y) * ACROSS, spacing() * ACROSS); }
+fn backward(q: vec2<f32>) -> f32 { return line((q.x - q.y) * ACROSS, spacing() * ACROSS); }
+
+// FillPattern::ALL order: none, horizontal, vertical, diagonal, reverse diagonal, dots, cross,
+// solid, dense dots, sparse dots, diagonal cross.
+fn coverage(pattern: u32, q: vec2<f32>) -> f32 {
+    switch pattern {
+        case 1u: { return line(q.y, spacing()); }
+        case 2u: { return line(q.x, spacing()); }
+        case 3u: { return forward(q); }
+        case 4u: { return backward(q); }
+        case 5u: { return dots(q, 6.0, 1.0); }
+        case 6u: { return max(line(q.x, spacing()), line(q.y, spacing())); }
+        case 7u: { return 1.0; }
+        case 8u: { return dots(q, 4.0, 0.9); }
+        case 9u: { return dots(q, 10.0, 1.0); }
+        case 10u: { return max(forward(q), backward(q)); }
+        default: { return 0.0; }
+    }
+}
+
+// Premultiplied source over premultiplied destination.
+fn over(dst: vec4<f32>, rgb: vec3<f32>, a: f32) -> vec4<f32> {
+    return vec4<f32>(rgb * a, a) + dst * (1.0 - a);
+}
+
 @fragment
 fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
-    var a = u.fill;
-    if (u.mode == 2u) {
-        // Diagonal hatch of the fill, with an outline; the hatch needs a rectangle of some size.
-        let p = in.uv * in.size_px;
-        let big = min(in.size_px.x, in.size_px.y) >= 4.0;
-        a = select(0.0, u.fill, fract((p.x + p.y) / 8.0) < 0.4 && big);
-        let d = min(min(in.uv.x * in.size_px.x, (1.0 - in.uv.x) * in.size_px.x),
-                    min(in.uv.y * in.size_px.y, (1.0 - in.uv.y) * in.size_px.y));
-        if (d < 1.0) {
-            a = 1.0;
-        }
+    let p = in.uv * in.size_px;
+    // The pattern coordinate comes from the fragment position, so far vertices of a large
+    // rectangle cannot spoil it; the phase carries the camera (f64 on the CPU).
+    let q = in.pos.xy + u.phase;
+    let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
+    let small = min(in.size_px.x, in.size_px.y);
+    var col = vec4<f32>(0.0);
+    col = over(col, u.fill.rgb, u.fill.a);
+    // The pattern needs a rectangle of some size and is left out of a cut (outline and cross).
+    if (u.pattern != 0u && (u.flags & 1u) == 0u && small >= 3.0) {
+        col = over(col, u.pcolor.rgb, u.pcolor.a * coverage(u.pattern, q));
     }
-    if (u.mode == 0u) {
-        let d = min(min(in.uv.x * in.size_px.x, (1.0 - in.uv.x) * in.size_px.x),
-                    min(in.uv.y * in.size_px.y, (1.0 - in.uv.y) * in.size_px.y));
-        if (d < 1.0) {
-            a = 1.0;
-        }
+    if ((u.flags & 1u) != 0u && small >= 5.0) {
+        let len = length(in.size_px);
+        let d1 = abs(p.x * in.size_px.y - p.y * in.size_px.x) / len;
+        let d2 = abs((in.size_px.x - p.x) * in.size_px.y - p.y * in.size_px.x) / len;
+        let cross = clamp(0.7 + 0.5 - min(d1, d2), 0.0, 1.0);
+        col = over(col, u.stroke.rgb, u.stroke.a * cross);
     }
-    a = a * u.color.a;
-    return vec4<f32>(u.color.rgb * a, a);
+    if (d < 1.0) {
+        col = over(col, u.stroke.rgb, u.stroke.a);
+    }
+    return col;
 }
 
 @vertex
@@ -87,6 +138,6 @@ fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
 @fragment
 fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
     let cov = textureSample(tex, samp, in.uv).r;
-    let a = clamp(cov * u.boost, 0.0, 1.0) * u.color.a;
-    return vec4<f32>(u.color.rgb * a, a);
+    let a = clamp(cov * u.boost, 0.0, 1.0) * u.stroke.a;
+    return vec4<f32>(u.stroke.rgb * a, a);
 }

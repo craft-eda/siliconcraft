@@ -412,7 +412,13 @@ impl eframe::App for Workstation {
             actions.extend(ctx.input_mut(|input| menu::shortcuts(input, text_editing, true)));
         }
         let tokens = theme::tokens(self.brightness);
-        crate::view_style::install(&ctx, &[]);
+        crate::view_style::install(
+            &ctx,
+            self.model
+                .conn
+                .as_ref()
+                .map_or(&[], |c| c.catalog.as_slice()),
+        );
         let (left_inset, right_inset) = window::bar_insets();
         let app_bar = egui::Panel::top("application-chrome")
             .exact_size(32.0)

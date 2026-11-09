@@ -11,16 +11,30 @@ use sc_tiles::http::{Conn, Target};
 
 /// A source of compressed tiles.
 pub trait TileSource: Send + Sync {
-    /// The compressed tile `id` of the pyramid `cid`: `Ok(None)` when the pyramid has no tile
-    /// there (empty), an error when the source cannot say.
+    /// The compressed blob of `group` of tile `id` of the pyramid `cid`: `Ok(None)` when the
+    /// pyramid has none there (empty), an error when the source cannot say.
     ///
     /// # Errors
     /// The reason the source cannot answer, as text.
-    fn get(&self, cid: &str, id: TileId) -> Result<Option<Vec<u8>>, String>;
+    fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String>;
 
-    /// Forgets a stored copy of tile `id` that did not decode, so that the next `get` asks the
+    /// The compressed blobs of `groups` (ascending, unique) of tile `id`, in that order. A source
+    /// that can ask for them in one message does; the default asks one by one.
+    ///
+    /// # Errors
+    /// The reason the source cannot answer, as text.
+    fn get_many(
+        &self,
+        cid: &str,
+        id: TileId,
+        groups: &[u16],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        groups.iter().map(|g| self.get(cid, *g, id)).collect()
+    }
+
+    /// Forgets a stored copy of a blob that did not decode, so that the next `get` asks the
     /// origin again. A source that stores nothing has nothing to forget.
-    fn forget(&self, _cid: &str, _id: TileId) {}
+    fn forget(&self, _cid: &str, _group: u16, _id: TileId) {}
 }
 
 /// True when `cid` is a content id as the server writes it: 64 lowercase hex digits. Anything
@@ -68,12 +82,9 @@ impl HttpSource {
     }
 }
 
-impl TileSource for HttpSource {
-    fn get(&self, cid: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
-        if !valid_cid(cid) {
-            return Err("not a content id".into());
-        }
-        let path = format!("/v1/t/{cid}/{}/{}/{}", id.z, id.x, id.y);
+impl HttpSource {
+    /// `GET path` on a kept connection, with one retry on a new one; the status and the body.
+    fn fetch(&self, path: &str) -> Result<(u16, Vec<u8>), String> {
         let mut last = String::from("no connection");
         // A kept connection may have been closed by the server: one retry on a new one.
         for attempt in 0..2 {
@@ -87,19 +98,10 @@ impl TileSource for HttpSource {
                     }
                 },
             };
-            match conn.get(&path) {
+            match conn.get(path) {
                 Ok(r) => {
-                    let out = match r.status {
-                        200 => Ok(Some(r.body)),
-                        // The pyramid has no tile there. Only this answer is stored as empty.
-                        204 => Ok(None),
-                        // Another content id than the server serves: not cached, asked again
-                        // after the next status.
-                        404 => Err("unknown content id".to_owned()),
-                        s => Err(format!("status {s}")),
-                    };
                     self.give(conn);
-                    return out;
+                    return Ok((r.status, r.body));
                 }
                 Err(e) => last = e.to_string(),
             }
@@ -108,8 +110,63 @@ impl TileSource for HttpSource {
     }
 }
 
-/// Compressed tiles on disk, one folder per content id: `<dir>/<cid>/<z>_<x>_<y>`; an empty file
-/// means that the pyramid has no tile there.
+impl TileSource for HttpSource {
+    fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        if !valid_cid(cid) {
+            return Err("not a content id".into());
+        }
+        let path = format!(
+            "/v1/t/{cid}/{}/{}/{}/{}",
+            sc_tiles::group_name(group),
+            id.z,
+            id.x,
+            id.y
+        );
+        match self.fetch(&path)? {
+            (200, body) => Ok(Some(body)),
+            // The pyramid has no tile there. Only this answer is stored as empty.
+            (204, _) => Ok(None),
+            // Another content id than the server serves: not cached, asked again after the
+            // next status.
+            (404, _) => Err("unknown content id".to_owned()),
+            (s, _) => Err(format!("status {s}")),
+        }
+    }
+
+    fn get_many(
+        &self,
+        cid: &str,
+        id: TileId,
+        groups: &[u16],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        let [one] = groups else {
+            if !valid_cid(cid) {
+                return Err("not a content id".into());
+            }
+            if groups.is_empty() {
+                return Ok(Vec::new());
+            }
+            let path = format!(
+                "/v1/t/{cid}/{}/{}/{}?g={}",
+                id.z,
+                id.x,
+                id.y,
+                sc_tiles::frames::groups_list(groups)
+            );
+            return match self.fetch(&path)? {
+                (200, body) => sc_tiles::frames::decode_frames(&body, groups)
+                    .map(|v| v.into_iter().map(|b| b.map(<[u8]>::to_vec)).collect()),
+                (404, _) => Err("unknown content id".to_owned()),
+                (s, _) => Err(format!("status {s}")),
+            };
+        };
+        // One group is the plain route: a reply that browsers and proxies cache by itself.
+        Ok(vec![self.get(cid, *one, id)?])
+    }
+}
+
+/// Compressed blobs on disk, one folder per content id: `<dir>/<cid>/<group>_<z>_<x>_<y>`; an
+/// empty file means that the pyramid has no blob there.
 #[derive(Clone)]
 pub struct DiskCache {
     dir: PathBuf,
@@ -123,17 +180,21 @@ impl DiskCache {
     }
 
     /// The file of a tile; `None` for a name that is not a content id.
-    fn file(&self, cid: &str, id: TileId) -> Option<PathBuf> {
+    fn file(&self, cid: &str, group: u16, id: TileId) -> Option<PathBuf> {
         valid_cid(cid).then(|| {
-            self.dir
-                .join(cid)
-                .join(format!("{}_{}_{}", id.z, id.x, id.y))
+            self.dir.join(cid).join(format!(
+                "{}_{}_{}_{}",
+                sc_tiles::group_name(group),
+                id.z,
+                id.x,
+                id.y
+            ))
         })
     }
 
     /// Removes the stored copy of a tile.
-    pub fn remove(&self, cid: &str, id: TileId) {
-        if let Some(f) = self.file(cid, id) {
+    pub fn remove(&self, cid: &str, group: u16, id: TileId) {
+        if let Some(f) = self.file(cid, group, id) {
             let _ = fs::remove_file(f);
         }
     }
@@ -142,8 +203,8 @@ impl DiskCache {
     /// pyramid has no tile there.
     #[must_use]
     #[allow(clippy::option_option, reason = "not stored, stored as absent, stored")]
-    pub fn read(&self, cid: &str, id: TileId) -> Option<Option<Vec<u8>>> {
-        let path = self.file(cid, id)?;
+    pub fn read(&self, cid: &str, group: u16, id: TileId) -> Option<Option<Vec<u8>>> {
+        let path = self.file(cid, group, id)?;
         // A compressed tile is far below this; a larger file is not one of ours.
         if fs::metadata(&path).ok()?.len() > MAX_TILE_FILE {
             return None;
@@ -153,8 +214,8 @@ impl DiskCache {
     }
 
     /// Stores a tile (best effort: a cache that cannot be written is a cache that misses).
-    pub fn write(&self, cid: &str, id: TileId, tile: Option<&[u8]>) {
-        let Some(path) = self.file(cid, id) else {
+    pub fn write(&self, cid: &str, group: u16, id: TileId, tile: Option<&[u8]>) {
+        let Some(path) = self.file(cid, group, id) else {
             return;
         };
         let Some(folder) = path.parent() else { return };
@@ -162,7 +223,11 @@ impl DiskCache {
             return;
         }
         // A reader never sees half a tile: write beside it and rename.
-        let temp = folder.join(format!(".{}_{}_{}.tmp", id.z, id.x, id.y));
+        let temp = folder.join(format!(
+            ".{}.tmp",
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        ));
         let ok = fs::File::create(&temp)
             .and_then(|mut f| f.write_all(tile.unwrap_or(&[])))
             .is_ok();
@@ -262,17 +327,46 @@ impl<S: TileSource> CachedSource<S> {
 }
 
 impl<S: TileSource> TileSource for CachedSource<S> {
-    fn get(&self, cid: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
-        if let Some(hit) = self.disk.read(cid, id) {
+    fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        if let Some(hit) = self.disk.read(cid, group, id) {
             return Ok(hit);
         }
-        let tile = self.inner.get(cid, id)?;
-        self.disk.write(cid, id, tile.as_deref());
+        let tile = self.inner.get(cid, group, id)?;
+        self.disk.write(cid, group, id, tile.as_deref());
         Ok(tile)
     }
 
-    fn forget(&self, cid: &str, id: TileId) {
-        self.disk.remove(cid, id);
-        self.inner.forget(cid, id);
+    fn get_many(
+        &self,
+        cid: &str,
+        id: TileId,
+        groups: &[u16],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        let mut out: Vec<Option<Option<Vec<u8>>>> =
+            groups.iter().map(|g| self.disk.read(cid, *g, id)).collect();
+        // One message for the groups the disk does not have.
+        let missing: Vec<u16> = groups
+            .iter()
+            .zip(&out)
+            .filter(|(_, o)| o.is_none())
+            .map(|(g, _)| *g)
+            .collect();
+        if !missing.is_empty() {
+            let got = self.inner.get_many(cid, id, &missing)?;
+            let mut got = got.into_iter();
+            for (g, slot) in groups.iter().zip(out.iter_mut()) {
+                if slot.is_none() {
+                    let blob = got.next().ok_or("the reply has fewer blobs than asked")?;
+                    self.disk.write(cid, *g, id, blob.as_deref());
+                    *slot = Some(blob);
+                }
+            }
+        }
+        Ok(out.into_iter().map(Option::unwrap_or_default).collect())
+    }
+
+    fn forget(&self, cid: &str, group: u16, id: TileId) {
+        self.disk.remove(cid, group, id);
+        self.inner.forget(cid, group, id);
     }
 }

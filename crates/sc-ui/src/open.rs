@@ -85,7 +85,7 @@ pub fn window(ctx: &egui::Context, model: &mut Model, repaint: &Arc<dyn Fn() + S
             form(ui, &mut model.form);
             ui.separator();
             if let Some(e) = &model.open_error {
-                ui.colored_label(egui::Color32::from_rgb(255, 120, 90), e);
+                ui.colored_label(crate::view_style::alert_color(ui.ctx()), e);
             }
             ui.horizontal(|ui| {
                 if ui.button("Open").clicked() {
