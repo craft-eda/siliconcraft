@@ -22,8 +22,8 @@ source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (
 
 [[period]]
 variant = "cva6.default"
-sky130_period_ps = 65000
-source = "v0, 2026-11-08, main 5afa8546f: 0.9 x 72.032 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow; one run at 60 ns (WNS -12.032 ns, the clmul path); our flow does not read the period, so the achieved period does not depend on it; ORFS not run (200k cells with memory macros); rounded to 2 significant digits; not from the package"
+sky130_period_ps = 31000
+source = "v0, 2026-11-09, main dc700957a: 0.9 x 34.511 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 50 ns (WNS +9.763 ns, a half-cycle path from a memory macro view, whose timing is a model estimate; the worst path from a rising edge has slack +15.488 ns, so the achieved period of the full-cycle paths, 34.511 ns, is the one below 38.7 ns, where it decides over the half-cycle paths); the timing repair steps of the flow read the period and the target 31 ns was not run on the pnr flow; ORFS not run (200k cells with memory macros); rounded to 2 significant digits; not from the package"
 
 [[period]]
 variant = "cvfpu.fp32_fma"
