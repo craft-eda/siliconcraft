@@ -12,6 +12,32 @@ pub enum FillPattern {
     ReverseDiagonal,
     Dots,
     Cross,
+    /// A solid pattern fill: the whole rectangle in the pattern colour.
+    Solid,
+    /// Dots at the densest spacing; also the usual look of a solid layer fill, so labels on top
+    /// stay readable.
+    DotsDense,
+    /// Dots at a sparse spacing.
+    DotsSparse,
+    /// Forward and backward diagonals together.
+    DiagonalCross,
+}
+
+impl FillPattern {
+    /// Every pattern, in the order of the numbers the renderers use.
+    pub const ALL: [FillPattern; 11] = [
+        FillPattern::None,
+        FillPattern::Horizontal,
+        FillPattern::Vertical,
+        FillPattern::Diagonal,
+        FillPattern::ReverseDiagonal,
+        FillPattern::Dots,
+        FillPattern::Cross,
+        FillPattern::Solid,
+        FillPattern::DotsDense,
+        FillPattern::DotsSparse,
+        FillPattern::DiagonalCross,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +47,9 @@ pub struct GeometryStyle {
     pub pattern: FillPattern,
     pub pattern_color: Color32,
     pub cut: bool,
+    /// The weight of the pattern lines: 0 fine and thin, 1 normal, 2 heavy and wide. Lower
+    /// metals of a stack are fine, upper metals heavy.
+    pub tier: u8,
 }
 
 impl GeometryStyle {
@@ -32,6 +61,7 @@ impl GeometryStyle {
             pattern: FillPattern::None,
             pattern_color: color,
             cut: false,
+            tier: 1,
         }
     }
 }
@@ -55,12 +85,19 @@ pub enum ObjectRole {
     Text,
     Logical,
     Timing,
+    /// The net or object that an action drew attention to (not the selection).
+    Highlight,
+    /// A condition that needs attention, such as a lost connection.
+    Alert,
 }
+
+/// The number of object roles.
+pub const ROLES: usize = 18;
 
 #[derive(Clone, Debug)]
 pub struct RenderStyle {
     pub background: Color32,
-    pub objects: [GeometryStyle; 16],
+    pub objects: [GeometryStyle; ROLES],
     pub technologies: Vec<(u32, GeometryStyle)>,
     pub unknown: GeometryStyle,
     /// Reserved separate roles for quantitative maps, never selected geometry.
@@ -73,7 +110,7 @@ impl RenderStyle {
         let neutral = GeometryStyle::outline(visuals.text_color());
         Self {
             background: visuals.extreme_bg_color,
-            objects: [neutral; 16],
+            objects: [neutral; ROLES],
             technologies: Vec::new(),
             unknown: neutral,
             continuous: [

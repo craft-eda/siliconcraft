@@ -1,4 +1,4 @@
-//! Fixed repeat textures: at most six 16 by 16 images per egui context.
+//! Fixed repeat textures: one 16 by 16 image per pattern and egui context.
 use crate::{FillPattern, Viewport};
 use egui::{Color32, Mesh, Painter, Pos2, TextureHandle};
 
@@ -50,6 +50,10 @@ fn texture(painter: &Painter, pattern: FillPattern) -> TextureHandle {
                 FillPattern::ReverseDiagonal => (x + SIZE - y) % SIZE < 2,
                 FillPattern::Dots => x < 3 && y < 3,
                 FillPattern::Cross => x < 2 || y < 2,
+                FillPattern::Solid => true,
+                FillPattern::DotsDense => x % 4 < 2 && y % 4 < 2,
+                FillPattern::DotsSparse => x < 2 && y < 2,
+                FillPattern::DiagonalCross => (x + y) % SIZE < 2 || (x + SIZE - y) % SIZE < 2,
                 FillPattern::None => false,
             };
             pixels.push(if on {
