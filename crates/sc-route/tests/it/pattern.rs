@@ -43,15 +43,7 @@ fn an_l_costs_its_length_one_via_per_bend_and_the_pin_stacks() {
     for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |l, t, len| {
         d.push((l, t, len));
     });
-    assert_eq!(
-        d,
-        vec![
-            (0, 1, 100),
-            (0, 2, 100),
-            (1, 5, 100),
-            (1, 8, 100)
-        ]
-    );
+    assert_eq!(d, vec![(0, 1, 100), (0, 2, 100), (1, 5, 100), (1, 8, 100)]);
 }
 
 #[test]
@@ -396,15 +388,7 @@ fn a_piece_two_tree_edges_share_counts_once() {
     for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |l, t, len| {
         d.push((l, t, len));
     });
-    assert_eq!(
-        d,
-        vec![
-            (0, 1, 100),
-            (0, 2, 100),
-            (1, 5, 100),
-            (1, 8, 100)
-        ]
-    );
+    assert_eq!(d, vec![(0, 1, 100), (0, 2, 100), (1, 5, 100), (1, 8, 100)]);
     let l = lengths(&g, &net, &recs, -1);
     // Layer 0: row 0 once (200); the cross part of the straight edge inside GCell (2, 0), 20
     // on the lowest vertical layer, with the column (200).

@@ -160,8 +160,7 @@ fn a_ratio_of_one_changes_nothing_and_only_the_chosen_layers_are_derated() {
     // Tile 0: congestion 0.12, a ratio of 0.69.
     assert!(soft < hard * 0.70 && soft > hard * 0.68, "{soft} of {hard}");
     // The tile with the least use keeps the most.
-    let share =
-        |t: usize| f64::from(c.layers()[1].tracks[t]) / f64::from(tc.layers()[1].tracks[t]);
+    let share = |t: usize| f64::from(c.layers()[1].tracks[t]) / f64::from(tc.layers()[1].tracks[t]);
     assert!(share(0) < share(2));
     assert_eq!(tc.layers()[1].tracks[0], 10 << TRACK_FRAC_BITS);
 }

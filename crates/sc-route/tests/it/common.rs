@@ -17,7 +17,7 @@ pub fn pt(x: i32, y: i32) -> Point {
 /// vertical (from horizontal), each with one track every 10 DBU (10 tracks per GCell), and
 /// the rectangles `blocked[l]` blocking layer `l`.
 pub fn grid(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> RouteGrid {
-    RouteGrid::new(tile_cap(nx, ny, layers, blocked)).unwrap()
+    RouteGrid::new(&tile_cap(nx, ny, layers, blocked)).unwrap()
 }
 
 /// The capacity of [`grid`] before the edge view: free tracks per GCell.

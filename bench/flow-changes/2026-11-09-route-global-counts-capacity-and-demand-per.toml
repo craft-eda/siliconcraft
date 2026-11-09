@@ -1,4 +1,4 @@
-subject = "feat(route): global routing counts capacity and demand per edge between GCells"
+subject = "feat(route): edge resource model for global routing and the estimate"
 date = "2026-11-09"
 text = "route.global and route.estimate count capacity (the smaller free tracks of the two GCells of an edge) and demand (one GCell length per crossed edge, centre to centre, pins in their GCell) per edge instead of per GCell, so the overflow, the number of iterations, the guides, wire length and vias change; nets inside one GCell put no demand."
 stages = ["routing"]

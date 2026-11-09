@@ -6,7 +6,7 @@
 //! second copy of either. A `GCell` column or row is a [`GIdx`].
 //!
 //! The resource is the edge between two neighbouring `GCell`s along a layer's tracks, as in
-//! NTHU-Route 2.0, NCTU-GR 2.0, FastRoute and CUGR. One value per `GCell` and layer holds the
+//! NTHU-Route 2.0, NCTU-GR 2.0, `FastRoute` and CUGR. One value per `GCell` and layer holds the
 //! edge from the previous `GCell` to this one (the first `GCell` of a row or column has none).
 //! A wire from the centre of one `GCell` to the centre of another puts one `GCell` length
 //! (that of the `GCell` holding the edge) of demand on every edge it crosses, so a wire is one
@@ -47,7 +47,7 @@ impl RouteGrid {
     /// # Errors
     /// `RTE0001` above 65535 columns or rows, `RTE0002` without a horizontal or a vertical
     /// layer, `RTE0003` above [`MAX_LAYERS`] layers.
-    pub fn new(cap: CapacityMap) -> Result<RouteGrid, Diagnostic> {
+    pub fn new(cap: &CapacityMap) -> Result<RouteGrid, Diagnostic> {
         RouteGrid::from_edges(cap.edges())
     }
 

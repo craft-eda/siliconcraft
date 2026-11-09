@@ -498,7 +498,17 @@ fn an_edge_holds_the_smaller_free_tracks_of_its_two_tiles() {
     // edge before its first tile. Layer 1 runs along y: the edge of tile (i, j) comes from
     // tile (i, j - 1).
     let mut c = open_layers();
-    c.derate(0, &[RATIO_ONE, RATIO_ONE / 2, RATIO_ONE, RATIO_ONE, RATIO_ONE, RATIO_ONE / 4]);
+    c.derate(
+        0,
+        &[
+            RATIO_ONE,
+            RATIO_ONE / 2,
+            RATIO_ONE,
+            RATIO_ONE,
+            RATIO_ONE,
+            RATIO_ONE / 4,
+        ],
+    );
     let e = c.edges();
     // Tiles per row: 3. Row 0: 2, 1, 2 tracks; row 1: 2, 2, 0.5.
     assert_eq!(

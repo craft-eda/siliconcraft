@@ -604,7 +604,7 @@ impl CapacityMap {
     /// of the free tracks of the two tiles (exact where blockage is uniform along a tile,
     /// never above the true count otherwise); the first tile of a row or column has no edge
     /// and holds 0. One value per edge and layer, so the memory is that of the tile map. This
-    /// is the resource of NTHU-Route 2.0, NCTU-GR 2.0, FastRoute and CUGR: the edge between
+    /// is the resource of NTHU-Route 2.0, NCTU-GR 2.0, `FastRoute` and CUGR: the edge between
     /// two neighbouring `GCell`s. Rows (columns) are independent and run in parallel.
     #[must_use]
     pub fn edges(&self) -> CapacityMap {

@@ -744,24 +744,25 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
     }
 
     #[test]
-    fn adjustments_set_the_edge_capacity_and_a_tile_takes_the_smaller_edge() {
+    fn adjustments_set_the_edge_capacity_and_the_further_tile_holds_it() {
         let (p, _) = sc_io::ispd08::read(SAMPLE, "p").unwrap();
         let (cap, wrong) = capacity(&p).unwrap();
         assert_eq!(wrong, 0);
         // Layer 1 is horizontal with capacity 1 (one wire), adjusted to 0 on the edge from
         // column 1 to 2 of rows 0 and 1; layer 2 vertical, adjusted to 0 on the edge up from
-        // row 0 of column 0 and from row 1 of column 1.
+        // row 0 of column 0 and from row 1 of column 1. A tile holds the edge from the
+        // previous tile along its layer, so the first of a row or column holds 0.
         let one = 1_u32 << TRACK_FRAC_BITS;
         let h = &cap.layers()[0];
         assert!(h.horizontal);
         let t = |x: usize, y: usize| h.tracks[y * 3 + x];
-        assert_eq!([t(0, 0), t(1, 0), t(2, 0)], [one, 0, 0]);
-        assert_eq!([t(0, 2), t(1, 2), t(2, 2)], [one, one, one]);
+        assert_eq!([t(0, 0), t(1, 0), t(2, 0)], [0, one, 0]);
+        assert_eq!([t(0, 2), t(1, 2), t(2, 2)], [0, one, one]);
         let v = &cap.layers()[1];
         assert!(!v.horizontal);
         let u = |x: usize, y: usize| v.tracks[y * 3 + x];
         assert_eq!([u(0, 0), u(0, 1), u(0, 2)], [0, 0, one]);
-        assert_eq!([u(1, 0), u(1, 1), u(1, 2)], [one, 0, 0]);
+        assert_eq!([u(1, 0), u(1, 1), u(1, 2)], [0, one, 0]);
     }
 
     #[test]

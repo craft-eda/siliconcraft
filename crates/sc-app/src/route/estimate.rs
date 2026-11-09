@@ -419,7 +419,7 @@ pub(super) fn prepare(
         cap = cap.coarsen(factor, factor);
     }
     apply_reserve(ctx, &knobs, &layers, &model, &mut cap)?;
-    let grid = RouteGrid::new(cap)?;
+    let grid = RouteGrid::new(&cap)?;
     let via_dbu = via_cost_dbu(knobs.via_gcells, p.tile_um, knobs.coarsen, dbu);
     let (extra, no_r) = layer_extra(all, &layers, knobs.layer_r_weight);
     if !no_r.is_empty() {

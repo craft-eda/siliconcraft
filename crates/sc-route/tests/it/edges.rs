@@ -31,7 +31,10 @@ fn a_leg_puts_one_gcell_of_demand_on_every_edge_it_crosses() {
     assert_eq!(walked(&g, &Leg::new(0, 0, 110, 190)), vec![]);
     // A vertical layer in column 2 of a 2 by 4 grid.
     let v = grid(3, 4, 2, &[]);
-    assert_eq!(walked(&v, &Leg::new(1, 2, 350, 50)), vec![(5, 100), (8, 100), (11, 100)]);
+    assert_eq!(
+        walked(&v, &Leg::new(1, 2, 350, 50)),
+        vec![(5, 100), (8, 100), (11, 100)]
+    );
 }
 
 #[test]
