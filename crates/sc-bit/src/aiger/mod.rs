@@ -16,4 +16,4 @@ pub use sc_aiger::{
     Aig, AigAnd, AigLatch, CONSTRUCTS, Format, INVENTORY, Reset, SymKind, Symbol, VERSIONS, WRITES,
     read, write,
 };
-pub use sidecar::{JobSpec, SpliceStats, export_job, splice_job};
+pub use sidecar::{JobSpec, SpliceStats, export_job, splice_job, splice_job_scoped};

@@ -16,7 +16,7 @@ use sc_db::library::{ArcKind, FnVar, Function, Master, SeqKind, Sequential};
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
-    BIT0111, BIT0112, BIT0113, BIT0402, BIT0403, BIT0404, BIT0405,
+    BIT0111, BIT0112, BIT0113, BIT0115, BIT0402, BIT0403, BIT0404, BIT0405,
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
@@ -91,6 +91,7 @@ pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>
     v.ports();
     v.tris();
     v.regions(dp_regions);
+    v.origins();
     v.hierarchy();
     let mut found = v.found;
     found.sort_by(|a, b| {
@@ -977,6 +978,64 @@ impl<'a> Verifier<'a> {
     }
 
     // ---- hierarchy and loops ----
+
+    /// Origins: every module has at least one scope; every row, live or dead, names a scope of
+    /// its module; node 0 and the outputs of a cell or instance store 0.
+    fn origins(&mut self) {
+        let ir = self.ir;
+        let mods = ir.modules.scopes.len();
+        for m in 0..ir.modules.alive.len() {
+            if m >= mods || *ir.modules.scopes.get(m) == 0 {
+                self.err(BIT0115, Obj::Module, m, || {
+                    format!("module {m} has no scope (the scope count is at least 1)")
+                });
+            }
+        }
+        // A module without a scope is reported once, not once for each of its rows.
+        let scopes = |m: u32| {
+            (m < mods)
+                .then(|| *ir.modules.scopes.get(m))
+                .filter(|&c| c > 0)
+        };
+        for n in 0..ir.nodes.origin.len() {
+            let o = *ir.nodes.origin.get(n);
+            let m = *ir.nodes.module.get(n);
+            let derived = matches!(ir.nodes.kind.get(n), NodeKind::CellOut | NodeKind::InstOut);
+            if n == 0 || derived {
+                if o != 0 {
+                    self.err(BIT0115, Obj::Node, n, || {
+                        format!("node {n} stores origin {o}: node 0 and the outputs of a cell or instance store 0")
+                    });
+                }
+            } else if let Some(count) = scopes(m)
+                && o >= count
+            {
+                self.err(BIT0115, Obj::Node, n, || {
+                    format!("node {n} has origin {o}, but module {m} has {count} scopes")
+                });
+            }
+        }
+        for c in 0..ir.cells.origin.len() {
+            let (o, m) = (*ir.cells.origin.get(c), *ir.cells.module.get(c));
+            if let Some(count) = scopes(m)
+                && o >= count
+            {
+                self.err(BIT0115, Obj::Cell, c, || {
+                    format!("cell {c} has origin {o}, but module {m} has {count} scopes")
+                });
+            }
+        }
+        for i in 0..ir.insts.origin.len() {
+            let (o, m) = (*ir.insts.origin.get(i), *ir.insts.module.get(i));
+            if let Some(count) = scopes(m)
+                && o >= count
+            {
+                self.err(BIT0115, Obj::Inst, i, || {
+                    format!("instance {i} has origin {o}, but module {m} has {count} scopes")
+                });
+            }
+        }
+    }
 
     /// The valid callee of a live instance.
     fn callee_of(&self, i: u32) -> Option<u32> {

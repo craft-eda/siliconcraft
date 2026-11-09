@@ -315,6 +315,10 @@ pub fn cover_region(
         .collect();
     let mut sub = BitIr::new();
     let sm = sub.add_module("region");
+    // The copy keeps the scopes of the module, so that the cells of the region cover have the
+    // origins of the roots they are chosen for.
+    sub.set_module_scopes(sm, ir.module_scopes(m))
+        .map_err(|d| err(d.message))?;
     // By node of the module: the scratch literal of its positive literal.
     let mut map: BTreeMap<u32, Lit> = BTreeMap::new();
     let mut alias: BTreeMap<u32, Lit> = BTreeMap::new();
@@ -348,6 +352,8 @@ pub fn cover_region(
             _ => sub.and(sm, x, y, None),
         }
         .map_err(|d| err(d.message))?;
+        sub.set_node_origin(s.node(), ir.node_origin(n))
+            .map_err(|d| err(d.message))?;
         push_back(&mut back, s, Lit::new(n, false));
         map.insert(n.raw(), s);
     }

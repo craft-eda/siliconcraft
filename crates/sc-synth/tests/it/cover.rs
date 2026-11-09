@@ -1318,3 +1318,96 @@ fn two_input_andnot_and_xnor_are_covered_with_the_reference_dont_use() {
     let c = run(&ir, m, &lib);
     assert!(equivalent(&ir, m, &c, sky130()));
 }
+
+// ---- origins ----------------------------------------------------------------------------------
+
+fn is_gate(ir: &BitIr, n: sc_bit::NodeId) -> bool {
+    matches!(
+        ir.node_kind(n),
+        sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+    )
+}
+
+/// The origin of the root of every cell, in cover order.
+fn gate_origins(ir: &BitIr, c: &Cover) -> Vec<u32> {
+    c.gates.iter().map(|g| g.origin(ir)).collect()
+}
+
+#[test]
+fn a_cell_has_the_origin_of_the_root_of_its_cut() {
+    let (mut ir, m) = small(|ir, m, [a, b, c]| {
+        vec![
+            ir.and(m, a, b, None).unwrap(),
+            ir.xor(m, a, c, None).unwrap(),
+            ir.and(m, b, c, None).unwrap(),
+        ]
+    });
+    ir.set_module_scopes(m, 4).unwrap();
+    let gates: Vec<_> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|n| is_gate(&ir, *n))
+        .collect();
+    assert_eq!(gates.len(), 3);
+    for (k, g) in gates.iter().enumerate() {
+        ir.set_node_origin(*g, k as u32 + 1).unwrap();
+    }
+    let c = run(&ir, m, sky_lib());
+    assert_eq!(c.gates.len(), 3);
+    for g in &c.gates {
+        assert_eq!(g.origin(&ir), ir.node_origin(g.deciding_root().node()));
+    }
+    let mut got = gate_origins(&ir, &c);
+    got.sort_unstable();
+    assert_eq!(got, [1, 2, 3]);
+}
+
+/// `((a & b) & c) & d` with the origins 3, 4 and 5 of a tree in which 3 and 4 hang on 1.
+fn origin_chain() -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 6).unwrap();
+    let ins: Vec<Lit> = (0..4).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let g1 = ir.and(m, ins[0], ins[1], None).unwrap();
+    let g2 = ir.and(m, g1, ins[2], None).unwrap();
+    let g3 = ir.and(m, g2, ins[3], None).unwrap();
+    for (g, o) in [(g1, 3), (g2, 4), (g3, 5)] {
+        ir.set_node_origin(g.node(), o).unwrap();
+    }
+    ir.add_output(m, "o", 0, g3).unwrap();
+    (ir, m, ins)
+}
+
+#[test]
+fn three_rounds_of_splice_and_cover_move_no_origin() {
+    use sc_bit::ParentRows;
+    use sc_bit::aiger::{JobSpec, export_job, splice_job_scoped};
+    const TREE: [u32; 6] = [u32::MAX, 0, 0, 1, 1, 2];
+    let (mut ir, m, ins) = origin_chain();
+    let first = gate_origins(&ir, &run(&ir, m, sky_lib()));
+    assert_ne!(first.len(), 0);
+    for round in 0..3 {
+        let out = Lit::new(
+            ir.nodes_of(m)
+                .into_iter()
+                .rfind(|n| ir.is_alive(*n) && is_gate(&ir, *n))
+                .unwrap(),
+            false,
+        );
+        let job = JobSpec {
+            module: m,
+            region: None,
+            inputs: ins.clone(),
+            outputs: vec![out],
+        };
+        let (aig, _) = export_job(&ir, &job).unwrap();
+        splice_job_scoped(&mut ir, &job, &aig, &ParentRows(&TREE)).unwrap();
+        assert_eq!(
+            gate_origins(&ir, &run(&ir, m, sky_lib())),
+            first,
+            "round {round}"
+        );
+    }
+    // The cover reads the origin of the root of the cut: the output cell has the top origin.
+    assert!(first.contains(&5));
+}

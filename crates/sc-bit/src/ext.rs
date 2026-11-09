@@ -70,6 +70,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The name of each cell as a string ID: the instance name of a fixed cell, empty for another kind.",
         ),
         sd(
+            "bit.cells.origin",
+            ElemKind::U32,
+            "The scope each cell comes from, below the scope count of its module; its output nodes have the same origin.",
+        ),
+        sd(
             "bit.cells.pins",
             ElemKind::U32x2,
             "The start and count of each cell's inputs in the cell pin literals.",
@@ -100,6 +105,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The name of each instance, as a string ID.",
         ),
         sd(
+            "bit.insts.origin",
+            ElemKind::U32,
+            "The scope each instance comes from, below the scope count of its module; its output nodes have the same origin.",
+        ),
+        sd(
             "bit.insts.pins",
             ElemKind::U32x2,
             "The start and count of each instance's inputs in the instance pin literals.",
@@ -113,6 +123,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "bit.modules.name",
             ElemKind::U32,
             "The name of each module, as a string ID.",
+        ),
+        sd(
+            "bit.modules.scopes",
+            ElemKind::U32,
+            "The number of scopes the origins of each module index: at least 1, scope 0 is the module itself.",
         ),
         sd(
             "bit.nodes.alive",
@@ -138,6 +153,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "bit.nodes.module",
             ElemKind::U32,
             "The module of each node, or 4294967295 for node 0.",
+        ),
+        sd(
+            "bit.nodes.origin",
+            ElemKind::U32,
+            "The scope each node comes from, below the scope count of its module. An output of a cell or instance stores 0 and has the origin of its row.",
         ),
         sd(
             "bit.ports.bit",
@@ -281,6 +301,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let modules = ModTable {
         alive: alive(r, "bit.modules.alive")?,
         name: words(r, "bit.modules.name")?,
+        scopes: words(r, "bit.modules.scopes")?,
     };
     let nodes = NodeTable {
         alive: alive(r, "bit.nodes.alive")?,
@@ -288,6 +309,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         kind: r.column("bit.nodes.kind", NodeKind::from_code)?,
         module: words(r, "bit.nodes.module")?,
         dp_region: r.dp_region_tags("bit.nodes.dp_region")?,
+        origin: words(r, "bit.nodes.origin")?,
     };
     let ports = PortTable {
         bit: words(r, "bit.ports.bit")?,
@@ -317,6 +339,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         name: words(r, "bit.cells.name")?,
         pins: pairs(r, "bit.cells.pins")?,
         dp_region: r.dp_region_tags("bit.cells.dp_region")?,
+        origin: words(r, "bit.cells.origin")?,
         pin_lit: words(r, "bit.cell_pins.lit")?,
         master_pin: r.column("bit.cell_pins.master_pin", |v: u32| u16::try_from(v).ok())?,
         master_start: Column::new(),
@@ -328,6 +351,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         name: words(r, "bit.insts.name")?,
         pins: pairs(r, "bit.insts.pins")?,
         pin_lit: words(r, "bit.inst_pins.lit")?,
+        origin: words(r, "bit.insts.origin")?,
     };
     let tris = TriTable {
         alive: alive(r, "bit.tri.alive")?,
@@ -341,6 +365,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let n_mod = r.same_len(&[
         ("bit.modules.alive", modules.alive.len()),
         ("bit.modules.name", modules.name.len()),
+        ("bit.modules.scopes", modules.scopes.len()),
     ])?;
     let n_nodes = r.same_len(&[
         ("bit.nodes.alive", nodes.alive.len()),
@@ -348,6 +373,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.nodes.fanin", nodes.fanin.len()),
         ("bit.nodes.kind", nodes.kind.len()),
         ("bit.nodes.module", nodes.module.len()),
+        ("bit.nodes.origin", nodes.origin.len()),
     ])?;
     let n_ports = r.same_len(&[
         ("bit.ports.bit", ports.bit.len()),
@@ -374,6 +400,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.cells.module", cells.module.len()),
         ("bit.cells.n_out", cells.n_out.len()),
         ("bit.cells.name", cells.name.len()),
+        ("bit.cells.origin", cells.origin.len()),
         ("bit.cells.pins", cells.pins.len()),
     ])?;
     let n_insts = r.same_len(&[
@@ -381,6 +408,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("bit.insts.callee", insts.callee.len()),
         ("bit.insts.module", insts.module.len()),
         ("bit.insts.name", insts.name.len()),
+        ("bit.insts.origin", insts.origin.len()),
         ("bit.insts.pins", insts.pins.len()),
     ])?;
     let n_tris = r.same_len(&[
@@ -659,20 +687,24 @@ impl Extension for BitIr {
             u32s("bit.cells.module", &cells.module),
             u32s("bit.cells.n_out", &cells.n_out),
             u32s("bit.cells.name", &cells.name),
+            u32s("bit.cells.origin", &cells.origin),
             u32x2("bit.cells.pins", &cells.pins),
             u32s("bit.inst_pins.lit", &insts.pin_lit),
             live("bit.insts.alive", &insts.alive),
             u32s("bit.insts.callee", &insts.callee),
             u32s("bit.insts.module", &insts.module),
             u32s("bit.insts.name", &insts.name),
+            u32s("bit.insts.origin", &insts.origin),
             u32x2("bit.insts.pins", &insts.pins),
             live("bit.modules.alive", &mods.alive),
             u32s("bit.modules.name", &mods.name),
+            u32s("bit.modules.scopes", &mods.scopes),
             live("bit.nodes.alive", &nodes.alive),
             RawSection::dp_region_tags("bit.nodes.dp_region", &nodes.dp_region),
             u32x2("bit.nodes.fanin", &nodes.fanin),
             RawSection::mapped("bit.nodes.kind", ElemKind::U8, &nodes.kind, |k| k.code()),
             u32s("bit.nodes.module", &nodes.module),
+            u32s("bit.nodes.origin", &nodes.origin),
             u32s("bit.ports.bit", &ports.bit),
             RawSection::mapped("bit.ports.dir", ElemKind::U8, &ports.dir, |d| d.code()),
             u32s("bit.ports.driver", &ports.driver),

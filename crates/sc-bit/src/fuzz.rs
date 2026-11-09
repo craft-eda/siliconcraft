@@ -45,19 +45,19 @@ module "leaf" {
   %1 = input "x" 0
   output "y" 0 %1
 }
-module "top" {
+module "top" scopes 4 {
   %1 = input "a" 0
   %2 = input "b" 0
   %3 = input "clk" 0
-  %4 = and %1, ~%2 #0
+  %4 = and %1, ~%2 scope 2 #0
   %5 = xor %1, %2
-  %6 = dff "q[0]" clk %3 d %4 en ~%2 async set %1 sync reset %2 #0
-  %7 = latch "l[0]" en %3 d ~%5
-  %8 = clock_gate "icg" clk %3 en %1 te %2
-  %9, %10 = full_adder lib 0 (%1, %2, %3)
-  %11, %12 = fixed lib 2 "u_cg" (5 %1, 1 ~%2) -> (7, 3)
-  %13 = inst "leaf" "u0" (%4)
-  fixed lib 4 "u_sink" (0 %1) -> ()
+  %6 = dff "q[0]" clk %3 d %4 en ~%2 async set %1 sync reset %2 scope 3 #0
+  %7 = latch "l[0]" en %3 d ~%5 scope 1
+  %8 = clock_gate "icg" clk %3 en %1 te %2 scope 3
+  %9, %10 = full_adder lib 0 (%1, %2, %3) scope 3
+  %11, %12 = fixed lib 2 "u_cg" (5 %1, 1 ~%2) -> (7, 3) scope 2
+  %13 = inst "leaf" "u0" (%4) scope 1
+  fixed lib 4 "u_sink" (0 %1) -> () scope 3
   output "y" 0 ~%6
   output "y" 1 %0
   tri "t" 0 en %1 data %2 lib 1

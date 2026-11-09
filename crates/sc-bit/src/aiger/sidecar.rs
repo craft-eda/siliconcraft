@@ -19,6 +19,7 @@ use crate::ids::{BModuleId, NodeId};
 use crate::ir::BitIr;
 use crate::kind::NodeKind;
 use crate::lit::Lit;
+use crate::origin::{FlatScopes, ScopeTree, pick_origin};
 use sc_aiger::Aig;
 
 /// An optimisation job: the logic of one module between its input and output literals.
@@ -220,6 +221,85 @@ fn lit_at(lit_of: &[Lit], x: u32) -> Lit {
     if x & 1 == 1 { l.not() } else { l }
 }
 
+/// Gives the new gates `fresh` (one per AND of `ag`, in order) their origins. See
+/// [`splice_job_scoped`] for the rule.
+fn carry_origins(
+    ir: &mut BitIr,
+    job: &JobSpec,
+    ag: &Aig,
+    old_cone: &[NodeId],
+    fresh: &[NodeId],
+    lit_of: &[Lit],
+    tree: &dyn ScopeTree,
+) -> Result<(), Diagnostic> {
+    let n_in = job.inputs.len();
+    let n = ag.ands.len();
+    // The old gates by operands. Equal operands keep the first (lowest) node.
+    let mut old_by_ops: HashMap<[u32; 2], NodeId> = HashMap::with_capacity(old_cone.len());
+    for &g in old_cone {
+        if ir.node_kind(g) == NodeKind::And {
+            let f = ir.fanins(g);
+            old_by_ops.entry([f[0].raw(), f[1].raw()]).or_insert(g);
+        }
+    }
+    // The old gate each new gate is, by position. `fresh_at` finds the position of a node.
+    let fresh_at: HashMap<u32, usize> = fresh
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.raw(), i))
+        .collect();
+    let mut same: Vec<Option<NodeId>> = vec![None; n];
+    let translate = |same: &[Option<NodeId>], l: Lit| -> Option<Lit> {
+        match fresh_at.get(&l.node().raw()) {
+            None => Some(l),
+            Some(&i) => same[i].map(|old| Lit::new(old, l.is_compl())),
+        }
+    };
+    for (i, a) in ag.ands.iter().enumerate() {
+        let (x0, x1) = (lit_at(lit_of, a.rhs0), lit_at(lit_of, a.rhs1));
+        if let (Some(t0), Some(t1)) = (translate(&same, x0), translate(&same, x1)) {
+            let key = if t0 <= t1 {
+                [t0.raw(), t1.raw()]
+            } else {
+                [t1.raw(), t0.raw()]
+            };
+            same[i] = old_by_ops.get(&key).copied();
+        }
+    }
+    // The votes of the readers, and of the old outputs the gate replaces.
+    let mut votes: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut roots: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (&old, &new) in job.outputs.iter().zip(&ag.outputs) {
+        let var = (new >> 1) as usize;
+        if var > n_in && old.node().raw() != 0 {
+            roots[var - 1 - n_in].push(ir.node_origin(old.node()));
+        }
+    }
+    for i in (0..n).rev() {
+        let origin = if let Some(old) = same[i] {
+            ir.node_origin(old)
+        } else if !roots[i].is_empty() {
+            pick_origin(tree, &roots[i])
+        } else {
+            pick_origin(tree, &votes[i])
+        };
+        let a = &ag.ands[i];
+        for rhs in [a.rhs0, a.rhs1] {
+            let var = (rhs >> 1) as usize;
+            if var > n_in {
+                votes[var - 1 - n_in].push(origin);
+            }
+        }
+        if origin != 0 {
+            // A tree that names a scope the module lacks gives the module scope.
+            let scopes = ir.module_scopes(job.module);
+            let origin = if origin < scopes { origin } else { 0 };
+            ir.set_node_origin(fresh[i], origin)?;
+        }
+    }
+    Ok(())
+}
+
 /// Redirects the uses of each `(old, new)` pair. An output listed twice (`x` and `!x`) or a
 /// replacement that is the node of another output chains, which only the calls in order give,
 /// so those take the calls; independent pairs take one pass.
@@ -257,6 +337,35 @@ fn redirect(ir: &mut BitIr, pairs: &[(Lit, Lit)]) -> Result<u32, Diagnostic> {
 /// unchanged. Other errors come from the edits (`BIT0002` at the node limit, `BIT0101` for a
 /// literal that is not valid) and leave the module as far as they got.
 pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStats, Diagnostic> {
+    splice_job_scoped(ir, job, aig, &FlatScopes)
+}
+
+/// [`splice_job`] with the scope tree of the module, which decides ties between origins.
+///
+/// Every new gate gets an origin (see [`BitIr::node_origin`]), in this order. A gate with the
+/// operands of an old gate of the job's logic (the same literals, compared through the gates
+/// already matched) is that gate again and keeps its origin, so an answer that changes nothing
+/// moves no origin. Otherwise an output gate takes the origin of the old output it replaces.
+/// Any other gate takes the origin that most of its readers took, one vote per reader,
+/// counted in one backward pass over the new gates. This approximates the majority root of the
+/// cones that hold the gate (a gate that reconverges counts once for each reader, not once
+/// for each cone), so that the cost stays linear. A tie goes to the lowest
+/// common ancestor of the tied origins in `tree`, then to the lower scope row
+/// ([`pick_origin`]). A gate nothing reads is removed anyway and keeps 0. The work is linear
+/// in the new and old gates of the job.
+///
+/// # Errors
+/// As [`splice_job`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "one function so that a failed step can undo it"
+)]
+pub fn splice_job_scoped(
+    ir: &mut BitIr,
+    job: &JobSpec,
+    aig: &Aig,
+    tree: &dyn ScopeTree,
+) -> Result<SpliceStats, Diagnostic> {
     validate(ir, job)?;
     if aig.inputs.len() != job.inputs.len() || aig.outputs.len() != job.outputs.len() {
         return Err(shape(format!(
@@ -332,6 +441,10 @@ pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStat
                 return Err(diag);
             }
         }
+    }
+    if let Err(diag) = carry_origins(ir, job, ag, &old_cone, &fresh, &lit_of, tree) {
+        kill_unused(ir, &fresh)?;
+        return Err(diag);
     }
     let mut stats = SpliceStats::default();
     let pairs: Vec<(Lit, Lit)> = job

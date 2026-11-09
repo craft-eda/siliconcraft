@@ -593,11 +593,13 @@ fn plan_gate(
 
 /// Builds the logic the cells lack. An AND of the same two literals in the same region is
 /// made once for the whole call of `map_seq`, so `en | s` of a register with many bits is one
-/// node.
+/// node. The nodes it makes take the origin of the register they are built for; a node shared
+/// by several registers keeps the origin of the first one that asked.
 struct Builder<'a> {
     ir: &'a mut BitIr,
     m: BModuleId,
     region: Option<DpRegionId>,
+    origin: u32,
     made: BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
 }
 
@@ -617,6 +619,9 @@ impl Builder<'_> {
             return Ok(*l);
         }
         let l = self.ir.and(self.m, a, b, self.region)?;
+        if self.origin != 0 {
+            self.ir.set_node_origin(l.node(), self.origin)?;
+        }
         self.made.insert(key, l);
         Ok(l)
     }
@@ -1282,11 +1287,13 @@ pub fn map_seq_build(
     for (seq, plan) in &plans {
         let info = ir.seq_info(*seq);
         let region = ir.node_dp_region(info.node);
+        let origin = ir.node_origin(info.node);
         let name = ir.str(ir.seq_name(*seq)).to_owned();
         let mut b = Builder {
             ir,
             m,
             region,
+            origin,
             made,
         };
         let bound = match plan {

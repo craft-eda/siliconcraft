@@ -2257,3 +2257,85 @@ fn a_repeated_compare_is_built_once_and_still_checks() {
     let single = lowered(&build(1));
     assert_eq!(gates(&three), gates(&single));
 }
+
+// ---- origins ----------------------------------------------------------------------------------
+
+#[test]
+fn lowering_puts_every_row_in_the_scope_of_its_module() {
+    // The Word IR has no scope below a module, so every row comes from scope 0 of its module:
+    // registers, latches, clock gates, instances, library cells and plain logic alike.
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let a = input(&mut ir, leaf, "a", 2);
+    let n = nary(&mut ir, leaf, OpKind::Not, &[a]);
+    output(&mut ir, leaf, "n", n);
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let en = input(&mut ir, top, "en", 1);
+    let d = input(&mut ir, top, "d", 2);
+    let x = nary(&mut ir, top, OpKind::Xor, &[d, d]);
+    let q = reg(&mut ir, top, "q[1:0]", clk, x, Some(en), None);
+    let lat = ir
+        .add_op(
+            top,
+            OpSpec::Latch {
+                name: "l[1:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let cg = ir
+        .add_op(
+            top,
+            OpSpec::ClockGate {
+                name: "cg",
+                clk,
+                en,
+                te: en,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u0",
+                args: &[q],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    output_of(&mut ir, top, "l", lat);
+    output_of(&mut ir, top, "g", cg);
+    output_of(&mut ir, top, "u", u);
+    let l = lowered(&ir);
+    let mut rows = 0;
+    for m in l.bit.modules() {
+        assert_eq!(l.bit.module_scopes(m), 1);
+        for n in l.bit.nodes_of(m) {
+            assert_eq!(l.bit.node_origin(n), 0, "{:?}", l.bit.node_kind(n));
+            rows += 1;
+        }
+        for i in l.bit.insts_of(m) {
+            assert_eq!(l.bit.inst_origin(i), 0);
+        }
+    }
+    assert!(rows > 8);
+    // A register, a latch and a clock gate are among them.
+    let kinds: Vec<NodeKind> = l
+        .bit
+        .nodes_of(module(&l.bit, "top"))
+        .into_iter()
+        .map(|n| l.bit.node_kind(n))
+        .collect();
+    for k in [NodeKind::Dff, NodeKind::Latch, NodeKind::ClockGate] {
+        assert!(kinds.contains(&k), "{k:?}");
+    }
+}

@@ -74,6 +74,12 @@ fn sample() -> BitIr {
         )
         .unwrap();
     ir.add_output(top, "q", 0, fixed[0]).unwrap();
+    // Origins: a scope count, a gate, a register, a cell and an instance.
+    ir.set_module_scopes(top, 3).unwrap();
+    ir.set_node_origin(and.node(), 2).unwrap();
+    ir.set_node_origin(q.node(), 1).unwrap();
+    ir.set_node_origin(outs[0].node(), 2).unwrap();
+    ir.set_node_origin(io[0].node(), 1).unwrap();
     // Dead rows: a node, a cell with its outputs and an instance with its outputs.
     let dead = ir.and(top, a, b, region(0)).unwrap();
     ir.kill_node(dead.node()).unwrap();
@@ -595,6 +601,80 @@ fn bit_load_rejects_bad_node_zero_and_inst_index() {
     assert_eq!(d.code().as_str(), "DB0106");
 }
 
+fn first_gate(ir: &BitIr, m: BModuleId) -> NodeId {
+    *ir.nodes_of(m)
+        .iter()
+        .find(|n| ir.node_kind(**n) == NodeKind::And)
+        .unwrap()
+}
+
+fn problems(ir: &BitIr) -> Vec<String> {
+    let t = sc_db::DpRegionTable::default();
+    let mut regions = t;
+    for _ in 0..2 {
+        regions.name.push(sc_core::id::NameId::new(0));
+        regions.alive.push(true);
+    }
+    verify(ir, &regions)
+        .diags
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn bit_origins_round_trip_through_the_checkpoint() {
+    let ir = sample();
+    let top = ir.modules()[1];
+    let db = db_with(&ir, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    let got = load_bit(&loaded);
+    assert_eq!(got.module_scopes(top), 3);
+    assert_eq!(got.module_scopes(ir.modules()[0]), 1);
+    assert_eq!(got.node_origin(first_gate(&got, top)), 2);
+    let seq = got
+        .nodes_of(top)
+        .into_iter()
+        .find(|n| got.node_kind(*n) == NodeKind::Dff)
+        .unwrap();
+    assert_eq!(got.node_origin(seq), 1);
+    assert_eq!(got.cell_origin(got.cells_of(top)[0]), 2);
+    assert_eq!(got.inst_origin(got.insts_of(top)[0]), 1);
+    assert_eq!(problems(&got), Vec::<String>::new());
+    // An origin that was written is part of the content.
+    let mut other = ir.clone();
+    other.set_node_origin(first_gate(&other, top), 0).unwrap();
+    assert!(!other.content_eq(&ir));
+}
+
+#[test]
+fn bit_load_takes_a_bad_origin_and_the_verifier_names_it() {
+    let ir = sample();
+    let top = ir.modules()[1];
+    let gate = first_gate(&ir, top).raw() as usize;
+    let mut o = chunk_of(&ir, "bit.nodes.origin");
+    put_u32(&mut o, gate, 99);
+    let db = load_tampered(&ir, "bit.nodes.origin", o, 2).unwrap();
+    assert_eq!(problems(&load_bit(&db)), ["BIT0115"]);
+
+    let mut o = chunk_of(&ir, "bit.modules.scopes");
+    put_u32(&mut o, 1, 0);
+    let db = load_tampered(&ir, "bit.modules.scopes", o, 2).unwrap();
+    assert!(problems(&load_bit(&db)).contains(&"BIT0115".to_owned()));
+
+    let mut o = chunk_of(&ir, "bit.cells.origin");
+    put_u32(&mut o, 0, 3);
+    let db = load_tampered(&ir, "bit.cells.origin", o, 2).unwrap();
+    assert_eq!(problems(&load_bit(&db)), ["BIT0115"]);
+
+    let mut o = chunk_of(&ir, "bit.insts.origin");
+    put_u32(&mut o, 0, 3);
+    let db = load_tampered(&ir, "bit.insts.origin", o, 2).unwrap();
+    assert_eq!(problems(&load_bit(&db)), ["BIT0115"]);
+}
+
 #[test]
 fn bit_sections_match_def() {
     let ir = sample();
@@ -607,7 +687,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 43);
+    assert_eq!(BIT.sections.len(), 47);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();

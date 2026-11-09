@@ -1859,3 +1859,69 @@ fn the_cuts_count_no_reader_of_a_build_that_lost() {
     assert_eq!(cuts.fanout(f.nets[1]), 1);
     assert_eq!(cuts.fanout(f.nets[2]), 1);
 }
+
+// ---- origins ----------------------------------------------------------------------------------
+
+#[test]
+fn the_logic_built_for_a_register_has_its_origin() {
+    // The flops with an enable pin are twice as large: the multiplexer is built from ANDs.
+    let pricey = edited(|m| {
+        if m.name.contains("edfx") {
+            m.area_um2 = m.area_um2.map(|a| a * 2.0);
+        }
+    });
+    let lib = mlib(&pricey, &[]);
+    let mut f = make_dff(Cfg {
+        en: Some(false),
+        ..PLAIN
+    });
+    f.ir.set_module_scopes(f.m, 4).unwrap();
+    f.ir.set_node_origin(f.node, 3).unwrap();
+    let before: Vec<(NodeId, u32)> =
+        f.ir.nodes_of(f.m)
+            .into_iter()
+            .map(|n| (n, f.ir.node_origin(n)))
+            .collect();
+    let (f, map) = check_fix(&lib, f, "origin");
+    assert_eq!(short(map.binding(f.seq).unwrap().cell), "dfxtp_1");
+    assert_eq!(added(&f), 3);
+    // The register and the old nodes keep their origins; each new node has the register's.
+    for (n, o) in &before {
+        assert_eq!(f.ir.node_origin(*n), *o);
+    }
+    let new: Vec<NodeId> =
+        f.ir.nodes_of(f.m)
+            .into_iter()
+            .filter(|n| !before.iter().any(|(b, _)| b == n))
+            .collect();
+    assert_eq!(new.len(), 3);
+    for n in new {
+        assert_eq!(f.ir.node_origin(n), 3);
+    }
+    assert_valid(&f.ir);
+}
+
+#[test]
+fn a_clock_gate_made_from_a_latch_keeps_the_origin_of_the_latch() {
+    // `take_clock_gates` is exercised by the mapping of a design; here the expansion that
+    // undoes it (`expand_clock_gates` is crate-private) is checked through the check path.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 3).unwrap();
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let (_, lq) = ir.latch(m, clk.not(), en, "g", None).unwrap();
+    let g = ir.and(m, clk, lq, None).unwrap();
+    ir.set_node_origin(lq.node(), 2).unwrap();
+    ir.set_node_origin(g.node(), 2).unwrap();
+    ir.add_output(m, "gclk", 0, g).unwrap();
+    let notes = sc_synth::take_clock_gates(&mut ir, full()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let gate = ir
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| ir.is_alive(*n) && ir.node_kind(*n) == NodeKind::ClockGate)
+        .unwrap();
+    assert_eq!(ir.node_origin(gate), 2);
+    assert_valid(&ir);
+}

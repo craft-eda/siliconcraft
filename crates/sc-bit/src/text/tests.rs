@@ -57,10 +57,12 @@ fn basic_ir() -> BitIr {
     let r1 = Some(DpRegionId::new(1));
     let x = ir.add_input(leaf, "x", 0).unwrap();
     ir.add_output(leaf, "y", 0, x).unwrap();
+    ir.set_module_scopes(top, 4).unwrap();
     let a = ir.add_input(top, "a", 0).unwrap();
     let b = ir.add_input(top, "b", 0).unwrap();
     let clk = ir.add_input(top, "clk", 0).unwrap();
     let n4 = ir.and(top, a, b.not(), r0).unwrap();
+    ir.set_node_origin(n4.node(), 2).unwrap();
     let n5 = ir.xor(top, a, b, None).unwrap();
     let spec = DffSpec {
         clk,
@@ -70,15 +72,25 @@ fn basic_ir() -> BitIr {
         sync_ctrl: Some((b, SetReset::Reset)),
     };
     let (_, q) = ir.dff(top, spec, "q[0]", r0).unwrap();
-    ir.latch(top, clk, n5.not(), "l[0]", None).unwrap();
-    ir.clock_gate(top, clk, a, b, "icg", None).unwrap();
-    ir.cell(top, CellKind::FullAdder, lc(0), &[a, b, clk], None)
+    ir.set_node_origin(q.node(), 3).unwrap();
+    let (_, l) = ir.latch(top, clk, n5.not(), "l[0]", None).unwrap();
+    ir.set_node_origin(l.node(), 1).unwrap();
+    let (_, g) = ir.clock_gate(top, clk, a, b, "icg", None).unwrap();
+    ir.set_node_origin(g.node(), 3).unwrap();
+    let (_, fa) = ir
+        .cell(top, CellKind::FullAdder, lc(0), &[a, b, clk], None)
         .unwrap();
-    ir.fixed_cell(top, lc(2), "u_cg", &[(5, a), (1, b.not())], &[7, 3], None)
+    ir.set_node_origin(fa[0].node(), 3).unwrap();
+    let (_, fx) = ir
+        .fixed_cell(top, lc(2), "u_cg", &[(5, a), (1, b.not())], &[7, 3], None)
         .unwrap();
-    ir.inst(top, leaf, "u0", &[n4]).unwrap();
-    ir.fixed_cell(top, lc(4), "u_sink", &[(0, a)], &[], None)
+    ir.set_node_origin(fx[1].node(), 2).unwrap();
+    let (i, _) = ir.inst(top, leaf, "u0", &[n4]).unwrap();
+    ir.set_inst_origin(i, 1).unwrap();
+    let (sink, _) = ir
+        .fixed_cell(top, lc(4), "u_sink", &[(0, a)], &[], None)
         .unwrap();
+    ir.set_cell_origin(sink, 3).unwrap();
     ir.add_output(top, "y", 0, q.not()).unwrap();
     ir.add_output(top, "y", 1, Lit::FALSE).unwrap();
     ir.add_tri_output(top, "t", 0, a, b, lc(1)).unwrap();
@@ -137,6 +149,8 @@ fn every_construct_has_an_example() {
         "reset",
         "te",
         "lib",
+        "scope",
+        "scopes",
     ] {
         assert!(
             EXAMPLES.iter().any(|t| t
@@ -291,13 +305,23 @@ fn generated_ir_round_trips() {
     );
     let mut r = runner(256, 0x0b17_7e87);
     r.run(&strategy, |(ops0, ops1)| {
-        let ir = generated(&ops0, &ops1);
+        let mut ir = generated(&ops0, &ops1);
+        // Spread origins over the gates of every module.
+        for m in ir.modules() {
+            ir.set_module_scopes(m, 3).unwrap();
+            for n in ir.nodes_of(m) {
+                if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                    ir.set_node_origin(n, n.raw() % 3).unwrap();
+                }
+            }
+        }
         let db = design(4);
         let design = &db.snapshot().design;
         let first = print(&ir, design);
         let (back, db2) =
             read(&first).map_err(|d| TestCaseError::fail(format!("{d:?}\n{first}")))?;
         prop_assert_eq!(census(&back), census(&ir));
+        prop_assert!(first.contains("scopes 3"));
         prop_assert_eq!(print(&back, &db2.snapshot().design), first.clone());
         let r = verify(&back, &db2.snapshot().design.dp_regions);
         prop_assert!(r.is_ok(), "{:?}", r.diags);
@@ -699,6 +723,73 @@ fn limits_are_bit0605_and_bit0607() {
 }
 
 #[test]
+fn scope_syntax_errors_have_spans() {
+    check(
+        &module("  %1 = input \"a\" 0 scope 0\n"),
+        "BIT0601",
+        "0",
+        "scope 0 is not written",
+    );
+    check(
+        "sc.bit 1\nmodule \"m\" scopes 1 {\n}\n",
+        "BIT0601",
+        "1",
+        "has no `scopes`",
+    );
+    check(
+        "sc.bit 1\nmodule \"m\" scopes {\n}\n",
+        "BIT0601",
+        "{",
+        "expected a scope count",
+    );
+    check(
+        &module("  %1 = input \"a\" 0 scope x\n"),
+        "BIT0601",
+        "x",
+        "expected a scope number",
+    );
+    for line in [
+        "  output \"y\" 0 %0 scope 1\n",
+        "  tri \"t\" 0 en %0 data %0 lib 1 scope 1\n",
+    ] {
+        let text = module(line);
+        let at = text.find("scope").unwrap();
+        check(
+            &text,
+            "BIT0601",
+            &text[at..at + 5],
+            "expected the end of the line",
+        );
+    }
+    check(
+        &module("  %1 = input \"a\" 0 #0 scope 1\n"),
+        "BIT0601",
+        "scope",
+        "expected the end of the line",
+    );
+}
+
+#[test]
+fn origins_print_and_read_back_on_every_kind_of_row() {
+    let ir = basic_ir();
+    let text = print(&ir, &design(2).snapshot().design);
+    for want in [
+        "module \"top\" scopes 4 {",
+        "and %1, ~%2 scope 2 #0",
+        "scope 3 #0\n",
+        "latch \"l[0]\" en %3 d ~%5 scope 1\n",
+        "full_adder lib 0 (%1, %2, %3) scope 3\n",
+        "-> (7, 3) scope 2\n",
+        "inst \"leaf\" \"u0\" (%4) scope 1\n",
+        "-> () scope 3\n",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    // The module without scopes stays as it was.
+    assert!(text.contains("module \"other\" {"));
+}
+
+#[test]
 fn unused_region_is_bit0606() {
     check(
         "sc.bit 1\ndp_region #0 \"a\"\nmodule \"m\" {\n}\n",
@@ -765,6 +856,29 @@ fn parse_runs_verifier() {
             module("  %1 = full_adder lib 0 (%0, %0, %0)\n"),
             "BIT0106",
             "output",
+        ),
+        // An origin is a scope of its module.
+        (
+            module("  %1 = input \"a\" 0 scope 1\n"),
+            "BIT0115",
+            "origin 1",
+        ),
+        (
+            "sc.bit 1\nmodule \"m\" scopes 3 {\n  %1 = input \"a\" 0\n  %2 = and %1, %1 scope 3\n}\n"
+                .to_owned(),
+            "BIT0115",
+            "origin 3",
+        ),
+        (
+            "sc.bit 1\nmodule \"m\" scopes 0 {\n}\n".to_owned(),
+            "BIT0115",
+            "no scope",
+        ),
+        (
+            "sc.bit 1\nmodule \"m\" scopes 2 {\n  %1, %2 = full_adder lib 0 (%0, %0, %0) scope 2\n}\n"
+                .to_owned(),
+            "BIT0115",
+            "cell 0 has origin 2",
         ),
     ];
     for (text, code, msg) in table {

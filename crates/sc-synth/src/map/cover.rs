@@ -105,6 +105,13 @@ impl Gate {
             .max_by_key(|l| l.node().raw())
             .unwrap_or(self.root)
     }
+
+    /// The origin of the cell: the origin of the root of its cut. A cell with several roots
+    /// takes the origin of the deciding root.
+    #[must_use]
+    pub fn origin(&self, ir: &BitIr) -> u32 {
+        ir.node_origin(self.deciding_root().node())
+    }
 }
 
 /// The cover of one module.

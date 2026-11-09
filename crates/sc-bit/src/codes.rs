@@ -46,6 +46,8 @@ pub const BIT0112: Code = Code::error("BIT0112");
 pub const BIT0113: Code = Code::error("BIT0113");
 /// A placeholder is in a module that existed before the mark.
 pub const BIT0114: Code = Code::error("BIT0114");
+/// An origin is not a scope of its module.
+pub const BIT0115: Code = Code::error("BIT0115");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -193,6 +195,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0114,
         summary: "placeholder before the mark",
         explanation: "`resolve_placeholders_since` reads only the rows added since its mark, so a placeholder must be in a module that was added after the mark. A placeholder in an older module may be read by rows before the mark, which the scan would skip. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0115,
+        summary: "origin not a scope of its module",
+        explanation: "The origin of a node, cell or instance is the RTL scope it comes from: a row below the scope count of its module (`bit.modules.scopes`, at least 1; scope 0 is the module itself). Node 0 has origin 0, a cell or instance output has the origin of its row, and a scope count is never below 1 or below an origin in use. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

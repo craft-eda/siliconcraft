@@ -136,6 +136,8 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
         let region = ir.node_dp_region(t.latch);
         // The latch keeps its name until it is removed below, so the name is briefly twice.
         let (_, gclk) = ir.clock_gate(t.m, t.clk, t.en, t.te, &t.name, region)?;
+        // The clock gate is the latch and the AND again: it has the origin of the latch.
+        ir.set_node_origin(gclk.node(), ir.node_origin(t.latch))?;
         pairs.push((Lit::new(t.and, false), gclk));
         kill.push(t.and);
         kill.push(t.latch);
@@ -183,14 +185,20 @@ pub(crate) fn expand_clock_gates(ir: &mut BitIr) -> Result<Vec<(Lit, Lit)>, Diag
             continue;
         };
         let region = ir.node_dp_region(n);
+        // The expansion comes from the scope of the clock gate.
+        let origin = ir.node_origin(n);
         let d = if info.data == Lit::FALSE {
             en
         } else {
-            ir.and(m, en.not(), info.data.not(), region)?.not()
+            let or = ir.and(m, en.not(), info.data.not(), region)?;
+            ir.set_node_origin(or.node(), origin)?;
+            or.not()
         };
         let name = ir.str(ir.seq_name(seq)).to_owned();
         let (_, q) = ir.latch(m, clk.not(), d, &name, region)?;
         let g = ir.and(m, clk, q, region)?;
+        ir.set_node_origin(q.node(), origin)?;
+        ir.set_node_origin(g.node(), origin)?;
         pairs.push((Lit::new(n, false), g));
         kill.push(n);
     }

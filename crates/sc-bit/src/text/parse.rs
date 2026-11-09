@@ -93,12 +93,14 @@ enum Body<'a> {
 struct Line<'a> {
     results: Vec<Name<'a>>,
     body: Body<'a>,
+    origin: u32,
     region: Option<(u32, Span)>,
 }
 
 struct ModuleAst<'a> {
     name: String,
     name_span: Span,
+    scopes: u32,
     /// The number of nodes the lines make, not counting node 0.
     nodes: u32,
     lines: Vec<Line<'a>>,
@@ -167,6 +169,15 @@ impl<'a> P<'a> {
 
     fn module(&mut self) -> R<ModuleAst<'a>> {
         let (name, name_span) = self.c.string("the module name")?;
+        let scopes = if self.c.eat_ident("scopes") {
+            let (n, span) = self.c.dec("a scope count")?;
+            if n == 1 {
+                return self.c.fail(span, "a module with one scope has no `scopes`");
+            }
+            n
+        } else {
+            1
+        };
         self.c.expect(&Tok::LBrace, "`{`")?;
         self.c.end_of_line()?;
         self.next = 1;
@@ -181,6 +192,7 @@ impl<'a> P<'a> {
                     return Ok(ModuleAst {
                         name,
                         name_span,
+                        scopes,
                         nodes: self.next - 1,
                         lines,
                     });
@@ -446,11 +458,23 @@ impl<'a> P<'a> {
                 )
             };
         }
+        // Ports make no node, cell or instance row, so they have no scope to write.
+        let has_row = !matches!(body, Body::Output { .. } | Body::Tri { .. });
+        let origin = if has_row && self.c.eat_ident("scope") {
+            let (n, span) = self.c.dec("a scope number")?;
+            if n == 0 {
+                return self.c.fail(span, "scope 0 is not written");
+            }
+            n
+        } else {
+            0
+        };
         let region = self.c.region_tag();
         self.c.end_of_line()?;
         Ok(Line {
             results,
             body,
+            origin,
             region,
         })
     }
@@ -574,7 +598,9 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
             node.wrapping_shl(1) | u32::from(r.compl)
         };
         let ctrl = |c: Option<Ctrl<'_>>| c.map_or(NONE, |c| raw(&c.1));
+        ir.raw_scopes(*m, ast_m.scopes);
         for (l, r) in ast_m.lines.iter().zip(lines) {
+            let before = ir.mark();
             let dp = r.region.and_then(|i| region_ids.get(i).copied());
             let n_out = u32::try_from(l.results.len()).unwrap_or(u32::MAX);
             match &l.body {
@@ -678,6 +704,7 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                     );
                 }
             }
+            ir.raw_origin_since(before, l.origin);
         }
     }
     ir

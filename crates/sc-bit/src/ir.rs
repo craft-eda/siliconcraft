@@ -14,7 +14,7 @@ use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
     BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111,
-    BIT0112, BIT0114,
+    BIT0112, BIT0114, BIT0115,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
@@ -73,6 +73,9 @@ pub struct SeqInfo {
 pub(crate) struct ModTable {
     pub alive: Column<bool>,
     pub name: Column<u32>,
+    /// The number of scopes the origins of the module's rows index (at least 1; scope 0 is
+    /// the module itself).
+    pub scopes: Column<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -82,6 +85,8 @@ pub(crate) struct NodeTable {
     pub kind: Column<NodeKind>,
     pub module: Column<u32>,
     pub dp_region: Column<Option<DpRegionId>>,
+    /// The scope the node comes from, below the `scopes` of its module.
+    pub origin: Column<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -115,6 +120,8 @@ pub(crate) struct CellTable {
     pub name: Column<u32>,
     pub pins: Column<[u32; 2]>,
     pub dp_region: Column<Option<DpRegionId>>,
+    /// The scope the cell comes from; its output nodes carry the same value.
+    pub origin: Column<u32>,
     pub pin_lit: Column<u32>,
     /// The master pin index of each input then each output of every fixed cell, in cell
     /// order.
@@ -132,6 +139,8 @@ pub(crate) struct InstTable {
     pub name: Column<u32>,
     pub pins: Column<[u32; 2]>,
     pub pin_lit: Column<u32>,
+    /// The scope the instance comes from; its output nodes carry the same value.
+    pub origin: Column<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -280,21 +289,25 @@ impl BitIr {
         let ModTable {
             alive: modules_alive,
             name: modules_name,
+            scopes: modules_scopes,
         } = modules;
         modules_alive.account_retained(a)?;
         modules_name.account_retained(a)?;
+        modules_scopes.account_retained(a)?;
         let NodeTable {
             alive: nodes_alive,
             fanin: nodes_fanin,
             kind: nodes_kind,
             module: nodes_module,
             dp_region: nodes_dp_region,
+            origin: nodes_origin,
         } = nodes;
         nodes_alive.account_retained(a)?;
         nodes_fanin.account_retained(a)?;
         nodes_kind.account_retained(a)?;
         nodes_module.account_retained(a)?;
         nodes_dp_region.account_retained(a)?;
+        nodes_origin.account_retained(a)?;
         let PortTable {
             bit: ports_bit,
             dir: ports_dir,
@@ -332,6 +345,7 @@ impl BitIr {
             module: cells_module,
             pins: cells_pins,
             dp_region: cells_dp_region,
+            origin: cells_origin,
             pin_lit: cells_pin_lit,
             n_out: cells_n_out,
             name: cells_name,
@@ -344,6 +358,7 @@ impl BitIr {
         cells_module.account_retained(a)?;
         cells_pins.account_retained(a)?;
         cells_dp_region.account_retained(a)?;
+        cells_origin.account_retained(a)?;
         cells_pin_lit.account_retained(a)?;
         cells_n_out.account_retained(a)?;
         cells_name.account_retained(a)?;
@@ -356,6 +371,7 @@ impl BitIr {
             name: insts_name,
             pins: insts_pins,
             pin_lit: insts_pin_lit,
+            origin: insts_origin,
         } = insts;
         insts_alive.account_retained(a)?;
         insts_callee.account_retained(a)?;
@@ -363,6 +379,7 @@ impl BitIr {
         insts_name.account_retained(a)?;
         insts_pins.account_retained(a)?;
         insts_pin_lit.account_retained(a)?;
+        insts_origin.account_retained(a)?;
         let TriTable {
             alive: tris_alive,
             cell: tris_cell,
@@ -429,6 +446,7 @@ impl BitIr {
         ir.nodes.kind.push(NodeKind::Const0);
         ir.nodes.module.push(NONE);
         ir.nodes.dp_region.push(None);
+        ir.nodes.origin.push(0);
         ir
     }
 
@@ -631,6 +649,7 @@ impl BitIr {
         self.nodes.kind.push(kind);
         self.nodes.module.push(module);
         self.nodes.dp_region.push(dp);
+        self.nodes.origin.push(0);
         if let Some(r) = self.rows.get_mut(module as usize) {
             r.nodes.push(id);
         }
@@ -672,6 +691,7 @@ impl BitIr {
         let name = self.intern(name);
         let id = self.modules.alive.push(true);
         self.modules.name.push(name);
+        self.modules.scopes.push(1);
         self.mod_ports.push([0; 4]);
         self.rows.push(ModRows::default());
         BModuleId::new(id)
@@ -1026,6 +1046,7 @@ impl BitIr {
         self.cells.name.push(name);
         self.cells.pins.push([start, n_in]);
         self.cells.dp_region.push(dp_region);
+        self.cells.origin.push(0);
         self.cells.master_start.push(NONE);
         let outs = (0..n_out)
             .map(|pin| {
@@ -1237,6 +1258,7 @@ impl BitIr {
         }
         self.insts.name.push(name);
         self.insts.pins.push([start, n_in]);
+        self.insts.origin.push(0);
         if let Some(c) = self.mod_ports.get_mut(callee.index()) {
             c[3] += 1;
         }
@@ -2462,6 +2484,10 @@ impl BitIr {
         let (a, b) = (self, other);
         same(&a.modules.alive, &b.modules.alive)
             && same(&a.modules.name, &b.modules.name)
+            && same(&a.modules.scopes, &b.modules.scopes)
+            && same(&a.nodes.origin, &b.nodes.origin)
+            && same(&a.cells.origin, &b.cells.origin)
+            && same(&a.insts.origin, &b.insts.origin)
             && same(&a.nodes.alive, &b.nodes.alive)
             && same(&a.nodes.fanin, &b.nodes.fanin)
             && same(&a.nodes.kind, &b.nodes.kind)
@@ -2502,6 +2528,166 @@ impl BitIr {
             && same(&a.tris.en, &b.tris.en)
             && same(&a.tris.module, &b.tris.module)
             && same(&a.strings, &b.strings)
+    }
+}
+
+// ---- origin ----
+
+impl BitIr {
+    /// The number of scopes the origins of module `m` index: at least 1, and 1 for a module
+    /// that was built without a scope tree. Scope 0 is the module itself.
+    #[must_use]
+    pub fn module_scopes(&self, m: BModuleId) -> u32 {
+        if m.raw() < self.modules.scopes.len() {
+            *self.modules.scopes.get(m.raw())
+        } else {
+            1
+        }
+    }
+
+    /// The scope node `n` comes from. An output of a cell or instance has the origin of its
+    /// row, a sequential element that of its output node. 0 for a node that does not exist.
+    #[must_use]
+    pub fn node_origin(&self, n: NodeId) -> u32 {
+        let i = n.raw();
+        if i >= self.nodes.origin.len() {
+            return 0;
+        }
+        let row = self.nodes.fanin.get(i)[0];
+        match *self.nodes.kind.get(i) {
+            NodeKind::CellOut if row < self.cells.origin.len() => *self.cells.origin.get(row),
+            NodeKind::InstOut if row < self.insts.origin.len() => *self.insts.origin.get(row),
+            _ => *self.nodes.origin.get(i),
+        }
+    }
+
+    /// The scope cell `c` comes from; its output nodes have the same origin.
+    #[must_use]
+    pub fn cell_origin(&self, c: CellId) -> u32 {
+        if c.raw() < self.cells.origin.len() {
+            *self.cells.origin.get(c.raw())
+        } else {
+            0
+        }
+    }
+
+    /// The scope instance `i` comes from; its output nodes have the same origin.
+    #[must_use]
+    pub fn inst_origin(&self, i: BInstId) -> u32 {
+        if i.raw() < self.insts.origin.len() {
+            *self.insts.origin.get(i.raw())
+        } else {
+            0
+        }
+    }
+
+    /// Sets the scope count of module `m`.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0115` for a count of 0 or one
+    /// that leaves an origin of a row of the module (live or dead) out of range.
+    pub fn set_module_scopes(&mut self, m: BModuleId, scopes: u32) -> Result<(), Diagnostic> {
+        self.check_module(m)?;
+        let rows = self.rows_of(m);
+        let used = rows
+            .nodes
+            .iter()
+            .map(|&n| *self.nodes.origin.get(n))
+            .chain(rows.cells.iter().map(|&c| *self.cells.origin.get(c)))
+            .chain(rows.insts.iter().map(|&i| *self.insts.origin.get(i)))
+            .max()
+            .unwrap_or(0);
+        if scopes == 0 || used >= scopes {
+            return Err(Diagnostic::new(
+                BIT0115,
+                format!("{m} cannot have {scopes} scopes: a row has origin {used}"),
+            ));
+        }
+        self.modules.scopes.set(m.raw(), scopes);
+        Ok(())
+    }
+
+    fn check_origin(&self, module: u32, origin: u32) -> Result<(), Diagnostic> {
+        let scopes = self.module_scopes(BModuleId::new(module));
+        if origin < scopes {
+            Ok(())
+        } else {
+            Err(Diagnostic::new(
+                BIT0115,
+                format!("origin {origin} is not a scope of module {module} ({scopes} scopes)"),
+            ))
+        }
+    }
+
+    /// Sets the scope of node `n`. For an output of a cell or instance it sets the scope of
+    /// the row, so of all its outputs. A sequential element has the scope of its node.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing node, `BIT0115` for an origin that is not a scope of the module of the node.
+    pub fn set_node_origin(&mut self, n: NodeId, origin: u32) -> Result<(), Diagnostic> {
+        self.check_node(n)?;
+        let module = *self.nodes.module.get(n.raw());
+        self.check_origin(module, origin)?;
+        let row = self.nodes.fanin.get(n.raw())[0];
+        match *self.nodes.kind.get(n.raw()) {
+            NodeKind::CellOut => self.cells.origin.set(row, origin),
+            NodeKind::InstOut => self.insts.origin.set(row, origin),
+            _ => self.nodes.origin.set(n.raw(), origin),
+        }
+        Ok(())
+    }
+
+    /// Sets the scope of cell `c` and so of its output nodes.
+    ///
+    /// # Errors
+    /// `BIT0101` for a cell that does not exist, `BIT0115` for an origin that is not a scope
+    /// of the module of the cell.
+    pub fn set_cell_origin(&mut self, c: CellId, origin: u32) -> Result<(), Diagnostic> {
+        if c.raw() >= self.cells.alive.len() {
+            return Err(bit0101(format!("{c} does not exist")));
+        }
+        self.check_origin(*self.cells.module.get(c.raw()), origin)?;
+        self.cells.origin.set(c.raw(), origin);
+        Ok(())
+    }
+
+    /// Sets the scope of instance `i` and so of its output nodes.
+    ///
+    /// # Errors
+    /// `BIT0101` for an instance that does not exist, `BIT0115` for an origin that is not a
+    /// scope of the module of the instance.
+    pub fn set_inst_origin(&mut self, i: BInstId, origin: u32) -> Result<(), Diagnostic> {
+        if i.raw() >= self.insts.alive.len() {
+            return Err(bit0101(format!("{i} does not exist")));
+        }
+        self.check_origin(*self.insts.module.get(i.raw()), origin)?;
+        self.insts.origin.set(i.raw(), origin);
+        Ok(())
+    }
+
+    /// Sets the origin of the rows added since `from`, as the text reader needs it.
+    pub(crate) fn raw_origin_since(&mut self, from: BitMark, origin: u32) {
+        for i in from.nodes..self.nodes.origin.len() {
+            if !matches!(
+                *self.nodes.kind.get(i),
+                NodeKind::CellOut | NodeKind::InstOut
+            ) {
+                self.nodes.origin.set(i, origin);
+            }
+        }
+        for i in from.cells..self.cells.origin.len() {
+            self.cells.origin.set(i, origin);
+        }
+        for i in from.insts..self.insts.origin.len() {
+            self.insts.origin.set(i, origin);
+        }
+    }
+
+    /// Sets the scope count of the last module without a check, as the text reader needs it.
+    pub(crate) fn raw_scopes(&mut self, m: BModuleId, scopes: u32) {
+        if m.raw() < self.modules.scopes.len() {
+            self.modules.scopes.set(m.raw(), scopes);
+        }
     }
 }
 

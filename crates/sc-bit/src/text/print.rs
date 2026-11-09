@@ -73,6 +73,13 @@ impl Printer<'_> {
         self.lit(raw, out);
     }
 
+    /// ` scope N` for a row that does not come from the module scope itself.
+    fn scope(origin: u32, out: &mut String) {
+        if origin != 0 {
+            let _ = write!(out, " scope {origin}");
+        }
+    }
+
     fn tag(&self, dp: Option<DpRegionId>, out: &mut String) {
         if let Some(r) = dp
             && let Some(k) = self.regions.get(&r.raw())
@@ -130,6 +137,7 @@ impl Printer<'_> {
             }
             NodeKind::Const0 | NodeKind::CellOut | NodeKind::InstOut => return,
         }
+        Self::scope(*ir.nodes.origin.get(n), &mut line);
         self.tag(*ir.nodes.dp_region.get(n), &mut line);
         emit(&line, out);
     }
@@ -213,6 +221,7 @@ impl Printer<'_> {
             self.lits(&ins, &mut line);
             line.push(')');
         }
+        Self::scope(*ir.cells.origin.get(row), &mut line);
         self.tag(*ir.cells.dp_region.get(row), &mut line);
         emit(&line, out);
     }
@@ -234,6 +243,7 @@ impl Printer<'_> {
         line.push_str(" (");
         self.lits(&pins(&ir.insts.pin_lit, *ir.insts.pins.get(row)), &mut line);
         line.push(')');
+        Self::scope(*ir.insts.origin.get(row), &mut line);
         emit(&line, out);
     }
 
@@ -278,7 +288,7 @@ impl Printer<'_> {
 /// `content_eq` to it. The interleaving of input and output port rows is not kept: inputs
 /// are listed in node order, which is their port order for a built value, and outputs in
 /// port order after the nodes. Live modules come in ID order. In a
-/// module the live nodes come in ID order and are numbered `%1`, `%2`, ...; then come the
+/// module the live nodes come in ID order and are numbered `%1`, `%2`, ...; a row whose origin is not 0 ends in `scope N` before its region tag, and a module with another scope count than 1 says `scopes N` before its brace; then come the
 /// cells and instances without outputs, then the output and tri-state ports. Regions are
 /// numbered `#0`, `#1`, ... in region ID order.
 #[must_use]
@@ -335,6 +345,10 @@ pub fn print(ir: &BitIr, design: &Design) -> String {
         }
         out.push_str("module ");
         quote(ir.module_name(*m), &mut out);
+        let scopes = ir.module_scopes(*m);
+        if scopes != 1 {
+            let _ = write!(out, " scopes {scopes}");
+        }
         out.push_str(" {\n");
         for n in nodes {
             let row = ir.nodes.fanin.get(*n)[0];
