@@ -7,9 +7,9 @@ pub(crate) const BACKEND: Code = Code::warning("KRN0001");
 /// The requested backend is not available and no fallback is allowed.
 pub(crate) const NO_FALLBACK: Code = Code::error("KRN0008");
 /// The work budget is exhausted.
-pub(crate) const BUDGET: Code = Code::error("KRN0002");
+pub const BUDGET: Code = Code::error("KRN0002");
 /// The job was cancelled.
-pub(crate) const CANCELLED: Code = Code::error("KRN0003");
+pub const CANCELLED: Code = Code::error("KRN0003");
 /// A command panicked.
 pub(crate) const PANICKED: Code = Code::error("KRN0004");
 /// The thread pool could not be created.

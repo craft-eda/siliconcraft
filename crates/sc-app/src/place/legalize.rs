@@ -6,9 +6,7 @@ use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
-use sc_place::codes::{
-    WINDOW_DEFAULTS, WINDOW_FALLBACK, WINDOW_GREW, WINDOW_NOT_LEGAL, WINDOW_PARAMS,
-};
+use sc_place::codes::{WINDOW_DEFAULTS, WINDOW_NOT_LEGAL, WINDOW_PARAMS};
 use sc_place::{LgStats, ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -258,23 +256,8 @@ fn window_report(
             ),
         ));
     }
-    if stats.grown > 0 {
-        ctx.env.emit(Diagnostic::new(
-            WINDOW_GREW,
-            format!(
-                "{} changed cells needed a window of twice the width",
-                stats.grown
-            ),
-        ));
-    }
-    if stats.fallbacks > 0 {
-        ctx.env.emit(Diagnostic::new(
-            WINDOW_FALLBACK,
-            format!(
-                "{} changed cells were still over the limit or without room on the grown window and went to the nearest free site",
-                stats.fallbacks
-            ),
-        ));
+    for n in stats.notes() {
+        ctx.env.emit(n);
     }
     Ok(())
 }

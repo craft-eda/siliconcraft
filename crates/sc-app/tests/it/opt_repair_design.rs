@@ -535,6 +535,15 @@ fn cells(d: &Design) -> Vec<(bool, i32, i32, String)> {
 /// the large inputs of 40 `buf_16`, below the tree threshold: the repair upsizes it. Placed and legalised, with the
 /// recovery off.
 fn legal_start(dir: &Path, threads: i64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    placed_start(dir, threads, true)
+}
+
+/// [`legal_start`] without the legalisation when `legalise` is false.
+fn placed_start(
+    dir: &Path,
+    threads: i64,
+    legalise: bool,
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let mut v = design(400).replace(
         "module top (input clk, input a, input b, output z);",
         "module top (input clk, input a, input b, input c, output z);",
@@ -553,7 +562,9 @@ fn legal_start(dir: &Path, threads: i64) -> (std::sync::Arc<sc_app::Registry>, C
     knob(&mut c, "run.threads", KnobValue::Int(threads));
     knob(&mut c, "opt.buffer.recover", KnobValue::Bool(false));
     place(&reg, &mut c);
-    call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
+    if legalise {
+        call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
+    }
     (reg, c)
 }
 
@@ -595,6 +606,8 @@ fn legalize_changed_places_the_changed_cells_and_writes_their_neighbours() {
     assert_ne!(new, 0, "{out}");
     assert_eq!(out["legalized"]["cells"], new + resized, "{out}");
     assert_ne!(out["legalized"]["moved"], 0, "{out}");
+    // The design is packed, so the repair moves neighbours: a broken window path gives 0 == 0.
+    assert!(neighbours >= 1, "{out}");
     assert_eq!(out["legalized"]["neighbours_moved"], neighbours, "{out}");
     assert!(
         out["legalized"]["hpwl_dbu"].as_f64().unwrap() > 0.0,
@@ -619,6 +632,36 @@ fn legalize_changed_places_the_changed_cells_and_writes_their_neighbours() {
     assert_ne!(violations, json!([]), "{out}");
     assert!(out["legalized"].is_null(), "{out}");
     assert!(!notes.iter().any(|d| d.code().as_str() == "OPT0044"));
+}
+
+/// On a design that is placed but not legalised, the window scope cannot place the changed
+/// cells (the cells that are not named are not legal): the command does not fail, it says so with
+/// `OPT0056` and places the changed cells with no other cell moving.
+#[test]
+fn a_design_that_is_not_legal_falls_back_to_the_changed_cells_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = placed_start(dir.path(), 1, false);
+    let _ = emitted(&mut c);
+    let out = call(
+        &reg,
+        &mut c,
+        "opt.repair_design",
+        json!({"legalize_changed": true}),
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    let notes = emitted(&mut c);
+    let note = notes
+        .iter()
+        .find(|d| d.code().as_str() == "OPT0056")
+        .unwrap_or_else(|| panic!("{notes:?} {out}"));
+    assert!(
+        note.message
+            .starts_with("window result not legal, placed with only the changed cells: "),
+        "{}",
+        note.message
+    );
+    assert_eq!(out["legalized"]["neighbours_moved"], 0, "{out}");
+    assert_ne!(out["legalized"]["cells"], 0, "{out}");
 }
 
 /// `legalize_changed` gives the same design and output at 1 and 8 threads.

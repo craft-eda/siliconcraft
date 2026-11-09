@@ -100,6 +100,34 @@ pub struct LgStats {
     pub tiles: u64,
 }
 
+impl LgStats {
+    /// The notes of the window scope: `PLC0605` when windows grew, `PLC0608` when changed cells
+    /// went to the nearest free site.
+    #[must_use]
+    pub fn notes(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        if self.grown > 0 {
+            out.push(Diagnostic::new(
+                crate::codes::WINDOW_GREW,
+                format!(
+                    "{} changed cells needed a window of twice the width",
+                    self.grown
+                ),
+            ));
+        }
+        if self.fallbacks > 0 {
+            out.push(Diagnostic::new(
+                crate::codes::WINDOW_FALLBACK,
+                format!(
+                    "{} changed cells were still over the limit or without room on the grown window and went to the nearest free site",
+                    self.fallbacks
+                ),
+            ));
+        }
+        out
+    }
+}
+
 fn blk(x: i64, y: i64, w: i64, h: i64) -> Blk {
     Blk {
         x0: x,

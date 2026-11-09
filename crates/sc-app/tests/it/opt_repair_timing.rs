@@ -608,6 +608,7 @@ fn bounded(
         KnobValue::Float(bound),
     );
     let (out, _, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
+    let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
     (out, diags, text(&c.db.snapshot().design))
 }
 
@@ -691,6 +692,13 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
     // Moves: four cells moved before, two of them beyond the bound, none beyond it after.
     assert_eq!(out["placed_first"]["moved"], 4, "{out}");
     assert_eq!(out["placed_first"]["max_move_dbu"], 5480, "{out}");
+    // The neighbours count over all passes: the first placement moved some.
+    let first = out["placed_first"]["neighbours_moved"].as_u64().unwrap();
+    assert!(first >= 1, "{out}");
+    assert!(
+        out["legalized"]["neighbours_moved"].as_u64().unwrap() >= first,
+        "{out}"
+    );
     assert!(
         out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 2000,
         "{out}"

@@ -54,7 +54,9 @@ use serde::{Deserialize, Serialize};
 
 use super::buffer::undo_commits;
 use super::drc_view::{TimerCfg, Timers};
-use super::place_changed::{ChangedPlaced, emit_moves, manhattan, place_cells, stats};
+use super::place_changed::{
+    ChangedPlaced, emit_moves, manhattan, place_cells, require_legal, stats,
+};
 use super::repair::HierState;
 use super::timing_stage::{Read, Reader, StageCells, pins};
 use crate::builtin::fail;
@@ -69,8 +71,9 @@ pub(super) fn add(reg: &mut Registry) {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepairTimingParams {
-    /// Put the cells the command resized on the nearest free sites at the end and move no other
-    /// cell (note `OPT0044`). With `opt.repair_timing.max_move_um` above 0 (default 0, off), a
+    /// Put the cells the command resized on the nearest free sites at the end; the cells around
+    /// them may move to make room, the repeaters and gates of a live clock tree are held (notes
+    /// `OPT0044`, `OPT0056`). With `opt.repair_timing.max_move_um` above 0 (default 0, off), a
     /// cell that moves farther than that gets its original cell back at its original place
     /// (note `OPT0053`). If the setup
     /// or hold figures after this placement are worse than at the start of the command, the
@@ -296,7 +299,7 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A round takes the endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin), worst first. In the worst-slack phase it works on those within `opt.repair_timing.window` ps of the worst slack, in the total phase on all of them. For each endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path, counting the change of the stage in front of it from the new input capacitance, and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate of each stage by gain per added area is kept, at most `opt.repair_timing.moves_per_path` per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and the hold figures (worst slack and total negative slack) are not worse. Otherwise the transaction is undone and the phase ends (`OPT0047`, `OPT0048`): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites and no other cell moves. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays). The design is timed again, and if its setup worst slack or total negative slack or the hold worst slack or total is worse than at the start of the command, all commits are taken back (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites; the cells around them may move to make room (the output `neighbours_moved`), the repeaters and gates of a live clock tree are held, and when the design is not legal apart from the changed cells the note `OPT0056` says the changed cells were placed with no other cell moving. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays; after a take-back the whole placement is checked and an illegal one fails the command, `OPT0057`). The design is timed again, and if its setup worst slack or total negative slack or the hold worst slack or total is worse than at the start of the command, all commits are taken back (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -737,8 +740,10 @@ const REVERT_PASSES: u32 = 3;
 
 /// Places the changed cells and takes back the resize of each cell that moved farther than
 /// `bound_um`: it gets its original cell at its original place, and the rest is placed again with
-/// the cells taken back as obstacles (their places are free of every cell the command did not
-/// change, and the placement avoids them). At most [`REVERT_PASSES`] passes take cells back; the
+/// the cells taken back as obstacles. A placement that moved neighbours is undone as a whole
+/// with the take-back (a neighbour may stand on the place of a cell taken back), so the next one
+/// starts from the state before it; the whole placement is checked after the last one
+/// (`OPT0057`). At most [`REVERT_PASSES`] passes take cells back; the
 /// last placement keeps what is still farther than the bound.
 #[allow(
     clippy::too_many_lines,
@@ -760,8 +765,15 @@ fn place_bounded(
     let mut reverted_from: Vec<InstId> = Vec::new();
     let mut largest_before = 0_i64;
     let mut pass = 0_u32;
+    let mut neighbours = 0_u64;
     loop {
-        let pl = place_cells(ctx, &active, pass == 0)?;
+        let pl = place_cells(
+            ctx,
+            &active,
+            pass == 0,
+            "opt.repair_timing legalize_changed",
+        )?;
+        neighbours += pl.neighbours.len() as u64;
         *commits += u32::from(pl.did);
         if pass == 0 {
             for c in &pl.cells {
@@ -773,8 +785,7 @@ fn place_bounded(
         // The cells taken back count with 0: they stand on their start.
         let mut dists: Vec<i64> = pl.cells.iter().map(dist).collect();
         dists.extend(std::iter::repeat_n(0, reverted_from.len()));
-        let mut now = stats(&dists, pl.hpwl_dbu);
-        now.neighbours_moved = pl.neighbours.len() as u64;
+        let now = stats(&dists, neighbours, pl.hpwl_dbu);
         if pass == 0 {
             largest_before = now.max_move_dbu;
             first = Some(now.clone());
@@ -790,6 +801,7 @@ fn place_bounded(
             .collect();
         if far.is_empty() || pass >= REVERT_PASSES {
             if !reverted_from.is_empty() {
+                require_legal(ctx)?;
                 #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
                 let um = |d: i64| d as f64 / f64::from(pl.dbu_per_um.max(1));
                 ctx.env.emit(Diagnostic::new(
@@ -836,21 +848,36 @@ fn place_bounded(
             *commits += 1;
         }
         let mut t = ctx.db.begin();
-        for &inst in &far {
-            let (at, orient) = start[&inst];
+        // A window placement that moved neighbours is undone as a whole: a neighbour may stand
+        // on the place of a cell taken back. The placement of the rest then starts from the
+        // state before this placement.
+        let mut back: Vec<(InstId, sc_core::geom::Point, sc_core::geom::Orient)> = Vec::new();
+        if !pl.neighbours.is_empty() {
+            back.extend(
+                pl.neighbours
+                    .iter()
+                    .map(|c| (c.inst, c.from, c.from_orient)),
+            );
+            back.extend(pl.cells.iter().map(|c| (c.inst, c.from, c.from_orient)));
+        }
+        back.extend(far.iter().map(|i| (*i, start[i].0, start[i].1)));
+        for (inst, at, orient) in back {
             if let Err(e) = t.place(inst, at, orient, PlaceStatus::Placed) {
                 drop(t);
                 return Err(Diagnostic::from(e));
             }
-            active.remove(&inst);
+        }
+        for inst in &far {
+            active.remove(inst);
         }
         let _ = t.commit("opt.repair_timing take back resizes");
         *commits += 1;
         pass += 1;
         if active.is_empty() {
             // Nothing is left to place.
+            require_legal(ctx)?;
             let dists = vec![0_i64; reverted_from.len()];
-            let now = stats(&dists, pl.hpwl_dbu);
+            let now = stats(&dists, neighbours, pl.hpwl_dbu);
             ctx.env.emit(Diagnostic::new(
                 RESIZES_REVERTED,
                 format!(

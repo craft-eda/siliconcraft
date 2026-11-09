@@ -110,6 +110,11 @@ pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
 pub const PLACEMENT_COST: Code = Code::note("OPT0054");
 /// The placement of the changed cells made hold worse than at the start; all commits are undone.
 pub const PLACEMENT_HOLD: Code = Code::warning("OPT0055");
+/// The window placement of the changed cells was not legal; they were placed with only the
+/// changed cells.
+pub const WINDOW_RESULT_ILLEGAL: Code = Code::note("OPT0056");
+/// The placement after the resizes were taken back is not legal.
+pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -344,7 +349,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CHANGED_MOVES,
         summary: "moves of the changed cells to free sites",
-        explanation: "With `legalize_changed`, `opt.repair_design` puts the buffers it inserted and the cells it resized on the nearest free sites, and every other cell stays where it is. The message gives how many of them moved, the median and the largest move and the cell that moved farthest. Severity: note.",
+        explanation: "With `legalize_changed`, `opt.repair_design` puts the buffers it inserted and the cells it resized on the nearest free sites; the cells around them may move to make room, or none does when `OPT0056` says the placement fell back. The message gives how many of them moved, the median and the largest move and the cell that moved farthest. Severity: note.",
     },
     CodeInfo {
         code: TOPOLOGY_UNUSED,
@@ -417,6 +422,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the cells that moved farther than `opt.repair_timing.max_move_um` got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. Severity: note.",
     },
     CodeInfo {
+        code: WINDOW_RESULT_ILLEGAL,
+        summary: "window result not legal, placed with only the changed cells",
+        explanation: "With `legalize_changed`, the placement of the changed cells with the window scope (the cells around them may move) failed or left a placement that is not legal, because the design was not legal apart from the changed cells. The cells were placed again on the nearest free sites with no other cell moving. The message gives the summary of the check or the reason of the failure. Severity: note.",
+    },
+    CodeInfo {
+        code: TAKE_BACK_ILLEGAL,
+        summary: "placement after the resizes were taken back is not legal",
+        explanation: "After `opt.repair_timing` took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
+    },
+    CodeInfo {
         code: TIMING_UNDO,
         summary: "timing repair could not undo a round",
         explanation: "`opt.repair_timing` takes a round back with the undo of the database and the undo failed. The message gives the reason. The command takes back its other commits. Severity: error.",
@@ -443,6 +458,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 55);
+        assert_eq!(CODES.len(), 57);
     }
 }
