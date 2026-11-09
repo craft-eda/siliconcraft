@@ -23,7 +23,7 @@
 //!   free of x only if it is the result of nodes of defined operands or the caller marked it
 //!   with [`ExprCtx::mark_defined`]; the type does not decide it. Where a two-state value is 0
 //!   without an x source (Table 6-7, a defined index outside the value, a constant index with x
-//!   bits) it stays 0 ([`ZeroSite`]).
+//!   bits) it stays 0 (`ZeroSite`).
 //! - A dynamic select with an index that may be x reads x in every bit, for a two-state value
 //!   too; the bit-count functions need a defined four-state operand (`EQV0120`, 20.9 p. 634).
 //! - A `?:` whose condition is a known constant maps the live arm only (11.4.11, p. 285), so a
