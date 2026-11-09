@@ -173,45 +173,45 @@ After the first pass `route.detailed` repairs what `sc-drc` finds, in iterations
 
 **Parallel work.** Per colour: the plans per window in parallel, one edit per window in window order, the routes per window in parallel with the costly windows (by terminals) started first, one edit per window in order; the check per region in parallel. A window reads the engine as its colour began, so the result is the same at any thread count (`the_repair_is_the_same_at_any_thread_count`). Inside a window the queue is serial: each net is routed among the results of the nets before it, which is the method; the windows of a colour are the parallel units and their cost differs, so the largest ones start first. Serial: the windows and colours (in the windows), the queue of a window, the index items of the edits (in the shapes changed) and the copy of the best state when an iteration improves (in the routes). Peak memory beyond the first pass: the engine with the routes, one copy of the routes, the history, and per running window its graph, two copies of its marks, the search memory and the engine of the shapes around it with the metal of its nets.
 
-**Decision: a queue of single nets per window, each checked on its own.** The repair before it ripped every net that owns a violation in a window at once, routed them in first-pass order and checked the window twice; in a dense window the nets met the same conflict again, most windows found no better try and kept their old metal, and the failed nets grew with the iterations. The queue [@tritonroutewxl22, Table III: 33.5 % less run time and convergence on all 20 ISPD cases against the batch scheme] gives the space to the net that needs it: the aggressor of a new violation is routed again among the metal that is there now. Evidence, `ibex.minimal` from the placed DEF of `bench corpus pnr` (sky130 density 0.7; ASAP7), `route.detailed.iterations = 8`, 16 threads, both builds run back to back on a shared host (load 5 to 60), violations by `sc-drc`. The reference column is OpenROAD's own count per iteration: on our guides for sky130, from its own global route for ASAP7 (it stops at iteration 4 with none). CPU is the sum over the iteration's colours:
+**Decision: a queue of single nets per window, each checked on its own.** The repair before it ripped every net that owns a violation in a window at once, routed them in first-pass order and checked the window twice; in a dense window the nets met the same conflict again, most windows found no better try and kept their old metal, and the failed nets grew with the iterations. The queue [@tritonroutewxl22, Table III: 33.5 % less run time and convergence on all 20 ISPD cases against the batch scheme] gives the space to the net that needs it: the aggressor of a new violation is routed again among the metal that is there now. Evidence, `ibex.minimal` from the placed DEF of `bench corpus pnr` (sky130 density 0.7; ASAP7), our own global route with the default reserve, `route.detailed.iterations = 8`, 16 threads, the batch scheme (main) and the queue built from one base and run back to back on a shared host (load 3 to 28), violations by `sc-drc`. The reference column is OpenROAD's own count per iteration, measured before the reserve: on our guides of that time for sky130, from its own global route for ASAP7 (it stops at iteration 4 with none); it was not measured again on the guides of the reserve. CPU is the sum over the iteration's colours:
 
 sky130:
 
 | Iteration | Main | Queue | Reference | Repair wall main (s) | Repair wall queue (s) | CPU main (s) | CPU queue (s) |
 |---|---|---|---|---|---|---|---|
-| 0 (first pass) | 65852 | 65852 | 28733 | | | | |
-| 1 | 59087 | 43349 | 22546 | 9 | 36 | 76 | 227 |
-| 2 | 55453 | 35459 | 21001 | 12 | 44 | 82 | 195 |
-| 3 | 54001 | 31626 | 17116 | 15 | 35 | 97 | 185 |
-| 4 | 51080 | 26264 | 14681 | 194 | 119 | 633 | 376 |
-| 5 | 48693 | 23070 | 13653 | 254 | 103 | 978 | 315 |
-| 6 | 47560 | 21262 | 12849 | 217 | 118 | 769 | 398 |
-| 7 | 46934 | 19956 | 12534 | 237 | 108 | 819 | 283 |
-| 8 | 46350 | 19063 | 11647 | 218 | 93 | 822 | 277 |
+| 0 (first pass) | 63618 | 63618 | 28733 | | | | |
+| 1 | 57984 | 42172 | 22546 | 7 | 29 | 52 | 169 |
+| 2 | 54463 | 34677 | 21001 | 9 | 31 | 58 | 139 |
+| 3 | 53048 | 31077 | 17116 | 9 | 19 | 60 | 116 |
+| 4 | 49951 | 25684 | 14681 | 78 | 121 | 271 | 348 |
+| 5 | 47741 | 22593 | 13653 | 81 | 114 | 282 | 303 |
+| 6 | 46639 | 20756 | 12849 | 84 | 96 | 311 | 277 |
+| 7 | 45787 | 19588 | 12534 | 116 | 95 | 353 | 257 |
+| 8 | 44889 | 18859 | 11647 | 115 | 93 | 361 | 268 |
 
 ASAP7:
 
 | Iteration | Main | Queue | Reference | Repair wall main (s) | Repair wall queue (s) | CPU main (s) | CPU queue (s) |
 |---|---|---|---|---|---|---|---|
-| 0 (first pass) | 29700 | 29700 | 7709 | | | | |
-| 1 | 19918 | 14336 | 1352 | 16 | 30 | 226 | 233 |
-| 2 | 16519 | 10736 | 971 | 16 | 21 | 212 | 164 |
-| 3 | 15005 | 9259 | 79 | 17 | 15 | 225 | 147 |
-| 4 | 13401 | 8334 | 0 | 66 | 48 | 630 | 362 |
-| 5 | 12407 | 7744 |  | 55 | 44 | 512 | 344 |
-| 6 | 11949 | 7403 |  | 57 | 44 | 559 | 328 |
-| 7 | 11603 | 7206 |  | 72 | 42 | 639 | 345 |
-| 8 | 11242 | 6996 |  | 72 | 45 | 668 | 358 |
+| 0 (first pass) | 29601 | 29601 | 7709 | | | | |
+| 1 | 19935 | 14555 | 1352 | 12 | 31 | 167 | 211 |
+| 2 | 16692 | 10973 | 971 | 13 | 20 | 178 | 154 |
+| 3 | 14691 | 9405 | 79 | 14 | 14 | 190 | 137 |
+| 4 | 13226 | 8526 | 0 | 46 | 51 | 448 | 339 |
+| 5 | 12329 | 7943 |  | 51 | 47 | 479 | 337 |
+| 6 | 11804 | 7641 |  | 50 | 45 | 479 | 306 |
+| 7 | 11456 | 7415 |  | 59 | 46 | 524 | 323 |
+| 8 | 11112 | 7183 |  | 69 | 43 | 594 | 338 |
 
-After 8 iterations sky130 is 71 % below the first pass (the batch scheme: 30 %) and 1.6 times the reference on our guides, 1.85 times at iteration 3; ASAP7 is 6996, the batch scheme 11242, the reference 0. Of the 6996 on ASAP7, about 6700 are keep-out, corner and end-of-line violations, which the search only prices as spacing marks (see the line-end decision below); shorts and spacing are 196. Repair wall time over the 8 iterations falls from 1155 s to 657 s (sky130) and from 370 s to 289 s (ASAP7), CPU from 4275 s to 2257 s and from 3671 s to 2282 s. The first three iterations of sky130 cost more CPU than those of the batch scheme (227, 195 and 185 s against 76, 82 and 97 s); the five that follow cost less. Peak memory of the whole run is 4.6 GB (sky130, batch scheme 4.0 GB) and 4.9 GB (ASAP7, 4.7 GB); no net opens (`RTE0023` does not occur). The DEF is byte-identical at 1 and 16 threads.
+After 8 iterations sky130 is 70 % below the first pass (the batch scheme: 29 %) and 1.6 times the reference, 1.8 times at iteration 3; ASAP7 is 7183, the batch scheme 11112, the reference 0. Of the 7183 on ASAP7, about 6900 are keep-out, corner, end-of-line and cut-class violations, which the search only prices as spacing marks (see the line-end decision below); shorts and spacing are 250. Over the 8 iterations the repair takes 598 s wall and 1877 s CPU on sky130 (batch scheme 499 s and 1748 s) and 297 s and 2145 s on ASAP7 (314 s and 3059 s). The queue costs more CPU than the batch scheme in the early iterations of sky130 (169, 139, 116 and 348 s against 52, 58, 60 and 271 s in iterations 1 to 4) and less from the fifth on, and in the first iteration of ASAP7 (211 s against 167 s). Peak memory of the whole run is 4.3 GB (sky130, batch scheme 4.2 GB) and 5.4 GB (ASAP7, 4.5 GB); no net opens (`RTE0023` does not occur). The DEF is byte-identical at 1 and 16 threads.
 
 Two measurements decided the cost of a check. A check of the region around the new metal costs the pair and edge queries of every layer, 90 % of the first version's time: the check now runs on the layers of the changed shapes and their cut layers only (`Engine::check_layers`) and in cells of twice the halo of each layer, which cut the CPU of the first repair iteration to a third on sky130 and to a fifteenth on ASAP7. The index of the window engine gets one item per edit that every query reads, so the engine builds it again once the added items are an eighth of the built ones. The window counts its violations from a list it keeps (the ones owned inside it), so a reroute costs one check, not two.
 
 **Decision: line-end and corner marks on by default.** Evidence, `ibex.minimal` ASAP7, first pass by `sc-drc`: 49976 violations without them (24075 end-of-line keep-out, 12636 corner spacing, 6478 `LEF58` end of line), 39979 with them (18831, 9695, 3417), at 5 % more wire and 15 % more vias. Revisit when: the first pass sees the keep-out exactly.
 
-**Measured against the reference.** `cargo xtask bench route-detailed --reference-full` runs the reference (`detailed_route`, commit `6556255d`) from its own global route and ours from the same placed DEF, back to back, and checks both final DEFs with the reference checker (summed over 8 by 8 tiles). The reference needs 4 to 30 minutes per iteration on sky130 (56187, 51700, 49198, 39653, 35817, 34265 violations by its own count after iterations 0 to 5 from its own global route) and reaches 3130 after 8 iterations; on ASAP7 it counts 7709, 1352, 971, 79 and 0 after iterations 0 to 4, and its checker finds 116 on the final DEF. On our guides it takes sky130 `ibex.minimal` from 28733 to 11647 in 8 iterations. Our final DEF of sky130 after 8 iterations has 21431 violations by the reference checker (19338 by `sc-drc`, an earlier build of the same queue). The reference counts its own vias and ours count the access vias.
+**Measured against the reference.** `cargo xtask bench route-detailed --reference-full` runs the reference (`detailed_route`, commit `6556255d`) from its own global route and ours from the same placed DEF, back to back, and checks both final DEFs with the reference checker (summed over 8 by 8 tiles). The reference needs 4 to 30 minutes per iteration on sky130 (56187, 51700, 49198, 39653, 35817, 34265 violations by its own count after iterations 0 to 5 from its own global route) and reaches 3130 after 8 iterations; on ASAP7 it counts 7709, 1352, 971, 79 and 0 after iterations 0 to 4, and its checker finds 116 on the final DEF. On our guides it takes sky130 `ibex.minimal` from 28733 to 11647 in 8 iterations. Our final DEF of sky130 after 8 iterations has 21431 violations by the reference checker (19338 by `sc-drc`; an earlier build of the queue, before the reserve). The reference counts its own vias and ours count the access vias.
 
-The target, zero violations by the reference checker with wire and vias within 2 % of the reference and no more time, is not met. What is missing on sky130: a first pass that leaves fewer violations (2.3 times the reference's first iteration on equal guides, 65852 against 28733), which the later iterations only narrow; on ASAP7 the line-end, corner and keep-out rules exactly in the search rather than as spacing marks.
+The target, zero violations by the reference checker with wire and vias within 2 % of the reference and no more time, is not met. What is missing on sky130: a first pass that leaves fewer violations (2.2 times the reference's first iteration measured before the reserve, 63618 against 28733), which the later iterations only narrow; on ASAP7 the line-end, corner and keep-out rules exactly in the search rather than as spacing marks.
 
 The windows, levels, the queue and the best-state restore are engineering choices; their defaults (`iterations` 16, `patience` 3, `stall_fraction` 0.05, `inner` 4, `repair_margin` 1, `stuck` 3, the markers and growths) are our own and measured here. Revisit when: a design repairs to zero, which sets a run-time budget per iteration.
 
