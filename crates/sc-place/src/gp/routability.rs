@@ -21,10 +21,10 @@
 //!    max_ratio)` of the tile of its centre when `u` is at least `min_congestion`, and the ratios
 //!    of the rounds before multiply (`ratio_t = ratio_{t-1} dr_t`, bounded by `max_ratio`), so a
 //!    cell that stays in a hot tile keeps growing. The added area `sum a_i (ratio_i - 1)` is
-//!    rationed with one factor `s` so it is at most [`Density::room`] (the budget; `RePlAce`
+//!    rationed with one factor `s` so it is at most [`crate::gp::Density::room`] (the budget; `RePlAce`
 //!    Algorithm 4 in effect: the same ratios scaled until the total fits; ours scales the excess
 //!    `ratio - 1` of every cell by one factor instead of dividing the ratios by the least
-//!    congested tile's). The cells grow ([`Density::inflate`]), the fillers shrink by the added
+//!    congested tile's). The cells grow ([`crate::gp::Density::inflate`]), the fillers shrink by the added
 //!    area, the snapshot is restored and the solver runs to `overflow_stop` with the inflated
 //!    sizes. RC is measured on that placement; the map of the next round is that placement's.
 //! 3. The rounds end at `target_rc`, `max_rounds`, when `stall_rounds` rounds in a row gained
