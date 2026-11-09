@@ -565,6 +565,20 @@ impl CapacityMap {
         );
     }
 
+    /// [`derate`](Self::derate) with the same `ratio` in every tile, without a ratio array.
+    ///
+    /// # Panics
+    /// Panics when `layer` is not a layer.
+    pub fn derate_uniform(&mut self, layer: usize, ratio: u32) {
+        let r = u64::from(ratio.min(RATIO_ONE));
+        for_chunks_mut(&mut self.layers[layer].tracks, TILE_GRAIN, |_, chunk| {
+            for v in chunk.iter_mut() {
+                *v = u32::try_from((u64::from(*v) * r) >> RATIO_ONE.trailing_zeros())
+                    .unwrap_or(u32::MAX);
+            }
+        });
+    }
+
     /// The capacity on [`TileGrid::coarsen`] of `fx` by `fy`: a coarse tile holds the free
     /// length of its fine tiles, counted again in tracks of its own length along them.
     #[must_use]

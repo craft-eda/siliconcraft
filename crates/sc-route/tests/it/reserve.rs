@@ -4,8 +4,8 @@
 use sc_core::geom::Point;
 use sc_grid::capacity::{RATIO_ONE, TRACK_FRAC_BITS};
 use sc_kernel::run_at;
-use sc_route::reserve::{Reserve, congestion, local_use, reserve_capacity};
-use sc_route::router::PlacedView;
+use sc_route::reserve::{Reserve, congestion, local_use, reserve_capacity, reserve_uniform};
+use sc_route::router::{NET_GRAIN, PlacedView};
 
 use crate::common::{grid, pt};
 
@@ -62,10 +62,36 @@ fn pins_count_per_tile_and_wire_spreads_over_the_box_of_a_net() {
 #[test]
 fn use_is_the_same_at_any_thread_count() {
     let g = grid(3, 1, 2, &[]);
-    let n = nets();
+    // Several chunks of nets run in parallel, all adding into the same three tiles.
+    let n = Nets(
+        (0..2 * NET_GRAIN + 300)
+            .map(|k| {
+                let k = i32::try_from(k).unwrap();
+                vec![pt(1 + k % 97, 1 + k % 89), pt(120 + k % 171, 5 + k % 61)]
+            })
+            .collect(),
+    );
     let one = run_at(1, || local_use(g.tiles(), &n).unwrap()).unwrap();
     let many = run_at(8, || local_use(g.tiles(), &n).unwrap()).unwrap();
     assert_eq!(one, many);
+    assert!(one.pins.iter().all(|&p| p > 1000), "{:?}", one.pins);
+}
+
+#[test]
+fn the_uniform_path_gives_the_capacity_of_the_shaped_one_with_equal_bounds() {
+    let g = grid(3, 1, 2, &[]);
+    let u = local_use(g.tiles(), &nets()).unwrap();
+    let r = Reserve {
+        max: 0.9,
+        min: 0.9,
+        layers: vec![true, false],
+        ..reserve()
+    };
+    let (mut shaped, mut uniform) = (g.cap().clone(), g.cap().clone());
+    reserve_capacity(&mut shaped, &u, &r);
+    reserve_uniform(&mut uniform, &r);
+    assert_eq!(shaped, uniform);
+    assert_ne!(&uniform, g.cap());
 }
 
 #[test]

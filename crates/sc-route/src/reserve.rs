@@ -14,7 +14,10 @@
 //!
 //! Work: one parallel pass over chunks of nets adds integer fixed-point wire with atomic adds
 //! (the sum does not depend on order); a net costs the tiles of its box, as RUDY does. Memory:
-//! 12 bytes per tile for the pin and wire counts, 8 per tile for the congestion.
+//! about 32 bytes per tile on the shaped path at the peak (12 for the pin and wire counts, 8
+//! for the congestion, 4 for the ratios, the rest while the counts are copied out of the
+//! atomics), none on the uniform path
+//! (`min == max`, [`reserve_uniform`]).
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -169,6 +172,21 @@ pub fn congestion(cap: &CapacityMap, u: &LocalUse, rudy_weight: f64) -> Vec<f64>
         }
     });
     out
+}
+
+/// Derates the layers of `cap` that `r` names by the one share `r.ratio(0)` (`r.min == r.max`):
+/// the same capacity as [`reserve_capacity`] gives, with no per-tile arrays.
+///
+/// # Panics
+/// Panics when `r.layers` does not match `cap`.
+pub fn reserve_uniform(cap: &mut CapacityMap, r: &Reserve) {
+    assert_eq!(r.layers.len(), cap.layers().len(), "one flag per layer");
+    let ratio = r.ratio(0.0);
+    for (l, &on) in r.layers.iter().enumerate() {
+        if on {
+            cap.derate_uniform(l, ratio);
+        }
+    }
 }
 
 /// Derates the layers of `cap` that `r` names by the ratio of the congestion of each tile.

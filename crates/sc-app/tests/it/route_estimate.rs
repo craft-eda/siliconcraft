@@ -307,3 +307,23 @@ fn the_reserve_takes_free_tracks_from_the_chosen_layers_and_notes_it() {
     assert_eq!(e.code().as_str(), "RTE0035");
     assert!(e.message.contains("met9"), "{}", e.message);
 }
+
+#[test]
+fn a_reserve_minimum_above_the_maximum_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let k = &mut ctx.env.knobs;
+    k.insert("route.estimate.reserve_max".into(), KnobValue::Float(0.6));
+    k.insert("route.estimate.reserve_min".into(), KnobValue::Float(0.8));
+    let e = estimate(
+        &mut ctx,
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTE0036");
+    assert!(
+        e.message.contains("(0.8)") && e.message.contains("(0.6)"),
+        "{}",
+        e.message
+    );
+}

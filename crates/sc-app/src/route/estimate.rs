@@ -16,7 +16,7 @@ use sc_io::IO0002;
 use sc_kernel::{Ctx, try_map};
 use sc_place::PlaceModel;
 use sc_route::codes::PIN_LAYER;
-use sc_route::reserve::{Reserve, local_use, reserve_capacity};
+use sc_route::reserve::{Reserve, local_use, reserve_capacity, reserve_uniform};
 use sc_route::{
     LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
     RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, SteinerTopology,
@@ -482,34 +482,57 @@ fn apply_reserve(
     if knobs.reserve_max >= 1.0 && knobs.reserve_min >= 1.0 {
         return Ok(());
     }
+    if knobs.reserve_min > knobs.reserve_max {
+        return Err(Diagnostic::new(
+            sc_route::codes::RESERVE_ORDER,
+            format!(
+                "`route.estimate.reserve_min` ({}) is above `reserve_max` ({})",
+                knobs.reserve_min, knobs.reserve_max
+            ),
+        ));
+    }
     let r = Reserve {
         max: knobs.reserve_max,
-        min: knobs.reserve_min.min(knobs.reserve_max),
+        min: knobs.reserve_min,
         mid: knobs.reserve_mid,
         slope: knobs.reserve_slope,
         rudy_weight: knobs.reserve_rudy_weight,
         layers: on,
     };
-    let view = model_view(model);
-    let used = local_use(cap.grid(), &view)?;
-    reserve_capacity(cap, &used, &r);
+    // Uniform share: no pin or wire counts, no congestion, no ratio array.
+    let counts = if r.min >= r.max {
+        reserve_uniform(cap, &r);
+        None
+    } else {
+        let view = model_view(model);
+        let used = local_use(cap.grid(), &view)?;
+        reserve_capacity(cap, &used, &r);
+        Some((
+            used.pins.iter().map(|&p| u128::from(p)).sum::<u128>(),
+            used.wire.iter().map(|&w| u128::from(w)).sum::<u128>()
+                >> sc_route::reserve::WIRE_FRAC_BITS,
+        ))
+    };
     let on: Vec<&str> = names
         .iter()
         .zip(&r.layers)
         .filter(|&(_, &o)| o)
         .map(|(n, _)| *n)
         .collect();
+    let what = match counts {
+        Some((pins, wire)) => format!(
+            "{pins} pins and {wire} DBU of wire spread over the nets; logistic ratio around {} with slope {}",
+            r.mid, r.slope
+        ),
+        None => "the same share in every GCell".to_owned(),
+    };
     ctx.env.emit(Diagnostic::new(
         sc_route::codes::RESERVE,
         format!(
-            "the capacity of {} keeps {} to {} of its free tracks ({} pins and {} DBU of wire spread over the nets; logistic ratio around {} with slope {})",
+            "the capacity of {} keeps {} to {} of its free tracks ({what})",
             on.join(", "),
             r.min,
             r.max,
-            used.pins.iter().map(|&p| u64::from(p)).sum::<u64>(),
-            used.wire.iter().sum::<u64>() >> sc_route::reserve::WIRE_FRAC_BITS,
-            r.mid,
-            r.slope
         ),
     ));
     Ok(())
