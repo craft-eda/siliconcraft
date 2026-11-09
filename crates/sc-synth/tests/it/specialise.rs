@@ -10,7 +10,7 @@ use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
 use sc_check::CheckOpts;
 use sc_kernel::Job;
 use sc_sat::Budget;
-use sc_synth::codes::{SYN0120, SYN0121, SYN0122};
+use sc_synth::codes::{SYN0120, SYN0121, SYN0122, SYN0124, SYN0125, SYN0126, SYN0127};
 use sc_synth::{check_propagation, propagate_port_constants};
 
 /// The driver of the output port bit `name` of `m`.
@@ -62,9 +62,12 @@ fn a_tied_input_folds_the_gates_it_decides() {
     assert_eq!(driver(&ir, c, "o2"), a);
     assert_eq!(driver(&ir, c, "o3"), a);
     let notes = got.notes(&ir);
-    assert_eq!(notes.len(), 2);
+    // `o2` and `o3` are both `a` now: the two instances have one signal for them.
+    assert_eq!(notes.len(), 3);
     assert_eq!(*notes[0].code(), SYN0120);
     assert_eq!(*notes[1].code(), SYN0121);
+    assert_eq!(*notes[2].code(), SYN0125);
+    assert_eq!(got.equal_outputs(), 2);
     assert_eq!(
         notes[0].message,
         "module child: 1 input bit is tied to the same constant at every instance, 2 gates folded"
@@ -358,4 +361,239 @@ fn a_module_that_nothing_instantiates_has_no_constants() {
         Vec::new()
     );
     assert!(ir.content_eq(&before));
+}
+
+/// `and2(a, b)`: `o = a & b`, `x = a ^ b`.
+fn and2(ir: &mut BitIr, name: &str) -> (BModuleId, Lit, Lit) {
+    let m = ir.add_module(name);
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let o = ir.and(m, a, b, None).unwrap();
+    let x = ir.xor(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    (m, a, b)
+}
+
+/// `top(p)` with an instance of `callee` per entry, `u<k>(p, f(p))` where `f` is `p` or `!p`.
+fn twins(ir: &mut BitIr, callee: BModuleId, second: &[bool]) -> BModuleId {
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    for (k, &inv) in second.iter().enumerate() {
+        let q = if inv { p.not() } else { p };
+        let (_, outs) = ir.inst(t, callee, &format!("u{k}"), &[p, q]).unwrap();
+        for (j, o) in outs.into_iter().enumerate() {
+            ir.add_output(t, &format!("r{k}_{j}"), 0, o).unwrap();
+        }
+    }
+    t
+}
+
+#[test]
+fn two_inputs_that_every_instance_ties_alike_are_one_signal() {
+    let mut ir = BitIr::new();
+    let (m, a, _) = and2(&mut ir, "g");
+    twins(&mut ir, m, &[false, false]);
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!((got.equal_ports(), got.ports(), got.gates()), (1, 0, 2));
+    // a & a = a, a ^ a = 0.
+    assert_eq!(driver(&ir, m, "o"), a);
+    assert_eq!(driver(&ir, m, "x"), Lit::FALSE);
+    let notes = got.notes(&ir);
+    // `x` is the constant 0 now, which the instances see as well.
+    assert_eq!(notes.len(), 2);
+    assert_eq!(*notes[0].code(), SYN0124);
+    assert_eq!(*notes[1].code(), SYN0121);
+    assert_eq!(
+        notes[0].message,
+        "module g: 1 input bit is equal to another input bit at every instance, 2 gates folded"
+    );
+    got.verify_premises(&ir, &[]).unwrap();
+    let reference = got.reference(&before).unwrap();
+    check_propagation(&reference, &ir, &got, &opts(), &Job::default()).unwrap();
+}
+
+#[test]
+fn two_inputs_that_every_instance_ties_to_complements_are_complements() {
+    let mut ir = BitIr::new();
+    let (m, a, _) = and2(&mut ir, "g");
+    twins(&mut ir, m, &[true, true]);
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.equal_ports(), 1);
+    // a & !a = 0, a ^ !a = 1.
+    assert_eq!(driver(&ir, m, "o"), Lit::FALSE);
+    assert_eq!(driver(&ir, m, "x"), Lit::TRUE);
+    assert_eq!(got.equated[0].to, a.not());
+    got.verify_premises(&ir, &[]).unwrap();
+    check_propagation(
+        &got.reference(&before).unwrap(),
+        &ir,
+        &got,
+        &opts(),
+        &Job::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn instances_that_disagree_on_an_equality_leave_the_module_alone() {
+    let mut ir = BitIr::new();
+    let (m, _, _) = and2(&mut ir, "g");
+    // One instance ties the bits alike, the other to complements.
+    twins(&mut ir, m, &[false, true]);
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.equal_ports(), 0);
+    assert!(ir.content_eq(&before));
+}
+
+#[test]
+fn an_equality_goes_down_two_levels() {
+    // top ties mid.x and mid.y to r; mid passes x and y on to leaf.a and leaf.b.
+    let mut ir = BitIr::new();
+    let (leaf, a, _) = and2(&mut ir, "leaf");
+    let mid = ir.add_module("mid");
+    let x = ir.add_input(mid, "x", 0).unwrap();
+    let y = ir.add_input(mid, "y", 0).unwrap();
+    let (_, outs) = ir.inst(mid, leaf, "l", &[x, y]).unwrap();
+    ir.add_output(mid, "z", 0, outs[0]).unwrap();
+    let top = ir.add_module("top");
+    let r = ir.add_input(top, "r", 0).unwrap();
+    ir.inst(top, mid, "m", &[r, r]).unwrap();
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.equal_ports(), 2);
+    assert_eq!(driver(&ir, leaf, "o"), a);
+    got.verify_premises(&ir, &[]).unwrap();
+    check_propagation(
+        &got.reference(&before).unwrap(),
+        &ir,
+        &got,
+        &opts(),
+        &Job::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_top_gets_no_equal_inputs() {
+    let mut ir = BitIr::new();
+    let (m, _, _) = and2(&mut ir, "g");
+    twins(&mut ir, m, &[false]);
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[m]).unwrap();
+    assert_eq!(got.equal_ports(), 0);
+    assert!(ir.content_eq(&before));
+}
+
+/// `h(a, b)`: `o1 = a & b`, `o2 = o1` (or `!o1`), a parent that computes `r = u.o1 ^ u.o2`.
+fn same_outputs(ir: &mut BitIr, inverted: bool) -> (BModuleId, BModuleId) {
+    let h = ir.add_module("h");
+    let a = ir.add_input(h, "a", 0).unwrap();
+    let b = ir.add_input(h, "b", 0).unwrap();
+    let o = ir.and(h, a, b, None).unwrap();
+    ir.add_output(h, "o1", 0, o).unwrap();
+    ir.add_output(h, "o2", 0, if inverted { o.not() } else { o })
+        .unwrap();
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    let q = ir.add_input(t, "q", 0).unwrap();
+    let (_, outs) = ir.inst(t, h, "u", &[p, q]).unwrap();
+    let r = ir.xor(t, outs[0], outs[1], None).unwrap();
+    ir.add_output(t, "r", 0, r).unwrap();
+    (h, t)
+}
+
+#[test]
+fn two_outputs_with_one_driver_are_one_signal_in_the_parent() {
+    let mut ir = BitIr::new();
+    let (_, t) = same_outputs(&mut ir, false);
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!((got.equal_outputs(), got.outputs()), (1, 0));
+    assert_eq!(driver(&ir, t, "r"), Lit::FALSE);
+    let notes = got.notes(&ir);
+    assert_eq!(*notes[0].code(), SYN0125);
+    assert_eq!(
+        notes[0].message,
+        "module top: 1 instance output is equal to another output of the same instance because the callee drives them alike, 1 gates folded"
+    );
+    got.verify_premises(&ir, &[]).unwrap();
+    check_propagation(
+        &got.reference(&before).unwrap(),
+        &ir,
+        &got,
+        &opts(),
+        &Job::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn two_outputs_that_are_complements_fold_the_parent() {
+    let mut ir = BitIr::new();
+    let (_, t) = same_outputs(&mut ir, true);
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.equal_outputs(), 1);
+    assert_eq!(driver(&ir, t, "r"), Lit::TRUE);
+}
+
+#[test]
+fn a_fact_the_result_does_not_show_refuses_the_class() {
+    // Equal inputs: break the connection of one instance after the pass.
+    let mut ir = BitIr::new();
+    let (m, _, _) = and2(&mut ir, "g");
+    let t = twins(&mut ir, m, &[false, false]);
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
+    let u1 = ir.insts_of(t)[1];
+    let p = ir.inst_inputs(u1)[0];
+    ir.set_inst_input(u1, 1, p.not()).unwrap();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
+    assert_eq!(*e.code(), SYN0126, "{e:?}");
+    assert!(
+        e.message
+            .contains("not the same literal at the instance u1"),
+        "{}",
+        e.message
+    );
+    // A module named as a top gets no equal inputs.
+    ir.set_inst_input(u1, 1, p).unwrap();
+    let e = got.verify_premises(&ir, &[m]).unwrap_err();
+    assert_eq!(*e.code(), SYN0126);
+    // Equal outputs: the callee drives the two outputs with different literals.
+    let mut ir = BitIr::new();
+    let (h, _) = same_outputs(&mut ir, false);
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
+    let port = ir
+        .ports_of(h)
+        .into_iter()
+        .find(|&p| ir.str(ir.port_info(p).name) == "o2")
+        .unwrap();
+    ir.set_port_driver(h, port, Lit::TRUE).unwrap();
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
+    assert_eq!(*e.code(), SYN0127, "{e:?}");
+    assert!(
+        e.message
+            .contains("does not drive them with the same literal"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn one_net_on_both_inputs_of_a_single_instance_is_one_signal() {
+    // One instance reads one net on both inputs: the equality holds
+    // and the pass terminates.
+    let mut ir = BitIr::new();
+    let (m, _, _) = and2(&mut ir, "g");
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    let (_, outs) = ir.inst(t, m, "u", &[p, p]).unwrap();
+    ir.add_output(t, "r", 0, outs[0]).unwrap();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    assert_eq!(got.equal_ports(), 1);
 }

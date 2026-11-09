@@ -60,6 +60,14 @@ pub const SYN0121: Code = Code::note("SYN0121");
 pub const SYN0122: Code = Code::error("SYN0122");
 /// The check of the constant propagation across modules does not decide.
 pub const SYN0123: Code = Code::error("SYN0123");
+/// Input bits of a module are one signal at every instance.
+pub const SYN0124: Code = Code::note("SYN0124");
+/// Outputs of instances are one signal because the callee drives them alike.
+pub const SYN0125: Code = Code::note("SYN0125");
+/// An equality of two input bits across module boundaries does not hold.
+pub const SYN0126: Code = Code::error("SYN0126");
+/// An equality of two output bits across module boundaries does not hold.
+pub const SYN0127: Code = Code::error("SYN0127");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -214,6 +222,8 @@ pub const SYN0604: Code = Code::error("SYN0604");
 pub const SYN0605: Code = Code::error("SYN0605");
 /// A pass that removes nodes changed more than which nodes are live.
 pub const SYN0606: Code = Code::error("SYN0606");
+/// A pass that removes nodes removed one that the instance tree reads.
+pub const SYN0607: Code = Code::error("SYN0607");
 
 /// Required times of tags with different exception states were collapsed at cut points.
 pub const SYN0701: Code = Code::note("SYN0701");
@@ -378,6 +388,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0123,
         summary: "the check of the constant propagation across modules does not decide",
         explanation: "The comparison of a module after the constant propagation (see `SYN0122`) is bounded by `sat.inproc_conflicts`. The module here has outputs that the comparison leaves open, so the result is not accepted: an unchecked output is never a pass. Raise the budget to decide it. The message names the module and the number of open outputs. The Bit IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0124,
+        summary: "input bits of a module are one signal at every instance",
+        explanation: "Modules are kept and lowered once. When every instance of a module connects two input bits to the same literal, or to complements of one literal, the two bits are one signal inside the module. The lowering replaces the later input node by the earlier one (complemented in the second case) and folds the gates that the equality decides; a bit that the instances of a parent pass on from its own inputs is found again once the parent has its equalities. A top gets none. The ports and the instance connections do not change. The message names the module, the number of input bits and the number of gates folded. One note for each module that got an equal input bit. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0125,
+        summary: "outputs of instances are one signal because the callee drives them alike",
+        explanation: "Modules are kept and lowered once. When a module drives two output port bits with the same literal, or with complements of one literal, the two matching outputs of each instance are one signal in the parent. The lowering replaces the later instance output node by the earlier one (complemented in the second case) and folds the gates that the equality decides. An output bit that is a constant is `SYN0121`. The ports and the instance connections do not change. The message names the module that holds the instances, the number of instance outputs and the number of gates folded. One note for each module that got an equal instance output. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0126,
+        summary: "an equality of two input bits across module boundaries does not hold",
+        explanation: "After it propagates equalities across module boundaries (see `SYN0124`), the lowering reads each fact again from the result: every instance of the module connects the two input bits to the same literal (or to complements, when the replacement is complemented), and the module is no top. A fact that does not hold, or an equated node that is not the input bit its fact names, is this code, and so is a golden copy that does not show the fact when `synth.check` reads it again. The class of instances is refused; the Bit IR is left as it was. The message names the module and the bits. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0127,
+        summary: "an equality of two output bits across module boundaries does not hold",
+        explanation: "After it propagates equalities across module boundaries (see `SYN0125`), the lowering reads each fact again from the result: the callee drives the two output port bits with the same literal (or with complements, when the replacement is complemented), and the literal is no constant. A fact that does not hold, or an equated node that is not the instance output its fact names, is this code, and so is a golden copy that does not show the fact when `synth.check` reads it again. The class of instances is refused; the Bit IR is left as it was. The message names the module, the instance and the bits. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,
@@ -767,7 +797,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0606,
         summary: "a pass that removes nodes changed more than which nodes are live",
-        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live. The pass is a bug and the design is as it was. Severity: error.",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) connects to 0 the instance inputs and output port bits that read a removed node, kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live and which dead pins read 0. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0607,
+        summary: "a pass that removes nodes removed one that the instance tree reads",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) runs the walk across the instance tree again on the input (outputs of the tops and cell pins are read, an instance input only when the callee reads it, an output bit of a callee only when an instance output of it is read) and a node the pass removed is not unread in it. The pass is a bug and the design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0701,

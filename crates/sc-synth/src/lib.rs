@@ -66,8 +66,8 @@ pub use matchlib::{
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use specialise::{
-    Forced, ModuleConstants, Premise, Propagated, check_propagation, propagate_port_constants,
-    tops_in,
+    EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
+    propagate_port_constants, tops_in,
 };
 pub use stored::{LIT_NETS, MAP_RECORD, MapRecord, StoredLitNets};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};

@@ -17,8 +17,9 @@ use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0531, SYN0533};
 use sc_synth::{
-    Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, check_golden, check_golden_with,
-    check_netlist, lower, map_design,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, RemoveUnread,
+    check_golden, check_golden_with, check_netlist, lower, map_design, propagate_port_constants,
+    run_pass,
 };
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -163,6 +164,20 @@ fn design_ir_x(extra: u8) -> WordIr {
 
 /// The database holding the netlist that `ir` maps to.
 fn mapped(ir: &WordIr) -> Db {
+    let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    // As `synth.lower` does: what the parents tell the modules is in the Bit IR that is mapped.
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    let mut db = new_db();
+    let mut t = db.begin();
+    map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    db
+}
+
+/// [`mapped`] without the propagation across the boundaries: a parent that reads every output
+/// pin of a callee as a free signal, as the comparison of a module does.
+fn mapped_unpropagated(ir: &WordIr) -> Db {
     let l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
@@ -332,7 +347,8 @@ fn an_undecided_output_is_reported_and_is_not_a_pass() {
 
 /// The netlist that `ir` maps to, the Bit IR it was mapped from and the literal table.
 fn mapped_with_table(ir: &WordIr) -> (Db, BitIr, LitNets) {
-    let l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     let out = map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
@@ -1704,7 +1720,7 @@ fn two_outputs_ir(regs: bool, reads: bool) -> WordIr {
 fn two_unread_outputs_of_a_child_are_not_joined_with_each_other() {
     // Both outputs of `leaf` are dead in the Word IR. The netlist parent reads both and xors
     // them with `x`; if the two dead ports were one signal that would cancel and pass.
-    let db = mapped(&two_outputs_ir(false, true));
+    let db = mapped_unpropagated(&two_outputs_ir(false, true));
     let snap = db.snapshot();
     let errs = check(&two_outputs_ir(true, false), &snap.design, 200_000).unwrap_err();
     assert!(
@@ -1721,4 +1737,74 @@ fn two_unread_outputs_of_a_child_cost_nothing_when_the_netlist_ignores_them_too(
     let c = check(&two_outputs_ir(true, false), &snap.design, 200_000)
         .unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!((c.registers, c.unread), (0, 2));
+}
+
+// ---- the pass and the check agree ---------------------------------------------------------------
+
+/// The netlist of the flow `synth.lower` (with the propagation), `synth.remove_unread`,
+/// `synth.map`: the Bit IR is lowered from `ir` itself.
+fn mapped_after_removal(ir: &WordIr) -> Db {
+    let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    let mut s = BitSubject {
+        ir: l.bit,
+        regions: sc_db::DpRegionTable::default(),
+        libs: None,
+        tops: Vec::new(),
+    };
+    let mut env = sc_kernel::Env::default();
+    for d in <sc_synth::SynthKnobs as sc_api::knob::Knobs>::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "sweep".into();
+    run_pass(
+        &mut env,
+        &mut RemoveUnread::default(),
+        &mut s,
+        &BitRefinement,
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut db = new_db();
+    let mut t = db.begin();
+    map_design(&s.ir, match_lib(), libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    db
+}
+
+#[test]
+fn the_netlist_without_a_loop_across_a_boundary_passes_the_check() {
+    let ir = tree_ir(true, Use::Loop);
+    let db = mapped_after_removal(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
+}
+
+#[test]
+fn the_netlist_without_a_register_that_only_a_dead_child_input_reads_passes_the_check() {
+    // The child is a feed-through, so only the parent register is dropped.
+    let ir = tree_ir(true, Use::Dangling);
+    let db = mapped_after_removal(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
+}
+
+#[test]
+fn a_register_that_the_top_reads_through_a_child_is_kept_by_the_pass() {
+    let ir = tree_ir(true, Use::Read);
+    let db = mapped_after_removal(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (2, 0));
+}
+
+#[test]
+fn a_netlist_that_dropped_a_register_the_top_reads_is_still_syn0530() {
+    // The pass would keep both registers; a netlist from a design without them is wrong.
+    let db = mapped(&tree_ir(false, Use::Read));
+    let snap = db.snapshot();
+    let errs = check(&tree_ir(true, Use::Read), &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().all(|e| *e.code() == SYN0530), "{errs:?}");
 }

@@ -5,9 +5,19 @@
 //! reads, found by one backward walk from the module boundary, the cell and instance inputs
 //! and the tri-state port nodes) and kills them in one call of [`BitIr::kill_nodes`].
 //!
-//! What is read is decided without looking into a callee: every output port bit of a module,
-//! every instance input and every cell input counts as read. So a module keeps its interface,
-//! and a register that drives an instance input stays whatever the callee does with it.
+//! What is read is decided across the instance tree ([`BitIr::unread_nodes_across`]): the output
+//! port bits of the tops (the modules that nothing instantiates, and `BitSubject::tops`) and the
+//! cell and tri-state pins are read; an instance input is read when the callee reads the input
+//! bit, and an output bit of a callee is read when an instance output of it is read in any
+//! module. A loop through a child (parent register, child input, child register, child output,
+//! parent register) is unread when nothing outside reads it. The walk is the one of
+//! `synth.check`, which runs it again on the lowered Word IR.
+//!
+//! A module that loses a register this way loses every node the walk finds unread in it: an
+//! output port bit that no instance reads and whose driver goes is driven by 0, and an instance
+//! input that reads a removed node is connected to 0. The ports and the instances stay. A module
+//! that loses no register loses only what nothing in it reads, as before, so its ports and
+//! instance pins never change.
 //!
 //! [`BitRefinement`] is the self-check. The pass edits no row but the liveness of nodes, and
 //! the node IDs stay, so the check pairs the two sides by node ID: the nodes that are live
@@ -17,14 +27,14 @@
 //! remaining cut point of every module then has the logic cone it had before, and a removed
 //! node reaches no cut point.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, NodeId, NodeKind};
+use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 
-use crate::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606};
+use crate::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606, SYN0607};
 use crate::runner::{Mismatch, Pass, Refinement, Subject};
 
 /// A Bit IR with the datapath region table its verifier needs.
@@ -36,6 +46,9 @@ pub struct BitSubject {
     pub regions: DpRegionTable,
     /// The library set of the fixed cells, for the loops of the verifier (`sc_bit::verify_with`).
     pub libs: Option<std::sync::Arc<sc_db::LibSet>>,
+    /// The modules that count as tops besides those nothing instantiates: their output port
+    /// bits are read (`synth.elaborate` records them, `tops_in`).
+    pub tops: Vec<BModuleId>,
 }
 
 /// The live sequential nodes of `ir`.
@@ -128,7 +141,8 @@ impl Pass<BitSubject> for RemoveUnread {
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         env.job.check()?;
         self.removed.clear();
-        let unread = subject.ir.unread_nodes()?;
+        let unread = unread_to_remove(&subject.ir, &subject.tops)?;
+        blank_dead(&mut subject.ir, &unread, &subject.tops)?;
         let mut by_module: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for &n in &unread {
             let Some(m) = subject.ir.node_module(n) else {
@@ -154,6 +168,67 @@ impl Pass<BitSubject> for RemoveUnread {
         }
         Ok(())
     }
+}
+
+/// The nodes the pass removes: what [`BitIr::unread_nodes`] finds, and, in a module in which the
+/// walk across the instance tree finds a register unread, everything that walk finds unread in
+/// that module.
+fn unread_to_remove(ir: &BitIr, tops: &[BModuleId]) -> Result<Vec<NodeId>, Diagnostic> {
+    let local = ir.unread_nodes()?;
+    let across = ir.unread_nodes_across(&[], tops)?;
+    let mut with_register: BTreeSet<u32> = BTreeSet::new();
+    for &n in &across {
+        if ir.node_kind(n).is_seq()
+            && let Some(m) = ir.node_module(n)
+        {
+            with_register.insert(m.raw());
+        }
+    }
+    let mut out: BTreeSet<NodeId> = local.into_iter().collect();
+    out.extend(across.into_iter().filter(|&n| {
+        ir.node_module(n)
+            .is_some_and(|m| with_register.contains(&m.raw()))
+    }));
+    Ok(out.into_iter().collect())
+}
+
+/// Connects to 0 what still reads a node of `dead` from outside the set: the instance inputs
+/// and the output port drivers. The walk that found `dead` reads neither (an instance input is
+/// read only through its callee, an output port bit only through an instance output), so
+/// nothing observable changes. Rows that are not in `dead` and read one of its nodes are left;
+/// `BitIr::kill_nodes` refuses them. An output port bit of a top is never connected: it is read.
+fn blank_dead(ir: &mut BitIr, dead: &[NodeId], tops: &[BModuleId]) -> Result<(), Diagnostic> {
+    if dead.is_empty() {
+        return Ok(());
+    }
+    let set: BTreeSet<u32> = dead.iter().map(|n| n.raw()).collect();
+    // The output port bits of a top are read; one that reads a removed node is not ours to cut.
+    let mut instantiated: BTreeSet<u32> = BTreeSet::new();
+    for m in ir.modules() {
+        for i in ir.insts_of(m) {
+            instantiated.insert(ir.inst_callee(i).raw());
+        }
+    }
+    for m in ir.modules() {
+        let top = !instantiated.contains(&m.raw()) || tops.contains(&m);
+        for p in ir.ports_of(m) {
+            let info = ir.port_info(p);
+            if !top
+                && info.dir == BitPortDir::Out
+                && set.contains(&Lit::from_raw(info.driver).node().raw())
+            {
+                ir.set_port_driver(m, p, Lit::FALSE)?;
+            }
+        }
+        for i in ir.insts_of(m) {
+            for (k, l) in ir.inst_inputs(i).into_iter().enumerate() {
+                if set.contains(&l.node().raw()) {
+                    ir.set_inst_input(i, u32::try_from(k).unwrap_or(u32::MAX), Lit::FALSE)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The refinement check of [`RemoveUnread`], by node ID as the module docs say.
@@ -194,6 +269,7 @@ impl Refinement<BitSubject> for BitRefinement {
             }
         }
         let mut expect = b.clone();
+        blank_dead(&mut expect, &removed, &before.tops)?;
         if let Err(e) = expect.kill_nodes(&removed) {
             return Err(Diagnostic::new(
                 SYN0603,
@@ -201,6 +277,16 @@ impl Refinement<BitSubject> for BitRefinement {
                     "the nodes removed by the pass cannot be removed from the input together: {}",
                     e.message
                 ),
+            ));
+        }
+        // Soundness: whatever the pass removed, the walk across the instance tree, run again
+        // on the input, finds unread. An instance input or output port bit that is connected
+        // to 0 afterwards is read by nobody then, so connecting it changes nothing observable.
+        let across = b.unread_nodes_across(&[], &before.tops)?;
+        if let Some(n) = removed.iter().find(|n| across.binary_search(n).is_err()) {
+            return Err(Diagnostic::new(
+                SYN0607,
+                format!("{n} is removed by the pass but read through the instance tree"),
             ));
         }
         if !expect.content_eq(a) {

@@ -11,7 +11,14 @@
 //! - up: an output bit of a module whose driver is constant makes the matching output of every
 //!   instance constant. The constant replaces the instance output node in the parent.
 //!
-//! Gates that a constant decides are folded (an AND with 0 or 1, an XOR with 0 or 1, equal or
+//! - equal inputs: two input bits of a module that every instance connects to the same literal,
+//!   or to complements of one literal, are one signal. The later input node is replaced by the
+//!   earlier one (complemented when the instances connect complements);
+//! - equal outputs: two output bits of a module that the module drives with the same literal, or
+//!   with complements, are one signal in the parent. The later instance output node is replaced
+//!   by the earlier one.
+//!
+//! Gates that a constant or an equality decides are folded (an AND with 0 or 1, an XOR with 0 or 1, equal or
 //! complementary fanins), and the constants that follow cross the next boundary, until nothing
 //! new is found. An input bit that two instances tie to different values, or that any instance
 //! drives with a signal, is left alone (no cloning). A top never gets constants on its inputs,
@@ -48,7 +55,7 @@ use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
 use sc_kernel::Job;
 use sc_sat::BatSolver;
 
-use crate::codes::{SYN0120, SYN0121, SYN0122, SYN0123};
+use crate::codes::{SYN0120, SYN0121, SYN0122, SYN0123, SYN0124, SYN0125, SYN0126, SYN0127};
 
 /// Why a node was replaced by a constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +88,43 @@ pub struct Forced {
     pub premise: Premise,
 }
 
+/// Why a node was replaced by another signal of its module instead of a constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqPremise {
+    /// Every instance of the module connects input bit `index` and input bit `with` (both in
+    /// port order) to the same literal, complemented when the target is.
+    Inputs {
+        /// The position of the replaced input bit among the input bits of the module.
+        index: usize,
+        /// The position of the input bit that replaces it.
+        with: usize,
+    },
+    /// The callee of `inst` drives its output `pin` and its output `with` (in port order) with
+    /// the same literal, complemented when the target is.
+    Outputs {
+        /// The instance.
+        inst: BInstId,
+        /// The position of the replaced output bit among the output bits of the callee.
+        pin: usize,
+        /// The position of the output bit that replaces it.
+        with: usize,
+    },
+}
+
+/// A node of a module that the pass replaced by another signal of the module because of a fact
+/// about the other side of a module boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Equated {
+    /// The module of the node.
+    pub module: BModuleId,
+    /// The input node or instance output node.
+    pub node: NodeId,
+    /// The literal that replaces it: the input node or instance output node of `with`.
+    pub to: Lit,
+    /// The fact that justifies it.
+    pub premise: EqPremise,
+}
+
 /// What was propagated into one module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleConstants {
@@ -92,6 +136,11 @@ pub struct ModuleConstants {
     pub outputs: u32,
     /// The AND and XOR gates that became a constant or a copy of a fanin.
     pub gates: u32,
+    /// The input bits that are one signal with another input bit at every instance.
+    pub equal_ports: u32,
+    /// The outputs of instances in the module that are one signal with another output of the
+    /// same instance because the callee drives them with the same literal.
+    pub equal_outputs: u32,
 }
 
 /// The result of [`propagate_port_constants`].
@@ -101,6 +150,8 @@ pub struct Propagated {
     pub modules: Vec<ModuleConstants>,
     /// The replacements that rest on a fact about a module boundary, in node order.
     pub forced: Vec<Forced>,
+    /// The replacements by another signal of the module, in node order.
+    pub equated: Vec<Equated>,
 }
 
 impl Propagated {
@@ -122,8 +173,21 @@ impl Propagated {
         self.modules.iter().map(|m| m.gates).sum()
     }
 
-    /// The notes: `SYN0120` for each module that got constant inputs and `SYN0121` for each
-    /// that got constant instance outputs, in module order.
+    /// The input bits that became one signal with another.
+    #[must_use]
+    pub fn equal_ports(&self) -> u32 {
+        self.modules.iter().map(|m| m.equal_ports).sum()
+    }
+
+    /// The instance outputs that became one signal with another.
+    #[must_use]
+    pub fn equal_outputs(&self) -> u32 {
+        self.modules.iter().map(|m| m.equal_outputs).sum()
+    }
+
+    /// The notes: `SYN0120` for each module that got constant inputs, `SYN0121` for each that
+    /// got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal
+    /// instance outputs, in module order.
     #[must_use]
     pub fn notes(&self, ir: &BitIr) -> Vec<Diagnostic> {
         let mut out = Vec::new();
@@ -139,6 +203,16 @@ impl Propagated {
                     ),
                 ));
             }
+            if m.equal_ports > 0 {
+                out.push(Diagnostic::new(
+                    SYN0124,
+                    format!(
+                        "module {name}: {} equal to another input bit at every instance, {} gates folded",
+                        count(m.equal_ports, "input bit is", "input bits are"),
+                        m.gates
+                    ),
+                ));
+            }
             if m.outputs > 0 {
                 out.push(Diagnostic::new(
                     SYN0121,
@@ -149,21 +223,46 @@ impl Propagated {
                     ),
                 ));
             }
+            if m.equal_outputs > 0 {
+                out.push(Diagnostic::new(
+                    SYN0125,
+                    format!(
+                        "module {name}: {} equal to another output of the same instance because the callee drives them alike, {} gates folded",
+                        count(m.equal_outputs, "instance output is", "instance outputs are"),
+                        m.gates
+                    ),
+                ));
+            }
         }
         out
     }
 
-    /// `before` with only the forced constants substituted and no gate folded: the reference
-    /// that a module of the result must equal.
+    /// `before` with only the forced constants and the equated signals substituted and no gate
+    /// folded: the reference that a module of the result must equal. A replacement whose
+    /// target is itself replaced follows the chain, so the pairs are independent.
     ///
     /// # Errors
     /// The errors of [`BitIr::replace_uses_many`].
     pub fn reference(&self, before: &BitIr) -> Result<BitIr, Diagnostic> {
         let mut r = before.clone();
-        let pairs: Vec<(Lit, Lit)> = self
-            .forced
-            .iter()
-            .map(|f| (Lit::new(f.node, false), constant_lit(f.value)))
+        let mut direct: BTreeMap<NodeId, Lit> = BTreeMap::new();
+        for f in &self.forced {
+            direct.insert(f.node, constant_lit(f.value));
+        }
+        for e in &self.equated {
+            direct.insert(e.node, e.to);
+        }
+        let pairs: Vec<(Lit, Lit)> = direct
+            .keys()
+            .map(|&n| {
+                let mut l = Lit::new(n, false);
+                // The facts are acyclic: a target is a node with a smaller input or output
+                // position, or a constant.
+                while let Some(&t) = direct.get(&l.node()) {
+                    l = if l.is_compl() { t.not() } else { t };
+                }
+                (Lit::new(n, false), l)
+            })
             .collect();
         if !pairs.is_empty() {
             r.replace_uses_many(&pairs)?;
@@ -184,6 +283,10 @@ impl Propagated {
             .forced
             .iter()
             .any(|f| matches!(f.premise, Premise::Input { .. }))
+            || self
+                .equated
+                .iter()
+                .any(|e| matches!(e.premise, EqPremise::Inputs { .. }))
         {
             for m in after.modules() {
                 for i in after.insts_of(m) {
@@ -252,6 +355,100 @@ impl Propagated {
                             ),
                         ));
                     }
+                }
+            }
+        }
+        for e in &self.equated {
+            self.verify_equated(after, tops, &users, e)?;
+        }
+        Ok(())
+    }
+
+    /// One equated node: it is the node its fact is about, and the fact holds in `after`.
+    fn verify_equated(
+        &self,
+        after: &BitIr,
+        tops: &[BModuleId],
+        users: &BTreeMap<BModuleId, Vec<BInstId>>,
+        e: &Equated,
+    ) -> Result<(), Diagnostic> {
+        let name = after.module_name(e.module);
+        let flip = e.to.is_compl();
+        match e.premise {
+            EqPremise::Inputs { index, with } => {
+                let ins = ports(after, e.module, BitPortDir::In);
+                let named = |k: usize| ins.get(k).map(|l| l.node());
+                if index == with || named(index) != Some(e.node) || named(with) != Some(e.to.node())
+                {
+                    return Err(Diagnostic::new(
+                        SYN0126,
+                        format!(
+                            "module {name}: an equated input node is not the one its fact is about"
+                        ),
+                    ));
+                }
+                let insts = users.get(&e.module).map_or(&[][..], Vec::as_slice);
+                if insts.is_empty() || tops.contains(&e.module) {
+                    return Err(Diagnostic::new(
+                        SYN0126,
+                        format!(
+                            "module {name}: input bits are equated but the module has no instance or is a top"
+                        ),
+                    ));
+                }
+                for &i in insts {
+                    let pins = after.inst_inputs(i);
+                    let (a, b) = (pins.get(index).copied(), pins.get(with).copied());
+                    let want = b.map(|b| if flip { b.not() } else { b });
+                    if a.is_none() || a != want {
+                        return Err(Diagnostic::new(
+                            SYN0126,
+                            format!(
+                                "module {name}: input bits {index} and {with} are not {} at the instance {}",
+                                if flip {
+                                    "complements"
+                                } else {
+                                    "the same literal"
+                                },
+                                after.str(after.inst_name(i))
+                            ),
+                        ));
+                    }
+                }
+            }
+            EqPremise::Outputs { inst, pin, with } => {
+                let is_out = |n: NodeId, k: usize| {
+                    after.node_kind(n) == NodeKind::InstOut
+                        && after.node_module(n) == Some(e.module)
+                        && after.fanins(n).map(Lit::raw)
+                            == [inst.raw(), u32::try_from(k).unwrap_or(u32::MAX)]
+                };
+                if pin == with || !is_out(e.node, pin) || !is_out(e.to.node(), with) {
+                    return Err(Diagnostic::new(
+                        SYN0127,
+                        format!(
+                            "module {name}: an equated instance output is not the one its fact is about"
+                        ),
+                    ));
+                }
+                let callee = after.inst_callee(inst);
+                let outs = ports(after, callee, BitPortDir::Out);
+                let (a, b) = (outs.get(pin).copied(), outs.get(with).copied());
+                let want = b.map(|b| if flip { b.not() } else { b });
+                if a.is_none() || a != want || a.is_some_and(|l| l.node() == NodeId::new(0)) {
+                    return Err(Diagnostic::new(
+                        SYN0127,
+                        format!(
+                            "module {name}: the instance {} has outputs {pin} and {with} but module {} does not drive them with {}",
+                            after.str(after.inst_name(inst)),
+                            after.module_name(callee),
+                            if flip {
+                                "complements of one literal"
+                            } else {
+                                "the same literal"
+                            }
+                        ),
+                    ));
                 }
             }
         }
@@ -340,6 +537,12 @@ struct Engine<'a> {
     tally: BTreeMap<(BModuleId, usize), [usize; 2]>,
     inputs: BTreeMap<BModuleId, Vec<Lit>>,
     outputs: BTreeMap<BModuleId, Vec<Lit>>,
+    /// The nodes replaced by another signal of their module, with the literal and the fact.
+    eq: BTreeMap<NodeId, (Lit, EqPremise)>,
+    /// The callees with an instance pin that now reads another literal.
+    dirty_in: BTreeSet<BModuleId>,
+    /// The modules with an output port whose driver is now another literal.
+    dirty_out: BTreeSet<BModuleId>,
 }
 
 impl<'a> Engine<'a> {
@@ -354,6 +557,9 @@ impl<'a> Engine<'a> {
             tally: BTreeMap::new(),
             inputs: BTreeMap::new(),
             outputs: BTreeMap::new(),
+            eq: BTreeMap::new(),
+            dirty_in: BTreeSet::new(),
+            dirty_out: BTreeSet::new(),
         }
     }
 
@@ -366,10 +572,25 @@ impl<'a> Engine<'a> {
     }
 
     /// Replaces node `n` of module `m` by `l`, once.
-    fn set(&mut self, m: BModuleId, n: NodeId, l: Lit) {
+    /// A replacement that would make `n` its own replacement is refused (a loop through an
+    /// instance), so the replacements stay acyclic. Gives whether `n` was replaced.
+    fn set(&mut self, m: BModuleId, n: NodeId, l: Lit) -> bool {
+        if self.resolve(l).node() == n {
+            return false;
+        }
         if let std::collections::btree_map::Entry::Vacant(e) = self.rep.entry(n) {
             e.insert(l);
             self.queue.push_back((m, n));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Replaces `n` of `m` by `l`, a signal of the same module, with the fact behind it.
+    fn equate(&mut self, m: BModuleId, n: NodeId, l: Lit, why: EqPremise) {
+        if self.set(m, n, l) {
+            self.eq.insert(n, (l, why));
         }
     }
 
@@ -448,6 +669,8 @@ impl<'a> Engine<'a> {
         for (c, pin) in keys {
             self.tied(c, pin);
         }
+        self.dirty_in = self.users.keys().copied().collect();
+        self.dirty_out = mods.iter().copied().collect();
         for &m in &mods {
             let outs: Vec<(usize, bool)> = self
                 .output_lits(m)
@@ -522,8 +745,10 @@ impl<'a> Engine<'a> {
             for &g in &readers.gates {
                 self.fold(m, g);
             }
+            self.touched(m, &readers);
             return;
         }
+        self.touched(m, &readers);
         for &g in &readers.gates {
             self.fold(m, g);
         }
@@ -544,10 +769,128 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The callees of the instance pins and the module of the output ports that read a
+    /// replaced node may have equalities now.
+    fn touched(&mut self, m: BModuleId, readers: &Readers) {
+        for &(i, _) in &readers.pins {
+            self.dirty_in.insert(self.ir.inst_callee(i));
+        }
+        if !readers.outs.is_empty() {
+            self.dirty_out.insert(m);
+        }
+    }
+
+    /// Input bits of `c` that every instance connects to the same literal, or to complements of
+    /// one literal, are one signal: the later input node is replaced by the earlier one.
+    fn equal_inputs(&mut self, c: BModuleId) {
+        let users = self.users.get(&c).cloned().unwrap_or_default();
+        if users.is_empty() || self.tops.contains(&c) {
+            return;
+        }
+        let nodes: Vec<Lit> = self.input_lits(c).to_vec();
+        // The pins by the literals the instances connect to them, the first instance
+        // uncomplemented. Pins already replaced are left out.
+        let mut groups: BTreeMap<Vec<u32>, Vec<(usize, bool)>> = BTreeMap::new();
+        for (k, l) in nodes.iter().enumerate() {
+            if self.rep.contains_key(&l.node()) {
+                continue;
+            }
+            let mut key = Vec::with_capacity(users.len());
+            let mut flip = false;
+            for (n, &(_, i)) in users.iter().enumerate() {
+                let Some(&pin) = self.ir.inst_inputs(i).get(k) else {
+                    key.clear();
+                    break;
+                };
+                let r = self.resolve(pin);
+                if n == 0 {
+                    flip = r.is_compl();
+                }
+                key.push(if flip { r.not() } else { r }.raw());
+            }
+            if key.len() == users.len() {
+                groups.entry(key).or_default().push((k, flip));
+            }
+        }
+        for g in groups.into_values() {
+            let Some(&(first, f0)) = g.first() else {
+                continue;
+            };
+            for &(k, fk) in &g[1..] {
+                self.equate(
+                    c,
+                    nodes[k].node(),
+                    Lit::new(nodes[first].node(), f0 != fk),
+                    EqPremise::Inputs {
+                        index: k,
+                        with: first,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Output bits of `m` that the module drives with the same literal, or with complements of
+    /// one literal, are one signal in every instance: the later instance output node is
+    /// replaced by the earlier one that the instance has.
+    fn equal_outputs(&mut self, m: BModuleId) {
+        let users = self.users.get(&m).cloned().unwrap_or_default();
+        if users.is_empty() {
+            return;
+        }
+        let drivers: Vec<Lit> = self.output_lits(m).to_vec();
+        let mut groups: BTreeMap<NodeId, Vec<(usize, bool)>> = BTreeMap::new();
+        for (k, &d) in drivers.iter().enumerate() {
+            let d = self.resolve(d);
+            if d.node() != NodeId::new(0) {
+                groups.entry(d.node()).or_default().push((k, d.is_compl()));
+            }
+        }
+        for g in groups.into_values().filter(|g| g.len() > 1) {
+            for &(p, i) in &users {
+                let mut first: Option<(usize, bool, NodeId)> = None;
+                for &(k, fk) in &g {
+                    let key = (i.raw(), u32::try_from(k).unwrap_or(u32::MAX));
+                    let Some(&node) = self.index_of(p).instouts.get(&key) else {
+                        continue;
+                    };
+                    match first {
+                        None => first = Some((k, fk, node)),
+                        Some((k0, f0, n0)) => self.equate(
+                            p,
+                            node,
+                            Lit::new(n0, f0 != fk),
+                            EqPremise::Outputs {
+                                inst: i,
+                                pin: k,
+                                with: k0,
+                            },
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
     fn run(&mut self) {
         self.start();
-        while let Some((m, n)) = self.queue.pop_front() {
-            self.process(m, n);
+        loop {
+            while let Some((m, n)) = self.queue.pop_front() {
+                self.process(m, n);
+            }
+            let (ins, outs) = (
+                std::mem::take(&mut self.dirty_in),
+                std::mem::take(&mut self.dirty_out),
+            );
+            if ins.is_empty() && outs.is_empty() {
+                break;
+            }
+            for c in ins {
+                self.equal_inputs(c);
+            }
+            for m in outs {
+                self.equal_outputs(m);
+            }
         }
     }
 
@@ -556,6 +899,7 @@ impl<'a> Engine<'a> {
         let ir = self.ir;
         let mut per: BTreeMap<BModuleId, ModuleConstants> = BTreeMap::new();
         let mut forced = Vec::new();
+        let mut equated = Vec::new();
         let nodes: Vec<NodeId> = self.rep.keys().copied().collect();
         for &n in &nodes {
             let Some(module) = ir.node_module(n) else {
@@ -566,7 +910,22 @@ impl<'a> Engine<'a> {
                 ports: 0,
                 outputs: 0,
                 gates: 0,
+                equal_ports: 0,
+                equal_outputs: 0,
             });
+            if let Some(&(to, premise)) = self.eq.get(&n) {
+                match premise {
+                    EqPremise::Inputs { .. } => e.equal_ports += 1,
+                    EqPremise::Outputs { .. } => e.equal_outputs += 1,
+                }
+                equated.push(Equated {
+                    module,
+                    node: n,
+                    to,
+                    premise,
+                });
+                continue;
+            }
             let kind = ir.node_kind(n);
             let target = self.resolve(Lit::new(n, false));
             match kind {
@@ -608,6 +967,7 @@ impl<'a> Engine<'a> {
             Propagated {
                 modules: per.into_values().collect(),
                 forced,
+                equated,
             },
             pairs,
         )

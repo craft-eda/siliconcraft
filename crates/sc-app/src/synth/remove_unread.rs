@@ -11,7 +11,8 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BIT, BitIr};
 use sc_kernel::Ctx;
 use sc_synth::codes::SYN0602;
-use sc_synth::{BitRefinement, BitSubject, RemoveUnread, run_pass};
+use sc_synth::{BitRefinement, BitSubject, RemoveUnread, TOPS, Tops, run_pass, tops_in};
+use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -69,9 +70,9 @@ impl Command<Ctx> for RemoveUnreadCmd {
             &[],
         )
         .with_description(
-            "Removes the flops, latches and clock gates of the Bit IR whose output nothing reads, and the AND and XOR gates that fed only them. A node is read when an output port bit, an instance input, a cell input or a tri-state port node reaches it through the operands, clocks, enables, data and controls of nodes that are themselves read. A register that only feeds itself, or only other unread registers, is unread too. The walk is one pass over the module and is linear in its size.\n\n\
-            The check is local to a module. An output port bit of a module counts as read, and so does every instance input, whatever the callee does with it, so a module keeps its interface and nothing is removed because of what its parents do. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
-            The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. A self-check that fails is `SYN0603` to `SYN0606`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.",
+            "Removes the flops, latches and clock gates of the Bit IR whose output nothing reads, and the AND and XOR gates that fed only them. A node is read when an output port bit of a top, a cell input or a tri-state port node reaches it through the operands, clocks, enables, data and controls of nodes that are themselves read, and through the instance tree: an instance input is read when the callee reads the input bit, and an output bit of a callee is read when an instance output of it is read, in any module. A register that only feeds itself, or only other unread registers, is unread too, and so is a loop through a child that nothing outside reads. The walk is one pass over the design and is linear in its size.\n\n\
+            A module is shared by its instances, so a node of a callee is read when any instance reads it. A module that loses a register this way also loses the gates the walk finds unread in it; an output port bit that no instance reads and whose driver is removed is driven by 0, and an instance input that reads a removed node is connected to 0. The ports and instances stay. A module that loses no register loses only what nothing in it reads. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
+            The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -104,7 +105,7 @@ command = "synth.remove_unread"
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
-            "SYN0605", "SYN0606",
+            "SYN0605", "SYN0606", "SYN0607",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -130,6 +131,10 @@ command = "synth.remove_unread"
             ir: bit.clone(),
             regions: design.dp_regions.clone(),
             libs: design.libs.clone(),
+            tops: design
+                .ext::<WordIr>(&WORD)
+                .map(|w| tops_in(bit, w, design.ext::<Tops>(&TOPS)))
+                .unwrap_or_default(),
         };
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;

@@ -57,6 +57,7 @@ fn run(ir: BitIr) -> (Result<(), Diagnostic>, BitSubject, RemoveUnread) {
         ir,
         regions: DpRegionTable::default(),
         libs: None,
+        tops: Vec::new(),
     };
     let mut pass = RemoveUnread::default();
     let r = run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).map(|_| ());
@@ -155,8 +156,8 @@ fn a_register_behind_a_register_that_drives_an_output_is_kept() {
 #[test]
 fn a_register_that_drives_an_instance_input_is_kept() {
     let mut f = fix();
-    // The callee reads its input `x` and the other callee ignores its input: both inputs are
-    // reads, because the pass does not look into a callee.
+    // The callee reads its input `x` and the other callee ignores its input: only the first
+    // is a read, because the pass looks into the callee.
     let reads = f.ir.add_module("reads");
     let rx = f.ir.add_input(reads, "x", 0).unwrap();
     f.ir.add_output(reads, "y", 0, rx).unwrap();
@@ -171,8 +172,11 @@ fn a_register_that_drives_an_instance_input_is_kept() {
     f.ir.add_output(f.m, "p", 0, o2[0]).unwrap();
     let (r, s, pass) = run(f.ir);
     r.unwrap();
-    assert!(alive(&s.ir, q1) && alive(&s.ir, q2));
-    assert_eq!(pass.registers(), 0);
+    assert!(alive(&s.ir, q1) && !alive(&s.ir, q2));
+    assert_eq!(pass.registers(), 1);
+    // The instance input that read the removed register is connected to 0.
+    let u1 = s.ir.insts_of(f.m)[1];
+    assert_eq!(s.ir.inst_inputs(u1), [Lit::FALSE]);
 }
 
 #[test]
@@ -277,6 +281,7 @@ fn subject(ir: BitIr) -> BitSubject {
         ir,
         regions: DpRegionTable::default(),
         libs: None,
+        tops: Vec::new(),
     }
 }
 
