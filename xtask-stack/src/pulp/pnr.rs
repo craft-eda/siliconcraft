@@ -1300,7 +1300,8 @@ fn back_steps_timed(
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
-            "opt.repair_timing" => serde_json::json!({"legalize_changed": true}),
+            // The legalisation of the flow follows the repair of the first placement right after.
+            "opt.repair_timing" => serde_json::json!({"legalize_changed": path != "timing_gp"}),
             "opt.repair_design" if path != "repair" => {
                 serde_json::json!({"legalize_changed": true})
             }
@@ -3516,7 +3517,12 @@ mod tests {
                 .find(|s| s["path"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("{name}: {text}"));
             assert_eq!(s["command"].as_str(), Some("opt.repair_timing"));
-            assert_eq!(s["params"]["legalize_changed"].as_bool(), Some(true));
+            // The legalisation of the flow follows `timing_gp` right after.
+            assert_eq!(
+                s["params"]["legalize_changed"].as_bool(),
+                Some(name != "timing_gp"),
+                "{name}"
+            );
             let k = &s["knobs"];
             assert_eq!(k["timing.wire"].as_str(), Some("steiner"), "{name}");
             assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"), "{name}");

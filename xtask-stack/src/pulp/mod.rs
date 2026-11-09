@@ -223,9 +223,10 @@ pub enum Action {
         macro_placer: Option<String>,
         /// The timing repair steps to run, a comma separated subset of `timing_gp`,
         /// `timing_legal` and `timing_cts` (`opt.repair_timing` after the first repair, after
-        /// the repair of the legal placement and after the clock tree), or `none` (the default: the flow has no timing repair step). For
-        /// experiments: a step is refused with `--record`.
-        #[arg(long, value_name = "LIST", default_value = "none")]
+        /// the repair of the legal placement and after the clock tree), `all` (the default: the
+        /// three steps) or `none`. For experiments: a selection other than `all` is refused
+        /// with `--record`.
+        #[arg(long, value_name = "LIST", default_value = "all")]
         timing_steps: String,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
@@ -328,25 +329,30 @@ pub enum Action {
 }
 
 /// The timing repair steps of `--timing-steps`: a comma separated subset of
-/// [`pnr::TIMING_STEPS`] or `none`. Any step is a measurement, refused with `--record`.
+/// [`pnr::TIMING_STEPS`], `all` (every step, the default) or `none`. A selection other than all
+/// the steps is a measurement, refused with `--record`.
 fn parse_timing_steps(list: &str, record: bool) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for s in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if s == "none" {
             continue;
         }
+        if s == "all" {
+            out.extend(pnr::TIMING_STEPS.map(str::to_owned));
+            continue;
+        }
         anyhow::ensure!(
             pnr::TIMING_STEPS.contains(&s),
-            "--timing-steps: `{s}` is not one of {} or `none`",
+            "--timing-steps: `{s}` is not one of {}, `all` or `none`",
             pnr::TIMING_STEPS.join(", ")
         );
-        if !out.iter().any(|o| o == s) {
-            out.push(s.to_owned());
-        }
+        out.push(s.to_owned());
     }
+    out.sort_by_key(|s| pnr::TIMING_STEPS.iter().position(|t| t == s));
+    out.dedup();
     anyhow::ensure!(
-        !record || out.is_empty(),
-        "--timing-steps with a step is a measurement: `--record` is refused"
+        !record || out.len() == pnr::TIMING_STEPS.len(),
+        "--timing-steps other than `all` is a measurement: `--record` is refused"
     );
     Ok(out)
 }
@@ -515,7 +521,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 period_ps: *period_ps,
                 macro_def: None,
                 macro_placer: None,
-                timing_steps: Vec::new(),
+                timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
             },
         )
         .map(|_| ()),
