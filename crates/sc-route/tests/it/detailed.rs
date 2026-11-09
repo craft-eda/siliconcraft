@@ -959,7 +959,7 @@ fn end_to_end_tech() -> Tech {
 
 /// Two pins of `m1` in one column, 800 apart, and a fixed `m2` shape `other` of another owner
 /// above the upper pad's place in that column: the direct route is a via up, `m2` and a via down.
-fn column_with(other: Rect) -> (Tech, DetailedInput, DetailedResult, Vec<Shape>) {
+fn column_with(other: Rect, line_ends: bool) -> (Tech, DetailedInput, DetailedResult, Vec<Shape>) {
     let i = input(1, vec![net(1, vec![term(500, 700, 0), term(500, 1500, 0)])]);
     let t = end_to_end_tech();
     let other = Shape {
@@ -969,7 +969,14 @@ fn column_with(other: Rect) -> (Tech, DetailedInput, DetailedResult, Vec<Shape>)
         class: Class::Fixed,
     };
     let e = engine(t.clone(), vec![other]);
-    let r = pass(&i, &e, &options());
+    let r = pass(
+        &i,
+        &e,
+        &DetailedOptions {
+            line_ends,
+            ..options()
+        },
+    );
     assert_eq!(r.opens, Vec::<u32>::new());
     (t, i, r, vec![other])
 }
@@ -978,16 +985,24 @@ fn column_with(other: Rect) -> (Tech, DetailedInput, DetailedResult, Vec<Shape>)
 fn a_via_pad_keeps_the_end_to_end_spacing_from_the_end_of_another_wire() {
     // The wire above ends 200 over the pad: more than the end-of-line spacing (100), less than
     // the spacing between two ends (300).
-    let (t, i, r, fixed) = column_with(rect(450, 1750, 550, 2050));
+    let other = rect(450, 1750, 550, 2050);
+    let (t, i, r, fixed) = column_with(other, true);
     let bad = rules_with(&t, &i, &r, fixed);
     assert_eq!(bad, [], "{:?}", r.routes[0]);
+    // The shape binds: the pass without the end marks routes into the violation.
+    let (t, i, r, fixed) = column_with(other, false);
+    assert_ne!(rules_with(&t, &i, &r, fixed), [], "{:?}", r.routes[0]);
 }
 
 #[test]
 fn the_end_of_a_via_pad_keeps_the_end_of_line_spacing_from_the_side_of_a_wide_shape() {
     // The shape above is 300 wide, so it is no end: only the pad's end faces it, 50 away, on
     // the side the route did not come from.
-    let (t, i, r, fixed) = column_with(rect(350, 1600, 650, 1900));
+    let other = rect(350, 1600, 650, 1900);
+    let (t, i, r, fixed) = column_with(other, true);
     let bad = rules_with(&t, &i, &r, fixed);
     assert_eq!(bad, [], "{:?}", r.routes[0]);
+    // The shape binds: the pass without the end marks routes into the violation.
+    let (t, i, r, fixed) = column_with(other, false);
+    assert_ne!(rules_with(&t, &i, &r, fixed), [], "{:?}", r.routes[0]);
 }

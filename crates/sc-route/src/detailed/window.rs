@@ -33,7 +33,10 @@
 use sc_core::geom::{Point, Rect};
 use sc_drc::{Engine, Owner};
 
-use super::graph::{EMPTY, Kit, LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates};
+use super::graph::{
+    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, Kit, LayerUse,
+    MANY, NONE, WindowGraph, gap_strip, gap_violates,
+};
 use super::prep::{Crossing, Piece, Window};
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire};
 use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
@@ -103,15 +106,15 @@ pub(super) struct WindowOut {
 /// The box of an aim in cost positions, and its layer: x, x, y, y, layer.
 type AimBox = (i64, i64, i64, i64, i64);
 
-/// How a path came to a node.
+/// How a path leaves a node, for the price of the metal end it makes there.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Came {
-    /// It starts here, or came from an extra node.
-    Unknown,
-    /// By a via.
-    Via,
+enum Leave {
     /// Along the line, upwards in the coordinate when true.
-    Along(bool),
+    Wire(bool),
+    /// By a via up when true, down when false.
+    Via(bool),
+    /// The path ends here.
+    Stop,
 }
 
 /// The search of one piece over the shared graph.
@@ -163,6 +166,13 @@ impl NetView<'_> {
     /// (layer, line, coordinate, state) of a state on a grid; the extras give `None`.
     #[inline]
     fn decode(&self, v: u32) -> Option<(usize, u32, u32, u32)> {
+        self.decode_cls(v).map(|x| (x.0, x.1, x.2, x.3))
+    }
+
+    /// [`NetView::decode`] with the arrival class of the state (`CLS_*`, `CLS_START` on a layer
+    /// without end rules).
+    #[inline]
+    fn decode_cls(&self, v: u32) -> Option<(usize, u32, u32, u32, u32)> {
         if v >= self.g.first_extra_state {
             return None;
         }
@@ -173,10 +183,15 @@ impl NetView<'_> {
         let g = &self.g.grids[l];
         let d = v - g.base_state;
         let n = g.div_k.quot(d);
-        let k = d - n * g.k;
+        let kk = d - n * g.k;
+        let (cls, k) = if g.sided {
+            (kk / g.kc, kk % g.kc)
+        } else {
+            (CLS_START, kk)
+        };
         let nc = g.coords.len() as u32;
         let i = g.div_nc.quot(n);
-        Some((l, i, n - i * nc, k))
+        Some((l, i, n - i * nc, k, cls))
     }
 
     /// The state at the end of a via on layer `l`.
@@ -186,10 +201,16 @@ impl NetView<'_> {
         if g.h == NONE { 0 } else { g.h + 1 }
     }
 
+    /// The offset of arrival class `cls` inside the states of a node of layer `g`.
     #[inline]
-    fn state(&self, l: usize, i: u32, c: u32, k: u32) -> u32 {
+    fn class_offset(g: &super::graph::Grid, cls: u32) -> u32 {
+        if g.sided { cls * g.kc } else { 0 }
+    }
+
+    #[inline]
+    fn state(&self, l: usize, i: u32, c: u32, k: u32, cls: u32) -> u32 {
         let g = &self.g.grids[l];
-        g.base_state + (i * g.coords.len() as u32 + c) * g.k + k
+        g.base_state + (i * g.coords.len() as u32 + c) * g.k + Self::class_offset(g, cls) + k
     }
 
     /// The state of a node: on a grid the state `k`, clamped; an extra has one.
@@ -261,40 +282,44 @@ impl NetView<'_> {
         }
     }
 
-    /// How the path came to the node (`l`, `i`, `c`): from the parent state in `back`.
+    /// True when metal of another owner lies in an end region of the `END_*` shape `kind` at
+    /// `node`, on the high (`hi`) or the low side along the wires.
     #[inline]
-    fn came(&self, l: usize, i: u32, c: u32, back: &[u32]) -> Came {
-        match back.first().and_then(|&b| self.decode(b)) {
-            Some((bl, ..)) if bl != l => Came::Via,
-            Some((_, bi, bc, _)) if bi == i && bc != c => Came::Along(bc < c),
-            _ => Came::Unknown,
+    fn end_hit(&self, node: usize, kind: usize, hi: bool) -> bool {
+        if !self.kit.ends {
+            return false;
         }
-    }
-
-    /// True when metal of another owner lies in an end region of a pad at `node` on the low
-    /// (`lo`) or the high side along the wires.
-    #[inline]
-    fn end_hit(&self, node: usize, lo: bool) -> bool {
-        let m = if lo {
-            self.g.marks.end_lo[node]
-        } else {
-            self.g.marks.end_hi[node]
-        };
+        let m = self.g.marks.end_at(node, kind, hi);
         m != EMPTY && m != self.me
     }
 
-    /// The price of the pad of a via at `node` on its layer, which ends the metal on the side
-    /// the path did not come from (both sides after a via): the end regions of the rules on
-    /// that side against other owners' metal. A path that starts here has no price.
+    /// The price of the metal ends a path makes at `node` when it came with class `arrival` and
+    /// leaves as `leave`. A pad of a via ends the metal on the side the wire does not use, on
+    /// both sides when the path comes and leaves by vias (the pads of the two vias are one
+    /// metal), and a path that stops at a via ends in the pad. A wire running through has no
+    /// end, and a path that starts here has no price.
     #[inline]
-    fn pad_end(&self, node: usize, came: Came) -> u64 {
+    fn pad_end(&self, node: usize, arrival: u32, leave: Leave) -> u64 {
         if !self.kit.ends {
             return 0;
         }
-        let hit = match came {
-            Came::Unknown => false,
-            Came::Via => self.end_hit(node, true) || self.end_hit(node, false),
-            Came::Along(up) => self.end_hit(node, !up),
+        // The pad of the arriving via on this layer: the top pad of a via from below, the bottom
+        // pad of one from above.
+        let arriving = if arrival == CLS_UP { END_DOWN } else { END_UP };
+        let both = |kind: usize| self.end_hit(node, kind, false) || self.end_hit(node, kind, true);
+        let hit = match (arrival, leave) {
+            (CLS_UP | CLS_DOWN, Leave::Wire(up)) => self.end_hit(node, arriving, !up),
+            (CLS_UP | CLS_DOWN, Leave::Via(up)) => {
+                both(arriving) || both(if up { END_UP } else { END_DOWN })
+            }
+            (CLS_UP | CLS_DOWN, Leave::Stop) => both(arriving),
+            // Along the line from the low side: the open side of the pad is the high one.
+            (CLS_LO | CLS_HI, Leave::Via(up)) => self.end_hit(
+                node,
+                if up { END_UP } else { END_DOWN },
+                arrival == CLS_LO,
+            ),
+            _ => false,
         };
         if hit { self.prices.space } else { 0 }
     }
@@ -416,10 +441,30 @@ impl NetView<'_> {
         let free = |m: usize| marks.wire_space[m] == EMPTY || marks.wire_space[m] == self.me;
         let room_up = (c as usize + 1) < g.coords.len() && free(n);
         let room_dn = c > 0 && free(n - 1);
-        if room_up || room_dn {
-            (self.kit.pos(missing) - self.kit.pos(0)).unsigned_abs()
+        if !(room_up || room_dn) {
+            return self.prices.min_area;
+        }
+        let len = (self.kit.pos(missing) - self.kit.pos(0)).unsigned_abs();
+        if !self.kit.ends {
+            return len;
+        }
+        // The stub grown for the area is a wire end, at the node nearest its tip: it is priced
+        // when every side with room has another owner's metal in the end regions of that end.
+        let nc = g.coords.len();
+        let here = g.coords[c as usize];
+        let tip = |up: bool| {
+            let t = if up { here + missing } else { here - missing };
+            let k = if up {
+                g.coords.partition_point(|&v| v < t).min(nc - 1)
+            } else {
+                g.coords.partition_point(|&v| v <= t).saturating_sub(1)
+            };
+            self.end_hit(g.node(i, k as u32) as usize, END_WIRE, up)
+        };
+        if room_up && !tip(true) || room_dn && !tip(false) {
+            len
         } else {
-            self.prices.min_area
+            len + self.prices.space
         }
     }
 }
@@ -464,13 +509,17 @@ impl SearchGraph for NetView<'_> {
             return None;
         }
         let price = u64::from(self.price[n as usize]);
-        if !self.pad[n as usize] {
+        let Some((l, i, c, k, cls)) = self.decode_cls(v) else {
             return Some(price);
-        }
-        match self.decode(v) {
-            Some((l, i, c, k)) => Some(price + self.overhead(l, i, c, k)),
-            None => Some(price),
-        }
+        };
+        let node = self.g.grids[l].node(i, c) as usize;
+        // The pad of the via the path stops with is a metal end; the area counts at a pin pad.
+        let area = if self.pad[n as usize] {
+            self.overhead(l, i, c, k)
+        } else {
+            0
+        };
+        Some(price + area + self.pad_end(node, cls, Leave::Stop))
     }
 
     #[inline]
@@ -479,15 +528,13 @@ impl SearchGraph for NetView<'_> {
             return 0;
         };
         let h = self.g.grids[l].h;
-        let hops = if !self.kit.hops || h == NONE {
+        if !self.kit.hops || h == NONE {
             0
         } else if k >= h {
             MAX_BACK
         } else {
             1
-        };
-        // The side a pad ends the metal on is the one a path did not come from.
-        if self.kit.ends { hops.max(1) } else { hops }
+        }
     }
 
     #[allow(
@@ -495,7 +542,7 @@ impl SearchGraph for NetView<'_> {
         reason = "the steps, the two vias and the links in order"
     )]
     fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
-        let Some((l, i, c, k)) = self.decode(v) else {
+        let Some((l, i, c, k, cls)) = self.decode_cls(v) else {
             let e = &self.g.extras[(v - self.g.first_extra_state) as usize];
             for &(to, cost) in &e.edges {
                 if to >= self.g.first_extra {
@@ -525,11 +572,6 @@ impl SearchGraph for NetView<'_> {
         let g = &self.g.grids[l];
         let (r_i0, r_i1, r_c0, r_c1) = self.region[l];
         debug_assert!(i >= r_i0 && i < r_i1);
-        let came = if self.kit.ends {
-            self.came(l, i, c, back)
-        } else {
-            Came::Unknown
-        };
         let marks = &self.g.marks;
         let node = g.node(i, c) as usize;
         let p = g.pos_coord[c as usize];
@@ -592,9 +634,7 @@ impl SearchGraph for NetView<'_> {
                     cost += self.conflict(marks.wire_space[mark], self.prices.space);
                     cost += self.extra.wire(mark);
                     // A via arrived here and the wire leaves: the pad ends the metal behind.
-                    if came == Came::Via {
-                        cost += self.pad_end(node, Came::Along(!$up));
-                    }
+                    cost += self.pad_end(node, cls, Leave::Wire($up));
                     // A layer without a minimum-area state has none to count.
                     let mut tk = if last_area == 0 {
                         0
@@ -610,7 +650,9 @@ impl SearchGraph for NetView<'_> {
                             (run / g.q).min(last_area) as u32
                         };
                     }
-                    f(row + to_c * g.k + tk, cost, h_line + dist(pc, clo, chi));
+                    // The step arrives from the low side when it goes up.
+                    let at = Self::class_offset(g, if $up { CLS_LO } else { CLS_HI });
+                    f(row + to_c * g.k + at + tk, cost, h_line + dist(pc, clo, chi));
                 }
             }};
         }
@@ -632,13 +674,17 @@ impl SearchGraph for NetView<'_> {
                     cost += self.gap(marks.via_gap[node]);
                     cost += self.hop(l, i, c, arrived, l + 1);
                     cost += self.extra.via(node);
-                    cost += self.pad_end(node, came);
+                    cost += self.pad_end(node, cls, Leave::Via(true));
                     if !self.in_guide(l + 1, j, d) {
                         cost += self.prices.via;
                     }
                     let up = &self.g.grids[l + 1];
                     let h = self.h_at(l + 1, up.pos_line[j as usize], up.pos_coord[d as usize]);
-                    f(self.state(l + 1, j, d, self.after_via(l + 1)), cost, h);
+                    f(
+                        self.state(l + 1, j, d, self.after_via(l + 1), CLS_UP),
+                        cost,
+                        h,
+                    );
                 }
             }
         }
@@ -656,7 +702,7 @@ impl SearchGraph for NetView<'_> {
                     cost += self.gap(marks.via_gap[site]);
                     cost += self.hop(l, i, c, arrived, l - 1);
                     cost += self.extra.via(site);
-                    cost += self.pad_end(node, came);
+                    cost += self.pad_end(node, cls, Leave::Via(false));
                     if !self.in_guide(l - 1, j, d) {
                         cost += self.prices.via;
                     }
@@ -665,7 +711,11 @@ impl SearchGraph for NetView<'_> {
                         below.pos_line[j as usize],
                         below.pos_coord[d as usize],
                     );
-                    f(self.state(l - 1, j, d, self.after_via(l - 1)), cost, h);
+                    f(
+                        self.state(l - 1, j, d, self.after_via(l - 1), CLS_DOWN),
+                        cost,
+                        h,
+                    );
                 }
             }
         }
@@ -1761,8 +1811,13 @@ pub(super) fn fix_min_area(
             };
             let room =
                 |r: &Router<'_>, from: i32, to: i32| side_free(r, l, across, from, to, net.id);
-            let up_ok = hi + more <= win_hi && room(router, hi, hi + more);
-            let dn_ok = lo - more >= win_lo && room(router, lo - more, lo);
+            let tip = |r: &Router<'_>, at: i32, up: bool| tip_free(r.kit, &r.graph, l, across, at, up, net.id);
+            let up_ok = hi + more <= win_hi
+                && room(router, hi, hi + more)
+                && tip(router, hi + more, true);
+            let dn_ok = lo - more >= win_lo
+                && room(router, lo - more, lo)
+                && tip(router, lo - more, false);
             let (new_lo, new_hi) = if up_ok || !dn_ok && hi + more <= win_hi {
                 (lo, hi + more)
             } else if lo - more >= win_lo {
@@ -1794,6 +1849,37 @@ pub(super) fn fix_min_area(
         }
     }
     count
+}
+
+/// True when a wire end at `at` on the track `across` (the high end when `up`) has no other
+/// owner's metal in its end regions, read at the node nearest the end.
+pub(super) fn tip_free(
+    kit: &Kit<'_>,
+    graph: &WindowGraph,
+    l: usize,
+    across: i32,
+    at: i32,
+    up: bool,
+    me: u32,
+) -> bool {
+    if !kit.ends {
+        return true;
+    }
+    let g = &graph.grids[l];
+    let Ok(i) = g.lines.binary_search(&across) else {
+        return true;
+    };
+    let nc = g.coords.len();
+    if nc == 0 {
+        return true;
+    }
+    let c = if up {
+        g.coords.partition_point(|&v| v < at).min(nc - 1)
+    } else {
+        g.coords.partition_point(|&v| v <= at).saturating_sub(1)
+    };
+    let m = graph.marks.end_at(g.node(i as u32, c as u32) as usize, END_WIRE, up);
+    m == EMPTY || m == me
 }
 
 /// True when the track at `across` has no mark of another owner on `from..to`.
@@ -1837,10 +1923,18 @@ pub(super) fn via_pad(input: &DetailedInput, via: u32, lib: u16, at: Point) -> O
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::Point;
+    use sc_core::geom::{Point, Rect};
+    use sc_db::library::{EolEndToEnd, EolSpacing, Layer, LayerKind, LayerRules};
     use sc_drc::Tech;
 
-    use super::{Kit, Pool, Release, RoutedWire, SearchWork, segments};
+    use super::super::graph::{
+        CLS_DOWN, CLS_HI, CLS_LO, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, LayerInfo, LayerUse,
+        PairVia, WindowGraph,
+    };
+    use super::{
+        Extra, Kit, NetView, Pool, Prices, Release, RoutedWire, SearchGraph, SearchWork, segments,
+        tip_free,
+    };
 
     #[test]
     fn the_pool_keeps_a_memory_until_the_step_releases_it() {
@@ -1903,5 +1997,316 @@ mod tests {
         let (wires, _) = segments(&kit, &[at(100, 5), at(100, 50), at(400, 50)]);
         assert_eq!(wires.len(), 2);
         assert_eq!(wires[0].b, Point { x: 100, y: 50 });
+    }
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+        Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: y1 },
+        }
+    }
+
+    /// `m1` horizontal and `m2` vertical, width 100, with an end-of-line rule on both.
+    fn end_tech() -> Tech {
+        let l = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            l("m1", LayerKind::Routing, Some(sc_db::library::Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(sc_db::library::Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        for k in [0, 2] {
+            let r = &mut rules[k];
+            r.eol_spacing.push(EolSpacing {
+                space: 100,
+                eol_width: 150,
+                exact_width: false,
+                wrong_dir_space: None,
+                opposite_width: None,
+                within: 50,
+                wrong_dir_within: None,
+                same_mask: false,
+                end_prl: None,
+                end_to_end: Some(EolEndToEnd {
+                    space: 300,
+                    cut_space: None,
+                    extension: None,
+                    other_end_width: None,
+                }),
+                length: None,
+                parallel_edge: None,
+                enclose_cut: None,
+            });
+        }
+        Tech::new(&layers, &rules, 1000, 1).0
+    }
+
+    /// The pieces of a search over `m1` and `m2` of one window with tracks every 200, and the
+    /// price of an end (`SPACE`) of 64.
+    struct Fix {
+        tech: Tech,
+        xs: Vec<i32>,
+        need: i32,
+    }
+
+    const SPACE: u64 = 64;
+    /// The owner of the metal the marks stand for, and of the net searching.
+    const OTHER: u32 = 5;
+    const ME: u32 = 1;
+
+    impl Fix {
+        fn new(need: i32) -> Fix {
+            Fix {
+                tech: end_tech(),
+                xs: vec![0, 2000],
+                need,
+            }
+        }
+
+        fn kit(&self) -> Kit<'_> {
+            let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
+            let info = |lib, horizontal| LayerInfo {
+                lib,
+                horizontal,
+                width: 100,
+                tracks: tracks.clone(),
+                need: self.need,
+                along_pitch: 200,
+            };
+            let pad = rect(-50, -50, 50, 50);
+            Kit {
+                layers: vec![info(0, true), info(2, false)],
+                pairs: vec![PairVia {
+                    via: 0,
+                    cut_lib: 1,
+                    bottom: pad,
+                    cut: rect(-30, -30, 30, 30),
+                    top: pad,
+                }],
+                xs: &self.xs,
+                ys: &self.xs,
+                pitch: 200,
+                tech: &self.tech,
+                ends: true,
+                hops: false,
+            }
+        }
+    }
+
+    fn graph(kit: &Kit<'_>) -> WindowGraph {
+        let uses: Vec<LayerUse> = (0..2)
+            .map(|_| LayerUse {
+                used: vec![true],
+                forced: Vec::new(),
+            })
+            .collect();
+        WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses)
+    }
+
+    /// The node of layer `l` at the point (`x`, `y`).
+    fn node(g: &WindowGraph, kit: &Kit<'_>, l: usize, x: i32, y: i32) -> u32 {
+        g.grid_node(kit, l, Point { x, y }).unwrap()
+    }
+
+    /// Sets the end mark of `kind` on one side at `n` to the other owner.
+    fn mark(g: &mut WindowGraph, n: u32, kind: usize, hi: bool) {
+        g.marks.end[n as usize * 6 + kind * 2 + usize::from(hi)] = OTHER;
+    }
+
+    /// Runs `f` on a view over the graph, targeting `target` (a node).
+    fn with_view<T>(
+        kit: &Kit<'_>,
+        g: &WindowGraph,
+        target: u32,
+        f: impl FnOnce(&NetView<'_>) -> T,
+    ) -> T {
+        let nodes = g.first_extra as usize;
+        let mut targets = vec![0u32; nodes];
+        targets[target as usize] = 1;
+        let region: Vec<(u32, u32, u32, u32)> = g
+            .grids
+            .iter()
+            .map(|x| (0, x.lines.len() as u32, 0, x.coords.len() as u32))
+            .collect();
+        let l = g.layer_of(target);
+        let (x, y, _) = {
+            let (_, at) = g.point_of(kit, target);
+            (kit.pos(at.x), kit.pos(at.y), l)
+        };
+        let view = NetView {
+            kit,
+            g,
+            me: ME,
+            prices: Prices {
+                via: 16,
+                short: 64,
+                space: SPACE,
+                gap: 16,
+                min_area: 128,
+                outside: 1,
+            },
+            aim: (x, x, y, y, l as i64),
+            region: &region,
+            guide: &[true; 2],
+            target: &targets,
+            epoch: 1,
+            pad: &vec![false; nodes],
+            price: &vec![0; nodes],
+            extra: &Extra::default(),
+            states: g.first_extra_state as usize,
+            ring: 64,
+        };
+        f(&view)
+    }
+
+    #[test]
+    fn two_arrivals_at_a_pad_keep_their_own_price_for_the_via_out() {
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let x = node(&g, &kit, 0, 700, 500);
+        let (left, right) = (node(&g, &kit, 0, 500, 500), node(&g, &kit, 0, 900, 500));
+        let top = node(&g, &kit, 1, 700, 500);
+        // Another owner's metal in the end region on the high side of the pad at `x`: a path
+        // that came from the low side leaves it open on the high side and pays.
+        mark(&mut g, x, END_UP, true);
+        let (found, first) = with_view(&kit, &g, top, |view| {
+            let mut w = SearchWork::default();
+            // The two sources differ by 1: the arrival from the left has g 16, from the right 17.
+            let srcs = [
+                (view.state_of_node(left, 0), 0),
+                (view.state_of_node(right, 0), 1),
+            ];
+            let found = w.run(view, srcs).unwrap();
+            let mut v = found.node;
+            while let Some(q) = w.parent(v) {
+                v = q;
+            }
+            (found, view.node_of_state(v))
+        });
+        // The price of the end (64) is beyond the difference (1): the path from the right, which
+        // leaves the low side open, takes the via without it.
+        assert_eq!(first, right);
+        assert_eq!(found.cost, 17 + 16);
+    }
+
+    #[test]
+    fn a_wire_leaving_a_via_pad_pays_once_for_the_end_it_leaves_behind() {
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let x = node(&g, &kit, 1, 700, 500);
+        // Metal in the end region of the bottom... of the pad of the via from below, on the
+        // low side.
+        mark(&mut g, x, END_DOWN, false);
+        let target = node(&g, &kit, 1, 700, 900);
+        let costs = with_view(&kit, &g, target, |view| {
+            let l = 1;
+            let (i, c) = g.split(l, x);
+            let v = view.state(l, i, c, 0, CLS_UP);
+            let mut out = Vec::new();
+            view.edges(v, &[], |u, cost, _| out.push((view.node_of_state(u), cost)));
+            out
+        });
+        let step = |n: u32| costs.iter().find(|x| x.0 == n).unwrap().1;
+        let up = node(&g, &kit, 1, 700, 700);
+        let down = node(&g, &kit, 1, 700, 300);
+        // A step of 200 costs 16 * 200 / 200 = 16. Going up leaves the low side open: a price.
+        assert_eq!((step(up), step(down)), (16 + SPACE, 16));
+    }
+
+    #[test]
+    fn the_last_pad_of_a_path_that_stops_by_a_via_has_its_ends_priced() {
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let x = node(&g, &kit, 1, 700, 500);
+        let stop = |g: &WindowGraph, cls: u32| {
+            with_view(&kit, g, x, |view| {
+                let (i, c) = g.split(1, x);
+                view.stop(view.state(1, i, c, 0, cls))
+            })
+        };
+        assert_eq!(stop(&g, CLS_UP), Some(0));
+        mark(&mut g, x, END_DOWN, true);
+        // The pad of the via from below, on the high side; a path that came along the line
+        // ends in no pad, and the pad of the other direction is another mark.
+        assert_eq!(stop(&g, CLS_UP), Some(SPACE));
+        assert_eq!(stop(&g, CLS_LO), Some(0));
+        assert_eq!(stop(&g, CLS_DOWN), Some(0));
+        mark(&mut g, x, END_UP, false);
+        assert_eq!(stop(&g, CLS_DOWN), Some(SPACE));
+    }
+
+    #[test]
+    fn a_via_up_is_priced_by_the_top_pad_and_a_via_down_by_the_bottom_one() {
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let x = node(&g, &kit, 0, 700, 500);
+        // Only the pad of a via going up (END_UP) has metal at its high side.
+        mark(&mut g, x, END_UP, true);
+        let target = node(&g, &kit, 1, 700, 500);
+        let cost = |g: &WindowGraph, cls: u32| {
+            with_view(&kit, g, target, |view| {
+                let (i, c) = g.split(0, x);
+                let v = view.state(0, i, c, 0, cls);
+                let mut up = 0;
+                view.edges(v, &[], |u, cost, _| {
+                    if view.node_of_state(u) == target {
+                        up = cost;
+                    }
+                });
+                up
+            })
+        };
+        assert_eq!(cost(&g, CLS_LO), 16 + SPACE);
+        assert_eq!(cost(&g, CLS_HI), 16);
+    }
+
+    #[test]
+    fn the_stub_grown_for_the_minimum_area_prices_its_wire_end() {
+        let fix = Fix::new(300);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let x = node(&g, &kit, 0, 700, 500);
+        let (i, c) = g.split(0, x);
+        let len = |view: &NetView<'_>| view.overhead(0, i, c, 0);
+        let bare = with_view(&kit, &g, x, |v| len(v));
+        assert_eq!(bare, 16 * 300 / 200);
+        // The stub reaches 300 up (x = 1000, the node at 1100) or down (400, the node at 300).
+        let up = node(&g, &kit, 0, 1100, 500);
+        let dn = node(&g, &kit, 0, 300, 500);
+        mark(&mut g, up, END_WIRE, true);
+        // One side stays free: no price.
+        assert_eq!(with_view(&kit, &g, x, |v| len(v)), bare);
+        mark(&mut g, dn, END_WIRE, false);
+        assert_eq!(with_view(&kit, &g, x, |v| len(v)), bare + SPACE);
+    }
+
+    #[test]
+    fn a_stub_grown_after_the_window_avoids_the_side_with_an_end_to_end_conflict() {
+        let fix = Fix::new(300);
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        assert!(tip_free(&kit, &g, 0, 500, 1000, true, ME));
+        let up = node(&g, &kit, 0, 1100, 500);
+        mark(&mut g, up, END_WIRE, true);
+        assert!(!tip_free(&kit, &g, 0, 500, 1000, true, ME));
+        // The other side and the other owner's own metal do not count.
+        assert!(tip_free(&kit, &g, 0, 500, 400, false, ME));
+        g.marks.end[up as usize * 6 + END_WIRE * 2 + 1] = ME;
+        assert!(tip_free(&kit, &g, 0, 500, 1000, true, ME));
+        assert_eq!(g.marks.end[0], EMPTY);
     }
 }
