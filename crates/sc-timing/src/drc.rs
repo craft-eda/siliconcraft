@@ -1265,6 +1265,20 @@ impl std::ops::Deref for DrcReady<'_> {
 }
 
 impl<'a> DrcReady<'a> {
+    /// The queries of a timer whose values are up to date to the end (made from a
+    /// `TimingReady`).
+    pub(crate) fn of(t: &'a Timer) -> Result<DrcReady<'a>, Diagnostic> {
+        debug_assert!(!t.forward_pending(), "DrcReady::of: forward work pending");
+        if t.buffered.is_some() {
+            return Err(Diagnostic::new(
+                DRC_BUFFERED,
+                "the design-rule check needs a timer without the buffered-net model \
+                 (`timing.buffered`): the check exists to check real nets",
+            ));
+        }
+        Ok(DrcReady { t })
+    }
+
     /// The timer, for reading.
     #[must_use]
     pub fn timer(&self) -> &'a Timer {

@@ -890,6 +890,28 @@ fn view_dump(t: &mut Timer) -> (Vec<u64>, String) {
         let (w, tns) = v.wns_tns(el);
         bits.extend([w.map_or(u64::MAX, f64::to_bits), tns.to_bits()]);
         bits.extend(v.violating_endpoints(el).iter().map(|k| k.1.to_bits()));
+        // The limit-0 form, the fixed-point figures and the tail of the ordered set agree with
+        // the other readers.
+        assert_eq!(v.endpoints_below(el, 0.0), v.violating_endpoints(el));
+        let (fw, ftns) = v.wns_tns_fixed(el).unwrap();
+        assert_eq!(
+            fw,
+            w.map(|x| sc_timing::path::TNS_SCALE.to_fixed(x).unwrap())
+        );
+        assert_eq!(
+            sc_timing::path::TNS_SCALE.to_f64(ftns).to_bits(),
+            tns.to_bits()
+        );
+        let all = v.endpoints_below(el, f64::MAX);
+        assert_eq!(all.len(), slacks.len());
+        assert!(all.windows(2).all(|p| p[0].1 <= p[1].1));
+        // A pin vertex names a database pin and its net; a port has no database pin.
+        for e in v.endpoints() {
+            if let Some(p) = v.vertex_pin(e.vertex) {
+                assert_eq!(v.pin_vertex(p), Some(e.vertex));
+                assert!(v.vertex_net(e.vertex).is_some());
+            }
+        }
         let eis: Vec<usize> = slacks.iter().map(|s| s.0).collect();
         let walked = v.walks();
         let found = v.worst_paths(&eis, el).unwrap();

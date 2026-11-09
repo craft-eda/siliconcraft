@@ -118,6 +118,8 @@ pub struct NetStage {
     pub sink_ports: Vec<Option<PortId>>,
     /// The `fanout_load` of the sinks.
     pub fanout_load: f64,
+    /// Parallel to `sinks`: the vertex of each sink.
+    pub sink_vertex: Vec<u32>,
 }
 
 impl Timer {
@@ -181,7 +183,37 @@ impl Timer {
             sinks,
             sink_ports,
             fanout_load: self.fanout_load(n as usize).0,
+            sink_vertex: self.graph.nets.sinks.row(n as usize).to_vec(),
         })
+    }
+
+    /// The input capacitance in fF of pin `pin` of `cell` (the larger edge), as
+    /// [`LeafPin::cap_ff`]; `None` for a pin the library does not have.
+    #[must_use]
+    pub fn pin_cap_ff(&self, cell: LibCellId, pin: u16) -> Option<f64> {
+        let p = self.lib.pins_of(cell).get(usize::from(pin))?;
+        Some(p.cap_ff[0].max(p.cap_ff[1]))
+    }
+
+    /// The database pin of vertex `v` when it is a pin of a leaf cell; `None` for a port, a
+    /// spare slot or another source.
+    #[must_use]
+    pub fn vertex_pin(&self, v: VertexId) -> Option<PinId> {
+        let nl = self.src.as_netlist()?;
+        let p = *self.graph.vertex_src.get(v.0 as usize)?;
+        (p != crate::graph::NO_PIN && p.0 < nl.pin_base()).then(|| PinId::new(p.0))
+    }
+
+    /// The net of the graph that vertex `v` is on (the net its pin drives or loads); `None`
+    /// for a spare slot or another source.
+    #[must_use]
+    pub fn vertex_net(&self, v: VertexId) -> Option<u32> {
+        let nl = self.src.as_netlist()?;
+        let p = *self.graph.vertex_src.get(v.0 as usize)?;
+        if p == crate::graph::NO_PIN {
+            return None;
+        }
+        nl.net_of(p)
     }
 
     /// The driver pin of net `n` of the graph, `None` when nothing drives it.

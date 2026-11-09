@@ -102,8 +102,13 @@ impl Side {
     }
 
     fn violating(&self) -> Vec<(usize, f64)> {
+        self.below(0.0)
+    }
+
+    /// The endpoints with a slack below `limit`, worst first, ties by endpoint index.
+    fn below(&self, limit: f64) -> Vec<(usize, f64)> {
         self.set
-            .range(..(order_key(0.0), 0))
+            .range(..(order_key(limit + 0.0), 0))
             .map(|&(_, e)| (e as usize, self.slack[e as usize]))
             .collect()
     }
@@ -218,6 +223,21 @@ impl Timer {
     pub(crate) fn figure_violating(&self, el: El) -> Vec<(usize, f64)> {
         debug_assert!(self.figures.current(), "the figures are not current");
         self.figures.sides[el.idx()].violating()
+    }
+
+    /// The endpoints of `el` with a slack below `limit`; the figures are current.
+    pub(crate) fn figure_below(&self, el: El, limit: f64) -> Vec<(usize, f64)> {
+        debug_assert!(self.figures.current(), "the figures are not current");
+        self.figures.sides[el.idx()].below(limit)
+    }
+
+    /// The worst slack and the total negative slack of `el` in fixed point at `TNS_SCALE`;
+    /// the figures are current.
+    pub(crate) fn figure_fixed(&self, el: El) -> Result<(Option<i64>, i64), Diagnostic> {
+        debug_assert!(self.figures.current(), "the figures are not current");
+        let s = &self.figures.sides[el.idx()];
+        let w = s.wns().map(fixed).transpose()?;
+        Ok((w, s.tns))
     }
 
     /// The worst slack and the total negative slack of the constrained endpoints for `el`.

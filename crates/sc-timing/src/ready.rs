@@ -65,6 +65,32 @@ impl<'a> TimingReady<'a> {
         self.t.figure_violating(el)
     }
 
+    /// The endpoints with a slack below `limit` for `el`, worst first, ties by endpoint index;
+    /// the cost follows their number. With `limit` 0 it is
+    /// [`TimingReady::violating_endpoints`].
+    #[must_use]
+    pub fn endpoints_below(&self, el: El, limit: f64) -> Vec<(usize, f64)> {
+        self.t.figure_below(el, limit)
+    }
+
+    /// The worst slack and the total negative slack for `el` in fixed point at
+    /// [`TNS_SCALE`](crate::path::TNS_SCALE): the exact figures that two states compare by.
+    ///
+    /// # Errors
+    /// `TIM0001` when the worst slack does not fit the fixed point.
+    pub fn wns_tns_fixed(&self, el: El) -> Result<(Option<i64>, i64), Diagnostic> {
+        self.t.figure_fixed(el)
+    }
+
+    /// The design-rule queries of the same timer: the forward pass is up to date, so no
+    /// update is needed.
+    ///
+    /// # Errors
+    /// `TIM0721` for a timer with the buffered-net model.
+    pub fn drc(&self) -> Result<crate::drc::DrcReady<'a>, Diagnostic> {
+        crate::drc::DrcReady::of(self.t)
+    }
+
     /// The slack of vertex `v` for `el` by edge, as [`Timer::slack`]: `None` when no edge has
     /// a constrained path.
     #[must_use]
