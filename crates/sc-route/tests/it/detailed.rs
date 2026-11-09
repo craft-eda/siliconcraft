@@ -759,9 +759,23 @@ fn a_net_is_routed_again_up_to_inner_times_and_more_tries_leave_fewer_violations
             r.repair.iterations[r.repair.best as usize].violations,
             rules_of(&t, &i, &r).len() as u64
         );
-        r.repair.iterations[r.repair.best as usize].violations
+        // No net is routed more than `inner` times in a window, and the cap is reached.
+        let most = r
+            .repair
+            .iterations
+            .iter()
+            .map(|x| x.most_tries)
+            .max()
+            .unwrap();
+        assert!(
+            most <= inner,
+            "inner {inner}: a net was routed {most} times"
+        );
+        (r.repair.iterations[r.repair.best as usize].violations, most)
     };
-    let (one, four) = (at(1), at(4));
+    let ((one, most_one), (four, most_four)) = (at(1), at(4));
+    assert_eq!(most_one, 1);
+    assert!(most_four > 1, "the queue routes a net again: {most_four}");
     let first = rules_of(&t, &i, &pass(&i, &e, &cheap(0))).len() as u64;
     assert!(one < first, "one reroute: {one} of {first}");
     assert!(four < one, "four reroutes {four} against one {one}");

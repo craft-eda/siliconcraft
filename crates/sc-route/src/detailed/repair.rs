@@ -72,6 +72,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
+use sc_db::library::LayerKind;
 use sc_drc::partition::{Partition, windows as check_tiles};
 use sc_drc::{Class, Engine, Owner, Rule, Shape, Violation};
 use sc_kernel::Job;
@@ -126,8 +127,11 @@ pub struct RepairIter {
     pub ripped: u64,
     /// The ripped nets whose search failed, or whose window kept its old metal.
     pub failed: u64,
-    /// The windows that kept their old metal: no try had fewer violations.
+    /// The windows that gave their old metal back: they did not own fewer violations after the
+    /// queue.
     pub kept: u64,
+    /// The most times one net was routed again in one window.
+    pub most_tries: u32,
     /// The wire length of the routes, centre lines, in DBU.
     pub wire_dbu: u64,
     /// The vias of the routes, the access vias left out.
@@ -776,8 +780,14 @@ fn extra_of(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker]) -> Extra {
 /// old metal.
 type Routed = Option<(Vec<RoutedWire>, Vec<RoutedVia>)>;
 
-/// What a window gives: the routes, the searches, whether it kept the old metal, the failed searches.
-type Window = (Vec<Routed>, u64, bool, u64);
+/// What a window gives: the routes, the searches, whether it kept the old metal, the failed
+/// searches and the most times one net was routed.
+type Window = (Vec<Routed>, u64, bool, u64, u32);
+
+/// The most tries of one plan.
+fn most(tries: &[u32]) -> u32 {
+    tries.iter().copied().max().unwrap_or(0)
+}
 
 /// The shapes of a route.
 fn shapes_of(
@@ -858,28 +868,69 @@ fn regions_of(rs: impl Iterator<Item = Rect>, m: i32, cell: i32) -> Vec<Rect> {
     out
 }
 
-/// A part of a check: a region and the layers checked in it.
-type Part = (Rect, [u16; 3]);
+/// A part of a check: a region and the one layer checked in it.
+type Part = (Rect, u16);
 
-/// The parts to check around the shapes `shapes`: per layer the regions of its shapes
-/// ([`regions_of`], grown by the halo of the layer), with the layers an edit of them can change (the layer and its neighbours:
-/// the cut layers of a metal, the metals of a cut). A cell is at least `floor` wide, so a layer
+/// The layers an edit of shapes on layer `l` can change violations on: the layer itself, the
+/// metals next to a cut layer and the cut layers next to a metal (as the checker pairs them,
+/// [`sc_drc::Tech::cut_neighbours`]).
+fn layers_of(tech: &sc_drc::Tech, l: u16) -> Vec<u16> {
+    let mut out = vec![l];
+    if tech.layers.get(usize::from(l)).map(|t| t.kind) == Some(LayerKind::Cut) {
+        let (below, above) = tech.cut_neighbours(usize::from(l));
+        out.extend(
+            [below, above]
+                .into_iter()
+                .flatten()
+                .filter_map(|x| u16::try_from(x).ok()),
+        );
+    } else {
+        for (c, t) in tech.layers.iter().enumerate() {
+            let (below, above) = tech.cut_neighbours(c);
+            if t.kind == LayerKind::Cut
+                && (below == Some(usize::from(l)) || above == Some(usize::from(l)))
+                && let Ok(c) = u16::try_from(c)
+            {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The parts to check around the shapes `shapes`: per layer an edit of them can change
+/// ([`layers_of`]) the regions of the shapes ([`regions_of`], grown by the halo of that layer),
+/// cut to `win`, where the violations are counted. A cell is at least `floor` wide, so a layer
 /// with a small halo does not split a route into many cells.
 fn parts_of(
     tech: &sc_drc::Tech,
     floor: i32,
+    win: Rect,
     shapes: impl Iterator<Item = (u16, Rect)>,
 ) -> Vec<Part> {
     let mut by: BTreeMap<u16, Vec<Rect>> = BTreeMap::new();
     for (l, r) in shapes {
-        by.entry(l).or_default().push(r);
+        for t in layers_of(tech, l) {
+            by.entry(t).or_default().push(r);
+        }
     }
     let mut out = Vec::new();
     for (l, rs) in by {
-        let layers = [l.saturating_sub(1), l, l.saturating_add(1)];
         let m = tech.halo(usize::from(l)).max(1);
         for r in regions_of(rs.into_iter(), m, (2 * m).max(floor)) {
-            out.push((r, layers));
+            let c = Rect {
+                lo: Point {
+                    x: r.lo.x.max(win.lo.x),
+                    y: r.lo.y.max(win.lo.y),
+                },
+                hi: Point {
+                    x: r.hi.x.min(win.hi.x),
+                    y: r.hi.y.min(win.hi.y),
+                },
+            };
+            if c.lo.x < c.hi.x && c.lo.y < c.hi.y {
+                out.push((c, l));
+            }
         }
     }
     out
@@ -889,17 +940,103 @@ fn parts_of(
 fn in_parts(parts: &[Part], v: &Violation) -> bool {
     parts
         .iter()
-        .any(|(r, ls)| r.contains(v.rect.lo) && ls.contains(&v.layer))
+        .any(|(r, l)| r.contains(v.rect.lo) && *l == v.layer)
 }
 
 /// The violations the parts check, each once.
 fn check_in(e: &Engine, parts: &[Part]) -> Vec<Violation> {
     let mut out: Vec<Violation> = parts
         .iter()
-        .flat_map(|(r, ls)| e.check_layers(*r, |l| ls.contains(&l)))
+        .flat_map(|(r, l)| e.check_layers(*r, |x| x == *l))
         .collect();
     sc_drc::violation::canonical(&mut out);
     out
+}
+
+/// The layer and box of the polygon of each live shape of `ids`.
+fn polys_of(e: &Engine, ids: &[u32]) -> Vec<(u16, Rect)> {
+    ids.iter()
+        .filter(|&&s| e.shape_alive.get(s as usize) == Some(&true))
+        .filter_map(|&s| {
+            let p = *e.shape_poly.get(s as usize)?;
+            let q = e.polys.get(p as usize)?;
+            (p != u32::MAX).then_some((q.layer, q.bbox))
+        })
+        .collect()
+}
+
+/// Replaces the shapes `remove` of `e` by `add` and returns the new indexes and the parts to
+/// check again. A polygon's shape rules (area, width) are owned at its anchor, which lies in its
+/// box and not necessarily near the edited shapes, so the parts also hold the boxes of the
+/// polygons the edit removed (a piece of one that the edit cut off is inside its box) and of the
+/// polygons it built.
+fn edit_with_parts(
+    e: &mut Engine,
+    remove: &[u32],
+    add: &[Shape],
+    floor: i32,
+    win: Rect,
+) -> (Vec<u32>, Vec<Part>) {
+    let mut boxes: Vec<(u16, Rect)> = polys_of(e, remove);
+    boxes.extend(
+        remove
+            .iter()
+            .filter(|&&s| e.shape_alive.get(s as usize) == Some(&true))
+            .map(|&s| (e.shapes[s as usize].layer, e.shapes[s as usize].rect)),
+    );
+    boxes.extend(add.iter().map(|s| (s.layer, s.rect)));
+    let (ids, _, _) = e.edit(remove, add);
+    boxes.extend(polys_of(e, &ids));
+    let parts = parts_of(&e.tech.clone(), floor, win, boxes.into_iter());
+    (ids, parts)
+}
+
+/// The violations the parts hold, owned inside `win`.
+fn now_in(e: &Engine, parts: &[Part], win: Rect) -> Vec<Violation> {
+    let mut now = check_in(e, parts);
+    now.retain(|v| win.contains(v.rect.lo));
+    now
+}
+
+/// What [`try_edit`] did.
+struct Tried {
+    /// The violations owned inside the window in the parts of the edit, after it.
+    now: Vec<Violation>,
+    /// True when the new shapes stayed.
+    kept: bool,
+}
+
+/// Replaces the shapes `mine` of `local` by `news` and keeps them when the parts of the edit hold
+/// no more violations than before (`viol`, the violations owned inside `win`, is updated), else
+/// puts the shapes `old` back; `mine` holds the live shapes of the net afterwards. `compact` runs
+/// after every edit; `None` when it fails, the engine then is in a state to drop.
+#[allow(clippy::too_many_arguments, reason = "the state of one window")]
+fn try_edit(
+    local: &mut Engine,
+    mine: &mut Vec<u32>,
+    news: &[Shape],
+    old: &[Shape],
+    viol: &mut Vec<Violation>,
+    floor: i32,
+    win: Rect,
+    compact: &impl Fn(&mut Engine) -> bool,
+) -> Option<Tried> {
+    let (new_ids, area) = edit_with_parts(local, mine, news, floor, win);
+    if !compact(local) {
+        return None;
+    }
+    // The violations the window held in these parts, and as it counts them now.
+    let was = viol.iter().filter(|v| in_parts(&area, v)).count();
+    let now = now_in(local, &area, win);
+    if now.len() <= was {
+        viol.retain(|v| !in_parts(&area, v));
+        viol.extend(now.iter().copied());
+        *mine = new_ids;
+        return Some(Tried { now, kept: true });
+    }
+    let (back, _, _) = local.edit(&new_ids, old);
+    *mine = back;
+    compact(local).then_some(Tried { now, kept: false })
 }
 
 /// Raises `extra` by the markers `ms`, as `extra_of` does for a list.
@@ -950,7 +1087,7 @@ fn route_plans(
 ) -> Window {
     let none: Vec<Routed> = vec![None; plans.len()];
     if plans.is_empty() {
-        return (none, 0, false, 0);
+        return (none, 0, false, 0, 0);
     }
     let nl = kit.layers.len();
     let reach = gap(kit) + kit.tech.max_halo();
@@ -984,7 +1121,7 @@ fn route_plans(
     }
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
-        return (none, 0, false, 0);
+        return (none, 0, false, 0, 0);
     }
     drop(uses);
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
@@ -1051,7 +1188,7 @@ fn route_plans(
         mine.push((first..shapes.len() as u32).collect());
     }
     let Ok((mut local, _)) = Engine::build(engine.tech.clone(), shapes, engine.scope) else {
-        return (none, 0, false, 0);
+        return (none, 0, false, 0, 0);
     };
     let before = local.check_region(w.rect);
     // Edits add index items that every query reads one by one: the index is built again once
@@ -1064,7 +1201,7 @@ fn route_plans(
         true
     };
     if before.is_empty() {
-        return (none, 0, false, 0);
+        return (none, 0, false, 0, 0);
     }
     // The queue: nearest to a violation first, then the order of the plans.
     let distance = |i: usize| -> i64 {
@@ -1205,33 +1342,26 @@ fn route_plans(
             continue;
         }
         let news = shapes_of(kit, input, me, &wires, &vias);
-        let area = parts_of(
-            &engine.tech,
-            (kit.xs[1] - kit.xs[0]) / 4,
-            news.iter()
-                .map(|s| (s.layer, s.rect))
-                .chain(mine[i].iter().map(|&s| {
-                    let o = &local.shapes[s as usize];
-                    (o.layer, o.rect)
-                })),
-        );
-        if area.is_empty() {
-            continue;
-        }
-        // The violations the window holds now, owned in these parts.
-        let was = viol.iter().filter(|v| in_parts(&area, v)).count();
-        let (new_ids, _, _) = local.edit(&mine[i], &news);
-        if !compact(&mut local) {
-            break;
-        }
-        // As the window counts them: the violations owned inside it.
-        let mut now = check_in(&local, &area);
-        now.retain(|v| w.rect.contains(v.rect.lo));
+        let old = shapes_of(kit, input, me, &current[i].0, &current[i].1);
+        let floor = (kit.xs[1] - kit.xs[0]) / 4;
+        let Some(out) = try_edit(
+            &mut local,
+            &mut mine[i],
+            &news,
+            &old,
+            &mut viol,
+            floor,
+            w.rect,
+            &compact,
+        ) else {
+            // The engine is in an unknown state: the window gives no result.
+            return (none, searches, true, failed, most(&tries));
+        };
         // The violations at the new metal are more markers for the later searches, kept or not.
         let mut fresh: Vec<Marker> = Vec::new();
         let mut others: Vec<usize> = Vec::new();
         let mut own = false;
-        for x in &now {
+        for x in &out.now {
             if !x.owners.contains(&Some(Owner::Net(me))) {
                 continue;
             }
@@ -1248,10 +1378,7 @@ fn route_plans(
             }
         }
         mark_more(kit, &router.graph, &mut extra, &fresh);
-        if now.len() <= was {
-            viol.retain(|v| !in_parts(&area, v));
-            viol.extend(now.iter().copied());
-            mine[i] = new_ids;
+        if out.kept {
             current[i] = (wires, vias);
             changed[i] = true;
             others.sort_unstable();
@@ -1266,25 +1393,17 @@ fn route_plans(
                 queued[i] = true;
                 queue.push_back(i);
             }
-        } else {
-            // Not better: the old metal goes back.
-            let old = shapes_of(kit, input, me, &current[i].0, &current[i].1);
-            let (back, _, _) = local.edit(&new_ids, &old);
-            mine[i] = back;
-            if !compact(&mut local) {
-                break;
-            }
         }
     }
     if local.check_region(w.rect).len() >= before.len() {
-        return (none, searches, true, failed);
+        return (none, searches, true, failed, most(&tries));
     }
     let out: Vec<Routed> = current
         .into_iter()
         .zip(changed)
         .map(|(c, ch)| ch.then_some(c))
         .collect();
-    (out, searches, false, failed)
+    (out, searches, false, failed, most(&tries))
 }
 
 /// The nets a window rips up: those that own one of its violations, and at level 1 also those
@@ -1644,11 +1763,12 @@ impl Repair<'_> {
                 };
                 // The new metal, one edit per window in window order.
                 clock.serial("edit", || {
-                    for (ps, (routed, _, kept, failed)) in plans.iter().zip(&outs) {
+                    for (ps, (routed, _, kept, failed, most)) in plans.iter().zip(&outs) {
                         if *kept {
                             stat.kept += 1;
                         }
                         stat.failed += failed;
+                        stat.most_tries = stat.most_tries.max(*most);
                         let mut add: Vec<Shape> = Vec::new();
                         let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
                         for (p, r) in ps.iter().zip(routed) {
@@ -1744,6 +1864,7 @@ impl Repair<'_> {
             it.ripped = stat.ripped;
             it.failed = stat.failed;
             it.kept = stat.kept;
+            it.most_tries = stat.most_tries;
             let total = it.violations;
             report.iterations.push(it);
             totals.push(i128::from(total));
@@ -2150,5 +2271,205 @@ mod tests {
             let w = windows_of(kit, &o, 1, &v, &[1]);
             assert_eq!((w[0].lo, w[0].hi, w[0].level), ((1, 1), (7, 7), 1));
         });
+    }
+
+    mod edits {
+        use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
+        use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech, Violation};
+
+        use super::{at, rect};
+        use crate::detailed::repair::{
+            edit_with_parts, in_parts, layers_of, now_in, parts_of, try_edit,
+        };
+
+        fn tech() -> Tech {
+            let l = |name: &str, kind, direction| Layer {
+                name: name.to_owned(),
+                kind,
+                direction,
+                pitch: at(200, 200),
+                offset: at(0, 0),
+                width: 100,
+                r_kohm_per_um: None,
+                c_ff_per_um: None,
+                via_r_kohm: None,
+            };
+            let layers = [
+                l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+                l("v1", LayerKind::Cut, None),
+                l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+            ];
+            let mut rules = vec![LayerRules::default(); 3];
+            rules[0].area_um2 = Some(0.05);
+            Tech::new(&layers, &rules, 1000, 1).0
+        }
+
+        fn wire(net: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> Shape {
+            Shape {
+                layer: 0,
+                owner: Owner::Net(net),
+                rect: rect(x0, y0, x1, y1),
+                class: Class::Routed,
+            }
+        }
+
+        const WIN: sc_core::geom::Rect = sc_core::geom::Rect {
+            lo: sc_core::geom::Point {
+                x: -100_000,
+                y: -100_000,
+            },
+            hi: sc_core::geom::Point {
+                x: 100_000,
+                y: 100_000,
+            },
+        };
+
+        fn live(e: &Engine, ids: &[u32]) -> Vec<sc_core::geom::Rect> {
+            ids.iter().map(|&s| e.shapes[s as usize].rect).collect()
+        }
+
+        fn sorted(mut v: Vec<Violation>) -> Vec<Violation> {
+            sc_drc::violation::canonical(&mut v);
+            v
+        }
+
+        #[test]
+        fn the_layers_of_an_edit_follow_the_cut_neighbours_of_the_checker() {
+            let t = tech();
+            assert_eq!(layers_of(&t, 0), [0, 1]);
+            assert_eq!(layers_of(&t, 1), [1, 0, 2]);
+            assert_eq!(layers_of(&t, 2), [2, 1]);
+        }
+
+        #[test]
+        fn a_part_of_a_neighbour_layer_is_grown_by_the_halo_of_that_layer() {
+            let t = tech();
+            // The cut layer has a wider halo than m1: a shape of m1 is checked on the cut layer
+            // over the halo of the cut layer.
+            let mut rules = vec![LayerRules::default(); 3];
+            rules[0].spacing.push(sc_db::library::Spacing {
+                min: 50,
+                rule: sc_db::library::SpacingRule::Plain,
+            });
+            rules[1].spacing.push(sc_db::library::Spacing {
+                min: 300,
+                rule: sc_db::library::SpacingRule::Cut {
+                    center_to_center: false,
+                    same_net: false,
+                    kind: sc_db::library::CutSpacing::Plain,
+                },
+            });
+            let layers: Vec<Layer> = t
+                .layers
+                .iter()
+                .map(|x| Layer {
+                    name: x.name.clone(),
+                    kind: x.kind,
+                    direction: None,
+                    pitch: at(200, 200),
+                    offset: at(0, 0),
+                    width: 100,
+                    r_kohm_per_um: None,
+                    c_ff_per_um: None,
+                    via_r_kohm: None,
+                })
+                .collect();
+            let t = Tech::new(&layers, &rules, 1000, 1).0;
+            let (h0, h1) = (t.halo(0), t.halo(1));
+            assert!(h1 > h0, "{h0} {h1}");
+            let parts = parts_of(&t, 1, WIN, [(0u16, rect(0, 0, 100, 100))].into_iter());
+            let on = |l: u16| parts.iter().find(|p| p.1 == l).unwrap().0;
+            // The region of the cut layer reaches over its own halo, the one of the metal over
+            // its halo.
+            assert!(
+                on(1).lo.x <= -h1 && on(0).lo.x <= -h0 && on(0).lo.x > -h1,
+                "{parts:?}"
+            );
+        }
+
+        #[test]
+        fn the_check_of_an_edit_agrees_with_a_full_check_when_a_small_polygon_is_left_behind() {
+            let t = tech();
+            // Net 1: a long wire with a stub below it. The edit removes the wire; the stub is a
+            // polygon of its own then, too small, with its anchor far from the wire's ends and
+            // outside the box of the new shape.
+            let wire_r = wire(1, 0, 0, 5000, 100);
+            let stub = wire(1, 2000, -400, 2100, 0);
+            let (mut e, _) = Engine::build(
+                t.clone(),
+                vec![wire_r, stub, wire(2, 0, 1000, 5000, 1100)],
+                Scope::Routed,
+            )
+            .unwrap();
+            let mut viol = e.check_region(WIN);
+            assert_eq!(viol, Vec::<Violation>::new());
+            let add = [wire(1, 8000, 0, 8100, 600)];
+            let (ids, area) = edit_with_parts(&mut e, &[0], &add, 25, WIN);
+            let now = now_in(&e, &area, WIN);
+            viol.retain(|v| !in_parts(&area, v));
+            viol.extend(now);
+            let full = e.check_region(WIN);
+            assert_eq!(full.len(), 1);
+            assert_eq!(full[0].rule, Rule::MinArea);
+            assert_eq!(sorted(viol.clone()), full);
+            // The wire goes back: the stub joins it again.
+            let (_, area) = edit_with_parts(&mut e, &ids, &[wire_r], 25, WIN);
+            let now = now_in(&e, &area, WIN);
+            viol.retain(|v| !in_parts(&area, v));
+            viol.extend(now);
+            let full = e.check_region(WIN);
+            assert!(full.is_empty(), "{full:?}");
+            assert_eq!(sorted(viol), full);
+        }
+
+        fn rects_of(e: &Engine) -> Vec<sc_core::geom::Rect> {
+            let mut r: Vec<_> = e
+                .shapes
+                .iter()
+                .zip(&e.shape_alive)
+                .filter(|x| *x.1)
+                .map(|x| x.0.rect)
+                .collect();
+            r.sort_unstable();
+            r
+        }
+
+        #[test]
+        fn a_worse_edit_puts_the_old_shapes_back_and_a_better_one_stays() {
+            let t = tech();
+            let old = [wire(1, 0, 0, 1000, 100)];
+            let other = wire(2, 0, 300, 1000, 400);
+            let (mut e, _) = Engine::build(t.clone(), vec![old[0], other], Scope::Routed).unwrap();
+            let mut viol = e.check_region(WIN);
+            assert_eq!(viol, Vec::<Violation>::new());
+            let before = (rects_of(&e), e.check_region(WIN));
+            let mut mine = vec![0u32];
+            let always = |_: &mut Engine| true;
+            // A wire that runs into the other net: a short, so worse.
+            let bad = [wire(1, 0, 0, 1000, 350)];
+            let tried =
+                try_edit(&mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, &always).unwrap();
+            assert!(!tried.kept);
+            assert_eq!(tried.now.len(), 1);
+            assert_eq!(tried.now[0].rule, Rule::Short);
+            assert_eq!(viol, Vec::<Violation>::new());
+            assert_eq!((rects_of(&e), e.check_region(WIN)), before);
+            assert_eq!(live(&e, &mine), [old[0].rect]);
+            // From the short to a clean wire: better, so it stays and the list is updated.
+            let (back, _, _) = e.edit(&mine, &bad);
+            mine = back;
+            viol = e.check_region(WIN);
+            assert_eq!(viol.len(), 1);
+            let tried =
+                try_edit(&mut e, &mut mine, &old, &bad, &mut viol, 25, WIN, &always).unwrap();
+            assert!(tried.kept);
+            assert_eq!(tried.now, Vec::<Violation>::new());
+            assert_eq!(viol, Vec::<Violation>::new());
+            assert_eq!(live(&e, &mine), [old[0].rect]);
+            assert_eq!(e.check_region(WIN), Vec::<Violation>::new());
+            // A compaction that fails gives no result.
+            let fail = |_: &mut Engine| false;
+            assert!(try_edit(&mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, &fail).is_none());
+        }
     }
 }
