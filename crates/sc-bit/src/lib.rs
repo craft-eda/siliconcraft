@@ -43,7 +43,7 @@ pub use codes::{
 pub use cut::{CutPoint, SeqPin, TriPin, is_cut_point};
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
-pub use ir::{BitIr, BitMark, DffSpec, SeqInfo, SetReset};
+pub use ir::{BitIr, BitMark, DffSpec, Hits, SeqInfo, SetReset, UseIndex};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;
 pub use names::{name_key, name_key_in};

@@ -9,6 +9,8 @@ mod convert;
 mod sidecar;
 
 #[cfg(test)]
+mod splice_index_tests;
+#[cfg(test)]
 mod tests;
 
 pub use convert::{aig_to_module, module_to_aig};
@@ -17,5 +19,6 @@ pub use sc_aiger::{
     read, write,
 };
 pub use sidecar::{
-    JobSpec, SpliceStats, export_job, splice_job, splice_job_lits, splice_job_scoped,
+    JobSpec, Prepared, SpliceStats, export_job, prepare_splice, splice_job, splice_job_lits,
+    splice_job_scoped, splice_prepared, tracked_nodes,
 };

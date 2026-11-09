@@ -22,6 +22,11 @@ use crate::ids::{
 use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 use crate::lit::Lit;
 
+mod uses;
+#[cfg(test)]
+pub(crate) use uses::entries_read;
+pub use uses::{Hits, UseIndex};
+
 /// Whether a control sets or resets its element.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum SetReset {
@@ -179,6 +184,26 @@ fn visit() {
     ROWS_VISITED.with(|c| c.set(c.get() + 1));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The slots that whole-design scans visited on this thread, for the tests that pin the
+    /// cost of the indexed edits.
+    static SLOTS_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one slot visited by a scan (tests only).
+#[inline]
+fn scanned() {
+    #[cfg(test)]
+    SLOTS_SCANNED.with(|c| c.set(c.get() + 1));
+}
+
+/// The slots the scans visited on this thread so far (tests only).
+#[cfg(test)]
+pub(crate) fn slots_scanned() -> u64 {
+    SLOTS_SCANNED.with(std::cell::Cell::get)
+}
+
 /// The rows the per-module queries visited on this thread so far.
 #[cfg(test)]
 pub(crate) fn rows_visited() -> u64 {
@@ -194,8 +219,8 @@ struct Hier {
 }
 
 /// A place that holds a literal.
-#[derive(Copy, Clone)]
-enum Slot {
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Slot {
     Fanin(u32, usize),
     SeqCtrl(u32, usize),
     SeqData(u32),
@@ -1502,13 +1527,18 @@ impl BitIr {
 
     /// Every slot that holds a literal and belongs to a live row.
     fn slots_from(&self, from: BitMark) -> impl Iterator<Item = Slot> + '_ {
-        let fanins = (from.nodes..self.nodes.alive.len())
+        self.slots_between(from, self.mark())
+    }
+
+    /// Every slot of a live row among the rows in `from..to` of each table.
+    fn slots_between(&self, from: BitMark, to: BitMark) -> impl Iterator<Item = Slot> + '_ {
+        let fanins = (from.nodes..to.nodes)
             .filter(|&i| {
                 *self.nodes.alive.get(i)
                     && matches!(self.nodes.kind.get(i), NodeKind::And | NodeKind::Xor)
             })
             .flat_map(|i| [Slot::Fanin(i, 0), Slot::Fanin(i, 1)]);
-        let seqs = (from.seqs..self.seqs.node.len())
+        let seqs = (from.seqs..to.seqs)
             .filter(|&s| *self.nodes.alive.get(*self.seqs.node.get(s)))
             .flat_map(|s| {
                 [
@@ -1519,22 +1549,22 @@ impl BitIr {
                     Slot::SeqSync(s),
                 ]
             });
-        let cells = (from.cells..self.cells.alive.len())
+        let cells = (from.cells..to.cells)
             .filter(|&c| *self.cells.alive.get(c))
             .flat_map(|c| {
                 let [start, count] = *self.cells.pins.get(c);
                 (start..start + count).map(Slot::CellPin)
             });
-        let insts = (from.insts..self.insts.alive.len())
+        let insts = (from.insts..to.insts)
             .filter(|&c| *self.insts.alive.get(c))
             .flat_map(|c| {
                 let [start, count] = *self.insts.pins.get(c);
                 (start..start + count).map(Slot::InstPin)
             });
-        let ports = (from.ports..self.ports.dir.len())
+        let ports = (from.ports..to.ports)
             .filter(|&p| *self.ports.dir.get(p) == BitPortDir::Out)
             .map(Slot::PortDriver);
-        let tris = (from.tris..self.tris.alive.len())
+        let tris = (from.tris..to.tris)
             .filter(|&t| *self.tris.alive.get(t))
             .flat_map(|t| [Slot::TriEn(t), Slot::TriData(t)]);
         fanins
@@ -1543,6 +1573,7 @@ impl BitIr {
             .chain(insts)
             .chain(ports)
             .chain(tris)
+            .inspect(|_| scanned())
     }
 
     /// The number of slots the scan from `from` visits.

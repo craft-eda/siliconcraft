@@ -16,7 +16,7 @@ use super::convert::Export;
 use crate::codes::{BIT0401, BIT0406};
 use crate::cut::is_cut_point;
 use crate::ids::{BModuleId, NodeId};
-use crate::ir::BitIr;
+use crate::ir::{BitIr, UseIndex};
 use crate::kind::NodeKind;
 use crate::lit::Lit;
 use crate::origin::{FlatScopes, ScopeTree, pick_origin};
@@ -316,6 +316,68 @@ fn redirect(ir: &mut BitIr, pairs: &[(Lit, Lit)]) -> Result<u32, Diagnostic> {
     }
 }
 
+/// The checks of [`splice_job_lits`] that read the module and the answer, in their order.
+/// Returns the AIG re-encoded when it was not in binary order.
+fn checked(ir: &BitIr, job: &JobSpec, aig: &Aig) -> Result<Option<Aig>, Diagnostic> {
+    validate(ir, job)?;
+    if aig.inputs.len() != job.inputs.len() || aig.outputs.len() != job.outputs.len() {
+        return Err(shape(format!(
+            "the job has {} inputs and {} outputs, the AIG has {} and {}",
+            job.inputs.len(),
+            job.outputs.len(),
+            aig.inputs.len(),
+            aig.outputs.len()
+        )));
+    }
+    if !aig.latches.is_empty()
+        || !aig.bad.is_empty()
+        || !aig.constraints.is_empty()
+        || !aig.justice.is_empty()
+        || !aig.fairness.is_empty()
+    {
+        return Err(shape(
+            "the AIG has a latch, bad state, constraint, justice or fairness item",
+        ));
+    }
+    let owned = if aig.is_binary_order() {
+        None
+    } else {
+        let o = aig.reencode();
+        if !o.is_binary_order() {
+            return Err(shape("the AIG has a cycle among its ANDs"));
+        }
+        Some(o)
+    };
+    let ag = owned.as_ref().unwrap_or(aig);
+    let max = 2 * u64::from(ag.max_var) + 1;
+    if let Some(&l) = ag.outputs.iter().find(|&&l| u64::from(l) > max) {
+        return Err(shape(format!(
+            "the AIG output {l} is of an undefined variable"
+        )));
+    }
+    // An output literal that is a cut point is not logic and cannot be rewired: the AIG must
+    // hand back the very literal.
+    let n_in = job.inputs.len();
+    for (k, (&old, &new)) in job.outputs.iter().zip(&ag.outputs).enumerate() {
+        if !is_cut_point(ir, old.node()) {
+            continue;
+        }
+        let var = (new >> 1) as usize;
+        let base = match var {
+            0 => Some(Lit::FALSE),
+            v if v <= n_in => Some(job.inputs[v - 1]),
+            _ => None,
+        };
+        let same = base.is_some_and(|b| (if new & 1 == 1 { b.not() } else { b }) == old);
+        if !same {
+            return Err(shape(format!(
+                "output {k} of the job is the cut point {old:?}, but the AIG returns another function for it"
+            )));
+        }
+    }
+    Ok(owned)
+}
+
 /// Replaces the logic of a job by an AIG of the same shape.
 ///
 /// The AIG's inputs stand for the job's input literals and its outputs for the job's output
@@ -382,63 +444,9 @@ pub fn splice_job_lits(
     aig: &Aig,
     tree: &dyn ScopeTree,
 ) -> Result<(SpliceStats, Vec<Lit>), Diagnostic> {
-    validate(ir, job)?;
-    if aig.inputs.len() != job.inputs.len() || aig.outputs.len() != job.outputs.len() {
-        return Err(shape(format!(
-            "the job has {} inputs and {} outputs, the AIG has {} and {}",
-            job.inputs.len(),
-            job.outputs.len(),
-            aig.inputs.len(),
-            aig.outputs.len()
-        )));
-    }
-    if !aig.latches.is_empty()
-        || !aig.bad.is_empty()
-        || !aig.constraints.is_empty()
-        || !aig.justice.is_empty()
-        || !aig.fairness.is_empty()
-    {
-        return Err(shape(
-            "the AIG has a latch, bad state, constraint, justice or fairness item",
-        ));
-    }
-    let owned;
-    let ag = if aig.is_binary_order() {
-        aig
-    } else {
-        owned = aig.reencode();
-        if !owned.is_binary_order() {
-            return Err(shape("the AIG has a cycle among its ANDs"));
-        }
-        &owned
-    };
+    let owned = checked(ir, job, aig)?;
+    let ag = owned.as_ref().unwrap_or(aig);
     let module = job.module;
-    let max = 2 * u64::from(ag.max_var) + 1;
-    if let Some(&l) = ag.outputs.iter().find(|&&l| u64::from(l) > max) {
-        return Err(shape(format!(
-            "the AIG output {l} is of an undefined variable"
-        )));
-    }
-    // An output literal that is a cut point is not logic and cannot be rewired: the AIG must
-    // hand back the very literal.
-    let n_in = job.inputs.len();
-    for (k, (&old, &new)) in job.outputs.iter().zip(&ag.outputs).enumerate() {
-        if !is_cut_point(ir, old.node()) {
-            continue;
-        }
-        let var = (new >> 1) as usize;
-        let base = match var {
-            0 => Some(Lit::FALSE),
-            v if v <= n_in => Some(job.inputs[v - 1]),
-            _ => None,
-        };
-        let same = base.is_some_and(|b| (if new & 1 == 1 { b.not() } else { b }) == old);
-        if !same {
-            return Err(shape(format!(
-                "output {k} of the job is the cut point {old:?}, but the AIG returns another function for it"
-            )));
-        }
-    }
     let old_cone = cone(ir, module, &job.outputs, &job.inputs);
     // The IR literal of each AIG variable.
     let mut lit_of: Vec<Lit> = Vec::with_capacity(1 + ag.inputs.len() + ag.ands.len());
@@ -484,4 +492,262 @@ pub fn splice_job_lits(
     stats.added = n32(fresh.len()) - dropped;
     let lits = ag.outputs.iter().map(|&l| lit_at(&lit_of, l)).collect();
     Ok((stats, lits))
+}
+
+/// The part of a splice that reads the module as it was and builds nothing: the checks of
+/// [`splice_job_lits`], the old logic of the job and the origins of the new gates. Made by
+/// [`prepare_splice`] for many jobs in parallel; [`splice_prepared`] then applies it in job
+/// order with edits that cost by the job.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    /// The AIG in binary order, when the answer was not.
+    reencoded: Option<Aig>,
+    /// The old logic of the job, children before users, with the operands it had.
+    cone: Vec<(NodeId, [u32; 2])>,
+    /// The origin of each new gate, by position (0 is the module scope).
+    origins: Vec<u32>,
+}
+
+impl Prepared {
+    /// The nodes whose readers the splice needs: the inputs, the outputs and the old logic
+    /// of the job. Build the [`UseIndex`] of a batch of jobs over the union of these.
+    #[must_use]
+    pub fn tracked(&self, job: &JobSpec) -> Vec<NodeId> {
+        // Inputs are not listed: a node's readers are read only when the node is replaced
+        // (an output) or killed (old logic or a new gate), and a job's input that another job
+        // replaces is that job's output.
+        let mut v: Vec<NodeId> = job.outputs.iter().map(|l| l.node()).collect();
+        v.extend(self.cone.iter().map(|c| c.0));
+        v
+    }
+}
+
+/// The nodes [`Prepared::tracked`] lists for a job, found without the checks and the
+/// origins: the outputs and the old logic of the job. It reads only the module, so jobs can
+/// run in parallel, and it holds a node id per node, not the prepared state of the job. A job
+/// that [`prepare_splice`] refuses is listed too, which only tracks more nodes.
+#[must_use]
+pub fn tracked_nodes(ir: &BitIr, job: &JobSpec) -> Vec<NodeId> {
+    let mut v: Vec<NodeId> = job.outputs.iter().map(|l| l.node()).collect();
+    v.extend(cone(ir, job.module, &job.outputs, &job.inputs));
+    v
+}
+
+/// The origins of the new gates of `ag`, by position, by the rule of [`splice_job_scoped`];
+/// the same answers as `carry_origins`, but in terms of positions, so that no new node need
+/// exist yet.
+fn plan_origins(
+    ir: &BitIr,
+    job: &JobSpec,
+    ag: &Aig,
+    old_cone: &[NodeId],
+    tree: &dyn ScopeTree,
+) -> Vec<u32> {
+    let n_in = job.inputs.len();
+    let n = ag.ands.len();
+    let mut old_by_ops: HashMap<[u32; 2], NodeId> = HashMap::with_capacity(old_cone.len());
+    for &g in old_cone {
+        if ir.node_kind(g) == NodeKind::And {
+            let f = ir.fanins(g);
+            old_by_ops.entry([f[0].raw(), f[1].raw()]).or_insert(g);
+        }
+    }
+    let mut same: Vec<Option<NodeId>> = vec![None; n];
+    // The literal of an AIG literal in terms of the old gates, when the gate is one of them.
+    let translate = |same: &[Option<NodeId>], x: u32| -> Option<Lit> {
+        let var = (x >> 1) as usize;
+        let base = if var == 0 {
+            Lit::FALSE
+        } else if var <= n_in {
+            job.inputs[var - 1]
+        } else {
+            Lit::new(same[var - 1 - n_in]?, false)
+        };
+        Some(if x & 1 == 1 { base.not() } else { base })
+    };
+    for (i, a) in ag.ands.iter().enumerate() {
+        if let (Some(t0), Some(t1)) = (translate(&same, a.rhs0), translate(&same, a.rhs1)) {
+            let key = if t0 <= t1 {
+                [t0.raw(), t1.raw()]
+            } else {
+                [t1.raw(), t0.raw()]
+            };
+            same[i] = old_by_ops.get(&key).copied();
+        }
+    }
+    let mut votes: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut roots: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (&old, &new) in job.outputs.iter().zip(&ag.outputs) {
+        let var = (new >> 1) as usize;
+        if var > n_in && old.node().raw() != 0 {
+            roots[var - 1 - n_in].push(ir.node_origin(old.node()));
+        }
+    }
+    let scopes = ir.module_scopes(job.module);
+    let mut out = vec![0u32; n];
+    for i in (0..n).rev() {
+        let origin = if let Some(old) = same[i] {
+            ir.node_origin(old)
+        } else if !roots[i].is_empty() {
+            pick_origin(tree, &roots[i])
+        } else {
+            pick_origin(tree, &votes[i])
+        };
+        let a = &ag.ands[i];
+        for rhs in [a.rhs0, a.rhs1] {
+            let var = (rhs >> 1) as usize;
+            if var > n_in {
+                votes[var - 1 - n_in].push(origin);
+            }
+        }
+        // A tree that names a scope the module lacks gives the module scope.
+        out[i] = if origin < scopes { origin } else { 0 };
+    }
+    out
+}
+
+/// Reads the module and the answer of a job and returns what [`splice_prepared`] needs, or
+/// `None` when the splice would be refused (the splice then reports the error itself).
+/// Reads only; any number of jobs can be prepared in parallel against the same module.
+#[must_use]
+pub fn prepare_splice(
+    ir: &BitIr,
+    job: &JobSpec,
+    aig: &Aig,
+    tree: &dyn ScopeTree,
+) -> Option<Prepared> {
+    let reencoded = checked(ir, job, aig).ok()?;
+    let ag = reencoded.as_ref().unwrap_or(aig);
+    let old_cone = cone(ir, job.module, &job.outputs, &job.inputs);
+    let origins = plan_origins(ir, job, ag, &old_cone, tree);
+    let cone = old_cone
+        .iter()
+        .map(|&g| {
+            let f = ir.fanins(g);
+            (g, [f[0].raw(), f[1].raw()])
+        })
+        .collect();
+    Some(Prepared {
+        reencoded,
+        cone,
+        origins,
+    })
+}
+
+/// Whether the module still is as [`prepare_splice`] saw it where the splice reads it: the
+/// inputs and outputs are live, the old logic is live with its operands, and the index
+/// tracks what the splice edits. The cost follows the job.
+fn still_valid(ir: &BitIr, idx: &UseIndex, job: &JobSpec, prep: &Prepared) -> bool {
+    let live = |n: NodeId| n.raw() < ir.node_count() && ir.is_alive(n);
+    job.inputs.iter().all(|l| live(l.node()))
+        && job
+            .outputs
+            .iter()
+            .all(|l| l.node().raw() == 0 || (live(l.node()) && idx.is_tracked(l.node())))
+        && prep.cone.iter().all(|&(g, ops)| {
+            live(g) && idx.is_tracked(g) && {
+                let f = ir.fanins(g);
+                [f[0].raw(), f[1].raw()] == ops
+            }
+        })
+}
+
+/// [`splice_job_lits`] for a job that was prepared, with edits that cost by the job and its
+/// readers: the readers come from `idx` (built over [`Prepared::tracked`] of the batch and
+/// kept true by every call), so no scan of the design is made. The module, the stats and the
+/// literals are those of [`splice_job_lits`] on the same module for the jobs of one pass (jobs
+/// that never make a loop through logic, as the job cutter guarantees); the loop check of
+/// `validate` is made by [`prepare_splice`] on the module before the batch only.
+///
+/// The prepared state is a view of the module before the batch. When an earlier splice of the
+/// batch changed something the job reads (checked by `still_valid`), or `prep` is `None`,
+/// the call is [`splice_job_lits`] itself followed by a new scan of `idx`, which costs a
+/// pass over the design; the last item of the result says so.
+///
+/// # Errors
+/// As [`splice_job_lits`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "one function so that a failed step can undo it"
+)]
+pub fn splice_prepared(
+    ir: &mut BitIr,
+    idx: &mut UseIndex,
+    job: &JobSpec,
+    aig: &Aig,
+    prep: Option<&Prepared>,
+    tree: &dyn ScopeTree,
+) -> Result<(SpliceStats, Vec<Lit>, bool), Diagnostic> {
+    let Some(prep) = prep.filter(|p| still_valid(ir, idx, job, p)) else {
+        let (stats, lits) = splice_job_lits(ir, job, aig, tree)?;
+        idx.rescan(ir);
+        return Ok((stats, lits, true));
+    };
+    let ag = prep.reencoded.as_ref().unwrap_or(aig);
+    let module = job.module;
+    let old_cone: Vec<NodeId> = prep.cone.iter().map(|c| c.0).collect();
+    let mut lit_of: Vec<Lit> = Vec::with_capacity(1 + ag.inputs.len() + ag.ands.len());
+    lit_of.push(Lit::FALSE);
+    lit_of.extend(job.inputs.iter().copied());
+    let mut fresh: Vec<NodeId> = Vec::with_capacity(ag.ands.len());
+    for a in &ag.ands {
+        let (x0, x1) = (lit_at(&lit_of, a.rhs0), lit_at(&lit_of, a.rhs1));
+        match ir.and_indexed(idx, module, x0, x1, job.region) {
+            Ok(l) => {
+                fresh.push(l.node());
+                lit_of.push(l);
+            }
+            Err(diag) => {
+                ir.kill_unused_gates_indexed(idx, &fresh)?;
+                return Err(diag);
+            }
+        }
+    }
+    for (&g, &origin) in fresh.iter().zip(&prep.origins) {
+        if origin != 0
+            && let Err(diag) = ir.set_node_origin(g, origin)
+        {
+            ir.kill_unused_gates_indexed(idx, &fresh)?;
+            return Err(diag);
+        }
+    }
+    let mut stats = SpliceStats::default();
+    let pairs: Vec<(Lit, Lit)> = job
+        .outputs
+        .iter()
+        .zip(&ag.outputs)
+        .map(|(&old, &new)| (old, lit_at(&lit_of, new)))
+        .filter(|(old, new)| old != new)
+        .collect();
+    match redirect_indexed(ir, idx, &pairs) {
+        Ok(n) => stats.redirected += n,
+        Err(diag) => {
+            ir.kill_unused_gates_indexed(idx, &fresh)?;
+            return Err(diag);
+        }
+    }
+    stats.removed = ir.kill_unused_gates_indexed(idx, &old_cone)?;
+    let dropped = ir.kill_unused_gates_indexed(idx, &fresh)?;
+    stats.added = n32(fresh.len()) - dropped;
+    let lits = ag.outputs.iter().map(|&l| lit_at(&lit_of, l)).collect();
+    Ok((stats, lits, false))
+}
+
+/// [`redirect`] with the readers from the index.
+fn redirect_indexed(
+    ir: &mut BitIr,
+    idx: &mut UseIndex,
+    pairs: &[(Lit, Lit)],
+) -> Result<u32, Diagnostic> {
+    let mut olds = std::collections::HashSet::new();
+    let independent = pairs.iter().all(|(old, _)| olds.insert(old.node()))
+        && pairs.iter().all(|(_, new)| !olds.contains(&new.node()));
+    if independent {
+        ir.replace_uses_many_indexed(idx, pairs)
+    } else {
+        pairs.iter().try_fold(0u32, |n, &(old, new)| {
+            ir.replace_uses_many_indexed(idx, &[(old, new)])
+                .map(|k| n + k)
+        })
+    }
 }

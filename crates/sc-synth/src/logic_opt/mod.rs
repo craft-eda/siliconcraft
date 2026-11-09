@@ -23,16 +23,19 @@ pub mod estimate;
 pub mod jobs;
 pub mod window;
 
+use std::collections::VecDeque;
+
 use sc_api::diag::Diagnostic;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sc_bit::aiger::{
-    Aig, Format, JobSpec, SpliceStats, aig_to_module, export_job, splice_job_lits, write,
+    Aig, Format, JobSpec, Prepared, SpliceStats, aig_to_module, export_job, prepare_splice,
+    splice_prepared, tracked_nodes, write,
 };
-use sc_bit::{BModuleId, BitIr, FlatScopes, Lit, NodeId, NodeKind};
+use sc_bit::{BModuleId, BitIr, FlatScopes, Lit, NodeId, NodeKind, UseIndex};
 use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
-use sc_kernel::{Job, Rng, TaskKey, try_map};
+use sc_kernel::{Job, Rng, TaskKey, threads, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
@@ -115,6 +118,9 @@ pub struct OptReport {
     pub area_after: f64,
     /// The sum of the splices.
     pub splice: SpliceStats,
+    /// The splices that took the whole-design path because an earlier splice changed what
+    /// they read (0 when the prepared state is used for every job).
+    pub fallbacks: usize,
     /// The rounds that ran (1 without windows).
     pub rounds: u32,
     /// What the window planner did, over all rounds; zero without windows.
@@ -333,6 +339,7 @@ pub fn logic_opt_cached(
         total.splice.redirected += rep.splice.redirected;
         total.plan.add(rep.plan);
         total.reuse.add(rep.reuse);
+        total.fallbacks += rep.fallbacks;
         total.rounds += 1;
         if gain < base.round_gain {
             break;
@@ -348,6 +355,38 @@ pub fn logic_opt_cached(
 struct Round {
     report: OptReport,
     seams: Vec<u32>,
+}
+
+/// The parts the scan for the readers of the spliced nodes is cut into. The result does not
+/// depend on it; it is a multiple of any usual thread count.
+const SCAN_PARTS: u32 = 64;
+
+/// The jobs prepared ahead of the serial splice, per thread. Peak memory of the prepared state
+/// is `threads * PREPARE_AHEAD` jobs, each a cone, its operands and its origins. Small, so the
+/// memory stays near that of the biggest jobs; large enough that the pool has several tasks
+/// per thread. The result does not depend on it.
+const PREPARE_AHEAD: usize = 4;
+
+thread_local! {
+    static WINDOW_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The number of jobs prepared in one batch.
+fn splice_window() -> usize {
+    WINDOW_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(|| threads() * PREPARE_AHEAD)
+        .max(1)
+}
+
+/// Runs `f` with batches of `window` jobs in the splice of the rounds that `f` runs on this
+/// thread. For tests that the batch size does not change the result.
+#[doc(hidden)]
+pub fn with_splice_window<R>(window: usize, f: impl FnOnce() -> R) -> R {
+    let old = WINDOW_OVERRIDE.with(|c| c.replace(Some(window)));
+    let r = f();
+    WINDOW_OVERRIDE.with(|c| c.set(old));
+    r
 }
 
 /// One round: cuts the jobs, runs them, splices the accepted answers in job order.
@@ -386,7 +425,7 @@ fn run_round(
     }
     top.record("job_count", list.len());
     let shared: &BitIr = ir;
-    let results = {
+    let mut results = {
         let _s = tracing::info_span!("run_jobs", job_count = list.len()).entered();
         let parent = tracing::Span::current();
         let total = n64(list.len());
@@ -439,7 +478,51 @@ fn run_round(
         got_all.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     };
     let mut report = OptReport::default();
-    let splice_span = tracing::info_span!("splice_all", job_count = list.len()).entered();
+    let splice_span = tracing::info_span!(
+        "splice_all",
+        job_count = list.len(),
+        fallbacks = tracing::field::Empty
+    )
+    .entered();
+    // Memory of the splice (the bound the design page states): the index (a node id and its
+    // readers per node of the accepted jobs), one `Vec<NodeId>` per job of a window, the
+    // prepared state of one window (`window` jobs, `threads * PREPARE_AHEAD`), and the hits of
+    // one group of scan parts (`threads * PREPARE_AHEAD` parts). Nothing here is held for all jobs but the
+    // index. The answers are held by the cache or by their window,
+    // spliced stay held, in the cache or in their window.
+    let accepted: Vec<usize> = (0..list.len())
+        .filter(|&i| accepted_job(cache, &list[i].1, &results[i]).is_some())
+        .collect();
+    let window = splice_window();
+    // The readers of the nodes the splices read and replace: the tracked nodes in windows,
+    // then one scan of the design, in parts that run in parallel, merged in part order.
+    let mut idx = {
+        let _s = tracing::info_span!("splice_index").entered();
+        let mut idx = UseIndex::default();
+        for w in accepted.chunks(window) {
+            let nodes =
+                try_map(w, |_, &i| {
+                Ok(accepted_job(cache, &list[i].1, &results[i])
+                    .map_or_else(Vec::new, |(job, _)| tracked_nodes(shared, &job)))
+            })
+            .map_err(|d| vec![d])?;
+            idx.track(nodes.into_iter().flatten());
+        }
+        let parts: Vec<u32> = (0..SCAN_PARTS).collect();
+        for group in parts.chunks(threads() * PREPARE_AHEAD) {
+            let hits = try_map(group, |_, &p| Ok(idx.scan_part(shared, p, SCAN_PARTS)))
+                .map_err(|d| vec![d])?;
+            for h in hits {
+                idx.absorb(h);
+            }
+        }
+        idx
+    };
+    // The part of each splice that only reads the Bit IR as it is now runs in parallel, one
+    // task per accepted job (its cost follows the job), a window ahead of the serial edits.
+    let mut ready: VecDeque<Option<Prepared>> = VecDeque::new();
+    let mut next_acc = 0usize;
+    let mut fallbacks = 0usize;
     let mut work = shared.clone();
     // The windows with each (key, form, context), so that a diagnostic is reported once, at the
     // first window of the group in window order, with the number of windows that share it. A
@@ -461,8 +544,9 @@ fn run_round(
     // hit the cache, and not in the parallel jobs: the window that runs out of budget is then
     // the same at any thread count and with reuse on or off.
     let mut next_seams: Vec<u32> = Vec::new();
-    for ((name, spec, _, seams), r) in list.iter().zip(results) {
-        let Some(done) = verdict_of(cache, &r) else {
+    for (li, (name, spec, _, seams)) in list.iter().enumerate() {
+        let r = &results[li];
+        let Some(done) = verdict_of(cache, r) else {
             return Err(vec![Diagnostic::new(
                 SYN0209,
                 format!("job `{name}`: the result of its key is missing"),
@@ -494,7 +578,7 @@ fn run_round(
         if first && let Some(d) = verdict_diag(name, &done, opts, count) {
             report.diags.push(d);
         }
-        let accepted = match &done.verdict {
+        let accepted_answer = match &done.verdict {
             Verdict::Accepted { answer, .. } => Some(answer),
             Verdict::Failed(_) | Verdict::Broken(_) => {
                 return Err(vec![failure(name, &done).unwrap_or_else(|| {
@@ -503,7 +587,23 @@ fn run_round(
             }
             _ => None,
         };
-        if let Some(aig) = accepted {
+        if accepted_answer.is_some() && ready.is_empty() {
+            let w = &accepted[next_acc..(next_acc + window).min(accepted.len())];
+            let _s = tracing::info_span!("splice_prepare", job_count = w.len()).entered();
+            let got = try_map(w, |_, &i| {
+                Ok(accepted_job(cache, &list[i].1, &results[i])
+                    .and_then(|(job, d)| match &d.verdict {
+                        Verdict::Accepted { answer, .. } => {
+                            prepare_splice(shared, &job, answer, &FlatScopes)
+                        }
+                        _ => None,
+                    }))
+            })
+            .map_err(|d| vec![d])?;
+            next_acc += w.len();
+            ready.extend(got);
+        }
+        if let Some(aig) = accepted_answer {
             let _sp = tracing::info_span!(
                 "splice",
                 job = name.as_str(),
@@ -512,21 +612,21 @@ fn run_round(
             )
             .entered();
             // The answer is in the numbering of the canonical form: the job in that order.
-            let canon_spec = JobSpec {
-                module: spec.module,
-                region: spec.region,
-                inputs: r.in_perm.iter().map(|&k| spec.inputs[k as usize]).collect(),
-                outputs: r
-                    .out_perm
-                    .iter()
-                    .map(|&k| spec.outputs[k as usize])
-                    .collect(),
-            };
-            let (s, canon_lits) = splice_job_lits(&mut work, &canon_spec, aig, &FlatScopes)
-                .map_err(|d| {
-                    let msg = format!("job `{name}`: {}", d.message);
-                    vec![d.with_message(msg)]
-                })?;
+            let canon_spec = canon_job(spec, r);
+            let prep = ready.pop_front().flatten();
+            let (s, canon_lits, fell) = splice_prepared(
+                &mut work,
+                &mut idx,
+                &canon_spec,
+                aig,
+                prep.as_ref(),
+                &FlatScopes,
+            )
+            .map_err(|d| {
+                let msg = format!("job `{name}`: {}", d.message);
+                vec![d.with_message(msg)]
+            })?;
+            fallbacks += usize::from(fell);
             // The new literal of each output of the job, in the order of the job.
             let mut lits = vec![Lit::FALSE; canon_lits.len()];
             for (&k, &l) in r.out_perm.iter().zip(&canon_lits) {
@@ -548,6 +648,7 @@ fn run_round(
             next_seams.extend(seams.iter().map(|s| s.raw()));
         }
         report.jobs.push(jr);
+        results[li].answer = Answer::Cached;
     }
     let runs = cache.runs() - runs_before;
     stats.runs = u32::try_from(runs).unwrap_or(u32::MAX);
@@ -562,6 +663,8 @@ fn run_round(
             ),
         ));
     }
+    report.fallbacks = fallbacks;
+    splice_span.record("fallbacks", fallbacks);
     drop(splice_span);
     report.plan = plan;
     // The seams that are still gates of the result.
@@ -584,6 +687,27 @@ fn run_round(
 #[must_use]
 pub fn selfcheck_seed(run_seed: u64, key: Key) -> u64 {
     Rng::new(run_seed, "synth.logic_opt", TaskKey(key.seed())).next_u64()
+}
+
+/// The window in the order of its canonical form, and its verdict, when the verdict is an
+/// accepted answer.
+fn accepted_job(
+    cache: &ResultCache,
+    spec: &JobSpec,
+    o: &Outcome1,
+) -> Option<(JobSpec, Arc<Done>)> {
+    let done = verdict_of(cache, o)?;
+    matches!(done.verdict, Verdict::Accepted { .. }).then(|| (canon_job(spec, o), done))
+}
+
+/// The job in the order of its canonical form, which is the numbering of its answer.
+fn canon_job(spec: &JobSpec, o: &Outcome1) -> JobSpec {
+    JobSpec {
+        module: spec.module,
+        region: spec.region,
+        inputs: o.in_perm.iter().map(|&k| spec.inputs[k as usize]).collect(),
+        outputs: o.out_perm.iter().map(|&k| spec.outputs[k as usize]).collect(),
+    }
 }
 
 /// The verdict of a window: its own, or the one of its key in the cache.

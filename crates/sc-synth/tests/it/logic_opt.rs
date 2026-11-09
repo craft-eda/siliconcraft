@@ -18,7 +18,7 @@ use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind};
 use sc_check::{CheckOpts, check_comb, comb_cut, id_key, pair};
 use sc_core::id::DpRegionId;
 use sc_db::{LibSet, LoadedLib};
-use sc_kernel::{Job, determinism_check};
+use sc_kernel::{Job, determinism_check, run_at};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
 use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A};
@@ -1217,6 +1217,29 @@ fn logic_opt_is_deterministic() {
     assert_eq!(gates(&snap.0, snap.0.modules()[0]), 4);
 }
 
+/// Several jobs whose splices are prepared in parallel and applied in job order give the same
+/// Bit IR, names and counts at 1, 8 and 16 threads.
+#[test]
+fn the_splice_of_many_jobs_is_the_same_at_1_8_and_16_threads() {
+    let (ir0, m) = doubled_trees(6, 120);
+    let rig = Rig::new("strash");
+    let run_with = |threads: usize| {
+        run_at(threads, || {
+            let mut ir = ir0.clone();
+            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+            let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+            Snap(ir, names, format!("{:?} {:?}", r.splice, r.after))
+        })
+        .unwrap()
+    };
+    let one = run_with(1);
+    assert!(one.2.contains("removed"), "{}", one.2);
+    assert!(gates(&one.0, m) < gates(&ir0, m), "nothing was spliced");
+    for threads in [8, 16] {
+        assert_eq!(one, run_with(threads), "{threads} threads");
+    }
+}
+
 #[test]
 fn jobs_of_every_module_are_run() {
     let mut ir = BitIr::new();
@@ -1317,7 +1340,14 @@ fn the_passes_open_spans_and_the_result_does_not_change() {
     let count = |n: &str| seen.iter().filter(|(s, _)| s == n).count();
     let jobs = want.jobs.len();
     assert!(jobs > 0);
-    for once in ["logic_opt", "cut_jobs", "run_jobs", "splice_all"] {
+    for once in [
+        "logic_opt",
+        "cut_jobs",
+        "run_jobs",
+        "splice_all",
+        "splice_prepare",
+        "splice_index",
+    ] {
         assert_eq!(count(once), 1, "span {once}");
     }
     for per_job in [

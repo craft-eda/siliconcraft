@@ -322,6 +322,41 @@ fn windows_run_splice_and_give_the_same_module_at_any_thread_count() {
 }
 
 #[test]
+fn the_splice_batch_size_does_not_change_the_result() {
+    let (ir0, _) = local(600);
+    let rig = Rig::new("strash");
+    let set = settings(cost(200), 0);
+    let run = |window: Option<usize>| {
+        let go = || {
+            let mut ir = ir0.clone();
+            let r = logic_opt_planned(
+                &mut ir,
+                &rig.env(),
+                match_lib(),
+                &opts(),
+                Some(&set),
+                &|_, _| {},
+            )
+            .unwrap();
+            let names: Vec<String> = r.jobs.iter().map(|j| j.name.clone()).collect();
+            assert_eq!(r.fallbacks, 0, "window {window:?}");
+            (ir, names, format!("{:?} {:?}", r.splice, r.after))
+        };
+        match window {
+            Some(w) => sc_synth::logic_opt::with_splice_window(w, go),
+            None => go(),
+        }
+    };
+    let base = run(None);
+    assert!(base.1.len() > 3, "{:?}", base.1);
+    for w in [1, 2, 1000] {
+        let o = run(Some(w));
+        assert!(o.0.content_eq(&base.0), "window {w}");
+        assert_eq!((&o.1, &o.2), (&base.1, &base.2), "window {w}");
+    }
+}
+
+#[test]
 fn rounds_are_counted_and_end_on_the_gain() {
     let (ir0, m) = local(600);
     let rig = Rig::new("strash");
