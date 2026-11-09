@@ -79,8 +79,9 @@ sc_api::knobs! {
         /// of the phase (the worst slack, then the total negative slack).
         patience: i64 = 3, range(1, 100_000), proposed, experimental, semantic;
         /// With `legalize_changed`, a resized cell that the placement moves farther than this
-        /// many um (rectilinear) gets its original cell back at its original place.
-        max_move_um: f64 = 2.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// many um (rectilinear) gets its original cell back at its original place. 0 is off:
+        /// no resize is taken back.
+        max_move_um: f64 = 0.0, range(0.0, 1.0e9), measured("ibex.minimal sky130: taking a resize back loses more timing than the move, see the design page"), experimental, semantic;
     }
 }
 

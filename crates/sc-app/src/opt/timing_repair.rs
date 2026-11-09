@@ -70,8 +70,9 @@ pub(super) fn add(reg: &mut Registry) {
 #[serde(deny_unknown_fields)]
 pub struct RepairTimingParams {
     /// Put the cells the command resized on the nearest free sites at the end and move no other
-    /// cell (note `OPT0044`). A cell that moves farther than `opt.repair_timing.max_move_um`
-    /// gets its original cell back at its original place (note `OPT0053`). If the setup
+    /// cell (note `OPT0044`). With `opt.repair_timing.max_move_um` above 0 (default 0, off), a
+    /// cell that moves farther than that gets its original cell back at its original place
+    /// (note `OPT0053`). If the setup
     /// or hold figures after this placement are worse than at the start of the command, the
     /// command takes back all its commits (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay and the loss against
     /// the end of the rounds is in the output and a note (`OPT0054`). Cells taken back return to
@@ -295,7 +296,7 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A round takes the endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin), worst first. In the worst-slack phase it works on those within `opt.repair_timing.window` ps of the worst slack, in the total phase on all of them. For each endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path, counting the change of the stage in front of it from the new input capacitance, and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate of each stage by gain per added area is kept, at most `opt.repair_timing.moves_per_path` per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and the hold figures (worst slack and total negative slack) are not worse. Otherwise the transaction is undone and the phase ends (`OPT0047`, `OPT0048`): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites and no other cell moves. A cell that moves farther than `opt.repair_timing.max_move_um` gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays). The design is timed again, and if its setup worst slack or total negative slack or the hold worst slack or total is worse than at the start of the command, all commits are taken back (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites and no other cell moves. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays). The design is timed again, and if its setup worst slack or total negative slack or the hold worst slack or total is worse than at the start of the command, all commits are taken back (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -779,10 +780,11 @@ fn place_bounded(
         }
         #[allow(clippy::cast_possible_truncation, reason = "a bound in database units")]
         let bound = (bound_um * f64::from(pl.dbu_per_um)).round() as i64;
+        // A bound of 0 is off.
         let far: Vec<InstId> = pl
             .cells
             .iter()
-            .filter(|c| dist(c) > bound)
+            .filter(|c| bound_um > 0.0 && dist(c) > bound)
             .map(|c| c.inst)
             .collect();
         if far.is_empty() || pass >= REVERT_PASSES {

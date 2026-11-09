@@ -267,11 +267,6 @@ fn the_work_of_a_round_follows_the_window() {
 fn legalize_changed_places_the_resized_cells() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
-    knob(
-        &mut c,
-        "opt.repair_timing.max_move_um",
-        KnobValue::Float(1.0e9),
-    );
     let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(out["legalized"]["cells"], 1, "{out}");
@@ -499,11 +494,6 @@ fn an_instance_changes_its_size_in_one_direction_only_in_a_command() {
 fn a_placement_that_loses_part_of_the_gain_keeps_the_commits() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &design(60, false), &sdc(0.5, ""), false);
-    knob(
-        &mut c,
-        "opt.repair_timing.max_move_um",
-        KnobValue::Float(1.0e9),
-    );
     let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert_eq!(out["undone"], false, "{out}");
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
@@ -701,21 +691,24 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
 }
 
 /// When every cell fits the bound, nothing is taken back and the placement is the same as
-/// without a bound.
+/// without a bound. A bound of 0 is off: the cells that move far stay resized.
 #[test]
-fn nothing_is_taken_back_when_every_cell_fits() {
+fn nothing_is_taken_back_when_every_cell_fits_or_the_bound_is_off() {
     let (out, diags, _) = bounded(0.5, 1.0e6, 1);
     assert_eq!(out["reverted"], 0, "{out}");
-    assert_eq!(out["undone"], false, "{out}");
     assert_eq!(out["placed_first"], out["legalized"], "{out}");
+    let (off, _, _) = bounded(0.5, 0.0, 1);
+    assert_eq!(off, out);
+    assert_eq!(out["undone"], false, "{out}");
     assert!(out["legalized"]["max_move_dbu"].as_i64().unwrap() > 2000);
     assert!(diags.iter().all(|d| !d.starts_with("OPT0053")), "{diags:?}");
 }
 
-/// A bound of 0 takes back every cell that moved, in the first placement and in the next one.
+/// A bound of 1 dbu takes back every cell that moved, in the first placement and in the next
+/// one.
 #[test]
-fn a_bound_of_zero_takes_back_every_moved_cell() {
-    let (out, diags, _) = bounded(0.5, 0.0, 1);
+fn a_tiny_bound_takes_back_every_moved_cell() {
+    let (out, diags, _) = bounded(0.5, 0.001, 1);
     // The five far cells and the one that moved 0.9 um in the second placement.
     assert_eq!(out["reverted"], 6, "{out}");
     assert_eq!(out["legalized"]["max_move_dbu"], 0, "{out}");
