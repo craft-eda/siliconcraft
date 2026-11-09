@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_drc::{Engine, Partition, Rule, Scope, Tech, Violation};
+use sc_drc::{Rule, Scope, Tech, Violation};
 use sc_io::IO0002;
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
@@ -116,22 +116,11 @@ pub(super) fn check_design(
     for x in diags {
         ctx.env.emit(x);
     }
-    let n_shapes = shapes.len() as u64;
-    ctx.env.job.charge(n_shapes)?;
-    let (engine, warns) = Engine::build(tech, shapes, scope)?;
-    for w in warns {
+    let t = sc_drc::check_tiled(tech, shapes, scope, &ctx.env.job)?;
+    for w in t.warnings {
         ctx.env.emit(w);
     }
-    let windows = sc_drc::partition::windows(&engine, Partition::Adaptive)?;
-    ctx.env.job.charge(engine.polys.len() as u64)?;
-    let violations: Vec<Violation> = sc_drc::check_windows(&engine, &windows, &ctx.env.job)?;
-    ctx.env.job.charge(windows.len() as u64)?;
-    Ok((
-        n_shapes,
-        engine.polys.len() as u64,
-        windows.len() as u64,
-        violations,
-    ))
+    Ok((t.shapes, t.polygons, t.windows, t.violations))
 }
 
 /// The name of library layer `l`.

@@ -1,0 +1,192 @@
+//! The shape store and the check by tiles against the check of one engine of every shape.
+
+use std::collections::BTreeMap;
+
+use sc_core::geom::Rect;
+use sc_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
+use sc_drc::shape::rect;
+use sc_drc::{Class, Engine, Owner, Partition, Scope, Shape, Store, Violation};
+use sc_kernel::Job;
+
+use crate::common::{tech, wire};
+
+fn rules() -> sc_drc::Tech {
+    tech(5, |r| {
+        r[0].spacing_tables.push(SpacingTable::ParallelRunLength {
+            lengths: vec![0, 500],
+            widths: vec![0, 300],
+            spacing: vec![100, 100, 100, 200],
+        });
+        r[0].area_um2 = Some(0.03);
+        r[1].spacing.push(Spacing {
+            min: 150,
+            rule: SpacingRule::Cut {
+                center_to_center: false,
+                same_net: false,
+                kind: CutSpacing::Plain,
+            },
+        });
+        r[1].enclosure.push(Enclosure {
+            side: Some(EnclosureSide::Above),
+            overhang1: 0,
+            overhang2: 50,
+            width: Some(300),
+            except_extra_cut: None,
+            length: None,
+        });
+        r[2].spacing.push(Spacing {
+            min: 120,
+            rule: SpacingRule::Plain,
+        });
+    })
+}
+
+/// A layout from a fixed stream: few nets with long wires on both metals (polygons that cross
+/// many windows), cuts (some equal), fixed obstructions and violations of several kinds.
+fn layout(n: u32) -> Vec<Shape> {
+    let mut s = Vec::new();
+    let mut x: u64 = 99;
+    let mut next = |m: u64| {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        i32::try_from((x >> 33) % m).unwrap()
+    };
+    for i in 0..n {
+        let (x0, y0) = (next(220) * 50, next(220) * 50);
+        let net = next(5) as u32;
+        match i % 5 {
+            0 => s.push(wire(0, net, x0, y0, x0 + 100 + next(24) * 50, y0 + 100)),
+            1 => s.push(wire(2, net, x0, y0, x0 + 100, y0 + 100 + next(24) * 50)),
+            2 => {
+                s.push(wire(1, net, x0, y0, x0 + 100, y0 + 100));
+                s.push(wire(1, net, x0, y0, x0 + 100, y0 + 100));
+                s.push(wire(2, net, x0, y0 - 50, x0 + 100, y0 + 150));
+            }
+            3 => s.push(Shape {
+                layer: 0,
+                owner: Owner::Obstruction(next(7) as u32),
+                rect: rect(x0, y0, x0 + 100 + next(20) * 50, y0 + 200),
+                class: Class::Fixed,
+            }),
+            _ => s.push(wire(0, net, x0, y0, x0 + 300, y0 + 300)),
+        }
+    }
+    s
+}
+
+/// `got` equals `want`; a difference names its size and the first violations that differ.
+fn same(got: &[Violation], want: &[Violation], what: &str) {
+    if got == want {
+        return;
+    }
+    let missing: Vec<_> = want.iter().filter(|v| !got.contains(v)).take(3).collect();
+    let extra: Vec<_> = got.iter().filter(|v| !want.contains(v)).take(3).collect();
+    panic!(
+        "{what}: {} violations against {}; missing {missing:?}; extra {extra:?}",
+        got.len(),
+        want.len()
+    );
+}
+
+fn whole(shapes: &[Shape]) -> Vec<Violation> {
+    let (e, _) = Engine::build(rules(), shapes.to_vec(), Scope::Routed).unwrap();
+    sc_drc::check_full(&e, Partition::Adaptive).unwrap()
+}
+
+fn tiled(shapes: &[Shape], parts: u64) -> Vec<Violation> {
+    let s = Store::build(rules(), shapes.to_vec(), Scope::Routed).unwrap();
+    let w = s.windows_of(parts);
+    s.check_windows(&w, &Job::default()).unwrap().violations
+}
+
+/// The bounding box of each polygon of the store, by least shape.
+fn boxes(s: &Store) -> BTreeMap<u32, Rect> {
+    let mut m: BTreeMap<u32, Rect> = BTreeMap::new();
+    for (i, sh) in s.shapes().iter().enumerate() {
+        let p = s.polygon_of()[i];
+        m.entry(p)
+            .and_modify(|b| *b = b.union(&sh.rect))
+            .or_insert(sh.rect);
+    }
+    m
+}
+
+#[test]
+fn the_tiled_check_equals_the_check_of_one_engine_at_any_thread_count() {
+    let shapes = layout(6000);
+    let want = whole(&shapes);
+    assert!(want.len() > 200, "{}", want.len());
+    let got = sc_kernel::determinism_check(|| tiled(&shapes, 256));
+    same(&got, &want, "256 windows");
+    for parts in [1, 8, 64] {
+        same(&tiled(&shapes, parts), &want, &format!("parts {parts}"));
+    }
+}
+
+#[test]
+fn the_polygons_of_the_store_are_those_of_the_engine() {
+    let shapes = layout(4000);
+    let (e, _) = Engine::build(rules(), shapes.clone(), Scope::Routed).unwrap();
+    let s = sc_kernel::determinism_check(|| {
+        Store::build(rules(), shapes.clone(), Scope::Routed)
+            .unwrap()
+            .polygon_of()
+            .to_vec()
+    });
+    let store = Store::build(rules(), shapes.clone(), Scope::Routed).unwrap();
+    assert_eq!(store.polygons(), e.polys.len() as u64);
+    let mut long = 0;
+    for p in &e.polys {
+        let least = *p.shapes.iter().min().unwrap();
+        long += usize::from(p.shapes.len() > 3);
+        for &i in &p.shapes {
+            assert_eq!(s[i as usize], least);
+        }
+    }
+    assert!(long > 20, "{long}");
+}
+
+#[test]
+fn a_violation_on_a_window_edge_counts_once() {
+    let shapes = layout(6000);
+    let want = whole(&shapes);
+    let s = Store::build(rules(), shapes, Scope::Routed).unwrap();
+    let windows = s.windows_of(256);
+    assert!(windows.len() > 8, "{}", windows.len());
+    // The lists of the windows without the merge: no repeat, and together the whole list.
+    let mut all: Vec<Violation> = Vec::new();
+    for w in &windows {
+        all.extend(s.check_window(*w).unwrap().violations);
+    }
+    all.sort();
+    same(&all, &want, "the windows one by one");
+    // Some violations start on an edge of a window, and some polygons cross one, so the
+    // layout does exercise the edges.
+    let on_edge = |r: Rect, w: &Rect| r.lo.x == w.lo.x || r.lo.y == w.lo.y;
+    let n = want
+        .iter()
+        .filter(|v| windows.iter().any(|w| on_edge(v.rect, w)))
+        .count();
+    assert!(n > 0);
+    let across = boxes(&s)
+        .values()
+        .filter(|b| {
+            windows
+                .iter()
+                .any(|w| b.lo.x < w.lo.x && w.lo.x < b.hi.x && b.lo.y < w.hi.y && w.lo.y < b.hi.y)
+        })
+        .count();
+    assert!(across > 20, "{across}");
+}
+
+#[test]
+fn a_polygon_across_windows_keeps_its_area_and_its_shape_rules() {
+    // One long net of pieces that are small alone and large as a polygon, and filler so that
+    // the layout is cut into windows along it.
+    let mut shapes: Vec<Shape> = (0..600)
+        .map(|i| wire(0, 1, i * 100, 6100, i * 100 + 150, 6200))
+        .collect();
+    shapes.extend(layout(8000));
+    same(&tiled(&shapes, 256), &whole(&shapes), "a long polygon");
+}

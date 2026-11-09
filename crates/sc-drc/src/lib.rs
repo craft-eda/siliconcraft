@@ -13,6 +13,8 @@
 //! - [`check`]: the checks of a region ([`Engine::check_region`]); [`lef58`]: those of the
 //!   `LEF58_*` property rules and `MINIMUMCUT`.
 //! - [`partition`]: the windows of a full check, sized by cost.
+//! - [`store`]: the shape store and the check by tiles ([`check_tiled`]), a full check without one
+//!   engine of every shape.
 //! - [`violation`]: [`Violation`] and [`Rule`], one diagnostic code per rule kind.
 //! - [`codes`]: the diagnostic codes (`DRC`).
 //!
@@ -37,6 +39,7 @@ pub mod partition;
 pub mod poly;
 pub mod rules;
 pub mod shape;
+pub mod store;
 pub mod violation;
 
 pub use codes::CODES;
@@ -44,6 +47,7 @@ pub use engine::Engine;
 pub use partition::Partition;
 pub use rules::Tech;
 pub use shape::{Class, Owner, Scope, Shape};
+pub use store::{Store, Tiled, check_tiled};
 pub use violation::{Rule, Violation};
 
 use sc_api::diag::Diagnostic;

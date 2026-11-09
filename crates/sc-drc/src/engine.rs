@@ -77,6 +77,16 @@ pub struct Engine {
     pub index: Index,
     /// The area the index covers.
     pub area: Rect,
+    /// Where a local engine is complete; `None` for an engine of every shape.
+    cover: Option<Arc<Cover>>,
+}
+
+/// The rectangles in which a local engine holds every polygon that has a shape there, and the
+/// queries that went beyond them.
+#[derive(Debug, Default)]
+struct Cover {
+    rects: Vec<Rect>,
+    escaped: Mutex<Vec<Rect>>,
 }
 
 /// The items per task of the parallel scans.
@@ -347,16 +357,45 @@ impl Engine {
     ///
     /// # Errors
     /// The first error of a task (none today).
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::too_many_lines,
-        reason = "shape counts are below 2^32; the stages of the build in order"
-    )]
     pub fn build(
         tech: impl Into<Arc<Tech>>,
         shapes: Vec<Shape>,
         scope: Scope,
     ) -> Result<(Engine, Vec<Diagnostic>), Diagnostic> {
+        let (e, warns) = Self::build_keyed(tech, shapes, scope)?;
+        Ok((e, warns.into_iter().map(|w| w.1).collect()))
+    }
+
+    /// [`Engine::build`], each warning with the number of its polygon, in polygon order.
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    pub fn build_keyed(
+        tech: impl Into<Arc<Tech>>,
+        shapes: Vec<Shape>,
+        scope: Scope,
+    ) -> Result<(Engine, Vec<(u32, Diagnostic)>), Diagnostic> {
+        Self::build_in(tech, shapes, scope, None)
+    }
+
+    /// [`Engine::build_keyed`] with the area the index covers given: a local engine whose
+    /// shapes reach far beyond the region of interest (long polygons) puts its bins over that
+    /// region, not over the box of the shapes. A shape outside the area lies in the edge bins,
+    /// so every query stays exact.
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::too_many_lines,
+        reason = "shape counts are below 2^32; the stages of the build in order"
+    )]
+    pub fn build_in(
+        tech: impl Into<Arc<Tech>>,
+        shapes: Vec<Shape>,
+        scope: Scope,
+        area: Option<Rect>,
+    ) -> Result<(Engine, Vec<(u32, Diagnostic)>), Diagnostic> {
         let tech = tech.into();
         let mut order: Vec<u32> = (0..shapes.len() as u32).collect();
         sort_by_key(&mut order, |&i| {
@@ -419,19 +458,19 @@ impl Engine {
             alive: false,
         };
         let mut polys: Vec<Poly> = map_range(total, |_| blank.clone());
-        let warn_slots: Vec<Mutex<Vec<Diagnostic>>> =
+        let warn_slots: Vec<Mutex<Vec<(u32, Diagnostic)>>> =
             chunks.iter().map(|_| Mutex::new(Vec::new())).collect();
         for_ranges_mut(&mut polys, &bounds, |k, slots| {
             let mine = std::mem::take(&mut *lock(&groups[k]));
-            for (slot, g) in slots.iter_mut().zip(mine) {
+            for (j, (slot, g)) in slots.iter_mut().zip(mine).enumerate() {
                 let cut = is_cut(shapes[g[0] as usize].layer);
                 let (p, w) = make_poly(&shapes, g, scope, cut);
                 *slot = p;
-                lock(&warn_slots[k]).extend(w);
+                lock(&warn_slots[k]).extend(w.map(|w| ((bounds[k] + j) as u32, w)));
             }
         });
         drop(groups);
-        let warns: Vec<Diagnostic> = warn_slots
+        let warns: Vec<(u32, Diagnostic)> = warn_slots
             .into_iter()
             .flat_map(|w| w.into_inner().unwrap_or_else(PoisonError::into_inner))
             .collect();
@@ -457,11 +496,13 @@ impl Engine {
                 .map(|s| s.rect)
                 .reduce(|x, y| x.union(&y)))
         })?;
-        let area = boxes
-            .into_iter()
-            .flatten()
-            .reduce(|a, b| a.union(&b))
-            .unwrap_or_default();
+        let area = area.unwrap_or_else(|| {
+            boxes
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or_default()
+        });
         let items = Self::items_of(&shapes, &polys);
         let index = Index::build(items, area, &tech.bin_floors())?;
         let n = shapes.len();
@@ -475,6 +516,7 @@ impl Engine {
                 polys,
                 index,
                 area,
+                cover: None,
             },
             warns,
         ))
@@ -539,12 +581,22 @@ impl Engine {
     /// shapes, the region the edit changed (the old and new polygons and the shapes) and the
     /// warnings `DRC0102` of the new polygons. A removed index that is not a live shape is
     /// skipped.
-    #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
     pub fn edit(
         &mut self,
         remove: &[u32],
         add: &[Shape],
     ) -> (Vec<u32>, Option<Rect>, Vec<Diagnostic>) {
+        let (ids, dirty, warns) = self.edit_keyed(remove, add);
+        (ids, dirty, warns.into_iter().map(|w| w.1).collect())
+    }
+
+    /// [`Engine::edit`], each warning with the number of its polygon.
+    #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
+    pub fn edit_keyed(
+        &mut self,
+        remove: &[u32],
+        add: &[Shape],
+    ) -> (Vec<u32>, Option<Rect>, Vec<(u32, Diagnostic)>) {
         let mut dirty: Option<Rect> = None;
         let grow = |r: Rect, d: &mut Option<Rect>| {
             *d = Some(d.map_or(r, |x| x.union(&r)));
@@ -622,8 +674,8 @@ impl Engine {
         .unwrap_or_default(); // The task returns no error.
         for run in built {
             for (p, w) in run {
-                warns.extend(w);
                 let id = self.polys.len() as u32;
+                warns.extend(w.map(|w| (id, w)));
                 for &s in &p.shapes {
                     self.shape_poly[s as usize] = id;
                 }
@@ -658,11 +710,47 @@ impl Engine {
         Ok(())
     }
 
+    /// Declares that the engine holds every polygon that has a shape meeting one of `rects`,
+    /// whole; from then on the queries that reach beyond them are recorded
+    /// ([`Engine::escaped`]). A local engine built from such polygons is exact for a check
+    /// whose queries all stay inside `rects`.
+    pub fn set_cover(&mut self, rects: Vec<Rect>) {
+        self.cover = Some(Arc::new(Cover {
+            rects,
+            escaped: Mutex::new(Vec::new()),
+        }));
+    }
+
+    /// The query rectangles since [`Engine::set_cover`] that no cover rectangle contains,
+    /// sorted.
+    #[must_use]
+    pub fn escaped(&self) -> Vec<Rect> {
+        let mut v = self
+            .cover
+            .as_ref()
+            .map(|c| lock(&c.escaped).clone())
+            .unwrap_or_default();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The items on `layer` that meet `q`, noting a query beyond the cover.
+    fn read(&self, layer: u16, q: Rect) -> Vec<Item> {
+        if let Some(c) = &self.cover
+            && !c.rects.iter().any(|r| {
+                r.lo.x <= q.lo.x && r.lo.y <= q.lo.y && q.hi.x <= r.hi.x && q.hi.y <= r.hi.y
+            })
+        {
+            lock(&c.escaped).push(q);
+        }
+        self.index.query(layer, q)
+    }
+
     /// The live maximal rectangles on `layer` that meet `q`: (polygon, index, piece).
     #[must_use]
     pub fn maxrects(&self, layer: u16, q: Rect) -> Vec<(u32, u32, Piece)> {
-        self.index
-            .query(layer, q)
+        self.read(layer, q)
             .into_iter()
             .filter_map(|it| match it.kind {
                 ItemKind::MaxRect(p, k) if self.polys[p as usize].alive => {
@@ -676,8 +764,7 @@ impl Engine {
     /// The live shapes on `layer` that meet `q`, by index.
     #[must_use]
     pub fn shapes_in(&self, layer: u16, q: Rect) -> Vec<u32> {
-        self.index
-            .query(layer, q)
+        self.read(layer, q)
             .into_iter()
             .filter_map(|it| match it.kind {
                 ItemKind::Shape(s) if self.shape_alive[s as usize] => Some(s),
@@ -689,8 +776,7 @@ impl Engine {
     /// The live boundary edges on `layer` that meet `q`: (polygon, loop, index).
     #[must_use]
     pub fn edges_in(&self, layer: u16, q: Rect) -> Vec<(u32, u32, u32)> {
-        self.index
-            .query(layer, q)
+        self.read(layer, q)
             .into_iter()
             .filter_map(|it| match it.kind {
                 ItemKind::Edge(p, l, k) if self.polys[p as usize].alive => Some((p, l, k)),

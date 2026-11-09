@@ -89,7 +89,7 @@ The maximal rectangles are what the spacing checks compare, as in the reference 
 
 A full check cuts the area into windows and runs `Engine::check_region` on each. Every violation has one owning point, so the windows report it once whatever their shape: the lower left corner of the rectangle of a pair rule, the anchor of a polygon for its shape rules, the lower end of a line end, the corner of a cut for its enclosure. A window reads up to the largest rule distance beyond its edge. Results join in window order and sort into a canonical order, so the list is the same at any thread count and for any set of windows. An incremental check is `Engine::edit`, which rebuilds only the polygons the edit touches, followed by `check_region` on the changed region grown by the halo; the tests compare it with a new build.
 
-The serial parts are the split of the cost grid (at most 256 by 256 cells, a fixed size), the list of tasks and one move per polygon when the tasks join. Peak memory is the engine plus threads times the items of the largest window.
+The serial parts are the split of the cost grid (at most 256 by 256 cells, a fixed size), the list of tasks and one move per polygon when the tasks join. Peak memory of `check_windows` is the engine plus threads times the items of the largest window; a check of a whole design does not build one engine, see below.
 
 **Decision: windows by cost, on a grid of quantiles.** The cost is one per maximal rectangle at its corner plus the size of a polygon's geometry at its anchor, since its shape rules run there. The grid lines are quantiles of the polygon anchors, so the cells are small where shapes are dense, and a k-d split cuts at the cost median down to 1/1024 of the total. Evidence, on the routed Ibex of the table below at 8 threads, under a load average of about 50 from other jobs on the same 28-core host:
 
@@ -101,6 +101,29 @@ The serial parts are the split of the cost grid (at most 256 by 256 cells, a fix
 | Ibex and one far wire, uniform | 1600 | 0.87 | 0.57 s | 0.05 | 0.71 | 0.15 |
 
 Efficiency is CPU over wall times threads; the share is of samples of the running threads, one per millisecond. The far wire (`--far`, 100 mm past the die) leaves the shapes in a corner of the area, as a design with a large empty region does. On the even Ibex the two tie, and uniform pays nothing for its windows; adaptive holds up when the density is not even, and costs 0.04 s of parallel work per run for its grid. Revisit when: a measured design shows adaptive losing, or the far case stops mattering for a design of many macros.
+
+## Check by tiles
+
+`check_tiled` is the full check of a design (`route.check` and the last step of `route.detailed`). It builds no engine of every shape. A shape store (`Store`) holds the shapes (32 bytes each), the polygon of each shape (4 bytes: its least shape, so the number does not depend on any order), the shapes of the polygons with more than one shape (8 bytes per such shape, sorted) and a bin index of the shapes (the compressed bins of the region index, 4 bytes per entry). It holds no polygon geometry; the split is the two-level structure of Dr. CU [@drcu20], a store for the layout and a local structure per unit of work. Touching shapes of one owner and layer (on a cut layer, equal rectangles) are found per bin in parallel and joined by a lock-free union-find that links the larger root under the smaller one, so the polygons are those of the engine at any thread count and with no serial union.
+
+The windows are cut by shape count with the same k-d split of a grid of quantiles as above, to about 2^17 shapes each (at least 64 windows), so the memory of a window does not grow with the design. Per window the store gathers the shapes of every polygon that has a shape within two halos of the window, whole, and builds a local engine of them, its index over the window and its halo and not over the box of its shapes. The violations whose owning point lies in the window are the result of the window. Whole polygons keep the area and shape rules exact, because a polygon's rectangles, slices and loops are those of the whole polygon; the window's reach keeps the pair and edge rules exact. Polygon numbers of the local engine keep the order of those of one engine, and no rule reads that order.
+
+A rule can read further than a halo: the marker of two long parallel wires is as long as their run, and the checks around it look at the polygons of the same owner there. The local engine records every query beyond the region it was built for. The polygons that have a shape in those rectangles are added (an edit of the engine, which builds only them) and the window is checked again, until no query escapes. So the result is exact whatever the halo, which only decides how often a window is extended: 95 of 281 windows on the design below.
+
+The serial parts are the split of the window grid (at most 256 by 256 cells) and the merge of the violations, both small beside the shapes. Memory is the store plus the local engines in flight, about threads times the largest window (about 540 bytes per shape of the window and its polygons). Tests compare it with one engine on random layouts with long polygons across windows, at 1, 2 and 8 threads and for several window sets, and count the violations on window edges once (`the_tiled_check_equals_the_check_of_one_engine_at_any_thread_count`, `a_violation_on_a_window_edge_counts_once`).
+
+**Decision: tiles of whole polygons, with a recorded reach.** Evidence, on the routed `ibex.full` of the sky130 corpus (30.7 M shapes, 11.4 M polygons, 1.49 M violations), 16 threads, load average 25 to 70 from other jobs on the host, `route.check` and `route.detailed` (first pass, `iterations = 0`) back to back with the check of one engine:
+
+| Run | Peak RSS | Check wall | Check CPU | Check efficiency | One thread share of the check |
+|---|---|---|---|---|---|
+| `route.check`, one engine | 20.1 GB | 17.7 s | 123 s | 0.44 | 0.49 |
+| `route.check`, tiles | 7.7 GB | 15.3 s | 166 s | 0.68 | 0.07 |
+| `route.detailed`, one engine | 17.6 GB | 15.7 s | 113 s | 0.45 | 0.48 |
+| `route.detailed`, tiles | 11.3 GB | 14.2 s | 182 s | 0.80 | 0.08 |
+
+The violation list is byte-identical to that of one engine in both commands, and so is the routed DEF. The peak of `route.detailed` with tiles is its first pass (11.5 GB); the check phase peaks at 7.7 GB. The local engines built hold 42.0 M shapes for 30.7 M, 1.37 times, which with the extensions is 1.3 to 1.5 times the CPU of one engine; the wall time falls because the windows are all busy to the end, where the build of one engine runs on a few threads. Window size, same inputs: 1523 windows of 20 000 shapes (a window set cut at 1/1024 of the total) cost 209 s and 19.1 s, 381 windows 186 s and 15.4 s, 193 windows 178 s and 14.3 s. A local index over the box of its shapes instead of the window cost 411 s, because a long polygon stretches the box and the bins grow.
+
+Revisit when: a design of many macros or long polygons (every window along a rail builds it) makes the duplicate work larger than the memory it saves, or the escapes grow with the layout.
 
 ## Gate
 

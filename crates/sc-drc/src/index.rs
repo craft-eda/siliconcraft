@@ -64,15 +64,23 @@ struct Grid {
     base: usize,
 }
 
-/// The index.
+/// The bins: a uniform grid per layer over the area, and for every bin the numbers of the
+/// entries (shapes or items) that touch it, in a compressed layout. It is the layout of the
+/// region index ([`Index`]) and of the shape store ([`crate::store::Store`]).
 #[derive(Clone, Debug, Default)]
-pub struct Index {
+pub struct Bins {
     origin: Point,
     grids: Vec<Grid>,
     /// The first entry of every bin, and the total: bins of all layers in one numbering.
     offsets: Vec<u64>,
-    /// The items of the bins, ascending within a bin.
+    /// The entries of the bins, ascending within a bin.
     keys: Vec<u32>,
+}
+
+/// The index.
+#[derive(Clone, Debug, Default)]
+pub struct Index {
+    bins: Bins,
     items: Vec<Item>,
     extra: Vec<Item>,
     /// The added items by key: (key, index into `extra`).
@@ -87,9 +95,9 @@ pub fn meets(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
-impl Index {
-    /// An index of `items` over `area`; `min_bin` is the smallest bin side per layer (a layer
-    /// past its end takes 1).
+impl Bins {
+    /// The bins of `n` entries, entry `i` on the layer and rectangle `at(i)`, over `area`;
+    /// `min_bin` is the smallest bin side per layer (a layer past its end takes 1).
     ///
     /// # Errors
     /// The first error of a task (none today).
@@ -100,27 +108,28 @@ impl Index {
         clippy::too_many_lines,
         reason = "bin counts are bounded below 2^20 per axis; the passes of the counting sort in order"
     )]
-    pub fn build(items: Vec<Item>, area: Rect, min_bin: &[i64]) -> Result<Index, Diagnostic> {
+    pub fn build(
+        n: usize,
+        at: impl Fn(usize) -> (u16, Rect) + Sync,
+        area: Rect,
+        min_bin: &[i64],
+    ) -> Result<Bins, Diagnostic> {
         let w = area.width().max(1);
         let h = area.height().max(1);
-        let mut ix = Index {
+        let mut ix = Bins {
             origin: area.lo,
             grids: Vec::new(),
             offsets: Vec::new(),
             keys: Vec::new(),
-            items,
-            extra: Vec::new(),
-            extra_keys: BTreeSet::new(),
-            extra_loose: Vec::new(),
         };
-        let chunks: Vec<(usize, usize)> = (0..ix.items.len())
+        let chunks: Vec<(usize, usize)> = (0..n)
             .step_by(GRAIN)
-            .map(|s| (s, (s + GRAIN).min(ix.items.len())))
+            .map(|s| (s, (s + GRAIN).min(n)))
             .collect();
         let counts = try_map(&chunks, |_, &(s, e)| {
             let mut n = vec![0u64; min_bin.len()];
-            for it in &ix.items[s..e] {
-                let l = usize::from(it.layer);
+            for i in s..e {
+                let l = usize::from(at(i).0);
                 if l >= n.len() {
                     n.resize(l + 1, 0);
                 }
@@ -157,12 +166,13 @@ impl Index {
             g.base = nbins;
             nbins += (g.cols * g.rows) as usize;
         }
-        // Counting sort of the (bin, item) pairs. Pass 1: the entries per bin, by atomic adds
+        // Counting sort of the (bin, entry) pairs. Pass 1: the entries per bin, by atomic adds
         // (a sum does not depend on the order).
         let counts: Vec<AtomicU32> = map_range(nbins, |_| AtomicU32::new(0));
         try_map(&chunks, |_, &(s, e)| {
-            for it in &ix.items[s..e] {
-                ix.for_bins(it, |b| {
+            for i in s..e {
+                let (layer, rect) = at(i);
+                ix.for_bins(layer, rect, |b| {
                     counts[b].fetch_add(1, Ordering::Relaxed);
                 });
             }
@@ -179,9 +189,10 @@ impl Index {
         let slots: Vec<AtomicU32> = map_range(total, |_| AtomicU32::new(0));
         try_map(&chunks, |_, &(s, e)| {
             for i in s..e {
-                ix.for_bins(&ix.items[i], |b| {
-                    let at = cursor[b].fetch_sub(1, Ordering::Relaxed) - 1;
-                    slots[at as usize].store(i as u32, Ordering::Relaxed);
+                let (layer, rect) = at(i);
+                ix.for_bins(layer, rect, |b| {
+                    let pos = cursor[b].fetch_sub(1, Ordering::Relaxed) - 1;
+                    slots[pos as usize].store(i as u32, Ordering::Relaxed);
                 });
             }
             Ok(())
@@ -192,14 +203,9 @@ impl Index {
         offsets[nbins] = total as u64;
         let mut keys: Vec<u32> = map_range(total, |k| slots[k].load(Ordering::Relaxed));
         drop(slots);
-        // Items arrive in any order within a bin; sort each bin so the layout is the same at any
-        // thread count. Tasks of about GRAIN entries, cut at bin edges.
-        let mut cuts = vec![0usize];
-        while *cuts.last().unwrap_or(&nbins) < nbins {
-            let at = cuts[cuts.len() - 1];
-            let goal = offsets[at] + GRAIN as u64;
-            cuts.push(offsets.partition_point(|&o| o < goal).clamp(at + 1, nbins));
-        }
+        // Entries arrive in any order within a bin; sort each bin so the layout is the same at
+        // any thread count. Tasks of about GRAIN entries, cut at bin edges.
+        let cuts = cut_bins(&offsets, GRAIN as u64);
         let bounds: Vec<usize> = cuts.iter().map(|&c| offsets[c] as usize).collect();
         for_ranges_mut(&mut keys, &bounds, |k, slice| {
             let base = bounds[k];
@@ -212,11 +218,11 @@ impl Index {
         Ok(ix)
     }
 
-    /// Calls `f` with the number of every bin `it` touches, row by row.
+    /// Calls `f` with the number of every bin a rectangle on `layer` touches, row by row.
     #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
-    fn for_bins(&self, it: &Item, mut f: impl FnMut(usize)) {
-        if let Some((c0, c1, r0, r1)) = self.span(it.layer, it.rect) {
-            let g = &self.grids[usize::from(it.layer)];
+    fn for_bins(&self, layer: u16, rect: Rect, mut f: impl FnMut(usize)) {
+        if let Some((c0, c1, r0, r1)) = self.span(layer, rect) {
+            let g = &self.grids[usize::from(layer)];
             for r in r0..=r1 {
                 for c in c0..=c1 {
                     f(g.base + (r * g.cols + c) as usize);
@@ -225,24 +231,46 @@ impl Index {
         }
     }
 
-    /// The number of (bin, item) entries of the built items.
+    /// Consecutive bin ranges of about `grain` entries each, as (first, end) bin numbers: tasks
+    /// of about equal cost.
+    #[must_use]
+    pub fn ranges(&self, grain: usize) -> Vec<(usize, usize)> {
+        let cuts = cut_bins(&self.offsets, grain as u64);
+        cuts.windows(2).map(|c| (c[0], c[1])).collect()
+    }
+
+    /// The number of layers with a grid.
+    #[must_use]
+    pub fn layers(&self) -> usize {
+        self.grids.len()
+    }
+
+    /// The number of bins.
+    #[must_use]
+    pub fn bins(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// The entries of bin `b`, ascending.
+    #[must_use]
+    pub fn bin(&self, b: usize) -> &[u32] {
+        &self.keys[self.offsets[b] as usize..self.offsets[b + 1] as usize]
+    }
+
+    /// The number of (bin, entry) pairs.
     #[must_use]
     pub fn entries(&self) -> usize {
         self.keys.len()
     }
 
-    /// The bytes the entries take.
+    /// The bytes the entries and offsets take.
     #[must_use]
-    pub fn key_bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.keys.len() * std::mem::size_of::<u32>()
+            + self.offsets.len() * std::mem::size_of::<u64>()
     }
 
-    #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
-    fn key(layer: u16, r: i64, c: i64) -> u64 {
-        (u64::from(layer) << 40) | ((r as u64) << 20) | c as u64
-    }
-
-    /// The bins of `r` on `layer`; none for a layer without a grid, which has no built items.
+    /// The bins of `r` on `layer`; none for a layer without a grid.
     fn span(&self, layer: u16, r: Rect) -> Option<(i64, i64, i64, i64)> {
         let g = self.grids.get(usize::from(layer))?;
         let cx = |x: i32| ((i64::from(x) - i64::from(self.origin.x)) / g.bin).clamp(0, g.cols - 1);
@@ -250,12 +278,75 @@ impl Index {
         Some((cx(r.lo.x), cx(r.hi.x), cy(r.lo.y), cy(r.hi.y)))
     }
 
+    /// The entries of the bins `q` touches on `layer`, ascending and without repeats: every
+    /// entry that meets `q` and some that do not.
+    #[must_use]
+    #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
+    pub fn candidates(&self, layer: u16, q: Rect) -> Vec<u32> {
+        let mut ids: Vec<u32> = Vec::new();
+        if let Some((c0, c1, r0, r1)) = self.span(layer, q)
+            && let Some(g) = self.grids.get(usize::from(layer))
+        {
+            for r in r0..=r1 {
+                let row = g.base + (r * g.cols) as usize;
+                let (s, e) = (
+                    self.offsets[row + c0 as usize] as usize,
+                    self.offsets[row + c1 as usize + 1] as usize,
+                );
+                ids.extend_from_slice(&self.keys[s..e]);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+}
+
+impl Index {
+    /// An index of `items` over `area`; `min_bin` is the smallest bin side per layer (a layer
+    /// past its end takes 1).
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    pub fn build(items: Vec<Item>, area: Rect, min_bin: &[i64]) -> Result<Index, Diagnostic> {
+        let bins = Bins::build(
+            items.len(),
+            |i| (items[i].layer, items[i].rect),
+            area,
+            min_bin,
+        )?;
+        Ok(Index {
+            bins,
+            items,
+            extra: Vec::new(),
+            extra_keys: BTreeSet::new(),
+            extra_loose: Vec::new(),
+        })
+    }
+
+    /// The number of (bin, item) entries of the built items.
+    #[must_use]
+    pub fn entries(&self) -> usize {
+        self.bins.entries()
+    }
+
+    /// The bytes the entries take.
+    #[must_use]
+    pub fn key_bytes(&self) -> usize {
+        self.bins.entries() * std::mem::size_of::<u32>()
+    }
+
+    #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
+    fn key(layer: u16, r: i64, c: i64) -> u64 {
+        (u64::from(layer) << 40) | ((r as u64) << 20) | c as u64
+    }
+
     /// Adds an item after the build.
     #[allow(clippy::cast_possible_truncation, reason = "item counts below 2^32")]
     pub fn add(&mut self, it: Item) {
         let id = self.extra.len() as u32;
         self.extra.push(it);
-        match self.span(it.layer, it.rect) {
+        match self.bins.span(it.layer, it.rect) {
             Some((c0, c1, r0, r1)) => {
                 for r in r0..=r1 {
                     for c in c0..=c1 {
@@ -270,30 +361,21 @@ impl Index {
     /// The items on `layer` that meet `q` (closed), in a fixed order (by item).
     #[must_use]
     pub fn query(&self, layer: u16, q: Rect) -> Vec<Item> {
-        let mut ids: Vec<u32> = Vec::new();
         let mut added: Vec<u32> = Vec::new();
-        if let Some((c0, c1, r0, r1)) = self.span(layer, q) {
+        if !self.extra_keys.is_empty()
+            && let Some((c0, c1, r0, r1)) = self.bins.span(layer, q)
+        {
             for r in r0..=r1 {
                 let (a, b) = (Self::key(layer, r, c0), Self::key(layer, r, c1));
-                if let Some(g) = self.grids.get(usize::from(layer)) {
-                    let row = g.base + (r * g.cols) as usize;
-                    let (s, e) = (
-                        self.offsets[row + c0 as usize] as usize,
-                        self.offsets[row + c1 as usize + 1] as usize,
-                    );
-                    ids.extend_from_slice(&self.keys[s..e]);
-                }
-                if !self.extra_keys.is_empty() {
-                    added.extend(self.extra_keys.range((a, 0)..=(b, u32::MAX)).map(|k| k.1));
-                }
+                added.extend(self.extra_keys.range((a, 0)..=(b, u32::MAX)).map(|k| k.1));
             }
         }
         added.extend(self.extra_loose.iter().copied());
         added.sort_unstable();
         added.dedup();
-        ids.sort_unstable();
-        ids.dedup();
-        let mut out: Vec<Item> = ids
+        let mut out: Vec<Item> = self
+            .bins
+            .candidates(layer, q)
             .into_iter()
             .map(|i| self.items[i as usize])
             .filter(|it| meets(it.rect, q))
@@ -344,4 +426,21 @@ fn ends_of(counts: &[AtomicU32]) -> Vec<u64> {
         }
     });
     out
+}
+
+/// Bin numbers `0 = c0 < c1 < ... = bins` so that the entries between two are about `grain`
+/// (a bin stays whole).
+fn cut_bins(offsets: &[u64], grain: u64) -> Vec<usize> {
+    let nbins = offsets.len().saturating_sub(1);
+    let mut cuts = vec![0usize];
+    while *cuts.last().unwrap_or(&nbins) < nbins {
+        let last = cuts[cuts.len() - 1];
+        let goal = offsets[last] + grain;
+        cuts.push(
+            offsets
+                .partition_point(|&o| o < goal)
+                .clamp(last + 1, nbins),
+        );
+    }
+    cuts
 }

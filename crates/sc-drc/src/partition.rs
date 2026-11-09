@@ -89,7 +89,7 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
     // The grid lines: quantiles of the lower left corners of the maximal rectangles of the
     // polygons, one rectangle per polygon, so the cells are small where the shapes are dense
     // (Bentley's k-d cut by median, on a grid so that the cost of a box is one lookup).
-    let mut corners = sc_kernel::tree_reduce(
+    let corners = sc_kernel::tree_reduce(
         &e.polys,
         1 << 12,
         |ps| {
@@ -104,6 +104,53 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
         },
     )
     .unwrap_or_default();
+    // One pass over the polygons, reduced by a tree that depends on their count only.
+    Ok(kd(area, corners, PARTS, |cell, cells| {
+        sc_kernel::tree_reduce(
+            &e.polys,
+            1 << 12,
+            |ps| {
+                let mut hist = vec![0u64; cells];
+                for p in ps.iter().filter(|p| p.alive) {
+                    let g = &p.geom;
+                    for m in &g.maxrects {
+                        hist[cell(m.rect.lo)] += 1;
+                    }
+                    // The shape rules of a polygon run where its anchor lies.
+                    let c = (g.maxrects.len() + g.slices_h.len() + g.slices_v.len()) as u64
+                        + g.loops.iter().map(|l| l.len() as u64).sum::<u64>();
+                    hist[cell(p.anchor)] += c;
+                }
+                hist
+            },
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                a
+            },
+        )
+        .unwrap_or_else(|| vec![0u64; cells])
+    }))
+}
+
+/// The windows from the lower left corners of the entries and their cost: grid lines at the
+/// quantiles of `corners`, the cost of each cell by `hist` (given the cell of a point and the
+/// number of cells) and a k-d split at the cost median until a window costs at most the larger
+/// of 1/`parts` of the total and [`MIN_LEAF`]. The windows tile `area`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::too_many_lines,
+    reason = "grid indexes and coordinates inside the area"
+)]
+pub(crate) fn kd(
+    area: Rect,
+    mut corners: Vec<Point>,
+    parts: u64,
+    hist: impl FnOnce(&(dyn Fn(Point) -> usize + Sync), usize) -> Vec<u64>,
+) -> Vec<Rect> {
     let lines = |corners: &mut Vec<Point>, by_x: bool, lo: i32, hi: i32| -> Vec<i32> {
         let v = |p: &Point| if by_x { p.x } else { p.y };
         sc_kernel::sort_by_key(corners, |p| v(p));
@@ -125,32 +172,7 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
         let find = |g: &[i32], v: i32| g.partition_point(|&l| l <= v).clamp(1, g.len() - 1) - 1;
         find(&ys, pt.y) * nx + find(&xs, pt.x)
     };
-    // One pass over the polygons, reduced by a tree that depends on their count only.
-    let hist = sc_kernel::tree_reduce(
-        &e.polys,
-        1 << 12,
-        |ps| {
-            let mut hist = vec![0u64; nx * ny];
-            for p in ps.iter().filter(|p| p.alive) {
-                let g = &p.geom;
-                for m in &g.maxrects {
-                    hist[cell(m.rect.lo)] += 1;
-                }
-                // The shape rules of a polygon run where its anchor lies.
-                let c = (g.maxrects.len() + g.slices_h.len() + g.slices_v.len()) as u64
-                    + g.loops.iter().map(|l| l.len() as u64).sum::<u64>();
-                hist[cell(p.anchor)] += c;
-            }
-            hist
-        },
-        |mut a, b| {
-            for (x, y) in a.iter_mut().zip(b) {
-                *x += y;
-            }
-            a
-        },
-    )
-    .unwrap_or_else(|| vec![0u64; nx * ny]);
+    let hist = hist(&cell, nx * ny);
     // Prefix sums.
     let s1 = nx + 1;
     let mut pre = vec![0u64; s1 * (ny + 1)];
@@ -165,7 +187,7 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
         pre[y1 * s1 + x1] + pre[y0 * s1 + x0] - pre[y0 * s1 + x1] - pre[y1 * s1 + x0]
     };
     let total = cost(0, nx, 0, ny);
-    let leaf = (total / PARTS).max(MIN_LEAF);
+    let leaf = (total / parts).max(MIN_LEAF);
     let mut out = Vec::new();
     let mut stack = vec![(0usize, nx, 0usize, ny)];
     while let Some((x0, x1, y0, y1)) = stack.pop() {
@@ -202,5 +224,5 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
             stack.push((x0, x1, y0, k));
         }
     }
-    Ok(out)
+    out
 }
