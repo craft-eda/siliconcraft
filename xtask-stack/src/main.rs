@@ -28,6 +28,7 @@ mod oracle;
 mod place;
 mod place_eval;
 mod pulp;
+mod ispd08;
 mod ref_designs;
 mod ref_pnr;
 mod ref_synth;

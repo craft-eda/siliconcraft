@@ -28,9 +28,11 @@ const CI_PACKAGES: [(&str, &str); 2] = [
 
 /// The packages that only `nix develop .#bench` needs: the ISPD 2005 benchmarks, the contest
 /// scripts and Limbo.
-const BENCH_PACKAGES: [(&str, &str); 4] = [
+const BENCH_PACKAGES: [(&str, &str); 6] = [
     (".#ispd2005", "ispd2005"),
     (".#ispd2005-scripts", "ispd2005-scripts"),
+    (".#ispd2008", "ispd2008"),
+    (".#ispd2008-eval", "ispd2008-eval"),
     (".#limbo-src", "limbo-src"),
     (".#limbo-bookshelf-dump", "limbo-bookshelf-dump"),
 ];
@@ -130,6 +132,8 @@ mod tests {
                 "sky130-sram",
                 "ispd2005",
                 "ispd2005-scripts",
+                "ispd2008",
+                "ispd2008-eval",
                 "limbo-src",
                 "limbo-bookshelf-dump"
             ]

@@ -1,0 +1,91 @@
+# Reference results of NTHU-Route 2.0 on the ISPD 2008 global routing benchmarks, transcribed
+# from the results table of the authors' page. Total overflow (TOF) and wirelength (WL) are as
+# the contest evaluator eval2008.pl defines them; the table prints the wirelength in units of
+# 1e5. Only this router is pinned: the results of NCTU-GR 2.0 and FastRoute 4.0 are in papers
+# that were not available to read, so no value of them is entered.
+[source]
+citation = "NTHU-Route 2.0 results on the ISPD'08 benchmarks, as of 10/20/2008 (authors' page); the router is described in Y. J. Chang, Y. T. Lee, J. R. Gao, P. C. Wu, T. C. Wang, NTHU-Route 2.0: A Robust Global Router for Modern Designs, IEEE TCAD 29(12), 2010, doi 10.1109/TCAD.2010.2061590"
+url = "https://cs.nthu.edu.tw/~tcwang/nthuroute"
+retrieved = "2026-11-09"
+unit = "total overflow in contest units; WL in the contest unit (tiles, a via counts one tile) times 1e5 in the table"
+scale = 1e5
+
+[benchmark.adaptec1]
+tof = 0
+wl = 53.44
+source = "page table, row adaptec1, columns TOF and WL(e5)"
+
+[benchmark.adaptec2]
+tof = 0
+wl = 52.29
+source = "page table, row adaptec2, columns TOF and WL(e5)"
+
+[benchmark.adaptec3]
+tof = 0
+wl = 131.01
+source = "page table, row adaptec3, columns TOF and WL(e5)"
+
+[benchmark.adaptec4]
+tof = 0
+wl = 121.69
+source = "page table, row adaptec4, columns TOF and WL(e5)"
+
+[benchmark.adaptec5]
+tof = 0
+wl = 155.38
+source = "page table, row adaptec5, columns TOF and WL(e5)"
+
+[benchmark.bigblue1]
+tof = 0
+wl = 55.95
+source = "page table, row bigblue1, columns TOF and WL(e5)"
+
+[benchmark.bigblue2]
+tof = 0
+wl = 90.59
+source = "page table, row bigblue2, columns TOF and WL(e5)"
+
+[benchmark.bigblue3]
+tof = 0
+wl = 130.68
+source = "page table, row bigblue3, columns TOF and WL(e5)"
+
+[benchmark.bigblue4]
+tof = 160
+wl = 230.90
+source = "page table, row bigblue4, columns TOF and WL(e5)"
+
+[benchmark.newblue1]
+tof = 0
+wl = 46.53
+source = "page table, row newblue1, columns TOF and WL(e5)"
+
+[benchmark.newblue2]
+tof = 0
+wl = 75.70
+source = "page table, row newblue2, columns TOF and WL(e5)"
+
+[benchmark.newblue3]
+tof = 31454
+wl = 106.53
+source = "page table, row newblue3, columns TOF and WL(e5)"
+
+[benchmark.newblue4]
+tof = 138
+wl = 130.46
+source = "page table, row newblue4, columns TOF and WL(e5)"
+
+[benchmark.newblue5]
+tof = 0
+wl = 231.58
+source = "page table, row newblue5, columns TOF and WL(e5)"
+
+[benchmark.newblue6]
+tof = 0
+wl = 176.89
+source = "page table, row newblue6, columns TOF and WL(e5)"
+
+[benchmark.newblue7]
+tof = 54
+wl = 355.22
+source = "page table, row newblue7, columns TOF and WL(e5)"

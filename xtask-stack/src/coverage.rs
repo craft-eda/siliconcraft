@@ -84,6 +84,18 @@ pub const FORMATS: &[Format] = &[
         edition: "",
     },
     Format {
+        name: "ISPD 2008 global routing",
+        table: sc_io::ispd08::CONSTRUCTS,
+        inventory: sc_io::ispd08::INVENTORY,
+        page: "ispd08.md",
+        title: "ISPD 2008 global routing coverage",
+        source: "sc_io::ispd08::CONSTRUCTS",
+        versions: sc_io::ispd08::VERSIONS,
+        writes: sc_io::ispd08::WRITTEN,
+        reference: "ISPD 2008 Global Routing Contest page (Input/Output Format) and its evaluation script eval2008.pl.",
+        edition: "",
+    },
+    Format {
         name: "DEF",
         table: sc_io::def::CONSTRUCTS,
         inventory: sc_io::def::INVENTORY,

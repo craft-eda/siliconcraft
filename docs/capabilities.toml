@@ -270,6 +270,15 @@ note = "`io.read_bookshelf`, `io.write_bookshelf`"
 
 [[capability]]
 area = "Formats"
+name = "ISPD 2008 global routing reader and route writer"
+need = "Contest input and output for the global routing gate"
+reference = "eval2008.pl"
+status = "done"
+issues = [717]
+note = "`sc_io::ispd08`: the problem reader (grid, layers, capacities, adjustments, nets, pins) with the construct table, and the route output writer and reader, which round-trip. The contest script decides overflow and wirelength; no command in the registry reads it, `cargo xtask bench ispd2008` does"
+
+[[capability]]
+area = "Formats"
 name = "AIGER reader and writer"
 need = "Logic network exchange with external optimisers"
 reference = "Yosys/ABC internal"
@@ -849,6 +858,15 @@ reference = "none"
 status = "done"
 issues = [193, 184]
 note = "`cargo xtask bench ispd2005 --place` enforces legality by `legal2.pl`, a geometric mean of the HPWL ratios of at most 1.05 and each ratio at most 1.10 against DP19 Table 2, outside CI"
+
+[[capability]]
+area = "Routing, DRC, antenna, filler"
+name = "ISPD 2008 global routing gate (overflow and wirelength)"
+need = "Independent verdict on global routing"
+reference = "eval2008.pl, NTHU-Route 2.0"
+status = "in-progress"
+issues = [719, 722]
+note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts demand per tile and layer, the contest per edge, so the gate is not yet met"
 
 [[capability]]
 area = "Timing"

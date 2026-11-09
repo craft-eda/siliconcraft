@@ -65,6 +65,30 @@ pub enum Suite {
         #[arg(long, value_name = "BENCHMARK", num_args = 0.., conflicts_with_all = ["load", "only", "contest_check", "place", "place_determinism"])]
         place_sweep: Option<Vec<String>>,
     },
+    /// Route the ISPD 2008 global routing benchmarks with the engine of `route.global`, write
+    /// the routes in the contest format, run the contest evaluator `eval2008.pl` and compare
+    /// total overflow and wirelength with `bench/reference/ispd2008.toml`. The gate: total
+    /// overflow 0 on every design the reference routes without overflow, and on those the
+    /// wirelength within +5 % geometric mean and +10 % each. Needs `SC_ISPD2008` and
+    /// `SC_ISPD2008_EVAL` (run inside `nix develop .#bench`). Not part of CI.
+    Ispd2008 {
+        /// Only this benchmark; repeatable (all 16 when none is named).
+        #[arg(long = "only", value_name = "BENCHMARK")]
+        only: Vec<String>,
+        /// The most rip-up and reroute iterations (the `route.global.iterations` default when
+        /// not given).
+        #[arg(long, value_name = "N")]
+        iterations: Option<i64>,
+        /// Do not run the evaluator: read, route and write only.
+        #[arg(long)]
+        no_eval: bool,
+        /// Keep the route files in this folder.
+        #[arg(long, value_name = "DIR")]
+        keep: Option<std::path::PathBuf>,
+        /// Only read the benchmarks and print their size.
+        #[arg(long, conflicts_with_all = ["no_eval", "keep", "iterations"])]
+        read_only: bool,
+    },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
     /// `SC_OPENROAD` (run inside `nix develop .#ref`).
@@ -970,6 +994,24 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             contest_check,
             ..
         } => (load, only, contest_check),
+        Suite::Ispd2008 {
+            only,
+            iterations,
+            no_eval,
+            keep,
+            read_only,
+        } => {
+            return crate::ispd08::run(
+                root,
+                &crate::ispd08::Options {
+                    only: only.clone(),
+                    iterations: *iterations,
+                    no_eval: *no_eval,
+                    keep: keep.clone(),
+                    read_only: *read_only,
+                },
+            );
+        }
         Suite::RefTools => return crate::reference::run(),
         Suite::RefSynth {
             designs,

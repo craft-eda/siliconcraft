@@ -15,6 +15,8 @@ pub const BAD_TRACK_PATTERN: Code = Code::error("GRD0004");
 pub const TOO_MANY_TRACKS: Code = Code::error("GRD0005");
 /// The blocking shapes of a layer cover more track pieces than the cap.
 pub const TOO_MANY_PIECES: Code = Code::error("GRD0006");
+/// A layer given to `CapacityMap::from_layers` does not have one value per tile.
+pub const LAYER_SIZE: Code = Code::error("GRD0007");
 /// A layer named for the capacity is not a routing layer of the library.
 pub const NOT_A_ROUTING_LAYER: Code = Code::error("GRD0011");
 /// The lowest routing layer of the capacity is above the highest.
@@ -33,6 +35,11 @@ pub const NO_DEFAULT_TRACKS: Code = Code::error("GRD0017");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: LAYER_SIZE,
+        summary: "capacity layer of the wrong size",
+        explanation: "A layer handed to `CapacityMap::from_layers` has another number of values than the grid has tiles. Severity: error.",
+    },
     CodeInfo {
         code: NO_TILE_AREA,
         summary: "no area for the tile grid",

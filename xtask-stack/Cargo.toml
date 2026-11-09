@@ -31,9 +31,11 @@ sc-equiv-net = { path = "../crates/sc-equiv-net" }
 sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
 sc-equiv-search = { path = "../crates/sc-equiv-search" }
 sc-frontend = { path = "../crates/sc-frontend" }
+sc-grid = { path = "../crates/sc-grid" }
 sc-io = { path = "../crates/sc-io" }
 sc-kernel = { path = "../crates/sc-kernel" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
+sc-route = { path = "../crates/sc-route" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-steiner = { path = "../crates/sc-steiner" }
 sc-timing = { path = "../crates/sc-timing" }

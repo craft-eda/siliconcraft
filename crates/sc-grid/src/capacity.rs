@@ -464,6 +464,26 @@ impl CapacityMap {
         })
     }
 
+    /// A capacity map from free tracks that the caller counted itself, for example a benchmark
+    /// that gives its capacities per tile. `layers` are lowest first, each with one value per
+    /// tile of `grid`.
+    ///
+    /// # Errors
+    /// `GRD0007` when a layer does not have one value per tile.
+    pub fn from_layers(grid: TileGrid, layers: Vec<LayerMap>) -> Result<CapacityMap, Diagnostic> {
+        if let Some(l) = layers.iter().find(|l| l.tracks.len() != grid.len()) {
+            return Err(Diagnostic::new(
+                crate::codes::LAYER_SIZE,
+                format!(
+                    "a layer has {} values for a grid of {} tiles",
+                    l.tracks.len(),
+                    grid.len()
+                ),
+            ));
+        }
+        Ok(CapacityMap { grid, layers })
+    }
+
     /// The grid.
     #[must_use]
     pub fn grid(&self) -> &TileGrid {
