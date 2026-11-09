@@ -1,0 +1,4 @@
+subject = "feat(route): NTHU-Route 2.0 cost schedule and a stop on patience only for global routing"
+date = "2026-11-09"
+text = "route.global prices wire by the history-based cost of NTHU-Route 2.0 and stops after route.global.patience iterations without a better state or at route.global.iterations, so the iterations, overflow, wire, vias and guides change; the knobs present_start, present_growth, history_step and stall_fraction are gone."
+stages = ["routing"]

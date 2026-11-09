@@ -50,7 +50,7 @@
 //!
 //! **Stop.** No violation left; `iterations` done; `patience` iterations without a better state;
 //! or the least count fell by less than `stall_fraction` of itself over the last `patience`
-//! iterations ([`crate::negotiate::stalled`]). The state with the fewest violations is kept and
+//! iterations (`stalled`). The state with the fewest violations is kept and
 //! restored at the end.
 //!
 //! **Parallel.** Plans and routes per window of a colour, the check per region, the polygons of
@@ -91,8 +91,6 @@ use super::window::{
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire};
 use crate::access::Clock;
-use crate::cost::NegotiatedCost;
-use crate::negotiate::stalled;
 
 /// The most price of one step or via site, in cost units: sums stay far below `u64::MAX`.
 const PRICE_CAP: f64 = (1u64 << 26) as f64;
@@ -605,9 +603,29 @@ fn colour_windows(kit: &Kit<'_>, wins: &mut [RWin], g: i32) -> u32 {
     colours
 }
 
+/// Whether the count has stalled: `overflow` holds the count of each iteration, and the
+/// least of them fell by less than `fraction` of the least of them `window` iterations ago, so a
+/// rise after the best state does not count. False before `window` iterations. Exact on integers:
+/// the fraction counts in millionths.
+#[must_use]
+fn stalled(overflow: &[i128], window: u32, fraction: f64) -> bool {
+    let w = window as usize;
+    if w == 0 || overflow.len() <= w {
+        return false;
+    }
+    let least = |t: &[i128]| t.iter().copied().min().unwrap_or(0);
+    let (before, now) = (least(&overflow[..overflow.len() - w]), least(overflow));
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a knob of at most 1, rounded"
+    )]
+    let f = i128::from((fraction * 1e6).round_ties_even() as i64);
+    (before - now) * 1_000_000 < f * before
+}
+
 /// The price of group `g` in iteration `k`: `start * growth^(k - 1)` pitches, in cost units.
 fn scheduled(start: u32, growth: f64, k: u32) -> u64 {
-    let v = NegotiatedCost::present_at(f64::from(start) * 16.0, growth, k);
+    let v = f64::from(start) * 16.0 * libm::pow(growth, f64::from(k.saturating_sub(1)));
     v.clamp(0.0, PRICE_CAP).round_ties_even() as u64
 }
 
@@ -2726,5 +2744,67 @@ mod tests {
             let fail = |_: &mut Engine| false;
             assert!(try_edit(&mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, &fail).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod stalled_tests {
+    use super::stalled;
+
+    /// The first iteration at which the rule stops a trace.
+    fn stop_at(trace: &[i128], window: u32, fraction: f64) -> Option<usize> {
+        (1..=trace.len())
+            .find(|&n| stalled(&trace[..n], window, fraction))
+            .map(|n| n - 1)
+    }
+
+    #[test]
+    fn the_rule_compares_the_least_overflow_a_window_apart() {
+        // 100 to 97 over two iterations is exactly 3 %, which is not less than 3 %.
+        assert!(!stalled(&[100, 99, 97], 2, 0.03));
+        assert!(stalled(&[100, 99, 98], 2, 0.03));
+        // Before a whole window has passed, whatever the fall.
+        assert!(!stalled(&[100, 100], 2, 0.03));
+        assert!(!stalled(&[], 2, 0.03));
+    }
+
+    #[test]
+    fn the_start_of_the_window_is_the_least_up_to_it() {
+        // 50 is the least a window before the end; the rise to 90 does not make 49 a large fall.
+        assert!(stalled(&[100, 50, 90, 49], 1, 0.03));
+    }
+
+    #[test]
+    fn a_clean_state_is_no_stall_at_any_fraction() {
+        assert!(!stalled(&[100, 0], 1, 1.0));
+    }
+
+    #[test]
+    fn a_fraction_of_zero_never_stops() {
+        assert!(!stalled(&[100, 100, 100], 2, 0.0));
+    }
+
+    #[test]
+    fn a_rise_does_not_hide_a_stall() {
+        // The rise after the best state does not count: the least overflow is what falls.
+        assert_eq!(stop_at(&[100, 50, 49, 80, 90], 2, 0.03), Some(3));
+    }
+
+    #[test]
+    fn the_rule_stops_the_measured_traces_where_the_design_page_says() {
+        // In 1000 um of overflow: the flat trace of a large design with most of it blocked.
+        let flat = [
+            21859, 22999, 21590, 21364, 21269, 21232, 21216, 21200, 21211,
+        ];
+        assert_eq!(stop_at(&flat, 5, 0.03), Some(5));
+        assert_eq!(stop_at(&flat, 5, 0.01), Some(8));
+        // In um: a trace that falls slowly to the end, with every net in regions; it keeps its
+        // best state at 3 % and loses it at 5 %.
+        let slow = [
+            12744, 12047, 5275, 3162, 1999, 1432, 1114, 911, 841, 727, 756, 646, 599, 559, 548,
+            523, 513, 508, 489, 474, 482, 497, 465, 474, 455, 440, 520, 669, 779, 851, 903,
+        ];
+        assert_eq!(stop_at(&slow, 5, 0.03), Some(30));
+        assert_eq!(stop_at(&slow, 5, 0.05), Some(23));
     }
 }

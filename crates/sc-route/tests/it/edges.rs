@@ -111,7 +111,7 @@ fn overflow_sits_on_the_edges_a_net_crosses_and_nowhere_else() {
 fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile() {
     use sc_grid::capacity::{LayerInput, TrackLayer, TrackPattern};
     use sc_grid::{CapacityMap, TileGrid};
-    use sc_route::cost::{LogisticCost, NegotiatedCost};
+    use sc_route::cost::{LogisticCost, NthuCost};
     use sc_route::grid::{DemandMap, RouteGrid};
     use sc_route::maze::MazeUnits;
     use sc_route::pattern::DpCtx;
@@ -141,7 +141,7 @@ fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile()
         })
         .collect();
     let g = RouteGrid::new(&CapacityMap::build(&tiles, &inputs).unwrap()).unwrap();
-    let cost = NegotiatedCost::new(LogisticCost::new(0.0, 1.0, 20), 0.0);
+    let cost = NthuCost::new(&LogisticCost::new(0.0, 1.0, 20), 1);
     let demand = DemandMap::new(g.layers(), g.tiles().len());
     let history = vec![0_u32; g.layers() * g.tiles().len()];
     let c = DpCtx {

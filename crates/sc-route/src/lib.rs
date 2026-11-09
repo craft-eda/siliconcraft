@@ -32,7 +32,7 @@ pub mod search;
 pub mod topology;
 
 pub use codes::CODES;
-pub use cost::{CostModel, LogisticCost, NegotiatedCost};
+pub use cost::{CostModel, LogisticCost, NthuCost};
 pub use grid::{DemandMap, GIdx, Leg, RouteGrid};
 pub use knobs::{
     RouteDetailedKnobs, RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs,

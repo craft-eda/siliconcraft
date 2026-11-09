@@ -441,53 +441,45 @@ fn router_sched(g: &RouteGrid, sched: ScheduleParams, iterations: u32) -> Patter
     })
 }
 
-/// The router with `patience` and the stall fraction.
-fn router_stall(g: &RouteGrid, patience: u32, fraction: f64) -> PatternRouter {
-    let mut neg = negotiation();
-    neg.patience = patience;
-    neg.stall_fraction = fraction;
-    PatternRouter::new(RouterParts {
-        grid: g.clone(),
-        cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
-        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(11, 0.45)).unwrap()),
-        assign: Box::new(PatternDp),
-        pin_layer: -1,
-        z: true,
-        window: WINDOW,
-        negotiation: neg,
-    })
+#[test]
+fn only_patience_stops_a_run_that_is_not_clean_and_a_fall_in_progress_never_does() {
+    // The run ends on `patience` iterations in a row without a better state, however small the
+    // fall of the overflow was before them: the kept iteration is exactly `patience` before the
+    // last, and the least overflow is the kept one.
+    let mut stopped = 0;
+    for (seed, nets, patience) in [(3, 200, 2), (5, 200, 3), (7, 150, 2), (3, 200, 4)] {
+        let (g, view) = hotspot_case(seed, nets);
+        let mut r = router_with(&g, WINDOW, 60, patience);
+        let rep = r.route(&view, &Job::new(None)).unwrap();
+        let least = rep.iterations.iter().map(|s| s.overflow).min().unwrap();
+        assert_eq!(rep.kept().overflow, least, "{rep:?}");
+        if rep.stop == sc_route::Stop::Patience {
+            stopped += 1;
+            assert_eq!(rep.runs() - rep.best, patience, "{rep:?}");
+            let warning = rep.diagnostics();
+            assert!(
+                warning[0].message.contains("`route.global.patience`"),
+                "{}",
+                warning[0].message
+            );
+        } else {
+            assert!(
+                matches!(rep.stop, sc_route::Stop::Clean | sc_route::Stop::Bound),
+                "{rep:?}"
+            );
+        }
+    }
+    assert!(stopped > 0, "a case must end by patience");
 }
 
 #[test]
-fn a_stalled_overflow_stops_the_iterations_and_keeps_the_best_state() {
-    // Any fall below all of the overflow stalls at a fraction just below 1, so the run stops as
-    // soon as a window has passed, unless it is clean.
-    let (g, view) = hotspot_case(3, 200);
-    let free = {
-        let mut r = router_stall(&g, 2, 0.0);
-        r.route(&view, &Job::new(None)).unwrap()
-    };
-    assert!(free.runs() > 2, "{free:?}");
-    let mut r = router_stall(&g, 2, 0.999);
-    let rep = r.route(&view, &Job::new(None)).unwrap();
-    assert_eq!(rep.stop, sc_route::Stop::Stall, "{rep:?}");
-    assert_eq!(rep.runs(), 2, "{rep:?}");
-    let least = rep.iterations.iter().map(|s| s.overflow).min().unwrap();
-    assert_eq!(rep.kept().overflow, least, "{rep:?}");
-    let warning = rep.diagnostics();
-    assert!(
-        warning[0].message.contains("`route.global.stall_fraction`"),
-        "{}",
-        warning[0].message
-    );
-}
-
-#[test]
-fn the_note_names_the_stall_fraction() {
+fn the_note_names_the_schedule() {
     let note = negotiation().note();
     assert_eq!(note.code().as_str(), "RTE0011");
     assert!(
-        note.message.contains("stall fraction 0.03,"),
+        note.message.contains(
+            "at most 100 iterations, patience 15, the cost of NTHU-Route 2.0, box margin"
+        ),
         "{}",
         note.message
     );
@@ -730,15 +722,4 @@ fn a_net_at_exactly_full_capacity_is_not_ripped_up() {
         .map(|x| x.line)
         .collect();
     assert_eq!(rows, vec![2]);
-}
-
-#[test]
-fn the_present_factor_follows_its_schedule() {
-    // Start 0.5 and growth 1.5 per iteration, in 1/256: 128, 192, 288, 432.
-    let (g, view) = hotspot_case(5, 200);
-    let r = routed(&g, &view, WINDOW);
-    let rep = r.negotiation().unwrap();
-    assert!(rep.runs() >= 4, "{}", rep.runs());
-    let present: Vec<u64> = rep.iterations[..5].iter().map(|s| s.present).collect();
-    assert_eq!(present, vec![0, 128, 192, 288, 432]);
 }

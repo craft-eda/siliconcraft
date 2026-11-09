@@ -59,25 +59,25 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `route.global`: rip-up and reroute by maze under negotiated congestion.
     pub struct RouteGlobalKnobs in "route.global" {
-        /// The most rip-up and reroute iterations. Proposed: our own value, see the global
-        /// routing page.
-        iterations: i64 = 30, range(0, 1000), proposed, experimental, semantic;
+        /// The most rip-up and reroute iterations. NTHU-Route 2.0 gives no count (TCAD 2010,
+        /// p. 1934: "a pre-defined number of iterations"). Proposed: our own value, see the
+        /// global routing page.
+        iterations: i64 = 100, range(0, 1000), proposed, experimental, semantic;
         /// The iterations in a row without a better state (less overflow, then less wire and
-        /// vias) after which rip-up and reroute stops. Proposed: our own value.
-        patience: i64 = 5, range(1, 1000), proposed, experimental, semantic;
-        /// The fraction of the least overflow that must fall within `patience` iterations, or
-        /// rip-up and reroute stops and keeps the best state; 0 turns the rule off. Proposed:
-        /// our own value, see the global routing page.
-        stall_fraction: f64 = 0.03, range(0.0, 1.0), proposed, experimental, semantic;
+        /// vias) after which rip-up and reroute stops. A fall of the overflow in progress never
+        /// stops it. Proposed: our own value, see the global routing page.
+        patience: i64 = 15, range(1, 1000), proposed, experimental, semantic;
         /// The margin of the box of a maze route around the pins of its net, in GCells.
         /// Proposed: our own value.
         margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;
-        /// The growth of that margin per earlier maze route of the net, in GCells. Proposed:
-        /// our own value.
-        margin_growth: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// The growth of that margin per earlier maze route of the net, in GCells.
+        /// NTHU-Route 2.0 grows its box by 1 per iteration from 10 (TCAD 2010, p. 1935).
+        /// Proposed: our own value, see the global routing page.
+        margin_growth: i64 = 4, range(0, 1000), proposed, experimental, semantic;
         /// The largest margin, in GCells: the growth stops there, so a net that keeps its
-        /// overflow does not search ever larger boxes. Proposed: our own value.
-        margin_max: i64 = 10, range(0, 1000), proposed, experimental, semantic;
+        /// overflow does not search ever larger boxes. Proposed: our own value, see the global
+        /// routing page.
+        margin_max: i64 = 40, range(0, 1000), proposed, experimental, semantic;
         /// How many GCells a single search of a multi-pin net may go beyond the box of its start
         /// nodes and its aim, on top of the margin of the net. Proposed: our own value, see the
         /// global routing page.
@@ -91,17 +91,6 @@ sc_api::knobs! {
         bulk_side: i64 = 16, range(0, 65536), proposed, experimental, semantic;
         /// The most nets of a bulk batch. Proposed: our own value, see the global routing page.
         bulk_nets: i64 = 16, range(1, 65536), proposed, experimental, semantic;
-        /// The present congestion factor of the first iteration: one DBU of wire in a GCell
-        /// that one more track would overuse by `o` tracks costs `1 + present * o` times its
-        /// base and history cost (the present term of PathFinder). Proposed: our own value.
-        present_start: f64 = 0.5, range(0.0, 1000.0), proposed, experimental, semantic;
-        /// The factor the present congestion factor grows by per iteration. Proposed: our
-        /// own value.
-        present_growth: f64 = 1.5, range(1.0, 100.0), proposed, experimental, semantic;
-        /// The growth of the history cost of a GCell per track of its overflow after each
-        /// iteration, in units of the cost of wire in an empty GCell (the history term of
-        /// PathFinder). Proposed: our own value.
-        history_step: f64 = 1.0, range(0.0, 1000.0), proposed, experimental, semantic;
     }
 }
 

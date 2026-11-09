@@ -1,5 +1,5 @@
-//! The cost of wire and vias: the [`CostModel`] trait and its first implementation,
-//! [`LogisticCost`].
+//! The cost of wire and vias: the [`CostModel`] trait and its implementations,
+//! [`LogisticCost`] (the start) and [`NthuCost`] (rip-up and reroute).
 //!
 //! Costs are integers. A wire costs its length in DBU times a multiplier in 1/256
 //! ([`UNIT`]); a via level costs a fixed amount in the same unit. The multiplier of a `GCell`
@@ -107,6 +107,12 @@ impl LogisticCost {
         self
     }
 
+    /// The term per layer, in 1/[`UNIT`] per DBU of wire; empty for none.
+    #[must_use]
+    pub fn layer_extra(&self) -> &[u32] {
+        &self.layer_extra
+    }
+
     fn extra(&self, layer: usize) -> u32 {
         self.layer_extra.get(layer).copied().unwrap_or(0)
     }
@@ -153,89 +159,190 @@ impl CostModel for LogisticCost {
     }
 }
 
-/// The largest multiplier of [`NegotiatedCost`]: 2^16 times the cost of wire in an empty
-/// `GCell`. A higher product is held at it, and the search counts such steps.
+/// The largest multiplier of [`NthuCost`]: 2^16 times the cost of wire in an empty `GCell`. A
+/// higher product is held at it, and the search counts such steps.
 pub const NEGOTIATED_MAX_UNIT: u32 = 1 << 24;
 
-/// The largest history of a `GCell` on a layer, in 1/[`UNIT`] per DBU: 2^12 times the cost
-/// of wire in an empty `GCell`.
+/// The largest history of a `GCell` on a layer, in 1/[`UNIT`] per overflowed iteration: 2^12
+/// iterations of overflow.
 pub const MAX_HISTORY: u32 = 1 << 20;
 
-/// The negotiated congestion cost of rip-up and reroute, in the form of `PathFinder` (L.
-/// `McMurchie`, C. Ebeling, "`PathFinder`: A Negotiation-Based Performance-Driven Router for
-/// FPGAs", FPGA 1995, doi 10.1145/201310.201328): one DBU of wire costs `(b + h) p`, with
+/// The fixed point of the ratio table: the ratio `(d + 1) / c` in steps of 1/1024.
+const RATIO_STEPS: u64 = 1024;
+
+/// The ratio at which the table ends; above it the end value holds. At 16 the fifth power is
+/// 2^20, more than every iteration's cost reaches before [`NEGOTIATED_MAX_UNIT`] holds it.
+const RATIO_MAX: u64 = 16;
+
+/// The fraction bits of the fifth power in the ratio table, and 2 to their power.
+const POW_BITS: u32 = 32;
+const POW_SCALE: f64 = 4_294_967_296.0;
+
+/// The fraction bits of the per-history factor of an iteration, and 2 to their power.
+const FACTOR_BITS: u32 = 16;
+const FACTOR_SCALE: f64 = 65_536.0;
+
+/// The exponent `k1` of the penalty `((d + 1) / c)^k1`: NTHU-Route 2.0 sets it to 5 (Y.-J.
+/// Chang, Y.-T. Lee, J.-R. Gao, P.-C. Wu, T.-C. Wang, "NTHU-Route 2.0: A Robust Global Router
+/// for Modern Designs", IEEE TCAD 29(12), 2010, doi 10.1109/TCAD.2010.2061590, p. 1935, eq.
+/// (8)).
+const K1: i32 = 5;
+
+/// The cap `k2` on the amplifier `f` of the penalty: `f` is at most `k2 / (k2 - 1)`, about 3
+/// for 1.5 (TCAD 2010, p. 1938, after eq. (12)).
+const K2: f64 = 1.5;
+
+/// The weight `k3` of the adjustment `adj(i) = k3 b(i)` of `k2`: 3 (TCAD 2010, p. 1938, eq. (14)
+/// and the text after it).
+const K3: f64 = 3.0;
+
+/// The `beta` of the base cost `b(i) = 1 - exp(-beta exp(-gamma i))`: 5 (TCAD 2010, p. 1937, eq.
+/// (10) and the text after it).
+const BETA: f64 = 5.0;
+
+/// The `gamma` of the base cost: 0.1 (TCAD 2010, p. 1937, eq. (10)).
+const GAMMA: f64 = 0.1;
+
+/// The fifth power of the ratio `r = k / 1024`, for `k` from 0 to `RATIO_MAX * 1024 + 1`, with
+/// [`POW_BITS`] fraction bits. The same on every host: `libm`.
+fn ratio_table() -> &'static [u64] {
+    static TABLE: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..=RATIO_MAX * RATIO_STEPS + 1)
+            .map(|k| {
+                #[allow(clippy::cast_precision_loss, reason = "small table indices")]
+                let r = k as f64 / RATIO_STEPS as f64;
+                let v = libm::pow(r, f64::from(K1)) * POW_SCALE;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "finite, at most 2^52"
+                )]
+                let v = v.round_ties_even() as u64;
+                v
+            })
+            .collect()
+    })
+}
+
+/// The cost of NTHU-Route 2.0 (TCAD 2010, pp. 1935 to 1938), the history-based form of
+/// `PathFinder` (L. `McMurchie`, C. Ebeling, FPGA 1995, doi 10.1145/201310.201328): an edge and
+/// layer costs `b + h p + vc` per unit of wire in iteration `i` (from 1), with
 ///
-/// - `b` the base cost: the logistic multiplier of [`LogisticCost`], which already rises as
-///   a `GCell` runs out of free tracks (the resource cost of CUGR);
-/// - `h` the history of the `GCell` on the layer, which grows by its overflow after every
-///   iteration and never falls;
-/// - `p` the present cost: `1 + present * over`, where `over` is the overuse in tracks the
-///   `GCell` would have with one more track of wire, and `present` grows with the iteration.
+/// - `b(i) = 1 - exp(-5 exp(-0.1 i))`, the base cost (eq. (10)), which falls with the
+///   iteration so that late iterations take detours over overflow;
+/// - `h`, the history: 1 at the first iteration, plus 1 for every earlier iteration that ended
+///   with the edge and layer overflowed (eq. (7));
+/// - `p = ((d + 1) / c)^5 f(h, i)`, with `d` the demand and `c` the capacity in tracks (eqs.
+///   (8) and (11));
+/// - `f(h, i) = i (k2 + adj) / (i (k2 + adj) - (h - 1))`, `adj = k3 b(i)`, `k2 = 1.5`,
+///   `k3 = 3` (eqs. (13), (14)), which amplifies `p` as the history grows and is at most about
+///   3 without the adjustment;
+/// - `vc`, the via cost.
 ///
-/// All integer: `p` is exact in 1/256 track, the product is held at
-/// [`NEGOTIATED_MAX_UNIT`]. The constants (`present` at the first iteration, its growth and
-/// the history step) are our own knobs (`route.global.*`).
+/// Every cost is divided by `b(i)`, so the cost of wire in an empty `GCell` is 1 per DBU and
+/// the heuristic of the search, the distance, stays a lower bound at every iteration. The
+/// division keeps the order of paths: all costs but the via scale by the same factor, and the
+/// via, `v c b` in eq. (15), scales to the constant `v c`. Wire is the base cost per DBU; a
+/// term per layer (the resistance weight of the estimate) adds to it.
+///
+/// Integer and the same on every host: the table of the fifth power of the ratio is built with
+/// `libm`, and the factor per history count of the iteration as well; a call looks both up.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NegotiatedCost {
-    base: LogisticCost,
-    /// The present factor per track of overuse, in 1/[`UNIT`].
-    present: u64,
+pub struct NthuCost {
+    iteration: u32,
+    /// `h f(h, i) / b(i)` in 1/[`UNIT`] with [`FACTOR_BITS`] fraction bits, for the history
+    /// count `h - 1` from 0 to `iteration`.
+    factor: Vec<u64>,
+    via: u64,
+    /// What one DBU of wire costs more on each layer, in 1/[`UNIT`]; empty for none.
+    layer_extra: Vec<u32>,
 }
 
-impl NegotiatedCost {
-    /// The present factor per track of overuse, in 1/[`UNIT`].
+impl NthuCost {
+    /// The cost of iteration `iteration` (from 1) over `base`: its via cost and its term per
+    /// layer.
     #[must_use]
-    pub fn present(&self) -> u64 {
-        self.present
+    #[allow(clippy::many_single_char_names, reason = "the notation of the paper")]
+    pub fn new(base: &LogisticCost, iteration: u32) -> NthuCost {
+        let i = f64::from(iteration.max(1));
+        let b = 1.0 - libm::exp(-BETA * libm::exp(-GAMMA * i));
+        let ik = i * (K2 + K3 * b);
+        let factor = (0..=iteration.max(1))
+            .map(|past| {
+                let h = f64::from(past);
+                let f = ik / (ik - h);
+                let v = (h + 1.0) * f / b * f64::from(UNIT) * FACTOR_SCALE;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped to 2^60 first"
+                )]
+                let v = v.round_ties_even().clamp(0.0, 1.0e18) as u64;
+                v
+            })
+            .collect();
+        NthuCost {
+            iteration,
+            factor,
+            via: base.via(),
+            layer_extra: base.layer_extra().to_vec(),
+        }
     }
 
-    /// The cost over `base` with `present` per track of overuse (rounded to 1/[`UNIT`]).
+    /// The iteration of the cost.
     #[must_use]
-    pub fn new(base: LogisticCost, present: f64) -> NegotiatedCost {
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped to a small range first"
-        )]
-        let present = (present * f64::from(UNIT))
-            .round_ties_even()
-            .clamp(0.0, f64::from(NEGOTIATED_MAX_UNIT)) as u64;
-        NegotiatedCost { base, present }
+    pub fn iteration(&self) -> u32 {
+        self.iteration
     }
 
-    /// The present factor of iteration `k` (from 1): `start * growth^(k - 1)`, by `libm`, so
-    /// it has the same bits on every host.
-    #[must_use]
-    pub fn present_at(start: f64, growth: f64, k: u32) -> f64 {
-        start * libm::pow(growth, f64::from(k.saturating_sub(1)))
+    /// The fifth power of the ratio `num / den` with [`POW_BITS`] fraction bits, linear between
+    /// the steps of the table, held at the end of it.
+    fn ratio5(num: u64, den: u64) -> u64 {
+        let table = ratio_table();
+        let end = RATIO_MAX * RATIO_STEPS;
+        // The ratio in 1/2^20: the steps of the table are 2^10 apart.
+        let r = if den == 0 {
+            end << 10
+        } else {
+            u64::try_from(((u128::from(num) << 20) / u128::from(den)).min(u128::from(end << 10)))
+                .unwrap_or(end << 10)
+        };
+        let (k, frac) = ((r >> 10) as usize, r & 1023);
+        let (lo, hi) = (table[k], table[(k + 1).min(table.len() - 1)]);
+        lo + (((hi - lo) * frac) >> 10)
     }
 }
 
-impl CostModel for NegotiatedCost {
+impl CostModel for NthuCost {
     fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, history: u32) -> u32 {
+        // Demand in 1/256 track: DBU of wire over the length of the `GCell` along the tracks.
         let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
-        let b = u64::from(self.base.wire_unit(layer, tracks, along, demand, 0));
-        // The overuse with one more track of wire, in 1/256 track.
-        let over = (used + (1 << TRACK_FRAC) - i64::from(tracks))
-            .max(0)
-            .unsigned_abs();
-        let p = u64::from(UNIT).saturating_add(self.present.saturating_mul(over) >> TRACK_FRAC);
-        let h = u64::from(history.min(MAX_HISTORY));
-        let v = (b + h).saturating_mul(p) / u64::from(UNIT);
+        let num = (used + (1 << TRACK_FRAC)).unsigned_abs();
+        let r5 = Self::ratio5(num, u64::from(tracks));
+        // The history count: whole overflowed iterations, held at the table.
+        let past = (history.min(MAX_HISTORY) / UNIT) as usize;
+        let f = self.factor[past.min(self.factor.len() - 1)];
+        let term = (u128::from(f) * u128::from(r5)) >> (POW_BITS + FACTOR_BITS);
+        let v = u128::from(UNIT)
+            .saturating_add(u128::from(
+                self.layer_extra.get(layer).copied().unwrap_or(0),
+            ))
+            .saturating_add(term);
         #[allow(
             clippy::cast_possible_truncation,
             reason = "held below NEGOTIATED_MAX_UNIT"
         )]
-        let v = v.min(u64::from(NEGOTIATED_MAX_UNIT)) as u32;
+        let v = v.min(u128::from(NEGOTIATED_MAX_UNIT)) as u32;
         v
     }
 
     fn via(&self) -> u64 {
-        self.base.via()
+        self.via
     }
 
     fn max_step(&self, along: i64) -> u64 {
-        (u64::from(NEGOTIATED_MAX_UNIT) * along.max(0).unsigned_abs()).max(self.base.via())
+        (u64::from(NEGOTIATED_MAX_UNIT) * along.max(0).unsigned_abs()).max(self.via)
     }
 
     fn max_unit(&self) -> u32 {
@@ -245,7 +352,7 @@ impl CostModel for NegotiatedCost {
 
 #[cfg(test)]
 mod tests {
-    use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NegotiatedCost, UNIT};
+    use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NthuCost, UNIT};
 
     #[test]
     fn the_multiplier_falls_with_free_tracks() {
@@ -287,33 +394,113 @@ mod tests {
         // The largest step and multiplier hold it, so the ring of the queue is large enough.
         assert_eq!(c.max_unit(), 5 * UNIT + 100);
         assert_eq!(c.max_step(100), u64::from(5 * UNIT + 100) * 100);
-        // The negotiated cost keeps it in its base.
-        let n = NegotiatedCost::new(c, 0.0);
+        // The negotiated cost keeps the term of the layer and the via of its base.
+        let n = NthuCost::new(&c, 1);
         assert_eq!(n.wire_unit(0, 100 << 8, 100, 0, 0), UNIT + 100);
+        assert_eq!(n.wire_unit(1, 100 << 8, 100, 0, 0), UNIT);
+        assert_eq!(n.via(), 7 * u64::from(UNIT));
+    }
+
+    /// The cost of NTHU-Route 2.0 in floating point, written from the equations of the paper
+    /// (TCAD 2010, eqs. (7), (8), (10), (13), (14)) and divided by `b(i)`, in units of one
+    /// DBU of empty wire. `past` is `h - 1`, `d` and `c` are in wires.
+    #[allow(clippy::many_single_char_names, reason = "the notation of the paper")]
+    fn reference(i: f64, past: f64, d: f64, c: f64) -> f64 {
+        let b = 1.0 - (-5.0 * (-0.1 * i).exp()).exp();
+        let adj = 3.0 * b;
+        let f = i * (1.5 + adj) / (i * (1.5 + adj) - past);
+        let p = ((d + 1.0) / c).powi(5) * f;
+        1.0 + (past + 1.0) * p / b
+    }
+
+    /// The cost of one DBU of wire on a `GCell` of 100 DBU with `c` tracks, `d` wires and
+    /// `past` overflowed iterations.
+    fn nthu_at(i: u32, past: u32, d: u32, c: u32) -> f64 {
+        let n = NthuCost::new(&LogisticCost::new(0.0, 1.0, 5), i);
+        f64::from(n.wire_unit(0, c << 8, 100, d * 100, past * UNIT)) / f64::from(UNIT)
     }
 
     #[test]
-    fn the_negotiated_unit_is_base_plus_history_times_present() {
-        // No congestion term: base 1. Ten free tracks of a 100 DBU GCell.
-        let base = LogisticCost::new(0.0, 1.0, 5);
-        let c = NegotiatedCost::new(base, 0.5);
-        // Empty: one more track leaves 9 free, no overuse: (1 + 0) * 1.
-        assert_eq!(c.wire_unit(0, 10 << 8, 100, 0, 0), UNIT);
-        // History 1: (1 + 1) * 1.
-        assert_eq!(c.wire_unit(0, 10 << 8, 100, 0, UNIT), 2 * UNIT);
-        // Ten tracks used (1000 DBU): one more is 1 track over: p = 1 + 0.5.
-        assert_eq!(c.wire_unit(0, 10 << 8, 100, 1000, 0), UNIT + UNIT / 2);
-        // Twelve used: 3 over, history 1: (1 + 1) * 2.5 = 5.
-        assert_eq!(c.wire_unit(0, 10 << 8, 100, 1200, UNIT), 5 * UNIT);
-        // Far over: held at the cap.
+    fn the_nthu_cost_is_the_published_form() {
+        // (iteration, past overflowed iterations, wires, tracks): below, at and above capacity,
+        // early and late, none and many past overflows; none reach the cap.
+        for (i, past, d, c) in [
+            (1, 0, 9, 10),
+            (10, 4, 3, 4),
+            (20, 19, 1, 4),
+            (60, 30, 11, 10),
+            (5, 2, 0, 3),
+            (30, 12, 6, 5),
+            (2, 1, 2, 2),
+        ] {
+            let want = reference(f64::from(i), f64::from(past), f64::from(d), f64::from(c));
+            let got = nthu_at(i, past, d, c);
+            assert!(
+                (got - want).abs() <= 0.002 * want + 1.0 / 256.0,
+                "i {i} past {past} d {d} c {c}: {got} against {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_nthu_cost_never_falls_below_the_empty_wire_and_rises_with_demand_and_history() {
+        // A step never costs less than its distance, so the search heuristic is a lower bound.
+        let c = LogisticCost::new(0.0, 1.0, 5);
+        for i in [1, 2, 7, 30, 100] {
+            let n = NthuCost::new(&c, i);
+            for tracks in [0_u32, 1, 3, 25] {
+                let mut last = (0, 0);
+                for d in 0..40_u32 {
+                    let v = n.wire_unit(0, tracks << 8, 100, d * 100, 0);
+                    assert!(v >= UNIT, "i {i} c {tracks} d {d}");
+                    assert!(v >= last.0, "demand: i {i} c {tracks} d {d}");
+                    last.0 = v;
+                }
+                for past in 0..i.min(40) {
+                    let v = n.wire_unit(0, tracks << 8, 100, 300, past * UNIT);
+                    assert!(v >= last.1, "history: i {i} c {tracks} past {past}");
+                    last.1 = v;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_nthu_cost_is_held_at_its_cap_and_counts_a_full_edge_as_expensive() {
+        let c = LogisticCost::new(0.0, 1.0, 5);
+        let n = NthuCost::new(&c, 3);
+        // No capacity: the cap. A huge demand: the cap.
+        assert_eq!(n.wire_unit(0, 0, 100, 0, 0), NEGOTIATED_MAX_UNIT);
         assert_eq!(
-            c.wire_unit(0, 0, 100, u32::MAX, u32::MAX),
+            n.wire_unit(0, 1 << 8, 100, u32::MAX, u32::MAX),
             NEGOTIATED_MAX_UNIT
         );
-        assert_eq!(c.via(), 5 * u64::from(UNIT));
-        assert_eq!(c.max_unit(), NEGOTIATED_MAX_UNIT);
-        // The schedule: start times growth^(k - 1).
-        assert!((NegotiatedCost::present_at(0.5, 2.0, 1) - 0.5).abs() < 1e-12);
-        assert!((NegotiatedCost::present_at(0.5, 2.0, 3) - 2.0).abs() < 1e-12);
+        assert_eq!(n.max_unit(), NEGOTIATED_MAX_UNIT);
+        assert_eq!(n.iteration(), 3);
+        // An empty edge with room costs the empty wire; a full one, with one more wire over
+        // (ratio 5/4, fifth power 3.05, base 0.975 at the third iteration), costs 4.13 of them.
+
+        assert_eq!(n.wire_unit(0, 25 << 8, 100, 0, 0), UNIT);
+        let full = n.wire_unit(0, 4 << 8, 100, 400, 0);
+        assert!((4 * UNIT..5 * UNIT).contains(&full), "{full}");
+    }
+
+    #[test]
+    fn the_nthu_bounds_hold_the_largest_step() {
+        let n = NthuCost::new(&LogisticCost::new(0.0, 1.0, 5), 4);
+        assert_eq!(n.via(), 5 * u64::from(UNIT));
+        assert_eq!(n.max_step(100), u64::from(NEGOTIATED_MAX_UNIT) * 100);
+        assert_eq!(n.max_step(0), n.via());
+    }
+
+    #[test]
+    fn the_ratio_table_is_exact_at_one_and_held_at_its_end() {
+        assert_eq!(NthuCost::ratio5(7, 7), 1 << 32);
+        assert_eq!(NthuCost::ratio5(0, 7), 0);
+        assert_eq!(NthuCost::ratio5(1, 2), (1 << 32) / 32);
+        let end = NthuCost::ratio5(16, 1);
+        assert_eq!(end, 16_u64.pow(5) << 32);
+        assert_eq!(NthuCost::ratio5(1000, 1), end);
+        assert_eq!(NthuCost::ratio5(1, 0), end);
     }
 }

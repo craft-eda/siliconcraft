@@ -4,10 +4,11 @@
 //! **Start.** The routes of the estimate (both pattern passes).
 //!
 //! **Iteration** `k` = 1, 2, ...:
-//! 1. The history of every overflowed edge and layer grows by `route.global.history_step`
-//!    times its overflow in tracks (`PathFinder`'s history term: L. `McMurchie`, C. Ebeling,
-//!    FPGA 1995, doi 10.1145/201310.201328); it never falls.
-//! 2. The cost is [`NegotiatedCost`] with the present factor `start * growth^(k - 1)`.
+//! 1. From the second iteration on, the history of every edge and layer that ended the
+//!    iteration before with overflow grows by one (the history of NTHU-Route 2.0, which starts
+//!    at 1 in the first iteration; it never falls).
+//! 2. The cost is [`NthuCost`] of iteration `k`: base plus history times a present term that
+//!    rises with the demand over the capacity, as published (see the module of the cost).
 //! 3. Every net whose route crosses an overflowed edge and layer is ripped up and routed
 //!    again by maze ([`crate::maze`]) inside the box of its pins grown by
 //!    `route.global.margin + route.global.margin_growth * t` `GCell`s, at most
@@ -24,10 +25,11 @@
 //! in parallel over chunks.
 //!
 //! **Stop.** No overflow left; `route.global.patience` iterations in a row without a better
-//! state; the least overflow fell by less than `route.global.stall_fraction` of itself over the
-//! last `route.global.patience` iterations ([`stalled`]); or `route.global.iterations` done. The best state seen is restored: the least
-//! (total overflow, largest overflow of one edge and layer, demand plus the via weight times
-//! the vias), which is our own order.
+//! state (a fall of the total overflow, or at an equal total of the largest overflow, or of the
+//! demand plus vias); or `route.global.iterations` done. A fall in progress never stops the
+//! run: the rule counts iterations without a new least, not the size of the fall. The best state
+//! seen is restored: the least (total overflow, largest overflow of one edge and layer, demand
+//! plus the via weight times the vias), which is our own order.
 //!
 //! **Memory** (the bound the code keeps): the history, 4 bytes per `GCell` and layer; one
 //! more copy of the demand and of the maze routes for the best state; per net 1 byte of
@@ -47,7 +49,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map};
 
 use crate::codes::{MAZE_TOO_LARGE, OVERFLOW_LEFT, SCHEDULE};
-use crate::cost::{LogisticCost, MAX_HISTORY, NegotiatedCost, UNIT};
+use crate::cost::{LogisticCost, MAX_HISTORY, NthuCost, UNIT};
 use crate::grid::GIdx;
 use crate::knobs::{RouteGlobalKnobs, RouteMazeKnobs};
 use crate::maze::{GVia, MazeBox, MazeStats, MazeUnits, MazeWork, for_wire_demand, route_net};
@@ -67,8 +69,6 @@ pub struct Negotiation {
     pub iterations: u32,
     /// The iterations in a row without a better state after which the search stops.
     pub patience: u32,
-    /// The fraction of the least overflow that must fall within `patience` iterations.
-    pub stall_fraction: f64,
     /// The margin of a box around the pins of a net, in `GCell`s.
     pub margin: GIdx,
     /// The growth of the margin per earlier maze route of the net, in `GCell`s.
@@ -81,13 +81,6 @@ pub struct Negotiation {
     pub search_margin: GIdx,
     /// The maze schedule.
     pub schedule: ScheduleParams,
-    /// The present factor per track of overuse at the first iteration.
-    pub present_start: f64,
-    /// The factor the present factor grows by per iteration.
-    pub present_growth: f64,
-    /// The growth of the history per track of overflow, in units of the cost of wire in an
-    /// empty `GCell`.
-    pub history_step: f64,
     /// The weight of a via in the order of states, in DBU of wire.
     pub via_weight: u64,
 }
@@ -99,8 +92,6 @@ pub enum Stop {
     Clean,
     /// `patience` iterations in a row without a better state.
     Patience,
-    /// The least overflow fell by less than the stall fraction over `patience` iterations.
-    Stall,
     /// The iteration bound.
     Bound,
 }
@@ -132,9 +123,6 @@ pub struct IterStat {
     pub span: u64,
     /// The routes of bulk batches that were thrown away and searched again.
     pub retries: u64,
-    /// The present factor of the iteration per track of overuse, in 1/256 (0 for the
-    /// estimate).
-    pub present: u64,
 }
 
 /// What the rip-up and reroute did.
@@ -172,9 +160,6 @@ impl NegotiationReport {
             let why = match self.stop {
                 Stop::Clean => "no overflow left",
                 Stop::Patience => "no better state within `route.global.patience` iterations",
-                Stop::Stall => {
-                    "the overflow fell by less than `route.global.stall_fraction` within `route.global.patience` iterations"
-                }
                 Stop::Bound => "`route.global.iterations` reached",
             };
             out.push(Diagnostic::new(
@@ -217,7 +202,6 @@ impl Negotiation {
             base,
             iterations: u32_of(g.iterations),
             patience: u32_of(g.patience),
-            stall_fraction: g.stall_fraction,
             margin: gidx(g.margin),
             margin_growth: gidx(g.margin_growth),
             margin_max: gidx(g.margin_max),
@@ -228,9 +212,6 @@ impl Negotiation {
                 bulk_side: u32_of(g.bulk_side),
                 bulk_nets: u32_of(g.bulk_nets),
             },
-            present_start: g.present_start,
-            present_growth: g.present_growth,
-            history_step: g.history_step,
             via_weight,
         }
     }
@@ -241,13 +222,9 @@ impl Negotiation {
         Diagnostic::new(
             SCHEDULE,
             format!(
-                "rip-up and reroute: at most {} iterations, patience {}, stall fraction {}, present factor {} growing by {} per iteration, history step {}, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
+                "rip-up and reroute: at most {} iterations, patience {}, the cost of NTHU-Route 2.0, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
                 self.iterations,
                 self.patience,
-                self.stall_fraction,
-                self.present_start,
-                self.present_growth,
-                self.history_step,
                 self.margin,
                 self.margin_growth,
                 self.margin_max,
@@ -261,24 +238,10 @@ impl Negotiation {
     }
 }
 
-/// Whether the overflow has stalled: `overflow` holds the overflow of each iteration, and the
-/// least of them fell by less than `fraction` of the least of them `window` iterations ago, so a
-/// rise after the best state does not count. False before `window` iterations. Exact on integers:
-/// the fraction counts in millionths.
-#[must_use]
-pub fn stalled(overflow: &[i128], window: u32, fraction: f64) -> bool {
-    let w = window as usize;
-    if w == 0 || overflow.len() <= w {
-        return false;
-    }
-    let least = |t: &[i128]| t.iter().copied().min().unwrap_or(0);
-    let (before, now) = (least(&overflow[..overflow.len() - w]), least(overflow));
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "a knob of at most 1, rounded"
-    )]
-    let f = i128::from((fraction * 1e6).round_ties_even() as i64);
-    (before - now) * 1_000_000 < f * before
+/// The history of an edge and layer after one more iteration that ended with it overflowed: one
+/// more (eq. (7) of NTHU-Route 2.0), held at [`MAX_HISTORY`].
+fn grown(history: u32) -> u32 {
+    history.saturating_add(UNIT).min(MAX_HISTORY)
 }
 
 /// The maze routes of the nets that have one, in net order: offsets into the runs and vias.
@@ -443,9 +406,9 @@ impl MazeEnv<'_> {
 }
 
 impl PatternRouter {
-    /// The overflow and demand sums of the current demand; with `hist`, the history grown by
-    /// `step` (1/256 units of the cost of empty wire per track of overflow) as well.
-    fn scan(&self, hist: Option<(&[u32], u64)>) -> Result<(Scan, Option<Vec<u32>>), Diagnostic> {
+    /// The overflow and demand sums of the current demand; with `hist`, the history grown by one
+    /// ([`UNIT`]) on every overflowed edge and layer as well.
+    fn scan(&self, hist: Option<&[u32]>) -> Result<(Scan, Option<Vec<u32>>), Diagnostic> {
         let grid = &self.p.grid;
         let cap = grid.cap();
         let nt = grid.tiles().len();
@@ -454,7 +417,7 @@ impl PatternRouter {
         let parts = try_map(&ids, |_, &c| {
             let mut s = Scan::default();
             let range = c * SCAN_GRAIN..((c + 1) * SCAN_GRAIN).min(total);
-            let mut h = hist.map(|(h, _)| h[range.clone()].to_vec());
+            let mut h = hist.map(|h| h[range.clone()].to_vec());
             for i in range.clone() {
                 let (l, t) = (i / nt, i % nt);
                 #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
@@ -466,19 +429,9 @@ impl PatternRouter {
                     s.overflow += i128::from(o);
                     s.overflowed += 1;
                     s.max = s.max.max(o);
-                    if let (Some(h), Some((_, step))) = (h.as_mut(), hist) {
-                        // The overflow in 1/256 track, times the step in 1/256 units.
-                        let tracks = o / cap.along(l, tile).max(1);
-                        let add = (tracks.unsigned_abs() * step) >> 8;
+                    if let Some(h) = h.as_mut() {
                         let k = i - range.start;
-                        let v = u64::from(h[k]) + add;
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            reason = "held below MAX_HISTORY"
-                        )]
-                        {
-                            h[k] = v.min(u64::from(MAX_HISTORY)) as u32;
-                        }
+                        h[k] = grown(h[k]);
                     }
                 }
             }
@@ -807,27 +760,18 @@ impl PatternRouter {
         );
         let mut since = 0;
         let mut stop = Stop::Bound;
-        // The overflow of each iteration: 16 bytes per iteration.
-        let mut trace = vec![last.overflow];
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a knob of at most 1000, rounded"
-        )]
-        let hist_step = (neg.history_step * f64::from(UNIT))
-            .round_ties_even()
-            .max(0.0) as u64;
         for k in 1..=neg.iterations {
             if last.overflowed == 0 {
                 break;
             }
-            if let (_, Some(h)) = self.scan(Some((&hist, hist_step)))? {
+            // The history of the first iteration is 1 everywhere: the overflow of the estimate
+            // counts only from the second.
+            if k > 1
+                && let (_, Some(h)) = self.scan(Some(&hist))?
+            {
                 hist = h;
             }
-            let cost = NegotiatedCost::new(
-                neg.base.clone(),
-                NegotiatedCost::present_at(neg.present_start, neg.present_growth, k),
-            );
+            let cost = NthuCost::new(&neg.base, k);
             let units = MazeUnits::new(&self.p.grid, &cost);
             let (rip, skipped) = self.find_overflowed(&tries)?;
             let mut routed = Routed::default();
@@ -886,10 +830,8 @@ impl PatternRouter {
                 maze,
                 span,
                 retries,
-                present: cost.present(),
                 ..stat(k, &s, vias)
             });
-            trace.push(s.overflow);
             let now = score(&s, vias);
             if now < best.0 {
                 best = (now, k, self.cur.copy(), self.maze.clone());
@@ -900,10 +842,6 @@ impl PatternRouter {
                     stop = Stop::Patience;
                     break;
                 }
-            }
-            if stalled(&trace, neg.patience, neg.stall_fraction) {
-                stop = Stop::Stall;
-                break;
             }
         }
         if last.overflowed == 0 {
@@ -925,62 +863,13 @@ impl PatternRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::stalled;
-
-    /// The first iteration at which the rule stops a trace.
-    fn stop_at(trace: &[i128], window: u32, fraction: f64) -> Option<usize> {
-        (1..=trace.len())
-            .find(|&n| stalled(&trace[..n], window, fraction))
-            .map(|n| n - 1)
-    }
+    use super::{MAX_HISTORY, UNIT, grown};
 
     #[test]
-    fn the_rule_compares_the_least_overflow_a_window_apart() {
-        // 100 to 97 over two iterations is exactly 3 %, which is not less than 3 %.
-        assert!(!stalled(&[100, 99, 97], 2, 0.03));
-        assert!(stalled(&[100, 99, 98], 2, 0.03));
-        // Before a whole window has passed, whatever the fall.
-        assert!(!stalled(&[100, 100], 2, 0.03));
-        assert!(!stalled(&[], 2, 0.03));
-    }
-
-    #[test]
-    fn the_start_of_the_window_is_the_least_up_to_it() {
-        // 50 is the least a window before the end; the rise to 90 does not make 49 a large fall.
-        assert!(stalled(&[100, 50, 90, 49], 1, 0.03));
-    }
-
-    #[test]
-    fn a_clean_state_is_no_stall_at_any_fraction() {
-        assert!(!stalled(&[100, 0], 1, 1.0));
-    }
-
-    #[test]
-    fn a_fraction_of_zero_never_stops() {
-        assert!(!stalled(&[100, 100, 100], 2, 0.0));
-    }
-
-    #[test]
-    fn a_rise_does_not_hide_a_stall() {
-        // The rise after the best state does not count: the least overflow is what falls.
-        assert_eq!(stop_at(&[100, 50, 49, 80, 90], 2, 0.03), Some(3));
-    }
-
-    #[test]
-    fn the_rule_stops_the_measured_traces_where_the_design_page_says() {
-        // In 1000 um of overflow: the flat trace of a large design with most of it blocked.
-        let flat = [
-            21859, 22999, 21590, 21364, 21269, 21232, 21216, 21200, 21211,
-        ];
-        assert_eq!(stop_at(&flat, 5, 0.03), Some(5));
-        assert_eq!(stop_at(&flat, 5, 0.01), Some(8));
-        // In um: a trace that falls slowly to the end, with every net in regions; it keeps its
-        // best state at 3 % and loses it at 5 %.
-        let slow = [
-            12744, 12047, 5275, 3162, 1999, 1432, 1114, 911, 841, 727, 756, 646, 599, 559, 548,
-            523, 513, 508, 489, 474, 482, 497, 465, 474, 455, 440, 520, 669, 779, 851, 903,
-        ];
-        assert_eq!(stop_at(&slow, 5, 0.03), Some(30));
-        assert_eq!(stop_at(&slow, 5, 0.05), Some(23));
+    fn the_history_grows_by_one_per_overflowed_iteration_and_is_held() {
+        assert_eq!(grown(0), UNIT);
+        assert_eq!(grown(3 * UNIT), 4 * UNIT);
+        assert_eq!(grown(MAX_HISTORY), MAX_HISTORY);
+        assert_eq!(grown(u32::MAX), MAX_HISTORY);
     }
 }

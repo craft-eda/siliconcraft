@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use sc_route::cost::{LogisticCost, NegotiatedCost, UNIT};
+use sc_route::cost::{LogisticCost, NthuCost, UNIT};
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::maze::{GVia, MazeBox, MazeUnits, MazeWork, route_net, wire_lengths};
 use sc_route::pattern::{DpCtx, GridRun, LengthWork, NetLengths};
@@ -27,7 +27,7 @@ fn via(layer: u8, x: u16, y: u16) -> GVia {
 /// The context of a maze search on `g` with `cost`, `demand` and `history`.
 fn ctx<'a>(
     g: &'a RouteGrid,
-    cost: &'a NegotiatedCost,
+    cost: &'a NthuCost,
     demand: &'a DemandMap,
     history: &'a [u32],
 ) -> DpCtx<'a> {
@@ -41,14 +41,14 @@ fn ctx<'a>(
     }
 }
 
-/// No congestion term, a via worth 20 DBU, no present factor.
-fn flat() -> NegotiatedCost {
-    NegotiatedCost::new(LogisticCost::new(0.0, 1.0, 20), 0.0)
+/// No congestion term, a via worth 20 DBU, the first iteration.
+fn flat() -> NthuCost {
+    NthuCost::new(&LogisticCost::new(0.0, 1.0, 20), 1)
 }
 
 fn maze(
     g: &RouteGrid,
-    cost: &NegotiatedCost,
+    cost: &NthuCost,
     history: &[u32],
     pins: &[(u16, u16)],
     margin: u16,
@@ -112,16 +112,44 @@ fn a_two_pin_net_in_one_row_takes_the_lowest_horizontal_layer() {
 
 #[test]
 fn history_moves_the_route_to_an_upper_layer() {
-    // Three layers, horizontal, vertical, horizontal; a full history on layer 0 on both edges
-    // of the row (held by GCells (1, 0) and (2, 0)). Layer 0 costs far more per step through
-    // them; layer 2: a stack of 3 at each end (15 each) and 2 steps of 25: 80.
+    // Three layers, horizontal, vertical, horizontal. The two edges of the row on layer 0 (held
+    // by GCells (1, 0) and (2, 0)) hold wire up to 0.6 of their capacity (so the next wire makes
+    // the ratio 0.6), and at the thirtieth iteration have been overflowed 20 times. With the
+    // history layer 0 costs about 12 per step against 1.35 without it. Layer 2 costs a stack of
+    // 3 at each end (15 each) and 2 steps of 25: 80; layer 0 without the history 2 steps of 25
+    // at 1.35.
     let g = grid(3, 2, 3, &[]);
     let nt = g.tiles().len();
-    let mut h = vec![0; 3 * nt];
-    h[g.tiles().index(1, 0)] = 64 * UNIT;
-    h[g.tiles().index(2, 0)] = 64 * UNIT;
+    let cost = NthuCost::new(&LogisticCost::new(0.0, 1.0, 20), 30);
+    let demand = DemandMap::new(3, nt);
+    for x in [1, 2] {
+        let t = g.tiles().index(x, 0);
+        let tile = u32::try_from(t).unwrap();
+        let (c, along) = (g.cap().tracks(0, tile), g.cap().along(0, tile));
+        let used = (i64::from(c) * 6 / 10 - 256).max(0);
+        demand.add(0, t, used * along / 256);
+    }
     let pins = [(0, 0), (2, 0)];
-    let (runs, vias) = maze(&g, &flat(), &h, &pins, 1);
+    let route = |h: &[u32]| {
+        let c = ctx(&g, &cost, &demand, h);
+        let units = MazeUnits::new(&g, &cost);
+        let bx = MazeBox::around(&pins, 1, &g);
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        route_net(
+            &c,
+            &units,
+            (bx, u16::MAX),
+            &pins,
+            &mut MazeWork::default(),
+            &mut runs,
+            &mut vias,
+        );
+        (runs, vias)
+    };
+    let mut h = vec![0; 3 * nt];
+    h[g.tiles().index(1, 0)] = 20 * UNIT;
+    h[g.tiles().index(2, 0)] = 20 * UNIT;
+    let (runs, vias) = route(&h);
     assert_eq!(runs, vec![run(2, 0, 0, 2)]);
     // The pin stacks between routing layers are vias of the route.
     assert_eq!(
@@ -133,7 +161,7 @@ fn history_moves_the_route_to_an_upper_layer() {
     // Stacks of 3 levels at both pins: 2 of them vias of the route.
     assert_eq!(l.vias, 6);
     // Without the history the route stays on layer 0.
-    let (runs, _) = maze(&g, &flat(), &vec![0; 3 * nt], &pins, 1);
+    let (runs, _) = route(&vec![0; 3 * nt]);
     assert_eq!(runs, vec![run(0, 0, 0, 2)]);
 }
 
@@ -315,13 +343,13 @@ fn the_maze_finds_the_least_cost_of_dijkstra_on_random_costs() {
                 history[l * nt + t] = u32::try_from(rng.below(u64::from(4 * UNIT))).unwrap();
             }
         }
-        let cost = NegotiatedCost::new(
-            LogisticCost::new(4.0, 1.0, 10 + rng.below(80)).with_layer_extra(
+        let cost = NthuCost::new(
+            &LogisticCost::new(4.0, 1.0, 10 + rng.below(80)).with_layer_extra(
                 (0..g.layers())
                     .map(|_| u32::try_from(rng.below(u64::from(UNIT))).unwrap())
                     .collect(),
             ),
-            0.5 + f64::from(case % 4),
+            1 + u32::try_from(case % 4).unwrap() * 5,
         );
         let c = ctx(&g, &cost, &demand, &history);
         let u = MazeUnits::new(&g, &cost);
@@ -430,7 +458,7 @@ fn every_multi_pin_route_connects_its_pins_on_the_lowest_layer() {
                 history[l * nt + t] = u32::try_from(rng.below(u64::from(h))).unwrap();
             }
         }
-        let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 5 + rng.below(40)), 1.0);
+        let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 5 + rng.below(40)), 3);
         let c = ctx(&g, &cost, &demand, &history);
         let u = MazeUnits::new(&g, &cost);
         let k = 3 + usize::try_from(rng.below(6)).unwrap();
@@ -463,7 +491,7 @@ fn the_searches_of_a_long_net_cost_less_inside_their_areas() {
     // Nine pins along a row of 60 GCells, all GCells full: the costs are far above the
     // heuristic, so every search looks around as far as it may.
     let g = grid(60, 30, 2, &[]);
-    let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 20), 1.0);
+    let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 20), 3);
     let demand = DemandMap::new(g.layers(), g.tiles().len());
     let history = vec![0; g.layers() * g.tiles().len()];
     for l in 0..2 {
@@ -497,7 +525,7 @@ fn a_search_may_not_leave_its_area_even_at_a_higher_cost() {
     // Pins (2, 5) and (8, 5). Row 5 is full on the horizontal layer between them, so the free
     // way is row 4. At margin 0 the search area is row 5 alone and the route stays on it.
     let g = grid(12, 12, 2, &[]);
-    let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 20), 1.0);
+    let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 20), 3);
     let demand = DemandMap::new(g.layers(), g.tiles().len());
     let history = vec![0; g.layers() * g.tiles().len()];
     // The edges between columns 2 and 8, held by the GCells 3 to 8.
