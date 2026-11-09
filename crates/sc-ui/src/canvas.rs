@@ -208,6 +208,64 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
     Out { pointer: hover }
 }
 
+/// The largest and the smallest font of an instance label, in points.
+const LABEL_MAX: f32 = 9.0;
+const LABEL_MIN: f32 = 7.0;
+/// The width of a monospace character over its font size.
+const LABEL_ASPECT: f32 = 0.6;
+
+/// What to draw in an instance cell.
+#[derive(Debug, PartialEq)]
+struct LabelFit {
+    text: String,
+    size: f32,
+}
+
+/// The label of an instance in a cell of `cell_w` by `cell_h` points: the last segment of its
+/// path (brackets of a bus or an array stay), at 9 points, smaller down to 7 if it is too wide,
+/// then cut to `…` and the end of the name. `None` when not even that fits. The result is never
+/// wider than the cell.
+fn fit_label(path: &str, cell_w: f32, cell_h: f32) -> Option<LabelFit> {
+    if cell_h < LABEL_MAX {
+        return None;
+    }
+    let leaf = path
+        .rsplit('/')
+        .next()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(path);
+    let n = leaf.chars().count();
+    if n == 0 {
+        return None;
+    }
+    let width = |chars: usize, size: f32| chars as f32 * LABEL_ASPECT * size;
+    // A little room so that rounding never pushes a glyph over the edge.
+    let room = cell_w - 1.0;
+    if width(n, LABEL_MAX) <= room {
+        return Some(LabelFit {
+            text: leaf.to_owned(),
+            size: LABEL_MAX,
+        });
+    }
+    let size = room / (n as f32 * LABEL_ASPECT);
+    if size >= LABEL_MIN {
+        return Some(LabelFit {
+            text: leaf.to_owned(),
+            size,
+        });
+    }
+    // The end of the name tells the registers of a bank apart, so the start is what goes.
+    let keep = (room / (LABEL_ASPECT * LABEL_MIN)).floor() as usize;
+    if keep < 2 {
+        return None;
+    }
+    let tail: String = leaf.chars().skip(n - (keep - 1)).collect();
+    Some(LabelFit {
+        text: format!("…{tail}"),
+        size: LABEL_MIN,
+    })
+}
+
 #[allow(
     clippy::many_single_char_names,
     reason = "c is the connection, n a count"
@@ -230,16 +288,22 @@ fn labels(c: &mut Connected, painter: &egui::Painter, rect: Rect, plan: &Plan) {
                 continue;
             };
             let b = rect_of(rect, &c.cam, insts.1[i].rect);
-            if b.width() < text.len() as f32 * 5.5 || b.height() < 9.0 || !rect.intersects(b) {
+            if !rect.intersects(b) {
                 continue;
             }
-            painter.text(
-                b.center(),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::monospace(9.0),
-                Color32::WHITE,
-            );
+            let Some(fit) = fit_label(text, b.width(), b.height()) else {
+                continue;
+            };
+            // The text fits the cell by its size; the clip is a second guard.
+            painter
+                .with_clip_rect(b.intersect(painter.clip_rect()))
+                .text(
+                    b.center(),
+                    Align2::CENTER_CENTER,
+                    fit.text,
+                    FontId::monospace(fit.size),
+                    Color32::WHITE,
+                );
             n += 1;
             if n >= 300 {
                 return;
@@ -303,5 +367,66 @@ fn state_banner(painter: &egui::Painter, rect: Rect, c: &Connected, plan: &Plan)
         painter.rect_filled(r, 4.0, Color32::from_black_alpha(170));
         painter.galley(r.min + Vec2::new(6.0, 3.0), galley, color);
         y += r.height() + 4.0;
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_gives_its_last_segment_and_brackets_stay() {
+        let f = fit_label("core/fpu/held_status_q_reg[1]", 400.0, 12.0).unwrap();
+        assert_eq!(f.text, "held_status_q_reg[1]");
+        assert!((f.size - LABEL_MAX).abs() < 1e-6);
+        let f = fit_label("g4558", 100.0, 10.0).unwrap();
+        assert_eq!(f.text, "g4558");
+        // No path separator, or a trailing one: the whole name.
+        assert_eq!(fit_label("plain", 100.0, 10.0).unwrap().text, "plain");
+        assert_eq!(fit_label("a/b/", 100.0, 10.0).unwrap().text, "a/b/");
+    }
+
+    #[test]
+    fn a_leaf_that_is_too_wide_shrinks_down_to_the_minimum() {
+        // 20 characters need 108 points at 9 and 84 at 7.
+        let f = fit_label("x/held_status_q_reg1", 95.0, 12.0).unwrap();
+        assert_eq!(f.text, "held_status_q_reg1");
+        assert!(f.size < LABEL_MAX && f.size >= LABEL_MIN, "{}", f.size);
+        let w = f.text.chars().count() as f32 * LABEL_ASPECT * f.size;
+        assert!(w <= 95.0, "{w}");
+    }
+
+    #[test]
+    fn a_leaf_still_too_wide_keeps_the_end_after_an_ellipsis() {
+        let f = fit_label("x/held_status_q_reg[12]", 50.0, 12.0).unwrap();
+        assert!((f.size - LABEL_MIN).abs() < 1e-6);
+        assert!(
+            f.text.starts_with('…') && f.text.ends_with("reg[12]".split_at(3).1),
+            "{}",
+            f.text
+        );
+        assert!(f.text.ends_with("[12]"), "{}", f.text);
+        assert!(f.text.chars().count() < "held_status_q_reg[12]".chars().count());
+    }
+
+    #[test]
+    fn a_label_is_never_wider_than_its_cell_and_a_tiny_cell_has_none() {
+        for w in [8.0f32, 12.0, 20.0, 33.3, 47.0, 64.0, 90.0, 140.0, 300.0] {
+            for name in [
+                "a",
+                "ab",
+                "u_core/very_long_register_name_q_reg[31]",
+                "é/ünï€ode_nämé",
+            ] {
+                if let Some(f) = fit_label(name, w, 10.0) {
+                    let width = f.text.chars().count() as f32 * LABEL_ASPECT * f.size;
+                    assert!(width <= w, "{name} in {w}: {width} ({:?})", f);
+                    assert!(f.size >= LABEL_MIN - 1e-6 && f.size <= LABEL_MAX);
+                }
+            }
+        }
+        assert_eq!(fit_label("x/long_name", 8.0, 10.0), None);
+        // A cell shorter than the largest font draws no label.
+        assert_eq!(fit_label("x/g1", 100.0, 8.9), None);
     }
 }
