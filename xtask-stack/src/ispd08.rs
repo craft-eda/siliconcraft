@@ -197,7 +197,18 @@ fn capacity(p: &Problem<'_>) -> Result<(CapacityMap, usize)> {
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let mut layers = Vec::with_capacity(n);
     for l in 0..n {
-        let pitch = u64::from(p.minimum_width[l] + p.minimum_spacing[l]).max(1);
+        let pitch = p.minimum_width[l]
+            .checked_add(p.minimum_spacing[l])
+            .map(u64::from)
+            .with_context(|| {
+                format!(
+                    "layer {}: minimum width {} plus spacing {} does not fit 32 bits",
+                    l + 1,
+                    p.minimum_width[l],
+                    p.minimum_spacing[l]
+                )
+            })?
+            .max(1);
         let fixed = |cap: u32| -> u32 {
             u32::try_from((u64::from(cap) << TRACK_FRAC_BITS) / pitch).unwrap_or(u32::MAX)
         };
@@ -274,6 +285,14 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
     if p.pins.iter().any(|q| q.layer != 1) {
         bail!("a pin is not on layer 1; the router takes its pins on the lowest layer");
     }
+    if let Some(k) = (0..p.nets.len()).find(|&k| p.is_wide(k)) {
+        let wide = (0..p.nets.len()).filter(|&k| p.is_wide(k)).count();
+        bail!(
+            "IGR0006: {wide} nets are wider than the minimum width of a layer (the first is `{}` with width {}); the evaluator charges them their own width and the capacity model does not",
+            p.nets[k].name,
+            p.nets[k].minimum_width
+        );
+    }
     let (cap, wrong_way) = capacity(p)?;
     let grid = RouteGrid::new(cap).map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let ek = RouteEstimateKnobs::default();
@@ -324,23 +343,14 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
                 to: (b.0, b.1, l),
             });
         }
-        // Vias at one tile on adjacent layers become one segment.
-        let mut v: Vec<(u16, u16, u8)> = vias.iter().map(|g| (g.x, g.y, g.layer)).collect();
-        v.sort_unstable();
-        let mut i = 0;
-        while i < v.len() {
-            let (x, y, lo) = v[i];
-            let mut hi = lo;
-            while i + 1 < v.len() && v[i + 1].0 == x && v[i + 1].1 == y && v[i + 1].2 == hi + 1 {
-                hi += 1;
-                i += 1;
-            }
+        for (x, y, lo, hi) in
+            merge_vias(&vias.iter().map(|g| (g.x, g.y, g.layer)).collect::<Vec<_>>())
+        {
             let c = at(x, y);
             segments.push(Segment {
                 from: (c.0, c.1, u32::from(lo) + 1),
                 to: (c.0, c.1, u32::from(hi) + 2),
             });
-            i += 1;
         }
         out.push(RouteNet {
             name: net.name,
@@ -356,6 +366,27 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
     })
 }
 
+/// Vias `(x, y, lower layer)` as stacks `(x, y, lowest layer, highest lower layer)`: a via listed
+/// twice counts once, and vias at one tile on adjacent layers become one stack.
+fn merge_vias(vias: &[(u16, u16, u8)]) -> Vec<(u16, u16, u8, u8)> {
+    let mut v = vias.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let (x, y, lo) = v[i];
+        let mut hi = lo;
+        while i + 1 < v.len() && v[i + 1].0 == x && v[i + 1].1 == y && v[i + 1].2 == hi + 1 {
+            hi += 1;
+            i += 1;
+        }
+        out.push((x, y, lo, hi));
+        i += 1;
+    }
+    out
+}
+
 /// What the contest evaluator printed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
@@ -365,9 +396,13 @@ pub struct Verdict {
     pub mof: u64,
     /// Wirelength, vias included.
     pub wl: u64,
+    /// Pins the script reports as not attached to the route of their net (`net N pin (...)
+    /// not attached`). The script neither stops nor writes `ERROR` for them.
+    pub unattached: u64,
 }
 
-/// Parses the result line of `eval2008.pl`: `<in>, <out>  TotOF MaxOF WL`.
+/// Parses the output of `eval2008.pl`: the result line `<in>, <out>  TotOF MaxOF WL` and the
+/// lines `net N pin (x,y,l) not attached`.
 fn parse_verdict(text: &str) -> Result<Verdict> {
     let line = text
         .lines()
@@ -379,10 +414,15 @@ fn parse_verdict(text: &str) -> Result<Verdict> {
         bail!("cannot read the evaluator line `{line}`");
     }
     let n = |s: &str| -> Result<u64> { s.parse().with_context(|| format!("`{s}` in `{line}`")) };
+    let unattached = text
+        .lines()
+        .filter(|l| l.starts_with("net ") && l.trim_end().ends_with(" not attached"))
+        .count();
     Ok(Verdict {
         tof: n(t[t.len() - 3])?,
         mof: n(t[t.len() - 2])?,
         wl: n(t[t.len() - 1])?,
+        unattached: u64::try_from(unattached).unwrap_or(u64::MAX),
     })
 }
 
@@ -525,8 +565,24 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     report(&reference, &results)
 }
 
+/// A miss per design whose route leaves a pin unattached: the script prints a line for it and
+/// still scores the route, so it does not stop on it.
+fn unattached_misses(results: &[Result1]) -> Vec<String> {
+    results
+        .iter()
+        .filter_map(|r| {
+            r.verdict.filter(|v| v.unattached > 0).map(|v| {
+                format!(
+                    "{}: {} pins not attached to their net",
+                    r.name, v.unattached
+                )
+            })
+        })
+        .collect()
+}
+
 /// Prints the table and applies the gate: zero total overflow on every design the reference
-/// routes with zero, and the wirelength of those within +5 % geometric mean and +10 % each.
+/// routes with zero, no pin unattached, and the wirelength of those within +5 % geometric mean and +10 % each.
 fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
     let s = &reference.source;
     println!(
@@ -534,10 +590,10 @@ fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
         s.citation, s.url, s.retrieved, s.unit
     );
     println!(
-        "{:<10} {:>9} {:>7} {:>11} {:>11} {:>7} {:>8} {:>5}",
-        "design", "TOF", "MOF", "WL", "WL ref", "ratio", "wall s", "iter"
+        "{:<10} {:>9} {:>7} {:>11} {:>11} {:>7} {:>8} {:>5} {:>7}",
+        "design", "TOF", "MOF", "WL", "WL ref", "ratio", "wall s", "iter", "unatt"
     );
-    let mut misses = Vec::new();
+    let mut misses = unattached_misses(results);
     let mut ratios = Vec::new();
     for r in results {
         let row = reference.benchmark.get(&r.name);
@@ -547,7 +603,7 @@ fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
                 #[allow(clippy::cast_precision_loss, reason = "reporting")]
                 let ratio = v.wl as f64 / wl_ref.unwrap_or(f64::NAN);
                 println!(
-                    "{:<10} {:>9} {:>7} {:>11} {:>11.0} {:>7.3} {:>8.1} {:>5}  (ref TOF {}; {})",
+                    "{:<10} {:>9} {:>7} {:>11} {:>11.0} {:>7.3} {:>8.1} {:>5} {:>7}  (ref TOF {}; {})",
                     r.name,
                     v.tof,
                     v.mof,
@@ -556,6 +612,7 @@ fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
                     ratio,
                     r.wall,
                     r.iterations,
+                    v.unattached,
                     row.tof,
                     row.source
                 );
@@ -626,10 +683,70 @@ A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 
             Verdict {
                 tof: 1,
                 mof: 1,
-                wl: 2
+                wl: 2,
+                unattached: 0
             }
         );
         assert!(parse_verdict("garbage").is_err());
+    }
+
+    #[test]
+    fn unattached_pins_are_counted_and_fail_the_design() {
+        let text = "net n1 pin (5,5,1) not attached\nnet n2 pin (7,9,1) not attached\n\
+File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
+        let v = parse_verdict(text).unwrap();
+        assert_eq!((v.tof, v.wl, v.unattached), (0, 12, 2));
+        let r = |verdict| Result1 {
+            name: "adaptec1".into(),
+            verdict,
+            wall: 0.0,
+            iterations: 1,
+        };
+        assert_eq!(
+            unattached_misses(&[r(Some(v))]),
+            ["adaptec1: 2 pins not attached to their net"]
+        );
+        let clean = parse_verdict("File Names\n3d.txt, o.txt   0   0   12\n").unwrap();
+        assert!(unattached_misses(&[r(Some(clean)), r(None)]).is_empty());
+    }
+
+    #[test]
+    fn vias_listed_twice_count_once_and_stack() {
+        assert_eq!(
+            merge_vias(&[
+                (3, 4, 1),
+                (3, 4, 0),
+                (3, 4, 1),
+                (3, 4, 3),
+                (5, 4, 0),
+                (5, 4, 0)
+            ]),
+            [(3, 4, 0, 1), (3, 4, 3, 3), (5, 4, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn a_layer_width_and_spacing_that_overflow_are_refused() {
+        let text = SAMPLE.replace("minimum width 1 1", "minimum width 4294967295 1");
+        let text = text.replace("minimum spacing 0 0", "minimum spacing 1 0");
+        let (p, _) = sc_io::ispd08::read(&text, "p").unwrap();
+        let e = capacity(&p).err().unwrap();
+        assert_eq!(
+            e.to_string(),
+            "layer 1: minimum width 4294967295 plus spacing 1 does not fit 32 bits"
+        );
+    }
+
+    #[test]
+    fn a_net_wider_than_a_layer_is_refused() {
+        let text = SAMPLE.replace("A 0 2 1", "A 0 2 3");
+        let (p, notes) = sc_io::ispd08::read(&text, "p").unwrap();
+        assert_eq!(notes[0].code(), sc_io::ispd08::IGR0006);
+        let e = route(&p, Some(1)).err().unwrap();
+        assert_eq!(
+            e.to_string(),
+            "IGR0006: 1 nets are wider than the minimum width of a layer (the first is `A` with width 3); the evaluator charges them their own width and the capacity model does not"
+        );
     }
 
     #[test]
