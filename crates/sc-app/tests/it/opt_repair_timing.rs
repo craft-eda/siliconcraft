@@ -763,11 +763,11 @@ fn positions(c: &Ctx) -> std::collections::BTreeMap<String, (i32, i32)> {
     (0..d.insts.len())
         .map(InstId::new)
         .filter(|&i| d.insts.is_alive(i))
-        .filter_map(|i| {
-            Some((
+        .map(|i| {
+            (
                 d.name(*d.insts.name.get(i.raw())).to_owned(),
                 (*d.insts.x.get(i.raw()), *d.insts.y.get(i.raw())),
-            ))
+            )
         })
         .collect()
 }
