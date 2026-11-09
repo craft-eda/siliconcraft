@@ -492,8 +492,8 @@ name = "Boundary optimisation and ungrouping rules"
 need = "Hierarchy flattening and boundary optimisation; decide which hierarchy to ungroup by cost and uniquify selectively"
 reference = "Yosys flatten, hierarchy"
 status = "in-progress"
-issues = [104, 625]
-note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. The cost rule that decides which hierarchy to ungroup and the optimisation across boundaries are not done. Expected impact: medium. Own design."
+issues = [104, 625, 1114]
+note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. `synth.keep_boundary` (or `design.keep`) marks a module that synthesis does not cross: no constant, equality or unread fact passes its ports in either direction in `synth.lower` and `synth.remove_unread`, and `synth.check` reads the boundaries `synth.lower` applied. The cost rule that decides which hierarchy to ungroup and the optimisation across boundaries are not done. Expected impact: medium. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
