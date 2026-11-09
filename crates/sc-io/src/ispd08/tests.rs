@@ -328,7 +328,7 @@ fn end_of_file_diagnostics_point_at_the_end() {
         let d = read(text, "p").unwrap_err().remove(0);
         match &d.locations[0] {
             sc_api::diag::Location::Span { start, end, .. } => (*start, *end),
-            l => panic!("{l:?}"),
+            l @ sc_api::diag::Location::Object { .. } => panic!("{l:?}"),
         }
     };
     let cut = SAMPLE.replace("4\n1 0 1", "9\n1 0 1");
@@ -376,11 +376,12 @@ fn a_segment_count_that_differs_has_a_note() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].code(), IGR0103);
     assert_eq!(notes[0].message, "net `A` announces 3 segments and has 1");
-    assert!(
+    assert_eq!(
         read_route("A 0 1\n(5,5,1)-(15,5,1)\n!\n", "r")
             .unwrap()
             .1
-            .is_empty()
+            .len(),
+        0
     );
 }
 

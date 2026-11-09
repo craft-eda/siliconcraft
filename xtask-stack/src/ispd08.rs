@@ -707,7 +707,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
             ["adaptec1: 2 pins not attached to their net"]
         );
         let clean = parse_verdict("File Names\n3d.txt, o.txt   0   0   12\n").unwrap();
-        assert!(unattached_misses(&[r(Some(clean)), r(None)]).is_empty());
+        assert_eq!(unattached_misses(&[r(Some(clean)), r(None)]).len(), 0);
     }
 
     #[test]
