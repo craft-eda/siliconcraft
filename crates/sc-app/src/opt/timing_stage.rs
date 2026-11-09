@@ -5,7 +5,6 @@
 //! of a round are read in parallel, one unit per stage. The cost of a stage is its net (the
 //! sinks, their slack and the limits of the net) and the net of its fan-in stage.
 
-use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, LibCellId, NetId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
@@ -128,35 +127,26 @@ pub(super) enum Read {
 
 impl Reader<'_> {
     /// Reads the stage `rq` of `path` with the index `id`.
-    ///
-    /// # Errors
-    /// What the timer reports.
     #[allow(clippy::too_many_lines, reason = "one read of a stage in order")]
-    pub(super) fn stage(
-        &self,
-        id: u32,
-        path: &Path,
-        pv: &[VertexId],
-        rq: Req,
-    ) -> Result<Read, Diagnostic> {
+    pub(super) fn stage(&self, id: u32, path: &Path, pv: &[VertexId], rq: Req) -> Read {
         let d = self.design;
         let (Some((inst, out)), Some((_, inp))) = (
             self.leaf(pv[rq.output], PinDirection::Output),
             self.leaf(pv[rq.input], PinDirection::Input),
         ) else {
-            return Ok(Read::Shape);
+            return Read::Shape;
         };
         let Some(flat) = self.tr.vertex_net(pv[rq.output]) else {
-            return Ok(Read::Shape);
+            return Read::Shape;
         };
         if self.libs.master(out.cell).seq.is_some() {
-            return Ok(Read::Left(Class::Sequential));
+            return Read::Left(Class::Sequential);
         }
         if *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed {
-            return Ok(Read::Left(Class::Fixed));
+            return Read::Left(Class::Fixed);
         }
         if self.tr.net_kind(flat) != NetKind::Data {
-            return Ok(Read::Left(Class::Clock));
+            return Read::Left(Class::Clock);
         }
         // The nets on the input pins: a resize changes the load on each of them.
         let mut in_nets: Vec<NetId> = Vec::new();
@@ -174,7 +164,7 @@ impl Reader<'_> {
             in_nets.push(n);
             if let Some(f) = self.tr.flat_net(n) {
                 if matches!(self.tr.net_kind(f), NetKind::Clock | NetKind::Ideal) {
-                    return Ok(Read::Left(Class::Clock));
+                    return Read::Left(Class::Clock);
                 }
                 in_flats.push(f);
             }
@@ -184,16 +174,16 @@ impl Reader<'_> {
         in_flats.sort_unstable();
         in_flats.dedup();
         let Some(ns) = self.drc.net_stage(flat, self.at) else {
-            return Ok(Read::Shape);
+            return Read::Shape;
         };
         let Some(nl) = self.drc.net_limits(self.ix, flat) else {
-            return Ok(Read::Shape);
+            return Read::Shape;
         };
         let Some(crit) = ns.sink_vertex.iter().position(|&v| v == pv[rq.sink].0) else {
-            return Ok(Read::Shape);
+            return Read::Shape;
         };
         let Some(at) = out.at.or(ns.at) else {
-            return Ok(Read::Shape);
+            return Read::Shape;
         };
         // The generator sums the fanout loads of the sinks: the total of the net goes on the
         // path sink and the others carry none (a resize does not read them one by one).
@@ -212,7 +202,14 @@ impl Reader<'_> {
                     .map_or(f64::INFINITY, |s| s[0].min(s[1])),
             })
             .collect();
-        let (fanin, fan_generic) = self.fanin(pv, rq, inp.lib_pin)?;
+        let Some(net) = self
+            .tr
+            .vertex_pin(pv[rq.output])
+            .and_then(|p| *d.pins.net.get(p.raw()))
+        else {
+            return Read::Shape;
+        };
+        let (fanin, fan_generic) = self.fanin(pv, rq);
         let stage = Stage {
             id,
             class: Class::Data,
@@ -222,11 +219,7 @@ impl Reader<'_> {
             in_pin: inp.lib_pin,
             driver: pv[rq.output].0,
             at,
-            net: (*d
-                .pins
-                .net
-                .get(self.tr.vertex_pin(pv[rq.output]).map_or(0, |p| p.raw())))
-            .unwrap_or(NetId::new(0)),
+            net,
             in_nets,
             sinks,
             crit,
@@ -235,7 +228,7 @@ impl Reader<'_> {
             fanin,
             restrict: None,
         };
-        Ok(Read::Stage(Box::new((
+        Read::Stage(Box::new((
             stage,
             Extra {
                 flat,
@@ -243,46 +236,41 @@ impl Reader<'_> {
                 nl,
                 fan_generic,
             },
-        ))))
+        )))
     }
 
     /// The stage in front of the path pin: the driver of the net the input pin is on.
-    fn fanin(
-        &self,
-        pv: &[VertexId],
-        rq: Req,
-        _in_pin: u16,
-    ) -> Result<(Option<FanIn>, Option<GenericLimits>), Diagnostic> {
+    fn fanin(&self, pv: &[VertexId], rq: Req) -> (Option<FanIn>, Option<GenericLimits>) {
         if rq.input == 0 {
-            return Ok((None, None));
+            return (None, None);
         }
         let (vin, z) = (pv[rq.input], pv[rq.input - 1]);
         let Some((_, zp)) = self.leaf(z, PinDirection::Output) else {
-            return Ok((None, None));
+            return (None, None);
         };
         let Some(fan_flat) = self.tr.vertex_net(vin) else {
-            return Ok((None, None));
+            return (None, None);
         };
         if self.tr.vertex_net(z) != Some(fan_flat) {
-            return Ok((None, None));
+            return (None, None);
         }
         let (Some(fns), Some(fnl)) = (
             self.drc.net_stage(fan_flat, self.at),
             self.drc.net_limits(self.ix, fan_flat),
         ) else {
-            return Ok((None, None));
+            return (None, None);
         };
         let Some(pin) = fns.sink_vertex.iter().position(|&v| v == vin.0) else {
-            return Ok((None, None));
+            return (None, None);
         };
         let Some(at) = zp.at.or(fns.at) else {
-            return Ok((None, None));
+            return (None, None);
         };
         let lim = limits(
             self.drc.driver_limits(&fnl, zp.cell, zp.lib_pin),
             self.fallback,
         );
-        Ok((
+        (
             Some(FanIn {
                 cell: zp.cell,
                 out_pin: zp.lib_pin,
@@ -294,7 +282,7 @@ impl Reader<'_> {
                 sink_trans_ps: sink_trans(&fnl),
             }),
             Some(fnl.generic),
-        ))
+        )
     }
 }
 

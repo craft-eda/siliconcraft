@@ -383,7 +383,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIMING_NO_MOVE,
         summary: "timing repair found no move",
-        explanation: "In a round of `opt.repair_timing` no stage of the worst paths has a resize that gains by the stage estimate within the limits, or every one conflicts with a better one; the phase ends. The message gives the phase, the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
+        explanation: "In a round of `opt.repair_timing` no stage of the worst paths has a resize that gains by the stage estimate within the limits; the phase ends. The message gives the phase, the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
     },
     CodeInfo {
         code: TIMING_PATIENCE,
@@ -393,7 +393,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PLACEMENT_LOST,
         summary: "placement of the changed cells lost the timing gain",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the setup figures were worse than at the start of the command, so the command took back all its commits. The message gives the figures at the start, after the moves and after the placement. Severity: warning.",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the setup figures were worse than before it (the worst slack or the total negative slack), so the command took back all its commits. The message gives the figures before and after the placement. Severity: warning.",
     },
     CodeInfo {
         code: TIMING_UNDO,

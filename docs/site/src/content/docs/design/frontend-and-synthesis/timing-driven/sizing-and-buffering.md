@@ -115,7 +115,7 @@ A second run on its own output changes nothing when the first left no violation 
 
 **What it never touches.** Cells on a net of the clock network or an ideal or constant network, cells with such a net on an input pin, sequential cells, fixed cells and ports. They are counted (`left_out`).
 
-**After the moves.** With `legalize_changed` the resized cells go to the nearest free sites (`Scope::Only`), the design is timed again, and when the setup worst slack or total is worse than at the start of the command all commits are taken back (`OPT0051`).
+**After the moves.** With `legalize_changed` the resized cells go to the nearest free sites (`Scope::Only`), the design is timed again, and when the setup worst slack or total is worse than before the placement all commits are taken back (`OPT0051`).
 
 **Cost.** Per round: the endpoints of the window, their paths, their stages, the edit and one sync of it. The command has one timer, one estimator and one hierarchy index (`HierIndex`, patched by each commit and by an undo). Counters per round are the metrics `opt.repair_timing.endpoints|stages|candidates|moves`, the work of the timer (`opt.repair_timing.timer.*`) and of the index (`opt.repair_timing.hier.*`). The serial parts are the endpoint list (the violators), the stage dedupe (the stages of the round), `commit_round` and the edit (the moves), the timer sync (the edit); path walks and stage reads are parallel with work stealing. Peak memory beyond the timer is the paths of the round and one stage per thread. The result is the same at 1, 8 and 16 threads (`tests/it/opt_repair_timing.rs`).
 

@@ -17,9 +17,10 @@
 //!
 //! Serial parts: reading the endpoint list (follows the violators), the stage dedupe (follows
 //! the stages of the round), `commit_round` and the edit (follow the moves of the round), the
-//! timer sync (follows the edit). Nothing is design-sized after the command's one hierarchy index
-//! and one timer. Peak memory beyond those: the paths of the round and, per thread, the stage
-//! being read.
+//! timer sync (follows the edit). The command builds one hierarchy index and one timer. The index
+//! of the SDC limits (`DrcIndex`) is made once per round and costs the graph nets when the
+//! constraints set pin limits. Peak memory beyond those: the paths of the round and, per thread,
+//! the stage being read.
 //!
 //! Output is identical at any thread count: paths, stages and candidates are made into slots in
 //! input order and everything after is serial and keyed.
@@ -264,7 +265,7 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A round takes the endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin), worst first. In the worst-slack phase it works on those within `opt.repair_timing.window` ps of the worst slack, in the total phase on all of them. For each endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path, counting the change of the stage in front of it from the new input capacitance, and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate of each stage by gain per added area is kept, at most `opt.repair_timing.moves_per_path` per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and the hold figures (worst slack and total negative slack) are not worse. Otherwise the transaction is undone and the phase ends (`OPT0047`, `OPT0048`): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites, no other cell moves, the design is timed again, and if its setup worst slack or total negative slack is worse than at the start of the command, all commits are taken back (`OPT0051`). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites, no other cell moves, the design is timed again, and if its setup worst slack or total negative slack is worse than before this placement, all commits are taken back (`OPT0051`). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -305,7 +306,7 @@ params = {}
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
         .with_diagnostics(&[
-            "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0048", "OPT0049", "OPT0050",
+            "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0048", "OPT0049", "OPT0050",
             "OPT0051", "OPT0052", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
@@ -333,7 +334,7 @@ params = {}
 }
 
 /// The figures of the timer and the endpoints below the margin, worst first.
-fn read_figures(tr: &TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize, f64)>), Diagnostic> {
+fn read_figures(tr: TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize, f64)>), Diagnostic> {
     let below = tr.endpoints_below(El::Late, margin);
     let (wns, kept_tns) = tr.wns_tns_fixed(El::Late)?;
     let tns = if margin == 0.0 {
@@ -357,14 +358,14 @@ fn read_figures(tr: &TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize, f6
         }
         sum
     };
-    let (hold_wns, hold_tns) = tr.wns_tns_fixed(El::Early)?;
+    let (hw, ht) = tr.wns_tns_fixed(El::Early)?;
     Ok((
         Fp {
             wns,
             tns,
             violating: below.len() as u64,
-            hold_wns,
-            hold_tns,
+            hold_wns: hw,
+            hold_tns: ht,
         },
         below,
     ))
@@ -379,6 +380,16 @@ struct RoundIn<'a> {
     limit_share: f64,
     site_um2: f64,
     fallback: Option<f64>,
+}
+
+/// What changes from round to round.
+#[derive(Clone, Copy)]
+struct RoundState<'a> {
+    phase: Phase,
+    /// The endpoints below the margin, worst first.
+    below: &'a [(usize, f64)],
+    /// The directions of the sizes changed so far.
+    dirs: &'a Dirs,
 }
 
 /// A move chosen for a stage, with its claims.
@@ -436,11 +447,10 @@ fn propose(
     tr: TimingReady<'_>,
     snap: &Snapshot,
     at: &dyn sc_db::PlacementView,
-    phase: Phase,
-    below: &[(usize, f64)],
+    rd_in: &RoundState<'_>,
     inp: &RoundIn<'_>,
-    dirs: &Dirs,
 ) -> Result<Proposed, Diagnostic> {
+    let RoundState { phase, below, dirs } = *rd_in;
     let design = &snap.design;
     let Some(libs) = design.libs.as_deref() else {
         return Err(Diagnostic::new(
@@ -494,7 +504,7 @@ fn propose(
             return Ok((Some(Class::Data), None));
         };
         let id = u32::try_from(i).unwrap_or(u32::MAX);
-        match rd.stage(id, path, &pvs[pi], rq)? {
+        match rd.stage(id, path, &pvs[pi], rq) {
             Read::Left(c) => Ok((Some(c), None)),
             Read::Shape => Ok((None, None)),
             Read::Stage(b) => {
@@ -640,7 +650,7 @@ fn edit(
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
     hs.record(ctx, "opt.repair_timing", round, work);
-    let mut names = Names::scan(design, &[]);
+    let mut names = Names::none();
     let mut txn = ctx.db.begin();
     if let Err(e) = apply(&mut txn, libs, &mut names, &[], plans, InstOrigin::Repair) {
         drop(txn);
@@ -762,6 +772,8 @@ fn body(
     let mut phase = Phase::Wns;
     let mut stale = 0_u32;
     let mut start: Option<Fp> = None;
+    // The figures after the last kept round, the ones the placement is judged against.
+    let mut cur: Option<Fp> = None;
     let mut round = 0_u32;
     loop {
         round += 1;
@@ -774,13 +786,14 @@ fn body(
         let timing = ctx.env.live.phase("timing");
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
-        let (f0, below) = read_figures(&tr, inp.margin)?;
+        let (f0, below) = read_figures(tr, inp.margin)?;
         drop(timing);
         if round == 1 {
             for n in notes {
                 ctx.env.emit(n);
             }
             start = Some(f0);
+            cur = Some(f0);
             out.start = f0.out();
         }
         out.end = f0.out();
@@ -802,7 +815,12 @@ fn body(
             ));
             break;
         }
-        let prop = propose(ctx, tr, &snap, &committed, phase, &below, &inp, &dirs)?;
+        let round_state = RoundState {
+            phase,
+            below: &below,
+            dirs: &dirs,
+        };
+        let prop = propose(ctx, tr, &snap, &committed, &round_state, &inp)?;
         out.left_out.clock += prop.left.clock;
         out.left_out.sequential += prop.left.sequential;
         out.left_out.fixed += prop.left.fixed;
@@ -857,9 +875,9 @@ fn body(
         let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
         let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
         let tr1 = tm.timing_ready()?;
-        let (f1, _) = read_figures(&tr1, inp.margin)?;
+        let (f1, _) = read_figures(tr1, inp.margin)?;
         drop(sync);
-        timers.record(ctx, "opt.repair_timing.timer", round);
+        timers.record(ctx, "opt.repair_timing.sync", round);
         ro.after = f1.out();
         let setup_ok = better(phase, &f1, &f0);
         let hold = hold_ok(&f1, &f0);
@@ -876,6 +894,7 @@ fn body(
                 out.area_delta_um2 += area;
             }
             out.end = f1.out();
+            cur = Some(f1);
             out.rounds.push(ro);
             if gained(phase, &f1, &f0) {
                 stale = 0;
@@ -961,28 +980,36 @@ fn body(
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let (tm, _) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
-        let (f, _) = read_figures(&tr, inp.margin)?;
+        let (f, _) = read_figures(tr, inp.margin)?;
         out.after_placement = Some(f.out());
         out.end = f.out();
-        let worse = f.wns.unwrap_or(i64::MAX) < start.wns.unwrap_or(i64::MAX) || f.tns < start.tns;
+        let before = cur.unwrap_or(start);
+        let worse =
+            f.wns.unwrap_or(i64::MAX) < before.wns.unwrap_or(i64::MAX) || f.tns < before.tns;
         if worse {
             ctx.env.emit(Diagnostic::new(
                 PLACEMENT_LOST,
                 format!(
                     "after the placement of the changed cells the setup worst slack is {:?} ps \
-                     and the total {} ps, against {:?} ps and {} ps at the start: all commits \
+                     and the total {} ps, against {:?} ps and {} ps before it: all commits \
                      are taken back",
                     f.out().setup_wns_ps,
                     f.out().setup_tns_ps,
-                    start.out().setup_wns_ps,
-                    start.out().setup_tns_ps
+                    before.out().setup_wns_ps,
+                    before.out().setup_tns_ps
                 ),
             ));
             let n = *commits;
             for _ in 0..n {
-                undo_round(ctx, &mut hs, snap.epoch)?;
+                ctx.db.undo().map_err(|e| {
+                    Diagnostic::new(
+                        TIMING_UNDO,
+                        format!("a commit of the timing repair could not be taken back: {e}"),
+                    )
+                })?;
                 *commits -= 1;
             }
+            ctx.db.discard_redo();
             out.undone = true;
             out.end = start.out();
         }
@@ -1030,13 +1057,13 @@ fn count(ctx: &mut Ctx, round: u32, name: &str, v: u64) {
 mod tests {
     use super::*;
 
-    fn fp(wns: i64, tns: i64, hold_wns: i64, hold_tns: i64) -> Fp {
+    fn fp(wns: i64, tns: i64, hw: i64, ht: i64) -> Fp {
         Fp {
             wns: Some(wns),
             tns,
             violating: 1,
-            hold_wns: Some(hold_wns),
-            hold_tns,
+            hold_wns: Some(hw),
+            hold_tns: ht,
         }
     }
 

@@ -40,6 +40,16 @@ fn index_of(name: &str, prefix: &str) -> Option<u64> {
 }
 
 impl Names {
+    /// Names for an edit that adds no instance and no net (a resize): nothing is scanned.
+    #[must_use]
+    pub fn none() -> Names {
+        Names {
+            modules: Vec::new(),
+            next_inst: Vec::new(),
+            next_net: Vec::new(),
+        }
+    }
+
     /// Scans `d` for the names of the modules in `touched` (any order, duplicates allowed).
     #[must_use]
     pub fn scan(d: &Design, touched: &[ModuleId]) -> Names {
