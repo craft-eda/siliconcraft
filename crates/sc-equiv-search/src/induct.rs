@@ -3676,8 +3676,40 @@ mod tests {
     fn the_covering_clauses_are_deterministic() {
         for triple in [false, true] {
             let d = covered(triple);
-            assert_eq!(run_covered(&d, &params()), run_covered(&d, &params()));
+            assert_eq!(
+                untimed(run_covered(&d, &params())),
+                untimed(run_covered(&d, &params()))
+            );
         }
+    }
+
+    /// `staged` with the wall-time measurements of its round logs zeroed: `ms` and `sweep_ms`
+    /// are measurements, not part of the result, and differ between runs on a loaded box.
+    fn untimed(mut staged: Staged) -> Staged {
+        let zero = |i: &mut Induction| {
+            for l in &mut i.log {
+                l.ms = 0;
+                l.sweep_ms = 0;
+            }
+        };
+        staged.paired.iter_mut().for_each(zero);
+        zero(&mut staged.last);
+        staged.batches.iter_mut().for_each(zero);
+        staged
+    }
+
+    #[test]
+    fn untimed_drops_only_the_wall_times() {
+        let d = covered(false);
+        let a = run_covered(&d, &params());
+        let mut b = a.clone();
+        b.last.log[0].ms += 7;
+        b.last.log[0].sweep_ms += 3;
+        b.batches[0].log[0].ms += 5;
+        assert_ne!(a, b);
+        assert_eq!(untimed(a.clone()), untimed(b.clone()));
+        b.last.log[0].calls += 1;
+        assert_ne!(untimed(a), untimed(b));
     }
 
     #[test]
