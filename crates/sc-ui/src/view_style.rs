@@ -2,11 +2,49 @@
 use egui::{Color32, Context};
 use palette::{Oklch, Srgb, convert::FromColorUnclamped};
 use sc_render::{FillPattern, GeometryStyle, RenderStyle};
-use sc_view::response::{RoutingDirection, TechnologyLayer, TechnologyLayerKind};
 use std::{
     hash::{Hash, Hasher},
     sync::Arc,
 };
+
+/// One layer of a technology catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyLayer {
+    pub id: u32,
+    pub name: String,
+    pub kind: TechnologyLayerKind,
+    pub direction: Option<RoutingDirection>,
+    /// Position in the complete technology catalog, independent of visibility.
+    pub stack_order: u32,
+    /// A lower routing layer established by consistent via definitions.
+    pub lower_routing_layer: Option<u32>,
+    pub content: LayerContent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TechnologyLayerKind {
+    Routing,
+    Cut,
+    Masterslice,
+    Overlap,
+    Implant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutingDirection {
+    Horizontal,
+    Vertical,
+    Diag45,
+    Diag135,
+}
+
+/// Source availability, not visibility or a promise of placed instances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerContent {
+    Unknown,
+    SourceGeometry,
+    NoSourceGeometry,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum LayerScheme {
@@ -459,7 +497,6 @@ fn classic_color(index: usize, dark: bool) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_view::response::LayerContent;
     fn catalog(count: u32) -> Vec<TechnologyLayer> {
         (0..count)
             .map(|id| TechnologyLayer {

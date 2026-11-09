@@ -9,25 +9,22 @@ rust-version = "1.95"
 [lints]
 workspace = true
 
-[features]
-review-metrics = ["sc-view/review-metrics"]
 
 [dependencies]
 egui.workspace = true
 eframe.workspace = true
-lru = "=0.18.5"
 palette = { version = "=0.7.7", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
-sc-api = { path = "../sc-api", features = ["command_line"] }
 sc-craft-adapter = { path = "../sc-craft-adapter" }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+egui-wgpu = { version = "0.37", default-features = false }
 sc-render = { path = "../sc-render" }
-sc-view = { path = "../sc-view" }
-sc-core = { path = "../sc-core" }
+sc-tiles = { path = "../sc-tiles", default-features = false, features = ["client"] }
 tempfile = "3.27.0"
-rustix = { version = "=1.1.5", features = ["fs", "process"] }
 
 [dev-dependencies]
+sc-server = { path = "../sc-server", features = ["testing"] }
 ron = "=0.12.3"
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 craft-ui.workspace = true

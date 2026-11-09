@@ -1,4 +1,23 @@
-use crate::Rect;
+/// A rectangle in world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    #[must_use]
+    pub fn right(self) -> f64 {
+        self.x + self.width
+    }
+
+    #[must_use]
+    pub fn top(self) -> f64 {
+        self.y + self.height
+    }
+}
 
 /// Affine world-to-screen transform with uniform scale.
 #[derive(Clone, Copy, Debug)]
@@ -21,17 +40,6 @@ impl Default for Viewport {
 }
 
 impl Viewport {
-    /// Fit physical scene geometry, including a line envelope with one zero extent.
-    /// Empty scenes, point-only envelopes and invalid inputs leave the transform unchanged.
-    #[cfg(unix)]
-    pub fn fit_scene(&mut self, scene: &crate::Scene, screen: egui::Rect) {
-        if let Some(bounds) = scene.bounds()
-            && self.fit_bounds(bounds, screen, true)
-        {
-            self.use_physical_coordinates();
-        }
-    }
-
     /// Physical world coordinates in source DBU, with positive Y up.
     #[must_use]
     pub fn physical() -> Self {

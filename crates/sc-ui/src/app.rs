@@ -6,6 +6,7 @@ use sc_craft_adapter::{
     theme::{self, Brightness},
     window,
 };
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 struct IconButtonGeometry {
@@ -179,13 +180,40 @@ fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, tokens: &theme::Tokens) {
                 );
                 ui.add_space(6.0);
                 let hint = match tool {
-                    Tool::Select => "Click to select an object · Drag to select a region",
+                    Tool::Select => "Click to select an object · Drag to pan the layout",
                     Tool::Pan => "Drag to pan the layout",
                     Tool::Zoom => "Click to zoom in",
                 };
                 ui.label(egui::RichText::new(hint).size(12.5).color(tokens.text));
             });
         });
+}
+
+/// What the status bar says about the connection.
+fn connection_text(model: &Model) -> String {
+    use crate::session::Link;
+    if let Some(o) = &model.opening {
+        return format!("Opening {}...", o.label);
+    }
+    let Some(c) = &model.conn else {
+        return "Not connected".into();
+    };
+    let shared = c.session.shared();
+    match shared.link {
+        Link::Down(_) => "Disconnected, reconnecting".into(),
+        Link::Up => {
+            let st = shared.status.unwrap_or_default();
+            let mut text = format!("{} · view {}", st.mode, st.epoch);
+            if st.activity != "idle" && !st.activity.is_empty() {
+                text.push_str(" · ");
+                text.push_str(&st.activity);
+            }
+            if st.building {
+                text.push_str(" · building");
+            }
+            text
+        }
+    }
 }
 
 fn centered_icon_rect(button: egui::Rect, side: f32) -> egui::Rect {
@@ -214,28 +242,6 @@ fn menu_trigger(ui: &mut egui::Ui, label: &str, width: f32, t: &theme::Tokens) -
     response
 }
 
-fn status_details(ui: &mut egui::Ui, local: &crate::Session) {
-    ui.label(&local.status);
-    ui.label(if local.is_live() {
-        "Mode: live session"
-    } else {
-        "Mode: checkpoint (read-only)"
-    });
-    if let crate::LocalMode::Live { command_run } = local.local_mode() {
-        ui.label("Work directory (local configuration)");
-        ui.add(
-            egui::Label::new(command_run.to_string_lossy())
-                .selectable(true)
-                .wrap(),
-        );
-    }
-    ui.label(format!(
-        "Selected lease_per_client={}; refresh_ms={}",
-        local.local_limits().lease_per_client,
-        local.local_limits().refresh_ms
-    ));
-}
-
 pub struct Workstation {
     workspace: Workspace,
     brightness: Brightness,
@@ -248,19 +254,19 @@ pub struct Workstation {
     titlebar_movable: Option<bool>,
     titlebar_icon: TitlebarIcon,
     toolbar: toolbar::State,
-    local: Option<crate::session::Session>,
-    opening: Option<crate::session::Session>,
-    workers: crate::SessionWorkers,
-    wake: Option<sc_view::client::WakeNotifier>,
-    executable: Option<std::path::PathBuf>,
-    open_path: String,
-    open_live: bool,
-    open_work: String,
-    open_dialog: bool,
-    open_error: Option<String>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Workstation {
+    /// Opens a design at start, as the command line asked.
+    pub fn open(&mut self, spec: crate::model::OpenSpec) {
+        self.model.open(spec, Arc::clone(&self.repaint));
+    }
+
+    fn open_dialog(&mut self) {
+        self.model.dialog = true;
+    }
+
     #[must_use]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let saved = cc
@@ -269,159 +275,17 @@ impl Workstation {
         Self::initialize(cc, saved.as_deref())
     }
 
-    #[must_use]
-    pub fn new_for_review(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut app = Self::initialize(cc, None);
-        app.open_sample();
-        app
-    }
-
-    /// Review saved preferences without persisting any changes.
-    #[must_use]
-    pub fn new_for_review_with_settings(cc: &eframe::CreationContext<'_>, saved: &str) -> Self {
-        let mut app = Self::initialize(cc, Some(saved));
-        app.open_sample();
-        app
-    }
-
-    /// Start with explicit local paths. Process and file work runs on the session worker.
-    #[must_use]
-    pub fn with_startup(
-        cc: &eframe::CreationContext<'_>,
-        startup: crate::Startup,
-        workers: crate::SessionWorkers,
-    ) -> Self {
-        let mut app = Self::new(cc);
-        app.workers = workers;
-        app.executable = startup.executable;
-        if let Some(path) = startup.checkpoint {
-            let mut options = crate::LocalOpenOptions::checkpoint(path, app.executable.clone());
-            if let Some(command_run) = startup.command_run {
-                options.mode = crate::LocalMode::Live { command_run };
-            }
-            app.open_local(options);
-        }
-        app
-    }
-    fn open_sample(&mut self) {
-        self.opening = None;
-        self.local = None;
-        self.open_error = None;
-        self.model = Model::sample();
-    }
-    /// Open another checkpoint while retaining the last coherent scene until promotion.
-    pub fn open_checkpoint(&mut self, path: std::path::PathBuf) {
-        self.open_local(crate::LocalOpenOptions::checkpoint(
-            path,
-            self.executable.clone(),
-        ));
-    }
-    /// Retain the displayed session until a configured replacement is complete and valid.
-    pub fn open_local(&mut self, options: crate::LocalOpenOptions) {
-        self.open_error = None;
-        self.opening = None;
-        match crate::session::Session::open_configured_with_wake(
-            options,
-            Some(&self.workers),
-            self.wake.clone(),
-        ) {
-            Ok(session) => self.opening = Some(session),
-            Err(error) => self.open_error = Some(error),
-        }
-    }
-    /// Fresh local review, without loading or writing saved preferences.
-    #[must_use]
-    pub fn new_local_for_review(
-        cc: &eframe::CreationContext<'_>,
-        checkpoint: std::path::PathBuf,
-        executable: Option<std::path::PathBuf>,
-        workers: crate::SessionWorkers,
-    ) -> Self {
-        Self::new_configured_for_review(
-            cc,
-            crate::LocalOpenOptions::checkpoint(checkpoint, executable),
-            workers,
-        )
-    }
-    /// Fresh configured local review without saved preferences.
-    #[must_use]
-    pub fn new_configured_for_review(
-        cc: &eframe::CreationContext<'_>,
-        options: crate::LocalOpenOptions,
-        workers: crate::SessionWorkers,
-    ) -> Self {
-        Self::new_configured_for_review_with_settings(cc, options, workers, None)
-    }
-    /// Review a local source with explicitly supplied settings, without writing them.
-    #[must_use]
-    pub fn new_configured_for_review_with_settings(
-        cc: &eframe::CreationContext<'_>,
-        options: crate::LocalOpenOptions,
-        workers: crate::SessionWorkers,
-        saved: Option<&str>,
-    ) -> Self {
-        let mut app = Self::initialize(cc, saved);
-        app.workers = workers;
-        app.executable.clone_from(&options.executable);
-        app.open_local(options);
-        app
-    }
-    /// Inspect the actual connected session for maintained native acceptance.
-    pub fn local_for_review(&mut self) -> Option<&mut crate::Session> {
-        self.local.as_mut()
-    }
-    /// An open failure is actionable for both the native status and review helper.
-    #[must_use]
-    pub fn local_error(&self) -> Option<&str> {
-        self.open_error.as_deref()
-    }
-    /// Fresh empty native surface for acceptance of startup state.
-    #[must_use]
-    pub fn new_empty_for_review(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::initialize(cc, None)
-    }
-    /// Show the actual opener with required live fields for maintained native review.
-    pub fn review_open_dialog(&mut self, checkpoint: String, work: String) {
-        self.open_path = checkpoint;
-        self.open_work = work;
-        self.open_live = true;
-        self.open_dialog = true;
-    }
-    fn poll_local(&mut self, screen: egui::Rect) {
-        if let Some(local) = &mut self.local {
-            local.poll();
-        }
-        if let Some(opening) = &mut self.opening
-            && opening.begin_stable_opening(screen).is_ok()
-        {
-            opening.poll();
-            opening.prepare_console();
-            opening.attach_console(&self.workers);
-        }
-        if self
-            .opening
-            .as_ref()
-            .is_some_and(crate::session::Session::ready)
-        {
-            self.local = self.opening.take();
-            self.model = Model::default();
-        } else if self.opening.as_ref().is_some_and(|s| s.disconnected) {
-            self.open_error = self.opening.take().map(|s| s.status);
-            if let Some(error) = &self.open_error {
-                self.diagnostics.push(error.clone());
-            }
-        }
-        if let Some(local) = &mut self.local {
-            local.attach_console(&self.workers);
-        }
-    }
-
     fn initialize(cc: &eframe::CreationContext<'_>, saved: Option<&str>) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         icons::install(&cc.egui_ctx);
+        if let Some(render_state) = cc.wgpu_render_state.as_ref() {
+            render_state.renderer.write().callback_resources.insert(
+                crate::tiles::gpu::GpuState::new(&render_state.device, render_state.target_format),
+            );
+        }
+        let ctx = cc.egui_ctx.clone();
         let mut app = Self::from_saved(saved);
-        let context = cc.egui_ctx.clone();
-        app.wake = Some(std::sync::Arc::new(move || context.request_repaint()));
+        app.repaint = Arc::new(move || ctx.request_repaint());
         theme::apply(&cc.egui_ctx, app.brightness);
         app.native_menu = menu::install_native(&cc.egui_ctx, &app.workspace, app.brightness);
         if cfg!(target_os = "macos") && app.native_menu.is_none() {
@@ -444,16 +308,7 @@ impl Workstation {
             titlebar_movable: None,
             titlebar_icon: TitlebarIcon::default(),
             toolbar: toolbar::State::default(),
-            local: None,
-            opening: None,
-            workers: crate::SessionWorkers::default(),
-            wake: None,
-            executable: None,
-            open_path: String::new(),
-            open_live: false,
-            open_work: String::new(),
-            open_dialog: false,
-            open_error: None,
+            repaint: Arc::new(|| {}),
         };
         if let Some(text) = saved {
             match settings::decode(text) {
@@ -474,18 +329,11 @@ impl Workstation {
 
     fn dispatch(&mut self, action: menu::Action, ctx: &egui::Context) {
         match action {
-            menu::Action::OpenCheckpoint => self.open_dialog = true,
-            menu::Action::OpenSample => self.open_sample(),
+            menu::Action::OpenCheckpoint | menu::Action::OpenServer => self.open_dialog(),
             menu::Action::CloseWindow | menu::Action::Quit => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            menu::Action::FitView => {
-                if let Some(local) = &mut self.local {
-                    local.fit_design();
-                } else if self.model.sample {
-                    self.model.fit_pending = true;
-                }
-            }
+            menu::Action::FitView => self.model.fit_pending = true,
             menu::Action::ShowPanel(panel) => {
                 if let Err(error) = self.workspace.set_visible(panel, true) {
                     self.diagnostics.push(error.to_string());
@@ -511,18 +359,6 @@ impl Workstation {
     /// Open a registered panel in a screenshot review without stored preferences.
     pub fn review_panel(&mut self, panel: Panel, ctx: &egui::Context) {
         self.dispatch(menu::Action::ShowPanel(panel), ctx);
-        ctx.request_repaint();
-    }
-
-    /// Current native toolbar tool, read without changing interaction state.
-    #[must_use]
-    pub fn review_tool(&self) -> &'static str {
-        self.model.tool.label()
-    }
-
-    /// Apply a built-in Craft palette in a screenshot review.
-    pub fn review_brightness(&mut self, brightness: Brightness, ctx: &egui::Context) {
-        self.dispatch(menu::Action::SetBrightness(brightness), ctx);
         ctx.request_repaint();
     }
 
@@ -555,54 +391,9 @@ impl eframe::App for Workstation {
         clippy::too_many_lines,
         reason = "egui shell panels must be placed in one ordered pass"
     )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "repaint deadlines are UI scheduling state"
-    )]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_local(ui.available_rect_before_wrap());
-        if self.local.is_some() || self.opening.is_some() {
-            let now = std::time::Instant::now();
-            let deadline = self
-                .local
-                .iter()
-                .chain(self.opening.iter())
-                .filter_map(|session| session.next_repaint_deadline(now))
-                .min();
-            if let Some(when) = deadline {
-                ctx.request_repaint_after(when.saturating_duration_since(now));
-            }
-        }
-        if self.open_dialog {
-            let mut open = true;
-            let mut chosen = None;
-            egui::Window::new("Open checkpoint").collapsible(false).resizable(true).default_width(550.0).open(&mut open).show(&ctx,|ui| {
-                ui.label("Checkpoint path");
-                let response = ui.add_sized([ui.available_width(),28.0],egui::TextEdit::singleline(&mut self.open_path).hint_text("/path/to/design.sckpt"));
-                let mut enter = response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
-                ui.checkbox(&mut self.open_live, "Live session");
-                if self.open_live {
-                    ui.label("Work directory");
-                    let response = ui.add_sized([ui.available_width(),28.0],egui::TextEdit::singleline(&mut self.open_work).hint_text("/path/to/new-work-directory"));
-                    enter |= response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
-                    ui.weak("Choose a new directory. Accepted work remains here after closing.");
-                    if self.open_work.is_empty() { ui.label("A Work directory is required for a live session."); }
-                }
-                ui.weak("Uses the companion sc executable. Library paths resolve from the application's launch directory.");
-                let valid = !self.open_path.is_empty() && (!self.open_live || !self.open_work.is_empty());
-                if (ui.add_enabled(valid,egui::Button::new("Open")).clicked() || enter) && valid {
-                    let mut options = crate::LocalOpenOptions::checkpoint(self.open_path.clone().into(), self.executable.clone());
-                    if self.open_live { options.mode = crate::LocalMode::Live { command_run: self.open_work.clone().into() }; }
-                    chosen=Some(options);
-                }
-            });
-            self.open_dialog = open;
-            if let Some(options) = chosen {
-                self.open_dialog = false;
-                self.open_local(options);
-            }
-        }
+        self.model.poll(&self.repaint);
         let mut actions = Vec::new();
         if let Some(native) = self.native_menu.as_mut() {
             menu::sync_native(
@@ -621,24 +412,7 @@ impl eframe::App for Workstation {
             actions.extend(ctx.input_mut(|input| menu::shortcuts(input, text_editing, true)));
         }
         let tokens = theme::tokens(self.brightness);
-        crate::view_style::install(
-            &ctx,
-            self.local
-                .as_ref()
-                .and_then(|session| {
-                    session.scene.as_ref().or_else(|| {
-                        session
-                            .cover
-                            .as_ref()?
-                            .regions()
-                            .first()
-                            .map(|region| &region.scene)
-                    })
-                })
-                .map_or(&[][..], |scene| {
-                    scene.metadata().data.technology_layers.as_slice()
-                }),
-        );
+        crate::view_style::install(&ctx, &[]);
         let (left_inset, right_inset) = window::bar_insets();
         let app_bar = egui::Panel::top("application-chrome")
             .exact_size(32.0)
@@ -658,10 +432,10 @@ impl eframe::App for Workstation {
                 ui.horizontal_centered(|ui| {
                     self.titlebar_icon.paint(ui, &mut self.diagnostics);
                     ui.add_space(6.0);
-                    if icon_button(ui, "house", "Open sample", false, &tokens, HOME_BUTTON)
+                    if icon_button(ui, "house", "Open server", false, &tokens, HOME_BUTTON)
                         .clicked()
                     {
-                        actions.push(menu::Action::OpenSample);
+                        actions.push(menu::Action::OpenServer);
                     }
                     actions.extend(menu::show_in_window(
                         ui,
@@ -727,16 +501,11 @@ impl eframe::App for Workstation {
             )
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let coordinates = if let Some(local) = &self.local {
-                        local
-                            .pointer
-                            .map(|[x, y]| format!("x {x:.0} DBU · y {y:.0} DBU"))
-                    } else {
-                        self.model
-                            .pointer
-                            .filter(|_| self.model.sample)
-                            .map(|[x, y]| format!("x {x:.3} µm · y {y:.3} µm"))
-                    };
+                    let coordinates = self
+                        .model
+                        .pointer
+                        .filter(|_| self.model.conn.is_some())
+                        .map(|[x, y]| format!("x {x:.0} · y {y:.0} DBU"));
                     if let Some(coordinates) = coordinates {
                         let width = ui
                             .painter()
@@ -755,35 +524,16 @@ impl eframe::App for Workstation {
                         )
                         .on_hover_text(coordinates);
                     }
-                    if let Some(local) = &self.local {
-                        ui.label(format!("{} selected", local.inspection.selected.len()))
-                            .on_hover_ui(|ui| {
-                                status_details(ui, local);
-                                crate::panels::connected::observations::diagnostics(
-                                    ui,
-                                    &local.events,
-                                );
-                            });
-                    }
                     ui.allocate_ui_with_layout(
                         ui.available_size(),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                            let response = menu_trigger(
-                                ui,
-                                &format!(
-                                    "{:.2}%",
-                                    self.local
-                                        .as_ref()
-                                        .map_or(self.model.viewport.scale(), |s| s
-                                            .viewport
-                                            .scale())
-                                        * 100.0
-                                ),
-                                88.0,
-                                &tokens,
+                            let zoom = self.model.conn.as_ref().map_or_else(
+                                || "-".to_owned(),
+                                |c| format!("{:.2}%", c.cam.scale * 100.0),
                             );
+                            let response = menu_trigger(ui, &zoom, 88.0, &tokens);
                             egui::Popup::menu(&response).show(|ui| {
                                 if ui.button("Fit view").clicked() {
                                     actions.push(menu::Action::FitView);
@@ -793,71 +543,7 @@ impl eframe::App for Workstation {
                             ui.separator();
                             ui.weak(self.model.tool.label());
                             ui.separator();
-                            if let Some(opening) = &self.opening {
-                                ui.weak(&opening.status);
-                            } else if let Some(error) = &self.open_error {
-                                ui.add(
-                                    egui::Label::new("Open failed · see Diagnostics").truncate(),
-                                )
-                                .on_hover_text(error);
-                            } else if let Some(local) = &mut self.local {
-                                if local.is_live() {
-                                    let mut continuous = local.continuous_update();
-                                    let label = if ui.available_width() >= 250.0 {
-                                        "Continuous update"
-                                    } else {
-                                        "Update"
-                                    };
-                                    if ui
-                                        .checkbox(&mut continuous, label)
-                                        .on_hover_text("Continuous update")
-                                        .changed()
-                                    {
-                                        local.set_continuous_update(continuous);
-                                    }
-                                }
-                                let available =
-                                    (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
-                                let width = available * 0.4;
-                                if width >= 16.0 {
-                                    ui.add_sized(
-                                        [width, 18.0],
-                                        egui::Label::new(&local.status)
-                                            .truncate()
-                                            .show_tooltip_when_elided(false),
-                                    )
-                                    .on_hover_ui(|ui| {
-                                        status_details(ui, local);
-                                    });
-                                    crate::panels::connected::observations::status(
-                                        ui,
-                                        &local.events,
-                                        available * 0.6,
-                                    );
-                                }
-                            } else if self.model.sample {
-                                ui.weak("Sample fixture");
-                            } else {
-                                ui.weak("No checkpoint open · File > Open checkpoint");
-                            }
-                            if self.local.is_none()
-                                && self.model.sample
-                                && self.model.selected_many.len() > 1
-                            {
-                                ui.label(format!(
-                                    "{} objects selected",
-                                    self.model.selected_many.len()
-                                ));
-                            } else if self.local.is_none()
-                                && self.model.sample
-                                && let Some(name) = self
-                                    .model
-                                    .selected
-                                    .and_then(|id| self.model.fixture.object(id))
-                                    .map(|object| object.name.as_str())
-                            {
-                                ui.label(name);
-                            }
+                            ui.weak(connection_text(&self.model));
                         },
                     );
                 });
@@ -866,11 +552,6 @@ impl eframe::App for Workstation {
         for action in actions {
             self.dispatch(action, &ctx);
         }
-        self.model.canvas_occlusion_width = if self.open_flyout.is_some() {
-            640.0
-        } else {
-            0.0
-        };
         let toolbar_output = if let Some(position) = self.toolbar.floating_position() {
             #[expect(deprecated, reason = "Area identity must remain stable between frames")]
             let id = egui::Id::new("canvas-tools-floating");
@@ -945,7 +626,6 @@ impl eframe::App for Workstation {
                     &mut Panels {
                         model: &mut self.model,
                         diagnostics: &self.diagnostics,
-                        local: self.local.as_mut(),
                     },
                     self.brightness,
                     self.dock_view,
@@ -970,6 +650,7 @@ impl eframe::App for Workstation {
                     self.on_dock_event(event);
                 }
             });
+        crate::open::window(&ctx, &mut self.model, &self.repaint);
         window::sync_movable(&ctx, &mut self.titlebar_movable);
     }
 
@@ -1138,94 +819,53 @@ mod tests {
     #[test]
     fn status_text_paint_bounds_do_not_overlap_at_small_and_normal_widths() {
         for width in [640.0, 900.0, 1440.0] {
-            for live in [false, true] {
-                for pointer in [None, Some([-2_147_483_648.0, 2_147_483_647.0])] {
-                    let mut app = Workstation::from_saved(None);
-                    let mut session = if live {
-                        crate::session::test_support::live_status_session()
-                    } else {
-                        crate::session::test_support::connected_session()
-                    };
-                    session.pointer = pointer;
-                    session.status = "Connected checkpoint with a long geometry availability message and source details".into();
-                    session.inspection.selected = vec![
-                        sc_view::ObjectRef {
-                            key: crate::session::test_support::key(),
-                            object: sc_view::ObjectId {
-                                kind: sc_view::ObjectKind::Instance,
-                                raw: 0
-                            }
-                        };
-                        10000
-                    ];
-                    app.local = Some(session);
-                    let ctx = egui::Context::default();
-                    theme::install_fonts(&ctx);
-                    let mut frame = eframe::Frame::_new_kittest();
-                    let output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(width, 700.0),
-                            )),
-                            ..Default::default()
-                        },
-                        |ui| eframe::App::ui(&mut app, ui, &mut frame),
-                    );
-                    let mut texts = Vec::new();
-                    for shape in &output.shapes {
-                        collect_status_text(&shape.shape, shape.clip_rect, &mut texts);
-                    }
-                    let texts: Vec<_> = texts
-                        .into_iter()
-                        .filter(|(_, bounds)| bounds.min.y > 676.0)
-                        .collect();
-                    assert!(
-                        texts.iter().any(|(text, _)| text == "10000 selected"),
-                        "selection missing at {width}"
-                    );
-                    if width >= 900.0 {
-                        assert!(
-                            texts
-                                .iter()
-                                .any(|(text, _)| text == &app.local.as_ref().unwrap().status),
-                            "status missing at {width}"
-                        );
-                        assert!(
-                            texts
-                                .iter()
-                                .any(|(text, _)| text == "Waiting for session observations…"),
-                            "activity missing at {width}"
-                        );
-                    }
-                    if live {
-                        assert!(
-                            texts
-                                .iter()
-                                .any(|(text, _)| text == "Continuous update" || text == "Update"),
-                            "update control missing at {width}"
-                        );
-                    }
-                    if pointer.is_some() {
-                        assert!(
-                            texts.iter().any(|(text, _)| text.contains("DBU")),
-                            "coordinates missing at {width}"
-                        );
-                    }
-                    for (index, (text, bounds)) in texts.iter().enumerate() {
-                        assert!(
-                            bounds.min.x >= 0.0 && bounds.max.x <= width,
-                            "{text}: {bounds:?}"
-                        );
-                        for (other, other_bounds) in &texts[index + 1..] {
-                            assert!(
-                                !bounds.intersects(*other_bounds),
-                                "{width}: {text} {bounds:?} overlaps {other} {other_bounds:?}"
-                            );
-                        }
-                    }
-                    output.drop_without_applying_deltas();
+            for pointer in [None] {
+                let mut app = Workstation::from_saved(None);
+                app.model.pointer = pointer;
+                let ctx = egui::Context::default();
+                theme::install_fonts(&ctx);
+                let mut frame = eframe::Frame::_new_kittest();
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 700.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| eframe::App::ui(&mut app, ui, &mut frame),
+                );
+                let mut texts = Vec::new();
+                for shape in &output.shapes {
+                    collect_status_text(&shape.shape, shape.clip_rect, &mut texts);
                 }
+                let texts: Vec<_> = texts
+                    .into_iter()
+                    .filter(|(_, bounds)| bounds.min.y > 676.0)
+                    .collect();
+                assert!(
+                    texts.iter().any(|(text, _)| text == "Not connected"),
+                    "connection label missing at {width}"
+                );
+                if pointer.is_some() {
+                    assert!(
+                        texts.iter().any(|(text, _)| text.contains("µm")),
+                        "coordinates missing at {width}"
+                    );
+                }
+                for (index, (text, bounds)) in texts.iter().enumerate() {
+                    assert!(
+                        bounds.min.x >= 0.0 && bounds.max.x <= width,
+                        "{text}: {bounds:?}"
+                    );
+                    for (other, other_bounds) in &texts[index + 1..] {
+                        assert!(
+                            !bounds.intersects(*other_bounds),
+                            "{width}: {text} {bounds:?} overlaps {other} {other_bounds:?}"
+                        );
+                    }
+                }
+                output.drop_without_applying_deltas();
             }
         }
     }
@@ -1315,18 +955,29 @@ mod tests {
         assert_eq!(app.diagnostics, Vec::<String>::new());
     }
     #[test]
-    fn panel_open_and_theme_change_keep_selection() -> Result<(), String> {
+    fn panel_open_and_theme_change_keep_the_layout() {
         let mut app = Workstation::from_saved(None);
-        app.open_sample();
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
-        app.model.select(Some(sc_render::ObjectId(4)))?;
         app.dispatch(menu::Action::ShowPanel(Panel::Properties), &ctx);
         app.dispatch(menu::Action::SetBrightness(Brightness::Light), &ctx);
-        assert_eq!(app.model.selected, Some(sc_render::ObjectId(4)));
         assert!(app.workspace.layout().contains(&Panel::Properties));
         assert_eq!(app.brightness, Brightness::Light);
-        Ok(())
+    }
+
+    #[test]
+    fn open_actions_show_the_open_window_and_fit_marks_the_canvas() {
+        let mut app = Workstation::from_saved(None);
+        let ctx = egui::Context::default();
+        assert!(!app.model.dialog);
+        app.dispatch(menu::Action::OpenServer, &ctx);
+        assert!(app.model.dialog);
+        app.model.dialog = false;
+        app.dispatch(menu::Action::OpenCheckpoint, &ctx);
+        assert!(app.model.dialog);
+        assert!(!app.model.fit_pending);
+        app.dispatch(menu::Action::FitView, &ctx);
+        assert!(app.model.fit_pending);
     }
 
     #[test]
@@ -1355,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn dock_chrome_events_change_session_view_without_changing_layout() {
+    fn dock_chrome_events_change_view_without_changing_layout() {
         let mut app = Workstation::from_saved(None);
         let before = app.workspace.to_json().unwrap();
         app.on_dock_event(&DockEvent::ToggleMaximize {

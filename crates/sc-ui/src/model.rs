@@ -1,478 +1,794 @@
-#[path = "timing.rs"]
-pub mod timing;
+//! What the workstation shows: nothing, a design being opened, or an open design.
 
-use sc_render::{Fixture, LayerVisibility, ObjectId, Viewport};
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "DBU coordinates and tile levels are bounded; the values are for drawing"
+)]
 
-#[allow(clippy::struct_excessive_bools)] // Independent local view and interaction flags.
-pub struct Model {
-    pub sample: bool,
-    pub tool: crate::app::Tool,
-    pub selected_many: Vec<ObjectId>,
-    pub scenario: String,
-    pub timing: timing::TimingPath,
-    pub endpoints: Vec<timing::Endpoint>,
-    pub selected_endpoint: Option<usize>,
-    pub report_row: Option<usize>,
-    pub detail_available: bool,
-    pub path_filter: String,
-    pub hierarchy_filter: String,
-    pub show_nets: bool,
-    pub histogram_selection: Option<usize>,
-    pub histogram_counts: bool,
-    pub histogram_log: bool,
-    pub histogram_filter: Option<usize>,
-    pub histogram_drilldown: bool,
-    pub fixture: Fixture,
-    pub selected: Option<ObjectId>,
-    pub viewport: Viewport,
-    pub layers: LayerVisibility,
-    pub fit_pending: bool,
-    pub last_canvas: Option<egui::Rect>,
-    pub canvas_interacted: bool,
-    pub canvas_occlusion_width: f32,
-    pub fit_target: Option<sc_render::Rect>,
-    pub pointer: Option<[f64; 2]>,
-    pub history: Vec<String>,
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Receiver;
+
+use sc_tiles::TileId;
+use serde_json::Value;
+
+use crate::client::{Entry, Props};
+use crate::highlight::{self, Highlight};
+use crate::session::{LocalSpec, RemoteSpec, RemoteStart, Req, Resp, Session};
+use crate::tiles::{
+    CACHE_BYTES, CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, describe,
+};
+
+/// The disk cache of tiles: bounded, one folder per content id.
+const DISK_CACHE_BYTES: u64 = 4 << 30;
+/// Fetch threads per pyramid.
+const FETCH_WORKERS: usize = sc_tiles::http::CLIENT_CONNECTIONS;
+
+/// The folder of the tile cache of this user.
+#[must_use]
+pub fn cache_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("SC_UI_CACHE") {
+        return PathBuf::from(p);
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        home.join("Library/Caches/siliconcraft/tiles")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map_or_else(|| home.join(".cache"), PathBuf::from)
+            .join("siliconcraft/tiles")
+    }
+}
+
+/// The five layers of the tiles in paint order, with the names the panels show.
+pub const LAYER_NAMES: [&str; 5] = ["Rows", "Blockages", "Instances", "Pins", "I/O pins"];
+
+/// A node of the hierarchy tree.
+#[derive(Default, Clone)]
+pub struct Node {
+    /// The children loaded so far.
+    pub items: Vec<Entry>,
+    /// The cursor of the next page.
+    pub next: Option<u64>,
+    /// True while a page is on its way.
+    pub loading: bool,
+    /// True once a page has arrived.
+    pub loaded: bool,
+}
+
+/// The state of the search box.
+#[derive(Default)]
+pub struct Search {
+    /// The text.
+    pub text: String,
+    /// The text of the last request.
+    pub asked: String,
+    /// The rows.
+    pub items: Vec<Entry>,
+    /// The cursor of the next page.
+    pub next: Option<u64>,
+    /// True while a page is on its way.
+    pub loading: bool,
+    /// The last error.
+    pub error: Option<String>,
+}
+
+/// What the user picked on the canvas or in a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    /// `instance`, `pin`, ...
+    pub kind: String,
+    /// The row.
+    pub id: u32,
+    /// The box, when known.
+    pub rect: Option<[i32; 4]>,
+}
+
+/// What an answer is for.
+enum Wait {
+    Props,
+    Search(bool),
+    Tree(Option<(String, u32)>),
+    NetLookup(String),
+    Net,
+    Console,
+}
+
+/// An open design: the session, the tiles and the state of the panels.
+pub struct Connected {
+    /// The server.
+    pub session: Session,
+    /// The tiles.
+    pub core: Core,
+    /// The camera: centre in DBU, points per DBU.
+    pub cam: Camera,
+    /// The camera that fits the die.
+    pub fit: Camera,
+    /// False until the first frame has a size to fit to.
+    pub fitted: bool,
+    /// Enabled layers in paint order.
+    pub mask: [bool; 5],
+    /// Draw instance names at the finest level.
+    pub labels: bool,
+    /// The last thing picked.
+    pub pick: Option<Pick>,
+    /// Its properties.
+    pub props: Option<Props>,
+    /// The net on the overlay.
+    pub highlight: Option<Highlight>,
+    /// The hierarchy, by parent.
+    pub tree: HashMap<Option<(String, u32)>, Node>,
+    /// The search box.
+    pub search: Search,
+    /// The text of the console line.
     pub console: String,
+    /// The lines of the console.
     pub output: Vec<String>,
+    /// Errors of this window (not of the design).
+    pub errors: Vec<String>,
+    /// Content id switches seen.
+    pub switches: u64,
+    waiting: HashMap<u64, Wait>,
+    seen_version: u64,
+    switches_applied: u64,
 }
 
-impl Default for Model {
-    fn default() -> Self {
-        Self::build(false)
-    }
-}
-
-impl Model {
-    pub fn sample() -> Self {
-        Self::build(true)
-    }
-    fn build(sample: bool) -> Self {
-        Self {
-            sample,
-            tool: crate::app::Tool::Select,
-            selected_many: if sample { vec![ObjectId(22)] } else { vec![] },
-            scenario: if sample { "func_ss" } else { "" }.into(),
-            timing: if sample {
-                timing::path(timing::Check::Setup)
-            } else {
-                timing::TimingPath {
-                    check: timing::Check::Setup,
-                    scenario: "",
-                    startpoint: "",
-                    endpoint: "",
-                    period_ps: 0,
-                    rows: vec![],
-                    arrival_ps: 0,
-                    required_ps: 0,
-                    slack_ps: 0,
-                }
-            },
-            endpoints: if sample { timing::endpoints() } else { vec![] },
-            selected_endpoint: sample.then_some(0),
-            report_row: sample.then_some(16),
-            detail_available: sample,
-            path_filter: String::new(),
-            hierarchy_filter: String::new(),
-            show_nets: true,
-            histogram_selection: sample.then_some(0),
-            histogram_counts: false,
-            histogram_log: false,
-            histogram_filter: None,
-            histogram_drilldown: false,
-            fixture: if sample {
-                Fixture::sample()
-            } else {
-                Fixture::empty()
-            },
-            selected: sample.then_some(ObjectId(22)),
-            viewport: Viewport::default(),
-            layers: LayerVisibility::default(),
-            fit_pending: sample,
-            last_canvas: None,
-            canvas_interacted: false,
-            canvas_occlusion_width: 0.0,
-            fit_target: None,
-            pointer: None,
-            history: if sample {
-                vec!["Opened local placement fixture".into()]
-            } else {
-                vec![]
-            },
+impl Connected {
+    /// Starts to show `session` with the tiles of its server.
+    #[must_use]
+    pub fn new(session: Session, repaint: Arc<dyn Fn() + Send + Sync>) -> Connected {
+        let shared = session.shared();
+        // A session starts with the metadata of its server (`Session::connect` checks it).
+        let meta = shared
+            .meta
+            .clone()
+            .unwrap_or_else(|| unreachable!("a session has metadata"));
+        let disk = DiskCache::new(cache_dir());
+        // Walking the folders of other designs is the disk's work, not the UI thread's.
+        disk.prune_in_background(&meta.cid, DISK_CACHE_BYTES);
+        let source: Arc<dyn TileSource> = Arc::new(CachedSource::new(
+            HttpSource::new(session.api().target().clone()),
+            disk,
+        ));
+        let core = Core::new(source, meta.clone(), FETCH_WORKERS, CACHE_BYTES, repaint);
+        let w = meta.world;
+        let side = w.side() as f64;
+        let die = meta.die.unwrap_or([
+            f64::from(w.origin[0]),
+            f64::from(w.origin[1]),
+            f64::from(w.origin[0]) + side,
+            f64::from(w.origin[1]) + side,
+        ]);
+        let cam = Camera {
+            center: [f64::midpoint(die[0], die[2]), f64::midpoint(die[1], die[3])],
+            scale: 0.001,
+        };
+        let mut c = Connected {
+            session,
+            core,
+            cam,
+            fit: cam,
+            fitted: false,
+            mask: [true; 5],
+            labels: true,
+            pick: None,
+            props: None,
+            highlight: None,
+            tree: HashMap::new(),
+            search: Search::default(),
             console: String::new(),
-            output: if sample {
-                vec![
-                    "Local fixture commands: help, select <id>, clear, fit. No engine attached."
-                        .into(),
-                ]
-            } else {
-                vec![]
-            },
-        }
+            output: Vec::new(),
+            errors: Vec::new(),
+            switches: 0,
+            waiting: HashMap::new(),
+            seen_version: 0,
+            switches_applied: 0,
+        };
+        c.ask_tree(None);
+        c
     }
-}
 
-impl Model {
-    pub fn select(&mut self, id: Option<ObjectId>) -> Result<(), String> {
-        if let Some(id) = id {
-            let object = self
-                .fixture
-                .object(id)
-                .ok_or_else(|| format!("Unknown fixture object {}", id.0))?;
-            self.history.push(format!("Selected {}", object.name));
-        }
-        self.selected_many = id.into_iter().collect();
-        self.sync_object_selection();
-        self.trim_logs();
-        Ok(())
+    /// The die (or the world) in DBU: `[x0, y0, x1, y1]`.
+    #[must_use]
+    pub fn die(&self) -> [f64; 4] {
+        let m = self.core.meta();
+        let w = m.world;
+        let side = w.side() as f64;
+        m.die.unwrap_or([
+            f64::from(w.origin[0]),
+            f64::from(w.origin[1]),
+            f64::from(w.origin[0]) + side,
+            f64::from(w.origin[1]) + side,
+        ])
     }
-    pub fn select_many(&mut self, mut ids: Vec<ObjectId>) -> Result<(), String> {
-        for id in &ids {
-            if self.fixture.object(*id).is_none() {
-                return Err(format!("Unknown fixture object {}", id.0));
+
+    /// The content id the panels ask about: the one on screen.
+    #[must_use]
+    pub fn cid(&self) -> String {
+        self.core.active_cid().to_owned()
+    }
+
+    fn send(&mut self, req: Req, wait: Wait) {
+        let ticket = self.session.request(req);
+        self.waiting.insert(ticket, wait);
+    }
+
+    /// Asks for the children of `parent` (`None`: the top), from the first page.
+    pub fn ask_tree(&mut self, parent: Option<(String, u32)>) {
+        let node = self.tree.entry(parent.clone()).or_default();
+        if node.loading {
+            return;
+        }
+        node.loading = true;
+        let cid = self.cid();
+        self.send(
+            Req::Hierarchy {
+                cid,
+                parent: parent.clone(),
+                after: 0,
+            },
+            Wait::Tree(parent),
+        );
+    }
+
+    /// Asks for the next page of the children of `parent`.
+    pub fn more_tree(&mut self, parent: Option<(String, u32)>) {
+        let Some(node) = self.tree.get_mut(&parent) else {
+            return;
+        };
+        let Some(after) = node.next else { return };
+        if node.loading {
+            return;
+        }
+        node.loading = true;
+        let cid = self.cid();
+        self.send(
+            Req::Hierarchy {
+                cid,
+                parent: parent.clone(),
+                after,
+            },
+            Wait::Tree(parent),
+        );
+    }
+
+    /// Runs the search of the text in the box (from the first page).
+    pub fn run_search(&mut self) {
+        let q = self.search.text.trim().to_owned();
+        if q.is_empty() || self.search.loading {
+            return;
+        }
+        self.search.items.clear();
+        self.search.next = None;
+        self.search.error = None;
+        self.search.asked.clone_from(&q);
+        self.search.loading = true;
+        let cid = self.cid();
+        self.send(Req::Search { cid, q, after: 0 }, Wait::Search(true));
+    }
+
+    /// The next page of the search.
+    pub fn more_search(&mut self) {
+        let Some(after) = self.search.next else {
+            return;
+        };
+        if self.search.loading {
+            return;
+        }
+        self.search.loading = true;
+        let (cid, q) = (self.cid(), self.search.asked.clone());
+        self.send(Req::Search { cid, q, after }, Wait::Search(false));
+    }
+
+    /// Selects an object: its properties arrive and, for a placed instance, its box.
+    pub fn select(&mut self, kind: &str, id: u32) {
+        self.pick = Some(Pick {
+            kind: kind.to_owned(),
+            id,
+            rect: None,
+        });
+        self.props = None;
+        let cid = self.cid();
+        self.send(
+            Req::Properties {
+                cid,
+                kind: kind.to_owned(),
+                id,
+            },
+            Wait::Props,
+        );
+    }
+
+    /// Selects what a feature of a tile is.
+    pub fn select_feature(&mut self, object: u64, rect: [i32; 4]) {
+        let (kind, id) = describe(object);
+        let kind = match kind {
+            "Instance" => "instance",
+            "Pin" => "pin",
+            _ => {
+                self.pick = Some(Pick {
+                    kind: kind.to_lowercase(),
+                    id,
+                    rect: Some(rect),
+                });
+                self.props = None;
+                return;
+            }
+        };
+        self.select(kind, id);
+        if let Some(p) = &mut self.pick {
+            p.rect = Some(rect);
+        }
+    }
+
+    /// Draws the net named `name` on the overlay.
+    pub fn show_net(&mut self, name: &str) {
+        let cid = self.cid();
+        self.send(
+            Req::Search {
+                cid,
+                q: name.to_owned(),
+                after: 0,
+            },
+            Wait::NetLookup(name.to_owned()),
+        );
+    }
+
+    /// Runs a line of the console: `undo`, `redo`, `cancel`, or `command-id {json params}`.
+    pub fn run_console(&mut self) {
+        let line = self.console.trim().to_owned();
+        if line.is_empty() {
+            return;
+        }
+        self.console.clear();
+        self.output.push(format!("> {line}"));
+        let (head, rest) = line
+            .split_once(char::is_whitespace)
+            .unwrap_or((line.as_str(), ""));
+        let (req, text) = match head {
+            "undo" => (Req::Action { redo: false }, "undo"),
+            "redo" => (Req::Action { redo: true }, "redo"),
+            "cancel" => (Req::Cancel, "cancel"),
+            command => {
+                let params: Value = if rest.trim().is_empty() {
+                    Value::Object(serde_json::Map::new())
+                } else {
+                    match serde_json::from_str(rest) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.output.push(format!("parameters are not JSON: {e}"));
+                            return;
+                        }
+                    }
+                };
+                (
+                    Req::Command {
+                        command: command.to_owned(),
+                        params,
+                    },
+                    "command",
+                )
+            }
+        };
+        let _ = text;
+        self.send(req, Wait::Console);
+    }
+
+    /// Takes what the session knows and what its threads answered. Call once per frame.
+    pub fn pump(&mut self) {
+        let shared = self.session.shared();
+        if shared.version != self.seen_version {
+            self.seen_version = shared.version;
+            if let (Some(meta), Some(st)) = (&shared.meta, &shared.status)
+                && meta.cid != self.core.active_cid()
+                && self.core.staging_cid() != Some(&meta.cid)
+            {
+                // The tiles that did not change stay; with an unknown set all are fetched.
+                let changed: Option<Vec<TileId>> = (st.content_id == meta.cid
+                    && st.previous_content_id.as_deref() == Some(self.core.active_cid()))
+                .then(|| st.changed_tiles.clone())
+                .flatten()
+                .map(|v| {
+                    v.into_iter()
+                        .filter_map(|[z, x, y]| {
+                            Some(TileId {
+                                z: u8::try_from(z).ok()?,
+                                x,
+                                y,
+                            })
+                        })
+                        .collect()
+                });
+                self.core.begin_switch(meta.clone(), changed.as_deref());
             }
         }
-        ids.sort_by_key(|id| id.0);
-        ids.dedup();
-        self.selected_many = ids;
-        self.sync_object_selection();
-        self.history.push(format!(
-            "Selected {} fixture objects",
-            self.selected_many.len()
-        ));
-        self.trim_logs();
-        Ok(())
-    }
-    fn sync_object_selection(&mut self) {
-        self.selected = self.selected_many.first().copied();
-        self.report_row = self.selected.and_then(|id| {
-            self.timing.rows.iter().position(|row| {
-                row.group == timing::Group::Data && self.timing_object(row.point) == Some(id)
-            })
-        });
-        let mapped = self.selected_many.iter().any(|id| {
-            self.timing
-                .rows
-                .iter()
-                .any(|row| self.timing_object(row.point) == Some(*id))
-        });
-        self.detail_available = mapped;
-        self.selected_endpoint =
-            (mapped && self.timing.check == timing::Check::Setup && self.scenario == "func_ss")
-                .then_some(0);
-        self.layers.timing_path = mapped && self.path_is_mapped();
-        self.histogram_selection = self.selected_endpoint.map(|_| 0);
-        self.histogram_filter = None;
-        self.histogram_drilldown = false;
-    }
-    pub fn timing_object(&self, point: &str) -> Option<ObjectId> {
-        let name = point.rsplit_once('/').map_or(point, |(parent, _)| parent);
-        self.fixture
-            .objects()
-            .iter()
-            .find(|object| format!("{}/{}", object.parent, object.name) == name)
-            .map(|object| object.id)
-    }
-    pub fn probe_row(&mut self, index: usize) {
-        if let Some(row) = self.timing.rows.get(index) {
-            let id = self.timing_object(row.point);
-            self.selected = id;
-            self.selected_many = id.into_iter().collect();
-            self.report_row = Some(index);
-            self.detail_available = true;
-            self.selected_endpoint = (self.timing.check == timing::Check::Setup
-                && self.scenario == "func_ss")
-                .then_some(0);
-            self.layers.timing_path = self.path_is_mapped();
-            self.output.push(format!("Timing probe: {}", row.point));
-            self.trim_logs();
+        // After a switch the selection is asked about again, in the new content id.
+        if self.core.switches != self.switches_applied {
+            self.switches_applied = self.core.switches;
+            self.switches = self.core.switches;
+            self.tree.clear();
+            self.ask_tree(None);
+            if let Some(p) = self.pick.clone()
+                && (p.kind == "instance" || p.kind == "pin")
+            {
+                self.select(&p.kind, p.id);
+                if let Some(q) = &mut self.pick {
+                    q.rect = p.rect;
+                }
+            }
+            if let Some(h) = self.highlight.clone() {
+                let cid = self.cid();
+                self.send(Req::Net { cid, id: h.net }, Wait::Net);
+            }
         }
-    }
-    pub fn select_endpoint(&mut self, index: usize) {
-        if index >= self.endpoints.len() {
-            return;
+        for (ticket, resp) in self.session.replies() {
+            let Some(wait) = self.waiting.remove(&ticket) else {
+                continue;
+            };
+            self.apply(wait, resp);
         }
-        self.selected_endpoint = Some(index);
-        self.detail_available =
-            index == 0 && self.timing.check == timing::Check::Setup && self.scenario == "func_ss";
-        self.report_row = None;
-        self.layers.timing_path = self.detail_available;
-        let id = if self.detail_available {
-            self.timing_object(self.timing.endpoint)
-        } else {
-            None
-        };
-        self.selected = id;
-        self.selected_many = id.into_iter().collect();
-        self.histogram_selection = Some(timing::bin_index(self.endpoints[index].slack_fs));
-    }
-    pub fn select_bin(&mut self, index: usize) {
-        if index >= 23 {
-            return;
-        }
-        self.histogram_selection = Some(index);
-        self.histogram_filter = Some(index);
-        self.histogram_drilldown = true;
-        self.selected_endpoint = None;
-        self.selected = None;
-        self.selected_many.clear();
-        self.report_row = None;
-        self.detail_available = false;
-        self.layers.timing_path = false;
-    }
-    pub fn choose_fixture(&mut self, check: timing::Check) {
-        self.timing = timing::path(check);
-        self.scenario = self.timing.scenario.into();
-        self.detail_available = true;
-        self.report_row = None;
-        self.selected_endpoint = None;
-        self.selected = None;
-        self.selected_many.clear();
-        self.layers.timing_path = false;
-        self.histogram_selection = None;
-        self.histogram_filter = None;
-        self.histogram_drilldown = false;
-        self.fit_target = None;
-        self.fit_pending = false;
-    }
-    pub fn path_is_mapped(&self) -> bool {
-        self.timing
-            .rows
-            .iter()
-            .filter(|r| r.group == timing::Group::Data && r.kind == timing::Kind::Pin)
-            .all(|r| self.timing_object(r.point).is_some())
-    }
-    pub fn apply_fit(&mut self, screen: egui::Rect) {
-        let target = self.fit_target.take().unwrap_or(self.fixture.bounds());
-        let screen = if self.canvas_occlusion_width > 0.0 {
-            egui::Rect::from_min_max(
-                screen.min,
-                egui::pos2(
-                    (screen.right() - self.canvas_occlusion_width).max(screen.left() + 80.0),
-                    screen.bottom(),
-                ),
-            )
-        } else {
-            screen
-        };
-        self.viewport.fit(target, screen);
-        self.fit_pending = false;
-    }
-    pub fn fit_path(&mut self) {
-        if !self.path_is_mapped() {
-            return;
-        }
-        let objects: Vec<_> = self
-            .timing
-            .rows
-            .iter()
-            .filter_map(|r| self.timing_object(r.point))
-            .filter_map(|id| self.fixture.object(id))
-            .collect();
-        if objects.is_empty() {
-            return;
-        }
-        let x = objects
-            .iter()
-            .map(|o| o.bounds.x)
-            .fold(f64::INFINITY, f64::min);
-        let y = objects
-            .iter()
-            .map(|o| o.bounds.y)
-            .fold(f64::INFINITY, f64::min);
-        let right = objects
-            .iter()
-            .map(|o| o.bounds.x + o.bounds.width)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let bottom = objects
-            .iter()
-            .map(|o| o.bounds.y + o.bounds.height)
-            .fold(f64::NEG_INFINITY, f64::max);
-        self.fit_target = Some(sc_render::Rect {
-            x: x - 20.0,
-            y: y - 20.0,
-            width: right - x + 40.0,
-            height: bottom - y + 40.0,
-        });
-        self.fit_pending = true;
-    }
-    pub fn fit_row(&mut self, index: usize) {
-        let Some(object) = self
-            .timing
-            .rows
-            .get(index)
-            .and_then(|r| self.timing_object(r.point))
-            .and_then(|id| self.fixture.object(id))
-        else {
-            return;
-        };
-        self.fit_target = Some(sc_render::Rect {
-            x: object.bounds.x - 20.0,
-            y: object.bounds.y - 20.0,
-            width: object.bounds.width + 40.0,
-            height: object.bounds.height + 40.0,
-        });
-        self.fit_pending = true;
-    }
-    pub fn command(&mut self, input: &str) -> Result<(), String> {
-        let words: Vec<_> = input.split_whitespace().collect();
-        match words.as_slice() {
-            ["help"] => self
-                .output
-                .push("help | select <object id> | clear | fit".into()),
-            ["clear"] => self.select(None)?,
-            ["fit"] => self.fit_pending = true,
-            ["select", id] => self.select(Some(ObjectId(
-                id.parse()
-                    .map_err(|_| "Object id must be an unsigned integer")?,
-            )))?,
-            _ => return Err("Unknown local command. Enter help.".into()),
-        }
-        self.trim_logs();
-        Ok(())
     }
 
-    fn trim_logs(&mut self) {
-        if self.history.len() > 1000 {
-            self.history.drain(..self.history.len() - 1000);
+    fn apply(&mut self, wait: Wait, resp: Resp) {
+        match (wait, resp) {
+            (Wait::Props, Resp::Properties(p)) => {
+                let wanted = self
+                    .pick
+                    .as_ref()
+                    .is_some_and(|k| k.id == p.id && k.kind == p.kind);
+                if wanted {
+                    if let (Some(k), Some(r)) = (&mut self.pick, p.rect) {
+                        k.rect = Some(r);
+                    }
+                    self.props = Some(p);
+                }
+            }
+            (Wait::Search(first), Resp::Search { items, next, .. }) => {
+                if first {
+                    self.search.items.clear();
+                }
+                self.search.items.extend(items);
+                self.search.next = next;
+                self.search.loading = false;
+            }
+            (Wait::Tree(parent), Resp::Hierarchy { items, next, .. }) => {
+                let node = self.tree.entry(parent).or_default();
+                node.items.extend(items);
+                node.next = next;
+                node.loading = false;
+                node.loaded = true;
+            }
+            (Wait::NetLookup(name), Resp::Search { items, .. }) => {
+                let hit = items.iter().find(|e| e.kind == "net" && e.name == name);
+                if let Some(e) = hit {
+                    let cid = self.cid();
+                    self.send(Req::Net { cid, id: e.id }, Wait::Net);
+                } else {
+                    self.errors.push(format!("net {name} was not found"));
+                }
+            }
+            (Wait::Net, Resp::Net { id, endpoints }) => {
+                self.highlight = Some(highlight::from_endpoints(id, &endpoints));
+            }
+            (Wait::Console, Resp::Report(v)) => {
+                self.output.push(format!(
+                    "{} (recovery {}, readiness {})",
+                    v["outcome"].as_str().unwrap_or("?"),
+                    v["recovery"].as_str().unwrap_or("?"),
+                    v["readiness"].as_str().unwrap_or("?")
+                ));
+                if !v["output"].is_null() {
+                    self.output.push(v["output"].to_string());
+                }
+                for d in v["diagnostics"].as_array().into_iter().flatten() {
+                    self.output.push(format!(
+                        "{} {}",
+                        d["code"].as_str().unwrap_or(""),
+                        d["message"].as_str().unwrap_or("")
+                    ));
+                }
+            }
+            (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
+            (wait, Resp::Failed(e)) => match wait {
+                Wait::Console => self.output.push(e),
+                Wait::Search(_) => {
+                    self.search.loading = false;
+                    self.search.error = Some(e);
+                }
+                Wait::Tree(parent) => {
+                    if let Some(n) = self.tree.get_mut(&parent) {
+                        n.loading = false;
+                    }
+                }
+                _ => self.errors.push(e),
+            },
+            _ => {}
         }
         if self.output.len() > 1000 {
             self.output.drain(..self.output.len() - 1000);
         }
+        if self.errors.len() > 200 {
+            self.errors.drain(..self.errors.len() - 200);
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn startup_is_empty_and_sample_requires_an_explicit_choice() {
-        let empty = Model::default();
-        assert!(!empty.sample);
-        assert_eq!(empty.selected_many, []);
-        assert!(empty.endpoints.is_empty());
-        assert!(!empty.detail_available);
-        assert_eq!(empty.scenario, "");
-        assert_eq!(empty.fixture.objects().len(), 0);
-        assert_eq!(empty.fixture.background_cells().len(), 0);
-        let sample = Model::sample();
-        assert!(sample.sample);
-        assert_eq!(sample.selected, Some(ObjectId(22)));
-        assert!(!sample.endpoints.is_empty());
-    }
-    #[test]
-    fn selection_resolves_one_object_for_every_panel() -> Result<(), String> {
-        let mut model = Model::sample();
-        model.command("select 3")?;
-        assert_eq!(model.selected, Some(ObjectId(3)));
-        let object = model.fixture.object(ObjectId(3)).ok_or("Missing fixture")?;
-        assert!(
-            model
-                .history
-                .last()
-                .is_some_and(|entry| entry.ends_with(&object.name))
-        );
-        assert!(
-            model
-                .command("select 99999")
-                .is_err_and(|error| error == "Unknown fixture object 99999")
-        );
-        assert_eq!(model.selected, Some(ObjectId(3)));
-        model.command("clear")?;
-        assert_eq!(model.selected, None);
-        Ok(())
-    }
-    #[test]
-    fn engine_like_commands_are_not_simulated() {
-        let mut model = Model::sample();
-        assert_eq!(
-            model.command("place.run"),
-            Err("Unknown local command. Enter help.".into())
-        );
-        assert_eq!(
-            model.command("select invalid"),
-            Err("Object id must be an unsigned integer".into())
-        );
-        assert_eq!(model.selected, Some(ObjectId(22)));
-    }
-    #[test]
-    fn unsupported_and_geometry_selection_clear_stale_path_state() -> Result<(), String> {
-        let mut model = Model::sample();
-        assert_eq!(model.selected_many, vec![ObjectId(22)]);
-        model.select_endpoint(1);
-        assert_eq!(model.selected_endpoint, Some(1));
-        assert_eq!(model.selected_many, [] as [sc_render::ObjectId; 0]);
-        assert!(!model.detail_available);
-        assert!(!model.layers.timing_path);
-        model.select(Some(ObjectId(0)))?;
-        assert!(model.selected_endpoint.is_none());
-        assert!(!model.detail_available);
-        assert!(!model.layers.timing_path);
-        model.select_many(vec![ObjectId(19), ObjectId(0), ObjectId(19)])?;
-        assert_eq!(model.selected_many, vec![ObjectId(0), ObjectId(19)]);
-        assert_eq!(model.selected, Some(ObjectId(0)));
-        assert_eq!(model.selected_endpoint, Some(0));
-        assert!(model.layers.timing_path);
-        model.select(None)?;
-        assert_eq!(model.selected_many, [] as [sc_render::ObjectId; 0]);
-        assert!(model.selected_endpoint.is_none());
-        assert!(!model.detail_available);
-        assert!(!model.layers.timing_path);
-        Ok(())
-    }
-    #[test]
-    fn histogram_interval_does_not_silently_select_an_endpoint() {
-        let mut model = Model::sample();
-        model.select_bin(0);
-        assert_eq!(model.histogram_filter, Some(0));
-        assert!(model.histogram_drilldown);
-        assert_eq!(model.selected_endpoint, None);
-        assert!(!model.layers.timing_path);
-        model.select_endpoint(0);
-        assert_eq!(model.selected, Some(ObjectId(22)));
-        assert_eq!(model.histogram_selection, Some(0));
-        model.select_endpoint(100);
-        assert_eq!(model.histogram_selection, Some(6));
-        assert!(!model.detail_available);
-        assert!(!model.layers.timing_path);
-    }
-    #[test]
-    fn hold_preserves_real_report_and_disables_unmapped_canvas_path() {
-        let mut model = Model::sample();
-        model.choose_fixture(timing::Check::Hold);
-        assert_eq!(model.timing.slack_ps, 287);
-        assert_eq!(model.scenario, "func_ff");
-        assert!(model.detail_available);
-        assert_eq!(model.selected_endpoint, None);
-        assert_eq!(model.selected_many, [] as [sc_render::ObjectId; 0]);
-        assert!(!model.layers.timing_path);
-        assert!(!model.path_is_mapped());
-        model.fit_path();
-        assert!(model.fit_target.is_none());
-    }
-    #[test]
-    fn explicit_path_fit_keeps_all_mapped_cells_before_the_flyout() {
-        let mut model = Model {
-            canvas_occlusion_width: 640.0,
-            ..Model::sample()
-        };
-        model.fit_path();
-        assert!(model.fit_target.is_some());
-        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 700.0));
-        model.apply_fit(screen);
-        for id in 16..=22 {
-            let object = model
-                .fixture
-                .object(ObjectId(id))
-                .expect("Mapped fixture cell");
-            let point = model
-                .viewport
-                .world_to_screen([object.bounds.x, object.bounds.y]);
-            assert!(
-                point.x >= 24.0 && point.x <= 536.0,
-                "Cell {id} obscured at {point:?}"
-            );
+/// The fields of the open dialog.
+#[derive(Clone, Debug)]
+pub struct OpenForm {
+    /// 0 local, 1 remote, 2 socket.
+    pub mode: usize,
+    /// The `sc` program (local).
+    pub sc: String,
+    /// The checkpoint.
+    pub checkpoint: String,
+    /// Run commands on the session.
+    pub live: bool,
+    /// The ssh host (remote).
+    pub host: String,
+    /// The run directory of the server on the host.
+    pub run_dir: String,
+    /// Start the server on the host.
+    pub start_remote: bool,
+    /// The `sc` program on the host.
+    pub remote_sc: String,
+    /// The session directory on the host.
+    pub remote_work: String,
+    /// The socket (mode 2).
+    pub socket: String,
+}
+
+impl Default for OpenForm {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            sc: default_sc().display().to_string(),
+            checkpoint: String::new(),
+            live: false,
+            host: String::new(),
+            run_dir: String::new(),
+            start_remote: false,
+            remote_sc: "sc".into(),
+            remote_work: String::new(),
+            socket: String::new(),
         }
-        assert!(!model.fit_pending);
+    }
+}
+
+/// The `sc` next to this program, or the one on the path.
+#[must_use]
+pub fn default_sc() -> PathBuf {
+    if let Some(p) = std::env::var_os("SC_BIN") {
+        return PathBuf::from(p);
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("sc")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("sc"))
+}
+
+impl OpenForm {
+    /// What the form asks for, or why it cannot be opened yet.
+    ///
+    /// # Errors
+    /// The field that is missing.
+    pub fn spec(&self) -> Result<OpenSpec, String> {
+        match self.mode {
+            0 => {
+                if self.checkpoint.trim().is_empty() {
+                    return Err("give the checkpoint".into());
+                }
+                Ok(OpenSpec::Local(LocalSpec {
+                    sc: PathBuf::from(self.sc.trim()),
+                    checkpoint: PathBuf::from(self.checkpoint.trim()),
+                    live: self.live,
+                }))
+            }
+            1 => {
+                if self.host.trim().is_empty() || self.run_dir.trim().is_empty() {
+                    return Err("give the host and the run directory on it".into());
+                }
+                let start = self.start_remote.then(|| RemoteStart {
+                    sc: self.remote_sc.trim().to_owned(),
+                    checkpoint: self.checkpoint.trim().to_owned(),
+                    live_work: (self.live && !self.remote_work.trim().is_empty())
+                        .then(|| self.remote_work.trim().to_owned()),
+                });
+                if self.start_remote && self.checkpoint.trim().is_empty() {
+                    return Err("give the checkpoint on the host".into());
+                }
+                Ok(OpenSpec::Remote(RemoteSpec {
+                    ssh: "ssh".into(),
+                    host: self.host.trim().to_owned(),
+                    run_dir: self.run_dir.trim().to_owned(),
+                    start,
+                }))
+            }
+            _ => {
+                if self.socket.trim().is_empty() {
+                    return Err("give the socket of the server".into());
+                }
+                Ok(OpenSpec::Socket(PathBuf::from(self.socket.trim())))
+            }
+        }
+    }
+}
+
+/// What to open.
+#[derive(Clone, Debug)]
+pub enum OpenSpec {
+    /// A server started here.
+    Local(LocalSpec),
+    /// A server on another machine.
+    Remote(RemoteSpec),
+    /// A server somebody else runs.
+    Socket(PathBuf),
+}
+
+/// An open that is on its way.
+pub struct Opening {
+    /// What is being opened.
+    pub label: String,
+    /// Cancels it.
+    pub cancel: Arc<AtomicBool>,
+    /// The result.
+    pub result: Receiver<Result<Session, String>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Opening {
+    /// An open that is dropped is cancelled and waited for: the thread stops the processes it
+    /// started (a few seconds at most) before this returns, so none outlives the window.
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Drops values on threads of their own, so that stopping a process never waits on the UI
+/// thread. Dropping the reaper waits for the threads that are still at it.
+#[derive(Default)]
+pub struct Reaper {
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Reaper {
+    /// Drops `value` on a new thread.
+    pub fn reap<T: Send + 'static>(&mut self, value: T) {
+        self.threads.retain(|t| !t.is_finished());
+        // If no thread starts, the closure and with it the value are dropped here.
+        if let Ok(t) = std::thread::Builder::new()
+            .name("reaper".into())
+            .spawn(move || drop(value))
+        {
+            self.threads.push(t);
+        }
+    }
+
+    /// The number of drops that are still running.
+    #[cfg(test)]
+    #[must_use]
+    pub fn running(&self) -> usize {
+        self.threads.iter().filter(|t| !t.is_finished()).count()
+    }
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Starts to open `spec` on a thread.
+///
+/// # Errors
+/// If the thread cannot start.
+pub fn begin_open(spec: OpenSpec, repaint: Arc<dyn Fn() + Send + Sync>) -> Result<Opening, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let label = match &spec {
+        OpenSpec::Local(s) => s.checkpoint.display().to_string(),
+        OpenSpec::Remote(s) => format!("{}:{}", s.host, s.run_dir),
+        OpenSpec::Socket(p) => p.display().to_string(),
+    };
+    let c2 = Arc::clone(&cancel);
+    let thread = std::thread::Builder::new()
+        .name("open".into())
+        .spawn(move || {
+            let r = match spec {
+                OpenSpec::Local(s) => Session::open_local(&s, Arc::clone(&repaint), &c2),
+                OpenSpec::Remote(s) => Session::open_remote(&s, Arc::clone(&repaint), &c2),
+                OpenSpec::Socket(p) => Session::open_socket(&p, Arc::clone(&repaint)),
+            };
+            let _ = tx.send(r);
+            repaint();
+        })
+        .map_err(|e| format!("cannot start a thread: {e}"))?;
+    Ok(Opening {
+        label,
+        cancel,
+        result: rx,
+        thread: Some(thread),
+    })
+}
+
+/// The state of the workstation's design.
+#[derive(Default)]
+pub struct Model {
+    /// The canvas tool.
+    pub tool: crate::app::Tool,
+    /// The open design.
+    pub conn: Option<Connected>,
+    /// A design being opened.
+    pub opening: Option<Opening>,
+    /// The open dialog is shown.
+    pub dialog: bool,
+    /// Its fields.
+    pub form: OpenForm,
+    /// The last error of an open.
+    pub open_error: Option<String>,
+    /// Screen rectangle of the canvas last frame.
+    pub last_canvas: Option<egui::Rect>,
+    /// The pointer in DBU on the canvas.
+    pub pointer: Option<[f64; 2]>,
+    /// The canvas is to be fitted on the next frame.
+    pub fit_pending: bool,
+    /// Stops the processes of closed designs and cancelled opens off the UI thread.
+    pub reaper: Reaper,
+}
+
+impl Model {
+    /// Opens `spec` in the background; an open that is on its way is cancelled first.
+    pub fn open(&mut self, spec: OpenSpec, repaint: Arc<dyn Fn() + Send + Sync>) {
+        if let Some(o) = self.opening.take() {
+            o.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.reaper.reap(o);
+        }
+        self.open_error = None;
+        match begin_open(spec, repaint) {
+            Ok(o) => self.opening = Some(o),
+            Err(e) => self.open_error = Some(e),
+        }
+    }
+
+    /// Takes the result of an open and the answers of the open design.
+    pub fn poll(&mut self, repaint: &Arc<dyn Fn() + Send + Sync>) {
+        if let Some(o) = &self.opening {
+            match o.result.try_recv() {
+                Ok(Ok(session)) => {
+                    self.opening = None;
+                    // The old design is closed (its processes stop) before the new one shows.
+                    if let Some(old) = self.conn.take() {
+                        let Connected { session, .. } = old;
+                        self.reaper.reap(session);
+                    }
+                    self.conn = Some(Connected::new(session, Arc::clone(repaint)));
+                    self.fit_pending = true;
+                }
+                Ok(Err(e)) => {
+                    self.opening = None;
+                    self.open_error = Some(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.opening = None;
+                    self.open_error = Some("the open ended without a result".into());
+                }
+            }
+        }
+        if let Some(c) = &mut self.conn {
+            c.pump();
+        }
     }
 }

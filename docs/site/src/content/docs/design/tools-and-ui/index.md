@@ -3,7 +3,7 @@ title: Tools and UI
 description: Command execution, persistent runs and native viewer architecture.
 ---
 
-Commands declare what they need from a design. A flow checks those declarations and records execution in a persistent run. Terminal and native interfaces use the same command engine; the native viewer reads immutable publications through a separate view protocol.
+Commands declare what they need from a design. A flow checks those declarations and records execution in a persistent run. Terminal and native interfaces use the same command engine.
 
 ```mermaid
 flowchart TD
@@ -21,9 +21,9 @@ flowchart TD
 3. [Run directory and resume](/design/tools-and-ui/run-directory-and-resume/): the files of a run and how it resumes.
 4. [Command help](/design/tools-and-ui/command-help/): one source for `sc help`, `--help` and the command pages.
 5. [Terminal UI](/design/tools-and-ui/terminal-ui/): run reporting on three channels, `sc run`, `sc watch`.
-6. [Native workstation](/design/tools-and-ui/native-workstation/): component responsibilities, local sessions, tile caching and interaction.
-7. [View protocol](/design/tools-and-ui/view-protocol/): bounded wire types, exact view identities and snapshot leases.
-8. [View transport](/design/tools-and-ui/view-transport/): checkpoint serving, discovery and connections.
-9. [View geometry](/design/tools-and-ui/view-geometry/): real geometry, spatial accounting and bounded tile queries.
-10. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
+6. [Native workstation](/design/tools-and-ui/native-workstation/): the native workstation over a design served by `sc serve`.
+7. [Persistent checked sessions](/design/tools-and-ui/persistent-sessions/): live execution, bounded replay, undo and redo, recovery.
+8. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
+9. [Tile pyramid](/design/tools-and-ui/view-tiles/): the tile grid, the representation per level and layer, the tile encoding and the archive.
+10. [View server](/design/tools-and-ui/view-server/): `sc serve`, its routes, limits, threading and discovery.
 11. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.

@@ -1,19 +1,28 @@
-pub(crate) mod connected;
-#[path = "reports.rs"]
-mod reports;
+//! The panel contents: the canvas, the layers, the hierarchy and search, the properties, the
+//! console, the history, the diagnostics and the metrics of the open design.
 
-use crate::model::Model;
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "sizes for display only"
+)]
+
 use sc_craft_adapter::docking::{Panel, PanelContent};
-use sc_render::ObjectKind;
+use sc_render::{ObjectRole, style_for};
 
-fn singleline(text: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
-}
+use crate::canvas;
+use crate::client::Entry;
+use crate::model::{Connected, LAYER_NAMES, Model};
+use crate::session::Link;
 
 pub struct Panels<'a> {
     pub model: &'a mut Model,
     pub diagnostics: &'a [String],
-    pub local: Option<&'a mut crate::session::Session>,
+}
+
+fn singleline(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
 }
 
 impl PanelContent<Panel> for Panels<'_> {
@@ -21,695 +30,426 @@ impl PanelContent<Panel> for Panels<'_> {
         if *panel != Panel::Canvas {
             return panel.label().into();
         }
-        if let Some(local) = &self.local {
-            local.checkpoint.file_name().map_or_else(
-                || local.checkpoint.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            )
-        } else if self.model.sample {
-            "placed.scdb · sample".into()
-        } else {
-            "No checkpoint open".into()
+        match (&self.model.conn, &self.model.opening) {
+            (Some(c), _) => c.session.label().to_owned(),
+            (None, Some(o)) => format!("Opening {}", o.label),
+            (None, None) => "Not connected".into(),
         }
     }
-    #[allow(
-        clippy::too_many_lines,
-        reason = "explicit routing keeps sample and connected content separate"
-    )]
+
     fn body(&mut self, ui: &mut egui::Ui, panel: &Panel) {
-        if let Some(local) = self.local.as_deref_mut() {
-            connected::body(
-                ui,
-                *panel,
-                local,
-                self.model.tool,
-                self.model.canvas_occlusion_width,
-                self.diagnostics,
-            );
-            return;
-        }
-        if !self.model.sample {
+        let Some(c) = self.model.conn.as_mut() else {
             if *panel == Panel::Canvas {
-                let rect = ui.available_rect_before_wrap();
-                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Open a checkpoint from the File menu",
-                    egui::FontId::proportional(15.0),
-                    egui::Color32::LIGHT_GRAY,
-                );
-                ui.allocate_rect(rect, egui::Sense::hover());
+                not_connected(ui, self.model);
             } else if *panel == Panel::Diagnostics {
-                for diagnostic in self.diagnostics {
-                    ui.label(diagnostic);
+                for d in self.diagnostics {
+                    ui.label(d);
+                }
+                if self.diagnostics.is_empty() {
+                    ui.weak("Not connected.");
                 }
             } else {
-                ui.weak("No checkpoint open.");
+                ui.weak("Not connected. Open a checkpoint or a server from the File menu.");
             }
             return;
-        }
+        };
         match panel {
             Panel::Canvas => {
-                let rect = ui.available_rect_before_wrap();
-                if self.model.fit_pending
-                    || (!self.model.canvas_interacted
-                        && self
-                            .model
-                            .last_canvas
-                            .is_some_and(|old| old.size() != rect.size()))
-                {
-                    self.model.apply_fit(rect);
-                }
-                self.model.last_canvas = Some(rect);
-                if ui.input(|input| {
-                    input.pointer.any_down() || input.smooth_scroll_delta != egui::Vec2::ZERO
-                }) && ui.rect_contains_pointer(rect)
-                {
-                    self.model.canvas_interacted = true;
-                }
-                let response = sc_render::draw_canvas_with_tool(
-                    ui,
-                    &self.model.fixture,
-                    &mut self.model.viewport,
-                    &self.model.selected_many,
-                    &self.model.layers,
-                    match self.model.tool {
-                        crate::app::Tool::Select => sc_render::CanvasTool::Select,
-                        crate::app::Tool::Pan => sc_render::CanvasTool::Pan,
-                        crate::app::Tool::Zoom => sc_render::CanvasTool::Zoom,
-                    },
-                );
-                self.model.pointer = response.pointer;
-                if let Some(ids) = response.picked_many {
-                    if let Err(error) = self.model.select_many(ids) {
-                        self.model.output.push(error);
-                    }
-                    return;
-                }
-                if (response.picked.is_some() || response.clear_selection)
-                    && let Err(error) = self.model.select(response.picked)
-                {
-                    self.model.output.push(error);
-                }
+                let fit = std::mem::take(&mut self.model.fit_pending);
+                let out = canvas::show(ui, c, self.model.tool, fit);
+                self.model.pointer = out.pointer;
+                self.model.last_canvas = Some(ui.min_rect());
             }
-            Panel::TimingPaths => reports::paths(ui, self.model),
-            Panel::PathInspector => reports::inspector(ui, self.model),
-            Panel::SlackHistogram => reports::histogram(ui, self.model),
-            Panel::Layers => layers(ui, self.model),
-            Panel::Hierarchy => hierarchy(ui, self.model),
-            Panel::Properties => properties(ui, self.model),
-            Panel::Console => console(ui, self.model),
-            Panel::History => {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for item in &self.model.history {
-                        ui.label(item);
-                    }
-                });
-            }
-            Panel::Diagnostics => {
-                if self.diagnostics.is_empty() {
-                    ui.label("No UI errors.");
-                    ui.weak("No engine diagnostic stream attached.");
-                } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for message in self.diagnostics {
-                            ui.label(message);
-                        }
-                    });
-                }
-            }
-            Panel::Metrics => {
-                egui::Grid::new("fixture-metrics")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Source");
-                        ui.label("Local illustrative fixture");
-                        ui.end_row();
-                        for (label, kind) in [
-                            ("Macros", ObjectKind::Macro),
-                            ("Selectable cells", ObjectKind::Cell),
-                            ("Selectable ports", ObjectKind::Port),
-                        ] {
-                            ui.label(label);
-                            ui.monospace(
-                                self.model
-                                    .fixture
-                                    .objects()
-                                    .iter()
-                                    .filter(|o| o.kind == kind)
-                                    .count()
-                                    .to_string(),
-                            );
-                            ui.end_row();
-                        }
-                    });
+            Panel::Layers => layers(ui, c),
+            Panel::Hierarchy => hierarchy(ui, c),
+            Panel::Properties => properties(ui, c),
+            Panel::Console => console(ui, c),
+            Panel::History => history(ui, c),
+            Panel::Diagnostics => diagnostics(ui, c, self.diagnostics),
+            Panel::Metrics => metrics(ui, c),
+            Panel::TimingPaths | Panel::PathInspector | Panel::SlackHistogram => {
+                ui.weak("Timing is not served by this session.");
+                ui.weak("The server gives tiles, the design objects and commands; timing views need a timing endpoint.");
             }
         }
     }
 }
 
-fn layer(ui: &mut egui::Ui, visible: &mut bool, label: &str, color: egui::Color32, outline: bool) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 24.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.checkbox(visible, "");
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-            if outline {
-                ui.painter().rect_stroke(
-                    rect,
-                    0.0,
-                    egui::Stroke::new(1.0, color),
-                    egui::StrokeKind::Inside,
-                );
-            } else {
-                ui.painter().rect_filled(rect, 0.0, color);
-            }
-            ui.label(label);
-        },
+fn not_connected(ui: &mut egui::Ui, model: &mut Model) {
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(24.0))
+            .layout(egui::Layout::top_down(egui::Align::Center)),
     );
-}
-fn all_layers(visible: bool) -> sc_render::LayerVisibility {
-    sc_render::LayerVisibility {
-        cells: visible,
-        macros: visible,
-        ports: visible,
-        rows: visible,
-        boundaries: visible,
-        voltage_areas: visible,
-        bounds: visible,
-        regions: visible,
-        hard_keepouts: visible,
-        soft_keepouts: visible,
-        partial_keepouts: visible,
-        routing_blockages: visible,
-        timing_path: visible,
-        flylines: visible,
-    }
-}
-#[allow(clippy::too_many_lines)] // Explicit visibility groups mirror the renderer roles.
-fn layers(ui: &mut egui::Ui, model: &mut Model) {
-    ui.horizontal(|ui| {
-        ui.label("Display");
-        ui.add_enabled_ui(false, |ui| {
-            egui::ComboBox::from_id_salt("display-mode")
-                .selected_text("None")
-                .width(130.0)
-                .show_ui(ui, |ui| {
-                    ui.label("None");
-                })
-        })
-        .response
-        .on_disabled_hover_text("Quantitative overlays are unavailable for this sample");
-    });
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Show all").clicked() {
-                model.layers = all_layers(true);
-            }
-            if ui.small_button("Hide all").clicked() {
-                model.layers = all_layers(false);
-            }
-        });
-    });
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::CollapsingHeader::new("Placement")
-            .default_open(true)
-            .show(ui, |ui| {
-                layer(
-                    ui,
-                    &mut model.layers.cells,
-                    "Standard cells",
-                    egui::Color32::from_rgb(210, 140, 240),
-                    false,
-                );
-                layer(
-                    ui,
-                    &mut model.layers.macros,
-                    "Macros",
-                    egui::Color32::CYAN,
-                    false,
-                );
-                layer(
-                    ui,
-                    &mut model.layers.ports,
-                    "Pins and ports",
-                    egui::Color32::CYAN,
-                    false,
-                );
-            });
-        egui::CollapsingHeader::new("Floorplan")
-            .default_open(true)
-            .show(ui, |ui| {
-                layer(
-                    ui,
-                    &mut model.layers.boundaries,
-                    "Die and core boundaries",
-                    egui::Color32::from_gray(128),
-                    true,
-                );
-                layer(
-                    ui,
-                    &mut model.layers.voltage_areas,
-                    "Voltage areas",
-                    egui::Color32::from_rgb(128, 0, 128),
-                    true,
-                );
-                layer(
-                    ui,
-                    &mut model.layers.bounds,
-                    "Placement bounds",
-                    egui::Color32::YELLOW,
-                    true,
-                );
-                layer(
-                    ui,
-                    &mut model.layers.regions,
-                    "Floorplan regions",
-                    egui::Color32::from_rgb(219, 144, 115),
-                    true,
-                );
-                layer(
-                    ui,
-                    &mut model.layers.rows,
-                    "Placement rows",
-                    egui::Color32::from_rgb(136, 68, 68),
-                    true,
-                );
-            });
-        egui::CollapsingHeader::new("Constraints").show(ui, |ui| {
-            layer(
-                ui,
-                &mut model.layers.hard_keepouts,
-                "Hard keepouts",
-                egui::Color32::YELLOW,
-                false,
-            );
-            layer(
-                ui,
-                &mut model.layers.soft_keepouts,
-                "Soft keepouts",
-                egui::Color32::from_rgb(0, 128, 0),
-                false,
-            );
-            layer(
-                ui,
-                &mut model.layers.partial_keepouts,
-                "Partial keepouts",
-                egui::Color32::WHITE,
-                false,
-            );
-            layer(
-                ui,
-                &mut model.layers.routing_blockages,
-                "Routing blockages",
-                egui::Color32::from_rgb(255, 165, 0),
-                true,
-            );
-        });
-        egui::CollapsingHeader::new("Connections").show(ui, |ui| {
-            layer(
-                ui,
-                &mut model.layers.timing_path,
-                "Timing path",
-                egui::Color32::YELLOW,
-                true,
-            );
-            layer(
-                ui,
-                &mut model.layers.flylines,
-                "Flylines",
-                egui::Color32::WHITE,
-                true,
-            );
-        });
-        egui::CollapsingHeader::new("Metal layers")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.weak("No routed geometry.");
-                for name in ["M1", "M2", "M3"] {
-                    ui.add_enabled_ui(false, |ui| {
-                        let mut visible = false;
-                        layer(ui, &mut visible, name, ui.visuals().weak_text_color(), true);
-                    });
-                }
-            });
-    });
-}
-fn hierarchy(ui: &mut egui::Ui, model: &mut Model) {
-    ui.add_sized(
-        [ui.available_width(), 28.0],
-        singleline(&mut model.hierarchy_filter).hint_text("Filter hierarchy…"),
-    );
-    let filter = model.hierarchy_filter.to_lowercase();
-    let mut picked = None;
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        hierarchy_branch(ui, model, "", &filter, &mut picked);
-    });
-    if let Some(id) = picked
-        && let Err(error) = model.select(Some(id))
-    {
-        model.output.push(error);
-    }
-}
-
-fn hierarchy_branch(
-    ui: &mut egui::Ui,
-    model: &Model,
-    parent: &str,
-    filter: &str,
-    picked: &mut Option<sc_render::ObjectId>,
-) {
-    let prefix = if parent.is_empty() {
-        String::new()
+    child.add_space(rect.height() * 0.3);
+    if let Some(o) = &model.opening {
+        child.label(egui::RichText::new(format!("Opening {}...", o.label)).size(15.0));
+        child.weak("Loading a large checkpoint takes a while.");
+        if child.button("Cancel").clicked() {
+            o.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     } else {
-        format!("{parent}/")
-    };
-    let branches: std::collections::BTreeSet<_> = model
-        .fixture
-        .objects()
-        .iter()
-        .filter(|object| object.parent.starts_with(&prefix))
-        .filter_map(|object| object.parent.strip_prefix(&prefix))
-        .filter_map(|tail| tail.split('/').next())
-        .filter(|name| !name.is_empty())
-        .collect();
-    for name in branches {
-        let path = format!("{prefix}{name}");
-        let descendants: Vec<_> = model
-            .fixture
-            .objects()
-            .iter()
-            .filter(|object| {
-                object.parent == path || object.parent.starts_with(&format!("{path}/"))
-            })
-            .collect();
-        if !descendants.iter().any(|object| {
-            format!("{}/{}", object.parent, object.name)
-                .to_lowercase()
-                .contains(filter)
-        }) {
-            continue;
+        child.label(
+            egui::RichText::new("Not connected")
+                .size(15.0)
+                .color(egui::Color32::LIGHT_GRAY),
+        );
+        if let Some(e) = &model.open_error {
+            child.colored_label(egui::Color32::from_rgb(255, 120, 90), e);
         }
-        egui::CollapsingHeader::new(
-            egui::RichText::new(format!("{name}  {}", descendants.len())).monospace(),
-        )
-        .id_salt((&path, "hierarchy-branch"))
-        .default_open(parent.is_empty() || !filter.is_empty())
-        .show(ui, |ui| {
-            hierarchy_branch(ui, model, &path, filter, picked);
-        });
+        if child.button("Open...").clicked() {
+            model.dialog = true;
+        }
     }
-    for object in model.fixture.objects().iter().filter(|object| {
-        object.parent == parent
-            && format!("{}/{}", object.parent, object.name)
-                .to_lowercase()
-                .contains(filter)
-    }) {
-        if ui
-            .add_sized(
-                [ui.available_width(), 24.0],
-                egui::Button::selectable(
-                    model.selected_many.contains(&object.id),
-                    egui::RichText::new(&object.name).monospace(),
-                ),
-            )
-            .on_hover_text(format!(
-                "{}/{} · {}",
-                object.parent, object.name, object.master
-            ))
-            .clicked()
-        {
-            *picked = Some(object.id);
-        }
+    ui.allocate_rect(rect, egui::Sense::hover());
+}
+
+fn swatch(ui: &mut egui::Ui, color: egui::Color32, outline: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+    if outline {
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        ui.painter().rect_filled(rect, 0.0, color);
     }
 }
 
-fn property_fields(model: &Model) -> Vec<(String, String)> {
-    if let Some(object) = model.selected.and_then(|id| model.fixture.object(id)) {
-        return vec![
-            ("Name".into(), format!("{}/{}", object.parent, object.name)),
-            ("Master".into(), object.master.clone()),
-            ("Object ID".into(), object.id.0.to_string()),
-            ("Kind".into(), format!("{:?}", object.kind)),
-            (
-                "Location · µm".into(),
-                format!("{:.3}, {:.3}", object.bounds.x, object.bounds.y),
-            ),
-            (
-                "Size · µm".into(),
-                format!("{:.3} × {:.3}", object.bounds.width, object.bounds.height),
-            ),
-            ("Status".into(), "Placed · sample".into()),
-        ];
-    }
-    if model.detail_available
-        && let Some(row) = model
-            .report_row
-            .and_then(|index| model.timing.rows.get(index))
-    {
-        return vec![
-            ("Name".into(), row.point.into()),
-            ("Kind".into(), format!("{:?}", row.kind)),
-            ("Master".into(), row.cell.into()),
-            ("Scenario".into(), model.scenario.clone()),
-            (
-                "Increment · ns".into(),
-                crate::model::timing::ns(row.incr_ps, true),
-            ),
-            (
-                "Path · ns".into(),
-                crate::model::timing::ns(row.path_ps, false),
-            ),
-        ];
-    }
-    model
-        .selected_endpoint
-        .and_then(|index| model.endpoints.get(index))
-        .map_or_else(Vec::new, |endpoint| {
-            vec![
-                ("Name".into(), endpoint.name.clone()),
-                ("Startpoint".into(), endpoint.startpoint.clone()),
-                ("Scenario".into(), model.scenario.clone()),
-                (
-                    "Slack · ns".into(),
-                    crate::model::timing::ns(endpoint.slack_fs / 1000, false),
-                ),
-            ]
-        })
-}
-
-fn properties(ui: &mut egui::Ui, model: &Model) {
-    let filter_id = ui.unique_id().with("property-filter");
-    let mut filter = ui.data_mut(|data| data.get_temp::<String>(filter_id).unwrap_or_default());
-    ui.add_sized(
-        [ui.available_width(), 28.0],
-        singleline(&mut filter).hint_text("Filter properties…"),
-    );
-    ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-    let fields = property_fields(model);
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        if let Some((_, name)) = fields.first() {
-            ui.label(egui::RichText::new(name).monospace());
-        } else {
-            ui.label("No object selected.");
+fn layers(ui: &mut egui::Ui, c: &mut Connected) {
+    let st = style_for(ui.ctx());
+    let colors = [
+        (st.object(ObjectRole::Row).stroke.color, true),
+        (st.object(ObjectRole::Bound).stroke.color, false),
+        (st.object(ObjectRole::Cell).stroke.color, true),
+        (st.object(ObjectRole::Macro).stroke.color, false),
+        (st.object(ObjectRole::Timing).stroke.color, false),
+    ];
+    ui.horizontal(|ui| {
+        if ui.small_button("Show all").clicked() {
+            c.mask = [true; 5];
         }
-        ui.add_space(6.0);
-        egui::Grid::new("object-properties")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                for (key, value) in fields.iter().skip(1).filter(|(key, value)| {
-                    format!("{key} {value}")
-                        .to_lowercase()
-                        .contains(&filter.to_lowercase())
-                }) {
-                    ui.label(key);
-                    ui.add(egui::Label::new(egui::RichText::new(value).monospace()).wrap());
-                    ui.end_row();
-                }
-            });
-        if ui
-            .add_enabled(!fields.is_empty(), egui::Button::new("Copy"))
-            .clicked()
-        {
-            ui.ctx().copy_text(
-                fields
-                    .iter()
-                    .map(|(key, value)| format!("{key}: {value}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+        if ui.small_button("Hide all").clicked() {
+            c.mask = [false; 5];
         }
-        ui.add_space(10.0);
-        ui.separator();
-        ui.strong("Selection");
-        egui::Grid::new("selection-counts")
-            .num_columns(2)
-            .show(ui, |ui| {
-                for (label, kind) in [("Instances", None), ("Ports", Some(ObjectKind::Port))] {
-                    let count = model
-                        .selected_many
-                        .iter()
-                        .filter_map(|id| model.fixture.object(*id))
-                        .filter(|object| {
-                            kind.map_or(object.kind != ObjectKind::Port, |kind| object.kind == kind)
-                        })
-                        .count();
-                    ui.label(label);
-                    ui.monospace(count.to_string());
-                    ui.end_row();
-                }
-            });
     });
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (i, name) in LAYER_NAMES.iter().enumerate() {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.checkbox(&mut c.mask[i], "");
+                swatch(ui, colors[i].0, colors[i].1);
+                ui.label(*name);
+            },
+        );
+    }
+    ui.separator();
+    ui.checkbox(&mut c.labels, "Instance names at the finest level");
 }
 
-fn console(ui: &mut egui::Ui, model: &mut Model) {
-    let output_height = (ui.available_height() - 34.0).max(0.0);
+fn entry_label(e: &Entry) -> String {
+    match &e.module {
+        Some(m) => format!("{}  ({}, in {m})", e.name, e.kind),
+        None => format!("{}  ({})", e.name, e.kind),
+    }
+}
+
+fn tree_level(ui: &mut egui::Ui, c: &mut Connected, parent: Option<(String, u32)>, depth: usize) {
+    if depth > 24 {
+        return;
+    }
+    let node = c.tree.get(&parent).cloned().unwrap_or_default();
+    if !node.loaded && !node.loading {
+        c.ask_tree(parent.clone());
+    }
+    for e in &node.items {
+        if e.kind == "instance" && !e.has_children || e.kind == "net" {
+            if ui.selectable_label(false, entry_label(e)).clicked() {
+                c.select(&e.kind, e.id);
+            }
+        } else {
+            let id = ui.make_persistent_id((e.kind.as_str(), e.id, depth));
+            egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                id,
+                depth == 0,
+            )
+            .show_header(ui, |ui| {
+                if ui.selectable_label(false, entry_label(e)).clicked() {
+                    c.select(&e.kind, e.id);
+                }
+            })
+            .body(|ui| tree_level(ui, c, Some((e.kind.clone(), e.id)), depth + 1));
+        }
+    }
+    if node.loading {
+        ui.weak("loading...");
+    } else if node.next.is_some() && ui.small_button("more").clicked() {
+        c.more_tree(parent);
+    }
+}
+
+fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
+    ui.horizontal(|ui| {
+        let r = ui.add(
+            singleline(&mut c.search.text)
+                .hint_text("Search instances and nets")
+                .desired_width(ui.available_width() - 60.0),
+        );
+        let go = ui.button("Find").clicked()
+            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        if go {
+            c.run_search();
+        }
+    });
     egui::ScrollArea::vertical()
-        .max_height(output_height)
         .auto_shrink([false, false])
-        .stick_to_bottom(true)
         .show(ui, |ui| {
-            for line in &model.output {
+            if !c.search.asked.is_empty() {
+                ui.strong(format!("Results for \"{}\"", c.search.asked));
+                if let Some(e) = &c.search.error {
+                    ui.colored_label(egui::Color32::from_rgb(255, 120, 90), e);
+                }
+                let items = c.search.items.clone();
+                for e in &items {
+                    if ui.selectable_label(false, entry_label(e)).clicked() {
+                        if e.kind == "net" {
+                            c.show_net(&e.name);
+                        } else {
+                            c.select(&e.kind, e.id);
+                        }
+                    }
+                }
+                if c.search.loading {
+                    ui.weak("searching...");
+                } else if c.search.next.is_some() && ui.small_button("more").clicked() {
+                    c.more_search();
+                } else if items.is_empty() {
+                    ui.weak("nothing found");
+                }
+                ui.separator();
+            }
+            tree_level(ui, c, None, 0);
+        });
+}
+
+fn properties(ui: &mut egui::Ui, c: &mut Connected) {
+    let Some(p) = c.props.clone() else {
+        match &c.pick {
+            Some(k) => ui.weak(format!("{} {}: loading...", k.kind, k.id)),
+            None => ui.weak("Click an object on the canvas or in the hierarchy."),
+        };
+        return;
+    };
+    ui.strong(format!("{} {}", p.kind, p.name));
+    egui::Grid::new("props")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label("row");
+            ui.monospace(p.id.to_string());
+            ui.end_row();
+            if let Some(r) = p.rect {
+                ui.label("box (DBU)");
+                ui.monospace(format!("{} {} {} {}", r[0], r[1], r[2], r[3]));
+                ui.end_row();
+            }
+            for f in &p.fields {
+                ui.label(&f.name);
+                ui.monospace(&f.value);
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        if let Some(r) = p.rect
+            && ui.button("Zoom to").clicked()
+        {
+            let w = f64::from(r[2] - r[0]).max(1.0);
+            let h = f64::from(r[3] - r[1]).max(1.0);
+            c.cam.center = [
+                f64::midpoint(f64::from(r[0]), f64::from(r[2])),
+                f64::midpoint(f64::from(r[1]), f64::from(r[3])),
+            ];
+            c.cam.scale = (c.fit.scale * 0.5).max(300.0 / w.max(h));
+        }
+        if let Some(net) = p.fields.iter().find(|f| f.name == "net")
+            && ui.button("Show net").clicked()
+        {
+            c.show_net(&net.value);
+        }
+        if c.highlight.is_some() && ui.button("Clear net").clicked() {
+            c.highlight = None;
+        }
+    });
+    if let Some(h) = &c.highlight {
+        ui.separator();
+        ui.strong(format!("Net {}: {} ends", h.net, h.ends.len()));
+        egui::ScrollArea::vertical()
+            .max_height(180.0)
+            .show(ui, |ui| {
+                for e in &h.ends {
+                    ui.monospace(e);
+                }
+            });
+    }
+}
+
+fn console(ui: &mut egui::Ui, c: &mut Connected) {
+    let shared = c.session.shared();
+    let live = shared.status.as_ref().is_some_and(|s| s.mode == "live");
+    if !live {
+        ui.weak("This server is read-only: start it with --live to run commands.");
+    }
+    egui::ScrollArea::vertical()
+        .stick_to_bottom(true)
+        .max_height((ui.available_height() - 34.0).max(40.0))
+        .show(ui, |ui| {
+            for line in &c.output {
                 ui.monospace(line);
             }
         });
     ui.horizontal(|ui| {
-        ui.monospace("sc >");
-        let response = ui.add_sized(
-            [ui.available_width() - 50.0, 26.0],
-            singleline(&mut model.console).font(egui::TextStyle::Monospace),
+        let r = ui.add_enabled(
+            live,
+            singleline(&mut c.console)
+                .hint_text("command-id {\"param\": 1}, undo, redo, cancel")
+                .desired_width(ui.available_width() - 110.0),
         );
-        let entered =
-            response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if ui.button("Run").clicked() || entered {
-            let input = std::mem::take(&mut model.console);
-            if !input.trim().is_empty() {
-                model.output.push(format!("sc > {input}"));
-                if let Err(error) = model.command(&input) {
-                    model.output.push(error);
-                }
-            }
-            response.request_focus();
+        let run = ui.add_enabled(live, egui::Button::new("Run")).clicked()
+            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        if run {
+            c.run_console();
+            r.request_focus();
+        }
+        if ui.add_enabled(live, egui::Button::new("Undo")).clicked() {
+            c.console = "undo".into();
+            c.run_console();
         }
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::property_fields;
-    use crate::model::{Model, timing::Kind};
-    #[test]
-    fn empty_panels_never_paint_sample_content() {
-        use sc_craft_adapter::docking::{Panel, PanelContent};
-        fn texts(shape: &egui::Shape, labels: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(text) => labels.push(text.galley.job.text.clone()),
-                egui::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        texts(shape, labels);
-                    }
+fn history(ui: &mut egui::Ui, c: &mut Connected) {
+    let shared = c.session.shared();
+    ui.horizontal(|ui| {
+        let live = shared.status.as_ref().is_some_and(|s| s.mode == "live");
+        if ui.add_enabled(live, egui::Button::new("Undo")).clicked() {
+            c.console = "undo".into();
+            c.run_console();
+        }
+        if ui.add_enabled(live, egui::Button::new("Redo")).clicked() {
+            c.console = "redo".into();
+            c.run_console();
+        }
+        ui.weak(format!(
+            "keeps {} commands",
+            shared.history.max_accepted_commands
+        ));
+    });
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for r in shared.history.records.iter().rev() {
+                ui.label(format!(
+                    "{}  {}  [{}, {}]",
+                    r.sequence,
+                    r.command.as_deref().unwrap_or("?"),
+                    r.disposition,
+                    r.action
+                ));
+            }
+            if shared.history.records.is_empty() {
+                ui.weak("No accepted commands yet.");
+            }
+        });
+}
+
+fn diagnostics(ui: &mut egui::Ui, c: &Connected, own: &[String]) {
+    let shared = c.session.shared();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if let Link::Down(why) = &shared.link {
+                ui.colored_label(
+                    egui::Color32::from_rgb(255, 120, 90),
+                    format!("Disconnected: {why}"),
+                );
+            }
+            if let Some(st) = &shared.status {
+                if let Some(e) = &st.build_error {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 120, 90),
+                        format!(
+                            "Pyramid build failed: {}",
+                            e["message"].as_str().unwrap_or("")
+                        ),
+                    );
                 }
-                _ => {}
-            }
-        }
-        for panel in [
-            Panel::TimingPaths,
-            Panel::PathInspector,
-            Panel::SlackHistogram,
-            Panel::Metrics,
-            Panel::Layers,
-            Panel::Hierarchy,
-            Panel::Properties,
-            Panel::Console,
-        ] {
-            let ctx = egui::Context::default();
-            let mut model = Model::default();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                super::Panels {
-                    model: &mut model,
-                    diagnostics: &[],
-                    local: None,
+                if let Some(f) = &st.failed {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 120, 90),
+                        format!("The session stopped: {f}"),
+                    );
                 }
-                .body(ui, &panel);
-            });
-            output.textures_delta.clear();
-            let mut labels = Vec::new();
-            for shape in output.shapes {
-                texts(&shape.shape, &mut labels);
             }
-            assert_eq!(
-                labels,
-                vec!["No checkpoint open."],
-                "sample content entered {panel:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn singleline_text_and_placeholder_are_centered_at_panel_field_heights() {
-        for height in [24.0, 26.0, 28.0] {
-            for text in ["", "Filter hierarchy"] {
-                let ctx = egui::Context::default();
-                let mut text = text.to_owned();
-                let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        let output = super::singleline(&mut text)
-                            .hint_text("Filter hierarchy")
-                            .min_size(egui::vec2(240.0, height))
-                            .show(ui);
-                        let text_center = output.galley_pos.y + output.galley.size().y / 2.0;
-                        let field_center = output.response.response.rect.center().y;
-                        assert!(
-                            (text_center - field_center).abs() <= 0.5,
-                            "field height {height}: text center {text_center}, field center {field_center}"
-                        );
-                });
-                frame.textures_delta.clear();
+            for d in own.iter().chain(c.errors.iter()) {
+                ui.label(d);
             }
-        }
-    }
+            if shared.observations.is_empty() && own.is_empty() && c.errors.is_empty() {
+                ui.weak("No events yet.");
+            }
+            for (n, line) in shared.observations.iter().rev().take(500) {
+                ui.monospace(format!("{n:>6}  {line}"));
+            }
+        });
+}
 
-    #[test]
-    fn properties_follow_the_probed_net_instead_of_the_endpoint() {
-        let mut model = Model::sample();
-        let index = model
-            .timing
-            .rows
-            .iter()
-            .position(|row| row.kind == Kind::Net)
-            .expect("sample net");
-        let name = model.timing.rows[index].point;
-        model.probe_row(index);
-        let fields = property_fields(&model);
-        assert_eq!(fields[0], ("Name".into(), name.into()));
-        assert!(
-            fields
-                .iter()
-                .any(|(key, value)| key == "Kind" && value == "Net")
+fn metrics(ui: &mut egui::Ui, c: &Connected) {
+    let shared = c.session.shared();
+    let st = shared.status.clone().unwrap_or_default();
+    let p = c.core.pyramid();
+    let (queued, flying) = p.fetcher.counts();
+    egui::Grid::new("metrics").num_columns(2).show(ui, |ui| {
+        let mut row = |a: &str, b: String| {
+            ui.label(a);
+            ui.monospace(b);
+            ui.end_row();
+        };
+        row("Server", c.session.label().to_owned());
+        row("Mode", st.mode.clone());
+        row("Content id", st.content_id.chars().take(16).collect());
+        row("Views", st.epoch.to_string());
+        row(
+            "Activity",
+            format!(
+                "{}{}",
+                st.activity,
+                if st.building { ", building" } else { "" }
+            ),
         );
-        assert!(fields.iter().any(|(key, _)| key == "Increment · ns"));
-        assert!(!fields.iter().any(|(key, _)| key == "Startpoint"));
-    }
-
-    #[test]
-    fn placement_properties_expose_actual_geometry_without_invented_library_facts() {
-        let model = Model::sample();
-        let fields = property_fields(&model);
-        assert!(fields.iter().any(|(key, _)| key == "Location · µm"));
-        assert!(
-            fields
-                .iter()
-                .any(|(key, value)| key == "Master" && value == "DFFHQX1")
+        row(
+            "Tiles cached",
+            format!(
+                "{} ({:.1} MiB)",
+                c.core.cache_len(),
+                c.core.cache_bytes() as f64 / 1_048_576.0
+            ),
         );
-        assert!(
-            !fields
-                .iter()
-                .any(|(key, _)| key == "Fanout" || key == "Input cap.")
+        row(
+            "Tile requests",
+            format!("{} ({queued} queued, {flying} in flight)", p.requested),
         );
-    }
+        row(
+            "Received",
+            format!("{:.2} MiB", p.fetcher.wire_bytes() as f64 / 1_048_576.0),
+        );
+        row("Fetch errors", p.errors.to_string());
+        row("Content id switches", c.core.switches.to_string());
+    });
 }

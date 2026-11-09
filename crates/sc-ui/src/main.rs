@@ -1,22 +1,66 @@
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let startup = sc_ui::Startup::parse(std::env::args_os().skip(1))?;
-    if startup.help {
-        println!(
-            "SiliconCraft native workstation\nUsage: sc-ui [--checkpoint PATH] [--sc PATH] [--live --command-run WORK]\nLive mode requires a checkpoint and a new persistent Work directory. Accepted work remains after closing."
-        );
-        return Ok(());
+//! `sc-ui [--local CHECKPOINT [--live]] [--socket PATH] [--remote HOST RUN_DIR [--start CHECKPOINT [--live-work DIR]]]`
+
+use sc_ui::{LocalSpec, OpenSpec, RemoteSpec, RemoteStart};
+
+fn parse() -> Result<Option<OpenSpec>, String> {
+    let mut args = std::env::args().skip(1);
+    let mut spec: Option<OpenSpec> = None;
+    let mut live = false;
+    let mut start: Option<String> = None;
+    let mut live_work: Option<String> = None;
+    let mut remote: Option<(String, String)> = None;
+    let mut local: Option<String> = None;
+    while let Some(a) = args.next() {
+        let mut value = |what: &str| args.next().ok_or(format!("{a} needs {what}"));
+        match a.as_str() {
+            "--local" => local = Some(value("a checkpoint")?),
+            "--live" => live = true,
+            "--socket" => spec = Some(OpenSpec::Socket(value("a path")?.into())),
+            "--remote" => {
+                let host = value("a host")?;
+                let dir = args.next().ok_or("--remote needs a run directory")?;
+                remote = Some((host, dir));
+            }
+            "--start" => start = Some(value("a checkpoint on the host")?),
+            "--live-work" => live_work = Some(value("a directory on the host")?),
+            other => return Err(format!("unexpected argument {other}")),
+        }
     }
-    let options = sc_ui::native_options()?;
-    sc_ui::with_local_shutdown(|workers| {
-        eframe::run_native(
-            "SiliconCraft",
-            options,
-            Box::new(move |cc| {
-                Ok(Box::new(sc_ui::Workstation::with_startup(
-                    cc, startup, workers,
-                )))
+    if let Some(checkpoint) = local {
+        spec = Some(OpenSpec::Local(LocalSpec {
+            sc: std::env::var_os("SC_BIN").map_or_else(|| "sc".into(), Into::into),
+            checkpoint: checkpoint.into(),
+            live,
+        }));
+    }
+    if let Some((host, run_dir)) = remote {
+        spec = Some(OpenSpec::Remote(RemoteSpec {
+            ssh: "ssh".into(),
+            host,
+            run_dir,
+            start: start.map(|checkpoint| RemoteStart {
+                sc: std::env::var("SC_REMOTE_BIN").unwrap_or_else(|_| "sc".into()),
+                checkpoint,
+                live_work,
             }),
-        )
-    })?;
+        }));
+    }
+    Ok(spec)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = parse()?;
+    let options = sc_ui::native_options()?;
+    eframe::run_native(
+        "SiliconCraft",
+        options,
+        Box::new(move |cc| {
+            let mut app = sc_ui::Workstation::new(cc);
+            if let Some(spec) = spec {
+                app.open(spec);
+            }
+            Ok(Box::new(app))
+        }),
+    )?;
     Ok(())
 }

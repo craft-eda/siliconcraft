@@ -1,25 +1,20 @@
-//! Native workstation for local checkpoint inspection and explicit samples.
+//! Native workstation: docking panels, toolbar and preferences around the layout canvas of a
+//! served design (tiles over HTTP, see `design/tools-and-ui/native-workstation`).
 mod app;
-mod console;
-mod events;
-mod inspection;
-mod metrics;
+mod canvas;
+mod client;
+mod highlight;
 mod model;
+mod open;
 mod panels;
 mod session;
 mod settings;
-mod shutdown;
-mod startup;
+mod tiles;
 mod toolbar;
 pub mod view_style;
 pub use app::{Workstation, native_options};
-pub use inspection::Browse;
-pub use session::{
-    LocalExit, LocalExitObserver, LocalMode, LocalOpenOptions, ReviewCounters, ReviewCoverage,
-    Session,
-};
-pub use shutdown::{SessionWorkers, with_local_shutdown};
-pub use startup::Startup;
+pub use model::OpenSpec;
+pub use session::{LocalSpec, RemoteSpec, RemoteStart};
 
 #[cfg(test)]
 #[global_allocator]

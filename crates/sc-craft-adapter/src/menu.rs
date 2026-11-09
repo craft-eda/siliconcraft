@@ -73,7 +73,7 @@ pub(crate) fn close_detached_window(ctx: &egui::Context) {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     OpenCheckpoint,
-    OpenSample,
+    OpenServer,
     CloseWindow,
     Quit,
     FitView,
@@ -87,7 +87,7 @@ impl Action {
     pub const fn id(self) -> &'static str {
         match self {
             Self::OpenCheckpoint => "file.openCheckpoint",
-            Self::OpenSample => "file.openSample",
+            Self::OpenServer => "file.openServer",
             Self::CloseWindow => "file.closeWindow",
             Self::Quit => "app.quit",
             Self::FitView => "view.fit",
@@ -118,7 +118,7 @@ pub fn decode(command: &CommandRef) -> Option<Action> {
     }
     let action = match command.id.as_str() {
         "file.openCheckpoint" => Action::OpenCheckpoint,
-        "file.openSample" => Action::OpenSample,
+        "file.openServer" => Action::OpenServer,
         "file.closeWindow" => Action::CloseWindow,
         "app.quit" => Action::Quit,
         "view.fit" => Action::FitView,
@@ -161,7 +161,7 @@ pub fn bar(workspace: &Workspace, brightness: Brightness) -> MenuBar {
         "File",
         vec![
             shortcut_item(Action::OpenCheckpoint, "Open checkpoint…", Key::O),
-            item(Action::OpenSample, "Open sample"),
+            item(Action::OpenServer, "Open server…"),
             Node::Separator,
             shortcut_item(Action::CloseWindow, "Close Window", Key::W),
             Node::Item(Item::new(Action::Quit.id(), "Quit SiliconCraft").role(ItemRole::Quit)),
