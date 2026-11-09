@@ -195,6 +195,31 @@ The worker, its recipe or the self-check changes, or a window of the planner's s
 
 A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets than the deterministic preset of `mt-kahypar` on the same windows, or the high-fanout nets it leaves out of the graph decide the cuts: then a hypergraph partitioner (the deterministic preset, with its build and thread-pool constraints) or our own multilevel FM on hypergraphs. `metis-sys` fails to build on a target of `deny.toml` (only the host was built). The METIS lock takes more than 5 % of the step at the default cost, or the thread count grows to where 1 % of the CPU time is a limit (above about 100 threads): then the biggest regions are split by connected component first, or by our own bisection with its own random state.
 
+## Four-way multiplexers kept out of the jobs
+
+**Decision.** With `logic_opt.keep_mux` on (the default), the four-way multiplexer shapes of a module that the library has a cell for are left out of the jobs. The mapper then finds the six-input shape and places one four-way cell.
+
+**Evidence.** The census of `ibex.minimal` (sky130 HD, 13 ns) found 1,240 four-way multiplexer roots before `synth.logic_opt` and 286 after it (907 and 64 whose interior gates nothing else reads). The mapper placed 586 `mux4_2` before the pass, 64 after it, and the Yosys and ABC reference 597. The recipe merges the multiplexer gates with the logic around them, so the loss is in the pass, not in the cut ranking of the mapper: a cut slot for the shape cannot bring back a shape that is gone.
+
+- **Shape.** A root gate whose function over three leaves is a two-way multiplexer (some leaf selects between a literal of each of the other two), whose two data leaves are gates that are each a two-way multiplexer (cones of at most three gates and three leaves) with the same select. The six leaves are distinct, and no gate of the shape except its root is read from outside it, so no logic is shared or duplicated. The function over the six leaves needs a cell in the usable library (`MatchLib::matches`, any input order and phase). Shapes that overlap give way to the one with the lower root.
+- **Cut.** The jobs leave the gates of the shapes out. A gate that a shape reads is an output of its job, and the root is an input of the jobs that read it. The answer of the worker is checked against its job as before, and the shape is untouched.
+- **Epochs.** A path that leaves a job through a shape and enters the same job again would make the job read its own output (`BIT0406` at the export). Gates are therefore also grouped by epoch, the most shapes with a job gate upstream on a path to the gate, and a job holds one region and one epoch. A job of an epoch above 0 is named `.e<E>`. Looped groups that span epochs make one job that a path could leave and enter again, and the module then keeps all its gates in the jobs.
+- **Cost of keeping.** The data and select logic of a shape is optimised up to the shape and not across it. The scan is a linear read of the module by blocks of gates, in parallel, with a serial choice among overlapping shapes that is as long as the number of shapes.
+- **Not kept.** A shape whose interior gates are read elsewhere stays in the jobs and is rebuilt by the worker.
+
+**Measurements** (`bench corpus synth`, sky130 HD, stage C on, one run each with `--set logic_opt.keep_mux=false` and `=true` on the same tree, load average 60 to 250 on a shared host, so wall times are not comparable; `synth.check` passes in every run). The `mux4` count is the instances of a `mux4` cell in the written netlist. WNS is that of the correlate timer, no wires, at the design period; positive is met.
+
+| Design | `mux4` | cells | area (um2) | correlate WNS (ns) |
+| --- | --- | --- | --- | --- |
+| ibex.minimal, off / on | 64 / 586 | 17,501 / 15,791 | 135,898 / 135,315 | 0.112 / 0.873 |
+| cv32e40p, off / on | 1 / 961 | 38,315 / 34,994 | 253,000 / 250,959 | 1.205 / 1.696 |
+| ibex.full, off / on | 18,074 / 19,160 | 325,373 / 321,340 | 2,894,495 / 2,892,377 | 0.895 / 0.598 |
+| cvfpu.full, off / on | 810 / 1,701 | 293,213 / 296,341 | 1,684,175 / 1,689,166 | 3.806 / 3.698 |
+
+The shapes come back on all four designs (`ibex.minimal` 586 against 597 in the reference). Area falls on three designs and rises by 0.3 % on `cvfpu.full`, where the freeze costs the optimiser the logic across the shapes; the correlate WNS rises on two designs and falls by 0.3 ns on `ibex.full` and 0.1 ns on `cvfpu.full`. The kept shapes are not timed: the mapper does not see that a four-way cell can be slower than two levels of two-way cells on a critical path.
+
+**Revisit when** a shape with a shared interior is common in a design (duplicate the interior or cover with cost), or the delay map loses critical path delay with the shapes kept: then a shape is kept only where the slack of its root allows it, or the delay cover prices the cell by its arrival.
+
 ## Revisit when
 
 A measurement on a larger design shows that the XOR gates lost in the answers cost area after mapping, or that the mapper cannot find them again: then a rewriting engine that keeps XOR nodes, or a post-pass that rebuilds `xor` nodes from the shapes, is worth its cost. Recipe A is changed or a second recipe is added after it has been measured against the mapped result. A design has so many jobs that one process each costs more than the optimisation gains: then a job holds several modules or regions. Sequential optimisation is added.

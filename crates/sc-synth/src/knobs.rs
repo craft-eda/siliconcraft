@@ -202,6 +202,9 @@ sc_api::knobs! {
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Cut the circuit into one job per region instead of one job per module.
         region_cuts: bool = true, any, proposed, experimental, semantic;
+        /// Leave the four-way multiplexers that the library has a cell for out of the jobs, so
+        /// that the mapper still finds their shape.
+        keep_mux: bool = true, any, proposed, experimental, semantic;
         /// Cut each job into windows of a fixed estimated cost by min-cut bisection, instead of
         /// packing its connected components, and repeat for `logic_opt.rounds` rounds with the
         /// cuts of the round before moved inside windows.

@@ -46,6 +46,8 @@ pub struct Part {
     /// The number of the part among the parts of its group, in the order of their first
     /// output, or `None` when the group is one part.
     pub part: Option<u32>,
+    /// The epoch of its group: 0 unless a frozen shape lies between gates of its region.
+    pub epoch: u32,
     /// The number of gates the part holds.
     pub gates: usize,
     /// The outputs that another window of the same job reads (a subset of the outputs of
@@ -62,8 +64,67 @@ pub enum Cutter<'a> {
     Windows(&'a WindowSettings, &'a [u32]),
 }
 
-/// The group of a gate: its region tag, or `None`.
-type Group = Option<u32>;
+/// The group of a gate: its region tag, or `None`, and its epoch (0 without frozen gates).
+type Group = (Option<u32>, u32);
+
+/// The epoch of each gate that is not frozen: the most frozen shapes on a path from a source to
+/// it. A frozen gate has the epoch of its latest source, and a gate that reads a frozen gate
+/// is one more than that. Only the nonzero epochs are kept. A gate that is not in `gates` and
+/// not frozen (a cut point) is a source of epoch 0.
+fn epochs(ir: &BitIr, gates: &[NodeId], frozen: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
+    // The epoch of every gate and frozen gate, by an explicit stack (no recursion, any order of
+    // node IDs).
+    let mut all: Vec<u32> = gates
+        .iter()
+        .map(|g| g.raw())
+        .chain(frozen.iter().copied())
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    // (epoch, whether a job gate lies upstream). A frozen shape that only cut points feed
+    // cannot be left and entered again by a job, so it does not raise the epoch.
+    let mut value: Vec<Option<(u32, bool)>> = vec![None; all.len()];
+    let pos = |n: u32| all.binary_search(&n).ok();
+    for start in 0..all.len() {
+        let mut stack = vec![start];
+        while let Some(&i) = stack.last() {
+            if value[i].is_some() {
+                stack.pop();
+                continue;
+            }
+            let n = NodeId::new(all[i]);
+            let me_frozen = frozen.contains(&all[i]);
+            let mut best = 0u32;
+            let mut upstream = !me_frozen;
+            let mut ready = true;
+            for f in ir.fanins(n) {
+                let Some(j) = pos(f.node().raw()) else {
+                    continue;
+                };
+                if let Some((v, job)) = value[j] {
+                    let j_frozen = frozen.contains(&all[j]);
+                    let up = u32::from(j_frozen && job && !me_frozen);
+                    best = best.max(v + up);
+                    upstream |= job || !j_frozen;
+                } else {
+                    ready = false;
+                    stack.push(j);
+                }
+            }
+            if ready {
+                value[i] = Some((best, upstream));
+                stack.pop();
+            }
+        }
+    }
+    gates
+        .iter()
+        .filter_map(|g| {
+            let (v, _) = value[pos(g.raw())?]?;
+            (v > 0).then_some((g.raw(), v))
+        })
+        .collect()
+}
 
 /// The jobs of module `m`, in splice order. See the module documentation.
 ///
@@ -93,30 +154,63 @@ pub fn job_parts(ir: &BitIr, m: BModuleId, region_cuts: bool, target: usize) -> 
 ///
 /// # Errors
 /// The error of a parallel step of the window planner (none in practice).
-#[allow(
-    clippy::too_many_lines,
-    reason = "one pass over the groups, the order and the outputs"
-)]
 pub fn job_parts_with(
     ir: &BitIr,
     m: BModuleId,
     region_cuts: bool,
     cutter: Cutter<'_>,
 ) -> Result<(Vec<Part>, PlanStats), sc_api::diag::Diagnostic> {
+    job_parts_frozen(ir, m, region_cuts, cutter, &BTreeSet::new())
+}
+
+/// [`job_parts_with`] with the gates `frozen` (node IDs) left out of every job: a frozen gate is
+/// a source for the jobs that read it, and the job gates it reads are outputs of their job.
+///
+/// # Errors
+/// The errors of [`job_parts_with`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the groups, the order and the outputs"
+)]
+pub fn job_parts_frozen(
+    ir: &BitIr,
+    m: BModuleId,
+    region_cuts: bool,
+    cutter: Cutter<'_>,
+    frozen: &BTreeSet<u32>,
+) -> Result<(Vec<Part>, PlanStats), sc_api::diag::Diagnostic> {
     let gates: Vec<NodeId> = ir
         .nodes_of(m)
         .into_iter()
-        .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))
+        .filter(|&n| {
+            matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) && !frozen.contains(&n.raw())
+        })
         .collect();
+    // A path through a frozen gate must not start and end in one job (the job would read its own
+    // output): gates are also grouped by the number of frozen shapes on the longest path to them.
+    let epochs = if frozen.is_empty() {
+        BTreeMap::new()
+    } else {
+        epochs(ir, &gates, frozen)
+    };
     let group = |n: NodeId| -> Group {
-        if region_cuts {
+        let region = if region_cuts {
             ir.node_dp_region(n).map(DpRegionId::raw)
         } else {
             None
-        }
+        };
+        (region, epochs.get(&n.raw()).copied().unwrap_or(0))
     };
+    // The window planner only compares groups for equality.
+    let ids: BTreeSet<Group> = gates.iter().map(|&g| group(g)).collect();
+    let ids: BTreeMap<Group, u32> = ids
+        .into_iter()
+        .enumerate()
+        .map(|(i, g)| (g, u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    let plain = |n: NodeId| -> Option<u32> { ids.get(&group(n)).copied() };
     let body = match cutter {
-        Cutter::Windows(..) => Some(Body::new(ir, gates.clone(), &group)?),
+        Cutter::Windows(..) => Some(Body::new(ir, gates.clone(), &plain)?),
         Cutter::Packed(_) => None,
     };
     let mut stats = PlanStats::default();
@@ -138,6 +232,15 @@ pub fn job_parts_with(
         }
     }
     let order = consumers_first(&members, &consumers);
+    if !frozen.is_empty()
+        && order
+            .iter()
+            .any(|g| g.len() > 1 && g.iter().any(|k| k.1 != g[0].1))
+    {
+        // Groups of several epochs that read each other make one job, which a frozen path could
+        // leave and enter again: the module keeps all its gates in the jobs.
+        return job_parts_frozen(ir, m, region_cuts, cutter, &BTreeSet::new());
+    }
     // The job of each gate.
     let mut job_of: BTreeMap<u32, usize> = BTreeMap::new();
     for (j, groups) in order.iter().enumerate() {
@@ -163,6 +266,14 @@ pub fn job_parts_with(
             }
         }
     }
+    // The job gates that a frozen gate reads.
+    for &g in frozen {
+        for f in ir.fanins(NodeId::new(g)) {
+            if let Some(&j) = job_of.get(&f.node().raw()) {
+                outputs[j].insert(f.node().raw());
+            }
+        }
+    }
     let mut out = Vec::new();
     for (j, groups) in order.iter().enumerate() {
         if outputs[j].is_empty() {
@@ -170,7 +281,7 @@ pub fn job_parts_with(
         }
         let outs: Vec<NodeId> = outputs[j].iter().map(|&n| NodeId::new(n)).collect();
         let region = match groups.as_slice() {
-            [Some(r)] => Some(DpRegionId::new(*r)),
+            [(Some(r), _)] => Some(DpRegionId::new(*r)),
             _ => None,
         };
         let mut job_gates: Vec<u32> = groups
@@ -204,6 +315,7 @@ pub fn job_parts_with(
                     outputs: outs.into_iter().map(|n| Lit::new(n, false)).collect(),
                 },
                 part: several.then(|| u32::try_from(p).unwrap_or(u32::MAX)),
+                epoch: groups.first().map_or(0, |g| g.1),
                 gates,
                 seams,
             });

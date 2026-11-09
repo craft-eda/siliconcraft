@@ -408,6 +408,15 @@ note = "`synth.logic_opt`: one recipe in the pinned ABC worker, run per job, eac
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Four-way multiplexer cells in the cover"
+need = "Map a two-level multiplexer tree with one select pair to one four-way multiplexer cell."
+reference = "Yosys abc (external ABC)"
+status = "in-progress"
+issues = [1130]
+note = "`synth.logic_opt` leaves a four-way multiplexer shape whose interior gates are read only inside it (`logic_opt.keep_mux`, on by default) out of the jobs when the library has a cell for its six-input function, so the mapper still finds the shape. A shape with a shared interior is optimised like other logic and is not kept."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Removal of registers that nothing reads"
 need = "Delete flops, latches and clock gates whose output reaches no port, instance input, cell input or tri-state pin, with the logic that feeds only them."
 reference = "Yosys opt_clean"

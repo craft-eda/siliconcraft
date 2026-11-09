@@ -134,6 +134,7 @@ pub(crate) fn opts() -> LogicOptOpts {
         recipes: 1,
         accept_gain: 0.001,
         region_cuts: true,
+        keep_mux: true,
         sim_words: 4,
         conflicts: 1000,
         seed: 7,
@@ -1371,4 +1372,168 @@ fn the_passes_open_spans_and_the_result_does_not_change() {
     assert_eq!(recorded("sat_calls"), jobs, "one sweep per job");
     let worker = seen.iter().find(|(s, _)| s == "worker").unwrap();
     assert!(worker.1.contains("and_before="), "{}", worker.1);
+}
+
+// ---- four-way multiplexers kept out of the jobs ------------------------------------------------
+
+/// `s ? a : b` as `!(!(s & a) & !(!s & b))`: three gates.
+fn mux2(ir: &mut BitIr, m: BModuleId, s: Lit, a: Lit, b: Lit) -> Lit {
+    let x = ir.and(m, s, a, None).unwrap();
+    let y = ir.and(m, s.not(), b, None).unwrap();
+    ir.and(m, x.not(), y.not(), None).unwrap().not()
+}
+
+/// A four-way multiplexer of `d0..d3` (each the AND of two inputs) with the selects `s0` and
+/// `s1`, the nodes of its nine gates and the data literals.
+fn mux4_design() -> (BitIr, BModuleId, Vec<u32>, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let s0 = ir.add_input(m, "s0", 0).unwrap();
+    let s1 = ir.add_input(m, "s1", 0).unwrap();
+    let mut d = Vec::new();
+    for k in 0..4 {
+        let a = ir.add_input(m, "a", k).unwrap();
+        let b = ir.add_input(m, "b", k).unwrap();
+        d.push(ir.and(m, a, b, None).unwrap());
+    }
+    let before = ir.nodes_of(m).len();
+    let lo = mux2(&mut ir, m, s0, d[1], d[0]);
+    let hi = mux2(&mut ir, m, s0, d[3], d[2]);
+    let root = mux2(&mut ir, m, s1, hi, lo);
+    let cone: Vec<u32> = ir.nodes_of(m)[before..].iter().map(|n| n.raw()).collect();
+    ir.add_output(m, "o", 0, root).unwrap();
+    (ir, m, cone, d)
+}
+
+#[test]
+fn a_mux4_shape_is_frozen_when_the_library_has_the_cell() {
+    let (ir, m, cone, _) = mux4_design();
+    assert_eq!(cone.len(), 9);
+    let frozen = sc_synth::logic_opt::frozen_cones(&ir, m, match_lib()).unwrap();
+    assert_eq!(frozen.into_iter().collect::<Vec<_>>(), cone);
+    // Without a cell for the function nothing is frozen.
+    let d = DontUse::new(&["*mux4*".to_owned()]).unwrap();
+    let no_mux4 = MatchLib::new(sky130(), &d).unwrap();
+    assert!(
+        sc_synth::logic_opt::frozen_cones(&ir, m, &no_mux4)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_shared_interior_is_not_frozen() {
+    let (mut ir, m, cone, _) = mux4_design();
+    // Another output reads a gate inside the shape (not its root).
+    ir.add_output(m, "x", 0, Lit::new(sc_bit::NodeId::new(cone[0]), false))
+        .unwrap();
+    assert!(
+        sc_synth::logic_opt::frozen_cones(&ir, m, match_lib())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn frozen_gates_are_in_no_job_and_their_sources_are_outputs() {
+    use sc_synth::logic_opt::{Cutter, JOB_TARGET, job_parts_frozen};
+    let (ir, m, _, d) = mux4_design();
+    let frozen = sc_synth::logic_opt::frozen_cones(&ir, m, match_lib()).unwrap();
+    let (parts, _) = job_parts_frozen(&ir, m, true, Cutter::Packed(JOB_TARGET), &frozen).unwrap();
+    assert_eq!(parts.len(), 1);
+    let outs: Vec<u32> = parts[0]
+        .spec
+        .outputs
+        .iter()
+        .map(|l| l.node().raw())
+        .collect();
+    let mut want: Vec<u32> = d.iter().map(|l| l.node().raw()).collect();
+    want.sort_unstable();
+    assert_eq!(outs, want);
+    assert_eq!(parts[0].gates, 4);
+    // Without the freeze the root is the one output and all thirteen gates are in the job.
+    let plain = job_parts(&ir, m, true, sc_synth::logic_opt::JOB_TARGET);
+    assert_eq!(plain[0].gates, 13);
+    assert_eq!(plain[0].spec.outputs.len(), 1);
+}
+
+#[test]
+fn logic_behind_a_frozen_shape_is_another_job_than_the_logic_before_it() {
+    use sc_synth::logic_opt::{Cutter, JOB_TARGET, job_parts_frozen};
+    let (mut ir, m, cone, d) = mux4_design();
+    // `y` reads the root, which reads the data gates: one job would read its own output.
+    let root = Lit::new(sc_bit::NodeId::new(*cone.last().unwrap()), false);
+    let y = ir.and(m, root, d[0], None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let frozen = sc_synth::logic_opt::frozen_cones(&ir, m, match_lib()).unwrap();
+    assert_eq!(frozen.len(), 9);
+    let (parts, _) = job_parts_frozen(&ir, m, true, Cutter::Packed(JOB_TARGET), &frozen).unwrap();
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    let before = ir.clone();
+    // The worker exports every job: a job that reads its own output is refused there.
+    run("strash", &mut ir, &opts()).unwrap();
+    assert!(equal(&before, &ir, m));
+}
+
+#[test]
+fn a_shape_fed_by_cut_points_does_not_split_the_logic_behind_it() {
+    use sc_synth::logic_opt::{Cutter, JOB_TARGET, job_parts_frozen};
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let s0 = ir.add_input(m, "s0", 0).unwrap();
+    let s1 = ir.add_input(m, "s1", 0).unwrap();
+    let d: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "d", k).unwrap()).collect();
+    let lo = mux2(&mut ir, m, s0, d[1], d[0]);
+    let hi = mux2(&mut ir, m, s0, d[3], d[2]);
+    let root = mux2(&mut ir, m, s1, hi, lo);
+    // Two gates behind the shape and one beside it: one job, epoch 0.
+    let y = ir.and(m, root, s0, None).unwrap();
+    let z = ir.and(m, s0, s1, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    let frozen = sc_synth::logic_opt::frozen_cones(&ir, m, match_lib()).unwrap();
+    assert_eq!(frozen.len(), 9);
+    let (parts, _) = job_parts_frozen(&ir, m, true, Cutter::Packed(JOB_TARGET), &frozen).unwrap();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts[0].epoch, 0);
+    assert_eq!(parts[0].gates, 2);
+}
+
+#[test]
+fn a_mux4_shape_maps_to_one_mux4_cell_and_logic_opt_keeps_the_function() {
+    // The data are inputs (a cover that merges data gates into a cheaper cone is not the
+    // question here); duplicated logic elsewhere gives the worker something to change. The fake
+    // worker does not rebuild multiplexers, so what shows the freeze is in the job tests above.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let s0 = ir.add_input(m, "s0", 0).unwrap();
+    let s1 = ir.add_input(m, "s1", 0).unwrap();
+    let d: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "d", k).unwrap()).collect();
+    let lo = mux2(&mut ir, m, s0, d[1], d[0]);
+    let hi = mux2(&mut ir, m, s0, d[3], d[2]);
+    let root = mux2(&mut ir, m, s1, hi, lo);
+    ir.add_output(m, "o", 0, root).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let [y1, y2] = doubled(&mut ir, m, [a, b, c], None);
+    ir.add_output(m, "o0", 0, y1).unwrap();
+    ir.add_output(m, "o1", 0, y2).unwrap();
+    let before = ir.clone();
+    run("strash", &mut ir, &opts()).unwrap();
+    assert!(equal(&before, &ir, m));
+    let cuts = sc_synth::enumerate_priced(&ir, m, 6, 8, match_lib());
+    let cover = sc_synth::cover(&ir, m, &cuts, match_lib()).unwrap();
+    let libs = sky130();
+    let mux4 = cover
+        .gates
+        .iter()
+        .filter(|g| libs.master(g.cell).name.contains("mux4"))
+        .count();
+    let names: Vec<_> = cover
+        .gates
+        .iter()
+        .map(|g| libs.master(g.cell).name.clone())
+        .collect();
+    assert_eq!(mux4, 1, "{names:?}");
 }

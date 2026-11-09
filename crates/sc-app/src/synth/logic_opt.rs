@@ -212,6 +212,7 @@ command = "synth.logic_opt"
             recipes: u32::try_from(knobs.recipes).unwrap_or(0),
             accept_gain: knobs.accept_gain,
             region_cuts: knobs.region_cuts,
+            keep_mux: knobs.keep_mux,
             sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
             conflicts: u64::try_from(sat.inproc_conflicts).unwrap_or(1),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),

@@ -21,6 +21,7 @@ pub mod abc;
 pub mod cache;
 pub mod estimate;
 pub mod jobs;
+pub mod keep;
 pub mod window;
 
 use std::collections::VecDeque;
@@ -42,7 +43,8 @@ use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 pub use abc::{AbcExchange, AbcInput, RECIPE_A};
 pub use cache::{Claim, Context, Done, Key, Refusal, ResultCache, Verdict};
 pub use estimate::{Census, Prices, census};
-pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_with, jobs};
+pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_frozen, job_parts_with, jobs};
+pub use keep::frozen_cones;
 pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209};
@@ -57,6 +59,8 @@ pub struct LogicOptOpts {
     pub accept_gain: f64,
     /// Cut the module at region borders: one job per region and one for the rest.
     pub region_cuts: bool,
+    /// Keep the four-way multiplexers that the library has a cell for out of the jobs.
+    pub keep_mux: bool,
     /// Words of 64 random patterns that the self-check simulates before it asks the solver.
     pub sim_words: u32,
     /// The conflict budget of each SAT call of the self-check.
@@ -173,11 +177,14 @@ pub fn job_name(ir: &BitIr, spec: &JobSpec) -> String {
     }
 }
 
-/// The name of a part: [`job_name`], and `.g<N>` for part `N` of a group that was cut into
-/// several.
+/// The name of a part: [`job_name`], `.e<E>` for epoch `E` above 0 (see [`job_parts_frozen`]),
+/// and `.g<N>` for part `N` of a group that was cut into several.
 #[must_use]
 pub fn part_name(ir: &BitIr, part: &Part) -> String {
-    let base = job_name(ir, &part.spec);
+    let mut base = job_name(ir, &part.spec);
+    if part.epoch > 0 {
+        base = format!("{base}.e{}", part.epoch);
+    }
     match part.part {
         Some(p) => format!("{base}.g{p}"),
         None => base,
@@ -297,7 +304,7 @@ pub fn logic_opt_cached(
     );
     let _top = top.enter();
     let Some(base) = windows else {
-        let round = run_round(ir, env, prices, opts, None, progress, &top, cache)?;
+        let round = run_round(ir, env, prices, opts, None, progress, &top, cache, lib)?;
         let mut report = round.report;
         report.rounds = 1;
         top.record("and_before", report.before.ands);
@@ -318,6 +325,7 @@ pub fn logic_opt_cached(
             progress,
             &top,
             cache,
+            lib,
         )?;
         let rep = round.report;
         let gain = if rep.area_before > 0.0 {
@@ -404,6 +412,7 @@ fn run_round(
     progress: &dyn Fn(u64, u64),
     top: &tracing::Span,
     cache: &ResultCache,
+    lib: &MatchLib,
 ) -> Result<Round, Vec<Diagnostic>> {
     let runs_before = cache.runs();
     // The name, the job, the gates it holds and its seams, in splice order.
@@ -415,8 +424,13 @@ fn run_round(
             Cutter::Windows(set, seams)
         });
         for m in ir.modules() {
+            let frozen = if opts.keep_mux {
+                keep::frozen_cones(ir, m, lib).map_err(|d| vec![d])?
+            } else {
+                std::collections::BTreeSet::new()
+            };
             let (parts, stats) =
-                job_parts_with(ir, m, opts.region_cuts, cutter).map_err(|d| vec![d])?;
+                job_parts_frozen(ir, m, opts.region_cuts, cutter, &frozen).map_err(|d| vec![d])?;
             plan.add(stats);
             for p in parts {
                 list.push((part_name(ir, &p), p.spec, p.gates, p.seams));
