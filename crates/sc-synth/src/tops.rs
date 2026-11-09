@@ -226,6 +226,6 @@ pub fn word_ids_of(
     word.modules()
         .into_iter()
         .filter(|&m| names.contains(word.module_name(m)))
-        .map(|m| m.raw())
+        .map(sc_word::WModuleId::raw)
         .collect()
 }
