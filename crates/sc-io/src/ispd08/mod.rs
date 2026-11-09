@@ -28,7 +28,11 @@ pub const VERSIONS: &[&str] = &["ISPD2008"];
 
 /// The route constructs [`write`] emits. Round trip: [`read_route`] of the text gives the nets
 /// that were written.
-pub const WRITTEN: &[(&str, &str)] = &[("route", "net_header"), ("route", "segment"), ("route", "net_end")];
+pub const WRITTEN: &[(&str, &str)] = &[
+    ("route", "net_header"),
+    ("route", "segment"),
+    ("route", "net_end"),
+];
 
 /// The most tiles per axis: a position is a `u16` in the router.
 pub const MAX_TILES: u32 = 65_535;
@@ -211,8 +215,11 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
     let mut notes = Vec::new();
     let eof = |what: &str| {
         vec![
-            Diagnostic::new(IGR0001, format!("the file ends before {what}"))
-                .at(Span { start: 0, end: 0 }.loc(file)),
+            Diagnostic::new(IGR0001, format!("the file ends before {what}")).at(Span {
+                start: 0,
+                end: 0,
+            }
+            .loc(file)),
         ]
     };
 
@@ -232,7 +239,9 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
             file,
             &l,
             IGR0002,
-            format!("the grid {tiles_x} x {tiles_y} is not between 1 and {MAX_TILES} tiles per axis"),
+            format!(
+                "the grid {tiles_x} x {tiles_y} is not between 1 and {MAX_TILES} tiles per axis"
+            ),
         ));
     }
     if layers == 0 || layers > MAX_LAYERS {
@@ -281,9 +290,7 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
         .ok_or_else(|| eof("the origin and the tile size"))?;
     let mut o = numbers(l.text, 0).filter(|v| v.len() == 4 || v.len() == 2);
     if o.as_ref().is_some_and(|v| v.len() == 2) {
-        let l2 = lines
-            .next_content()
-            .ok_or_else(|| eof("the tile size"))?;
+        let l2 = lines.next_content().ok_or_else(|| eof("the tile size"))?;
         match numbers(l2.text, 0).filter(|v| v.len() == 2) {
             Some(t) => o = o.map(|v| vec![v[0], v[1], t[0], t[1]]),
             None => {
@@ -309,7 +316,12 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
     };
     let (lower_left, tile) = ((o[0], o[1]), (o[2], o[3]));
     if tile.0 == 0 || tile.1 == 0 {
-        return Err(fail(file, &l, IGR0002, "a tile has no width or height".into()));
+        return Err(fail(
+            file,
+            &l,
+            IGR0002,
+            "a tile has no width or height".into(),
+        ));
     }
     let fits = |lo: u32, t: u32, n: u32| {
         u64::from(lo) + u64::from(t) * u64::from(n) <= u64::from(i32::MAX as u32)
@@ -444,7 +456,10 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
                 file,
                 &l,
                 IGR0001,
-                format!("expected the number of capacity adjustments, found `{}`", l.text),
+                format!(
+                    "expected the number of capacity adjustments, found `{}`",
+                    l.text
+                ),
             ));
         };
         for _ in 0..c[0] {
@@ -463,11 +478,8 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
                 ));
             };
             let (a, b) = ((v[0], v[1], v[2]), (v[3], v[4], v[5]));
-            let adjacent = a.2 == b.2
-                && (a.0.abs_diff(b.0) + a.1.abs_diff(b.1) == 1);
-            let inside = |t: TileLayer| {
-                t.0 < tiles_x && t.1 < tiles_y && t.2 >= 1 && t.2 <= layers
-            };
+            let adjacent = a.2 == b.2 && (a.0.abs_diff(b.0) + a.1.abs_diff(b.1) == 1);
+            let inside = |t: TileLayer| t.0 < tiles_x && t.1 < tiles_y && t.2 >= 1 && t.2 <= layers;
             if !adjacent || !inside(a) || !inside(b) {
                 return Err(fail(
                     file,
@@ -634,7 +646,10 @@ pub fn read_route<'a>(src: &'a str, file: &str) -> ReadResult<Vec<RouteNet<'a>>>
                     file,
                     &l,
                     IGR0101,
-                    format!("expected `(x,y,layer)-(x,y,layer)` or `!`, found `{}`", l.text),
+                    format!(
+                        "expected `(x,y,layer)-(x,y,layer)` or `!`, found `{}`",
+                        l.text
+                    ),
                 ));
             };
             if !seg.is_straight() || seg.from.2 == 0 || seg.to.2 == 0 {

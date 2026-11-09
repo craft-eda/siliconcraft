@@ -37,8 +37,16 @@ fn the_contest_sample_is_read() {
     assert_eq!(
         p.pins_of(0),
         [
-            Pin { x: 5, y: 5, layer: 1 },
-            Pin { x: 25, y: 5, layer: 1 }
+            Pin {
+                x: 5,
+                y: 5,
+                layer: 1
+            },
+            Pin {
+                x: 25,
+                y: 5,
+                layer: 1
+            }
         ]
     );
     assert_eq!(p.adjustments.len(), 4);
@@ -71,7 +79,10 @@ fn crafted_problems_are_rejected() {
     );
     assert_eq!(
         codes(&SAMPLE.replace("grid 3 3 2", "grid 0 3 2")),
-        one(IGR0002, "the grid 0 x 3 is not between 1 and 65535 tiles per axis")
+        one(
+            IGR0002,
+            "the grid 0 x 3 is not between 1 and 65535 tiles per axis"
+        )
     );
     assert_eq!(
         codes(&SAMPLE.replace("capacity 0 1", "capacity 0 1 2")),
@@ -87,7 +98,10 @@ fn crafted_problems_are_rejected() {
     );
     assert_eq!(
         codes(&SAMPLE.replace("25  5 1", "30  5 1")),
-        one(IGR0002, "the pin (30, 5) of net `A` is outside the routing region")
+        one(
+            IGR0002,
+            "the pin (30, 5) of net `A` is outside the routing region"
+        )
     );
     assert_eq!(
         codes(&SAMPLE.replace("A 0 2 1", "A 0 3 1")),
@@ -113,10 +127,7 @@ fn crafted_adjustments_and_nets_are_rejected() {
     );
     assert_eq!(
         codes(&SAMPLE.replace("num net 1\nA 0 2 1", "num net 2\nA 0 2 1")),
-        one(
-            IGR0001,
-            "expected `name id pins minimum_width`, found `4`"
-        )
+        one(IGR0001, "expected `name id pins minimum_width`, found `4`")
     );
     let dup = SAMPLE.replace(
         "num net 1\nA 0 2 1\n 5  5 1\n25  5 1\n",
@@ -155,11 +166,21 @@ fn route(p: &super::Problem<'_>) -> Vec<RouteNet<'static>> {
             name: "A",
             id: 0,
             segments: vec![
-                Segment { from: (5, 5, 1), to: (15, 5, 1) },
-                Segment { from: (15, 5, 1), to: (15, 5, 2) },
+                Segment {
+                    from: (5, 5, 1),
+                    to: (15, 5, 1),
+                },
+                Segment {
+                    from: (15, 5, 1),
+                    to: (15, 5, 2),
+                },
             ],
         },
-        RouteNet { name: "B", id: 7, segments: Vec::new() },
+        RouteNet {
+            name: "B",
+            id: 7,
+            segments: Vec::new(),
+        },
     ]
 }
 
@@ -225,7 +246,10 @@ fn the_writer_refuses_a_diagonal() {
     let bad = [RouteNet {
         name: "A",
         id: 0,
-        segments: vec![Segment { from: (0, 0, 1), to: (5, 5, 1) }],
+        segments: vec![Segment {
+            from: (0, 0, 1),
+            to: (5, 5, 1),
+        }],
     }];
     let e = write(&mut Vec::new(), &bad).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);

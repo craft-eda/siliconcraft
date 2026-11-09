@@ -32,9 +32,8 @@ use serde::Deserialize;
 
 /// The 16 benchmarks of the contest.
 pub const NAMES: [&str; 16] = [
-    "adaptec1", "adaptec2", "adaptec3", "adaptec4", "adaptec5", "bigblue1", "bigblue2",
-    "bigblue3", "bigblue4", "newblue1", "newblue2", "newblue3", "newblue4", "newblue5",
-    "newblue6", "newblue7",
+    "adaptec1", "adaptec2", "adaptec3", "adaptec4", "adaptec5", "bigblue1", "bigblue2", "bigblue3",
+    "bigblue4", "newblue1", "newblue2", "newblue3", "newblue4", "newblue5", "newblue6", "newblue7",
 ];
 
 /// The pinned reference table, relative to the workspace root.
@@ -96,10 +95,15 @@ impl PlacedView for View<'_> {
 
     fn pins(&self, net: usize, out: &mut Vec<Point>) {
         out.clear();
-        out.extend(self.problem.pins_of(self.nets[net] as usize).iter().map(|p| Point {
-            x: i32::try_from(p.x).unwrap_or(i32::MAX),
-            y: i32::try_from(p.y).unwrap_or(i32::MAX),
-        }));
+        out.extend(
+            self.problem
+                .pins_of(self.nets[net] as usize)
+                .iter()
+                .map(|p| Point {
+                    x: i32::try_from(p.x).unwrap_or(i32::MAX),
+                    y: i32::try_from(p.y).unwrap_or(i32::MAX),
+                }),
+        );
     }
 }
 
@@ -108,12 +112,14 @@ impl PlacedView for View<'_> {
 fn directions(p: &Problem<'_>) -> Result<Vec<bool>> {
     let n = p.layers();
     let mut d: Vec<Option<bool>> = (0..n)
-        .map(|l| match (p.horizontal_capacity[l] > 0, p.vertical_capacity[l] > 0) {
-            (true, false) => Ok(Some(true)),
-            (false, true) => Ok(Some(false)),
-            (false, false) => Ok(None),
-            (true, true) => bail!("layer {} has capacity in both directions", l + 1),
-        })
+        .map(
+            |l| match (p.horizontal_capacity[l] > 0, p.vertical_capacity[l] > 0) {
+                (true, false) => Ok(Some(true)),
+                (false, true) => Ok(Some(false)),
+                (false, false) => Ok(None),
+                (true, true) => bail!("layer {} has capacity in both directions", l + 1),
+            },
+        )
         .collect::<Result<_>>()?;
     if d.iter().all(Option::is_none) {
         bail!("no layer has capacity");
@@ -170,8 +176,12 @@ fn capacity(p: &Problem<'_>) -> Result<(CapacityMap, usize)> {
             y: i32::try_from(p.lower_left.1)?,
         },
         hi: Point {
-            x: i32::try_from(u64::from(p.lower_left.0) + u64::from(p.tile.0) * u64::from(p.tiles_x))?,
-            y: i32::try_from(u64::from(p.lower_left.1) + u64::from(p.tile.1) * u64::from(p.tiles_y))?,
+            x: i32::try_from(
+                u64::from(p.lower_left.0) + u64::from(p.tile.0) * u64::from(p.tiles_x),
+            )?,
+            y: i32::try_from(
+                u64::from(p.lower_left.1) + u64::from(p.tile.1) * u64::from(p.tiles_y),
+            )?,
         },
     };
     let grid = TileGrid::new(area, i32::try_from(p.tile.0)?, i32::try_from(p.tile.1)?)
@@ -214,7 +224,8 @@ fn capacity(p: &Problem<'_>) -> Result<(CapacityMap, usize)> {
             blocked_dbu: 0,
         });
     }
-    let map = CapacityMap::from_layers(grid, layers).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let map =
+        CapacityMap::from_layers(grid, layers).map_err(|d| anyhow::anyhow!("{}", d.message))?;
     Ok((map, wrong_way))
 }
 
@@ -398,7 +409,11 @@ fn peak_rss_mib() -> u64 {
         .and_then(|s| {
             s.lines()
                 .find_map(|l| l.strip_prefix("VmHWM:"))
-                .and_then(|v| v.split_whitespace().next().and_then(|x| x.parse::<u64>().ok()))
+                .and_then(|v| {
+                    v.split_whitespace()
+                        .next()
+                        .and_then(|x| x.parse::<u64>().ok())
+                })
         })
         .map_or(0, |kb| kb / 1024)
 }
@@ -505,7 +520,10 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
 /// routes with zero, and the wirelength of those within +5 % geometric mean and +10 % each.
 fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
     let s = &reference.source;
-    println!("reference: {} ({}, retrieved {}); wirelength in {}", s.citation, s.url, s.retrieved, s.unit);
+    println!(
+        "reference: {} ({}, retrieved {}); wirelength in {}",
+        s.citation, s.url, s.retrieved, s.unit
+    );
     println!(
         "{:<10} {:>9} {:>7} {:>11} {:>11} {:>7} {:>8} {:>5}",
         "design", "TOF", "MOF", "WL", "WL ref", "ratio", "wall s", "iter"
@@ -521,14 +539,25 @@ fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
                 let ratio = v.wl as f64 / wl_ref.unwrap_or(f64::NAN);
                 println!(
                     "{:<10} {:>9} {:>7} {:>11} {:>11.0} {:>7.3} {:>8.1} {:>5}  (ref TOF {}; {})",
-                    r.name, v.tof, v.mof, v.wl, wl_ref.unwrap_or(0.0), ratio, r.wall, r.iterations,
-                    row.tof, row.source
+                    r.name,
+                    v.tof,
+                    v.mof,
+                    v.wl,
+                    wl_ref.unwrap_or(0.0),
+                    ratio,
+                    r.wall,
+                    r.iterations,
+                    row.tof,
+                    row.source
                 );
                 if row.tof == 0 {
                     if v.tof == 0 {
                         ratios.push((r.name.clone(), ratio));
                     } else {
-                        misses.push(format!("{}: total overflow {} where the reference has 0", r.name, v.tof));
+                        misses.push(format!(
+                            "{}: total overflow {} where the reference has 0",
+                            r.name, v.tof
+                        ));
                     }
                 }
             }
@@ -540,7 +569,10 @@ fn report(reference: &Reference, results: &[Result1]) -> Result<()> {
     } else {
         #[allow(clippy::cast_precision_loss, reason = "a count")]
         let geo = (ratios.iter().map(|(_, r)| r.ln()).sum::<f64>() / ratios.len() as f64).exp();
-        println!("wirelength ratio geometric mean {geo:.3} over {} designs", ratios.len());
+        println!(
+            "wirelength ratio geometric mean {geo:.3} over {} designs",
+            ratios.len()
+        );
         if geo > 1.05 {
             misses.push(format!("wirelength geometric mean {geo:.3} above 1.05"));
         }
@@ -578,7 +610,14 @@ A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 
             "File Names(In, Out)                         Tot OF       Max OF             WL\n3d.txt, 3ds2.txt                                 1            1              2\n",
         )
         .unwrap();
-        assert_eq!(v, Verdict { tof: 1, mof: 1, wl: 2 });
+        assert_eq!(
+            v,
+            Verdict {
+                tof: 1,
+                mof: 1,
+                wl: 2
+            }
+        );
         assert!(parse_verdict("garbage").is_err());
     }
 
@@ -620,10 +659,21 @@ A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 
         let mut edges: Vec<((u32, u32, u32), (u32, u32, u32))> = Vec::new();
         for s in &r.nets[0].segments {
             let (a, b) = (s.from, s.to);
-            let n = a.0.abs_diff(b.0).max(a.1.abs_diff(b.1)).max(a.2.abs_diff(b.2));
+            let n =
+                a.0.abs_diff(b.0)
+                    .max(a.1.abs_diff(b.1))
+                    .max(a.2.abs_diff(b.2));
             assert!(n > 0);
             // Step in unit tiles/layers.
-            let step = |u: u32, w: u32| if w > u { 1_i64 } else if w < u { -1 } else { 0 };
+            let step = |u: u32, w: u32| {
+                if w > u {
+                    1_i64
+                } else if w < u {
+                    -1
+                } else {
+                    0
+                }
+            };
             let (dx, dy, dl) = (step(a.0, b.0), step(a.1, b.1), step(a.2, b.2));
             let unit_x = if dx == 0 { 0 } else { 10 * dx };
             let mut cur = a;
@@ -651,6 +701,9 @@ A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 
                 }
             }
         }
-        assert!(seen.contains(&(25, 5, 1)), "the second pin is not reached: {seen:?}");
+        assert!(
+            seen.contains(&(25, 5, 1)),
+            "the second pin is not reached: {seen:?}"
+        );
     }
 }
