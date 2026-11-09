@@ -305,7 +305,7 @@ fn colours(aig: &Aig) -> Vec<u64> {
 /// windows (equal up to the order of their inputs and outputs and the numbering of their gates)
 /// give equal forms except where colour refinement leaves a tie that is not an automorphism.
 ///
-/// Cost: the gates of the window times the rounds of refinement (at most [`MAX_ROUNDS`]) and one
+/// Cost: the gates of the window times the rounds of refinement (at most `MAX_ROUNDS`) and one
 /// walk.
 #[must_use]
 #[allow(
