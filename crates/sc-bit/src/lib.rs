@@ -9,6 +9,7 @@ pub mod aiger;
 pub mod codes;
 pub mod cut;
 pub mod ext;
+pub mod flat;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -23,6 +24,8 @@ pub mod verify;
 
 #[cfg(test)]
 mod ext_tests;
+#[cfg(test)]
+mod flat_tests;
 #[cfg(test)]
 mod ir_tests;
 #[cfg(test)]

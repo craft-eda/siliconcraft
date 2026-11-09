@@ -6413,6 +6413,7 @@ dependencies = [
  "sc-alloc-probe",
  "sc-api",
  "sc-app",
+ "sc-bit",
  "sc-cli",
  "sc-core",
  "sc-db",

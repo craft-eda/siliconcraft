@@ -19,6 +19,7 @@ mod drc_compare;
 mod drc_tiles;
 mod equiv;
 mod flow_compare;
+mod footprint;
 mod frontend;
 mod fuzz;
 mod fuzz_synth;

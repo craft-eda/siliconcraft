@@ -547,6 +547,39 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// Bytes per cell of the Bit IR (as it is, and with every instance copied into one module)
+    /// against the place and route database: file size, heap after load and its
+    /// peak, serialised bytes and row counts of the checkpoints of `lower`, `opt`, `map`, `ties` and `global` of
+    /// `bench corpus pnr` (run here up to global placement). Needs `nix develop .#synth`; run in
+    /// a release build. Not part of CI.
+    Footprint {
+        /// A corpus variant; repeatable. `cva6.default` and `snitch_cluster.minimal` when none.
+        #[arg(long = "design", value_name = "ID")]
+        designs: Vec<String>,
+        /// The technology kit.
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: crate::pulp::kit::Kit,
+        /// A knob for the flow (`NAME=VALUE`); repeatable.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/pulp/<sweep>`) that
+        /// holds the kept checkpoints; the flow is not run.
+        #[arg(long, value_name = "DIR")]
+        sweep: Option<PathBuf>,
+        /// `run.threads` of the flow.
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// Do not build the flat copy of the Bit IR.
+        #[arg(long)]
+        no_flat: bool,
+        /// The last step of the flow (`lower`, `opt`, `map`, `ties`, `global`); `global` when
+        /// omitted.
+        #[arg(long, value_name = "STEP")]
+        stop: Option<String>,
+        /// The folder of the JSON rows (`target/bench/footprint/` when omitted).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// The speed of the timer through its Rust API on the largest pinned design and a generated
     /// netlist of a million cells: the full updates, an edit trace through the incremental
     /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
@@ -1351,6 +1384,30 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     no_repair: *no_repair,
                     sweep: sweep.clone(),
                     threads: *threads,
+                    out: out.clone(),
+                },
+            );
+        }
+        Suite::Footprint {
+            designs,
+            kit,
+            set,
+            sweep,
+            threads,
+            no_flat,
+            stop,
+            out,
+        } => {
+            return crate::footprint::run(
+                root,
+                &crate::footprint::Opts {
+                    designs: designs.clone(),
+                    kit: *kit,
+                    set: set.clone(),
+                    sweep: sweep.clone(),
+                    threads: *threads,
+                    no_flat: *no_flat,
+                    stop: stop.clone(),
                     out: out.clone(),
                 },
             );
