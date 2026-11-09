@@ -1545,8 +1545,8 @@ name = "Workstation GUI (layout view, path inspector, histograms)"
 need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
-issues = [63, 168, 1180, 1181]
-note = "Native shell with docking panels, toolbar and preferences around a layout canvas over a design served by `sc serve` (a checkpoint here, a server through an ssh forward, or a socket): tile canvas, hierarchy, search, properties, net highlight, console with undo and redo, history and diagnostics; the timing panels are unavailable until the server has a timing endpoint"
+issues = [63, 168, 816, 1180, 1181, 1207]
+note = "Native shell with docking panels, toolbar and preferences around a layout canvas over a design served by `sc serve` (a checkpoint here, a server through an ssh forward, or a socket): tile canvas with instance names, a layer panel with one row per technology layer (switch, kind switches, dense-dot fill, colours and patterns from a generated or a classic scheme by routing direction, cuts as an outline with a cross), picking of pins, wires and vias that selects the net, hierarchy, search, properties, net highlight, console with undo and redo, history and diagnostics; technology layers are off by default and fetched only while on; the timing panels are unavailable until the server has a timing endpoint"
 
 [[capability]]
 area = "GUI and visualisation"
@@ -1556,6 +1556,15 @@ reference = "gui (Qt)"
 status = "in-progress"
 issues = [1177, 1181]
 note = "`sc tiles build` writes one archive per checkpoint: exact vector tiles at the finest level, one representation per level and layer above, a content id over all tile hashes, diagnostic codes and a fuzzed decoder; `cargo xtask view-bench` gates the build time, memory, size and tile bytes of a placed small design in CI; the large design is a manual entry of the gate"
+
+[[capability]]
+area = "GUI and visualisation"
+name = "Technology layers in the tile pyramid (pins, obstructions, wires, vias)"
+need = "See the routing, the power grid and the vias of a routed design layer by layer"
+reference = "gui (Qt)"
+status = "in-progress"
+issues = [816, 1207]
+note = "`sc tiles build` puts cell pins, cell obstructions, I/O pins, route segments (regular and special wiring, so the power grid too) and via rectangles on their technology layer, stores one blob per tile and group (the placement layers or one technology layer), lists the technology layers of the library with their kinds and directions in the archive metadata, and moves the finest level down within an entry budget while a tile holds more rectangles of a layer than the cap; the server gives a blob, or the blobs of several groups of one tile in one reply; the workstation fetches and draws only the groups that are switched on, with the layer panel, schemes and net picking of the workstation row"
 
 [[capability]]
 area = "GUI and visualisation"
