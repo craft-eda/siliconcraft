@@ -624,11 +624,17 @@ fn a_resize_in_a_packed_row_moves_the_neighbours_and_ends_legal() {
     let n = out["legalized"]["neighbours_moved"].as_u64().unwrap();
     assert!(n >= 1, "{out}");
     // The changed cells stay within the window.
-    assert!(out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 10_000, "{out}");
+    assert!(
+        out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 10_000,
+        "{out}"
+    );
     // Every neighbour that moved is written: the database differs from the start in at least
     // the changed cells and the neighbours.
     let after = positions(&c);
-    let moved = before.iter().filter(|(k, v)| after.get(*k) != Some(*v)).count() as u64;
+    let moved = before
+        .iter()
+        .filter(|(k, v)| after.get(*k) != Some(*v))
+        .count() as u64;
     assert!(moved >= n, "{moved} {n} {out}");
     let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
 }
