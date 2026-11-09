@@ -61,6 +61,26 @@ sc_api::knobs! {
     }
 }
 
+sc_api::knobs! {
+    /// Knobs of `opt.repair_timing`.
+    pub struct OptRepairTimingKnobs in "opt.repair_timing" {
+        /// An endpoint is repaired in a round of the worst-slack phase when its setup slack
+        /// is within this many ps of the worst slack.
+        window: f64 = 200.0, range(0.0, 1.0e12), proposed, experimental, semantic;
+        /// Endpoints with a setup slack below this value in ps are violating. 0 is no margin
+        /// (the reference repair command states no default for its margin).
+        setup_margin: f64 = 0.0, range(0.0, 1.0e12), proposed, experimental, semantic;
+        /// The most moves taken from one path in a round (the default of
+        /// `-max_repairs_per_pass` of the reference repair command).
+        moves_per_path: i64 = 1, range(1, 1_000_000), literature("openroad-rsz"), experimental, semantic;
+        /// The most rounds, over both phases.
+        rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
+        /// A phase stops after this many kept rounds in a row that do not improve the figure
+        /// of the phase (the worst slack, then the total negative slack).
+        patience: i64 = 3, range(1, 100_000), proposed, experimental, semantic;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::{KnobValue, Knobs};

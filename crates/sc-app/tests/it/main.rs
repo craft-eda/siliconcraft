@@ -19,6 +19,7 @@ mod opt_buffer;
 mod opt_edit;
 mod opt_repair;
 mod opt_repair_design;
+mod opt_repair_timing;
 mod opt_signoff;
 mod opt_stores;
 mod pdn_sky130;

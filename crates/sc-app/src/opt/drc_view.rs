@@ -196,54 +196,81 @@ impl Timers {
         let rep = tm.drc_ready()?.design_rules(DrcNets::All);
         drop(rules);
         let now = (tm.incr_stats(), self.para.stats());
-        let (was, is) = (&self.seen.0, &now.0);
-        let (para_was, para_is) = (&self.seen.1, &now.1);
-        let rows = [
-            ("rebuilds", was.rebuilds, is.rebuilds),
-            ("rebuilds_no_log", was.rebuilds_no_log, is.rebuilds_no_log),
-            (
-                "rebuilds_library",
-                was.rebuilds_library,
-                is.rebuilds_library,
-            ),
-            (
-                "rebuilds_constraints",
-                was.rebuilds_constraints,
-                is.rebuilds_constraints,
-            ),
-            (
-                "rebuilds_topology",
-                was.rebuilds_topology,
-                is.rebuilds_topology,
-            ),
-            (
-                "rebuilds_clock_network",
-                was.rebuilds_clock_network,
-                is.rebuilds_clock_network,
-            ),
-            (
-                "rebuilds_resolution",
-                was.rebuilds_resolution,
-                is.rebuilds_resolution,
-            ),
-            ("renumbers", was.renumbers, is.renumbers),
-            ("topology_patched", was.topology, is.topology),
-            ("tag_changes", was.tag_changes, is.tag_changes),
-            ("forward", was.forward, is.forward),
-            ("backward", was.backward, is.backward),
-            ("nets_rebuilt", para_was.nets_rebuilt, para_is.nets_rebuilt),
-            ("nets_reused", para_was.nets_reused, para_is.nets_reused),
-        ];
-        for (name, old, new) in rows {
-            #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-            let v = new.saturating_sub(old) as f64;
-            ctx.env
-                .events
-                .metric(Some(round), &format!("opt.buffer.repair.timer.{name}"), v);
-        }
+        record_rows(ctx, "opt.buffer.repair.timer", round, &self.seen, &now);
         self.seen = now;
         // Every read of the round goes through `Ready`: the forward pass is up to date.
         Ok((Ready::of(tm, &ctx.env.job)?, notes, rep))
+    }
+}
+
+/// The work of the timer and of the estimator between two records, as the metrics
+/// `prefix.<name>` of `round`: deterministic counts, never time.
+pub(super) fn record_rows(
+    ctx: &mut Ctx,
+    prefix: &str,
+    round: u32,
+    seen: &(IncrStats, ParaStats),
+    now: &(IncrStats, ParaStats),
+) {
+    let (was, is) = (&seen.0, &now.0);
+    let (para_was, para_is) = (&seen.1, &now.1);
+    let rows = [
+        ("rebuilds", was.rebuilds, is.rebuilds),
+        ("rebuilds_no_log", was.rebuilds_no_log, is.rebuilds_no_log),
+        (
+            "rebuilds_library",
+            was.rebuilds_library,
+            is.rebuilds_library,
+        ),
+        (
+            "rebuilds_constraints",
+            was.rebuilds_constraints,
+            is.rebuilds_constraints,
+        ),
+        (
+            "rebuilds_topology",
+            was.rebuilds_topology,
+            is.rebuilds_topology,
+        ),
+        (
+            "rebuilds_clock_network",
+            was.rebuilds_clock_network,
+            is.rebuilds_clock_network,
+        ),
+        (
+            "rebuilds_resolution",
+            was.rebuilds_resolution,
+            is.rebuilds_resolution,
+        ),
+        ("renumbers", was.renumbers, is.renumbers),
+        ("topology_patched", was.topology, is.topology),
+        ("tag_changes", was.tag_changes, is.tag_changes),
+        ("forward", was.forward, is.forward),
+        ("backward", was.backward, is.backward),
+        ("nets_rebuilt", para_was.nets_rebuilt, para_is.nets_rebuilt),
+        ("nets_reused", para_was.nets_reused, para_is.nets_reused),
+    ];
+    for (name, old, new) in rows {
+        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+        let v = new.saturating_sub(old) as f64;
+        ctx.env
+            .events
+            .metric(Some(round), &format!("{prefix}.{name}"), v);
+    }
+}
+
+impl Timers {
+    /// Records the work of the timer and of the estimator since the last record as the
+    /// metrics `prefix.*` of `round`.
+    pub(super) fn record(&mut self, ctx: &mut Ctx, prefix: &str, round: u32) {
+        let now = (
+            self.timer
+                .as_ref()
+                .map_or_else(IncrStats::default, Timer::incr_stats),
+            self.para.stats(),
+        );
+        record_rows(ctx, prefix, round, &self.seen, &now);
+        self.seen = now;
     }
 }
 

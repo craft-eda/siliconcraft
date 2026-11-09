@@ -90,6 +90,20 @@ pub const RECOVER_UNDO: Code = Code::error("OPT0043");
 pub const CHANGED_MOVES: Code = Code::note("OPT0044");
 /// The load behind a pin that leads into a child module is too large for any buffer.
 pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
+/// `opt.repair_timing` stopped at its round limit with violations left.
+pub const TIMING_ROUND_LIMIT: Code = Code::warning("OPT0046");
+/// A round of `opt.repair_timing` was undone: setup did not improve strictly.
+pub const ROUND_NO_GAIN: Code = Code::note("OPT0047");
+/// A round of `opt.repair_timing` was undone: hold got worse.
+pub const ROUND_HOLD_WORSE: Code = Code::note("OPT0048");
+/// A phase of `opt.repair_timing` found no move.
+pub const TIMING_NO_MOVE: Code = Code::note("OPT0049");
+/// A phase of `opt.repair_timing` stopped after `patience` rounds without gain.
+pub const TIMING_PATIENCE: Code = Code::note("OPT0050");
+/// The placement of the changed cells lost more than the moves had gained.
+pub const PLACEMENT_LOST: Code = Code::warning("OPT0051");
+/// `opt.repair_timing` could not undo a round.
+pub const TIMING_UNDO: Code = Code::error("OPT0052");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -351,6 +365,41 @@ pub const CODES: &[CodeInfo] = &[
                       buffer cannot be chosen by area. The cell is not used. The message \
                       names the cell. Severity: note.",
     },
+    CodeInfo {
+        code: TIMING_ROUND_LIMIT,
+        summary: "timing repair stopped at the round limit",
+        explanation: "`opt.repair_timing` ran `opt.repair_timing.rounds` rounds and setup violations are left. The message gives the limit and the worst slack, the total negative slack and the violating endpoints left. Raise the knob to let it continue. Severity: warning.",
+    },
+    CodeInfo {
+        code: ROUND_NO_GAIN,
+        summary: "timing repair round undone: no strict gain",
+        explanation: "A round of `opt.repair_timing` was taken back because its setup figures were not strictly better than at the start of the round: the worst slack, then the total negative slack in the worst-slack phase, the other way round in the total phase. The message gives the figures before and after and the number of moves. The phase ends, because the same round would be made again. Severity: note.",
+    },
+    CodeInfo {
+        code: ROUND_HOLD_WORSE,
+        summary: "timing repair round undone: hold got worse",
+        explanation: "A round of `opt.repair_timing` improved setup but was taken back because the worst hold slack or the total negative hold slack got worse. The message gives the hold figures before and after and the number of moves. The phase ends. Severity: note.",
+    },
+    CodeInfo {
+        code: TIMING_NO_MOVE,
+        summary: "timing repair found no move",
+        explanation: "In a round of `opt.repair_timing` no stage of the worst paths has a resize that gains by the stage estimate within the limits, or every one conflicts with a better one; the phase ends. The message gives the phase, the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
+    },
+    CodeInfo {
+        code: TIMING_PATIENCE,
+        summary: "timing repair phase stopped: no gain",
+        explanation: "A phase of `opt.repair_timing` kept `opt.repair_timing.patience` rounds in a row that did not improve the figure of the phase and stopped. The message gives the phase and the figure. Severity: note.",
+    },
+    CodeInfo {
+        code: PLACEMENT_LOST,
+        summary: "placement of the changed cells lost the timing gain",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the setup figures were worse than at the start of the command, so the command took back all its commits. The message gives the figures at the start, after the moves and after the placement. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIMING_UNDO,
+        summary: "timing repair could not undo a round",
+        explanation: "`opt.repair_timing` takes a round back with the undo of the database and the undo failed. The message gives the reason. The command takes back its other commits. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -373,6 +422,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 45);
+        assert_eq!(CODES.len(), 52);
     }
 }

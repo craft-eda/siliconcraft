@@ -9,7 +9,7 @@
 //! - `verify`: [`verify()`].
 //! - `remove`: taking inserted buffers out again, and the check of that edit.
 //! - `buffers`: [`usable_buffers`].
-//! - `knobs`: [`OptKnobs`] and [`OptBufferKnobs`].
+//! - `knobs`: [`OptKnobs`], [`OptBufferKnobs`] and [`OptRepairTimingKnobs`].
 //! - `tree`: the input and result of the tree builder of one flat net.
 //! - `setup`: the setup candidates of one path stage (plain data, no timer).
 //! - `run`: [`build_net`], the tree of one flat net, with the clustering, the buffer choice and
@@ -32,7 +32,7 @@ pub mod verify;
 pub use buffers::usable_buffers;
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
-pub use knobs::{OptBufferKnobs, OptKnobs};
+pub use knobs::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs};
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
 pub use port::port_buffer;

@@ -2728,9 +2728,9 @@ area = "Optimisation"
 name = "Mode-parameterised greedy sizer with per-mode acceptance"
 need = "Run one greedy sizer in modes (WNS, TNS, design rules, leakage, area, power) with a matching accept test."
 reference = "rsz (partial: separate setup, hold, power and last-gasp phases)"
-status = "planned"
+status = "in-progress"
 issues = [348]
-note = "Expected impact: medium. Published source: Livramento et al. DATE 2013 (variant of; attribution weak)."
+note = "`opt.repair_timing` has the setup mode: resize rounds on the worst paths (stage-model candidates, gain per added area, one transaction and one timer sync per round), kept only on a strict gain of the fixed-point worst slack then total negative slack (the other way round in its second phase) with the hold figures not worse, otherwise undone as a whole; per-phase patience, an instance resized in one direction only, never a clock-network, sequential or fixed cell. The other modes (design rules, leakage, area, power) are not built. Published source: Fishburn and Dunlop (greedy sizing by gain per area) and Livramento et al. DATE 2013 (variant of; attribution weak)."
 
 [[capability]]
 area = "Optimisation"

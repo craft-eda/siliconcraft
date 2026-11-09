@@ -421,7 +421,7 @@ pub(super) fn run_with(
 
 /// Takes back the last `commits` commits of the command after `e` and returns `e`, with the
 /// commits that could not be taken back named in its message.
-fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
+pub(super) fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
     for left in (1..=commits).rev() {
         if let Err(u) = ctx.db.undo() {
             e.message = format!(

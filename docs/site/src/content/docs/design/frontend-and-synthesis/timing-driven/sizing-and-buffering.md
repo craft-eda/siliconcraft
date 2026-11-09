@@ -3,11 +3,11 @@ title: Sizing and buffering
 description: Buffer trees for high-fanout nets and the repair of design-rule violations on a trial placement and on the placement, the removal and recovery of inserted buffers (built), and the design of the dynamic program, gain-based sizing, greedy upsizing and area recovery (not built).
 ---
 
-`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges, and then the repair of the design-rule violations that are left. `opt.size` is not; its section states the design the code follows.
+`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges, and then the repair of the design-rule violations that are left. `opt.repair_timing` is built for setup, with resize moves; the initial sizing and the area recovery are not.
 
 ## Decision
 
-`opt.buffer` then `opt.size`, both in the crate `sc-opt` (the command in `sc-app`), both committing once. They run on any netlist with a library and constraints. The parts that clock tree synthesis shares are in the layer-2 crate `sc-buffer`: the stage model, the terminal and buffer cell records, the clustering of one level, the choice of a buffer, the dynamic program and the sizes of a cell. `sc-opt` keeps the module segments, the tree of a flat net over its segments, the edit API, the self-check and the codes.
+`opt.buffer` then `opt.repair_timing`, both in the crate `sc-opt` (the commands in `sc-app`). They run on any netlist with a library and constraints. The parts that clock tree synthesis shares are in the layer-2 crate `sc-buffer`: the stage model, the terminal and buffer cell records, the clustering of one level, the choice of a buffer, the dynamic program and the sizes of a cell. `sc-opt` keeps the module segments, the tree of a flat net over its segments, the edit API, the self-check and the codes.
 
 ### What makes timing meaningful
 
@@ -105,13 +105,25 @@ A second run on its own output changes nothing when the first left no violation 
 
 **What is ours.** The column for the mark, the grouping into trees by root, the rule of what stays, the removal of violating trees only, the candidate test, the slack rule and the retry rule of the recovery are our own; the order of the flow is that of [@alpert07].
 
-### `opt.size`
+### Setup repair (`opt.repair_timing`)
 
-Not built.
+`opt.repair_timing` repairs setup violations on the committed placement. It is the greedy upsizing of Fishburn's sizing [@fishburn85], run in rounds on the worst paths. The first mode resizes cells.
 
-1. **Initial sizing.** Each driver takes the smallest size of its family whose stage gain is at most the target gain times `opt.size.gain_slack`, in reverse topological order so loads are known.
-2. **Greedy upsizing.** In rounds: take the violating endpoints, walk their worst paths, evaluate a resize of each cell on them with `Timer::evaluate`, accept the move with the best gain in worst slack per area, and commit a set of moves on disjoint cones per round. Stop at zero violators, after `opt.size.rounds`, or after `opt.size.patience` rounds without gain [@fishburn85].
-3. **Area recovery.** Downsize cells whose slack after the move stays above `opt.size.recover_margin`, checked by `Timer::evaluate`, keeping the design rules.
+**Round.** The timer is brought up to date once (`Timer::timing_ready`, a read view whose queries take `&self`). The endpoints with a setup slack below `opt.repair_timing.setup_margin` come from the figures the timer keeps, worst first. The worst-slack phase takes those within `opt.repair_timing.window` of the worst slack, the total phase takes all of them. The worst path of each endpoint is walked in parallel. A stage is a driver pin on a path and its net; it is read in parallel, one unit per stage, and a stage on several paths belongs to the worst of them (so the stages of a round are the stages of the window, not the paths times their length). `sc_opt::setup` gives the candidates of a stage: the cells of the same family, larger and smaller, whose stage estimate gains on the path, counting the change of the stage in front of it from the new input capacitance, within `opt.buffer.limit_share` of the design-rule limits. The best by gain per added area (the score of [@fishburn85] in fixed point) is the stage's move, and at most `opt.repair_timing.moves_per_path` per path are kept. Conflicts on the driver instance or its nets are decided by `commit_round` with the key (endpoint slack, endpoint, position on the path); a resize also reads the nets of its input pins. The winners are one transaction, checked by `sc_opt::verify`, and the timer syncs once.
+
+**Acceptance.** A round is kept only when the setup figures are strictly better in fixed point (the timer's own integer sums): worst slack, then total negative slack in the worst-slack phase, the total, then the worst slack in the total phase; and the hold worst slack and total negative slack are not worse. Otherwise the transaction is undone with `Db::undo` and the phase ends, because the same round would be made again (the bisection that would retry parts of a round is not built). The worst-slack phase goes on to the total phase, which ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row without a gain in its figure, or when no stage has a candidate; the command ends at `opt.repair_timing.rounds`. An instance changes its size in one direction only in a command (`Dirs`), so an up-down-up cycle cannot occur. The stop and the undo are reported with codes (`OPT0046` to `OPT0050`).
+
+**What it never touches.** Cells on a net of the clock network or an ideal or constant network, cells with such a net on an input pin, sequential cells, fixed cells and ports. They are counted (`left_out`).
+
+**After the moves.** With `legalize_changed` the resized cells go to the nearest free sites (`Scope::Only`), the design is timed again, and when the setup worst slack or total is worse than at the start of the command all commits are taken back (`OPT0051`).
+
+**Cost.** Per round: the endpoints of the window, their paths, their stages, the edit and one sync of it. The command has one timer, one estimator and one hierarchy index (`HierIndex`, patched by each commit and by an undo). Counters per round are the metrics `opt.repair_timing.endpoints|stages|candidates|moves`, the work of the timer (`opt.repair_timing.timer.*`) and of the index (`opt.repair_timing.hier.*`). The serial parts are the endpoint list (the violators), the stage dedupe (the stages of the round), `commit_round` and the edit (the moves), the timer sync (the edit); path walks and stage reads are parallel with work stealing. Peak memory beyond the timer is the paths of the round and one stage per thread. The result is the same at 1, 8 and 16 threads (`tests/it/opt_repair_timing.rs`).
+
+**What is ours.** The window, the two phases, the whole-round acceptance with the hold guard, the per-phase patience and the stage ownership are our own; the move (a resize by gain per area) is [@fishburn85] and the default of one move per path is that of the reference repair command [@openroad-rsz]. Not built: size recovery by area, buffer and load-split moves, pin swap, cloning, bisection of a rejected round and the ban of a move.
+
+### Initial sizing and area recovery
+
+Not built. Initial sizing: each driver takes the smallest size of its family whose stage gain is at most the target gain, in reverse topological order so loads are known. Area recovery: downsize cells whose slack after the move stays above a margin, keeping the design rules.
 
 ### Moves
 
@@ -140,7 +152,11 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 | `opt.buffer.limit_share` | 0.9 | ours, proposed; the margin covers the spread of the driver slew against SPICE and OpenSTA, not the spread of the tree before routing ([Delay calculation](/design/library-and-delay/delay-calculation/), "Measurement: design-rule agreement with OpenSTA after placement") |
 | `opt.buffer.punch` | true | ours, proposed |
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
-| `opt.size.gain_slack`, `.rounds`, `.patience`, `.recover_margin` | not built | [@fishburn85] |
+| `opt.repair_timing.window` | 200 ps | ours, proposed |
+| `opt.repair_timing.setup_margin` | 0 ps: no margin | the reference repair command states no default [@openroad-rsz] |
+| `opt.repair_timing.moves_per_path` | 1 | the default of the reference repair command [@openroad-rsz] |
+| `opt.repair_timing.rounds` | 40 | ours, proposed |
+| `opt.repair_timing.patience` | 3 | ours, proposed; stop on no gain [@fishburn85] |
 
 ## Evidence
 

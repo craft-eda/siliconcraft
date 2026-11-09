@@ -222,9 +222,9 @@ impl HierState {
     }
 
     /// Records the work of the index since the last record as the metrics
-    /// `opt.buffer.repair.hier.*` of `round`: builds and patches, the pins and ports the
+    /// `<prefix>.hier.*` of `round`: builds and patches, the pins and ports the
     /// patches looked at and the rows they changed.
-    fn record(&mut self, ctx: &mut Ctx, round: u32, now: HierWork) {
+    pub(super) fn record(&mut self, ctx: &mut Ctx, prefix: &str, round: u32, now: HierWork) {
         // A new index at every use starts its count at zero.
         let was = if self.fresh {
             HierWork::default()
@@ -242,7 +242,7 @@ impl HierState {
             let v = new.saturating_sub(old) as f64;
             ctx.env
                 .events
-                .metric(Some(round), &format!("opt.buffer.repair.hier.{name}"), v);
+                .metric(Some(round), &format!("{prefix}.hier.{name}"), v);
         }
         self.seen = now;
     }
@@ -1039,7 +1039,7 @@ pub(super) fn repair(
         let viols = group(&rep);
         let hier = st.hier.get(snap.epoch, design, libs)?;
         let hier_now = hier.index().work();
-        st.hier.record(ctx, round, hier_now);
+        st.hier.record(ctx, "opt.buffer.repair", round, hier_now);
         let source = Source {
             timer: tm,
             at,

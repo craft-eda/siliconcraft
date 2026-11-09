@@ -21,10 +21,13 @@ pub mod reference;
 mod remove;
 mod repair;
 mod source;
+mod timing_repair;
+mod timing_stage;
 mod trial_def;
 
 /// Adds the commands of the stage to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
     buffer::add(reg);
     remove::add(reg);
+    timing_repair::add(reg);
 }
