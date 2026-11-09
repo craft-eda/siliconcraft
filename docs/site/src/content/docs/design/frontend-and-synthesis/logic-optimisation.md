@@ -116,9 +116,9 @@ Input: the Bit IR of `ibex.minimal` after `synth.lower` (`nix develop .#synth`, 
 
 ### Cost function
 
-The cost of a window of `g` gates (`and` and `xor` nodes) is `g * (g / 1000)^(e - 1)` with `e` = 1.3 (`COST_EXPONENT`), and the unit is 1000 gates (`COST_UNIT_GATES`). It stands for the work of recipe A and of the self-check of one job, is a fixed function of the gate count and is never timed at run time. `window_cost` fixes the largest window by inverting it: 20000 gives windows of about 9500 gates.
+The cost of a window of `g` gates (`and` and `xor` nodes) is `g * (g / 1000)^(e - 1)` with `e` = 1.3 (`COST_EXPONENT`), and the unit is 1000 gates (`COST_UNIT_GATES`). It stands for the work of recipe A and of the self-check of one job, is a fixed function of the gate count and is never timed at run time. `window_cost` fixes the largest window by inverting it: 20000 gives windows of about 10000 gates.
 
-Fit: the time of the worker plus the self-check of each job (`worker` and `self_check` spans), against the gates of the job, in log-log, for the 446 jobs of at least 2000 gates of the two designs below, with the knob on and off (`sky130`, `--stage-c off`, 8 threads, load average 14 to 117 at the starts of the runs, so the times are orders of magnitude). The exponent of the total is 1.30 and 1000 gates take about 0.04 s. Split by kind it is 1.0 for the jobs of the windows alone (404 jobs, 2000 to about 10000 gates), 1.0 for whole-module jobs (42 jobs, up to 60000 gates), and 1.7 for the self-check alone on the whole-module jobs (up to 60000 gates, where one job spent 25 s in the check and 2 s in the worker). The worker has a fixed cost of about 0.07 s per job (the process), which dominates below 500 gates. The exponent is for the sizes the planner produces and above; it is not a model of the small ones.
+Fit: the time of the worker plus the self-check of each job (`worker` and `self_check` spans) against the gates of the job, in log-log, for the jobs of at least 2000 gates of the two designs below (`sky130`, `--stage-c off`, 8 threads, runs with the knob on and off; the runs used the exponent 1.5 for their windows; load average 19 to 117 at the starts, so the times are orders of magnitude). Each group alone is linear: 1.0 for the 404 jobs of the windows (2000 to about 10000 gates) and 1.0 for the 42 whole-module jobs (up to 60000 gates). The groups differ in time at 1000 gates (0.06 s and 0.19 s) and were run at different loads, so the pooled exponent of 1.30 is a weak argument. The self-check alone is steeper, 1.5 to 1.7 (one whole-module job spent 25 s in the check and 2 s in the worker), and it is the part that a bigger window makes worse. The value 1.3 sits between the total and the self-check. The worker has a fixed cost of about 0.07 s per job (the process), which dominates below 500 gates.
 
 | Design | `window_cost` | Cells | Area (um2) | Opt wall (s) | Opt CPU (s) |
 |---|---|---|---|---|---|
@@ -127,7 +127,7 @@ Fit: the time of the worker plus the self-check of each job (`worker` and `self_
 | cvfpu.full | 20000 | 277786 | 1659041 | 22.1 | 55.0 |
 | cvfpu.full | 5000 | 281668 | 1671721 | 18.2 | 44.8 |
 
-The default is 20000: ibex.full is the same at both values and cvfpu.full is 0.8 % smaller in area at 20000; the wall time is lower at 5000 on cvfpu.full and higher on ibex.full (load 43 at the start of that run). The default has not been tuned beyond these two values.
+The default is 20000: ibex.full is within 0.2 % at both values and cvfpu.full is 0.8 % smaller in area at 20000; the wall time is lower at 5000 on cvfpu.full and higher on ibex.full (load 43 at the start of that run). The default has not been tuned beyond these two values.
 
 ### Serial parts and their measured share
 
@@ -140,9 +140,9 @@ Measured on ibex.full and cvfpu.full, sky130, 8 threads, `--stage-c off`, `windo
 
 At `window_cost` 5000 the METIS share is 4.2 % (ibex.full, 117 calls, 0.69 s) and 1.7 % (cvfpu.full, 120 calls, 0.32 s). The union-find merge of the regions is below 0.01 s in every run. The largest single call is 0.03 s (ibex.full, 60720 gates in the biggest set) and 0.01 s (cvfpu.full, 33020 gates). The last column is the share of samples (every 0.1 s, threads in state running, over the process tree of the step) with at most one busy thread; it counts the whole step. The parallel efficiency of the step (CPU time over wall time times 8) is 34 % on ibex.full and 33 % on cvfpu.full; at 1 thread the step takes 27 s (ibex.full) and 66 s (cvfpu.full) of wall time.
 
-- **The first bisection is not the serial part that matters.** The METIS time is 0.4 to 1.8 % of the step at the default and does not follow the size of the design: cvfpu.full has more cells than ibex.full and a smaller METIS share, because the total is set by the gates in regions above the window cost and the size of the biggest one. The time of the calls is proportional to the gates they cut (times the depth of the recursion), so it grows with the design as the parallel work does, and its share of the CPU time is 0.6 % (ibex.full) and 0.1 % (cvfpu.full).
-- **The splice is the serial part that matters.** The accepted answers are spliced one job at a time in job order, and each splice replaces the uses of the job's outputs by a pass over all slots of the design (`BitIr::replace_uses_many`). That is about 30 to 40 ms per job on both designs, so the cost of the splice step is the number of jobs times the size of the design, and it is the cause of most of the samples with one busy thread. The share of the splice will grow with a larger design at a fixed window cost. The remedy is one redirect for all accepted jobs of a round (consumers first, a single pass at the end) or a use list; neither is in the tool yet.
-- **Other serial parts.** `cut_jobs` plans the modules one after another (each module in parallel inside); it takes 2 to 6 % of the step. The jobs of a round are run in chunks of at least 32 jobs with a join after each chunk, so the end of a chunk waits for its slowest job.
+- **The first bisection is not the serial part that matters.** The METIS time is 0.4 to 1.8 % of the step at the default and does not follow the size of the design: cvfpu.full has more cells than ibex.full and a smaller METIS share, because the total is set by the gates in regions above the window cost and the size of the biggest one. The time of the calls is proportional to the gates they cut (times the depth of the recursion), so it grows with the design as the parallel work does, and its share of the CPU time is 0.6 % (ibex.full) and 0.2 % (cvfpu.full).
+- **The splice is the serial part that matters.** The accepted answers are spliced one job at a time in job order. Each splice passes over all slots of the design at least three times (`BitIr::replace_uses_many` and the two `kill_unused` calls), and the splice clones the IR first. That is about 30 to 40 ms per job in round 1 (11 to 20 ms in round 2) on both designs, so the cost of the step is the number of jobs times the size of the design. It causes most of the samples with one busy thread.
+- **Other serial parts.** `cut_jobs` plans the modules one after another (each module in parallel inside); it takes 2 to 7 % of the step. The jobs of a round are run in chunks of at least 32 jobs with a join after each chunk, so the end of a chunk waits for its slowest job.
 
 ### Measurements, knob off and on
 
@@ -158,6 +158,10 @@ At `window_cost` 5000 the METIS share is 4.2 % (ibex.full, 117 calls, 0.69 s) an
 | cvfpu.full | on, 1 thread | 277786 | 1659041 | 6.88 | -24.95 | 65.8 | 59.5 | 255 |
 
 The netlist of ibex.full with the knob on is byte for byte the same at 1 and 8 threads (same SHA-256); for cvfpu.full the cell count, area, both timing columns and the netlist size (17829749 bytes) are the same. The test `windows_run_splice_and_give_the_same_module_at_any_thread_count` checks the module itself.
+
+### Revisit the cost function when
+
+The worker, its recipe or the self-check changes, or a window of the planner's size on a bigger design is timed with its worker and self-check apart from the other jobs at a quiet host (load below the thread count) and the pooled exponent does not stand: then the exponent and the unit are fitted again.
 
 ### Revisit the partitioner when
 
