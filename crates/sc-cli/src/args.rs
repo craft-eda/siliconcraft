@@ -123,78 +123,13 @@ fn help_command() -> Command {
         )
 }
 
-#[cfg(unix)]
-fn service_commands(root: Command) -> Command {
-    root.subcommand(
-        Command::new("serve")
-            .about("Serve checked registry commands and views from a checkpoint")
-            .arg(
-                Arg::new("live")
-                    .long("live")
-                    .action(ArgAction::SetTrue)
-                    .requires("command_run")
-                    .help("Enable mutation commands in an explicit command run"),
-            )
-            .arg(
-                Arg::new("command_run")
-                    .long("command-run")
-                    .value_name("DIRECTORY")
-                    .requires("live")
-                    .help("New owned run directory for live command checkpoints"),
-            )
-            .arg(
-                Arg::new("history_commands")
-                    .long("history-commands")
-                    .value_parser(value_parser!(usize))
-                    .help("Maximum accepted commands; omitted shared policy is reported"),
-            )
-            .arg(
-                Arg::new("checkpoint")
-                    .required(true)
-                    .value_name("CHECKPOINT"),
-            )
-            .arg(
-                Arg::new("run")
-                    .long("run")
-                    .required(true)
-                    .value_name("DIRECTORY")
-                    .help("Existing owner-controlled discovery directory"),
-            )
-            .arg(
-                Arg::new("limits")
-                    .long("limits")
-                    .value_name("FILE")
-                    .help("JSON view-limit overrides; omitted values are reported"),
-            )
-            .arg(
-                Arg::new("timing_config")
-                    .long("timing-config")
-                    .value_name("FILE")
-                    .help("Complete explicit timing, wire and STA backend knobs as JSON"),
-            )
-            .arg(
-                Arg::new("poll_ms")
-                    .long("poll-ms")
-                    .value_parser(value_parser!(u64))
-                    .help("Service poll interval in milliseconds; omitted value is reported"),
-            )
-            .arg(
-                Arg::new("cancel_requests")
-                    .long("cancel-requests")
-                    .value_parser(value_parser!(usize))
-                    .help("Prepaid cancellation slots; omitted value is reported"),
-            ),
-    )
-    .subcommand(
-        Command::new("rpc-proxy")
-            .about("Relay framed protocol bytes to a discovered local session")
-            .arg(Arg::new("run").required(true).value_name("DIRECTORY")),
-    )
-}
-
-/// The `sc` command tree: the built-ins `run`, `help`, `explain`, Unix `serve`/`rpc-proxy` and (with the `tui`
+/// The `sc` command tree: the built-ins `run`, `help`, `explain`, `tiles` and (with the `tui`
 /// feature) `watch`, and one subcommand per registry command.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one tree of built-in and registry commands"
+)]
 pub fn command(reg: &Registry, build: &BuildId) -> Command {
     let mut tree = BTreeMap::new();
     for cmd in reg.commands() {
@@ -228,10 +163,108 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                         .required(true),
                 ),
         );
-    #[cfg(unix)]
-    {
-        root = service_commands(root);
-    }
+    root = root.subcommand(
+        Command::new("serve")
+            .about("Serve the tiles and the inspection queries of a checkpoint over HTTP")
+            .long_about(
+                "Load a checkpoint, build or reuse its tile pyramid in `DIR/tiles/` and serve \
+                 it on `DIR/session.sock` (mode 0600), with `DIR/session.json` for clients. \
+                 Stops on SIGINT or SIGTERM and removes the socket and the record.",
+            )
+            .arg(
+                Arg::new("checkpoint")
+                    .required(true)
+                    .value_name("CHECKPOINT")
+                    .value_hint(ValueHint::FilePath),
+            )
+            .arg(
+                Arg::new("run")
+                    .long("run")
+                    .required(true)
+                    .value_name("DIR")
+                    .value_hint(ValueHint::DirPath)
+                    .help("The run directory: owned by you, not writable by others"),
+            )
+            .arg(
+                Arg::new("threads")
+                    .long("threads")
+                    .value_parser(value_parser!(usize))
+                    .default_value("0")
+                    .help("Threads of the pyramid build; 0 uses all cores"),
+            )
+            .arg(
+                Arg::new("hermetic")
+                    .long("hermetic")
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Reject a checkpoint written by another build or other worker pins"),
+            )
+            .arg(
+                Arg::new("exit_on_stdin_close")
+                    .long("exit-on-stdin-close")
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Stop when standard input reaches its end (a client that owns this process closes it)"),
+            )
+            .arg(
+                Arg::new("live")
+                    .long("live")
+                    .action(clap::ArgAction::SetTrue)
+                    .requires("work")
+                    .help("Run commands on a session (POST /v1/command) and publish the new pyramid after each"),
+            )
+            .arg(
+                Arg::new("work")
+                    .long("work")
+                    .value_name("DIR")
+                    .value_hint(ValueHint::DirPath)
+                    .requires("live")
+                    .help("The run directory of the session (checkpoints and scratch); it must not exist"),
+            )
+            .arg(
+                Arg::new("history_commands")
+                    .long("history-commands")
+                    .value_parser(value_parser!(usize))
+                    .requires("live")
+                    .help("The most accepted commands the session keeps and can undo (200 when not given; a note names the value in use)"),
+            ),
+    );
+    root = root.subcommand(
+        Command::new("tiles")
+            .about("Build the tile pyramid of a checkpoint")
+            .subcommand_required(true)
+            .subcommand(
+                Command::new("stats")
+                    .about("Count vector, raster and raster-with-overlay tiles per level and layer")
+                    .arg(
+                        Arg::new("archive")
+                            .required(true)
+                            .value_name("ARCHIVE.sctiles"),
+                    ),
+            )
+            .subcommand(
+                Command::new("build")
+                    .about("Write the .sctiles archive of a checkpoint and print a JSON report")
+                    .arg(
+                        Arg::new("checkpoint")
+                            .required(true)
+                            .value_name("CHECKPOINT"),
+                    )
+                    .arg(
+                        Arg::new("output")
+                            .short('o')
+                            .long("output")
+                            .required(true)
+                            .value_name("OUT.sctiles")
+                            .value_hint(ValueHint::FilePath),
+                    )
+                    .arg(
+                        Arg::new("threads")
+                            .long("threads")
+                            .value_parser(value_parser!(usize))
+                            .default_value("0")
+                            .help("Worker threads; 0 uses all cores"),
+                    ),
+            ),
+    );
     #[cfg(feature = "tui")]
     {
         root = root.subcommand(

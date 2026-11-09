@@ -7,9 +7,9 @@
 pub mod args;
 pub mod plain;
 mod run;
-#[cfg(unix)]
-mod serving;
+mod serve;
 pub mod snippet;
+mod tiles;
 #[cfg(feature = "tui")]
 mod tui;
 pub mod view;
@@ -69,6 +69,16 @@ impl Io {
         let text = item_text(&item, self.color, &mut Snippets::new());
         // If the error stream itself fails, there is nowhere left to report it.
         let _ = self.err.clone().write_all(text.as_bytes());
+    }
+
+    /// A printer of diagnostics that other threads can call.
+    fn printer(&self) -> impl Fn(Diagnostic) + Send + Sync + 'static {
+        let (err, color) = (self.err.clone(), self.color);
+        move |d| {
+            let item = HistoryItem::Diag(Box::new(d));
+            let text = item_text(&item, color, &mut Snippets::new());
+            let _ = err.clone().write_all(text.as_bytes());
+        }
     }
 
     /// Prints a diagnostic and gives exit code 1.
@@ -271,12 +281,23 @@ fn run_on(
         }
         return help_command(&reg, &build, leaf, host, &mut io);
     }
-    #[cfg(unix)]
-    if path == ["serve"] || path == ["rpc-proxy"] {
-        for note in notes {
-            io.print(note);
+    if path == ["serve"] {
+        for n in notes {
+            io.print(n);
         }
-        return serving::run(path[0], leaf, Arc::new(reg), build, workers, &mut io);
+        return serve::serve(reg, leaf, &build, workers, &mut io);
+    }
+    if path == ["tiles", "stats"] {
+        for n in notes {
+            io.print(n);
+        }
+        return tiles::stats(leaf, &mut io);
+    }
+    if path == ["tiles", "build"] {
+        for n in notes {
+            io.print(n);
+        }
+        return tiles::build(leaf, &mut io);
     }
     #[cfg(feature = "tui")]
     if path == ["watch"] {

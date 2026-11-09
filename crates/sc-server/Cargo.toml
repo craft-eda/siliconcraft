@@ -1,0 +1,53 @@
+[package]
+autotests = false
+name = "sc-server"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Fixtures for tests: a small checkpoint and a private run directory.
+testing = ["dep:sc-core"]
+
+[dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rayon = "1.12.0"
+sc-api = { path = "../sc-api" }
+sc-app = { path = "../sc-app" }
+sc-core = { path = "../sc-core", optional = true }
+sc-db = { path = "../sc-db" }
+sc-tiles = { path = "../sc-tiles" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = "3.27.0"
+toml = "1.1.7"
+tokio = { version = "1", default-features = false, features = [
+  "rt-multi-thread",
+  "net",
+  "sync",
+  "time",
+  "macros",
+] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["fs", "process", "std"] }
+
+[dev-dependencies]
+sc-api = { path = "../sc-api", features = ["testing"] }
+sc-core = { path = "../sc-core" }
+sc-kernel = { path = "../sc-kernel" }
+sc-worker = { path = "../sc-worker" }
+schemars = "1.2.3"
+tokio = { version = "1", features = ["test-util"] }
+# The tests use the fixtures of the crate itself.
+sc-server = { path = ".", features = ["testing"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -1,0 +1,406 @@
+//! The routes: tiles and metadata from `sc-tiles`, inspection queries from `sc-app`.
+
+use std::sync::Arc;
+
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
+use hyper::{Method, Request, Response, StatusCode};
+use sc_app::inspect::{self, Endpoint, Entry, Kind, Page, Properties};
+use serde_json::{Value, json};
+
+use crate::hub::View;
+use crate::query::Query;
+use crate::{Config, State};
+
+/// A failed request: a status and a message.
+#[derive(Debug)]
+pub(crate) struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    /// A diagnostic that explains a refused command.
+    pub(crate) extra: Option<Value>,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: &str) -> Self {
+        Self {
+            status,
+            code,
+            message: message.to_owned(),
+            extra: None,
+        }
+    }
+
+    pub(crate) fn bad(message: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "bad_request",
+            message: message.to_owned(),
+            extra: None,
+        }
+    }
+
+    fn not_found(message: &str) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.to_owned(),
+            extra: None,
+        }
+    }
+
+    fn internal(message: &str) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: message.to_owned(),
+            extra: None,
+        }
+    }
+}
+
+impl From<inspect::Error> for ApiError {
+    fn from(e: inspect::Error) -> Self {
+        match e.kind {
+            inspect::ErrorKind::InvalidParams => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_params",
+                message: e.message,
+                extra: None,
+            },
+            inspect::ErrorKind::NotFound => Self {
+                status: StatusCode::NOT_FOUND,
+                code: "not_found",
+                message: e.message,
+                extra: None,
+            },
+        }
+    }
+}
+
+fn json_reply(status: StatusCode, body: &Value, immutable: bool) -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(Bytes::from(body.to_string())));
+    *r.status_mut() = status;
+    let h = r.headers_mut();
+    h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    h.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        }),
+    );
+    r
+}
+
+fn error_reply(e: &ApiError) -> Response<Full<Bytes>> {
+    let mut body = json!({"error": {"code": e.code, "message": e.message}});
+    if let Some(extra) = &e.extra {
+        body["error"]["diagnostic"] = extra.clone();
+    }
+    json_reply(e.status, &body, false)
+}
+
+fn entry_json(e: &Entry) -> Value {
+    json!({
+        "kind": e.kind.name(),
+        "id": e.id,
+        "name": e.name,
+        "module": e.module,
+        "has_children": e.has_children,
+    })
+}
+
+fn endpoint_json(e: &Endpoint) -> Value {
+    json!({
+        "kind": e.kind.name(),
+        "id": e.id,
+        "name": e.name,
+        "bit": e.bit,
+        "owner": {"kind": e.owner_kind.name(), "id": e.owner_id, "name": e.owner_name},
+        "rect": e.rect,
+    })
+}
+
+fn properties_json(p: &Properties) -> Value {
+    json!({
+        "kind": p.kind.name(),
+        "id": p.id,
+        "name": p.name,
+        "rect": p.rect,
+        "fields": p.fields.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>(),
+    })
+}
+
+fn page_json<T>(p: &Page<T>, item: impl Fn(&T) -> Value) -> Value {
+    json!({"items": p.items.iter().map(item).collect::<Vec<_>>(), "next": p.next})
+}
+
+/// `kind:id` of a `parent` parameter.
+fn parent(s: &str) -> Result<(Kind, u32), ApiError> {
+    let (k, id) = s
+        .split_once(':')
+        .ok_or_else(|| ApiError::bad("`parent` is `kind:id`"))?;
+    let kind = Kind::parse(k).ok_or_else(|| ApiError::bad("`parent` names an unknown kind"))?;
+    let id = id
+        .parse()
+        .map_err(|_| ApiError::bad("`parent` has an id that is not a number in range"))?;
+    Ok((kind, id))
+}
+
+/// One inspection request, run on the blocking pool.
+fn inspect_reply(
+    view: &View,
+    config: &Config,
+    rest: &[String],
+    query: &Query,
+) -> Result<Value, ApiError> {
+    let design = &view.snapshot.design;
+    let limits = &config.limits;
+    let page = query.number("limit", config.default_page)?;
+    let after: u64 = query.number("after", 0)?;
+    match rest {
+        [object, kind, id] if object == "object" => {
+            query.only(&[])?;
+            let kind = Kind::parse(kind).ok_or_else(|| ApiError::not_found("unknown kind"))?;
+            let id: u32 = id
+                .parse()
+                .map_err(|_| ApiError::bad("the id is not a number in range"))?;
+            Ok(properties_json(&inspect::properties(
+                design, kind, id, limits,
+            )?))
+        }
+        [search] if search == "search" => {
+            query.only(&["q", "after", "limit"])?;
+            let needle = query
+                .get("q")
+                .ok_or_else(|| ApiError::bad("`q` is required"))?;
+            let p = inspect::search(design, needle, after, page, limits)?;
+            Ok(page_json(&p, entry_json))
+        }
+        [hierarchy] if hierarchy == "hierarchy" => {
+            query.only(&["parent", "after", "limit"])?;
+            let parent = query.get("parent").map(parent).transpose()?;
+            let p = inspect::hierarchy(design, parent, after, page, limits)?;
+            Ok(page_json(&p, entry_json))
+        }
+        [net, id] if net == "net" => {
+            query.only(&["after", "limit"])?;
+            let id: u32 = id
+                .parse()
+                .map_err(|_| ApiError::bad("the id is not a number in range"))?;
+            let p = inspect::net_endpoints(design, id, after, page, limits)?;
+            Ok(page_json(&p, endpoint_json))
+        }
+        _ => Err(ApiError::not_found("no such route")),
+    }
+}
+
+fn status_json(state: &State) -> Value {
+    let hub = &state.hub;
+    let (view, previous) = hub.pair();
+    let mut v = json!({
+        "mode": if state.live.is_some() { "live" } else { "read_only" },
+        "instance": state.instance,
+        "epoch": view.epoch,
+        "content_id": view.cid,
+        "changed_tiles": view.changed.as_ref().map(|c| c.iter().map(|t| json!([t.z, t.x, t.y])).collect::<Vec<_>>()),
+        "previous_content_id": previous.map(|p| p.cid.clone()),
+        "activity": "idle",
+        "building": false,
+        "readiness": Value::Null,
+        "key": Value::Null,
+        "command_state": Value::Null,
+    });
+    if let (Some(live), Some(map)) = (&state.live, v.as_object_mut())
+        && let Some(extra) = live.status().as_object()
+    {
+        for (k, val) in extra {
+            map.insert(k.clone(), val.clone());
+        }
+    }
+    v
+}
+
+/// `GET /v1/status[?after_epoch=N]`: the state of the server. With `after_epoch` it waits, at most
+/// `status_wait`, for a view newer than that epoch.
+async fn status_reply(state: &State, query: &Query) -> Result<Value, ApiError> {
+    query.only(&["after_epoch"])?;
+    if let Some(after) = query.get("after_epoch") {
+        let after: u64 = after
+            .parse()
+            .map_err(|_| ApiError::bad("`after_epoch` is not a number in range"))?;
+        let mut rx = state.hub.subscribe();
+        let wait = rx.wait_for(|epoch| *epoch > after);
+        // A timeout is the normal end of a long poll: the answer is the current state.
+        let _ = tokio::time::timeout(state.hub.config.status_wait, wait).await;
+    }
+    Ok(status_json(state))
+}
+
+fn observations_reply(state: &State, query: &Query) -> Result<Value, ApiError> {
+    query.only(&["after", "limit"])?;
+    let after: u64 = query.number("after", 0)?;
+    let config = &state.hub.config;
+    let limit: usize = query.number("limit", config.default_page)?;
+    if limit == 0 || limit > config.limits.max_page {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_params",
+            "page size is zero or above the limit",
+        ));
+    }
+    let Some(live) = &state.live else {
+        return Ok(json!({"items": [], "next": after, "first": 0, "gap": false}));
+    };
+    let (items, next, first) = live.ring().page(after, limit);
+    // Events between `after` and the oldest held one are gone.
+    let gap = first > after.saturating_add(1);
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|(n, e)| json!({"seq": n, "event": e}))
+        .collect();
+    Ok(json!({"items": items, "next": next, "first": first, "gap": gap}))
+}
+
+fn read_only() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "read_only",
+        "this server serves a checkpoint and does not run commands (start it with --live)",
+    )
+}
+
+/// The JSON body of a POST, at most `max_body` bytes.
+async fn body_json<T: serde::de::DeserializeOwned>(
+    req: Request<Incoming>,
+    max: usize,
+) -> Result<T, ApiError> {
+    let bytes = Limited::new(req.into_body(), max)
+        .collect()
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "the body is too large",
+            )
+        })?
+        .to_bytes();
+    serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::bad(&format!("the body is not valid: {e}")))
+}
+
+async fn post(state: &State, req: Request<Incoming>, parts: &[&str]) -> Result<Value, ApiError> {
+    let max = state.hub.config.max_body;
+    match parts {
+        ["", "v1", "command"] => {
+            let live = state.live.as_ref().ok_or_else(read_only)?;
+            live.command(body_json(req, max).await?).await
+        }
+        ["", "v1", "undo"] => {
+            let live = state.live.as_ref().ok_or_else(read_only)?;
+            live.undo(body_json(req, max).await?).await
+        }
+        ["", "v1", "redo"] => {
+            let live = state.live.as_ref().ok_or_else(read_only)?;
+            live.redo(body_json(req, max).await?).await
+        }
+        ["", "v1", "cancel"] => {
+            let live = state.live.as_ref().ok_or_else(read_only)?;
+            live.cancel()?;
+            Ok(json!({"cancelled": true}))
+        }
+        _ => Err(ApiError::not_found("no such route")),
+    }
+}
+
+/// Routes one request. Tiles and metadata are answered inline (a slice of the memory map);
+/// queries go to the blocking pool; commands go to the session thread.
+pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    let is_post = req.method() == Method::POST;
+    if req.method() != Method::GET && !is_post {
+        let mut r = error_reply(&ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "only GET and POST are served",
+        ));
+        r.headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("GET, POST"));
+        return r;
+    }
+    let config = &state.hub.config;
+    let length = req.uri().path().len() + req.uri().query().map_or(0, str::len);
+    if length > config.max_uri {
+        return error_reply(&ApiError::new(
+            StatusCode::URI_TOO_LONG,
+            "uri_too_long",
+            "the request target is too long",
+        ));
+    }
+    let path = req.uri().path().to_owned();
+    let parts: Vec<&str> = path.split('/').collect();
+    if is_post {
+        return match post(&state, req, &parts).await {
+            Ok(v) => json_reply(StatusCode::OK, &v, false),
+            Err(e) => error_reply(&e),
+        };
+    }
+    let query = match Query::parse(req.uri().query()) {
+        Ok(q) => q,
+        Err(e) => return error_reply(&e),
+    };
+    match parts.as_slice() {
+        ["", "v1", "meta"] => sc_tiles::serve::meta_reply(&state.hub.current().archive),
+        ["", "v1", "status"] => match status_reply(&state, &query).await {
+            Ok(v) => json_reply(StatusCode::OK, &v, false),
+            Err(e) => error_reply(&e),
+        },
+        ["", "v1", "history"] => {
+            if let Err(e) = query.only(&[]) {
+                return error_reply(&e);
+            }
+            let v = state.live.as_ref().map_or_else(
+                || json!({"max_accepted_commands": 0, "records": [], "command_state": null}),
+                |l| l.history(),
+            );
+            json_reply(StatusCode::OK, &v, false)
+        }
+        ["", "v1", "observations"] => match observations_reply(&state, &query) {
+            Ok(v) => json_reply(StatusCode::OK, &v, false),
+            Err(e) => error_reply(&e),
+        },
+        ["", "v1", "t", cid, rest @ ..] => {
+            let inm = req
+                .headers()
+                .get(IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok());
+            match state.hub.view_for(cid) {
+                Some(view) => sc_tiles::serve::tile_reply(&view.archive, cid, rest, inm),
+                None => error_reply(&ApiError::not_found("unknown content id")),
+            }
+        }
+        ["", "v1", cid, rest @ ..] if !rest.is_empty() => {
+            let Some(view) = state.hub.view_for(cid) else {
+                return error_reply(&ApiError::not_found("unknown content id"));
+            };
+            let rest: Vec<String> = match rest.iter().map(|s| crate::query::decode(s)).collect() {
+                Ok(v) => v,
+                Err(e) => return error_reply(&e),
+            };
+            let st = Arc::clone(&state);
+            let work = tokio::task::spawn_blocking(move || {
+                inspect_reply(&view, &st.hub.config, &rest, &query)
+            });
+            match work.await {
+                Ok(Ok(v)) => json_reply(StatusCode::OK, &v, true),
+                Ok(Err(e)) => error_reply(&e),
+                Err(_) => error_reply(&ApiError::internal("the query did not finish")),
+            }
+        }
+        _ => error_reply(&ApiError::not_found("no such route")),
+    }
+}

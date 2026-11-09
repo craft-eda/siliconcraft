@@ -1153,78 +1153,17 @@ fn root_process_and_help_contract_survives() {
     let reg = registry(&build);
     let root = sc_cli::args::command(&reg, &build);
     assert_eq!(root.get_version(), Some(build.text.as_str()));
-    for args in [
-        vec!["sc", "serve", "--run", "discovery", "--live", "source.scc"],
-        vec![
-            "sc",
-            "serve",
-            "--run",
-            "discovery",
-            "--command-run",
-            "commands",
-            "source.scc",
-        ],
-    ] {
-        assert_eq!(
-            root.clone().try_get_matches_from(args).unwrap_err().kind(),
-            ErrorKind::MissingRequiredArgument
-        );
-    }
-    let parsed = root
-        .clone()
-        .try_get_matches_from([
-            "sc",
-            "serve",
-            "--run",
-            "discovery",
-            "--live",
-            "--command-run",
-            "commands",
-            "--history-commands",
-            "7",
-            "--limits",
-            "limits.json",
-            "--timing-config",
-            "timing.json",
-            "--poll-ms",
-            "11",
-            "--cancel-requests",
-            "3",
-            "--",
-            "-source.scc",
-        ])
-        .unwrap();
-    let serve = parsed.subcommand_matches("serve").unwrap();
-    assert!(serve.get_flag("live"));
-    for (key, value) in [
-        ("run", "discovery"),
-        ("command_run", "commands"),
-        ("checkpoint", "-source.scc"),
-        ("limits", "limits.json"),
-        ("timing_config", "timing.json"),
-    ] {
-        assert_eq!(
-            serve.get_one::<String>(key).map(String::as_str),
-            Some(value)
-        );
-    }
-    assert_eq!(serve.get_one::<usize>("history_commands"), Some(&7));
-    assert_eq!(serve.get_one::<u64>("poll_ms"), Some(&11));
-    assert_eq!(serve.get_one::<usize>("cancel_requests"), Some(&3));
-    let proxy = root
-        .clone()
-        .try_get_matches_from(["sc", "rpc-proxy", "--", "-a b"])
-        .unwrap();
+    // The leased view relay is gone; `serve` is the HTTP service and needs `--run`.
     assert_eq!(
-        proxy
-            .subcommand_matches("rpc-proxy")
-            .unwrap()
-            .get_one::<String>("run")
-            .map(String::as_str),
-        Some("-a b")
+        root.clone()
+            .try_get_matches_from(["sc", "rpc-proxy", "x"])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidSubcommand
     );
     assert_eq!(
-        root.try_get_matches_from(["sc", "rpc-proxy"])
+        root.clone()
+            .try_get_matches_from(["sc", "serve", "x"])
             .unwrap_err()
             .kind(),
         ErrorKind::MissingRequiredArgument

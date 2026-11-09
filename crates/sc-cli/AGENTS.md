@@ -2,10 +2,9 @@
 
 ## Purpose
 
-Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain`, `sc run` (`run.rs`, `tui/app.rs`) and `sc watch` (`lib.rs`, `main.rs`). Unix checkpoint-serving entry points are in `serving.rs`.
+Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain`, `sc run` (`run.rs`, `tui/app.rs`) and `sc watch` (`lib.rs`, `main.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
-- `serve` supplies the actual registry, build and workers to one checked Session owner. Checkpoint mode executes Query commands in a temporary store; explicit `--live --command-run DIR` claims a fresh run and enables mutations. Both preserve source checkpoint bytes and emit the resolved history policy. Signal drain joins the writer before releasing store/discovery ownership.
 - Design pages: `design/tools-and-ui/flows-and-step-hashes.mdx`, `design/tools-and-ui/run-directory-and-resume.mdx`, `design/tools-and-ui/terminal-ui.mdx` (run reporting, the terminal UI, the interactive session and `sc watch`), `design/tools-and-ui/command-help.mdx`.
 
 ## Invariants
@@ -31,5 +30,4 @@ Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command t
 - The TUI's lexer imports and line adapter use `sc-api::command_line`; keep one lexer, ID matcher and schema conversion. Catalog, full help, completion, history and terminal ownership stay here.
 - Do not add a default in the CLI that the command does not publish. A value not given stays absent.
 - Assert exit codes as well as output.
-- `serve` and `rpc-proxy` are builtin process entry points. Publication and discovery stay in `sc-app`; wire relay and remote process transport stay in `sc-view`. Protocol bytes use stdout and registered diagnostics use stderr. Flow-only options are refused. `serve` joins and cleans up on SIGINT, SIGTERM or SIGHUP.
-- Local command services advertise application protocol 1.10, technology-layer geometry, final command metrics, admitted observations and read-only exact-leased journal rows; fixed framing stays 1.0. Executable/client tests use matching builds and own their exact temporary service children. Observation traffic does not consume an inspection lease or replace a command terminal.
+- `sc serve CHECKPOINT --run DIR [--live --work DIR2] [--history-commands N] [--exit-on-stdin-close]` (`serve.rs`) holds no logic: it calls `sc-server` and prints one JSON line when the server is ready. It stops on SIGINT and SIGTERM (exit 0) and, with `--exit-on-stdin-close`, when its standard input ends, which is how a client that owns the process stops it on another machine. `--history-commands` has no default in the argument parser; the value in use (200 when not given) is printed as the note `APP1107`. Process tests are in `tests/it/serve.rs`.

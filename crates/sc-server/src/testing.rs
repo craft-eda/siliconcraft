@@ -1,0 +1,450 @@
+//! Fixtures for the tests of this crate and of `sc-cli` (feature `testing`): a small checkpoint
+//! and a private run directory.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "test fixtures"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{FootprintId, LibCellId};
+use sc_db::library::{
+    DelayKind, DesignRules, Footprint, Library, Master, MasterClass, RouteRules, Symmetry,
+    Thresholds,
+};
+use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
+
+use crate::{Config, Options, Stop};
+
+/// The library, written to `dir/t.sclib`, where the checkpoint will find it again.
+fn libset(dir: &Path) -> LibSet {
+    let master = Master {
+        name: "BUF".into(),
+        class: MasterClass::Core,
+        size: Point { x: 100, y: 200 },
+        site: None,
+        symmetry: Symmetry::default(),
+        area_um2: None,
+        dont_use: false,
+        special: Vec::new(),
+        has_liberty: false,
+        liberty_footprint: None,
+        estimated: false,
+        buses: Vec::new(),
+        pins: Vec::new(),
+        obstructions: Vec::new(),
+        seq: None,
+        arcs: Vec::new(),
+        family: None,
+        footprint: FootprintId::new(0),
+    };
+    let library = Library {
+        route: RouteRules::default(),
+        name: "t".into(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 5,
+        delay: DelayKind::Unit { delay_ps: 1.0 },
+        ref_slew: None,
+        thresholds: Thresholds::default(),
+        design_rules: DesignRules::default(),
+        source_units: None,
+        inputs: Vec::new(),
+        layers: Vec::new(),
+        sites: Vec::new(),
+        masters: vec![master],
+        families: Vec::new(),
+        footprints: vec![Footprint {
+            members: vec![LibCellId::new(0)],
+        }],
+    };
+    let path = dir.join("t.sclib");
+    let meta = sc_db::library::format::Meta {
+        tool_version: "test".into(),
+        input_paths: Vec::new(),
+    };
+    let bytes = sc_db::library::format::encode(&library, [0; 32], &meta).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let digest = library.digest().unwrap();
+    LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: path.display().to_string(),
+            digest,
+            library: Arc::new(library),
+        }],
+    )
+    .unwrap()
+}
+
+/// top: nets n0, n1; instances u0 (100, 200), u1 (500, 200) placed, sub0 (module `sub`);
+/// module `sub` holds leaf0. Pins u0.a, u1.a -> n0 and u1.b -> n1. Die 10000 x 10000.
+pub fn write_checkpoint(dir: &Path) -> PathBuf {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset(dir)).unwrap();
+    let top = t.add_module("top");
+    let sub = t.add_module("sub");
+    t.set_top(Some(top)).unwrap();
+    let n0 = t.add_net("n0", top).unwrap();
+    let n1 = t.add_net("n1", top).unwrap();
+    let cell = MasterRef::LibCell(LibCellId::new(0));
+    let u0 = t.add_inst("u0", top, cell).unwrap();
+    let u1 = t.add_inst("u1", top, cell).unwrap();
+    t.add_inst("sub0", top, MasterRef::Module(sub)).unwrap();
+    t.add_inst("leaf0", sub, cell).unwrap();
+    for (inst, pin, net) in [(u0, "a", n0), (u1, "a", n0), (u1, "b", n1)] {
+        let p = t.add_pin(inst, pin).unwrap();
+        t.connect(p, Some(net)).unwrap();
+    }
+    t.place(u0, Point { x: 100, y: 200 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    t.place(u1, Point { x: 500, y: 200 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    t.set_die(Some(Rect::new(
+        Point { x: 0, y: 0 },
+        Point {
+            x: 10_000,
+            y: 10_000,
+        },
+    )))
+    .unwrap();
+    let _ = t.commit("fixture");
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let path = dir.join("in.sckpt");
+    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    path
+}
+
+/// A 0700 run directory under `base`.
+pub fn run_dir(base: &Path, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let run = base.join(name);
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    run
+}
+
+/// Options of a read-only server over `checkpoint` in the run directory `run`.
+#[must_use]
+pub fn options(checkpoint: &Path, run: &Path) -> Options {
+    Options {
+        checkpoint: checkpoint.to_owned(),
+        run: run.to_owned(),
+        tool_version: "test".to_owned(),
+        hermetic: false,
+        build_threads: 2,
+        config: Config::default(),
+        live: None,
+    }
+}
+
+/// A running server.
+pub struct Running {
+    /// The socket.
+    pub sock: PathBuf,
+    /// The content id at the start.
+    pub cid: String,
+    /// True when the pyramid was reused.
+    pub reused: bool,
+    stop: Arc<Stop>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Running {
+    /// Stops the server and waits for it.
+    pub fn stop(&mut self) {
+        self.stop.stop();
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Prepares a server and serves it on its own thread until the result is dropped or stopped.
+pub fn start(opts: &Options) -> Running {
+    let ready = crate::prepare(opts).unwrap();
+    let cid = ready.state.content_id();
+    let reused = ready.reused;
+    let stop = Arc::new(Stop::default());
+    let s2 = Arc::clone(&stop);
+    let thread = std::thread::Builder::new()
+        .name("test-server".into())
+        .spawn(move || {
+            let note: crate::NoteFn = std::sync::Arc::new(|_| {});
+            ready.serve(&s2, &note).unwrap();
+        })
+        .unwrap();
+    Running {
+        sock: opts.run.join("session.sock"),
+        cid,
+        reused,
+        stop,
+        thread: Some(thread),
+    }
+}
+
+/// A placed design with `rows` rows of cells of several widths and `width` DBU across, one macro,
+/// pins with shapes, nets that chain the cells and some blockages, written to `dir/demo.sckpt`
+/// (its library is `dir/demo.sclib`). A demonstration for the viewers; the layout is made up.
+pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
+    use sc_core::id::LayerId;
+    use sc_db::library::{
+        Direction, Layer as TechLayer, LayerKind, MasterPin, PinDirection, PinThresholds, PinUse,
+        Shape, Site, SiteClass,
+    };
+    let pin = |name: &str, direction, x: i32| MasterPin {
+        name: name.into(),
+        direction,
+        use_: PinUse::Signal,
+        cap_ff: 1.0,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        function: None,
+        three_state: None,
+        shapes: vec![Shape {
+            layer: LayerId::new(0),
+            rect: Rect::new(Point { x, y: 60 }, Point { x: x + 20, y: 140 }),
+        }],
+        thresholds: PinThresholds::default(),
+        max_fanout: None,
+        fanout_load: None,
+    };
+    let mut masters = Vec::new();
+    let mut base = None;
+    for (name, w, h) in [
+        // Sorted by name, as a library requires.
+        ("AOI", 400, 200),
+        ("BIGMACRO", 12_000, 8_000),
+        ("DFF", 700, 200),
+        ("INV", 100, 200),
+        ("NAND", 200, 200),
+        ("NOR", 300, 200),
+    ] {
+        let mut m = Master {
+            name: name.into(),
+            class: if name == "BIGMACRO" {
+                MasterClass::Block
+            } else {
+                MasterClass::Core
+            },
+            size: Point { x: w, y: h },
+            site: None,
+            symmetry: Symmetry::default(),
+            area_um2: None,
+            dont_use: false,
+            special: Vec::new(),
+            has_liberty: false,
+            liberty_footprint: None,
+            estimated: false,
+            buses: Vec::new(),
+            pins: vec![
+                pin("A", PinDirection::Input, 20),
+                pin("Z", PinDirection::Output, w - 60),
+            ],
+            obstructions: Vec::new(),
+            seq: None,
+            arcs: Vec::new(),
+            family: None,
+            footprint: FootprintId::new(0),
+        };
+        if base.is_none() {
+            base = Some(m.clone());
+        }
+        m.name = name.into();
+        masters.push(m);
+    }
+    let cells = u32::try_from(masters.len()).unwrap();
+    let library = Library {
+        route: RouteRules::default(),
+        name: "demo".into(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 5,
+        delay: DelayKind::Unit { delay_ps: 1.0 },
+        ref_slew: None,
+        thresholds: Thresholds::default(),
+        design_rules: DesignRules::default(),
+        source_units: None,
+        inputs: Vec::new(),
+        layers: vec![TechLayer {
+            name: "met1".into(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 340, y: 340 },
+            offset: Point { x: 170, y: 170 },
+            width: 140,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }],
+        sites: vec![Site {
+            name: "unit".into(),
+            class: SiteClass::Core,
+            size: Point { x: 100, y: 200 },
+            symmetry: Symmetry::default(),
+        }],
+        masters,
+        families: Vec::new(),
+        footprints: vec![Footprint {
+            members: (0..cells).map(LibCellId::new).collect(),
+        }],
+    };
+    let lib_path = dir.join("demo.sclib");
+    let meta = sc_db::library::format::Meta {
+        tool_version: "demo".into(),
+        input_paths: Vec::new(),
+    };
+    std::fs::write(
+        &lib_path,
+        sc_db::library::format::encode(&library, [0; 32], &meta).unwrap(),
+    )
+    .unwrap();
+    let digest = library.digest().unwrap();
+    let libs = LibSet::from_libraries(
+        "demo",
+        vec![LoadedLib {
+            path: lib_path.display().to_string(),
+            digest,
+            library: Arc::new(library),
+        }],
+    )
+    .unwrap();
+
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let height = rows * 200;
+    t.set_die(Some(Rect::new(
+        Point { x: 0, y: 0 },
+        Point {
+            x: width,
+            y: height,
+        },
+    )))
+    .unwrap();
+    // The macro sits in the middle; no cell is put under it.
+    let macro_box = Rect::new(
+        Point {
+            x: width / 2 - 6_000,
+            y: height / 2 - 4_000,
+        },
+        Point {
+            x: width / 2 + 6_000,
+            y: height / 2 + 4_000,
+        },
+    );
+    let mac = t
+        .add_inst("core_macro", top, MasterRef::LibCell(LibCellId::new(1)))
+        .unwrap();
+    t.place(mac, macro_box.lo, Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    for (i, (x0, y0, x1, y1)) in [
+        (width / 8, height / 8, width / 8 + 6_000, height / 8 + 3_000),
+        (
+            width * 3 / 4,
+            height / 5,
+            width * 3 / 4 + 8_000,
+            height / 5 + 2_000,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _ = i;
+        t.add_blockage(
+            sc_db::BlockageKind::Placement,
+            Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 }),
+            0.0,
+            None,
+        )
+        .unwrap();
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |m: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % m
+    };
+    let mut previous: Option<sc_core::id::PinId> = None;
+    let mut count = 0u32;
+    for r in 0..rows {
+        t.add_row(
+            &format!("row{r}"),
+            "unit",
+            Point { x: 0, y: r * 200 },
+            if r % 2 == 0 { Orient::N } else { Orient::FS },
+            u32::try_from(width / 100).unwrap(),
+            Point { x: 100, y: 0 },
+        );
+        let y = r * 200;
+        let mut x = 0;
+        while x < width - 800 {
+            x += i32::try_from(next(3)).unwrap() * 100;
+            let (which, w) = [
+                (3u32, 100),
+                (3, 100),
+                (4, 200),
+                (4, 200),
+                (4, 200),
+                (5, 300),
+                (5, 300),
+                (0, 400),
+                (2, 700),
+            ][usize::try_from(next(9)).unwrap()];
+            let cell = LibCellId::new(which);
+            let under_macro = x + w > macro_box.lo.x
+                && x < macro_box.hi.x
+                && y + 200 > macro_box.lo.y
+                && y < macro_box.hi.y;
+            if !under_macro && next(100) < 82 {
+                let inst = t
+                    .add_inst(&format!("u{count}"), top, MasterRef::LibCell(cell))
+                    .unwrap();
+                count += 1;
+                let a = t.add_pin(inst, "A").unwrap();
+                let z = t.add_pin(inst, "Z").unwrap();
+                t.place(
+                    inst,
+                    Point { x, y },
+                    if r % 2 == 0 { Orient::N } else { Orient::FS },
+                    PlaceStatus::Placed,
+                )
+                .unwrap();
+                if let Some(prev) = previous {
+                    let net = t.add_net(&format!("n{count}"), top).unwrap();
+                    t.connect(prev, Some(net)).unwrap();
+                    t.connect(a, Some(net)).unwrap();
+                }
+                previous = Some(z);
+            }
+            x += w;
+        }
+    }
+    let _ = t.commit("demo");
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let path = dir.join("demo.sckpt");
+    sc_db::checkpoint::write(&db, hash, "demo", facts, &path).unwrap();
+    path
+}

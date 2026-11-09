@@ -1,0 +1,134 @@
+//! `sc serve`: the HTTP service of one checkpoint. All logic is in `sc-server`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use clap::ArgMatches;
+use sc_api::diag::Diagnostic;
+use sc_app::BuildId;
+use sc_app::codes::SERVE_START;
+use sc_worker::Workers;
+use serde_json::json;
+
+use crate::{Io, required};
+
+pub(super) fn serve(
+    reg: sc_app::Registry,
+    args: &ArgMatches,
+    build: &BuildId,
+    workers: Result<Workers, Diagnostic>,
+    io: &mut Io,
+) -> i32 {
+    let workers = match workers {
+        Ok(w) => w,
+        Err(d) => return io.fail(d),
+    };
+    let hermetic = args.get_flag("hermetic");
+    let live = args.get_flag("live").then(|| sc_server::LiveOptions {
+        registry: Arc::new(reg),
+        options: sc_app::prepare::RunOptions {
+            from: None,
+            to: None,
+            set: Vec::new(),
+            hermetic,
+            python: false,
+            build: build.clone(),
+            workers: workers.clone(),
+        },
+        work: PathBuf::from(required(args, "work")),
+        history_commands: args
+            .get_one::<usize>("history_commands")
+            .copied()
+            .unwrap_or(sc_app::session::DEFAULT_MAX_ACCEPTED_COMMANDS),
+        observations: 4096,
+    });
+    let opts = sc_server::Options {
+        checkpoint: PathBuf::from(required(args, "checkpoint")),
+        run: PathBuf::from(required(args, "run")),
+        tool_version: sc_app::store::tool_version(build, &workers),
+        hermetic,
+        build_threads: args.get_one::<usize>("threads").copied().unwrap_or(0),
+        config: sc_server::Config::default(),
+        live,
+    };
+    // The value in use is said, whether it was given or is the default.
+    if let Some(l) = &opts.live {
+        match sc_app::session::SessionHistoryPolicy::new(l.history_commands) {
+            Ok(p) => io.print(p.startup_note()),
+            Err(d) => return io.fail(d),
+        }
+    }
+    let ready = match sc_server::prepare(&opts) {
+        Ok(r) => r,
+        Err(d) => return io.fail(d),
+    };
+    for n in &ready.notes {
+        io.print(n.clone());
+    }
+    let ready_line = json!({
+        "mode": if opts.live.is_some() { "live" } else { "read_only" },
+        "socket": opts.run.join("session.sock").display().to_string(),
+        "content_id": ready.state.content_id(),
+        "pyramid": ready.pyramid.display().to_string(),
+        "reused": ready.reused,
+    });
+    if let Err(code) = io.write_out(format!("{ready_line}\n").as_bytes()) {
+        return code;
+    }
+    // SIGINT and SIGTERM set a flag; one small thread turns it into a stop.
+    let signalled = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if let Err(e) = signal_hook::flag::register(sig, Arc::clone(&signalled)) {
+            return io.fail(Diagnostic::new(
+                SERVE_START,
+                format!("cannot catch signals: {e}"),
+            ));
+        }
+    }
+    let stop = Arc::new(sc_server::Stop::default());
+    let watcher = {
+        let (stop, signalled) = (Arc::clone(&stop), Arc::clone(&signalled));
+        std::thread::Builder::new()
+            .name("sc-serve-signals".into())
+            .spawn(move || {
+                while !signalled.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                stop.stop();
+            })
+    };
+    if let Err(e) = watcher {
+        return io.fail(Diagnostic::new(
+            SERVE_START,
+            format!("cannot start the signal thread: {e}"),
+        ));
+    }
+    if args.get_flag("exit_on_stdin_close")
+        && let Err(e) = stop_at_end_of_input(&stop)
+    {
+        return io.fail(Diagnostic::new(
+            SERVE_START,
+            format!("cannot start the standard input thread: {e}"),
+        ));
+    }
+    let note: sc_server::NoteFn = Arc::new(io.printer());
+    match ready.serve(&stop, &note) {
+        Ok(()) => 0,
+        Err(d) => io.fail(d),
+    }
+}
+
+/// A client that started this process keeps its standard input open; when it ends, so does the
+/// server (a process on another machine gets no signal when the connection to its client drops).
+fn stop_at_end_of_input(stop: &Arc<sc_server::Stop>) -> std::io::Result<()> {
+    let stop = Arc::clone(stop);
+    std::thread::Builder::new()
+        .name("sc-serve-stdin".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            stop.stop();
+        })
+        .map(|_| ())
+}

@@ -1,0 +1,225 @@
+//! The published views of the server: the current one and, for a while, the one before it.
+//!
+//! A view is a snapshot of the design with its pyramid. Its content id names it in every URL, so
+//! a client that still holds the id of the previous view keeps being served until nobody has asked
+//! for it for `previous_ttl`. At most two views exist; the file of a pyramid that was built by the
+//! live server is removed when its view is dropped.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use sc_db::Snapshot;
+use sc_tiles::{Archive, TileId};
+use tokio::sync::watch;
+
+use crate::Config;
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A reading of the wall clock. It decides when a previous view is dropped and never reaches an
+/// answer of a route.
+pub(crate) struct Clock(Instant);
+
+impl Clock {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "decides when an old view is dropped; never reaches a result"
+    )]
+    pub(crate) fn now() -> Self {
+        Self(Instant::now())
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// One published state: a snapshot, its pyramid and the id of the pyramid.
+pub(crate) struct View {
+    pub(crate) snapshot: Arc<Snapshot>,
+    pub(crate) archive: Arc<Archive>,
+    pub(crate) cid: String,
+    /// Counts the views published so far; the first is 0.
+    pub(crate) epoch: u64,
+    /// The tiles whose bytes differ from the view before, or `None` when that is not known or
+    /// there are too many to list (a client then takes every tile as changed).
+    pub(crate) changed: Option<Vec<TileId>>,
+    #[allow(dead_code, reason = "held so the file lives as long as the view")]
+    file: Option<Arc<OwnedFile>>,
+    asked: Mutex<Clock>,
+}
+
+impl View {
+    pub(crate) fn new(
+        snapshot: Arc<Snapshot>,
+        archive: Arc<Archive>,
+        epoch: u64,
+        changed: Option<Vec<TileId>>,
+        file: Option<Arc<OwnedFile>>,
+    ) -> Self {
+        let cid = sc_tiles::hex(&archive.meta().content_id);
+        Self {
+            snapshot,
+            archive,
+            cid,
+            epoch,
+            changed,
+            file,
+            asked: Mutex::new(Clock::now()),
+        }
+    }
+
+    fn touch(&self) {
+        *lock(&self.asked) = Clock::now();
+    }
+
+    fn idle(&self) -> Duration {
+        lock(&self.asked).elapsed()
+    }
+}
+
+/// A pyramid file that the live server built. Views that have the same content id share one of
+/// these, and the file is removed when the last of them is dropped.
+pub(crate) struct OwnedFile(pub(crate) PathBuf);
+
+impl Drop for OwnedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+struct Views {
+    current: Arc<View>,
+    previous: Option<Arc<View>>,
+}
+
+/// The views, the epoch counter clients wait on, and the limits.
+pub(crate) struct Hub {
+    views: RwLock<Views>,
+    epoch: watch::Sender<u64>,
+    pub(crate) config: Config,
+}
+
+/// The tiles whose bytes differ between two archives, or `None` when the grids differ or more than
+/// `cap` tiles differ.
+fn changed_tiles(old: &Archive, new: &Archive, cap: usize) -> Option<Vec<TileId>> {
+    if old.meta().world != new.meta().world {
+        return None;
+    }
+    let mut changed = Vec::new();
+    for id in new.ids() {
+        if old.hash(id) != new.hash(id) {
+            changed.push(id);
+        }
+    }
+    for id in old.ids() {
+        if new.hash(id).is_none() {
+            changed.push(id);
+        }
+    }
+    if changed.len() > cap {
+        return None;
+    }
+    changed.sort();
+    Some(changed)
+}
+
+impl Hub {
+    pub(crate) fn new(first: View, config: Config) -> Self {
+        Self {
+            views: RwLock::new(Views {
+                current: Arc::new(first),
+                previous: None,
+            }),
+            epoch: watch::channel(0).0,
+            config,
+        }
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Views> {
+        self.views.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Views> {
+        self.views.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn current(&self) -> Arc<View> {
+        Arc::clone(&self.read().current)
+    }
+
+    /// The current view and the previous one, read together so they are never the same view.
+    pub(crate) fn pair(&self) -> (Arc<View>, Option<Arc<View>>) {
+        self.expire();
+        let views = self.read();
+        (Arc::clone(&views.current), views.previous.clone())
+    }
+
+    /// The previous view, unless nobody asked for it for `previous_ttl`.
+    pub(crate) fn previous(&self) -> Option<Arc<View>> {
+        self.expire();
+        self.read().previous.clone()
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.epoch.subscribe()
+    }
+
+    fn expire(&self) {
+        let stale = self
+            .read()
+            .previous
+            .as_ref()
+            .is_some_and(|p| p.idle() > self.config.previous_ttl);
+        if stale {
+            self.write().previous = None;
+        }
+    }
+
+    /// The view that has content id `cid`: the current one, or the previous one (which counts as
+    /// asked for).
+    pub(crate) fn view_for(&self, cid: &str) -> Option<Arc<View>> {
+        let current = self.current();
+        if current.cid.eq_ignore_ascii_case(cid) {
+            return Some(current);
+        }
+        let previous = self.previous()?;
+        if previous.cid.eq_ignore_ascii_case(cid) {
+            previous.touch();
+            return Some(previous);
+        }
+        None
+    }
+
+    /// Publishes a new view. The current view becomes the previous one and the one before that is
+    /// dropped. Returns the new epoch, or `None` when the pyramid has the content id of the
+    /// current view (nothing to publish).
+    pub(crate) fn publish(
+        &self,
+        snapshot: Arc<Snapshot>,
+        archive: Arc<Archive>,
+        file: Option<Arc<OwnedFile>>,
+    ) -> Option<u64> {
+        let mut views = self.write();
+        let cid = sc_tiles::hex(&archive.meta().content_id);
+        if views.current.cid == cid {
+            return None;
+        }
+        let epoch = views.current.epoch + 1;
+        let changed = changed_tiles(
+            &views.current.archive,
+            &archive,
+            self.config.max_changed_tiles,
+        );
+        let next = Arc::new(View::new(snapshot, archive, epoch, changed, file));
+        let old = std::mem::replace(&mut views.current, next);
+        old.touch();
+        views.previous = Some(old);
+        drop(views);
+        self.epoch.send_replace(epoch);
+        Some(epoch)
+    }
+}

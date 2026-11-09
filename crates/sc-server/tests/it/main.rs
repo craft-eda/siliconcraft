@@ -1,0 +1,13 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    clippy::disallowed_methods,
+    reason = "test code"
+)]
+
+mod api;
+mod demo;
+mod fixture;
+mod live;
+mod session;
