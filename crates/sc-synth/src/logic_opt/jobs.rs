@@ -31,6 +31,9 @@ use sc_core::id::DpRegionId;
 
 use super::window::{Body, PlanStats, WindowSettings, plan_job};
 
+/// The inputs, outputs, seams and gate count of one piece of a job.
+type Piece4 = (Vec<NodeId>, Vec<NodeId>, Vec<NodeId>, usize);
+
 /// The most gates that parts are packed to. A component above it is a part of its own.
 pub const JOB_TARGET: usize = 25_000;
 
@@ -175,7 +178,7 @@ pub fn job_parts_with(
             .flat_map(|k| members[k].iter().map(|n| n.raw()))
             .collect();
         job_gates.sort_unstable();
-        let pieces: Vec<(Vec<NodeId>, Vec<NodeId>, Vec<NodeId>, usize)> = match (cutter, &body) {
+        let pieces: Vec<Piece4> = match (cutter, &body) {
             (Cutter::Windows(set, seams), Some(body)) => {
                 plan_job(ir, body, &job_gates, &outs, set, seams, &mut stats)?
                     .into_iter()

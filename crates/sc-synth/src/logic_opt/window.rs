@@ -19,7 +19,7 @@
 //! 5. **Round 2**: the gates within [`SEAM_LEVELS`] levels of a seam of the round before are
 //!    contracted into one vertex (up to half the window cost) before the bisection.
 //!
-//! METIS keeps its random state in the process (GKlib `rand`), so its calls go through one
+//! METIS keeps its random state in the process (`GKlib`, `rand`), so its calls go through one
 //! lock; every call sets its own seed, so a call gives the same answer in any order. This is the
 //! serial part of the planner, and the page states its measured share.
 
@@ -53,6 +53,7 @@ pub const COST_UNIT_GATES: f64 = 1000.0;
 /// The estimated cost of a window of `gates` gates (and and xor nodes): the work of recipe A
 /// and of the self-check, a fixed function of the gate count, `g * (g / 1000)^(e - 1)`.
 #[must_use]
+#[allow(clippy::cast_precision_loss, reason = "gate counts are far below 2^52")]
 pub fn cost(gates: usize) -> f64 {
     let g = gates as f64;
     g * libm::pow(g / COST_UNIT_GATES, COST_EXPONENT - 1.0)
@@ -249,9 +250,9 @@ pub fn plan_job(
             }
         }
         windows.extend(pack(small, gmax));
-        windows.extend(cut_regions(ir, job_gates, big, gmax, set, seams, stats)?);
+        windows.extend(cut_regions(ir, job_gates, &big, gmax, set, seams, stats)?);
     }
-    finish(ir, job_gates, outs, windows, gmax, stats)
+    finish(ir, job_gates, outs, &windows, gmax, stats)
 }
 
 /// Packs regions best fit, largest first, into windows of at most `gmax` gates.
@@ -422,6 +423,10 @@ fn mix(mut x: u64) -> u64 {
 }
 
 /// Cuts the atoms of a set into two. `None` when the set has one atom.
+#[allow(
+    clippy::too_many_lines,
+    reason = "graph build, the call and the fallback in one place"
+)]
 fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
     if set.len() < 2 {
         return None;
@@ -445,7 +450,7 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
                     gate_pins += 1;
                 }
             }
-            if gate_pins < 2 || gate_pins > NET_CAP {
+            if !(2..=NET_CAP).contains(&gate_pins) {
                 continue;
             }
             pins.sort_unstable();
@@ -453,7 +458,7 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
             if pins.len() < 2 {
                 continue;
             }
-            let w = (PAIR_WEIGHT / (pins.len() as i64 - 1)).max(1);
+            let w = (PAIR_WEIGHT / (i64::from(to32(pins.len())) - 1)).max(1);
             for &u in &pins {
                 for &v in &pins {
                     if u != v {
@@ -493,15 +498,13 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seed = metis::Idx::try_from(seed & 0x7fff_ffff).unwrap_or(1);
-        ok = metis::Graph::new(1, 2, &xadj, &adjncy)
-            .map(|g| {
-                g.set_vwgt(&vwgt)
-                    .set_adjwgt(&adjwgt)
-                    .set_option(metis::option::Seed(seed))
-                    .part_kway(&mut part)
-                    .is_ok()
-            })
-            .unwrap_or(false);
+        ok = metis::Graph::new(1, 2, &xadj, &adjncy).is_ok_and(|g| {
+            g.set_vwgt(&vwgt)
+                .set_adjwgt(&adjwgt)
+                .set_option(metis::option::Seed(seed))
+                .part_kway(&mut part)
+                .is_ok()
+        });
     }
     let sides = |part: &[metis::Idx]| {
         let (mut l, mut r) = (Vec::new(), Vec::new());
@@ -538,7 +541,7 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
 fn cut_regions(
     ir: &BitIr,
     job_gates: &[u32],
-    big: Vec<Vec<u32>>,
+    big: &[Vec<u32>],
     gmax: usize,
     set: &WindowSettings,
     seams: &[u32],
@@ -549,7 +552,7 @@ fn cut_regions(
     }
     let cap = (gates_within(set.cost / 2.0)).max(1);
     let contract_seams = set.round > 0 && !seams.is_empty();
-    let locals: Vec<Local> = try_map(&big, |_, list| {
+    let locals: Vec<Local> = try_map(big, |_, list| {
         Ok(Local::new(
             ir,
             job_gates,
@@ -621,14 +624,13 @@ fn cut_regions(
     Ok(out)
 }
 
+/// The window edges and the producer gates of [`cross`].
+type Cross = (Vec<(u32, u32)>, Vec<u32>);
+
 /// The edges between windows and the seam nets of an assignment of the gates of a job: for every
 /// gate that reads a gate of another window, the edge `producer window -> consumer window` and
 /// the producer gate. Scanned by blocks, merged sorted.
-fn cross(
-    ir: &BitIr,
-    job_gates: &[u32],
-    assign: &[u32],
-) -> Result<(Vec<(u32, u32)>, Vec<u32>), Diagnostic> {
+fn cross(ir: &BitIr, job_gates: &[u32], assign: &[u32]) -> Result<Cross, Diagnostic> {
     let n = job_gates.len();
     let starts: Vec<usize> = (0..n).step_by(BLOCK).collect();
     let blocks = try_map(&starts, |_, &a| {
@@ -779,7 +781,7 @@ fn finish(
     ir: &BitIr,
     job_gates: &[u32],
     outs: &[NodeId],
-    windows: Vec<Vec<u32>>,
+    windows: &[Vec<u32>],
     gmax: usize,
     stats: &mut PlanStats,
 ) -> Result<Vec<Piece>, Diagnostic> {
@@ -793,7 +795,7 @@ fn finish(
         }
         a
     };
-    let mut assign = assign_of(&windows);
+    let mut assign = assign_of(windows);
     let (edges, _) = cross(ir, job_gates, &assign)?;
     let comp = scc(windows.len(), &edges);
     let ncomp = comp.iter().copied().max().map_or(0, |m| m as usize + 1);
@@ -942,5 +944,5 @@ pub fn plan_assigned(
         windows[w as usize].push(to32(i));
     }
     windows.retain(|w| !w.is_empty());
-    finish(ir, job_gates, outs, windows, gmax, stats)
+    finish(ir, job_gates, outs, &windows, gmax, stats)
 }

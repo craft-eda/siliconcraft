@@ -216,7 +216,7 @@ command = "synth.logic_opt"
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
         };
         let windows = knobs.windows.then(|| WindowSettings {
-            cost: knobs.window_cost as f64,
+            cost: f64::from(i32::try_from(knobs.window_cost).unwrap_or(i32::MAX)),
             rounds: u32::try_from(knobs.rounds).unwrap_or(1),
             round_gain: knobs.round_gain,
             round: 0,
