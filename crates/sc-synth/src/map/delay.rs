@@ -51,6 +51,12 @@ pub fn fs_of_ps(ps: f64) -> Option<Fs> {
     Some(x as i64)
 }
 
+/// `ps` in femtoseconds as a number, rounded half to even like [`fs_of_ps`]; `None` for a value
+/// that is not a number.
+fn fs_f64(ps: f64) -> Option<f64> {
+    (!ps.is_nan()).then(|| (ps * 1000.0).round_ties_even())
+}
+
 /// `a + d`, saturating; an infinite `a` stays infinite.
 #[must_use]
 pub fn add(a: Fs, d: Fs) -> Fs {
@@ -99,6 +105,37 @@ pub trait MatchDelay: Send + Sync {
     fn c_ref_ff(&self) -> f64;
 }
 
+/// The delay of one pin or arc between the load 0 and the target gain, in fs: the line that a
+/// load-aware model reads at the load of the net (see [`CellLine::load_aware`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Span {
+    /// The delay at load 0.
+    d0: f64,
+    /// The delay at the target gain.
+    dg: f64,
+    /// The input capacitance of the pin in fF.
+    cap: f64,
+}
+
+impl Span {
+    /// The delay at load `load_ff`: linear between load 0 and the target gain `gain` times the
+    /// pin capacitance, held at the target gain above it (the fanout term prices what lies
+    /// beyond). A pin without capacitance has no gain: its delay is the one at the target
+    /// gain.
+    fn at(self, load_ff: f64, gain: f64) -> Fs {
+        let h = if self.cap > 0.0 {
+            (load_ff / self.cap).clamp(0.0, gain)
+        } else {
+            gain
+        };
+        let d = self.d0 + (self.dg - self.d0) * (h / gain);
+        // `as` saturates; the value is a finite number of femtoseconds.
+        #[allow(clippy::cast_possible_truncation, reason = "saturating, finite")]
+        let out = d.round_ties_even() as Fs;
+        out
+    }
+}
+
 /// The default [`MatchDelay`]: the own-cell line at the target gain. See the module
 /// documentation.
 #[derive(Clone, Debug)]
@@ -113,6 +150,16 @@ pub struct CellLine {
     arcs: BTreeMap<(LibCellId, u16, u16), Fs>,
     /// One stage of the reference buffer at the target gain.
     stage: Fs,
+    /// With [`CellLine::load_aware`]: per cell, the span of each pin by index in
+    /// `Master::pins`, and the span of each arc of a cell with several outputs.
+    spans: Option<Spans>,
+}
+
+/// The spans of a load-aware [`CellLine`].
+#[derive(Clone, Debug, Default)]
+struct Spans {
+    pins: BTreeMap<LibCellId, Vec<Option<Span>>>,
+    arcs: BTreeMap<(LibCellId, u16, u16), Span>,
 }
 
 impl CellLine {
@@ -195,7 +242,58 @@ impl CellLine {
             cells,
             arcs,
             stage,
+            spans: None,
         }
+    }
+
+    /// The same model reading each arc at the load it is asked for instead of at the target
+    /// gain: the delay of a pin is the line between its delay at load 0 and at the target gain
+    /// `h_t` times the pin capacitance (the gain `h = C / C_in` of logical effort, Sutherland,
+    /// Sproull and Harris, 1999), and the delay at a larger load is the one at `h_t`, because
+    /// the fanout term prices the buffer tree above it. At `C = h_t * C_in` it is the delay of
+    /// the model without loads, and below it is smaller. The ends are the values of
+    /// [`pin_delays_ps`] and [`arc_delays_ps`] at gain 0 and at `h_t`, so a table-only arc
+    /// and a fitted arc are read the same way.
+    #[must_use]
+    pub fn load_aware(mut self, libs: &LibSet, lib: &MatchLib) -> CellLine {
+        let mut spans = Spans::default();
+        let (inv, _) = lib.inverter();
+        let comb: Vec<LibCellId> = lib.comb_cells().chain(std::iter::once(inv)).collect();
+        for cell in comb {
+            let m = libs.master(cell);
+            let library = &libs.libs[libs.lib_of(cell).0].library;
+            let at = |g: f64| pin_delays_ps(library, m, g);
+            let (lo, hi) = (at(0.0), at(self.gain));
+            let line = lo
+                .iter()
+                .zip(&hi)
+                .zip(&m.pins)
+                .map(|((a, b), p)| {
+                    Some(Span {
+                        d0: fs_f64((*a)?)?,
+                        dg: fs_f64((*b)?)?,
+                        cap: p.cap_ff,
+                    })
+                })
+                .collect();
+            spans.pins.insert(cell, line);
+        }
+        for mc in lib.multi_cells() {
+            let m = libs.master(mc.cell);
+            let library = &libs.libs[libs.lib_of(mc.cell).0].library;
+            let lo = arc_delays_ps(library, m, 0.0);
+            for hi in arc_delays_ps(library, m, self.gain) {
+                let a = lo.iter().find(|x| (x.from, x.to) == (hi.from, hi.to));
+                let cap = m.pins.get(usize::from(hi.from)).map_or(0.0, |p| p.cap_ff);
+                if let (Some(a), Some(b)) = (a.and_then(|x| fs_f64(x.ps)), fs_f64(hi.ps)) {
+                    spans
+                        .arcs
+                        .insert((mc.cell, hi.from, hi.to), Span { d0: a, dg: b, cap });
+                }
+            }
+        }
+        self.spans = Some(spans);
+        self
     }
 
     /// One stage of the reference buffer at the target gain.
@@ -210,15 +308,28 @@ impl MatchDelay for CellLine {
         "cell_line"
     }
 
-    fn pin_delay(&self, cell: LibCellId, pin: u16, _load_ff: f64) -> Option<Fs> {
+    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs> {
+        if let Some(sp) = &self.spans {
+            return sp
+                .pins
+                .get(&cell)
+                .and_then(|v| v.get(usize::from(pin)).copied().flatten())
+                .map(|s| s.at(load_ff, self.gain));
+        }
         self.cells
             .get(&cell)
             .and_then(|(d, _)| d.get(usize::from(pin)).copied().flatten())
     }
 
     fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
-        // Only a cell with several outputs has arcs; the load does not enter the line.
-        let _ = load_ff;
+        // Only a cell with several outputs has arcs; the line does not read the load unless
+        // the model is load aware.
+        if let Some(sp) = &self.spans {
+            return sp
+                .arcs
+                .get(&(cell, from, to))
+                .map(|s| s.at(load_ff, self.gain));
+        }
         self.arcs.get(&(cell, from, to)).copied()
     }
 
@@ -277,6 +388,15 @@ pub(crate) fn sinks_of(
     out
 }
 
+/// The number of sinks of a node and the capacitance of their pins in fF: `C_ref` per logic
+/// fanin plus the capacitance of the cut-point sinks; a node without sinks is one `C_ref`.
+pub(crate) fn sink_pins(s: Sinks, c_ref: f64) -> (u32, f64) {
+    match s.logic.saturating_add(s.points) {
+        0 => (1, c_ref),
+        n => (n, f64::from(s.logic) * c_ref + s.cap_ff),
+    }
+}
+
 /// The structural load of a node with the sinks `s` in fF and the delay its wire adds: `C_ref`
 /// per logic fanin plus the capacitance of its cut-point sinks, plus the capacitance of the
 /// wire model for that shape; the wire adds the lumped delay `R * (C_wire / 2 + C_pins)`,
@@ -284,10 +404,7 @@ pub(crate) fn sinks_of(
 /// the cover, so their arrivals agree.
 #[must_use]
 pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs) {
-    let (sinks, pin_cap) = match s.logic.saturating_add(s.points) {
-        0 => (1, c_ref),
-        n => (n, f64::from(s.logic) * c_ref + s.cap_ff),
-    };
+    let (sinks, pin_cap) = sink_pins(s, c_ref);
     // A node the buffered-net model selects has its load and its worst hop.
     if let Some(m) = wire.buffered()
         && let Some((load, hop)) = crate::timing::buffered_load(m, sinks, pin_cap)
@@ -305,6 +422,43 @@ pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs)
             (pin_cap + w.cap_ff, fs_of_ps(d).unwrap_or(0).max(0))
         }
         None => (pin_cap, 0),
+    }
+}
+
+/// The loads of the nets of a module estimated from a cover: for each node, the load in fF on
+/// the net of each phase (the node, its complement), the sum of the input capacitances of the
+/// pins of the cells that read the phase and of the sinks of its demands. A phase that no cell
+/// of the cover reads has no estimate (0). Ascending by node.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Loads {
+    nodes: Vec<(u32, [f64; 2])>,
+}
+
+impl Loads {
+    /// The loads from the sinks `sinks`: (literal, capacitance in fF) in any order; the
+    /// capacitances of one literal add up. A literal of the constant node is left out.
+    #[must_use]
+    pub fn from_sinks(sinks: impl IntoIterator<Item = (Lit, f64)>) -> Loads {
+        let mut by: BTreeMap<u32, [f64; 2]> = BTreeMap::new();
+        for (l, c) in sinks {
+            if l.node().raw() == 0 {
+                continue;
+            }
+            by.entry(l.node().raw()).or_default()[usize::from(l.is_compl())] += c;
+        }
+        Loads {
+            nodes: by.into_iter().collect(),
+        }
+    }
+
+    /// The load of each phase of node `raw`, 0 for a phase without an estimate; `None` for a
+    /// node no cell reads.
+    #[must_use]
+    pub fn of(&self, raw: u32) -> Option<[f64; 2]> {
+        self.nodes
+            .binary_search_by_key(&raw, |e| e.0)
+            .ok()
+            .map(|i| self.nodes[i].1)
     }
 }
 

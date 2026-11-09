@@ -1460,8 +1460,9 @@ fn the_cuts_of_a_module_are_sized_by_the_module() {
 #[test]
 fn delay_map_is_deterministic() {
     use sc_synth::timing::NoWire;
-    use sc_synth::{CellLine, CutRank, DelayRun, ModuleTimes, Relax, map_design_timed};
+    use sc_synth::{CellLine, CutRank, DelayRun, LoadRounds, ModuleTimes, Relax, map_design_timed};
     let model = CellLine::new(libs(), match_lib(), 4.0, true);
+    let aware = model.clone().load_aware(libs(), match_lib());
     for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
         // Every module: inputs at 0 and outputs unconstrained.
         let times: Vec<(BModuleId, ModuleTimes)> = ir
@@ -1469,9 +1470,11 @@ fn delay_map_is_deterministic() {
             .into_iter()
             .map(|m| (m, ModuleTimes::default()))
             .collect();
-        for rank in [
-            CutRank::Arrival { area_slot: true },
-            CutRank::Arrival { area_slot: false },
+        for (rank, rounds) in [
+            (CutRank::Arrival { area_slot: true }, 0),
+            (CutRank::Arrival { area_slot: false }, 0),
+            (CutRank::Arrival { area_slot: true }, 1),
+            (CutRank::Arrival { area_slot: true }, 2),
         ] {
             let run = || {
                 let mut db = new_db();
@@ -1482,6 +1485,10 @@ fn delay_map_is_deterministic() {
                     times: &times,
                     rank,
                     relax: Relax::PerOutput,
+                    load: (rounds > 0).then_some(LoadRounds {
+                        model: &aware,
+                        rounds,
+                    }),
                 };
                 let out = map_design_timed(
                     &ir,
@@ -1507,10 +1514,58 @@ fn delay_map_is_deterministic() {
             let first = sc_kernel::determinism_check(run);
             for threads in [1, 8, 16] {
                 let again = sc_kernel::pool(threads).unwrap().install(run);
-                assert_eq!(again, first, "{threads} threads, {rank:?}");
+                assert_eq!(again, first, "{threads} threads, {rank:?}, {rounds} rounds");
             }
         }
     }
+}
+
+/// A load round covers again at the loads of the cover before: the arrivals of the cover differ
+/// from those of the map at the gain on a library whose loads are far from the gain.
+#[test]
+fn a_load_round_changes_the_times_of_the_delay_map() {
+    use sc_synth::timing::NoWire;
+    use sc_synth::{CellLine, CutRank, DelayRun, LoadRounds, ModuleTimes, Relax, map_design_timed};
+    let model = CellLine::new(libs(), match_lib(), 4.0, true);
+    let aware = model.clone().load_aware(libs(), match_lib());
+    let mut differs = 0;
+    for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
+        let times: Vec<(BModuleId, ModuleTimes)> = ir
+            .modules()
+            .into_iter()
+            .map(|m| (m, ModuleTimes::default()))
+            .collect();
+        let timing = |rounds: u8| {
+            let mut db = new_db();
+            let mut t = db.begin();
+            let delay = DelayRun {
+                model: &model,
+                wire: &NoWire,
+                times: &times,
+                rank: CutRank::Arrival { area_slot: true },
+                relax: Relax::PerOutput,
+                load: (rounds > 0).then_some(LoadRounds {
+                    model: &aware,
+                    rounds,
+                }),
+            };
+            let out = map_design_timed(
+                &ir,
+                match_lib(),
+                libs(),
+                &MapOpts::default(),
+                &mut t,
+                Some(&delay),
+                &|_, _| {},
+            )
+            .unwrap();
+            format!("{:?}", out.timing)
+        };
+        if timing(0) != timing(1) {
+            differs += 1;
+        }
+    }
+    assert!(differs > 0, "no load round changed any time");
 }
 
 // ---- clock gates in latch form -----------------------------------------------------------------

@@ -31,10 +31,12 @@ pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
     enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
 };
-pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
+pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
 pub use gates::take_clock_gates;
 pub use import::{check_netlist, check_netlist_with, import};
-pub use netlist::{NetlistStats, demand_caps, reg_name, scalar_ports, uninstantiated, write};
+pub use netlist::{
+    NetlistStats, cover_loads, demand_caps, reg_name, scalar_ports, uninstantiated, write,
+};
 pub use scope::{
     Critical, Region, RegionCover, RegionRun, Spliced, cover_region, is_buffer, next_names, region,
     splice,
@@ -63,6 +65,19 @@ pub struct DelayRun<'a> {
     pub rank: CutRank,
     /// How outputs that miss their required time are relaxed.
     pub relax: Relax,
+    /// The load estimate (`map.load_rounds`): `None` prices every arc at the target gain.
+    pub load: Option<LoadRounds<'a>>,
+}
+
+/// The load estimate of a delay map: after the cover at the target gain, each round estimates the
+/// load of every net from the cells of the cover and covers the module again with `model`, which
+/// reads the delay of an arc at that load ([`CellLine::load_aware`]).
+#[derive(Clone, Copy)]
+pub struct LoadRounds<'a> {
+    /// The load-aware delay of a match.
+    pub model: &'a dyn MatchDelay,
+    /// The number of rounds, at least 1.
+    pub rounds: u8,
 }
 
 impl DelayRun<'_> {
@@ -301,9 +316,23 @@ fn delay_cover(
         wire: run.wire,
         times: bounds,
         sink_caps: Some(&caps),
+        loads: None,
         relax: run.relax,
     };
-    let cover = cover_timed_groups(ir, m, &cuts, lib, 2, demands, &timed, &groups)?;
+    let mut cover = cover_timed_groups(ir, m, &cuts, lib, 2, demands, &timed, &groups)?;
+    if let Some(l) = run.load {
+        // Each round reads the loads of the cover before it. The cuts and groups stay.
+        for _ in 0..l.rounds {
+            let loads =
+                netlist::cover_loads(&cover, libs, demands, Some(&caps), run.model.c_ref_ff());
+            let timed = Timed {
+                model: l.model,
+                loads: Some(&loads),
+                ..timed
+            };
+            cover = cover_timed_groups(ir, m, &cuts, lib, 2, demands, &timed, &groups)?;
+        }
+    }
     count_taken(&mut stats, &cover, lib);
     Ok((cover, stats))
 }

@@ -30,7 +30,7 @@ use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::cover::{Cover, Gate};
-use super::delay::ModuleTimes;
+use super::delay::{Loads, ModuleTimes};
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
@@ -231,6 +231,37 @@ pub fn demand_caps(
             DemandSink::Point(_) => c_ref,
         })
         .collect()
+}
+
+/// The loads of the nets of `cover` in fF: for each phase of each node, the input capacitances of
+/// the pins of the cells that read it (the master pins of `gate_pins`, at their library
+/// capacitance) plus the capacitance of the sink of each demand (`caps`, as [`demand_caps`], in
+/// the order of `demands`; a demand is read from the signal that drives it; one `c_ref` without
+/// `caps`).
+#[must_use]
+pub fn cover_loads(
+    cover: &Cover,
+    libs: &LibSet,
+    demands: &[Lit],
+    caps: Option<&[f64]>,
+    c_ref: f64,
+) -> Loads {
+    let mut sinks: Vec<(Lit, f64)> = Vec::new();
+    for g in &cover.gates {
+        let m = libs.master(g.cell);
+        let Some((ins, _)) = gate_pins(m) else {
+            continue;
+        };
+        for (pin, lit) in ins.iter().zip(&g.inputs) {
+            let c = m.pins.get(usize::from(*pin)).map_or(c_ref, |p| p.cap_ff);
+            sinks.push((*lit, c));
+        }
+    }
+    for (i, d) in demands.iter().enumerate() {
+        let c = caps.and_then(|c| c.get(i)).copied().unwrap_or(c_ref);
+        sinks.push((cover.driver(*d), c));
+    }
+    Loads::from_sinks(sinks)
 }
 
 fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape, Diagnostic> {

@@ -17,12 +17,12 @@ use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0424, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
-    CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MAP_RECORD, MapKnobs,
-    MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs,
-    TimingProvider, WireModel, check_netlist_with, map_design_timed,
+    CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds, MAP_RECORD,
+    MapKnobs, MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets,
+    SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_timed,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,8 @@ struct MapCmd;
 /// of the provider.
 struct DelayInputs {
     model: CellLine,
+    /// The load-aware model of `map.load_rounds` above 0.
+    load_model: Option<CellLine>,
     wire: Box<dyn WireModel>,
     times: Vec<(BModuleId, ModuleTimes)>,
     notes: Vec<Diagnostic>,
@@ -170,8 +172,11 @@ fn delay_inputs(
         let b = prov.bounds(m, &ctx.env.job)?;
         times.push((m, ModuleTimes::from_bounds(&b)));
     }
+    let model = CellLine::new(libs, lib, map.gain, map.fanout_term);
+    let load_model = (map.load_rounds > 0).then(|| model.clone().load_aware(libs, lib));
     Ok(DelayInputs {
-        model: CellLine::new(libs, lib, map.gain, map.fanout_term),
+        model,
+        load_model,
         wire: wire_map,
         times,
         notes: prov.notes().to_vec(),
@@ -559,6 +564,16 @@ command = "synth.map"
                 "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only",
             ));
         }
+        if map.load_rounds > 0 && (map.scope != "all" || map.objective != "delay") {
+            ctx.env.emit(Diagnostic::new(
+                SYN0424,
+                if map.objective == "delay" {
+                    "`map.load_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
+                } else {
+                    "`map.load_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
+                },
+            ));
+        }
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
@@ -579,6 +594,10 @@ command = "synth.map"
             } else {
                 Relax::PerOutput
             },
+            load: i.load_model.as_ref().map(|m| LoadRounds {
+                model: m,
+                rounds: u8::try_from(map.load_rounds).unwrap_or(u8::MAX),
+            }),
         });
         let mut t = ctx.db.begin();
         if run.is_some()

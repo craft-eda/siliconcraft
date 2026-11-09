@@ -1248,3 +1248,53 @@ fn multi_output_on_with_an_area_map_says_nothing_and_off_says_nothing() {
     call(&reg, &mut c).unwrap();
     assert_eq!(multi_notes(&mut c).len(), 0);
 }
+
+fn load_notes(c: &mut Ctx) -> Vec<Diagnostic> {
+    emitted(c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "SYN0424")
+        .collect()
+}
+
+#[test]
+fn load_rounds_with_a_delay_map_cover_again_and_say_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    knob(&mut c, "map.load_rounds", KnobValue::Int(1));
+    objective(&mut c, "delay");
+    call(&reg, &mut c).unwrap();
+    assert_eq!(load_notes(&mut c), Vec::<Diagnostic>::new());
+}
+
+#[test]
+fn load_rounds_with_an_area_map_is_syn0424() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    knob(&mut c, "map.load_rounds", KnobValue::Int(1));
+    call(&reg, &mut c).unwrap();
+    let notes = load_notes(&mut c);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "`map.load_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
+    );
+}
+
+#[test]
+fn load_rounds_with_a_scoped_map_is_syn0424() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1_000_000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    knob(&mut c, "map.load_rounds", KnobValue::Int(2));
+    objective(&mut c, "delay");
+    scoped(&mut c, &reg, "critical", "slack").unwrap();
+    let notes = load_notes(&mut c);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "`map.load_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
+    );
+}

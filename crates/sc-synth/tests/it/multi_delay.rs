@@ -147,6 +147,7 @@ fn timed_with(
         wire: &NoWire,
         times: &times,
         sink_caps: None,
+        loads: None,
         relax: Relax::PerOutput,
     };
     cover_timed_groups(ir, m, &cuts, lib, 2, &demands, &t, &groups).unwrap()
@@ -301,6 +302,7 @@ fn the_delay_map_takes_groups_only_with_the_knob_and_does_not_depend_on_the_thre
                 times: times_r,
                 rank: CutRank::Arrival { area_slot: true },
                 relax: Relax::PerOutput,
+                load: None,
             };
             let opts = MapOpts {
                 multi_output: on,

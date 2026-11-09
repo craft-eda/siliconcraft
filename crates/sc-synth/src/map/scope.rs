@@ -405,6 +405,7 @@ pub fn cover_region(
         wire: run.wire,
         times: &st,
         sink_caps: Some(&caps),
+        loads: None,
         relax: run.relax,
     };
     let cover = cover_timed(&sub, sm, &cuts, lib, 2, &demands, &timed).map_err(|mut d| {

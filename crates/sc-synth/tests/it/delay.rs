@@ -211,6 +211,7 @@ fn timed_caps(
         wire: &NoWire,
         times,
         sink_caps,
+        loads: None,
         relax: Relax::PerOutput,
     };
     cover_timed(ir, m, &cuts, &lib, 2, &demands, &t)
@@ -392,6 +393,7 @@ fn relaxed_cover(relax: Relax, mut req: Vec<(Lit, Fs)>) -> (Cover, LibSet) {
         wire: &NoWire,
         times: &times,
         sink_caps: None,
+        loads: None,
         relax,
     };
     (
@@ -727,6 +729,7 @@ fn timed_on(
         wire: &NoWire,
         times,
         sink_caps: None,
+        loads: None,
         relax: Relax::PerOutput,
     };
     cover_timed(ir, m, cuts, &lib, 2, &demands, &t).unwrap()
@@ -990,4 +993,180 @@ fn the_ranking_prices_a_cut_point_sink_as_the_cover_does() {
         .find(|k| k.leaves() == [c.node(), x.node()])
         .unwrap();
     assert_eq!(fanin.arrival(), ps(60));
+}
+
+// ---- the load estimate ------------------------------------------------------------------------
+
+fn cell_named(libs: &LibSet, n: &str) -> LibCellId {
+    (0..libs.cell_count())
+        .map(LibCellId::new)
+        .find(|c| libs.master(*c).name == n)
+        .unwrap()
+}
+
+#[test]
+fn a_load_aware_line_reads_the_load_between_zero_and_the_gain() {
+    // AND2 has the line 10 + 5 h on every pin, a pin capacitance of 2 fF and the target gain 4:
+    // 10 ps at no load, 30 ps at 8 fF, held at 30 ps above that.
+    let libs = lib_and4(2.0);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let plain = CellLine::new(&libs, &lib, 4.0, false);
+    let aware = plain.clone().load_aware(&libs, &lib);
+    let and2 = cell_named(&libs, "AND2");
+    for (load, want) in [
+        (0.0, 10),
+        (2.0, 15),
+        (4.0, 20),
+        (6.0, 25),
+        (8.0, 30),
+        (100.0, 30),
+    ] {
+        assert_eq!(aware.pin_delay(and2, 1, load), Some(ps(want)), "{load} fF");
+    }
+    // The model without the estimate ignores the load.
+    assert_eq!(plain.pin_delay(and2, 1, 2.0), Some(ps(30)));
+    // The output pin has no arc.
+    assert_eq!(aware.pin_delay(and2, 2, 2.0), None);
+}
+
+#[test]
+fn loads_add_the_sinks_of_a_phase_and_leave_the_constant_out() {
+    let n = sc_bit::NodeId::new(3);
+    let (p, q) = (Lit::new(n, false), Lit::new(n, true));
+    let l = sc_synth::Loads::from_sinks([(p, 1.5), (q, 2.0), (p, 0.5), (Lit::TRUE, 9.0)]);
+    assert_eq!(l.of(3), Some([2.0, 2.0]));
+    assert_eq!(l.of(0), None);
+    assert_eq!(l.of(4), None);
+}
+
+#[test]
+fn the_loads_of_a_cover_are_the_pin_capacitances_of_its_readers() {
+    let (ir, m, i, o) = and4_tree();
+    let libs = lib_and4(2.0);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+    let cv = cover(&ir, m, &cuts, &lib).unwrap();
+    assert_eq!(names(&libs, &cv), ["AND4"]);
+    let demands = [o];
+    let loads = sc_synth::cover_loads(&cv, &libs, &demands, Some(&[5.0]), 1.0);
+    // Each input feeds one pin of 2 fF; the output feeds its demand of 5 fF.
+    for x in i {
+        assert_eq!(loads.of(x.node().raw()), Some([2.0, 0.0]), "{x:?}");
+    }
+    assert_eq!(loads.of(o.node().raw()), Some([5.0, 0.0]));
+    // A demand without a capacitance is one `C_ref`.
+    let loads = sc_synth::cover_loads(&cv, &libs, &demands, None, 1.5);
+    assert_eq!(loads.of(o.node().raw()), Some([1.5, 0.0]));
+}
+
+/// The delay cover of `and4_tree` with the load-aware model, the loads `loads`, no fanout term.
+fn timed_at(loads: Option<&sc_synth::Loads>) -> Cover {
+    timed_with_wire(loads, &NoWire, false)
+}
+
+/// [`timed_at`] with the wire model `wire`, and with the output read complemented when
+/// `invert` (the demand is the complement of the tree).
+fn timed_with_wire(
+    loads: Option<&sc_synth::Loads>,
+    wire: &dyn sc_synth::timing::WireModel,
+    invert: bool,
+) -> Cover {
+    let (ir, m) = if invert {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let i = [0, 1, 2, 3].map(|k| ir.add_input(m, "i", k).unwrap());
+        let ab = ir.and(m, i[0], i[1], None).unwrap();
+        let cd = ir.and(m, i[2], i[3], None).unwrap();
+        let o = ir.and(m, ab, cd, None).unwrap();
+        ir.add_output(m, "n", 0, o.not()).unwrap();
+        (ir, m)
+    } else {
+        let (ir, m, _, _) = and4_tree();
+        (ir, m)
+    };
+    let libs = lib_and4(2.0);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(&libs, &lib, 4.0, false).load_aware(&libs, &lib);
+    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+    let demands: Vec<Lit> = sc_check::comb_cut(&ir, m)
+        .outputs
+        .iter()
+        .map(|o| o.1)
+        .collect();
+    let t = Timed {
+        model: &model,
+        wire,
+        times: &ModuleTimes::default(),
+        sink_caps: None,
+        loads,
+        relax: Relax::PerOutput,
+    };
+    cover_timed(&ir, m, &cuts, &lib, 2, &demands, &t).unwrap()
+}
+
+#[test]
+fn the_delay_cover_prices_an_arc_at_the_load_it_is_given() {
+    let (_, _, _, o) = and4_tree();
+    // The structural load is one `C_ref` (2 fF) per sink: an AND2 is 10 + 5 * 1 = 15 ps, two
+    // levels 30 ps.
+    let t = timed_at(None);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(30));
+    // The output net carries 16 fF: the last AND2 is at the gain 4, 30 ps, after 15 ps.
+    let loads = sc_synth::Loads::from_sinks([(o, 16.0)]);
+    let t = timed_at(Some(&loads));
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(45));
+    // The other phase of the output has no estimate and keeps the structural load.
+    let loads = sc_synth::Loads::from_sinks([(o.not(), 16.0)]);
+    let t = timed_at(Some(&loads));
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(30));
+}
+
+/// A wire model that adds 6 fF to every net.
+struct Wire6;
+
+impl sc_synth::timing::WireModel for Wire6 {
+    fn name(&self) -> &'static str {
+        "wire6"
+    }
+
+    fn net(&self, _: &sc_synth::timing::NetShape) -> Option<sc_synth::timing::NetWire> {
+        Some(sc_synth::timing::NetWire {
+            cap_ff: 6.0,
+            res_kohm: 0.0,
+        })
+    }
+}
+
+#[test]
+fn an_estimate_keeps_the_wire_capacitance_of_the_structural_shape() {
+    let (_, _, _, o) = and4_tree();
+    // Structural: 2 fF of pins and 6 fF of wire are 8 fF, the gain 4, 30 ps for each AND2.
+    let t = timed_with_wire(None, &Wire6, false);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(60));
+    // The output net is estimated at 4 fF of pins: with the wire 10 fF, still the gain 4
+    // (30 ps); without the wire it would be 20 ps.
+    let loads = sc_synth::Loads::from_sinks([(o, 4.0)]);
+    let t = timed_with_wire(Some(&loads), &Wire6, false);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(60));
+    // Without a wire the same estimate is 20 ps for the last level.
+    let t = timed_with_wire(Some(&loads), &NoWire, false);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(35));
+}
+
+#[test]
+fn an_estimate_of_each_phase_prices_the_cell_that_drives_that_phase() {
+    let (_, _, _, o) = and4_tree();
+    // The demand is the complement of the tree: two AND2 levels and the inverter. Structural
+    // loads: 15 + 15 ps, the inverter (5 + 5 h) at 2 fF 10 ps, 40 ps in all.
+    let t = timed_with_wire(None, &NoWire, true);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(40));
+    // The complement is estimated at 4 fF (h = 2): the inverter is 15 ps.
+    let loads = sc_synth::Loads::from_sinks([(o.not(), 4.0)]);
+    let t = timed_with_wire(Some(&loads), &NoWire, true);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(45));
+    // The true phase is estimated at 8 fF (the gain 4): the last AND2 is 30 ps, the inverter
+    // keeps the structural load.
+    let loads = sc_synth::Loads::from_sinks([(o, 8.0)]);
+    let t = timed_with_wire(Some(&loads), &NoWire, true);
+    assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(55));
 }

@@ -145,6 +145,8 @@ pub const SYN0421: Code = Code::note("SYN0421");
 pub const SYN0422: Code = Code::note("SYN0422");
 /// `map.multi_output` is on and the map ignores it: it works on the map of the whole design only.
 pub const SYN0423: Code = Code::note("SYN0423");
+/// `map.load_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
+pub const SYN0424: Code = Code::note("SYN0424");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -617,6 +619,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0423,
         summary: "map.multi_output is on and ignored by this map",
         explanation: "The knob `map.multi_output` makes the map keep the small cuts that the ranking drops and look for the nodes that a cell with several outputs computes together. It acts on the map of the whole design, for either objective. With `map.scope` other than `all` the map runs as if the knob were off and reports no pairs. The message names the knob that causes it. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0424,
+        summary: "map.load_rounds is above 0 and ignored by this map",
+        explanation: "The knob `map.load_rounds` makes the delay map cover each module again with the delay of each arc read at the load of its net, estimated from the cells of the cover before. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

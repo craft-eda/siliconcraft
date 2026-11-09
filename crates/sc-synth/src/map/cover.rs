@@ -43,7 +43,9 @@ use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
-use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of, sub};
+use super::delay::{
+    FS_INF, Fs, Loads, MatchDelay, ModuleTimes, add, node_load, sink_pins, sinks_of, sub,
+};
 use super::multi::Group;
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
@@ -167,6 +169,11 @@ pub struct Timed<'a> {
     /// The capacitance in fF of the sink of each demand, by position (`netlist::demand_caps`);
     /// `None` prices every demand at [`MatchDelay::c_ref_ff`].
     pub sink_caps: Option<&'a [f64]>,
+    /// The loads of the nets estimated from an earlier cover of the module (`map.load_rounds`):
+    /// a phase with an estimate takes it in place of the structural load of its node, with the
+    /// wire capacitance of the structural shape added. `None`: every phase has the structural
+    /// load.
+    pub loads: Option<&'a Loads>,
     /// How the outputs that pass D cannot meet are relaxed.
     pub relax: Relax,
 }
@@ -320,8 +327,9 @@ pub fn cover_groups_counted(
 /// the node load ([`MatchDelay::fanout_delay`]) and the wire delay. The load of a node is
 /// [`MatchDelay::c_ref_ff`] per fanin of a logic node plus the capacitance of the sink of each
 /// of its demands ([`Timed::sink_caps`]), one `C_ref` without sinks, plus the wire
-/// capacitance of the wire model for that shape. A cell with a pin the model gives no delay
-/// for is no candidate.
+/// capacitance of the wire model for that shape. With [`Timed::loads`] a phase takes the load
+/// estimated from an earlier cover in place of the pin part of that load. A cell with a pin the
+/// model gives no delay for is no candidate.
 ///
 /// # Errors
 /// As [`cover`]; `SYN0411` when a demand misses its required time after a pass.
@@ -1675,8 +1683,9 @@ struct Clock<'a> {
     /// The master pin of each input slot of each entry of `State::cells`.
     pins: Vec<[u16; 6]>,
     inv_pin: u16,
-    /// The structural load of each node in fF, and the delay its wire adds.
-    load: Vec<f64>,
+    /// The load of each phase of each node in fF (the structural load of the node, or the
+    /// estimate of an earlier cover), and the delay the wire of the node adds.
+    load: Vec<[f64; 2]>,
     wire_d: Vec<Fs>,
     /// The arrival at each source node.
     src: Vec<Fs>,
@@ -1735,9 +1744,21 @@ impl<'a> Clock<'a> {
         });
         let mut load = Vec::with_capacity(n);
         let mut wire_d = Vec::with_capacity(n);
-        for s in sinks {
+        for (x, s) in sinks.into_iter().enumerate() {
             let (l, d) = node_load(s, c_ref, timed.wire);
-            load.push(l);
+            // A node the buffered-net model selects keeps its structural load: that load is
+            // the driver of a buffered net, not its pins plus a wire.
+            let est = timed
+                .loads
+                .filter(|_| timed.wire.buffered().is_none())
+                .and_then(|e| e.of(st.node(x).raw()));
+            // The wire capacitance of the structural shape: the structural load less the
+            // capacitance of its pins.
+            let wire_cap = l - sink_pins(s, c_ref).1;
+            load.push(match est {
+                Some(e) => e.map(|c| if c > 0.0 { c + wire_cap } else { l }),
+                None => [l, l],
+            });
             wire_d.push(d);
         }
         let src = (0..n)
@@ -1795,8 +1816,11 @@ type Best = (f64, Fs, Imp);
 
 impl Clock<'_> {
     /// The delay of the fanout and the wire of node `n` driven by `cell`.
-    fn fo(&self, n: usize, cell: LibCellId) -> Fs {
-        add(self.model.fanout_delay(self.load[n], cell), self.wire_d[n])
+    fn fo(&self, n: usize, p: usize, cell: LibCellId) -> Fs {
+        add(
+            self.model.fanout_delay(self.load[n][p], cell),
+            self.wire_d[n],
+        )
     }
 }
 
@@ -1805,10 +1829,10 @@ impl Clock<'_> {
     reason = "n is a node, p a phase, t the clock, r a required and a an arrival time throughout"
 )]
 impl State<'_> {
-    /// The delay through the inverter of node `n`, fanout included.
-    fn inv_delay(&self, t: &Clock<'_>, n: usize) -> Option<Fs> {
-        let d = t.model.pin_delay(self.inv_cell, t.inv_pin, t.load[n])?;
-        Some(add(d, t.fo(n, self.inv_cell)))
+    /// The delay through the inverter that drives phase `p` of node `n`, fanout included.
+    fn inv_delay(&self, t: &Clock<'_>, n: usize, p: usize) -> Option<Fs> {
+        let d = t.model.pin_delay(self.inv_cell, t.inv_pin, t.load[n][p])?;
+        Some(add(d, t.fo(n, p, self.inv_cell)))
     }
 
     /// The arrival of phase `p` of node `n` implemented by `imp`, from the arrivals of what it
@@ -1835,20 +1859,20 @@ impl State<'_> {
                     if !gt.dep[ri][slot] {
                         continue;
                     }
-                    let d = t
-                        .model
-                        .arc_delay(info.cell, gt.ins[slot], gt.outs[ri], t.load[n])?;
+                    let d =
+                        t.model
+                            .arc_delay(info.cell, gt.ins[slot], gt.outs[ri], t.load[n][p])?;
                     a = a.max(add(t.arr[x][q], d));
                     any = true;
                 }
-                any.then(|| add(a, t.fo(n, info.cell)))
+                any.then(|| add(a, t.fo(n, p, info.cell)))
             }
             Imp::Source => (p == 0).then(|| t.src[n]),
             Imp::Inv => {
                 if !self.ok[n][1 - p] {
                     return None;
                 }
-                Some(add(t.arr[n][1 - p], self.inv_delay(t, n)?))
+                Some(add(t.arr[n][1 - p], self.inv_delay(t, n, p)?))
             }
             Imp::Cand(i) => {
                 let pk = self.cands[self.cand_at[n] + i as usize];
@@ -1871,10 +1895,10 @@ impl State<'_> {
                                 return None;
                             }
                             let pin = t.pins[pk.cell as usize][slot];
-                            let d = t.model.pin_delay(cell, pin, t.load[n])?;
+                            let d = t.model.pin_delay(cell, pin, t.load[n][p])?;
                             a = a.max(add(t.arr[x][q], d));
                         }
-                        Some(add(a, t.fo(n, cell)))
+                        Some(add(a, t.fo(n, p, cell)))
                     }
                 }
             }
@@ -1886,7 +1910,7 @@ impl State<'_> {
     fn req_eff(&self, t: &Clock<'_>, n: usize, p: usize) -> Fs {
         let mut r = t.req[n][p];
         if self.imp[n][1 - p] == Imp::Inv && self.refs[n][1 - p] > 0 {
-            let d = self.inv_delay(t, n).unwrap_or(0);
+            let d = self.inv_delay(t, n, 1 - p).unwrap_or(0);
             r = r.min(sub(t.req[n][1 - p], d));
         }
         r
@@ -1896,11 +1920,11 @@ impl State<'_> {
     /// other phase plus an inverter; sets `af`, `ok`, `imp` and the arrival. By arrival then
     /// area flow when `by_arrival`, else by area flow among those that meet the required time.
     fn settle_timed(&mut self, t: &mut Clock<'_>, n: usize, direct: [Best; 2], by_arrival: bool) {
-        let inv = self.inv_delay(t, n);
+        let inv = [self.inv_delay(t, n, 0), self.inv_delay(t, n, 1)];
         let mut pick: [Best; 2] = [(INF, FS_INF, Imp::None); 2];
         for p in 0..2 {
             let o = direct[1 - p];
-            let alt = match inv {
+            let alt = match inv[p] {
                 Some(d) if o.0.is_finite() && n != 0 => {
                     let a = add(o.1, d);
                     (by_arrival || a <= t.req[n][p]).then_some((o.0 + self.inv_area, a, Imp::Inv))
@@ -2101,7 +2125,7 @@ impl State<'_> {
                         let Some(ri) = info.roots.iter().position(|r| r.node as usize == n) else {
                             continue;
                         };
-                        let r = sub(r, t.fo(n, info.cell));
+                        let r = sub(r, t.fo(n, p, info.cell));
                         for (slot, l) in info.ins[..usize::from(info.len)].iter().enumerate() {
                             if !t.gt[g as usize].dep[ri][slot] {
                                 continue;
@@ -2112,13 +2136,13 @@ impl State<'_> {
                                 (t.gt[g as usize].ins[slot], t.gt[g as usize].outs[ri]);
                             let d = t
                                 .model
-                                .arc_delay(info.cell, pin, out, t.load[n])
+                                .arc_delay(info.cell, pin, out, t.load[n][p])
                                 .unwrap_or(0);
                             t.req[x][q] = t.req[x][q].min(sub(r, d));
                         }
                     }
                     Imp::Inv => {
-                        let d = self.inv_delay(t, n).unwrap_or(0);
+                        let d = self.inv_delay(t, n, p).unwrap_or(0);
                         t.req[n][1 - p] = t.req[n][1 - p].min(sub(r, d));
                     }
                     Imp::Cand(i) => {
@@ -2131,12 +2155,12 @@ impl State<'_> {
                                 t.req[x][q] = t.req[x][q].min(r);
                             }
                             Kind::Gate { cell, .. } => {
-                                let r = sub(r, t.fo(n, cell));
+                                let r = sub(r, t.fo(n, p, cell));
                                 for (slot, l) in c.inputs().iter().enumerate() {
                                     let x = self.loc(l.node().raw());
                                     let q = usize::from(l.is_compl());
                                     let pin = t.pins[pk.cell as usize][slot];
-                                    let d = t.model.pin_delay(cell, pin, t.load[n]).unwrap_or(0);
+                                    let d = t.model.pin_delay(cell, pin, t.load[n][p]).unwrap_or(0);
                                     t.req[x][q] = t.req[x][q].min(sub(r, d));
                                 }
                             }
