@@ -31,16 +31,20 @@
 //!    the prices of the first pass, the short and spacing prices growing by their own factors
 //!    every iteration, and on every step and via site the largest price of the violations over
 //!    it (by rule group, each with its start and growth) plus their history.
-//! 4. A window works through a queue of its nets one at a time, as the clips of
+//! 4. A window works through a queue of its nets one at a time, after the clips of
 //!    `TritonRoute-WXL` (Kahng, Wang, Xu, IEEE TCAD 2022, Alg. 11 and 12): a net is ripped up and
 //!    routed again among the current metal of the others, and only the region around its old and
 //!    new metal is checked, by an engine of the shapes around the window that stays for the
-//!    window. The new metal stays when that region has no more violations than before. The other
-//!    owners of the violations at the new metal go to the end of the queue, and the net itself
-//!    when it owns one; those violations are more markers for the later searches. A net is routed
-//!    again at most `inner` times (`TritonRoute`: 4). The window keeps its result when it owns
-//!    fewer violations than before, else its old metal. A net whose search fails keeps its old
-//!    metal.
+//!    window. The new metal stays when that region has no more violations than before; the
+//!    violations of the new metal are markers for the later searches whether it stays or not.
+//!    The other owners of the violations at the new metal go to the end of the queue, and the
+//!    net itself when it owns one. A net is routed again at most `inner` times (`TritonRoute`
+//!    TCAD 2021, p. 9: `maxIter` 4). The window keeps its result when it owns fewer violations
+//!    than before, else its old metal. A net whose search fails keeps its old metal. Both checks
+//!    count only the violations owned inside the window. Departures from the algorithms: the
+//!    metal of a rejected reroute is dropped (WXL keeps every reroute), a reroute that is no worse
+//!    stays, the window ends with a full check, a net is ripped in one window per colour, and the
+//!    markers do not decay.
 //! 5. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations. Every violation adds `history_step` to the history of its place.
 //!
@@ -51,12 +55,14 @@
 //!
 //! **Parallel.** Plans and routes per window of a colour, the check per region, the polygons of
 //! an edit per run. The serial parts are the windows and their colours (in the windows), the
-//! index items of the edits (in the shapes the iteration changes) and the copy of the best state
-//! (in the routes, when an iteration improves).
+//! index items of the edits (in the shapes the iteration changes), the queue of a window (inherently
+//! ordered: each net is routed among the results of the nets before it) and the copy of the best
+//! state (in the routes, when an iteration improves).
 //! The result does not depend on the thread count: a window reads the engine as its colour began
 //! and the edits run in window order. Peak memory beyond the routes and the engine: the history,
 //! one copy of the routes for the best state, and threads times the largest window graph and
-//! window engine.
+//! window engine. The window engine keeps the dead shapes of its edits: up to `inner` times 2
+//! times the metal of the plans of the window.
 
 #![allow(
     clippy::many_single_char_names,
@@ -1068,7 +1074,9 @@ fn mark_more(kit: &Kit<'_>, g: &WindowGraph, extra: &mut Extra, ms: &[Marker]) {
 /// Serial inside the window: the queue is ordered by its own results. The windows of a colour run
 /// in parallel and read the same engine, so the result is the same at any thread count. Memory,
 /// once per running window: the window graph, two copies of its marks, the search memory, the
-/// engine of the shapes around the window and the metal of its plans.
+/// engine of the shapes around the window and the metal of its plans, and the dead shapes of its
+/// edits (each try adds the new metal and, when it is rejected, the old metal again: up to
+/// `inner` times 2 times the metal of the plans).
 ///
 /// Returns per plan the new metal (`None` keeps the old one), the searches, whether the window
 /// kept the old metal of all plans and the plans whose search found no path.
