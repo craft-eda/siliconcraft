@@ -995,11 +995,12 @@ fn route_plans(
         let mut v: Vec<Term> = Vec::new();
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            let node = graph.terminal(kit, usize::from(l), at, o.via_cost * 16, o.wrong_way * 16);
-            let pad = pin.is_some_and(|k| net.terminals[k as usize].via.is_some());
+            let at_node =
+                graph.terminal(kit, usize::from(l), at, o.via_cost * 16, o.wrong_way * 16);
+            let on_pad = pin.is_some_and(|k| net.terminals[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
                 v[i].pad = false;
-                if let Some(n) = node {
+                if let Some(n) = at_node {
                     v[i].nodes.push(n);
                 } else {
                     v[i].nodes.clear();
@@ -1008,8 +1009,8 @@ fn route_plans(
             } else {
                 of.push(p.groups[k]);
                 v.push(Term {
-                    nodes: node.into_iter().collect(),
-                    pad,
+                    nodes: at_node.into_iter().collect(),
+                    pad: on_pad,
                     free: None,
                     price: vec![0],
                 });
