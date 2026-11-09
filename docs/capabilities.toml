@@ -866,7 +866,7 @@ need = "Independent verdict on global routing"
 reference = "eval2008.pl, NTHU-Route 2.0"
 status = "in-progress"
 issues = [719, 722]
-note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts demand per tile and layer, the contest per edge, so the gate is not yet met"
+note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts demand per tile and layer, the contest per edge, and the gate is missed on the designs run"
 
 [[capability]]
 area = "Timing"
