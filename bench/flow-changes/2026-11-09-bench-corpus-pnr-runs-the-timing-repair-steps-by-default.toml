@@ -1,4 +1,4 @@
-subject = "feat(bench): corpus pnr runs the timing repair steps"
+subject = "feat(bench): corpus pnr runs the timing repair steps by default"
 date = "2026-11-09"
 text = "The corpus flow runs opt.repair_timing after the first repair, after the repair of the legal placement and after the clock tree. The resized cells are placed in a window and the cells around them may move, so cells, area, wirelength, the clock tree, routing and every timing number step."
 stages = ["placement", "cts", "routing"]
