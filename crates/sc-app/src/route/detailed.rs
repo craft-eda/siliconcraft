@@ -572,6 +572,7 @@ params = { }
             repair_window: clamp(knobs.repair_window),
             repair_margin: clamp(knobs.repair_margin),
             inner: clamp(knobs.inner),
+            first_inner: clamp(knobs.first_inner),
             stuck: clamp(knobs.stuck),
             marker: [
                 clamp(knobs.marker_short),
@@ -660,6 +661,8 @@ params = { }
                 ("route.detailed.colours", s.colours),
                 ("route.detailed.pieces", s.pieces),
                 ("route.detailed.searches", s.searches),
+                ("route.detailed.queue_searches", s.queue_searches),
+                ("route.detailed.queue_changed", s.queue_changed),
                 ("route.detailed.pops", s.pops),
                 ("route.detailed.crossings", s.crossings),
                 ("route.detailed.max_nodes", s.max_nodes),

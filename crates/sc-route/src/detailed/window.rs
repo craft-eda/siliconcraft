@@ -92,6 +92,10 @@ pub(super) struct WindowOut {
     pub searches: u64,
     /// Wire ends extended for the minimum area.
     pub extended: u64,
+    /// Searches of the check and reroute loop (also in `searches`).
+    pub queue_searches: u64,
+    /// Pieces the loop gave new metal.
+    pub queue_changed: u64,
 }
 
 /// The box of an aim in cost positions, and its layer: x, x, y, y, layer.
@@ -791,6 +795,7 @@ pub(super) fn route_window(
             }
         }
     }
+    let queue_on = options.first_inner > 0;
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
         // The split ended above the bound of a window: every net of it is reported as open.
@@ -804,11 +809,15 @@ pub(super) fn route_window(
     drop(uses);
     // The nodes of the terminals.
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(pieces.len());
+    // The terminals with a fixed point, for the queue of the window.
+    let mut fixed_terms: Vec<Vec<(u8, Point, Option<u32>, Term)>> = Vec::new();
     for p in pieces {
         let net = &input.nets[p.net as usize];
         let mut v: Vec<Term> = Vec::with_capacity(p.pins.len() + p.crosses.len());
-        for &t in &p.pins {
-            let t = &net.terminals[t as usize];
+        let mut fx: Vec<(u8, Point, Option<u32>, Term)> = Vec::new();
+        for &ti in &p.pins {
+            let term_index = ti;
+            let t = &net.terminals[ti as usize];
             if let Some(node) = graph.terminal(
                 kit,
                 usize::from(t.layer),
@@ -816,12 +825,16 @@ pub(super) fn route_window(
                 options.via_cost * 16,
                 options.wrong_way * 16,
             ) {
-                v.push(Term {
+                let term = Term {
                     nodes: vec![node],
                     pad: t.via.is_some(),
                     free: None,
                     price: vec![0],
-                });
+                };
+                if queue_on {
+                    fx.push((t.layer, t.at, Some(term_index), term.clone()));
+                }
+                v.push(term);
             }
         }
         for &c in &p.crosses {
@@ -833,12 +846,16 @@ pub(super) fn route_window(
                     options.via_cost * 16,
                     options.wrong_way * 16,
                 ) {
-                    v.push(Term {
+                    let term = Term {
                         nodes: vec![node],
                         pad: false,
                         free: None,
                         price: vec![0],
-                    });
+                    };
+                    if queue_on {
+                        fx.push((l, at, None, term.clone()));
+                    }
+                    v.push(term);
                 }
                 continue;
             }
@@ -872,6 +889,7 @@ pub(super) fn route_window(
             });
         }
         terms.push(v);
+        fixed_terms.push(fx);
     }
     graph.finish_links();
     // Marks of what is already there: fixed shapes and access vias, then the earlier windows and
@@ -930,6 +948,7 @@ pub(super) fn route_window(
     let states = out.states as usize;
     let mut search = Search::new(nodes, states, nl, size, options.margin as u16);
     let pops0 = search.work.pops;
+    let base = queue_on.then(|| graph.marks.clone());
     let mut router = Router {
         kit,
         input,
@@ -989,6 +1008,21 @@ pub(super) fn route_window(
     }
     out.cross.sort_unstable_by_key(|x| x.0);
     out.cross.dedup_by_key(|x| x.0);
+    if let Some(base) = base {
+        let failed: Vec<bool> = routes.iter().map(|r| r.failed).collect();
+        super::repair::first_pass_queue(
+            options,
+            w,
+            pieces,
+            &fixed_terms,
+            &failed,
+            cx,
+            &mut router,
+            &mut search,
+            base,
+            &mut out,
+        );
+    }
     out.pops = search.work.pops - pops0;
     out
 }

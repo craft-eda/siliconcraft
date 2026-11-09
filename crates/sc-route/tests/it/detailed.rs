@@ -103,6 +103,7 @@ fn options() -> DetailedOptions {
         repair_window: 7,
         repair_margin: 2,
         inner: 3,
+        first_inner: 0,
         stuck: 3,
         marker: [32, 16, 16, 8],
         growth: [1.25; 4],
@@ -854,4 +855,59 @@ fn a_price_on_the_gap_sends_the_vias_of_one_net_apart() {
     assert_eq!(rules_of(&t, &i, &r), []);
     // The way round costs vias and wire: the route is longer than the direct one of 1400.
     assert!(length(&r.routes[0]) > 1400, "{:?}", r.routes[0]);
+}
+
+/// The first pass of `scatter()` in small windows, with `first_inner` reroutes per net.
+fn first_pass(first_inner: u32) -> (DetailedResult, usize) {
+    let (i, t) = scatter();
+    let e = engine(t.clone(), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        first_inner,
+        ..cheap(0)
+    };
+    let r = pass(&i, &e, &o);
+    let n = rules_of(&t, &i, &r).len();
+    (r, n)
+}
+
+#[test]
+fn the_check_and_reroute_in_the_first_pass_leaves_fewer_violations_and_no_open() {
+    let (off, n_off) = first_pass(0);
+    let (one, n_one) = first_pass(1);
+    let (two, n_two) = first_pass(2);
+    assert!(n_off > 20, "the scatter has violations to clear: {n_off}");
+    assert!(n_one < n_off, "one reroute: {n_one} of {n_off}");
+    assert!(n_two <= n_one, "two reroutes {n_two}, one {n_one}");
+    for r in [&off, &one, &two] {
+        assert_eq!(r.opens, Vec::<u32>::new());
+    }
+    // The queue searches: more with more tries, none with the loop off.
+    assert!(one.stats.searches > off.stats.searches);
+    assert!(two.stats.searches >= one.stats.searches);
+    // The same windows and colours.
+    assert_eq!(off.stats.windows, one.stats.windows);
+}
+
+#[test]
+fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
+    let (i, t) = scatter();
+    let e = engine(t, Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        first_inner: 2,
+        ..cheap(0)
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            (x.routes, x.opens)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
 }

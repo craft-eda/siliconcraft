@@ -138,6 +138,9 @@ pub struct DetailedOptions {
     pub repair_margin: u32,
     /// The most times a net of a repair window is routed again.
     pub inner: u32,
+    /// The most times a net of a first-pass window is routed again after the check of the
+    /// window; 0 leaves the first pass without one.
+    pub first_inner: u32,
     /// The iterations a violation stays before its window rises a level.
     pub stuck: u32,
     /// The start price of a violation per rule group (see [`repair::GROUPS`]), in pitches.
@@ -203,6 +206,10 @@ pub struct DetailedStats {
     pub failed_pieces: u64,
     /// Wire ends extended for the minimum area.
     pub extended: u64,
+    /// Searches of the check and reroute loop of the first pass (also in `searches`).
+    pub queue_searches: u64,
+    /// Pieces whose metal the loop replaced.
+    pub queue_changed: u64,
 }
 
 /// What a pass gives.
@@ -586,6 +593,8 @@ pub fn route(
         stats.max_states = stats.max_states.max(r.states);
         stats.failed_pieces += r.failed.len() as u64;
         stats.extended += r.extended;
+        stats.queue_searches += r.queue_searches;
+        stats.queue_changed += r.queue_changed;
         let (mut wf, mut vf) = (0usize, 0usize);
         for (k, &net) in r.nets.iter().enumerate() {
             let (we, ve) = r.ends[k];
