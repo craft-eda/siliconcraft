@@ -72,8 +72,8 @@ pub enum Suite {
     /// wirelength within +5 % geometric mean and +10 % each. Needs `SC_ISPD2008` and
     /// `SC_ISPD2008_EVAL` (run inside `nix develop .#bench`). Not part of CI.
     Ispd2008 {
-        /// Only this benchmark; repeatable (all 16 when none is named).
-        #[arg(long = "only", value_name = "BENCHMARK")]
+        /// Only this benchmark; repeatable or comma separated (all 16 when none is named).
+        #[arg(long = "only", value_name = "BENCHMARK", value_delimiter = ',')]
         only: Vec<String>,
         /// The most rip-up and reroute iterations (the `route.global.iterations` default when
         /// not given).
