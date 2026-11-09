@@ -1000,9 +1000,6 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
             sc_equiv_rtl::map::map_proposing(&ast, job.top, cells, &cx.rules, &opts).and_then(
                 |(m, notes, facts)| {
                     verify(&m)?;
-                    // The two-state obligations of the mapping stay in the model: the miter
-                    // lowers them to bads (`Model::x_obligations`) and the run decides them
-                    // (`report_obligations`).
                     // The notes and warnings of the mapping (ignored constructs, `EQV0193`).
                     st.diags.extend(notes);
                     st.facts = facts;

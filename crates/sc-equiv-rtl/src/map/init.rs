@@ -5,7 +5,7 @@
 //!
 //! - The initialiser of a variable that becomes a register is ignored. A four-state register
 //!   starts at a free value (rule "free start"), a two-state register at 0 (Table 6-7, p. 107); a
-//!   two-state value never carries gold x. The register rules ([`crate::map::proc_ff`]) set `Reg::init` that way.
+//!   two-state register starts at 0 with x rail 0. The register rules ([`crate::map::proc_ff`]) set `Reg::init` that way.
 //! - A variable that nothing drives reads its initialiser (6.8); a bit of it that no driver
 //!   covers reads the same bit of the initialiser. Without an initialiser a four-state variable
 //!   reads x and a two-state variable 0 (Table 6-7). The join of the drivers in

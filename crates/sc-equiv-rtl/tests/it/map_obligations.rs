@@ -88,7 +88,6 @@ fn miter_with(
     build(gold, &imp, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"))
 }
 
-/// The bads of `aig` in step 0 with every input 0.
 /// Designs that carried an x obligation before the don't care rule: the mapping now makes none
 /// and no `TwoState` node (a conversion is the identity on both rails).
 const FORMER_OBLIGATIONS: &[&str] = &[

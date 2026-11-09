@@ -42,7 +42,7 @@
 //! them like any variable. While `stop` is not the constant 0, the rest of a statement list, the
 //! body of a later iteration and the steps run as `if (!stop) ...` (`Lower::loop_guard`):
 //! every variable they change joins with its value before by the `if` rule (a two-state one
-//! through `TwoState` when the guard may be x), and the flags join by `or`. At the end of the
+//! keeps the x when the guard may be x), and the flags join by `or`. At the end of the
 //! body `stop = brk`: a continue goes on at the loop control (12.8). The loop ends at the bound,
 //! or when every path broke (a break with no condition that is not a constant between it and
 //! the body while no path stopped without a break, a continue or a `unique` or `priority`

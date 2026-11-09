@@ -110,7 +110,7 @@ fn if_case_and_conditional_on_a_two_state_variable_that_holds_an_x_merge() {
 #[test]
 fn mutation_carry_reads_type_is_caught() {
     let e = sel_case(&Rules::mutated(Mutation::CarryReadsType)).unwrap_err();
-    assert!(e.contains("y_fn") || e.contains("conv_sel_x"), "{e}");
+    assert!(e.contains("EQV0182") || e.starts_with("y_fn is "), "{e}");
 }
 
 /// `lw` copies a two-state variable written on a unique no-match path, so it may be x and the

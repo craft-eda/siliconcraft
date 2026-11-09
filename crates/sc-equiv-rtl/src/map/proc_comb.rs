@@ -1898,7 +1898,7 @@ impl Lower<'_, '_> {
         });
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
-        let placements = d.placements.clone();
+        let placements = &d.placements;
         let total = as_u32(st.written.len());
         let mut cur = st.cur;
         if disjoint {
@@ -1926,7 +1926,7 @@ impl Lower<'_, '_> {
             }
             cur = self.concat(&parts)?;
         } else {
-            for p in &placements {
+            for p in placements {
                 let old = self.slice(cur, p.dest, p.width)?;
                 let new = self.slice(value, p.src, p.width)?;
                 let m = self.ctx.emit(
@@ -1940,7 +1940,7 @@ impl Lower<'_, '_> {
             }
         }
         st.cur = cur;
-        for p in &placements {
+        for p in placements {
             for b in p.dest as usize..(p.dest + p.width) as usize {
                 st.written[b] = true;
                 st.def[b] = st.def[b] && conds_defined && value_defined;
