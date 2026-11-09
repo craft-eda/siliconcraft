@@ -90,15 +90,16 @@ fn the_estimate_routes_every_net_and_reports_its_layers() {
     assert!(names.contains(&"route.estimate.top_0_5"), "{names:?}");
     // The map: one line per grid cell, the demand of the layers summing to the demand column.
     let text = std::fs::read_to_string(&map).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     let cells = out["columns"].as_u64().unwrap() * out["rows"].as_u64().unwrap();
-    assert_eq!(lines.len() as u64, cells + 2);
+    assert_eq!(lines.len() as u64, cells + 1);
+    assert!(text.contains("\n# directions\th\tv\th\n"), "{text}");
     assert_eq!(
-        lines[1],
+        lines[0],
         "column\trow\tx\ty\tdemand\tcapacity\tmet1\tmet2\tmet3\tmet1.demand\tmet2.demand\tmet3.demand"
     );
     let mut total = 0_i64;
-    for l in &lines[2..] {
+    for l in &lines[1..] {
         let w: Vec<i64> = l.split('\t').map(|v| v.parse().unwrap()).collect();
         assert_eq!(w[4], w[9] + w[10] + w[11], "{l}");
         total += w[4];
@@ -306,6 +307,59 @@ fn the_reserve_takes_free_tracks_from_the_chosen_layers_and_notes_it() {
     let e = bad.unwrap_err();
     assert_eq!(e.code().as_str(), "RTE0035");
     assert!(e.message.contains("met9"), "{}", e.message);
+}
+
+#[test]
+fn the_reserve_derates_the_gcells_once_and_the_edges_come_after() {
+    // A uniform reserve of 0.5 on every layer: each free track count is halved once, then the
+    // edge takes the smaller of its two GCells. Applied twice the capacity would be a quarter.
+    let p = |map: &std::path::Path| {
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5",
+               "map_out": map.display().to_string()})
+    };
+    let run_with = |max: f64| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = placed(dir.path());
+        let k = &mut ctx.env.knobs;
+        k.insert("route.estimate.reserve_max".into(), KnobValue::Float(max));
+        k.insert("route.estimate.reserve_min".into(), KnobValue::Float(max));
+        let map = dir.path().join("map.tsv");
+        let out = estimate(&mut ctx, p(&map)).unwrap();
+        (out, std::fs::read_to_string(&map).unwrap())
+    };
+    let cap = |v: &Value, l: usize| v["layers"][l]["capacity_um"].as_f64().unwrap();
+    let (off, off_map) = run_with(1.0);
+    let (half, half_map) = run_with(0.5);
+    for l in 0..5 {
+        let ratio = cap(&half, l) / cap(&off, l);
+        assert!((ratio - 0.5).abs() < 0.01, "layer {l}: {ratio}");
+    }
+    // The map holds the edge view: the free tracks of every edge, 0 in the first column of a
+    // horizontal layer; each edge of the derated map is a half of the edge without reserve, to
+    // a rounding step.
+    let rows = |t: &str| -> Vec<Vec<f64>> {
+        t.lines()
+            .filter(|l| !l.starts_with('#'))
+            .skip(1)
+            .map(|l| l.split('\t').map(|v| v.parse().unwrap()).collect())
+            .collect()
+    };
+    let (a, b) = (rows(&off_map), rows(&half_map));
+    assert_eq!(a.len(), b.len());
+    let mut first_col = 0;
+    for (x, y) in a.iter().zip(&b) {
+        if x[0] == 0.0 {
+            first_col += 1;
+            // Layer 0 (met1) is horizontal: its first column holds no edge.
+            assert_eq!(x[6], 0.0);
+            assert_eq!(y[6], 0.0);
+        }
+        for l in 6..11 {
+            assert!(y[l] <= x[l] / 2.0 + 1.0, "{} {}", y[l], x[l]);
+            assert!(y[l] >= x[l] / 2.0 - 2.0, "{} {}", y[l], x[l]);
+        }
+    }
+    assert!(first_col > 0);
 }
 
 #[test]

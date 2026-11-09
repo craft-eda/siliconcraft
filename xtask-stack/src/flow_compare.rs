@@ -1470,8 +1470,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         );
     }
     let map = ours_dir.join(pnr::KEPT_ROUTE_MAP);
-    let side = crate::place_eval::route_grid(o.kit).map_or(1.0, |g| (g.tile_um * units).round());
-    match read(&map).and_then(|t| crate::route_eval::our_track_overflow(&t, side)) {
+    match read(&map).and_then(|t| crate::route_eval::our_track_overflow(&t)) {
         Ok((tracks, _)) => val(&mut ours, "grt_overflow", tracks),
         Err(e) => put(
             &mut ours,

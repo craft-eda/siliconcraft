@@ -4,11 +4,11 @@
 //! **Start.** The routes of the estimate (both pattern passes).
 //!
 //! **Iteration** `k` = 1, 2, ...:
-//! 1. The history of every overflowed `GCell` and layer grows by `route.global.history_step`
+//! 1. The history of every overflowed edge and layer grows by `route.global.history_step`
 //!    times its overflow in tracks (`PathFinder`'s history term: L. `McMurchie`, C. Ebeling,
 //!    FPGA 1995, doi 10.1145/201310.201328); it never falls.
 //! 2. The cost is [`NegotiatedCost`] with the present factor `start * growth^(k - 1)`.
-//! 3. Every net whose route crosses an overflowed `GCell` and layer is ripped up and routed
+//! 3. Every net whose route crosses an overflowed edge and layer is ripped up and routed
 //!    again by maze ([`crate::maze`]) inside the box of its pins grown by
 //!    `route.global.margin + route.global.margin_growth * t` `GCell`s, at most
 //!    `route.global.margin_max`, `t` the times it was routed by maze before (the bounded box of
@@ -19,14 +19,14 @@
 //!    ones. The result does not depend on the thread count.
 //!
 //! **Serial parts.** Per iteration the merge of the new maze routes into the store (linear in
-//! the maze routes) and the copy of the demand when the state improves (linear in the `GCell`s
+//! the maze routes) and the copy of the demand when the state improves (linear in the edges
 //! and layers), both small next to the searches; the scans of the demand and of the routes run
 //! in parallel over chunks.
 //!
 //! **Stop.** No overflow left; `route.global.patience` iterations in a row without a better
 //! state; the least overflow fell by less than `route.global.stall_fraction` of itself over the
 //! last `route.global.patience` iterations ([`stalled`]); or `route.global.iterations` done. The best state seen is restored: the least
-//! (total overflow, largest overflow of one `GCell` and layer, demand plus the via weight times
+//! (total overflow, largest overflow of one edge and layer, demand plus the via weight times
 //! the vias), which is our own order.
 //!
 //! **Memory** (the bound the code keeps): the history, 4 bytes per `GCell` and layer; one
@@ -110,14 +110,14 @@ pub enum Stop {
 pub struct IterStat {
     /// The iteration.
     pub iteration: u32,
-    /// The demand above the free track length, summed over the `GCell`s and layers, in DBU
+    /// The demand above the free track length, summed over the edges and layers, in DBU
     /// times 256.
     pub overflow: i128,
-    /// The `GCell` and layer pairs with overflow.
+    /// The edge and layer pairs with overflow.
     pub overflowed: u64,
-    /// The largest overflow of one `GCell` and layer, in DBU times 256.
+    /// The largest overflow of one edge and layer, in DBU times 256.
     pub max_overflow: i64,
-    /// The demand of all `GCell`s and layers in DBU: the wire length that crosses `GCell`s.
+    /// The demand of all edges and layers in DBU: one `GCell` length per crossed edge.
     pub demand: u64,
     /// The via levels of all routes.
     pub vias: u64,
@@ -498,7 +498,7 @@ impl PatternRouter {
         Ok((s, h))
     }
 
-    /// The nets whose final route crosses an overflowed `GCell` and layer, in routing order,
+    /// The nets whose final route crosses an overflowed edge and layer, in routing order,
     /// with their boxes; and the count of nets whose pins' box alone exceeds `max_nodes`.
     fn find_overflowed(&self, tries: &[u8]) -> Result<(Vec<Rip>, u64), Diagnostic> {
         let grid = &self.p.grid;

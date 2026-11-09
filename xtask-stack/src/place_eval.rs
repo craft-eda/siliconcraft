@@ -1105,6 +1105,9 @@ pub(crate) struct CongestionAgreement {
     pub hotspot_overlap: f64,
 }
 
+/// The rank correlation of our per-tile map with `OpenROAD`'s per-`GCell` map. Our 2D sum is per
+/// edge (each layer's edges are shifted half a `GCell`, and the first row and column hold one
+/// direction only), `OpenROAD`'s per `GCell`: the correlation compares two different measures.
 #[allow(
     clippy::many_single_char_names,
     reason = "GCell, demand, capacity and the two columns"

@@ -66,8 +66,8 @@ pub struct EstimateLayer {
     pub direction: String,
     /// The wire length on the layer in um.
     pub wirelength_um: f64,
-    /// The wire demand of the grid cells on the layer in um (the wire that crosses grid cells; local
-    /// wire inside one grid cell is not demand).
+    /// The wire demand of the edges on the layer in um: one grid cell length per crossed edge
+    /// (wire inside one grid cell crosses no edge and is not demand).
     pub demand_um: f64,
     /// The free track length of the layer in um.
     pub capacity_um: f64,
@@ -108,7 +108,7 @@ pub struct RouteEstimated {
     pub run_wirelength_um: f64,
     /// The via levels: one per layer crossed at each bend and in each stack at a tree node.
     pub vias: u64,
-    /// The demand of all grid cells and layers in um.
+    /// The demand of all edges and layers in um: one grid cell length per crossed edge.
     pub demand_um: f64,
     /// The free track length of all grid cells and layers in um.
     pub capacity_um: f64,
@@ -172,8 +172,16 @@ fn map_text(
 ) -> Result<String, Diagnostic> {
     let g = cap.grid();
     let lengths = cap.lengths();
+    let dirs: Vec<&str> = cap
+        .layers()
+        .iter()
+        .map(|l| if l.horizontal { "h" } else { "v" })
+        .collect();
+    let dirs = dirs.join("\t");
     let mut head = format!(
-        "# per grid cell and layer the values are those of the edge from the previous cell along the layer (the left edge on a horizontal layer, the lower edge on a vertical one; 0 capacity in the first column or row); demand: DBU of wire times 2^0; capacity: DBU of free track over all layers times 2^{TRACK_FRAC_BITS}; layers: free tracks times 2^{TRACK_FRAC_BITS}, then the demand in DBU; x, y: the lower-left corner in DBU\ncolumn\trow\tx\ty\tdemand\tcapacity"
+        "# per grid cell and layer the values are those of the edge from the previous cell along the layer (the left edge on a horizontal layer, the lower edge on a vertical one; 0 capacity in the first column or row); demand: DBU of wire times 2^0; capacity: DBU of free track over all layers times 2^{TRACK_FRAC_BITS}; layers: free tracks times 2^{TRACK_FRAC_BITS}, then the demand in DBU; x, y: the lower-left corner in DBU\n# directions\t{dirs}\n# extent\t{} {}\ncolumn\trow\tx\ty\tdemand\tcapacity",
+        g.area().hi.x,
+        g.area().hi.y,
     );
     for n in names {
         let _ = write!(head, "\t{n}");
@@ -288,7 +296,7 @@ impl Command<Ctx> for RouteEstimateCmd {
         .with_description(
             "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_gcells` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
             The first pass routes every net against the capacity alone. The nets that cross an edge between two GCells whose demand on a layer is then above its free track length (the smaller of the free tracks of its two GCells) are routed again, in order of their box size, against the demand of all the others, with Z shapes as well when `route.estimate.z` is on. Pins are taken on the lowest routing layer of the library (note `RTE0007`).\n\n\
-            The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between GCell centres, a piece two tree edges of a net share counted once), `route.estimate.runs` (the straight runs on the grid, split where a via meets the layer), `route.estimate.run_wirelength_um` (the length between GCell centres plus one GCell side per run, the length a global router reports when it counts half a GCell at both ends of every run), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`.\n\n\
+            The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between GCell centres, a piece two tree edges of a net share counted once), `route.estimate.runs` (the straight runs on the grid, split where a via meets the layer), `route.estimate.run_wirelength_um` (the length between GCell centres plus one GCell side per run, the length a global router reports when it counts half a GCell at both ends of every run), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`. Demand is one GCell length per crossed edge.\n\n\
             `map_out` writes every GCell to a tab-separated file (capacity and demand are those of the edge from the previous GCell along each layer) and `nets_out` every net with its lengths, runs and vias. The result is the same at any thread count. It changes no design state.",
         )
         .with_examples(const { &[

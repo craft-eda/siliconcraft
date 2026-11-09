@@ -106,3 +106,60 @@ fn overflow_sits_on_the_edges_a_net_crosses_and_nowhere_else() {
         .collect();
     assert_eq!(over, vec![false, false, true, true, false, false]);
 }
+
+#[test]
+fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile() {
+    use sc_grid::capacity::{LayerInput, TrackLayer, TrackPattern};
+    use sc_grid::{CapacityMap, TileGrid};
+    use sc_route::cost::{LogisticCost, NegotiatedCost};
+    use sc_route::grid::{DemandMap, RouteGrid};
+    use sc_route::maze::MazeUnits;
+    use sc_route::pattern::DpCtx;
+
+    // Tiles of 100, 100 and 50 along the horizontal layer: the last edge joins centres 75
+    // apart and is held by the short tile.
+    let area = Rect::new(pt(0, 0), pt(250, 100));
+    let tiles = TileGrid::new(area, 100, 100).unwrap();
+    let layer = |horizontal: bool| TrackLayer {
+        horizontal,
+        patterns: vec![TrackPattern {
+            start: 5,
+            count: if horizontal { 10 } else { 25 },
+            step: 10,
+        }],
+        bloat: 0,
+    };
+    let tracks = [layer(true), layer(false)];
+    let empty = Vec::new();
+    let inputs: Vec<LayerInput<'_>> = tracks
+        .iter()
+        .enumerate()
+        .map(|(l, t)| LayerInput {
+            id: sc_core::id::LayerId::new(u32::try_from(l).unwrap()),
+            tracks: t,
+            shapes: &empty,
+        })
+        .collect();
+    let g = RouteGrid::new(&CapacityMap::build(&tiles, &inputs).unwrap()).unwrap();
+    let cost = NegotiatedCost::new(LogisticCost::new(0.0, 1.0, 20), 0.0);
+    let demand = DemandMap::new(g.layers(), g.tiles().len());
+    let history = vec![0_u32; g.layers() * g.tiles().len()];
+    let c = DpCtx {
+        grid: &g,
+        cost: &cost,
+        demand: Some(&demand),
+        history: Some(&history),
+        pin_layer: -1,
+        z: false,
+    };
+    let units = MazeUnits::new(&g, &cost);
+    let unit = |t: usize| u64::from(c.unit(0, t));
+    // The maze step from GCell 1 to GCell 2 is the centre distance times the edge unit.
+    let (c1, c2) = (g.centre_x(1), g.centre_x(2));
+    assert_eq!(c2 - c1, 75);
+    let maze_step = ((c2 - c1).unsigned_abs() * unit(2)) >> units.shift();
+    let leg = Leg::new(0, 0, c1, c2);
+    assert_eq!(c.leg_cost(&leg) >> units.shift(), maze_step);
+    // The demand of the same leg is the length of the holding GCell.
+    assert_eq!(walked(&g, &leg), vec![(2, 50)]);
+}

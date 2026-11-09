@@ -135,13 +135,14 @@ impl DpCtx<'_> {
             .wire_unit(l, cap.tracks(l, tile), cap.along(l, tile), d, h)
     }
 
-    /// The wire cost of a leg.
+    /// The wire cost of a leg: for each edge it crosses, the distance between the centres of the
+    /// two `GCell`s of the edge times the multiplier of the edge, as a maze step costs.
     #[must_use]
     pub fn leg_cost(&self, leg: &Leg) -> u64 {
         let l = usize::from(leg.layer);
         let mut c = 0_u64;
-        self.grid.walk(leg, |t, len| {
-            c = c.saturating_add(len.unsigned_abs() * u64::from(self.unit(l, t)));
+        self.grid.walk_span(leg, |t, _, span| {
+            c = c.saturating_add(span.unsigned_abs() * u64::from(self.unit(l, t)));
         });
         c
     }

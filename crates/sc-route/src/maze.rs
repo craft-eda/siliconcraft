@@ -664,8 +664,8 @@ pub fn run_leg(grid: &RouteGrid, run: &GridRun) -> Leg {
     Leg::new(run.layer, run.line, a, b)
 }
 
-/// Calls `f(layer, tile, length)` for every piece of the demand of a route in wires and vias:
-/// the length of each run inside each `GCell` it crosses, centre to centre. Vias put no demand.
+/// Calls `f(layer, tile, length)` for every piece of the demand of a route:
+/// one `GCell` length for each edge a run crosses, held by `tile`. Vias put no demand.
 pub fn for_wire_demand(grid: &RouteGrid, runs: &[GridRun], mut f: impl FnMut(usize, usize, i64)) {
     for r in runs {
         let leg = run_leg(grid, r);

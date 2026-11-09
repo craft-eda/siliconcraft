@@ -13,11 +13,15 @@
 //!   every layer, the per-net length files and the per-`GCell` map).
 //!
 //! Each side's overflow is under its own capacity model (ours: demand above the free track
-//! length of a `GCell` on a layer, also given in tracks; `OpenROAD`: usage above its derated
+//! length of an edge between two `GCell`s on a layer, held by the further `GCell`, also given in
+//! tracks; `OpenROAD`: usage above its derated
 //! capacity per `GCell` and layer, in tracks). Wirelength is compared between `GCell` centres and
 //! in `OpenROAD`'s reported form (one `GCell` side added per straight run), per net by rank
 //! correlation. Vias: ours count every via level, the pin stacks from the pin layer included;
-//! `OpenROAD`'s are its final via count. Not part of CI.
+//! `OpenROAD`'s are its final via count. The per-`GCell` congestion rank correlation compares our
+//! 2D sum, which is per edge (each layer's edges are shifted half a `GCell` and the first row and
+//! column hold one direction only), with `OpenROAD`'s per `GCell`: a different measure, not the
+//! same quantity. Not part of CI.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -89,8 +93,8 @@ pub(crate) struct Ours {
     pub vias: u64,
     pub overflow_um: f64,
     pub overflow_gcell_layers: u64,
-    /// Our overflow in tracks: per `GCell` and layer, the demand over the `GCell` side less the
-    /// free tracks, where positive; and the `GCell`s with any.
+    /// Our overflow in tracks: per edge and layer, the demand over the length of the holding
+    /// `GCell` less the free tracks, where positive; and the edges with any.
     pub overflow_tracks: f64,
     pub overflow_gcells: u64,
     /// The overflow of the estimate the iterations start from.
@@ -148,9 +152,27 @@ pub(crate) struct Results {
     pub rows: Vec<Row>,
 }
 
-/// The overflow in tracks and the `GCell`s with overflow of our map file: per `GCell` and layer
-/// the demand (DBU) over the `GCell` side less the free tracks (1/256 track).
-pub(crate) fn our_track_overflow(text: &str, side_dbu: f64) -> Result<(f64, u64)> {
+/// The overflow in tracks and the edges with overflow of our map file: per edge and layer the
+/// demand (DBU) over the length of the `GCell` that holds the edge (along the layer's tracks,
+/// from the `# directions` and `# extent` lines and the corner of each row) less the free
+/// tracks (1/256 track), where positive. The last column and row may be shorter than the
+/// others.
+pub(crate) fn our_track_overflow(text: &str) -> Result<(f64, u64)> {
+    let comment = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix('#').and_then(|r| r.strip_prefix(key)))
+            .map(|r| {
+                r.split(['\t', ' '])
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>()
+            })
+    };
+    let dirs = comment(" directions").context("the map has no directions line")?;
+    let extent = comment(" extent").context("the map has no extent line")?;
+    if extent.len() != 2 {
+        bail!("the extent line has {} values, not 2", extent.len());
+    }
+    let (ex, ey): (f64, f64) = (extent[0].parse()?, extent[1].parse()?);
     let mut lines = text.lines().filter(|l| !l.starts_with('#'));
     let head: Vec<&str> = lines
         .next()
@@ -161,17 +183,39 @@ pub(crate) fn our_track_overflow(text: &str, side_dbu: f64) -> Result<(f64, u64)
     if head.len() != 6 + 2 * layers || layers == 0 {
         bail!("the map header has {} columns", head.len());
     }
-    let (mut over, mut cells) = (0.0, 0_u64);
-    for line in lines {
-        let f: Vec<&str> = line.split('\t').collect();
+    if dirs.len() != layers {
+        bail!("the map has {} directions for {layers} layers", dirs.len());
+    }
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for f in &rows {
         if f.len() != head.len() {
             bail!("a map line has {} columns, not {}", f.len(), head.len());
         }
+        xs.push(f[2].parse::<f64>()?);
+        ys.push(f[3].parse::<f64>()?);
+    }
+    let axis = |mut v: Vec<f64>, end: f64| {
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v.push(end);
+        v
+    };
+    let (xs_axis, ys_axis) = (axis(xs.clone(), ex), axis(ys.clone(), ey));
+    let len = |axis: &[f64], at: f64| {
+        let k = axis.partition_point(|&e| e <= at);
+        axis[k.min(axis.len() - 1)] - axis[k - 1]
+    };
+    let (mut over, mut cells) = (0.0, 0_u64);
+    for (r, f) in rows.iter().enumerate() {
+        let (lx, ly) = (len(&xs_axis, xs[r]), len(&ys_axis, ys[r]));
         let mut any = false;
         for l in 0..layers {
+            let side = if dirs[l] == "h" { lx } else { ly };
             let free: f64 = f[6 + l].parse::<f64>()? / 256.0;
             let demand: f64 = f[6 + layers + l].parse()?;
-            let o = demand / side_dbu - free;
+            let o = demand / side - free;
             if o > 1e-9 {
                 over += o;
                 any = true;
@@ -488,14 +532,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             .map(|t| t.1);
         let map_text = std::fs::read_to_string(work.join(MAP))?;
         let nets_text = std::fs::read_to_string(work.join(NETS))?;
-        let side = nets_text
-            .lines()
-            .next()
-            .and_then(|l| l.split("grid cell side ").nth(1))
-            .and_then(|v| v.split(' ').next())
-            .and_then(|v| v.parse::<f64>().ok())
-            .context("the net file names no grid cell side")?;
-        let (overflow_tracks, overflow_gcells) = our_track_overflow(&map_text, side)?;
+        let (overflow_tracks, overflow_gcells) = our_track_overflow(&map_text)?;
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -639,15 +676,24 @@ mod tests {
 
     #[test]
     fn our_overflow_in_tracks_reads_the_map_by_layer() {
-        // Two layers; `GCell` side 100 DBU. `GCell` 0: layer 0 has 2 free tracks and 300 DBU (1
-        // over), layer 1 none over. `GCell` 1: nothing over.
-        let text = "# comment\ncolumn\trow\tx\ty\tdemand\tcapacity\tm1\tm2\tm1.demand\tm2.demand\n\
-                    0\t0\t0\t0\t300\t0\t512\t512\t300\t0\n\
-                    1\t0\t100\t0\t100\t0\t512\t512\t100\t100\n";
-        let (o, c) = our_track_overflow(text, 100.0).unwrap();
-        assert!((o - 1.0).abs() < 1e-9);
-        assert_eq!(c, 1);
-        assert!(our_track_overflow("a\tb\n", 100.0).is_err());
+        // Two layers (m1 horizontal, m2 vertical); a 2 by 2 grid of GCells with columns of
+        // 100 and 50 DBU and rows of 100 and 60. The demand of an edge is over the length of
+        // the GCell that holds it along its layer.
+        let head = "# comment\n# directions\th\tv\n# extent\t150 160\n\
+                    column\trow\tx\ty\tdemand\tcapacity\tm1\tm2\tm1.demand\tm2.demand\n";
+        // Cell (1,0) is 50 wide: m1 has 2 free tracks and 150 DBU: 3 tracks, 1 over (a nominal
+        // side of 100 would give 1.5 tracks, none over). Cell (0,1) is 60 tall: m2 has 1 free
+        // track and 90 DBU: 1.5 tracks, 0.5 over.
+        let text = format!(
+            "{head}0\t0\t0\t0\t0\t0\t512\t512\t100\t100\n\
+             1\t0\t100\t0\t150\t0\t512\t512\t150\t0\n\
+             0\t1\t0\t100\t90\t0\t512\t256\t0\t90\n\
+             1\t1\t100\t100\t0\t0\t512\t512\t0\t0\n"
+        );
+        let (o, c) = our_track_overflow(&text).unwrap();
+        assert!((o - 1.5).abs() < 1e-9, "{o}");
+        assert_eq!(c, 2);
+        assert!(our_track_overflow("a\tb\n").is_err());
     }
 
     #[test]

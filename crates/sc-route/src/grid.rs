@@ -172,6 +172,13 @@ impl RouteGrid {
     /// `GCell` that holds the edge (the one further along) and `length` its length along the
     /// layer, the demand of one wire on the edge. A leg inside one `GCell` calls nothing.
     pub fn walk(&self, leg: &Leg, mut f: impl FnMut(usize, i64)) {
+        self.walk_span(leg, |t, len, _| f(t, len));
+    }
+
+    /// As [`walk`](Self::walk), with a third argument: the distance between the centres of the
+    /// two `GCell`s of the edge, the length the maze steps over (it equals `length` on a uniform
+    /// grid).
+    pub fn walk_span(&self, leg: &Leg, mut f: impl FnMut(usize, i64, i64)) {
         if leg.hi <= leg.lo {
             return;
         }
@@ -190,7 +197,8 @@ impl RouteGrid {
             } else {
                 g.index(line, c)
             };
-            f(t, along.len(c));
+            let span = i64::midpoint(along.len(c), along.len(c - 1));
+            f(t, along.len(c), span);
         }
     }
 }
