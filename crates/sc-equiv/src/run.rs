@@ -3053,8 +3053,10 @@ mod tests {
     #[test]
     fn an_uncovered_side_condition_clears_the_proof_and_is_undecided() {
         let m = start_miter(true);
-        let mut st = super::State::default();
-        st.side_hits = vec![None];
+        let mut st = super::State {
+            side_hits: vec![None],
+            ..Default::default()
+        };
         let mut bits = vec![true];
         let mut cover = vec![super::CoverStatus::Unreachable];
         super::settle_side_conditions(
@@ -3078,11 +3080,13 @@ mod tests {
     #[test]
     fn a_shown_side_condition_is_a_refusal_with_the_trace() {
         let m = start_miter(true);
-        let mut st = super::State::default();
-        st.side_hits = vec![Some(super::SideHit {
-            step: 3,
-            trace: "b1.witness".to_owned(),
-        })];
+        let mut st = super::State {
+            side_hits: vec![Some(super::SideHit {
+                step: 3,
+                trace: "b1.witness".to_owned(),
+            })],
+            ..Default::default()
+        };
         let mut bits = vec![true];
         let mut cover = vec![super::CoverStatus::Open];
         super::settle_side_conditions(
@@ -3106,11 +3110,13 @@ mod tests {
     #[test]
     fn a_certificate_and_a_trace_on_one_side_condition_is_an_internal_error() {
         let m = start_miter(true);
-        let mut st = super::State::default();
-        st.side_hits = vec![Some(super::SideHit {
-            step: 0,
-            trace: "b1.witness".to_owned(),
-        })];
+        let mut st = super::State {
+            side_hits: vec![Some(super::SideHit {
+                step: 0,
+                trace: "b1.witness".to_owned(),
+            })],
+            ..Default::default()
+        };
         let mut bits = vec![true];
         let mut cover = vec![super::CoverStatus::Open];
         super::settle_side_conditions(
