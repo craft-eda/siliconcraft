@@ -164,6 +164,20 @@ fn propagate_constants(
         .with_applied(&word_ids_of(bit, word, &kept)))
 }
 
+/// Commits the Bit IR and the record of the applied boundaries in one transaction.
+fn commit(ctx: &mut Ctx, bit: BitIr, tops: Tops) -> Result<(), Diagnostic> {
+    let mut t = ctx.db.begin();
+    if let Err(e) = t
+        .set_extension(Arc::new(bit))
+        .and_then(|()| t.set_extension(Arc::new(tops)))
+    {
+        drop(t);
+        return Err(Diagnostic::from(e));
+    }
+    let _ = t.commit("synth.lower");
+    Ok(())
+}
+
 /// Records the counts as metrics.
 fn record(ctx: &mut Ctx, out: &Lowering) {
     for (name, v) in [
@@ -343,16 +357,7 @@ command = "synth.lower"
         for d in lowered.diags {
             ctx.env.emit(d);
         }
-        let mut t = ctx.db.begin();
-        if let Err(e) = t.set_extension(Arc::new(lowered.bit)) {
-            drop(t);
-            return Err(Diagnostic::from(e));
-        }
-        if let Err(e) = t.set_extension(Arc::new(tops_rec)) {
-            drop(t);
-            return Err(Diagnostic::from(e));
-        }
-        let _ = t.commit("synth.lower");
+        commit(ctx, lowered.bit, tops_rec)?;
         Ok(out)
     }
 }
