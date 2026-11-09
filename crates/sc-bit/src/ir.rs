@@ -1819,7 +1819,7 @@ impl BitIr {
         l: Lit,
     ) -> Result<(), Diagnostic> {
         self.check_module(m)?;
-        if !self.rows_of(m).ports.contains(&port.raw())
+        if self.rows_of(m).ports.binary_search(&port.raw()).is_err()
             || *self.ports.dir.get(port.raw()) != BitPortDir::Out
         {
             return Err(bit0101(format!("{port} is not an output port bit of {m}")));
@@ -2291,6 +2291,10 @@ impl BitIr {
         self.unread_walk(roots, Some(tops))
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one marking loop with a case per node kind"
+    )]
     fn unread_walk(
         &self,
         roots: &[NodeId],
@@ -2323,8 +2327,7 @@ impl BitIr {
         for s in self.slots() {
             let root = match s {
                 Slot::CellPin(_) | Slot::TriEn(_) | Slot::TriData(_) => true,
-                Slot::InstPin(_) => h.is_none(),
-                Slot::PortDriver(_) => h.is_none(),
+                Slot::InstPin(_) | Slot::PortDriver(_) => h.is_none(),
                 _ => false,
             };
             if root {
@@ -2339,23 +2342,24 @@ impl BitIr {
         while let Some(n) = stack.pop() {
             let fanin = *self.nodes.fanin.get(n);
             match self.nodes.kind.get(n) {
-                NodeKind::Input if h.is_some() => {
+                NodeKind::Input => {
                     if let Some(h) = &h {
                         let m = *self.nodes.module.get(n) as usize;
-                        let j = h.port_ord.get(fanin[0] as usize).copied().unwrap_or(u32::MAX);
+                        let j = h
+                            .port_ord
+                            .get(fanin[0] as usize)
+                            .copied()
+                            .unwrap_or(u32::MAX);
                         for &i in h.by_callee.get(m).map_or(&[][..], Vec::as_slice) {
                             let [start, count] = *self.insts.pins.get(i);
                             if j < count {
-                                valid &= mark(
-                                    *self.insts.pin_lit.get(start + j),
-                                    &mut live,
-                                    &mut stack,
-                                );
+                                valid &=
+                                    mark(*self.insts.pin_lit.get(start + j), &mut live, &mut stack);
                             }
                         }
                     }
                 }
-                NodeKind::InstOut if h.is_some() => {
+                NodeKind::InstOut => {
                     if let Some(h) = &h {
                         let callee = *self.insts.callee.get(fanin[0]) as usize;
                         let port = h
@@ -2420,10 +2424,10 @@ impl BitIr {
         let n_mod = self.modules.alive.len() as usize;
         let mut by_callee: Vec<Vec<u32>> = vec![Vec::new(); n_mod];
         for i in 0..self.insts.alive.len() {
-            if *self.insts.alive.get(i) {
-                if let Some(v) = by_callee.get_mut(*self.insts.callee.get(i) as usize) {
-                    v.push(i);
-                }
+            if *self.insts.alive.get(i)
+                && let Some(v) = by_callee.get_mut(*self.insts.callee.get(i) as usize)
+            {
+                v.push(i);
             }
         }
         let mut port_ord = vec![u32::MAX; self.ports.dir.len() as usize];

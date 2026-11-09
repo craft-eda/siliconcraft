@@ -1824,7 +1824,7 @@ fn drop_unread(
     gold: &mut BitIr,
     imp: &mut BitIr,
     by_name: &BTreeMap<String, BModuleId>,
-    top: &str,
+    (top, blanked): (&str, &mut Blanked),
 ) -> u64 {
     // The register names of the netlist, by module.
     let mut present: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
@@ -1890,7 +1890,7 @@ fn drop_unread(
     }
     by_module.retain(|_, (registers, _)| *registers > 0);
     let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
-    blank_dead_pins(gold, imp, by_name, &all);
+    blank_dead_pins(gold, imp, by_name, (&all, blanked));
     if gold.kill_nodes(&all).is_ok() {
         return by_module.values().map(|(r, _)| *r).sum();
     }
@@ -1915,7 +1915,7 @@ fn blank_dead_pins(
     gold: &mut BitIr,
     imp: &mut BitIr,
     by_name: &BTreeMap<String, BModuleId>,
-    dead: &[sc_bit::NodeId],
+    (dead, blanked): (&[sc_bit::NodeId], &mut Blanked),
 ) {
     let set: BTreeSet<u32> = dead.iter().map(|n| n.raw()).collect();
     if set.is_empty() {
@@ -1927,13 +1927,17 @@ fn blank_dead_pins(
     let mut ports_by_name: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> =
         BTreeMap::new();
     for gm in gold.modules() {
+        let mut out_ordinal = 0u32;
         for p in gold.ports_of(gm) {
             let info = gold.port_info(p);
-            if info.dir != BitPortDir::Out
-                || !set.contains(&Lit::from_raw(info.driver).node().raw())
-            {
+            if info.dir != BitPortDir::Out {
                 continue;
             }
+            out_ordinal += 1;
+            if !set.contains(&Lit::from_raw(info.driver).node().raw()) {
+                continue;
+            }
+            blanked.insert((gold.module_name(gm).to_owned(), out_ordinal - 1));
             let _ = gold.set_port_driver(gm, p, Lit::FALSE);
             let Some(&im) = by_name.get(gold.module_name(gm)) else {
                 continue;
@@ -1947,10 +1951,10 @@ fn blank_dead_pins(
                     })
                     .collect()
             });
-            if let Some(&q) = named.get(&(gold.str(info.name).to_owned(), info.bit)) {
-                if imp.port_info(q).dir == BitPortDir::Out {
-                    let _ = imp.set_port_driver(im, q, Lit::FALSE);
-                }
+            if let Some(&q) = named.get(&(gold.str(info.name).to_owned(), info.bit))
+                && imp.port_info(q).dir == BitPortDir::Out
+            {
+                let _ = imp.set_port_driver(im, q, Lit::FALSE);
             }
         }
     }
@@ -2041,6 +2045,10 @@ fn classify(
     errors
 }
 
+/// The output ports of the Word IR side that `drop_unread` set to 0: the module name and the
+/// position among its output ports.
+type Blanked = BTreeSet<(String, u32)>;
+
 /// What one module comparison needs.
 struct Side<'a> {
     pass: Pass,
@@ -2061,6 +2069,9 @@ struct Side<'a> {
     copy_ix: Option<&'a super::copies::ModIndex>,
     /// The netlist module of each copy checked on its own, by its module of the import.
     copies: &'a BTreeMap<u32, ModuleId>,
+    /// The output ports that were set to 0 because nothing reads them: `join_equal_outputs`
+    /// keeps each of them apart, as they stand for no signal.
+    blanked: &'a Blanked,
 }
 
 /// The hints of module `gm` of the Bit IR against module `im` of the import: for each net that
@@ -2132,7 +2143,11 @@ fn instance_outputs(ir: &BitIr, m: BModuleId) -> BTreeMap<String, Vec<(u32, Lit)
 /// literal in the Word IR carry one signal in the netlist too, and ports driven from one
 /// literal in the netlist carry one signal in the Word IR; a netlist that merges ports that
 /// differ fails the check of that module.
-fn join_equal_outputs(gold: &mut BitIr, gm: BModuleId, imp: &mut BitIr, im: BModuleId) -> Res<()> {
+fn join_equal_outputs(
+    (gold, gm): (&mut BitIr, BModuleId),
+    (imp, im): (&mut BitIr, BModuleId),
+    blanked: &Blanked,
+) -> Res<()> {
     let outs_g = instance_outputs(gold, gm);
     let outs_i = instance_outputs(imp, im);
     let imp_insts: BTreeMap<String, BModuleId> = imp
@@ -2171,9 +2186,17 @@ fn join_equal_outputs(gold: &mut BitIr, gm: BModuleId, imp: &mut BitIr, im: BMod
             }
             k
         };
+        let callee_name = gold.module_name(callee).to_owned();
         for ds in std::iter::once(&drivers).chain(net_drivers.as_ref()) {
             let mut first: BTreeMap<u32, usize> = BTreeMap::new();
             for (k, d) in ds.iter().enumerate() {
+                // A port set to 0 because nothing reads it stands for no signal: it is
+                // joined with no other port, on either side.
+                let dead =
+                    u32::try_from(k).is_ok_and(|k| blanked.contains(&(callee_name.clone(), k)));
+                if dead {
+                    continue;
+                }
                 match first.get(d) {
                     Some(&f) => {
                         let (a, b) = (find(&mut class, f), find(&mut class, k));
@@ -2233,7 +2256,7 @@ fn prepare_module(
     };
     if pass == Pass::Check {
         compare_structure(pass, gold, gm, imp, im, (ctx.libs, ctx.canon)).map_err(|e| vec![e])?;
-        join_equal_outputs(gold, gm, imp, im).map_err(|e| vec![e])?;
+        join_equal_outputs((gold, gm), (imp, im), ctx.blanked).map_err(|e| vec![e])?;
     }
     let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
     let ci = folded_cut(imp, im).map_err(|e| vec![e])?;
@@ -2370,11 +2393,11 @@ pub(crate) fn compare_netlist(
     let replaced = expand_clock_gates(&mut imp).map_err(|e| vec![e])?;
     let nets = renamed_nets(nets, &replaced);
     let mut failures: Vec<Diagnostic> = Vec::new();
+    let mut blanked = Blanked::new();
     if pass == Pass::Check {
         let top_name = imp.module_name(imp_top).to_owned();
-        done.unread = drop_unread(&mut gold, &mut imp, &by_name, &top_name);
+        done.unread = drop_unread(&mut gold, &mut imp, &by_name, (&top_name, &mut blanked));
         // A frozen Word IR without the module of the top compares nothing.
-        let top_name = imp.module_name(imp_top).to_owned();
         if !gold
             .modules()
             .iter()
@@ -2426,6 +2449,7 @@ pub(crate) fn compare_netlist(
         design,
         copy_ix: copy_ix.as_ref(),
         copies: &copies,
+        blanked: &blanked,
     };
     // The modules are prepared in order (the folding adds nodes, in the same order as one
     // module after the other), checked in parallel, and their results read in order, so the

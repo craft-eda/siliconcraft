@@ -1655,3 +1655,70 @@ fn the_kept_registers_of_the_netlist_are_paired_across_a_boundary() {
     let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!((c.registers, c.unread), (2, 0));
 }
+
+/// `leaf(clk, d) -> y1, y2` with `y1 = c1`, `y2 = c2` and `c1, c2 <= d` (with `regs`; else both
+/// are `d`), instantiated as `u` by `top(clk, x) -> o`. `o = x` when `reads` is false, else
+/// `o = x ^ u.y1 ^ u.y2`.
+fn two_outputs_ir(regs: bool, reads: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let lclk = input(&mut ir, leaf, "clk", 1);
+    let ld = input(&mut ir, leaf, "d", 1);
+    let (y1, y2) = if regs {
+        (
+            reg(&mut ir, leaf, "c1", lclk, ld),
+            reg(&mut ir, leaf, "c2", lclk, ld),
+        )
+    } else {
+        (ld, ld)
+    };
+    output(&mut ir, leaf, "y1", y1);
+    output(&mut ir, leaf, "y2", y2);
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let x = input(&mut ir, top, "x", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[clk, x],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let outs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+    let o = if reads {
+        let a = nary(&mut ir, top, OpKind::Xor, &[x, outs[0]]);
+        nary(&mut ir, top, OpKind::Xor, &[a, outs[1]])
+    } else {
+        x
+    };
+    output(&mut ir, top, "o", o);
+    ir
+}
+
+#[test]
+fn two_unread_outputs_of_a_child_are_not_joined_with_each_other() {
+    // Both outputs of `leaf` are dead in the Word IR. The netlist parent reads both and xors
+    // them with `x`; if the two dead ports were one signal that would cancel and pass.
+    let db = mapped(&two_outputs_ir(false, true));
+    let snap = db.snapshot();
+    let errs = check(&two_outputs_ir(true, false), &snap.design, 200_000).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.code().as_str() == "CHK0001" && e.message.contains("module top")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn two_unread_outputs_of_a_child_cost_nothing_when_the_netlist_ignores_them_too() {
+    let db = mapped(&two_outputs_ir(false, false));
+    let snap = db.snapshot();
+    let c = check(&two_outputs_ir(true, false), &snap.design, 200_000)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
+}
