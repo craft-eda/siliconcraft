@@ -11,27 +11,44 @@
 //!
 //! - A changed cell and the window cells: a movable single-row cell whose span meets
 //!   `[x - W, x + w + W)` of a changed cell in the row of that cell or in `R` rows above or
-//!   below. The window cells and the changed cells are placed; every other cell is an obstacle.
-//! - A changed cell whose move is over the limit, or whose window has no room for its cells,
-//!   grows its window to twice the width once. If it is still over the limit it goes to the
-//!   nearest free site (`Scope::Only`) and is counted.
+//!   below. The window cells and the changed cells are placed; every other cell is an obstacle:
+//!   the cells of `held`, a cell that is not on a row (at its real place), and the cells outside
+//!   the windows.
+//! - A changed cell whose move is over the limit, or that fits no segment of its window, grows
+//!   its window to twice the width once. If it is still over the limit it goes to the nearest
+//!   free site (`Scope::Only`) and is counted.
 //!
-//! Parallel, and the same at any thread count. The changed cells are cut in x order into strips
-//! (a function of the input only) that are at least twice the reach of a window wide, so the
-//! regions of the strips `k` and `k + 2` are disjoint. The even strips run in parallel, then the
-//! odd strips on what the even strips left. A task reads the frozen cell index and owns its
-//! region, so no two tasks touch one site. A task builds its own segments from the rows of its
-//! windows only, so its cost follows the window cells and not the design. The memory of a task
-//! is bounded by the cells and segments of the windows of one strip, so the threads together
-//! hold at most the number of threads times the largest strip. Two parts are linear in the
-//! design and small next to the work around them: the cell index (a parallel sort, built once
-//! per phase) and the arrays of one entry per object that `Scope::Only` also has.
+//! Parallel, and the same at any thread count. A changed cell touches the rows `[r - R, r + R]`
+//! and the x range of its window plus three widest cells. The changed cells are cut into tiles
+//! of a 2-D grid (a function of the input only) that are at least twice that reach in x and in
+//! rows, and coloured by the parity of the tile column and row: two tiles of one colour never
+//! touch one site. The four colours run in turn, the tiles of a colour in parallel, each on the
+//! result of the colours before it. The tile size doubles until a tile holds [`TILE_CELLS`]
+//! changed cells on average, so a task is sized by its cost (the window cells follow the changed
+//! cells) and a pass has many small tasks for work stealing.
+//!
+//! A task owns its region. It reads the shared cell index, builds its own segments from the
+//! rows of its windows only, and places its changed cells and window cells. A cell that fits no
+//! segment is left out and only a changed cell is marked bad; if a window cell fits no segment,
+//! the nearest changed cell is left out and the tile runs again, so the cost of the repeats is
+//! bounded by the number of failures (zero for a legal design with room).
+//!
+//! Cost. The index holds the movable single-row cells inside the windows of the changed cells
+//! (a cell outside every window is never read), built once per pass (at most two) by one
+//! parallel scan of the objects that keeps only the cells in a window, and a sort of those; the
+//! scan reads each object once and allocates nothing for the others. The index is updated
+//! between colours, per row in parallel, from the cells a colour placed. Every array of a pass is
+//! sized by the changed cells or the window cells. Memory: the threads together hold at most
+//! their number times the largest tile (its window cells, its segments and its placement), plus
+//! the index and the placement of the pass, which are sized by the window cells. Serial parts,
+//! all linear in the changed cells or the window rows and small next to the Abacus work around
+//! them: the merge of the window intervals, the grouping of the tiles and the apply loop.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
 use sc_kernel::{Job, map_range, sort_by_key, try_map};
 
-use crate::codes::{ILLEGAL_RESULT, NO_SEGMENT};
+use crate::codes::{ILLEGAL_RESULT, NO_SEGMENT, WINDOW_PARAMS};
 use crate::model::{PlaceModel, Segment};
 
 use super::segments::{Layout, cut_one};
@@ -43,7 +60,8 @@ pub struct Window {
     /// Half the width of a window in x, in DBU: the cells within this distance of a changed cell's
     /// span join the window.
     pub width: i32,
-    /// The number of rows above and below the changed cell's row that join the window.
+    /// The number of rows above and below the changed cell's row that join the window, at most
+    /// [`MAX_ROWS`].
     pub rows: u32,
     /// The weight of a changed cell (`e(i)` of (Abacus, p. 49, Table 1)); a cell of the
     /// neighbourhood has 1.
@@ -58,8 +76,13 @@ pub const WIDTH_UM: u32 = 10;
 pub const ROWS: u32 = 1;
 /// The proposed weight of a changed cell (measured, see the design page).
 pub const WEIGHT: u32 = 4;
-/// The fewest changed cells a strip holds before it may end, so a task is never tiny work.
-pub const STRIP_CELLS: usize = 16;
+/// The most rows above and below a changed cell that a window may take.
+pub const MAX_ROWS: u32 = 64;
+/// The tile size doubles until a tile holds this many changed cells on average, so a task is
+/// never tiny work.
+pub const TILE_CELLS: usize = 16;
+/// The objects one task of the scans takes.
+const SCAN_CHUNK: usize = 4096;
 
 impl Window {
     /// The proposed window for a library of `dbu_per_um` database units per micron: the width
@@ -74,56 +97,236 @@ impl Window {
             limit: width,
         }
     }
+
+    /// Checks the sizes.
+    ///
+    /// # Errors
+    /// `PLC0607` for a negative width or limit, a weight of 0 or more than [`MAX_ROWS`] rows.
+    pub fn check(&self) -> Result<(), Diagnostic> {
+        let bad = |what: String| Err(Diagnostic::new(WINDOW_PARAMS, what));
+        if self.width < 0 || self.limit < 0 {
+            return bad(format!(
+                "the window width {} and limit {} must not be negative",
+                self.width, self.limit
+            ));
+        }
+        if self.weight == 0 {
+            return bad("the weight of a changed cell must be 1 or more".to_owned());
+        }
+        if self.rows > MAX_ROWS {
+            return bad(format!(
+                "the window takes {} rows above and below, at most {MAX_ROWS} are allowed",
+                self.rows
+            ));
+        }
+        Ok(())
+    }
 }
+
+/// The per-object flags of the scope.
+#[derive(Copy, Clone)]
+pub(super) struct Flags<'a> {
+    pub changed: &'a [bool],
+    pub held: &'a [bool],
+}
+
+/// A window interval `(row position, lo, hi)`.
+type Iv = (usize, i64, i64);
 
 /// One cell of the index: a single-row cell in a row, at its current place.
 #[derive(Copy, Clone)]
 struct Entry {
-    lev: u32,
     x: i64,
     end: i64,
     id: u32,
+    /// A cell that stays whatever the window (a held cell).
+    hold: bool,
 }
 
-/// The movable single-row cells by row position and x. A flat array sorted by `(row, x, id)`,
-/// with the start of every row.
-struct Index {
+/// A cell that is not on a row position, at its real place. It is a block.
+#[derive(Copy, Clone)]
+struct Off {
+    x0: i64,
+    x1: i64,
+    y0: i64,
+    y1: i64,
+}
+
+/// The cells of one row position by x.
+struct IdxLevel {
+    lev: usize,
     ents: Vec<Entry>,
-    off: Vec<usize>,
+}
+
+/// The movable single-row cells inside the windows by row position and x, and the cells off the
+/// rows. Sized by the cells inside the windows.
+struct Index {
+    levs: Vec<IdxLevel>,
+    /// Sorted by `x0`.
+    off: Vec<Off>,
+    off_w: i64,
+}
+
+/// The changes of one row position: (row position, removals, additions).
+type Job3<'a> = (usize, &'a [(usize, u32)], &'a [(usize, Entry)]);
+
+/// The kept items of one object of the scan.
+enum Item {
+    On(usize, Entry),
+    Off(Off),
+}
+
+/// `f(i)` for the `i` in `0..n` that give a value, in order, by chunks in parallel.
+fn scan<R: Send>(n: usize, f: impl Fn(usize) -> Option<R> + Sync) -> Vec<R> {
+    let parts: Vec<Vec<R>> = map_range(n.div_ceil(SCAN_CHUNK), |c| {
+        (c * SCAN_CHUNK..((c + 1) * SCAN_CHUNK).min(n))
+            .filter_map(&f)
+            .collect()
+    });
+    parts.into_iter().flatten().collect()
 }
 
 impl Index {
-    /// The index of the cells at `cur`, without the cells flagged in `skip`.
-    fn build(m: &PlaceModel, base: &Layout, cur: &[Point], skip: &[bool]) -> Index {
+    /// The index of the cells that meet `cover` (merged intervals, sorted), without the changed
+    /// cells.
+    fn build(
+        m: &PlaceModel,
+        base: &Layout,
+        flags: Flags,
+        cover: &[Iv],
+        pos: &[Point],
+        wmax: i64,
+    ) -> Index {
         let levels = &base.levels;
-        let found: Vec<Option<Entry>> = map_range(m.objs.len(), |i| {
-            if !m.objs.movable[i] || is_tall(m, i) || skip[i] {
+        let row_h = i64::from(m.rows.height);
+        let hit = |lev: usize, x: i64, end: i64| {
+            let k = cover.partition_point(|c| (c.0, c.2) <= (lev, x));
+            cover.get(k).is_some_and(|c| c.0 == lev && c.1 < end)
+        };
+        // The box of the windows: a cell outside it needs no row search. A cell of a row is at
+        // most a row high and `wmax` wide.
+        let (mut bx0, mut bx1) = (i64::MAX, i64::MIN);
+        for c in cover {
+            bx0 = bx0.min(c.1);
+            bx1 = bx1.max(c.2);
+        }
+        let by0 = cover.first().map_or(0, |c| levels[c.0].y);
+        let by1 = cover.last().map_or(0, |c| levels[c.0].y + row_h);
+        let items: Vec<Item> = scan(m.objs.len(), |i| {
+            let (x, y) = (i64::from(pos[i].x), i64::from(pos[i].y));
+            if x >= bx1 || x + wmax <= bx0 || y >= by1 || y + row_h <= by0 {
                 return None;
             }
-            let y = i64::from(cur[i].y);
-            let lev = levels.binary_search_by_key(&y, |l| l.y).ok()?;
-            let x = i64::from(cur[i].x);
-            Some(Entry {
-                lev: u32::try_from(lev).ok()?,
-                x,
-                end: x + width(m, i),
-                id: u32::try_from(i).ok()?,
-            })
+            if !m.objs.movable[i] || flags.changed[i] || is_tall(m, i) {
+                return None;
+            }
+            let end = x + width(m, i);
+            if let Ok(lev) = levels.binary_search_by_key(&y, |l| l.y) {
+                return hit(lev, x, end).then_some(Item::On(
+                    lev,
+                    Entry {
+                        x,
+                        end,
+                        id: u32::try_from(i).ok()?,
+                        hold: flags.held[i],
+                    },
+                ));
+            }
+            let h = i64::from(m.objs.size(i, m.objs.orient[i]).1);
+            let first = levels.partition_point(|l| l.y + row_h <= y);
+            let last = levels.partition_point(|l| l.y < y + h);
+            (first..last)
+                .any(|lev| hit(lev, x, end))
+                .then_some(Item::Off(Off {
+                    x0: x,
+                    x1: end,
+                    y0: y,
+                    y1: y + h,
+                }))
         });
-        let mut ents: Vec<Entry> = found.into_iter().flatten().collect();
-        sort_by_key(&mut ents, |e| (e.lev, e.x, e.id));
-        let mut off = vec![0_usize; levels.len() + 1];
-        for e in &ents {
-            off[e.lev as usize + 1] += 1;
+        let mut on: Vec<(usize, Entry)> = Vec::new();
+        let mut off: Vec<Off> = Vec::new();
+        for it in items {
+            match it {
+                Item::On(l, e) => on.push((l, e)),
+                Item::Off(o) => off.push(o),
+            }
         }
-        for k in 0..levels.len() {
-            off[k + 1] += off[k];
+        sort_by_key(&mut on, |&(l, e)| (l, e.x, e.id));
+        sort_by_key(&mut off, |o| (o.x0, o.y0, o.x1));
+        // One row per row position of the cover, so a cell placed in a window finds its row.
+        let mut levs: Vec<IdxLevel> = Vec::new();
+        for c in cover {
+            if levs.last().is_none_or(|l| l.lev != c.0) {
+                levs.push(IdxLevel {
+                    lev: c.0,
+                    ents: Vec::new(),
+                });
+            }
         }
-        Index { ents, off }
+        let mut k = 0;
+        for (l, e) in on {
+            while levs[k].lev != l {
+                k += 1;
+            }
+            levs[k].ents.push(e);
+        }
+        let off_w = off.iter().map(|o| o.x1 - o.x0).max().unwrap_or(0);
+        Index { levs, off, off_w }
     }
 
+    /// The cells of row position `lev` by x.
     fn level(&self, lev: usize) -> &[Entry] {
-        &self.ents[self.off[lev]..self.off[lev + 1]]
+        self.levs
+            .binary_search_by_key(&lev, |l| l.lev)
+            .map_or(&[], |k| &self.levs[k].ents)
+    }
+
+    /// Takes the cells `removes` (row position, object) out and puts `adds` (row position,
+    /// entry) in. Per row position in parallel; each row is rebuilt by one merge.
+    fn update(&mut self, mut removes: Vec<(usize, u32)>, mut adds: Vec<(usize, Entry)>) {
+        sort_by_key(&mut removes, |&r| r);
+        sort_by_key(&mut adds, |&(l, e)| (l, e.x, e.id));
+        let mut jobs: Vec<Job3> = Vec::new();
+        let (mut r, mut a) = (0, 0);
+        while r < removes.len() || a < adds.len() {
+            let lev = match (removes.get(r), adds.get(a)) {
+                (Some(x), Some(y)) => x.0.min(y.0),
+                (Some(x), None) => x.0,
+                (None, Some(y)) => y.0,
+                (None, None) => break,
+            };
+            let r2 = r + removes[r..].partition_point(|x| x.0 == lev);
+            let a2 = a + adds[a..].partition_point(|x| x.0 == lev);
+            jobs.push((lev, &removes[r..r2], &adds[a..a2]));
+            r = r2;
+            a = a2;
+        }
+        let levs = &self.levs;
+        let rebuilt: Vec<(usize, Vec<Entry>)> = map_range(jobs.len(), |j| {
+            let (lev, rem, add) = jobs[j];
+            let old: &[Entry] = levs
+                .binary_search_by_key(&lev, |l| l.lev)
+                .map_or(&[], |k| &levs[k].ents);
+            let mut out: Vec<Entry> = Vec::with_capacity(old.len() + add.len());
+            let mut it = add.iter().map(|x| x.1).peekable();
+            for e in old {
+                if rem.binary_search_by_key(&e.id, |x| x.1).is_ok() {
+                    continue;
+                }
+                while let Some(n) = it.next_if(|n| (n.x, n.id) < (e.x, e.id)) {
+                    out.push(n);
+                }
+                out.push(*e);
+            }
+            out.extend(it);
+            (lev, out)
+        });
+        for (lev, ents) in rebuilt {
+            if let Ok(k) = self.levs.binary_search_by_key(&lev, |l| l.lev) {
+                self.levs[k].ents = ents;
+            }
+        }
     }
 }
 
@@ -134,11 +337,14 @@ fn width(m: &PlaceModel, i: usize) -> i64 {
 
 /// The widest single-row cell.
 fn widest(m: &PlaceModel) -> i64 {
-    (0..m.objs.len())
-        .filter(|&i| m.objs.movable[i] && !is_tall(m, i))
-        .map(|i| width(m, i))
-        .max()
-        .unwrap_or(0)
+    let w = map_range(m.objs.len().div_ceil(SCAN_CHUNK), |c| {
+        (c * SCAN_CHUNK..((c + 1) * SCAN_CHUNK).min(m.objs.len()))
+            .filter(|&i| m.objs.movable[i] && !is_tall(m, i))
+            .map(|i| width(m, i))
+            .max()
+            .unwrap_or(0)
+    });
+    w.into_iter().max().unwrap_or(0)
 }
 
 /// The row position nearest to `y`; the lower wins a tie (the first row `Search` tries).
@@ -159,8 +365,8 @@ fn nearest_level(base: &Layout, y: i64) -> usize {
 }
 
 /// Merges `(level, lo, hi)` triples that touch or overlap on one level; the input is sorted.
-fn merge(iv: &[(usize, i64, i64)]) -> Vec<(usize, i64, i64)> {
-    let mut out: Vec<(usize, i64, i64)> = Vec::with_capacity(iv.len());
+fn merge(iv: &[Iv]) -> Vec<Iv> {
+    let mut out: Vec<Iv> = Vec::with_capacity(iv.len());
     for &(l, a, b) in iv {
         match out.last_mut() {
             Some(last) if last.0 == l && a <= last.2 => last.2 = last.2.max(b),
@@ -174,50 +380,85 @@ fn merge(iv: &[(usize, i64, i64)]) -> Vec<(usize, i64, i64)> {
 struct Pass<'a> {
     m: &'a PlaceModel,
     base: &'a Layout,
-    changed: &'a [bool],
-    grown: &'a [bool],
+    flags: Flags<'a>,
+    /// The changed cells, sorted by object.
+    cells: &'a [usize],
+    /// The changed cells with a grown window, sorted by object.
+    grown: &'a [usize],
     win: Window,
     row_h: i64,
     wmax: i64,
 }
 
-/// What a strip gives back.
+/// What a tile gives back.
 struct Done {
     placed: Vec<Placed>,
-    /// The changed cells of the strip that are over the limit, or all of them when the window
-    /// had no room.
+    /// The index changes: window cells that left (row position, object) and the cells that
+    /// arrived (row position, entry).
+    removes: Vec<(usize, u32)>,
+    adds: Vec<(usize, Entry)>,
+    /// The changed cells of the tile that are over the limit, or that fit no segment.
     bad: Vec<usize>,
 }
 
+/// A tile: its changed cells, sorted by object.
+struct Tile {
+    own: Vec<usize>,
+}
+
 impl Pass<'_> {
+    fn is_changed(&self, i: usize) -> bool {
+        self.cells.binary_search(&i).is_ok()
+    }
+
     fn radius(&self, i: usize) -> i64 {
-        i64::from(self.win.width) * if self.grown[i] { 2 } else { 1 }
+        i64::from(self.win.width)
+            * if self.grown.binary_search(&i).is_ok() {
+                2
+            } else {
+                1
+            }
     }
 
     fn radius_max(&self) -> i64 {
-        i64::from(self.win.width) * if self.grown.iter().any(|&g| g) { 2 } else { 1 }
+        i64::from(self.win.width) * if self.grown.is_empty() { 1 } else { 2 }
+    }
+
+    fn rows_reach(&self) -> usize {
+        self.win.rows as usize
+    }
+
+    /// The row positions a changed cell at row position `r` touches.
+    fn rows_of(&self, r: usize) -> std::ops::RangeInclusive<usize> {
+        let last = self.base.levels.len().saturating_sub(1);
+        r.saturating_sub(self.rows_reach())..=(r + self.rows_reach()).min(last)
+    }
+
+    /// The window intervals of the changed cell `i` at `cur`, widened by the widest cell on each
+    /// side, one per row position it touches.
+    fn wide_of(&self, i: usize, r: usize, cur: &[Point]) -> impl Iterator<Item = Iv> {
+        let x = i64::from(cur[i].x);
+        let rad = self.radius(i) + self.wmax;
+        let w = width(self.m, i);
+        self.rows_of(r).map(move |lev| (lev, x - rad, x + w + rad))
     }
 
     /// Places the changed cells `own` (sorted by object) and the cells of their windows. `cur` is
-    /// the placement at the start of the phase and `idx` the index of it without the cells that
-    /// are not placed yet.
+    /// the placement at the start of the colour and `idx` the index of it.
     #[allow(
         clippy::many_single_char_names,
         clippy::too_many_lines,
         reason = "coordinates; one step per stage of the window"
     )]
-    fn strip(&self, own: &[usize], cur: &[Point], idx: &Index) -> Result<Done, Diagnostic> {
+    fn tile(&self, own: &[usize], cur: &[Point], idx: &Index) -> Result<Done, Diagnostic> {
         let levels = &self.base.levels;
         // The windows of the changed cells: (row position, lo, hi).
-        let mut iv: Vec<(usize, i64, i64)> = Vec::new();
+        let mut iv: Vec<Iv> = Vec::new();
         for &i in own {
-            let (x, y) = (i64::from(cur[i].x), i64::from(cur[i].y));
-            let r = nearest_level(self.base, y);
+            let r = nearest_level(self.base, i64::from(cur[i].y));
             let rad = self.radius(i);
-            let w = width(self.m, i);
-            let lo = r.saturating_sub(self.win.rows as usize);
-            let hi = (r + self.win.rows as usize).min(levels.len().saturating_sub(1));
-            for lev in lo..=hi {
+            let (x, w) = (i64::from(cur[i].x), width(self.m, i));
+            for lev in self.rows_of(r) {
                 iv.push((lev, x - rad, x + w + rad));
             }
         }
@@ -225,7 +466,7 @@ impl Pass<'_> {
         let narrow = merge(&iv);
         // A window cell may reach out of its window by its own width: the segments reach that
         // far, and so do the obstacles.
-        let widened: Vec<(usize, i64, i64)> = narrow
+        let widened: Vec<Iv> = narrow
             .iter()
             .map(|&(l, a, b)| (l, a - self.wmax, b + self.wmax))
             .collect();
@@ -251,13 +492,23 @@ impl Pass<'_> {
                     continue;
                 }
                 let k = mine.partition_point(|n| n.2 <= e.x);
-                if mine.get(k).is_some_and(|n| n.1 < e.end) {
+                if !e.hold && mine.get(k).is_some_and(|n| n.1 < e.end) {
                     todo.push(e.id as usize);
                 } else {
                     blocks.push((e.x, e.end));
                 }
             }
             let l = levels[lev];
+            // The cells off the rows that cover this row position.
+            let o0 = idx.off.partition_point(|o| o.x0 < a - idx.off_w);
+            for o in &idx.off[o0..] {
+                if o.x0 >= b {
+                    break;
+                }
+                if o.x1 > a && o.y0 < l.y + self.row_h && o.y1 > l.y {
+                    blocks.push((o.x0, o.x1));
+                }
+            }
             let p = self.base.segs[l.lo..l.hi].partition_point(|s| i64::from(s.x_hi) <= a);
             for s in &self.base.segs[l.lo + p..l.hi] {
                 if i64::from(s.x_lo) >= b {
@@ -281,43 +532,166 @@ impl Pass<'_> {
             }
         }
         let local = Layout::new(segs);
-        // Algorithm 1 line 1: by x, then by object.
-        todo.sort_unstable_by_key(|&i| (cur[i].x, i));
         let weight_of = |i: usize| {
-            if self.changed[i] {
+            if self.flags.changed[i] {
                 i64::from(self.win.weight)
             } else {
                 1
             }
         };
-        let placed = match abacus_place(self.m, &local, &todo, cur, &weight_of, self.row_h, None) {
-            Ok(p) => p,
-            Err(PlaceErr::Job(d)) => return Err(*d),
-            Err(PlaceErr::NoFit(_)) => {
-                return Ok(Done {
-                    placed: Vec::new(),
-                    bad: own.to_vec(),
-                });
+        let mut bad: Vec<usize> = Vec::new();
+        let placed = loop {
+            // Algorithm 1 line 1: by x, then by object.
+            todo.sort_unstable_by_key(|&i| (cur[i].x, i));
+            let mut failed: Vec<usize> = Vec::new();
+            let placed = match abacus_place(
+                self.m,
+                &local,
+                &todo,
+                cur,
+                &weight_of,
+                self.row_h,
+                None,
+                Some(&mut failed),
+            ) {
+                Ok(p) => p,
+                Err(PlaceErr::Job(d)) => return Err(*d),
+                Err(PlaceErr::NoFit(_)) => unreachable!("failures are collected"),
+            };
+            let (own_failed, win_failed): (Vec<usize>, Vec<usize>) =
+                failed.iter().partition(|&&i| own.binary_search(&i).is_ok());
+            bad.extend(own_failed);
+            if win_failed.is_empty() {
+                break placed;
             }
+            // A window cell that fits nowhere: the changed cell nearest to it gives up its
+            // place in this pass, and the tile runs again with more room.
+            for w in win_failed {
+                let near = own
+                    .iter()
+                    .copied()
+                    .filter(|i| !bad.contains(i))
+                    .min_by_key(|&i| {
+                        (
+                            (i64::from(cur[i].x) - i64::from(cur[w].x)).abs()
+                                + (i64::from(cur[i].y) - i64::from(cur[w].y)).abs(),
+                            i,
+                        )
+                    });
+                let Some(c) = near else {
+                    return Err(Diagnostic::new(
+                        NO_SEGMENT,
+                        format!(
+                            "cell `{}` of width {} fits in no row segment of its window: the cells that are not named must be legal",
+                            self.m.objs.name[w],
+                            width(self.m, w)
+                        ),
+                    ));
+                };
+                bad.push(c);
+            }
+            todo.retain(|i| !bad.contains(i));
         };
         verify_local(&local, &placed)?;
         let limit = i64::from(self.win.limit);
-        let bad: Vec<usize> = placed
-            .iter()
-            .filter(|p| own.binary_search(&p.obj).is_ok())
-            .filter(|p| {
-                (p.x - i64::from(cur[p.obj].x)).abs()
-                    + (i64::from(p.y) - i64::from(cur[p.obj].y)).abs()
-                    > limit
-            })
-            .map(|p| p.obj)
-            .collect();
-        Ok(Done { placed, bad })
+        bad.extend(
+            placed
+                .iter()
+                .filter(|p| own.binary_search(&p.obj).is_ok())
+                .filter(|p| {
+                    (p.x - i64::from(cur[p.obj].x)).abs()
+                        + (i64::from(p.y) - i64::from(cur[p.obj].y)).abs()
+                        > limit
+                })
+                .map(|p| p.obj),
+        );
+        bad.sort_unstable();
+        bad.dedup();
+        let row_of = |y: i64| levels.binary_search_by_key(&y, |l| l.y).ok();
+        let mut removes: Vec<(usize, u32)> = Vec::new();
+        let mut adds: Vec<(usize, Entry)> = Vec::new();
+        for q in &placed {
+            let id = u32::try_from(q.obj).unwrap_or(u32::MAX);
+            if !self.is_changed(q.obj)
+                && let Some(lev) = row_of(i64::from(cur[q.obj].y))
+            {
+                removes.push((lev, id));
+            }
+            if let Some(lev) = row_of(i64::from(q.y)) {
+                adds.push((
+                    lev,
+                    Entry {
+                        x: q.x,
+                        end: q.x + q.w,
+                        id,
+                        hold: false,
+                    },
+                ));
+            }
+        }
+        Ok(Done {
+            placed,
+            removes,
+            adds,
+            bad,
+        })
+    }
+
+    /// The tiles of the changed cells at `pos`, in four colours, and the tiles per colour. The
+    /// tile size is a function of the cells only. See the module comment.
+    fn tiles(&self, pos: &[Point]) -> [Vec<Tile>; 4] {
+        let reach = self.radius_max() + 3 * self.wmax;
+        let tx0 = (2 * reach).max(1);
+        let ty0 = i64::try_from((2 * self.rows_reach()).max(1))
+            .unwrap_or(i64::MAX)
+            .max((tx0 + self.row_h - 1) / self.row_h.max(1));
+        let levs: Vec<usize> = map_range(self.cells.len(), |k| {
+            nearest_level(self.base, i64::from(pos[self.cells[k]].y))
+        });
+        let key = |k: usize, s: i64| {
+            (
+                i64::try_from(levs[k])
+                    .unwrap_or(i64::MAX)
+                    .div_euclid(ty0 * s),
+                i64::from(pos[self.cells[k]].x).div_euclid(tx0 * s),
+            )
+        };
+        // The size doubles until a tile holds `TILE_CELLS` changed cells on average.
+        let mut s = 1_i64;
+        loop {
+            let mut ks: Vec<(i64, i64)> = map_range(self.cells.len(), |k| key(k, s));
+            sort_by_key(&mut ks, |&k| k);
+            ks.dedup();
+            if self.cells.len() >= TILE_CELLS * ks.len() || ks.len() <= 1 || s >= 1 << 30 {
+                break;
+            }
+            s *= 2;
+        }
+        let mut order: Vec<(usize, i64, i64, usize)> = map_range(self.cells.len(), |k| {
+            let (ty, tx) = key(k, s);
+            let colour =
+                usize::from(tx.rem_euclid(2) == 1) + 2 * usize::from(ty.rem_euclid(2) == 1);
+            (colour, ty, tx, self.cells[k])
+        });
+        sort_by_key(&mut order, |&o| o);
+        let mut out: [Vec<Tile>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        let mut last: Option<(usize, i64, i64)> = None;
+        for (c, ty, tx, i) in order {
+            if last == Some((c, ty, tx)) {
+                if let Some(t) = out[c].last_mut() {
+                    t.own.push(i);
+                }
+            } else {
+                last = Some((c, ty, tx));
+                out[c].push(Tile { own: vec![i] });
+            }
+        }
+        out
     }
 }
 
-/// Checks the cells a strip placed against the free segments of the strip: each lies in one, on
-/// a site, and no two overlap.
+/// Checks the cells a tile placed against the free segments of the tile: each lies in one, on a
+/// site, and no two overlap.
 ///
 /// # Errors
 /// `PLC0604` naming the first cell that breaks it; it guards against an error in the engine.
@@ -351,146 +725,134 @@ fn verify_local(local: &Layout, placed: &[Placed]) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// The changed cells cut into strips: a strip ends at the first cell that is at least `span`
-/// from its first, once it holds [`STRIP_CELLS`] cells. The input is sorted by (x, object); the
-/// strips are a function of it only, and each is at least `span` wide (but the last).
-fn strips(cells: &[usize], cur: &[Point], span: i64) -> Vec<Vec<usize>> {
-    let mut out: Vec<Vec<usize>> = Vec::new();
-    let mut first_x = 0_i64;
-    for &i in cells {
-        let x = i64::from(cur[i].x);
-        let open = out
-            .last()
-            .is_some_and(|s| s.len() < STRIP_CELLS || x < first_x + span);
-        if open {
-            if let Some(s) = out.last_mut() {
-                s.push(i);
-            }
-        } else {
-            first_x = x;
-            out.push(vec![i]);
-        }
-    }
-    out
-}
-
-/// One pass over the strips from the positions `pos`: the even strips, then the odd strips.
-/// Returns the placed cells and the changed cells that are over the limit or had no room.
+/// One pass over the tiles from the positions `pos`, by colour. Returns the placed cells, the
+/// changed cells that are over the limit or had no room, and the number of tiles.
 fn pass(
     p: &Pass,
-    cells: &[usize],
     pos: &mut [Point],
     orient: &mut [Orient],
     job: &Job,
-) -> Result<(Vec<usize>, Vec<usize>), Diagnostic> {
-    let reach = p.radius_max() + 3 * p.wmax;
-    let groups = strips(cells, pos, 2 * reach);
-    let mut pending: Vec<bool> = p.changed.to_vec();
+) -> Result<(Vec<usize>, Vec<usize>, u64), Diagnostic> {
+    // The windows of all changed cells, merged: what the index covers.
+    // Per chunk of cells: sorted and merged on its own, then the chunks together.
+    let parts: Vec<Vec<Iv>> = map_range(p.cells.len().div_ceil(SCAN_CHUNK), |c| {
+        let mut v: Vec<Iv> = Vec::new();
+        for &i in &p.cells[c * SCAN_CHUNK..((c + 1) * SCAN_CHUNK).min(p.cells.len())] {
+            let r = nearest_level(p.base, i64::from(pos[i].y));
+            v.extend(p.wide_of(i, r, pos));
+        }
+        v.sort_unstable();
+        merge(&v)
+    });
+    let mut cover: Vec<Iv> = parts.into_iter().flatten().collect();
+    sort_by_key(&mut cover, |&c| c);
+    let cover = merge(&cover);
+    let mut idx = Index::build(p.m, p.base, p.flags, &cover, pos, p.wmax);
+    drop(cover);
+    let colours = p.tiles(pos);
+    let mut tiles = 0_u64;
     let mut touched: Vec<usize> = Vec::new();
     let mut bad: Vec<usize> = Vec::new();
-    for phase in 0..2 {
-        let mut mine: Vec<Vec<usize>> = groups
-            .iter()
-            .enumerate()
-            .filter(|(k, _)| k % 2 == phase)
-            .map(|(_, g)| g.clone())
-            .collect();
-        if mine.is_empty() {
+    for tiles_of in &colours {
+        if tiles_of.is_empty() {
             continue;
         }
-        for g in &mut mine {
-            g.sort_unstable();
-        }
+        tiles += tiles_of.len() as u64;
         job.check()?;
-        let idx = Index::build(p.m, p.base, pos, &pending);
         let cur: &[Point] = pos;
-        let done = try_map(&mine, |_, own| p.strip(own, cur, &idx))?;
+        let done = try_map(tiles_of, |_, t| p.tile(&t.own, cur, &idx))?;
         let units: u64 = done.iter().map(|d| d.placed.len() as u64).sum();
         job.charge(units)?;
-        for (d, own) in done.into_iter().zip(&mine) {
-            for q in d.placed {
+        let mut removes: Vec<(usize, u32)> = Vec::new();
+        let mut adds: Vec<(usize, Entry)> = Vec::new();
+        for mut d in done {
+            for q in &d.placed {
+                let old = pos[q.obj];
                 pos[q.obj] = Point {
-                    x: i32::try_from(q.x).unwrap_or(pos[q.obj].x),
+                    x: i32::try_from(q.x).unwrap_or(old.x),
                     y: q.y,
                 };
                 orient[q.obj] = q.orient;
                 touched.push(q.obj);
             }
+            removes.append(&mut d.removes);
+            adds.append(&mut d.adds);
             bad.extend(d.bad);
-            for &i in own {
-                pending[i] = false;
-            }
         }
+        idx.update(removes, adds);
     }
-    touched.sort_unstable();
+    sort_by_key(&mut touched, |&i| i);
     touched.dedup();
     bad.sort_unstable();
-    Ok((touched, bad))
+    Ok((touched, bad, tiles))
 }
 
 /// The window scope. See the module comment.
 ///
 /// # Errors
-/// `PLC0601` for a changed cell that fits no segment even on the nearest-site fallback,
-/// `PLC0604` for an engine error, and the job errors.
+/// `PLC0607` for sizes of the window out of range, `PLC0601` for a changed cell that fits no
+/// segment even on the nearest-site fallback, `PLC0604` for an engine error, and the job
+/// errors.
 #[allow(clippy::too_many_arguments, reason = "the state `legalize` has built")]
 pub(super) fn run(
     m: &PlaceModel,
     start: &[Point],
     base: &Layout,
-    changed: &[bool],
+    flags: Flags,
     win: Window,
     pos0: Vec<Point>,
     orient0: Vec<Orient>,
     job: &Job,
 ) -> Result<(Vec<Point>, Vec<Orient>, LgStats), Diagnostic> {
-    let n = m.objs.len();
-    let flagged: Vec<bool> = (0..n)
-        .map(|i| changed[i] && m.objs.movable[i] && !is_tall(m, i))
-        .collect();
-    let mut cells: Vec<usize> = (0..n).filter(|&i| flagged[i]).collect();
+    win.check()?;
+    let cells: Vec<usize> = scan(m.objs.len(), |i| {
+        (flags.changed[i] && m.objs.movable[i] && !is_tall(m, i)).then_some(i)
+    });
     if cells.is_empty() {
         return Ok((pos0, orient0, LgStats::default()));
     }
-    cells.sort_unstable_by_key(|&i| (pos0[i].x, i));
     let wmax = widest(m);
     let row_h = i64::from(m.rows.height);
     let mut stats = LgStats::default();
+    let (mut pos, mut orient) = (pos0, orient0);
 
-    let mut grown = vec![false; n];
+    let mut grown: Vec<usize> = Vec::new();
     for round in 0..2 {
-        let mut pos = pos0.clone();
-        let mut orient = orient0.clone();
         let p = Pass {
             m,
             base,
-            changed: &flagged,
+            flags,
+            cells: &cells,
             grown: &grown,
             win,
             row_h,
             wmax,
         };
-        let (mut touched, bad) = pass(&p, &cells, &mut pos, &mut orient, job)?;
+        let (mut touched, bad, tiles) = pass(&p, &mut pos, &mut orient, job)?;
+        stats.tiles = tiles;
         if bad.is_empty() {
-            return Ok(finish(start, pos, orient, &touched, stats));
+            let r = finish(start, pos, orient, &touched, stats);
+            return Ok(r);
         }
         if round == 0 {
             stats.grown = bad.len() as u64;
-            for &i in &bad {
-                grown[i] = true;
+            // The pass runs again from the start places, for the touched cells only.
+            for &i in &touched {
+                pos[i] = start[i];
+                orient[i] = m.objs.orient[i];
             }
+            grown = bad;
             continue;
         }
         // Still over the limit: the nearest free site, with the other cells where the pass left
         // them.
         stats.fallbacks = bad.len() as u64;
-        let mut from = pos;
-        let mut only = vec![false; n];
+        let mut only = vec![false; m.objs.len()];
         for &i in &bad {
-            from[i] = pos0[i];
+            pos[i] = start[i];
             only[i] = true;
         }
-        let (fpos, forient, _) = legalize(m, &from, Scope::Only(&only), job)?;
+        let (fpos, forient, _) = legalize(m, &pos, Scope::Only(&only), job)?;
         touched.extend(bad.iter().copied());
         touched.sort_unstable();
         touched.dedup();

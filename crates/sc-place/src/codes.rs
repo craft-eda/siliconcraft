@@ -66,12 +66,16 @@ pub const ROWS_OVERLAP: Code = Code::error("PLC0603");
 /// The legalised placement is not legal.
 pub const ILLEGAL_RESULT: Code = Code::error("PLC0604");
 
-/// The window scope grew windows or fell back to the nearest free site.
+/// The window scope grew windows.
 pub const WINDOW_GREW: Code = Code::note("PLC0605");
 /// The window scope took a default for a parameter that was not set.
 pub const WINDOW_DEFAULTS: Code = Code::note("PLC0606");
 /// The parameters of the window scope are wrong.
 pub const WINDOW_PARAMS: Code = Code::error("PLC0607");
+/// The window scope put changed cells on the nearest free site.
+pub const WINDOW_FALLBACK: Code = Code::note("PLC0608");
+/// The cells that are not named are not legal.
+pub const WINDOW_NOT_LEGAL: Code = Code::error("PLC0609");
 
 /// The bin count of the spectral transforms is not a power of two in range.
 pub const BAD_BINS: Code = Code::error("PLC0301");
@@ -325,8 +329,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WINDOW_GREW,
-        summary: "window legalisation grew windows or used the nearest free site",
-        explanation: "The window scope of legalisation places the changed cells and their neighbours by Abacus. A changed cell whose move was over the limit, or whose window had no room, got a window of twice the width once; a cell still over the limit went to the nearest free site, with the other cells where the windows left them. The message gives the number of cells of each kind. A large count means the window is too small for the density, or the limit too tight. Severity: note.",
+        summary: "window legalisation grew windows",
+        explanation: "The window scope of legalisation places the changed cells and their neighbours by Abacus. A changed cell whose move was over the limit, or that fitted no segment of its window, got a window of twice the width once. The message gives the number of cells. A large count means the window is too small for the density, or the limit too tight. Severity: note.",
+    },
+    CodeInfo {
+        code: WINDOW_FALLBACK,
+        summary: "window legalisation used the nearest free site",
+        explanation: "A changed cell was still over the limit on the grown window of the window scope, or still fitted no segment of it, so it went to the nearest free site, with the other cells where the windows left them. The message gives the number of cells. A large count means the window is too small for the density, or the limit too tight. Severity: note.",
+    },
+    CodeInfo {
+        code: WINDOW_NOT_LEGAL,
+        summary: "cells that are not named are not legal",
+        explanation: "Scope `changed` of `place.legalize` places the named cells and the cells in a window around them, and leaves every other cell where it is, so the placement is legal only when the cells that are not named are legal. The check of the result found a violation. The message gives the count of each kind and the first one. Nothing is committed. Legalise the design with another scope first. Severity: error.",
     },
     CodeInfo {
         code: WINDOW_DEFAULTS,
@@ -336,7 +350,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WINDOW_PARAMS,
         summary: "window legalisation parameters are wrong",
-        explanation: "Scope `changed` of `place.legalize` needs the instance names of the changed cells in `cells`, each a movable cell of the design, and its sizes must be a positive length (`window_um`, `limit_um`) and a weight of 1 or more. The message names the parameter. Severity: error.",
+        explanation: "Scope `changed` of `place.legalize` needs the instance names of the changed cells in `cells`, each a movable cell of the design that is not taller than a row, and its sizes must be a positive length (`window_um`, `limit_um`), a weight of 1 or more and at most 64 rows (`window_rows`). The message names the parameter. Severity: error.",
     },
     CodeInfo {
         code: BAD_BINS,

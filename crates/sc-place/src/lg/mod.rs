@@ -32,7 +32,7 @@ mod abacus;
 mod segments;
 mod window;
 
-pub use window::Window;
+pub use window::{MAX_ROWS, Window};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
@@ -73,6 +73,9 @@ pub enum Scope<'a> {
     Window {
         /// One flag per object: the cells that changed.
         changed: &'a [bool],
+        /// One flag per object: the cells that never move unless they are flagged in `changed`
+        /// (the repeaters and gates of a live clock tree). They are obstacles.
+        held: &'a [bool],
         /// The size of the window and the limit on a changed cell's move.
         window: Window,
     },
@@ -93,6 +96,8 @@ pub struct LgStats {
     /// The window scope: the changed cells placed on the nearest free site after the grown window
     /// still left them over the limit.
     pub fallbacks: u64,
+    /// The window scope: the tiles of the last pass (the tasks that ran in parallel).
+    pub tiles: u64,
 }
 
 fn blk(x: i64, y: i64, w: i64, h: i64) -> Blk {
@@ -328,6 +333,10 @@ enum PlaceErr {
 /// Algorithm 1 over `layout` for the cells `todo` (sorted by the caller in the order the cells are
 /// taken), each with the weight `weight(i)`. Returns the placed cells in object order. With a
 /// `job`, work units are charged every [`LG_CHARGE_BATCH`] cells.
+///
+/// A cell that fits no segment is an error ([`PlaceErr::NoFit`]), or with `failed` it is left
+/// out, pushed there, and the cells after it are placed.
+#[allow(clippy::too_many_arguments, reason = "the state of Algorithm 1")]
 fn abacus_place(
     m: &PlaceModel,
     layout: &Layout,
@@ -336,6 +345,7 @@ fn abacus_place(
     weight: &dyn Fn(usize) -> i64,
     row_h: i64,
     job: Option<&Job>,
+    mut failed: Option<&mut Vec<usize>>,
 ) -> Result<Vec<Placed>, PlaceErr> {
     let mut rows: Vec<Row> = layout
         .segs
@@ -359,6 +369,10 @@ fn abacus_place(
         }
         .run();
         let Some((j, occupied)) = found else {
+            if let Some(f) = failed.as_deref_mut() {
+                f.push(i);
+                continue;
+            }
             return Err(PlaceErr::NoFit(i));
         };
         rows[j].commit(u32::try_from(i).unwrap_or(u32::MAX), xp, occupied, e);
@@ -413,8 +427,8 @@ fn abacus_place(
 /// spent.
 ///
 /// # Panics
-/// Panics when `start` does not have one entry per object, or the flags of [`Scope::Only`] do
-/// not have one entry per object.
+/// Panics when `start` does not have one entry per object, or the flags of [`Scope::Only`] or
+/// [`Scope::Window`] do not have one entry per object.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
@@ -432,7 +446,6 @@ pub fn legalize(
     let row_h = i64::from(m.rows.height);
     check_rows(&m.rows.rows, row_h)?;
     let base = Layout::new(m.rows.segments.clone());
-
     let mut pos: Vec<Point> = (0..objs.len())
         .map(|i| {
             if objs.movable[i] {
@@ -443,13 +456,21 @@ pub fn legalize(
         })
         .collect();
     let mut orient = objs.orient.clone();
-
     // Tall objects that stay cut the segments.
     let tall = multi_row_obstacles(m, start, &base, row_h)?;
     let layout = base.cut(row_h, &tall)?;
-    if let Scope::Window { changed, window } = scope {
-        assert!(changed.len() == objs.len(), "one flag per object");
-        return window::run(m, start, &layout, changed, window, pos, orient, job);
+    if let Scope::Window {
+        changed,
+        held,
+        window,
+    } = scope
+    {
+        assert!(
+            changed.len() == objs.len() && held.len() == objs.len(),
+            "one flag per object"
+        );
+        let flags = window::Flags { changed, held };
+        return window::run(m, start, &layout, flags, window, pos, orient, job);
     }
 
     let singles: Vec<usize> = (0..objs.len())
@@ -508,7 +529,7 @@ pub fn legalize(
     todo.sort_unstable_by_key(|&i| (start[i].x, i));
 
     let one = |_: usize| 1_i64;
-    let placed = match abacus_place(m, &layout, &todo, start, &one, row_h, Some(job)) {
+    let placed = match abacus_place(m, &layout, &todo, start, &one, row_h, Some(job), None) {
         Ok(p) => p,
         Err(PlaceErr::Job(d)) => return Err(*d),
         Err(PlaceErr::NoFit(i)) => {

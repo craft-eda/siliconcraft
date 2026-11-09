@@ -4,6 +4,11 @@
 //! `place.legalize`. Serial parts: the obstacle blocks of the kept cells and the cut of the rows
 //! (linear in the design, the cost of the `place.legalize` step this replaces), and the placement
 //! of the flagged cells in x order (edit-sized).
+//!
+//! The commit below writes only the flagged cells, so this works with `Scope::Only` alone: that
+//! scope moves no other cell. A scope that moves neighbours (`Scope::Window`) would lose their
+//! moves here and leave overlaps; `place.legalize` with scope `changed` commits every cell that
+//! moved.
 
 use std::collections::BTreeSet;
 

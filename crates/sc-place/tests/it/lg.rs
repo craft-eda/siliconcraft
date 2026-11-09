@@ -699,6 +699,44 @@ fn result_passes_checker() {
             let db = build(&sp);
             let (m, _) = model(&db);
             tall_seen.set(tall_seen.get() + u32::from(sp.tall.is_some()));
+            // The window scope on a legal placement (committed to a database, so the cells
+            // that stay have the orientation of their rows) with a named set that moved.
+            let (legal, lorient, _) = legalize(&m, &m.objs.at, Scope::All, &Job::new(None))
+                .map_err(|e| TestCaseError::fail(format!("{e:?}")))?;
+            let mut db2 = build(&sp);
+            let mut t = db2.begin();
+            for i in 0..m.objs.len() {
+                if let (sc_place::ObjSrc::Inst(id), true) = (m.objs.src[i], m.objs.movable[i]) {
+                    t.place(id, legal[i], lorient[i], sc_db::PlaceStatus::Placed)
+                        .map_err(|e| TestCaseError::fail(format!("{e:?}")))?;
+                }
+            }
+            let _ = t.commit("legal");
+            let (m2, _) = model(&db2);
+            let mut start = m2.objs.at.clone();
+            let mut named = vec![false; m2.objs.len()];
+            for (k, c) in sp.cells.iter().enumerate() {
+                let i = obj(&m2, &format!("c{k}"));
+                if (c.0 + c.1 + c.2).rem_euclid(3) == 0 {
+                    named[i] = true;
+                    start[i].x += c.1 % 7 - 3;
+                    start[i].y += (c.2 % 3 - 1) * 4;
+                }
+            }
+            let held = vec![false; m2.objs.len()];
+            let w = legalize(
+                &m2,
+                &start,
+                Scope::Window {
+                    changed: &named,
+                    held: &held,
+                    window: win(24, 1, 4, 48),
+                },
+                &Job::new(None),
+            )
+            .map_err(|e| TestCaseError::fail(format!("window: {e:?}")))?;
+            let r = check(&m2, &w.0, &w.1);
+            prop_assert!(r.is_legal(), "window: {r:?}");
             for scope in [Scope::All, Scope::Illegal] {
                 let (pos, orient, stats) = legalize(&m, &m.objs.at, scope, &Job::new(None))
                     .map_err(|e| TestCaseError::fail(format!("{e:?}")))?;
@@ -757,6 +795,10 @@ fn win(width: i32, rows: u32, weight: u32, limit: i32) -> sc_place::Window {
     }
 }
 
+fn none(m: &PlaceModel) -> Vec<bool> {
+    vec![false; m.objs.len()]
+}
+
 fn flags(m: &PlaceModel, names: &[&str]) -> Vec<bool> {
     let mut f = vec![false; m.objs.len()];
     for n in names {
@@ -790,6 +832,7 @@ fn window_scope_neighbours_give_way_so_a_grown_cell_stays_near_its_spot() {
         &m,
         Scope::Window {
             changed: &only,
+            held: &none(&m),
             window: win(12, 0, 4, 12),
         },
     );
@@ -824,6 +867,7 @@ fn window_scope_moves_nothing_outside_the_windows() {
         &m,
         Scope::Window {
             changed: &only,
+            held: &none(&m),
             window: win(8, 0, 4, 40),
         },
     );
@@ -853,6 +897,7 @@ fn window_scope_grows_once_then_falls_back_to_the_nearest_free_site() {
         &m,
         Scope::Window {
             changed: &only,
+            held: &none(&m),
             window: win(8, 0, 4, 8),
         },
     );
@@ -867,6 +912,7 @@ fn window_scope_grows_once_then_falls_back_to_the_nearest_free_site() {
         &m,
         Scope::Window {
             changed: &only,
+            held: &none(&m),
             window: win(8, 1, 4, 8),
         },
     );
@@ -896,6 +942,7 @@ fn window_scope_result_is_legal_and_the_same_at_1_8_and_16_threads() {
                 &start,
                 Scope::Window {
                     changed: &changed,
+                    held: &none(&m),
                     window: w,
                 },
                 &Job::new(None),
@@ -930,6 +977,7 @@ fn window_scope_a_packed_run_gives_way_inside_the_grown_window_and_no_further() 
         &m,
         Scope::Window {
             changed: &only,
+            held: &none(&m),
             window: win(8, 0, 4, 40),
         },
     );
@@ -957,6 +1005,7 @@ fn window_scope_a_changed_cell_with_more_weight_is_held_nearer_its_spot() {
             &m,
             Scope::Window {
                 changed: &only,
+                held: &none(&m),
                 window: win(12, 0, weight, 12),
             },
         );
@@ -965,4 +1014,243 @@ fn window_scope_a_changed_cell_with_more_weight_is_held_nearer_its_spot() {
     };
     assert_eq!(d_at(1), 15);
     assert_eq!(d_at(4), 13);
+}
+
+fn window_run(
+    m: &PlaceModel,
+    start: &[Point],
+    changed: &[bool],
+    held: &[bool],
+    w: sc_place::Window,
+) -> (Vec<Point>, Vec<Orient>, sc_place::LgStats) {
+    legalize(
+        m,
+        start,
+        Scope::Window {
+            changed,
+            held,
+            window: w,
+        },
+        &Job::new(None),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+#[test]
+fn window_scope_holds_a_held_cell_unless_it_is_named() {
+    // Legal a at 4, h at 8, c at 12 (width 4); the changed d lands on h at 8. With no held cell
+    // the neighbours give way; with h held, h is an obstacle and never moves.
+    let p = parts(
+        &[
+            ("a", 4, 4, 0),
+            ("h", 4, 8, 0),
+            ("c", 4, 12, 0),
+            ("d", 4, 8, 0),
+        ],
+        &[],
+        &[(0, 40)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let w = win(12, 0, 4, 40);
+    let (pos, ..) = window_run(&m, &m.objs.at, &only, &none(&m), w);
+    assert_ne!(at(&m, &pos, "h"), (8, 0), "a control: h gives way");
+    let held = flags(&m, &["h"]);
+    let (pos, orient, _) = window_run(&m, &m.objs.at, &only, &held, w);
+    assert_eq!(at(&m, &pos, "h"), (8, 0));
+    assert_legal(&m, &pos, &orient);
+    // A held cell that is named moves like any changed cell.
+    let both = flags(&m, &["h", "d"]);
+    let (pos, orient, _) = window_run(&m, &m.objs.at, &both, &held, w);
+    assert_legal(&m, &pos, &orient);
+    assert_ne!(
+        (at(&m, &pos, "h"), at(&m, &pos, "d")),
+        ((8, 0), (8, 0)),
+        "named cells are placed"
+    );
+}
+
+#[test]
+fn window_scope_one_cell_without_room_does_not_send_its_tile_mates_to_the_fallback() {
+    // Row 0 is cut by fixed blocks into runs of 8 (0 to 8), 10 (30 to 40) and the rest beyond
+    // 100. The changed d1 is 12 wide and fits no run; the changed d2 (4 wide) fits the run at 30.
+    // Both lie in one tile, but only d1 grows and falls back, to the free row above.
+    let p = parts(
+        &[("d1", 12, 2, 0), ("d2", 4, 32, 0)],
+        &[("fa", 22, 4, 8, 0), ("fb", 60, 4, 40, 0)],
+        &[(0, 100), (4, 100)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d1", "d2"]);
+    let (pos, orient, stats) = window_run(&m, &m.objs.at, &only, &none(&m), win(8, 0, 4, 8));
+    assert_eq!(stats.tiles, 1);
+    assert_eq!((stats.grown, stats.fallbacks), (1, 1), "{stats:?}");
+    assert_eq!(at(&m, &pos, "d1").1, 4);
+    assert_eq!(at(&m, &pos, "d2"), (32, 0));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn window_scope_an_unnamed_cell_off_the_rows_is_a_block_at_its_place() {
+    // o sits between the rows (y 2), over row 0 and row 4 at x 10 to 14. The changed d at 10
+    // would land on it; d must end clear of o, and o stays.
+    let p = parts(
+        &[("o", 4, 10, 2), ("d", 4, 10, 0), ("z", 4, 30, 0)],
+        &[],
+        &[(0, 40), (4, 40)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let (pos, ..) = window_run(&m, &m.objs.at, &only, &none(&m), win(12, 1, 4, 40));
+    assert_eq!(at(&m, &pos, "o"), (10, 2));
+    let d = at(&m, &pos, "d");
+    assert!(d.0 + 4 <= 10 || d.0 >= 14, "d at {d:?} overlaps o");
+}
+
+#[test]
+fn window_scope_rejects_sizes_out_of_range() {
+    let p = parts(&[("a", 4, 4, 0), ("d", 4, 4, 0)], &[], &[(0, 40)]);
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    for w in [
+        win(-1, 1, 4, 8),
+        win(8, 1, 4, -1),
+        win(8, 1, 0, 8),
+        win(8, sc_place::lg::MAX_ROWS + 1, 4, 8),
+    ] {
+        let e = legalize(
+            &m,
+            &m.objs.at,
+            Scope::Window {
+                changed: &only,
+                held: &none(&m),
+                window: w,
+            },
+            &Job::new(None),
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0607", "{w:?}: {}", e.message);
+    }
+}
+
+/// A legal design of `n` cells with every `step`th cell moved by `shift` sites onto its
+/// neighbours: `(model, start, changed)`.
+fn disturbed(db: &Db, step: usize, shift: i32) -> (PlaceModel, Vec<Point>, Vec<bool>) {
+    let (m, _) = model(db);
+    let (legal, ..) = run(&m, Scope::All);
+    let mut start = legal;
+    let mut changed = vec![false; m.objs.len()];
+    for i in 0..m.objs.len() {
+        if m.objs.movable[i] && !m.objs.multi_row[i] && i % step == 0 {
+            changed[i] = true;
+            start[i].x += shift;
+        }
+    }
+    (m, start, changed)
+}
+
+fn same_at_threads(m: &PlaceModel, start: &[Point], changed: &[bool], w: sc_place::Window) {
+    let held = none(m);
+    let go = |t: usize| sc_kernel::run_at(t, || window_run(m, start, changed, &held, w)).unwrap();
+    let one = go(1);
+    assert_legal(m, &one.0, &one.1);
+    for t in [8, 16] {
+        let r = go(t);
+        assert!(r.0 == one.0 && r.1 == one.1 && r.2 == one.2, "{t} threads");
+    }
+}
+
+#[test]
+fn window_scope_fixed_blocks_blockages_and_a_tall_obstacle_over_a_tile_edge() {
+    use sc_db::BlockageKind;
+    // Four rows of 300 sites with a fixed block, a legal movable tall cell and a blockage, all
+    // at x 96, 144 and 192, which are tile edges (48 wide) at the window below; many cells, every second
+    // one changed. The result is legal, the tall cell stays and the result is the same at any
+    // thread count.
+    let names: Vec<String> = (0..260).map(|i| format!("c{i}")).collect();
+    let cells: Vec<(&str, i32, i32, i32)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), 4, 6 * (i as i32 % 65), 4 * (i as i32 / 65)))
+        .collect();
+    let mut n: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.1, 4, false)).collect();
+    let mut pl_at: Vec<(&str, i32, i32, bool)> =
+        cells.iter().map(|c| (c.0, c.2, c.3, false)).collect();
+    // `m` is two rows tall and `fx` is fixed.
+    n.push(("m", 4, 8, false));
+    pl_at.push(("m", 144, 0, false));
+    n.push(("fx", 6, 4, true));
+    pl_at.push(("fx", 96, 8, true));
+    let all: Vec<&str> = n.iter().map(|t| t.0).collect();
+    let p = Parts {
+        nodes: nodes(&n),
+        nets: net_of(&all),
+        pl: pl(&pl_at),
+        scl: scl(&(0..4).map(|r| (r * 4, 4, 1, 0, 400)).collect::<Vec<_>>()),
+    };
+    let mut db = design(&p);
+    let mut t = db.begin();
+    t.add_blockage(
+        BlockageKind::Placement,
+        sc_core::geom::Rect {
+            lo: Point { x: 192, y: 0 },
+            hi: Point { x: 198, y: 8 },
+        },
+        0.0,
+        None,
+    )
+    .unwrap();
+    let _ = t.commit("blockage");
+    let (m, _) = model(&db);
+    assert!(m.objs.multi_row[obj(&m, "m")]);
+    let (m, start, changed) = disturbed(&db, 2, 3);
+    let held = none(&m);
+    let w = win(12, 1, 4, 24);
+    let (pos, orient, stats) = window_run(&m, &start, &changed, &held, w);
+    assert_eq!(at(&m, &pos, "m"), (144, 0));
+    assert!(stats.tiles > 4, "{stats:?}");
+    assert_legal(&m, &pos, &orient);
+    same_at_threads(&m, &start, &changed, w);
+}
+
+#[test]
+fn window_scope_runs_more_than_four_tiles() {
+    let p = common::synthetic(3000, 5);
+    let (m, start, changed) = disturbed(&design(&p), 7, 5);
+    let (_, _, stats) = window_run(&m, &start, &changed, &none(&m), win(12, 1, 4, 24));
+    assert!(stats.tiles > 4, "{stats:?}");
+}
+
+#[test]
+fn window_scope_site_pitch_and_north_south_rows() {
+    let rows = [Orient::N, Orient::FS, Orient::N, Orient::FS];
+    let names: Vec<String> = (0..120).map(|i| format!("c{i}")).collect();
+    let cells: Vec<(&str, i32, i32, i32)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), 4, 6 * (i as i32 % 30) + 1, 4 * (i as i32 / 30)))
+        .collect();
+    let p = parts(&cells, &[], &[(0, 90), (4, 90), (8, 90), (12, 90)]);
+    for (pitch, x0) in [(2, 1), (3, 5)] {
+        let db = turned_with(&p, &[0, 4, 8, 12], &rows, 90, pitch, x0);
+        let (m, start, changed) = disturbed(&db, 4, 2 * pitch);
+        let w = win(30, 1, 4, 60);
+        let (pos, orient, _) = window_run(&m, &start, &changed, &none(&m), w);
+        assert_legal(&m, &pos, &orient);
+        for i in 0..m.objs.len() {
+            if changed[i] {
+                assert_eq!(
+                    orient[i],
+                    if (pos[i].y / 4) % 2 == 1 {
+                        Orient::FS
+                    } else {
+                        Orient::N
+                    },
+                    "pitch {pitch}"
+                );
+                assert_eq!((pos[i].x - x0).rem_euclid(pitch), 0, "pitch {pitch}");
+            }
+        }
+        same_at_threads(&m, &start, &changed, w);
+    }
 }

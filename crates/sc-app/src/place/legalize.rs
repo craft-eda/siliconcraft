@@ -3,10 +3,13 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_core::geom::{Orient, Point};
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
-use sc_place::codes::{WINDOW_DEFAULTS, WINDOW_GREW, WINDOW_PARAMS};
-use sc_place::{ObjSrc, PlaceModel, Scope, Window, hpwl, legalize};
+use sc_place::codes::{
+    WINDOW_DEFAULTS, WINDOW_FALLBACK, WINDOW_GREW, WINDOW_NOT_LEGAL, WINDOW_PARAMS,
+};
+use sc_place::{LgStats, ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -91,7 +94,7 @@ impl Command<Ctx> for PlaceLegalizeCmd {
         )
         .with_description(
             "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The scopes `all` and `illegal` are serial; `changed` runs in parallel strips; the result depends only on the input at any thread count.\n\n\
-            `scope` is `all` (every movable cell that is not taller than a row), `changed` (the cells named in `cells` and the movable cells within a window around them, by Abacus with a larger weight for the named cells; every other cell stays; the cells not named must be legal; `window_um`, `window_rows`, `weight` and `limit_um` size it, and a note gives the values that were not set) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
+            `scope` is `all` (every movable cell that is not taller than a row), `changed` (the cells named in `cells`, none taller than a row, and the movable cells within a window around them, by Abacus with a larger weight for the named cells; every other cell stays, and the repeaters and gates of a live clock tree stay unless named; the cells not named must be legal, and the whole result is checked (`PLC0609`); `window_um`, `window_rows`, `weight` and `limit_um` size it, and a note gives the values that were not set) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
             Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.\n\n\
             The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
         )
@@ -126,7 +129,7 @@ params = { scope = "all" }
             ),
         ]})
         .with_see_also(&["place.global", "place.check", "place.detailed"])
-        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "PLC0605", "PLC0606", "PLC0607", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "PLC0605", "PLC0606", "PLC0607", "PLC0608", "PLC0609", "KRN0002", "KRN0003"])
         .with_plain_strings(&["cells"])
         .with_undoable(true)
         .with_cancellable(true)
@@ -180,19 +183,14 @@ params = { scope = "all" }
                 }
                 Scope::Window {
                     changed: &changed,
+                    held: &held,
                     window,
                 }
             }
         };
         let (pos, orient, stats) = legalize(&model, &model.objs.at, scope, &ctx.env.job)?;
-        if stats.grown > 0 || stats.fallbacks > 0 {
-            ctx.env.emit(Diagnostic::new(
-                WINDOW_GREW,
-                format!(
-                    "{} changed cells needed a window of twice the width, and {} of them were still over the limit and went to the nearest free site",
-                    stats.grown, stats.fallbacks
-                ),
-            ));
+        if p.scope == LegalizeScope::Changed {
+            window_report(ctx, &model, &pos, &orient, &stats)?;
         }
         let wire = hpwl(&model, &pos, &orient);
         ctx.env.job.charge(model.net_count() as u64)?;
@@ -239,6 +237,48 @@ params = { scope = "all" }
     }
 }
 
+/// The checks and notes of scope `changed`. The window scope checks the cells it places; the
+/// cells it leaves are the caller's. The command provides `legal`, so it checks the whole
+/// result: the cells that are not named must have been legal. (Linear in the design, like the
+/// model build.)
+fn window_report(
+    ctx: &mut Ctx,
+    model: &PlaceModel,
+    pos: &[Point],
+    orient: &[Orient],
+    stats: &LgStats,
+) -> Result<(), Diagnostic> {
+    let report = check(model, pos, orient);
+    if !report.is_legal() {
+        return Err(Diagnostic::new(
+            WINDOW_NOT_LEGAL,
+            format!(
+                "scope `changed` leaves a placement that is not legal, so a cell that is not named was not legal: {}",
+                report.summary()
+            ),
+        ));
+    }
+    if stats.grown > 0 {
+        ctx.env.emit(Diagnostic::new(
+            WINDOW_GREW,
+            format!(
+                "{} changed cells needed a window of twice the width",
+                stats.grown
+            ),
+        ));
+    }
+    if stats.fallbacks > 0 {
+        ctx.env.emit(Diagnostic::new(
+            WINDOW_FALLBACK,
+            format!(
+                "{} changed cells were still over the limit or without room on the grown window and went to the nearest free site",
+                stats.fallbacks
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The flags of the movable cells named in `cells`.
 fn changed_flags(model: &PlaceModel, p: &PlaceLegalizeParams) -> Result<Vec<bool>, Diagnostic> {
     let Some(cells) = &p.cells else {
@@ -264,6 +304,14 @@ fn changed_flags(model: &PlaceModel, p: &PlaceLegalizeParams) -> Result<Vec<bool
                 format!("`cells` names `{c}`, which is not a movable cell of the design"),
             ));
         };
+        if i64::from(model.objs.h[i]) > i64::from(model.rows.height) {
+            return Err(Diagnostic::new(
+                WINDOW_PARAMS,
+                format!(
+                    "`cells` names `{c}`, which is taller than a row; the window scope places cells of one row only"
+                ),
+            ));
+        }
         flags[i] = true;
     }
     Ok(flags)
@@ -295,6 +343,15 @@ fn window_of(
         None => unset.push("window_um = 10"),
     }
     match p.window_rows {
+        Some(r) if r > sc_place::lg::MAX_ROWS => {
+            return Err(Diagnostic::new(
+                WINDOW_PARAMS,
+                format!(
+                    "`window_rows` must be at most {}, got {r}",
+                    sc_place::lg::MAX_ROWS
+                ),
+            ));
+        }
         Some(r) => w.rows = r,
         None => unset.push("window_rows = 1"),
     }
@@ -523,6 +580,7 @@ mod tests {
             json!({"scope": "changed", "cells": ["nope"]}),
             json!({"scope": "changed", "cells": ["a1"], "window_um": -1.0}),
             json!({"scope": "changed", "cells": ["a1"], "weight": 0}),
+            json!({"scope": "changed", "cells": ["a1"], "window_rows": 65}),
             json!({"scope": "all", "cells": ["a1"]}),
         ] {
             let e = run(&reg, "place.legalize", &mut ctx, bad).unwrap_err();
@@ -557,6 +615,31 @@ mod tests {
         }
         let after = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         assert_eq!(after["violations"], json!([]));
+    }
+
+    #[test]
+    fn changed_scope_refuses_a_design_whose_other_cells_are_not_legal() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        // Two cells that are not named sit on one place, away from the named one.
+        let (p2, o2, _) = at(&ctx, "a2");
+        let a3 = inst(&ctx, "a3");
+        let mut t = ctx.db.begin();
+        t.place(a3, p2, o2, PlaceStatus::Placed).unwrap();
+        let _ = t.commit("overlap");
+        let _ = events(&mut ctx);
+        let before = ctx.db.snapshot();
+        let e = run(
+            &reg,
+            "place.legalize",
+            &mut ctx,
+            json!({"scope": "changed", "cells": ["a1"], "window_um": 0.001}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0609", "{}", e.message);
+        assert!(e.message.contains("overlap"), "{}", e.message);
+        assert_eq!(before.epoch, ctx.db.snapshot().epoch);
     }
 
     #[test]

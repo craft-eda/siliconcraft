@@ -78,7 +78,8 @@ impl CheckReport {
 
     /// The count of each kind of violation with the first one, as one line:
     /// `overlap 2 (first: ...), orientation 1 (first: ...)`.
-    pub(crate) fn summary(&self) -> String {
+    #[must_use]
+    pub fn summary(&self) -> String {
         let kinds: Vec<String> = KINDS
             .iter()
             .filter_map(|k| {
