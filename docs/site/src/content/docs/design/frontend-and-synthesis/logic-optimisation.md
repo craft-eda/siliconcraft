@@ -83,6 +83,39 @@ Recipe A on the lowered EPFL circuits (`synth.lower` of the pinned benchmarks, l
   - complete sweep: `local_matching_closes_an_answer_that_is_the_job` (a chain of wide ANDs, answer equal to the job, at one conflict) and `equal_nodes_of_the_job_are_merged_before_the_answer_is_asked` (a job with two equal multipliers, an answer with one). The member search is tested in `sc-check` (`a_node_refuted_against_the_representative_is_asked_against_the_next_members`).
 - `crates/sc-app/tests/it/synth_logic_opt.rs` runs the command: the contract row, the registered knobs, the Bit IR it commits and its counts, and the errors that leave the epoch as it was.
 
+## Window partitioner
+
+The partitioner for the windows of `synth.logic_opt` is the crate `metis` 0.2.2 (METIS 5.1, vendored through `metis-sys` 0.3.2), called as a k-way graph partition on the clique expansion of the nets. The tool owns the recursion above it (each half is a call of its own, so halves can run in parallel) and the expansion. Nothing of it is in the tool yet; this is the choice the planner starts from.
+
+- **Output at any thread count.** A call of METIS is serial and seeded, so its output is a function of the graph and the seed. Thread count enters only through the order the tool schedules calls, and results are used in window order.
+- **Licence.** `metis` and `metis-sys` are `MIT OR Apache-2.0`; the vendored METIS and GKlib are Apache-2.0. A manifest with `metis` and `mt-kahypar` passes `cargo deny check licenses bans` with `deny.toml`. The licences of the C++ code that `mt-kahypar` vendors (Mt-KaHyPar MIT, oneTBB Apache-2.0, Boost BSL-1.0, growt BSD-2-Clause, WHFC MIT) are outside what cargo-deny sees.
+- **Why not `mt-kahypar` 0.2.0.** Its deterministic preset gives the same partition at 1, 4 and 16 threads, but it cuts more on a design (below), takes seconds where METIS takes tens of milliseconds, builds in about 7 minutes cold, does not compile in the `nix develop` shell without `CXXFLAGS="-include cstdint"` (the vendored code lacks the include, so GCC fails on `uint8_t`), and takes its thread count once per process (`initialize`, a `Once`) and its seed as a global.
+- **Why not `coupe` 0.1.0.** It has no hypergraph or graph partitioner: its algorithms are geometric (space-filling curves, coordinate and inertial bisection, k-means) and number partitioning, plus move-based improvement of a given partition. A netlist has no coordinates. Last release 2022.
+- **Why not a partitioner of our own.** The own multilevel FM bisection is the fallback if no binding gives the same output at every thread count. METIS does, so it is not written.
+
+### Evidence
+
+Input: the Bit IR of `ibex.minimal` after `synth.lower` (`nix develop .#synth`, library `sky130_fd_sc_hd`), the largest module: 8880 `and` and `xor` gates as vertices of weight 1, 8863 nets (a driver and its gate readers, nets of at least two pins) as hyperedges; registers, ports and instance pins are not vertices. Imbalance limit 5 %, seed 42. The cut is the number of nets with pins in more than one block and `km1` the sum of blocks minus one over the nets, both computed by the same code from the partition of each partitioner. `mt-kahypar` runs its deterministic preset (objective `km1`), `metis` runs `METIS_PartGraphKway` on the clique expansion (weight `1000 / (pins - 1)` per pair, nets above 64 pins left out of the graph, still counted in the cut). Each row is 5 runs at 1, 4 and 16 threads for k = 16 and 3 runs at 1 and 16 threads for the others; every run of a row gave the same partition (the same hash of the block vector).
+
+| k | Partitioner | Cut nets | km1 | Imbalance | Time, 1 thread | Time, 16 threads | Same at all thread counts |
+|---|---|---|---|---|---|---|---|
+| 2 | mt-kahypar, deterministic | 215 | 215 | 3.0 % | 0.3 to 0.5 s | 0.05 s | yes |
+| 2 | metis | 41 | 41 | 0.9 % | below 0.01 s | below 0.01 s | yes |
+| 16 | mt-kahypar, deterministic | 632 | 1058 | 4.9 % | 1.6 to 3.0 s | 0.3 to 0.5 s | yes |
+| 16 | metis | 64 | 637 | 2.3 % | 0.01 to 0.03 s | 0.01 to 0.02 s | yes |
+| 64 | mt-kahypar, deterministic | 874 | 1867 | 4.5 % | 3.4 to 21 s | 1.7 to 2.8 s | yes |
+| 64 | metis | 259 | 1749 | 1.6 % | 0.04 to 0.10 s | 0.04 to 0.15 s | yes |
+
+- The default (not deterministic) preset of `mt-kahypar` at k = 16 gives different partitions at 4 and 16 threads in every run (cut 282 to 315, `km1` 582 to 674), so it cannot be the base; at 1 thread it repeats (cut 289, `km1` 638).
+- The times are wall time on a shared host with a load average of 70 to 150, so they are orders of magnitude, not measurements.
+- A second input is 100 copies of that hypergraph with 4000 random two-pin nets between the copies (888 000 vertices). At k = 2 the deterministic preset cuts 1905 nets (imbalance 4.0 %, 22.8 s at 1 thread, 8.6 s at 16) and METIS cuts 5146 (imbalance 0.0 %, 1.3 s at either), the same partition at 1 and 16 threads each. The input is synthetic: a planner first splits a body into regions that do not read each other, and does not partition across them.
+- The clique expansion costs the square of a net's pins, which is why nets above a cap are left out of the graph. A cap of 64 is what the spike used; the planner sets it by measurement.
+- The spike code is in `.scratch/1116/` (ignored).
+
+### Revisit the partitioner when
+
+A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets than the deterministic preset of `mt-kahypar` on the same windows, or the high-fanout nets it leaves out of the graph decide the cuts: then a hypergraph partitioner (the deterministic preset, with its build and thread-pool constraints) or our own multilevel FM on hypergraphs. `metis-sys` fails to build on a target of `deny.toml` (only the host was built). A METIS call on the biggest region has a serial time that shows in the wall time of a design: then that call is split by connected component first, or by our own bisection.
+
 ## Revisit when
 
 A measurement on a larger design shows that the XOR gates lost in the answers cost area after mapping, or that the mapper cannot find them again: then a rewriting engine that keeps XOR nodes, or a post-pass that rebuilds `xor` nodes from the shapes, is worth its cost. Recipe A is changed or a second recipe is added after it has been measured against the mapped result. A design has so many jobs that one process each costs more than the optimisation gains: then a job holds several modules or regions. Sequential optimisation is added.
