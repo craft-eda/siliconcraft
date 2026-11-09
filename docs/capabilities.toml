@@ -638,7 +638,7 @@ need = "Automatic macro placement with halos and channels"
 reference = "mpl (hierarchical macro placer)"
 status = "in-progress"
 issues = [75, 109, 1088, 1089]
-note = "`floorplan.place_macros`, sc-macro: the placer is a required parameter; `hier` is one level of clusters from the recorded hierarchy, sequence pair annealing in parallel runs, tiles of one master with pin-aware channels from required halo and channel levers, tiles pushed to the core edges and mirrored on real pins, the same result at any thread count; the corpus flow uses it; macros can also move in the mixed-size global placement, and `floorplan.macro_halos` fixes them and blocks a halo around each"
+note = "`floorplan.place_macros`, sc-macro: the placer is a required parameter; `hier` is one level of clusters from the recorded hierarchy, sequence pair annealing in parallel runs, tiles of one master with pin-aware channels from required halo and channel levers, tiles pushed to the core edges and mirrored on real pins, the same result at any thread count; `re2map` is the Re2MaP family: prototype placements with the macros placed so far fixed, groups moved onto an ellipse and packed into the corners, fixed, and prototyped again until every macro is placed, the same result at any thread count; `bench corpus pnr --macro-placer re2map` selects it in the corpus harness, where `hier` is the default; macros can also move in the mixed-size global placement, and `floorplan.macro_halos` fixes them and blocks a halo around each"
 
 [[capability]]
 area = "Floorplanning"
@@ -795,7 +795,7 @@ name = "Congestion-driven and routability-driven placement"
 need = "Padding and expansion from congestion maps"
 reference = "gpl -routability_driven"
 status = "planned"
-issues = [73]
+issues = [73, 1161]
 
 [[capability]]
 area = "Placement"
@@ -1266,7 +1266,7 @@ need = "Guides within capacity"
 reference = "grt (FastRoute family)"
 status = "in-progress"
 issues = [83, 440, 441, 451, 718]
-note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the negotiated congestion cost of PathFinder (history and a growing present factor), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; it stops at zero overflow, after a number of iterations without a better state or at a bound, and keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. `io.read_guides` stores the guides of another tool as the global route. Wire costs more with the resistance of its layer, so long nets go up. No guide patching, no via demand and no timing-driven cost. The capacity the router uses keeps a share of the free tracks that falls with the pins and the wire of the nets in the GCell (`route.estimate.reserve_*`)"
+note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the negotiated congestion cost of PathFinder (history and a growing present factor), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; it stops at zero overflow, after a number of iterations without a better state or at a bound, and keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. `io.read_guides` stores the guides of another tool as the global route. Wire costs more with the resistance of its layer, so long nets go up. No guide patching, no via demand and no timing-driven cost. The capacity the router uses is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1282,8 +1282,8 @@ name = "Detailed routing with rip-up and reroute"
 need = "DRC-clean routed shapes"
 reference = "drt"
 status = "in-progress"
-issues = [84]
-note = "`route.detailed` (sc-route): one pass over the stored global route, in windows of GCells split by cost and coloured, on one sparse graph per window with off-track access points as nodes; prices for shorts, spacing, line-end and corner regions of other owners, wire outside the guide and minimum area in the search; then a repair driven by the violations of `sc-drc`: windows on a grid shifted every iteration, the nets of their violations ripped up inside them and routed again with prices on the places of the violations and their history, each window keeping the best of its tries or its old metal, escalation of stuck violations, the best state kept, stops on a clean state, an iteration bound, patience and a stall test; stored as regular wiring with its GCELLGRID, the same at any thread count, read by the OpenROAD checker and `route.check`. It misses its target: it does not reach zero violations; on ibex sky130 the repair removes about 1 % per iteration (124128 to 119815 by our checker in three iterations, 123931 by the OpenROAD checker), on ibex ASAP7 about half (39979 to 18684 in nine, 19122 by the OpenROAD checker) at 1145 s; the corpus flow runs the first pass only"
+issues = [84, 1150, 1151]
+note = "`route.detailed` (sc-route): one pass over the stored global route, in windows of GCells split by cost and coloured, on one sparse graph per window with off-track access points as nodes; prices for shorts, spacing, line-end and corner regions of other owners, wire outside the guide and minimum area in the search. Then a repair driven by the violations of `sc-drc`, in iterations: windows on a grid shifted every iteration; a window works through a queue of its ripped nets one at a time, as in TritonRoute-WXL, each net routed again at most 4 times with prices on the violations and their history; one window per net per colour; a region check around the old and new metal, by a window-local checker that is edited in place; each window keeps its result only if a full check of the window shows fewer violations than before, else its old metal; the best state is kept; it stops on a clean state, an iteration bound, patience or a stall test. Stored as regular wiring with its GCELLGRID, the same at any thread count, read by the OpenROAD checker and `route.check`. It does not reach zero violations; the corpus flow runs the first pass only"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
