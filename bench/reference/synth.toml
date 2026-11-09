@@ -1,7 +1,11 @@
 # Inputs of the reference synthesis script `synth.ys`: the library entries and the designs.
 # `cargo xtask bench ref-synth` fills the {fields} of the script from them.
 
-# sky130_fd_sc_hd, typical corner. The Liberty file is relative to SC_SKY130_HD.
+# sky130_fd_sc_hd, typical corner. The Liberty file is relative to SC_SKY130_HD. The kit library
+# is built from this Liberty file and the tech LEF and merged cell LEF of the sky130hd platform of
+# OpenROAD-flow-scripts (`flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef` and
+# `sky130_fd_sc_hd_merged.lef` under SC_ORFS, commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c),
+# read unmodified.
 [library.sky130_hd]
 liberty = "sky130_fd_sc_hd__tt_025C_1v80.lib"
 # DONT_USE_CELLS of flow/platforms/sky130hd/config.mk in

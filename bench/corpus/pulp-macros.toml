@@ -21,7 +21,7 @@ placer = "hier"
 [[kit]]
 name = "sky130"
 profile = "sky130-openram-v1"
-tech_lef = "sky130_fd_sc_hd__nom.tlef"
+tech_lef = "flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef"
 # The macro halo of the sky130hd platform of OpenROAD-flow-scripts: the macro grids of its
 # power grid have a halo of 2.0 um on every side (`flow/platforms/sky130hd/pdn.tcl`,
 # `-halo {2.0 2.0 2.0 2.0}`), the one published value of the kit.

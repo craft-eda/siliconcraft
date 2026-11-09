@@ -48,7 +48,7 @@ pub(crate) struct KitMacros {
     /// The profile of the view generator, a built-in profile.
     pub profile: String,
     /// The technology LEF the generator reads its site and pin tracks from, relative to the
-    /// directory of the kit (`SC_SKY130_HD`).
+    /// directory of the kit (`SC_ORFS` for sky130, `SC_ASAP7` for ASAP7).
     pub tech_lef: String,
     /// The halo around each macro, in microns.
     pub halo_um: f64,
@@ -177,7 +177,7 @@ impl MacroData {
         let profile = Profile::named(&k.profile)?;
         let kit_dir = match kit {
             Kit::Sky130 => {
-                PathBuf::from(std::env::var_os("SC_SKY130_HD").context("SC_SKY130_HD is not set")?)
+                PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?)
             }
             Kit::Asap7 => {
                 PathBuf::from(std::env::var_os("SC_ASAP7").context("SC_ASAP7 is not set")?)

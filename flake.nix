@@ -162,6 +162,8 @@
           SC_SV_TESTS = self.packages.${pkgs.stdenv.hostPlatform.system}.sv-tests;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
+          # The sky130hd platform files (tech LEF, merged cell LEF) the kit library is built from.
+          SC_ORFS = self.packages.${pkgs.stdenv.hostPlatform.system}.orfs;
           # The tools of the sign-off of our own netlists (`bench synth-area`).
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;

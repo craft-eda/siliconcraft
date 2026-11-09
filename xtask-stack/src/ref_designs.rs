@@ -392,26 +392,43 @@ pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
     if out.exists() {
         std::fs::remove_file(&out)?;
     }
-    let t = hd;
-    let mut lefs: Vec<PathBuf> = std::fs::read_dir(t.join("cells"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "lef"))
-        .collect();
-    lefs.sort();
+    let (tech, cells) = sky130_lefs()?;
     let mut args: Vec<String> = vec!["lib".into(), "build".into()];
     args.extend([
         "--liberty".into(),
-        t.join("sky130_fd_sc_hd__tt_025C_1v80.lib")
+        hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib")
             .display()
             .to_string(),
         "--tech-lef".into(),
-        t.join("sky130_fd_sc_hd__nom.tlef").display().to_string(),
+        tech.display().to_string(),
         "--cell-lefs".into(),
+        cells.display().to_string(),
     ]);
-    args.extend(lefs.iter().map(|p| p.display().to_string()));
     args.extend(["--out".into(), out.display().to_string()]);
     sc(bin, &args)?;
     Ok(out)
+}
+
+/// The technology LEF and the merged cell LEF of the sky130hd platform of the pinned ORFS
+/// (`SC_ORFS`), the same files the reference flow reads, from which every sky130 kit library
+/// of the harness is built. The Liberty file stays the one of the PDK (`SC_SKY130_HD`).
+///
+/// # Errors
+/// `SC_ORFS` is not set or a file is missing.
+pub fn sky130_lefs() -> Result<(PathBuf, PathBuf)> {
+    let orfs = std::env::var_os("SC_ORFS")
+        .map(PathBuf::from)
+        .context("SC_ORFS is not set (run inside `nix develop .#synth`)")?;
+    let (platform, [tech, cells]) =
+        crate::place_eval::platform_files(crate::pulp::kit::Kit::Sky130);
+    let dir = orfs.join("flow/platforms").join(platform);
+    let (tech, cells) = (dir.join(tech), dir.join(cells));
+    for f in [&tech, &cells] {
+        if !f.is_file() {
+            bail!("{} does not exist (SC_ORFS)", f.display());
+        }
+    }
+    Ok((tech, cells))
 }
 
 /// The timing of `sc` in one delay mode.

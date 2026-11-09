@@ -459,17 +459,12 @@ impl Runner {
             return Ok(p);
         }
         let hd = input_dir("SC_SKY130_HD")?;
-        let mut lefs: Vec<PathBuf> = std::fs::read_dir(hd.join("cells"))
-            .with_context(|| format!("reading {}", hd.join("cells").display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "lef"))
-            .collect();
-        lefs.sort();
+        let (tech, cells) = crate::ref_designs::sky130_lefs()?;
         let out = self.dir.path().join("sky130_fd_sc_hd.sclib");
         sc_libbuild::build_files(
             &hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-            &hd.join("sky130_fd_sc_hd__nom.tlef"),
-            &lefs,
+            &tech,
+            &[cells],
             &out,
             &sc_libbuild::FitKnobs::default(),
             env!("CARGO_PKG_VERSION"),

@@ -107,14 +107,10 @@ fn kit_files(o: &Options) -> Result<(PathBuf, Vec<PathBuf>, PathBuf)> {
     let (tech, mut cells, lib) = match o.kit {
         Kit::Sky130 => {
             let d = env_dir("SC_SKY130_HD")?;
-            let mut cells: Vec<PathBuf> = std::fs::read_dir(d.join("cells"))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
-                .collect();
-            cells.sort();
+            let (tech, cells) = crate::ref_designs::sky130_lefs()?;
             (
-                d.join("sky130_fd_sc_hd__nom.tlef"),
-                cells,
+                tech,
+                vec![cells],
                 d.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
             )
         }
