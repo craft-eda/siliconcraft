@@ -26,7 +26,7 @@ pub const INVENTORY: &str = include_str!("../../data/ispd08-inventory.tsv");
 /// The versions of the references that inventory entries cite.
 pub const VERSIONS: &[&str] = &["ISPD2008"];
 
-/// The route constructs [`write`] emits. Round trip: [`read_route`] of the text gives the nets
+/// The route constructs [`write()`] emits. Round trip: [`read_route`] of the text gives the nets
 /// that were written.
 pub const WRITTEN: &[(&str, &str)] = &[
     ("route", "net_header"),
