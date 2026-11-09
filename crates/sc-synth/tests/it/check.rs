@@ -1448,11 +1448,18 @@ enum CopyEdit {
 /// the copy edited as `edit` says, so that it no longer has the structure of `leaf`; and the
 /// edited gate.
 fn copied(edit: CopyEdit) -> (WordIr, Db, BitIr, LitNets, InstId) {
-    use sc_core::names::NameLookup;
     let ir = two_leaves_ir();
-    let (mut db, bit, table) = mapped_with_table(&ir);
+    let (db, bit, table, gate) = copied_of(&ir, edit, 1);
+    (ir, db, bit, table, gate)
+}
+
+/// [`copied`] for the netlist that `ir` maps to: `leaf` is instantiated twice and its copy
+/// `leaf_1` is edited. `copies` is the number of copies that `design.uniquify` makes.
+fn copied_of(ir: &WordIr, edit: CopyEdit, copies: u32) -> (Db, BitIr, LitNets, InstId) {
+    use sc_core::names::NameLookup;
+    let (mut db, bit, table) = mapped_with_table(ir);
     let mut t = db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    assert_eq!(sc_db::uniquify(&mut t).unwrap(), copies);
     let _ = t.commit("uniquify");
     let mut t = db.begin();
     let d = t.design();
@@ -1504,7 +1511,7 @@ fn copied(edit: CopyEdit) -> (WordIr, Db, BitIr, LitNets, InstId) {
     assert_eq!(origins.get(&copy.raw()), Some(&leaf));
     let ix = sc_synth::ModIndex::new(d);
     assert!(sc_synth::same_structure(d, &ix, &origins, copy, leaf).is_err());
-    (ir, db, bit, table, gate)
+    (db, bit, table, gate)
 }
 
 #[test]
@@ -1559,6 +1566,86 @@ fn a_wrong_copy_still_fails_with_the_hints_read_by_name() {
         e.message
     );
     assert_eq!(e.payload["module"], "leaf_1");
+}
+
+/// `two_leaves_ir` where each `leaf` also feeds its register `p` (data `en`; none without
+/// `regs`, where `en` itself is fed) to the input `d` of an instance `k` of `sub`. `sub` holds
+/// a register `c` of `d` (none without `regs`: a feed-through) that it outputs as `y`, and
+/// nothing reads `k.y`. So `p`, `c` and the input pin `k.d` are dead.
+fn dead_pin_leaves_ir(regs: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let sub = ir.add_module("sub").unwrap();
+    let sclk = input(&mut ir, sub, "clk", 1);
+    let sd = input(&mut ir, sub, "d", 1);
+    let sy = if regs {
+        reg(&mut ir, sub, "c", sclk, sd)
+    } else {
+        sd
+    };
+    output(&mut ir, sub, "y", sy);
+    let leaf = ir.add_module("leaf").unwrap();
+    let (ins, q, y) = logic(&mut ir, leaf, false);
+    let feed = if regs {
+        reg(&mut ir, leaf, "p", ins[0], ins[2])
+    } else {
+        ins[2]
+    };
+    ir.add_op(
+        leaf,
+        OpSpec::Inst {
+            callee: sub,
+            name: "k",
+            args: &[ins[0], feed],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    output(&mut ir, leaf, "q", q);
+    output(&mut ir, leaf, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let tins: Vec<ValueId> = [
+        ("clk", 1),
+        ("rst", 1),
+        ("en", 1),
+        ("sel", 1),
+        ("a", 4),
+        ("b", 4),
+    ]
+    .iter()
+    .map(|(n, w)| input(&mut ir, top, n, *w))
+    .collect();
+    for name in ["u0", "u1"] {
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: leaf,
+                    name,
+                    args: &tins,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+        output(&mut ir, top, &format!("q_{name}"), rs[0]);
+        output(&mut ir, top, &format!("y_{name}"), rs[1]);
+    }
+    ir
+}
+
+#[test]
+fn a_copy_changed_apart_has_the_dead_pins_of_its_origin() {
+    // The Word IR has the registers `p` and `c`, which nothing reads, so the pin `k.d` is
+    // dead. The netlist has neither and feeds `en` to `k.d`. The check ties the pin to 0 on
+    // both sides in `leaf`, and in `leaf_1`, which is checked on its own against `leaf` because
+    // its structure differs.
+    let (db, ..) = copied_of(&dead_pin_leaves_ir(false), CopyEdit::SwapInputs, 2);
+    let snap = db.snapshot();
+    let c = check(&dead_pin_leaves_ir(true), &snap.design, 200_000)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.unread, 2, "p of leaf and c of sub");
 }
 
 // ---- unread across the instance tree ----------------------------------------------------------

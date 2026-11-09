@@ -1824,6 +1824,7 @@ fn drop_unread(
     gold: &mut BitIr,
     imp: &mut BitIr,
     by_name: &BTreeMap<String, BModuleId>,
+    canon: &BTreeMap<String, String>,
     (top, blanked): (&str, &mut Blanked),
 ) -> u64 {
     // The register names of the netlist, by module.
@@ -1890,7 +1891,16 @@ fn drop_unread(
     }
     by_module.retain(|_, (registers, _)| *registers > 0);
     let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
-    blank_dead_pins(gold, imp, by_name, (&all, blanked));
+    // The netlist modules behind each module of the Word IR side: the namesake and the copies
+    // of it (`design.uniquify`). An instance of a copy is an instance of its origin, so the
+    // pins and ports that no instance reads are dead in the copy too, whether it is checked on
+    // its own or skipped for having the structure of its origin.
+    let mut targets: BTreeMap<String, Vec<BModuleId>> = BTreeMap::new();
+    for (name, &m) in by_name {
+        let origin = canon.get(name).unwrap_or(name);
+        targets.entry(origin.clone()).or_default().push(m);
+    }
+    blank_dead_pins(gold, imp, &targets, (&all, blanked));
     if gold.kill_nodes(&all).is_ok() {
         return by_module.values().map(|(r, _)| *r).sum();
     }
@@ -1914,7 +1924,7 @@ fn drop_unread(
 fn blank_dead_pins(
     gold: &mut BitIr,
     imp: &mut BitIr,
-    by_name: &BTreeMap<String, BModuleId>,
+    targets: &BTreeMap<String, Vec<BModuleId>>,
     (dead, blanked): (&[sc_bit::NodeId], &mut Blanked),
 ) {
     let set: BTreeSet<u32> = dead.iter().map(|n| n.raw()).collect();
@@ -1939,22 +1949,24 @@ fn blank_dead_pins(
             }
             blanked.insert((gold.module_name(gm).to_owned(), out_ordinal - 1));
             let _ = gold.set_port_driver(gm, p, Lit::FALSE);
-            let Some(&im) = by_name.get(gold.module_name(gm)) else {
-                continue;
-            };
-            let named = ports_by_name.entry(im.raw()).or_insert_with(|| {
-                imp.ports_of(im)
-                    .into_iter()
-                    .map(|q| {
-                        let i = imp.port_info(q);
-                        ((imp.str(i.name).to_owned(), i.bit), q)
-                    })
-                    .collect()
-            });
-            if let Some(&q) = named.get(&(gold.str(info.name).to_owned(), info.bit))
-                && imp.port_info(q).dir == BitPortDir::Out
+            for &im in targets
+                .get(gold.module_name(gm))
+                .map_or(&[][..], Vec::as_slice)
             {
-                let _ = imp.set_port_driver(im, q, Lit::FALSE);
+                let named = ports_by_name.entry(im.raw()).or_insert_with(|| {
+                    imp.ports_of(im)
+                        .into_iter()
+                        .map(|q| {
+                            let i = imp.port_info(q);
+                            ((imp.str(i.name).to_owned(), i.bit), q)
+                        })
+                        .collect()
+                });
+                if let Some(&q) = named.get(&(gold.str(info.name).to_owned(), info.bit))
+                    && imp.port_info(q).dir == BitPortDir::Out
+                {
+                    let _ = imp.set_port_driver(im, q, Lit::FALSE);
+                }
             }
         }
     }
@@ -1972,7 +1984,10 @@ fn blank_dead_pins(
     let mut named: BTreeMap<u32, BTreeMap<String, sc_bit::BInstId>> = BTreeMap::new();
     for (gm, i, k) in blank {
         let name = gold.str(gold.inst_name(i)).to_owned();
-        if let Some(&im) = by_name.get(gold.module_name(gm)) {
+        for &im in targets
+            .get(gold.module_name(gm))
+            .map_or(&[][..], Vec::as_slice)
+        {
             let insts = named.entry(im.raw()).or_insert_with(|| {
                 imp.insts_of(im)
                     .into_iter()
@@ -2396,7 +2411,13 @@ pub(crate) fn compare_netlist(
     let mut blanked = Blanked::new();
     if pass == Pass::Check {
         let top_name = imp.module_name(imp_top).to_owned();
-        done.unread = drop_unread(&mut gold, &mut imp, &by_name, (&top_name, &mut blanked));
+        done.unread = drop_unread(
+            &mut gold,
+            &mut imp,
+            &by_name,
+            &canon,
+            (&top_name, &mut blanked),
+        );
         // A frozen Word IR without the module of the top compares nothing.
         if !gold
             .modules()
