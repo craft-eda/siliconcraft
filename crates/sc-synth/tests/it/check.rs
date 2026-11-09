@@ -1915,24 +1915,104 @@ fn keep_block(db: &mut Db, module: &str) {
     let _ = t.commit("keep");
 }
 
+/// Records the keep boundaries `names` of `ir` as the ones `synth.lower` applied.
+fn apply_kept(db: &mut Db, ir: &WordIr, names: &[&str]) {
+    let ids: Vec<u32> = ir
+        .modules()
+        .into_iter()
+        .filter(|&m| names.contains(&ir.module_name(m)))
+        .map(|m| m.raw())
+        .collect();
+    let mut t = db.begin();
+    t.set_extension(std::sync::Arc::new(
+        sc_synth::Tops::new(&[]).with_applied(&ids),
+    ))
+    .unwrap();
+    let _ = t.commit("applied");
+}
+
 #[test]
-fn the_check_reads_the_keep_boundary_of_the_pass() {
+fn the_check_reads_the_keep_boundary_the_pass_applied() {
     // Without the boundary the pass drops both registers of the loop (see above). With `leaf`
-    // kept, the pass keeps them, and the check, which reads `design.keep`, expects them.
+    // kept, the pass keeps them, and the check, which reads what the lowering applied,
+    // expects them.
     let ir = tree_ir(true, Use::Dangling);
     let mut db = mapped_after_removal_keeping(&ir, &["leaf"]);
-    keep_block(&mut db, "leaf");
+    apply_kept(&mut db, &ir, &["leaf"]);
     let snap = db.snapshot();
     let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!((c.registers, c.unread), (2, 0));
 }
 
 #[test]
-fn a_netlist_that_dropped_registers_behind_a_kept_boundary_is_syn0530() {
+fn a_netlist_that_dropped_registers_behind_an_applied_boundary_is_syn0530() {
+    let ir = tree_ir(true, Use::Dangling);
+    let mut db = mapped_after_removal(&ir);
+    apply_kept(&mut db, &ir, &["leaf"]);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().any(|e| *e.code() == SYN0530), "{errs:?}");
+}
+
+#[test]
+fn a_keep_set_after_the_netlist_does_not_change_the_check() {
+    // `design.keep` after `synth.map`: the netlist was made without the boundary, and the
+    // check reads the boundaries the lowering applied, so it still passes.
     let ir = tree_ir(true, Use::Dangling);
     let mut db = mapped_after_removal(&ir);
     keep_block(&mut db, "leaf");
     let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
+}
+
+/// `leaf(a, b)`: `y = a & b`; `top(x)`: `o = u.y` with `u(x, 0)`.
+fn tied_ir() -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let a = input(&mut ir, leaf, "a", 1);
+    let b = input(&mut ir, leaf, "b", 1);
+    let y = nary(&mut ir, leaf, OpKind::And, &[a, b]);
+    output(&mut ir, leaf, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let x = input(&mut ir, top, "x", 1);
+    let zero = {
+        let bits = sc_word::Bits::from_u64(1, 0).unwrap();
+        let op = ir.add_op(top, OpSpec::Const(&bits), None, None).unwrap();
+        value(&ir, op)
+    };
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[x, zero],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let r = ir.op_results(u).next().map(ValueId::new).unwrap();
+    output(&mut ir, top, "o", r);
+    ir
+}
+
+#[test]
+fn the_check_propagates_across_an_unkept_boundary_and_not_an_applied_one() {
+    let ir = tied_ir();
+    // Made with the boundary: the leaf keeps its gate. The check must not fold it either.
+    let mut db = mapped_after_removal_keeping(&ir, &["leaf"]);
+    apply_kept(&mut db, &ir, &["leaf"]);
+    let snap = db.snapshot();
+    check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    // The same netlist against a check that applied no boundary differs in `leaf`.
+    let db = mapped_after_removal_keeping(&ir, &["leaf"]);
+    let snap = db.snapshot();
     let errs = check(&ir, &snap.design, 200_000).unwrap_err();
-    assert!(errs.iter().any(|e| *e.code() == SYN0530), "{errs:?}");
+    assert!(errs.iter().any(|e| e.message.contains("leaf")), "{errs:?}");
+    // Unkept both ways passes.
+    let db = mapped_after_removal(&ir);
+    let snap = db.snapshot();
+    check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
 }

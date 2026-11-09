@@ -18,6 +18,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             into it.",
     sections: &[
         SectionDoc {
+            name: "tops.applied",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each keep boundary that `synth.lower` applied; the later passes and `synth.check` read this set, not the markers; strictly ascending.",
+        },
+        SectionDoc {
             name: "tops.kept",
             kind: ElemKind::U32,
             doc: "The Word IR module of each module that `synth.keep_boundary` marked for synthesis only (`db = false`); strictly ascending.",
@@ -36,6 +41,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
 pub struct Tops {
     module: Column<u32>,
     kept: Column<u32>,
+    applied: Column<u32>,
 }
 
 impl Tops {
@@ -67,6 +73,26 @@ impl Tops {
         s
     }
 
+    /// `self` with the keep boundaries that `synth.lower` applied (Word IR module IDs).
+    #[must_use]
+    pub fn with_applied(&self, applied: &[u32]) -> Tops {
+        let mut sorted = applied.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut s = self.clone();
+        s.applied = Column::default();
+        for m in sorted {
+            s.applied.push(m);
+        }
+        s
+    }
+
+    /// The Word IR modules of the keep boundaries `synth.lower` applied, ascending.
+    #[must_use]
+    pub fn applied(&self) -> Vec<u32> {
+        self.applied.iter().copied().collect()
+    }
+
     /// The Word IR modules marked for synthesis only, ascending.
     #[must_use]
     pub fn kept(&self) -> Vec<u32> {
@@ -83,10 +109,14 @@ impl Tops {
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let s = Tops {
         module: r.column("tops.module", Some::<u32>)?,
+        applied: r.column("tops.applied", Some::<u32>)?,
         kept: r.column("tops.kept", Some::<u32>)?,
     };
     if (1..s.module.len()).any(|k| s.module.get(k - 1) >= s.module.get(k)) {
         return Err(r.malformed("tops.module", "the modules do not ascend strictly"));
+    }
+    if (1..s.applied.len()).any(|k| s.applied.get(k - 1) >= s.applied.get(k)) {
+        return Err(r.malformed("tops.applied", "the modules do not ascend strictly"));
     }
     if (1..s.kept.len()).any(|k| s.kept.get(k - 1) >= s.kept.get(k)) {
         return Err(r.malformed("tops.kept", "the modules do not ascend strictly"));
@@ -101,6 +131,7 @@ impl Extension for Tops {
 
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         Ok(vec![
+            RawSection::pod("tops.applied", ElemKind::U32, &self.applied),
             RawSection::pod("tops.kept", ElemKind::U32, &self.kept),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
         ])
@@ -110,6 +141,8 @@ impl Extension for Tops {
         other.downcast_ref::<Tops>().is_some_and(|o| {
             self.module.len() == o.module.len()
                 && self.module.iter().eq(o.module.iter())
+                && self.applied.len() == o.applied.len()
+                && self.applied.iter().eq(o.applied.iter())
                 && self.kept.len() == o.kept.len()
                 && self.kept.iter().eq(o.kept.iter())
         })
@@ -153,5 +186,46 @@ pub fn kept_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BModu
             let n = bit.module_name(m);
             marked.contains(n) || hier.is_some_and(|h| h.keep_of(n).is_some())
         })
+        .collect()
+}
+
+/// The modules of `bit` that are the keep boundaries `synth.lower` applied: the Word IR modules
+/// of `tops.applied`, found by name in `word`. A later `design.keep` or `synth.keep_boundary`
+/// is not in it until `synth.lower` runs again. Without a record there are none.
+#[must_use]
+pub fn applied_in(
+    bit: &sc_bit::BitIr,
+    word: &sc_word::WordIr,
+    tops: Option<&Tops>,
+) -> Vec<sc_bit::BModuleId> {
+    let Some(tops) = tops else {
+        return Vec::new();
+    };
+    let wanted = tops.applied();
+    let names: std::collections::BTreeSet<&str> = word
+        .modules()
+        .into_iter()
+        .filter(|m| wanted.contains(&m.raw()))
+        .map(|m| word.module_name(m))
+        .collect();
+    bit.modules()
+        .into_iter()
+        .filter(|&m| names.contains(bit.module_name(m)))
+        .collect()
+}
+
+/// The Word IR module IDs of the Bit IR modules `kept`, found by name.
+#[must_use]
+pub fn word_ids_of(
+    bit: &sc_bit::BitIr,
+    word: &sc_word::WordIr,
+    kept: &[sc_bit::BModuleId],
+) -> Vec<u32> {
+    let names: std::collections::BTreeSet<&str> =
+        kept.iter().map(|&m| bit.module_name(m)).collect();
+    word.modules()
+        .into_iter()
+        .filter(|&m| names.contains(word.module_name(m)))
+        .map(|m| m.raw())
         .collect()
 }

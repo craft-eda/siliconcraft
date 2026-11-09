@@ -113,7 +113,11 @@ pub fn check_golden_with(
         golden,
         design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
     );
-    let kept = crate::tops::kept_in(&lowered.bit, design);
+    let kept = crate::tops::applied_in(
+        &lowered.bit,
+        golden,
+        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
+    );
     let before = lowered.bit.clone();
     let tied = crate::specialise::propagate_port_constants(&mut lowered.bit, &tops, &kept)
         .map_err(|d| vec![d])?;
@@ -130,7 +134,7 @@ pub fn check_golden_with(
     let c = compare_netlist(
         &lowered.bit,
         design,
-        (opts, hints.as_ref()),
+        (opts, hints.as_ref(), &kept),
         job,
         Pass::Check,
         progress,

@@ -17,7 +17,7 @@ use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check_with;
 use sc_synth::{
     DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, check_propagation,
-    kept_in, lower_with, propagate_port_constants, tops_in,
+    kept_in, lower_with, propagate_port_constants, tops_in, word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -123,7 +123,7 @@ fn propagate_constants(
     design: &sc_db::Design,
     word: &WordIr,
     opts: Option<&CheckOpts>,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<sc_bit::BModuleId>, Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
     let kept = kept_in(bit, design);
     let before = bit.clone();
@@ -156,7 +156,7 @@ fn propagate_constants(
     for d in tied.notes(bit) {
         ctx.env.emit(d);
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// Records the counts as metrics.
@@ -331,7 +331,13 @@ command = "synth.lower"
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(1)).next_u64(),
         });
-        propagate_constants(ctx, &mut lowered.bit, design, word, check_opts.as_ref())?;
+        let kept = propagate_constants(ctx, &mut lowered.bit, design, word, check_opts.as_ref())?;
+        // The boundaries applied here are what `synth.remove_unread` and `synth.check` read.
+        let tops_rec = design
+            .ext::<Tops>(&TOPS)
+            .cloned()
+            .unwrap_or_default()
+            .with_applied(&word_ids_of(&lowered.bit, word, &kept));
         let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {
@@ -339,6 +345,10 @@ command = "synth.lower"
         }
         let mut t = ctx.db.begin();
         if let Err(e) = t.set_extension(Arc::new(lowered.bit)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        if let Err(e) = t.set_extension(Arc::new(tops_rec)) {
             drop(t);
             return Err(Diagnostic::from(e));
         }

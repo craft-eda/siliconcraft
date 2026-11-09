@@ -1702,7 +1702,7 @@ pub fn check_netlist_with(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<(), Vec<Diagnostic>> {
-    compare_netlist(gold, design, (opts, cover), job, Pass::Map, progress).map(|_| ())
+    compare_netlist(gold, design, (opts, cover, &[]), job, Pass::Map, progress).map(|_| ())
 }
 
 /// The copies of the netlist that `design.uniquify` made (`copy_origins`) whose name is not a
@@ -2362,7 +2362,7 @@ fn check_all(
 pub(crate) fn compare_netlist(
     gold: &BitIr,
     design: &Design,
-    (opts, cover): (&CheckOpts, Option<&LitNets>),
+    (opts, cover, applied): (&CheckOpts, Option<&LitNets>, &[BModuleId]),
     job: &Job,
     pass: Pass,
     progress: &(dyn Fn(u64, u64) + Sync),
@@ -2412,14 +2412,14 @@ pub(crate) fn compare_netlist(
     let mut blanked = Blanked::new();
     if pass == Pass::Check {
         let top_name = imp.module_name(imp_top).to_owned();
-        let boundaries = crate::tops::kept_in(&gold, design);
+        let boundaries = applied;
         done.unread = drop_unread(
             &mut gold,
             &mut imp,
             &by_name,
             &canon,
             (&top_name, &mut blanked),
-            &boundaries,
+            boundaries,
         );
         // A frozen Word IR without the module of the top compares nothing.
         if !gold

@@ -65,7 +65,7 @@ impl Command<Ctx> for KeepBoundaryCmd {
         )
         .with_description(
             "Marks the module as a keep boundary, the same marker as `design.keep` with the kind `block`. Synthesis does not cross a kept module: no constant, equality or unread fact passes its ports in either direction (`synth.lower` and `synth.remove_unread`, and `synth.check`, which reads the same rule), and the logic optimisation works inside it as in any module. Its ports and their names stay. Nothing is kept unless this command or `design.keep` asks for it.\n\n\
-            With `db = false` the module is marked for synthesis only: the database marker is left as it was. The command names the module in the Word IR, so it runs after `synth.elaborate` and before `synth.lower`; a Bit IR made before it is not changed, and the command invalidates it. A later `synth.elaborate` clears the synthesis-only marks.",
+            With `db = false` the module is marked for synthesis only: the database marker is left as it was. The command names the module in the Word IR, so it runs after `synth.elaborate` and before `synth.lower`; a Bit IR made before it is not changed, and the command invalidates it. A later `synth.elaborate` clears the synthesis-only marks. `synth.lower` applies the marks that exist when it runs, and the later passes and `synth.check` use that set, so a mark made after `synth.lower` needs a new `synth.lower`.",
         )
         .with_examples(const { &[
             Example::flow(

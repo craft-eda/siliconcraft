@@ -49,7 +49,7 @@ pub struct BitSubject {
     /// The modules that count as tops besides those nothing instantiates: their output port
     /// bits are read (`synth.elaborate` records them, `tops_in`).
     pub tops: Vec<BModuleId>,
-    /// The kept modules (`kept_in`): boundaries of the unread walk. Their output port bits
+    /// The kept modules (`applied_in`): boundaries of the unread walk. Their output port bits
     /// are read and so are the pins of their instances, so no unread fact crosses them.
     pub kept: Vec<BModuleId>,
 }
