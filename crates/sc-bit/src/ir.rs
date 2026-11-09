@@ -185,6 +185,14 @@ pub(crate) fn rows_visited() -> u64 {
     ROWS_VISITED.with(std::cell::Cell::get)
 }
 
+/// The tables of the unread walk across the instance tree ([`BitIr::unread_nodes_across`]).
+struct Hier {
+    port_ord: Vec<u32>,
+    outs: Vec<Vec<u32>>,
+    by_callee: Vec<Vec<u32>>,
+    top_outs: Vec<u32>,
+}
+
 /// A place that holds a literal.
 #[derive(Copy, Clone)]
 enum Slot {
@@ -1798,6 +1806,50 @@ impl BitIr {
         Ok(())
     }
 
+    /// Sets the driver of an output port bit of module `m`.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` when `port` is not an
+    /// output port bit of `m` (a tri-state output has a node and no literal) or the literal is
+    /// not valid in `m`.
+    pub fn set_port_driver(
+        &mut self,
+        m: BModuleId,
+        port: BPortId,
+        l: Lit,
+    ) -> Result<(), Diagnostic> {
+        self.check_module(m)?;
+        if !self.rows_of(m).ports.contains(&port.raw())
+            || *self.ports.dir.get(port.raw()) != BitPortDir::Out
+        {
+            return Err(bit0101(format!("{port} is not an output port bit of {m}")));
+        }
+        self.check_lit(m, l)?;
+        self.write(Slot::PortDriver(port.raw()), l.raw());
+        Ok(())
+    }
+
+    /// Sets input pin `pin` (in the port order of the callee) of an instance.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing instance, `BIT0101` when `pin` is out of
+    /// range or the literal is not valid in the module of the instance.
+    pub fn set_inst_input(&mut self, inst: BInstId, pin: u32, l: Lit) -> Result<(), Diagnostic> {
+        if inst.raw() >= self.insts.alive.len() {
+            return Err(Diagnostic::new(DB0002, format!("{inst} does not exist")));
+        }
+        if !*self.insts.alive.get(inst.raw()) {
+            return Err(Diagnostic::new(DB0001, format!("{inst} is dead")));
+        }
+        let [start, count] = *self.insts.pins.get(inst.raw());
+        if pin >= count {
+            return Err(bit0101(format!("{inst} has no input pin {pin}")));
+        }
+        self.check_lit(BModuleId::new(*self.insts.module.get(inst.raw())), l)?;
+        self.write(Slot::InstPin(start + pin), l.raw());
+        Ok(())
+    }
+
     /// Replaces every use of `old` by `new`, and every use of `!old` by `!new`. The uses are
     /// operands, sequential element inputs, cell and instance inputs, output port drivers
     /// and tri-state enables and data. Every slot of the row that defines `new` is left
@@ -2214,6 +2266,36 @@ impl BitIr {
     /// `BIT0101` as for [`BitIr::unread_nodes`], and for a root that is not a node of this
     /// value.
     pub fn unread_nodes_with_roots(&self, roots: &[NodeId]) -> Result<Vec<NodeId>, Diagnostic> {
+        self.unread_walk(roots, None)
+    }
+
+    /// As [`BitIr::unread_nodes_with_roots`], but across the instance tree. One backward walk
+    /// from the output port bits of the top modules (the modules that nothing instantiates, and
+    /// `tops`) and from the cell and tri-state pins and `roots`. An instance input is not a
+    /// root: it is read when the callee reads the matching input port bit, and an output port
+    /// bit of a callee is read when an instance output node of it is read, in any module. So a
+    /// loop through a child (parent register, child input, child register, child output, parent
+    /// register) is unread when nothing outside reads it. Registers are per module, not per
+    /// instance, so a callee node is read when any instance of it reads. Each node is marked
+    /// once; an input node marks the pin of every instance of its module once, so the cost is
+    /// linear in the rows of the value. Serial: the walk is one worklist over a graph whose
+    /// shape the data decides.
+    ///
+    /// # Errors
+    /// `BIT0101` as for [`BitIr::unread_nodes`].
+    pub fn unread_nodes_across(
+        &self,
+        roots: &[NodeId],
+        tops: &[BModuleId],
+    ) -> Result<Vec<NodeId>, Diagnostic> {
+        self.unread_walk(roots, Some(tops))
+    }
+
+    fn unread_walk(
+        &self,
+        roots: &[NodeId],
+        across: Option<&[BModuleId]>,
+    ) -> Result<Vec<NodeId>, Diagnostic> {
         /// Marks the node of `v`; false when the literal names no node.
         fn mark(v: u32, live: &mut [bool], stack: &mut Vec<u32>) -> bool {
             if v == NONE {
@@ -2237,21 +2319,58 @@ impl BitIr {
         for r in roots {
             valid &= mark(r.raw() << 1, &mut live, &mut stack);
         }
+        let h = across.map(|t| self.hier_index(t));
         for s in self.slots() {
-            if matches!(
-                s,
-                Slot::CellPin(_)
-                    | Slot::InstPin(_)
-                    | Slot::PortDriver(_)
-                    | Slot::TriEn(_)
-                    | Slot::TriData(_)
-            ) {
+            let root = match s {
+                Slot::CellPin(_) | Slot::TriEn(_) | Slot::TriData(_) => true,
+                Slot::InstPin(_) => h.is_none(),
+                Slot::PortDriver(_) => h.is_none(),
+                _ => false,
+            };
+            if root {
                 valid &= mark(self.read(s), &mut live, &mut stack);
+            }
+        }
+        if let Some(h) = &h {
+            for &p in &h.top_outs {
+                valid &= mark(*self.ports.driver.get(p), &mut live, &mut stack);
             }
         }
         while let Some(n) = stack.pop() {
             let fanin = *self.nodes.fanin.get(n);
             match self.nodes.kind.get(n) {
+                NodeKind::Input if h.is_some() => {
+                    if let Some(h) = &h {
+                        let m = *self.nodes.module.get(n) as usize;
+                        let j = h.port_ord.get(fanin[0] as usize).copied().unwrap_or(u32::MAX);
+                        for &i in h.by_callee.get(m).map_or(&[][..], Vec::as_slice) {
+                            let [start, count] = *self.insts.pins.get(i);
+                            if j < count {
+                                valid &= mark(
+                                    *self.insts.pin_lit.get(start + j),
+                                    &mut live,
+                                    &mut stack,
+                                );
+                            }
+                        }
+                    }
+                }
+                NodeKind::InstOut if h.is_some() => {
+                    if let Some(h) = &h {
+                        let callee = *self.insts.callee.get(fanin[0]) as usize;
+                        let port = h
+                            .outs
+                            .get(callee)
+                            .and_then(|o| o.get(fanin[1] as usize))
+                            .copied();
+                        match port {
+                            Some(p) => {
+                                valid &= mark(*self.ports.driver.get(p), &mut live, &mut stack);
+                            }
+                            None => valid = false,
+                        }
+                    }
+                }
                 NodeKind::And | NodeKind::Xor => {
                     valid &= mark(fanin[0], &mut live, &mut stack);
                     valid &= mark(fanin[1], &mut live, &mut stack);
@@ -2292,6 +2411,52 @@ impl BitIr {
             })
             .map(NodeId::new)
             .collect())
+    }
+
+    /// The tables of the hierarchy walk: the ordinal of each port among the ports of its
+    /// direction, the output ports of each module in order, the live instances of each callee,
+    /// and the output port bits of the top modules. Sized by the ports, modules and instances.
+    fn hier_index(&self, extra_tops: &[BModuleId]) -> Hier {
+        let n_mod = self.modules.alive.len() as usize;
+        let mut by_callee: Vec<Vec<u32>> = vec![Vec::new(); n_mod];
+        for i in 0..self.insts.alive.len() {
+            if *self.insts.alive.get(i) {
+                if let Some(v) = by_callee.get_mut(*self.insts.callee.get(i) as usize) {
+                    v.push(i);
+                }
+            }
+        }
+        let mut port_ord = vec![u32::MAX; self.ports.dir.len() as usize];
+        let mut outs: Vec<Vec<u32>> = vec![Vec::new(); n_mod];
+        let mut top_outs = Vec::new();
+        for m in self.modules() {
+            let top = by_callee[m.index()].is_empty() || extra_tops.contains(&m);
+            let (mut n_in, mut n_out) = (0u32, 0u32);
+            for p in self.ports_of(m) {
+                let i = p.raw();
+                match *self.ports.dir.get(i) {
+                    BitPortDir::In => {
+                        port_ord[i as usize] = n_in;
+                        n_in += 1;
+                    }
+                    BitPortDir::Out => {
+                        port_ord[i as usize] = n_out;
+                        n_out += 1;
+                        outs[m.index()].push(i);
+                        if top {
+                            top_outs.push(i);
+                        }
+                    }
+                    BitPortDir::TriOut => {}
+                }
+            }
+        }
+        Hier {
+            port_ord,
+            outs,
+            by_callee,
+            top_outs,
+        }
     }
 
     /// Marks a set of `and`, `xor`, `dff`, `latch` and `clock_gate` nodes dead together, in one

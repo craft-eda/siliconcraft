@@ -1820,7 +1820,12 @@ fn register_names(cut: &Cut, key: &dyn Fn(&CutPoint) -> Option<String>) -> BTree
 /// and has no partner is still `SYN0530`, and so is one that nothing reads when the netlist
 /// keeps another unread register that reads it (the set of that module cannot be removed
 /// together, so that module removes nothing and the others are not affected).
-fn drop_unread(gold: &mut BitIr, imp: &BitIr, by_name: &BTreeMap<String, BModuleId>) -> u64 {
+fn drop_unread(
+    gold: &mut BitIr,
+    imp: &mut BitIr,
+    by_name: &BTreeMap<String, BModuleId>,
+    top: &str,
+) -> u64 {
     // The register names of the netlist, by module.
     let mut present: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
     for i in 0..imp.node_count() {
@@ -1857,7 +1862,15 @@ fn drop_unread(gold: &mut BitIr, imp: &BitIr, by_name: &BTreeMap<String, BModule
             kept.push(n);
         }
     }
-    let Ok(unread) = gold.unread_nodes_with_roots(&kept) else {
+    // One walk across the instance tree: an instance input is read only when the callee reads
+    // the port bit, and an output of a callee only when an instance output of it is read. The
+    // top of the netlist (and every module nothing instantiates) is read at its outputs.
+    let tops: Vec<BModuleId> = gold
+        .modules()
+        .into_iter()
+        .filter(|&m| gold.module_name(m) == top)
+        .collect();
+    let Ok(unread) = gold.unread_nodes_across(&kept, &tops) else {
         return 0;
     };
     // The victims by module of the Word IR side: (register bits, nodes).
@@ -1877,6 +1890,7 @@ fn drop_unread(gold: &mut BitIr, imp: &BitIr, by_name: &BTreeMap<String, BModule
     }
     by_module.retain(|_, (registers, _)| *registers > 0);
     let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
+    blank_dead_pins(gold, imp, by_name, &all);
     if gold.kill_nodes(&all).is_ok() {
         return by_module.values().map(|(r, _)| *r).sum();
     }
@@ -1889,6 +1903,84 @@ fn drop_unread(gold: &mut BitIr, imp: &BitIr, by_name: &BTreeMap<String, BModule
         }
     }
     registers
+}
+
+/// An instance input that reads a node of `dead` (a node the callee never reads, because the
+/// walk of [`drop_unread`] found it unread across the instance tree) goes to the constant 0 in
+/// `gold`, and so does the same pin of the instance of the same name in `imp`. The callee does
+/// not depend on the pin: its outputs are compared as functions of its free inputs, so the
+/// netlist callee cannot depend on it either. Without this the pin would still read a node
+/// that is removed, and would be compared with whatever the netlist drives there.
+fn blank_dead_pins(
+    gold: &mut BitIr,
+    imp: &mut BitIr,
+    by_name: &BTreeMap<String, BModuleId>,
+    dead: &[sc_bit::NodeId],
+) {
+    let set: BTreeSet<u32> = dead.iter().map(|n| n.raw()).collect();
+    if set.is_empty() {
+        return;
+    }
+    // The output port bits of a callee that nothing reads, whose driver is removed, go to 0
+    // too: no instance reads them (the walk reached no instance output of the bit), and the
+    // top is never blanked because its outputs are roots.
+    let mut ports_by_name: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> =
+        BTreeMap::new();
+    for gm in gold.modules() {
+        for p in gold.ports_of(gm) {
+            let info = gold.port_info(p);
+            if info.dir != BitPortDir::Out
+                || !set.contains(&Lit::from_raw(info.driver).node().raw())
+            {
+                continue;
+            }
+            let _ = gold.set_port_driver(gm, p, Lit::FALSE);
+            let Some(&im) = by_name.get(gold.module_name(gm)) else {
+                continue;
+            };
+            let named = ports_by_name.entry(im.raw()).or_insert_with(|| {
+                imp.ports_of(im)
+                    .into_iter()
+                    .map(|q| {
+                        let i = imp.port_info(q);
+                        ((imp.str(i.name).to_owned(), i.bit), q)
+                    })
+                    .collect()
+            });
+            if let Some(&q) = named.get(&(gold.str(info.name).to_owned(), info.bit)) {
+                if imp.port_info(q).dir == BitPortDir::Out {
+                    let _ = imp.set_port_driver(im, q, Lit::FALSE);
+                }
+            }
+        }
+    }
+    let mut blank = Vec::new();
+    for gm in gold.modules() {
+        for i in gold.insts_of(gm) {
+            for (k, l) in gold.inst_inputs(i).into_iter().enumerate() {
+                if set.contains(&l.node().raw()) {
+                    blank.push((gm, i, u32::try_from(k).unwrap_or(u32::MAX)));
+                }
+            }
+        }
+    }
+    // The instances of the netlist by (module, name), built for the modules that need it.
+    let mut named: BTreeMap<u32, BTreeMap<String, sc_bit::BInstId>> = BTreeMap::new();
+    for (gm, i, k) in blank {
+        let name = gold.str(gold.inst_name(i)).to_owned();
+        if let Some(&im) = by_name.get(gold.module_name(gm)) {
+            let insts = named.entry(im.raw()).or_insert_with(|| {
+                imp.insts_of(im)
+                    .into_iter()
+                    .map(|j| (imp.str(imp.inst_name(j)).to_owned(), j))
+                    .collect()
+            });
+            if let Some(&j) = insts.get(&name) {
+                let _ = imp.set_inst_input(j, k, Lit::FALSE);
+            }
+        }
+        let _ = gold.set_inst_input(i, k, Lit::FALSE);
+    }
 }
 
 /// `SYN0530` when a register of the Word IR cut `cg` has no partner in the netlist cut `ci`, or
@@ -2279,7 +2371,8 @@ pub(crate) fn compare_netlist(
     let nets = renamed_nets(nets, &replaced);
     let mut failures: Vec<Diagnostic> = Vec::new();
     if pass == Pass::Check {
-        done.unread = drop_unread(&mut gold, &imp, &by_name);
+        let top_name = imp.module_name(imp_top).to_owned();
+        done.unread = drop_unread(&mut gold, &mut imp, &by_name, &top_name);
         // A frozen Word IR without the module of the top compares nothing.
         let top_name = imp.module_name(imp_top).to_owned();
         if !gold

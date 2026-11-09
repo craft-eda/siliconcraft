@@ -1544,3 +1544,114 @@ fn a_wrong_copy_still_fails_with_the_hints_read_by_name() {
     );
     assert_eq!(e.payload["module"], "leaf_1");
 }
+
+// ---- unread across the instance tree ----------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    /// The parent register reads the child output: a loop across the boundary.
+    Loop,
+    /// The child output is not read.
+    Dangling,
+    /// The top output reads the child output.
+    Read,
+}
+
+/// `leaf(clk, d) -> y` with `y = c` and `c <= d` (with `regs`; else `y = d`), instantiated as
+/// `u` by `top(clk, x) -> o`. With `regs` the parent register `p` feeds `u.d` (else `x` does).
+/// `how` says who reads `u.y`; `o` is `x` unless `Use::Read`.
+fn tree_ir(regs: bool, how: Use) -> WordIr {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let lclk = input(&mut ir, leaf, "clk", 1);
+    let ld = input(&mut ir, leaf, "d", 1);
+    let y = if regs {
+        reg(&mut ir, leaf, "c", lclk, ld)
+    } else {
+        ld
+    };
+    output(&mut ir, leaf, "y", y);
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let x = input(&mut ir, top, "x", 1);
+    let p_op = regs.then(|| {
+        ir.add_op(
+            top,
+            OpSpec::Reg {
+                name: "p",
+                clk,
+                d: x,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    });
+    let feed = p_op.map_or(x, |op| value(&ir, op));
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[clk, feed],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let uy = ir.op_results(u).next().map(ValueId::new).unwrap();
+    if let (Some(op), Use::Loop) = (p_op, how) {
+        ir.set_reg_controls(op, uy, None, None).unwrap();
+    }
+    output(&mut ir, top, "o", if how == Use::Read { uy } else { x });
+    ir
+}
+
+#[test]
+fn a_loop_across_a_boundary_is_found_unread() {
+    // parent register -> child input -> child register -> child output -> parent register,
+    // and nothing outside reads it: both registers go, and `leaf.y` and `u.d` are not compared.
+    let db = mapped(&tree_ir(false, Use::Loop));
+    let snap = db.snapshot();
+    let c = check(&tree_ir(true, Use::Loop), &snap.design, 200_000)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
+}
+
+#[test]
+fn a_register_read_only_by_an_unread_register_across_a_boundary_is_found_unread() {
+    let db = mapped(&tree_ir(false, Use::Dangling));
+    let snap = db.snapshot();
+    let c = check(&tree_ir(true, Use::Dangling), &snap.design, 200_000)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (0, 2));
+}
+
+#[test]
+fn a_register_read_through_a_child_is_never_killed() {
+    // The top output reads `u.y`, so `c` and `p` are read. A netlist without them is wrong.
+    let db = mapped(&tree_ir(false, Use::Read));
+    let snap = db.snapshot();
+    let errs = check(&tree_ir(true, Use::Read), &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().all(|e| *e.code() == SYN0530), "{errs:?}");
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert!(
+        msgs.contains(
+            &"synth.check: module leaf: register `c` of the Word IR has no partner in the netlist"
+        ),
+        "{msgs:?}"
+    );
+}
+
+#[test]
+fn the_kept_registers_of_the_netlist_are_paired_across_a_boundary() {
+    // The netlist keeps both registers of the loop: nothing is dropped, both are paired.
+    let ir = tree_ir(true, Use::Loop);
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (2, 0));
+}

@@ -192,3 +192,101 @@ fn ports_instances_and_cells_are_reads() {
     .unwrap();
     assert!(ir.unread_nodes().unwrap().is_empty());
 }
+
+/// `leaf(clk, d) -> y`, with `y = c` and `c <= d`.
+fn leaf(ir: &mut BitIr) -> BModuleId {
+    let l = ir.add_module("leaf");
+    let clk = ir.add_input(l, "clk", 0).unwrap();
+    let d = ir.add_input(l, "d", 0).unwrap();
+    let (_, c) = ir.dff(l, spec(clk, d), "c", None).unwrap();
+    ir.add_output(l, "y", 0, c).unwrap();
+    l
+}
+
+fn leaf_reg(ir: &BitIr, l: BModuleId) -> NodeId {
+    ir.nodes_of(l)
+        .into_iter()
+        .find(|&n| ir.node_kind(n) == NodeKind::Dff)
+        .unwrap()
+}
+
+#[test]
+fn a_loop_through_a_child_is_unread_when_nothing_outside_reads_it() {
+    let mut ir = BitIr::new();
+    let l = leaf(&mut ir);
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let x = ir.add_input(m, "x", 0).unwrap();
+    // p -> u.d -> c -> u.y -> p
+    let (sp, p) = ir.dff(m, spec(clk, Lit::FALSE), "p", None).unwrap();
+    let (_, ys) = ir.inst(m, l, "u", &[clk, p]).unwrap();
+    ir.set_seq_data(sp, ys[0]).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    let c = leaf_reg(&ir, l);
+    // The walk of one module counts the instance pin and the port as reads.
+    assert!(ir.unread_nodes().unwrap().is_empty());
+    assert_eq!(ir.unread_nodes_across(&[], &[]).unwrap(), [c, p.node()]);
+}
+
+#[test]
+fn a_register_read_only_by_an_unread_register_across_a_boundary_is_unread() {
+    let mut ir = BitIr::new();
+    let l = leaf(&mut ir);
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let x = ir.add_input(m, "x", 0).unwrap();
+    let (_, p) = ir.dff(m, spec(clk, x), "p", None).unwrap();
+    // The child reads p into c; its output is not read by the parent.
+    ir.inst(m, l, "u", &[clk, p]).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    let c = leaf_reg(&ir, l);
+    assert_eq!(ir.unread_nodes_across(&[], &[]).unwrap(), [c, p.node()]);
+}
+
+#[test]
+fn what_a_top_output_reads_through_a_child_stays() {
+    let mut ir = BitIr::new();
+    let l = leaf(&mut ir);
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let x = ir.add_input(m, "x", 0).unwrap();
+    let (_, p) = ir.dff(m, spec(clk, x), "p", None).unwrap();
+    let (_, ys) = ir.inst(m, l, "u", &[clk, p]).unwrap();
+    // p -> c -> y -> q -> output
+    let (_, q) = ir.dff(m, spec(clk, ys[0]), "q", None).unwrap();
+    ir.add_output(m, "o", 0, q).unwrap();
+    assert!(ir.unread_nodes_across(&[], &[]).unwrap().is_empty());
+}
+
+#[test]
+fn a_child_read_by_one_of_two_instances_stays_for_both() {
+    let mut ir = BitIr::new();
+    let l = leaf(&mut ir);
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let x = ir.add_input(m, "x", 0).unwrap();
+    let (_, p1) = ir.dff(m, spec(clk, x), "p1", None).unwrap();
+    let (_, p2) = ir.dff(m, spec(clk, x), "p2", None).unwrap();
+    let (_, y1) = ir.inst(m, l, "u1", &[clk, p1]).unwrap();
+    ir.inst(m, l, "u2", &[clk, p2]).unwrap();
+    ir.add_output(m, "o", 0, y1[0]).unwrap();
+    // The register is per module: one reader of an instance keeps it, and the pins of both.
+    assert!(ir.unread_nodes_across(&[], &[]).unwrap().is_empty());
+}
+
+#[test]
+fn a_child_output_nobody_reads_does_not_keep_the_child_register() {
+    let mut ir = BitIr::new();
+    let l = leaf(&mut ir);
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let x = ir.add_input(m, "x", 0).unwrap();
+    ir.inst(m, l, "u", &[clk, x]).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    let c = leaf_reg(&ir, l);
+    assert_eq!(ir.unread_nodes_across(&[], &[]).unwrap(), [c]);
+    // A root keeps it.
+    assert!(ir.unread_nodes_across(&[c], &[]).unwrap().is_empty());
+    // A module named as a top is read at its outputs, instantiated or not.
+    assert!(ir.unread_nodes_across(&[], &[l]).unwrap().is_empty());
+}
