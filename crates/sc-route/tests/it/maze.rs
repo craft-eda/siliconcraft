@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use sc_route::cost::{LogisticCost, NthuCost, UNIT};
+use sc_route::cost::{CostModel, LogisticCost, NthuCost, UNIT};
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::maze::{GVia, MazeBox, MazeUnits, MazeWork, route_net, wire_lengths};
 use sc_route::pattern::{DpCtx, GridRun, LengthWork, NetLengths};
@@ -87,12 +87,30 @@ fn lengths(g: &RouteGrid, runs: &[GridRun], vias: &[GVia], pins: &[(u16, u16)]) 
 #[test]
 fn the_units_make_an_empty_step_cost_about_sixteen() {
     let g = grid(5, 1, 2, &[]);
-    let u = MazeUnits::new(&g, &flat());
+    let u = MazeUnits::new(&g, &LogisticCost::new(0.0, 1.0, 20));
     // 100 DBU between centres at 256 per DBU: 25600, shifted by 10 bits: 25.
     assert_eq!(u.shift(), 10);
     // 20 DBU of via: 5120 >> 10 = 5.
     assert_eq!(u.via(), 5);
     assert!(u.ring().is_power_of_two());
+}
+
+#[test]
+fn the_units_follow_the_least_multiplier_of_the_model() {
+    let g = grid(5, 1, 2, &[]);
+    // At the first iteration the base cost is 0.98915, 64 825 of 65 536: 100 DBU between
+    // centres cost 6 482 500, shifted by 18 bits: 24. The via is 20 DBU at the base cost
+    // (eq. (15)): 1 296 500 >> 18 = 4.
+    let cost = flat();
+    assert_eq!(cost.min_unit(), 64_825);
+    let u = MazeUnits::new(&g, &cost);
+    assert_eq!(u.shift(), 18);
+    assert_eq!(u.via(), 4);
+    // Late, the base cost is one fixed point step: 100 DBU cost 100, shifted by 2 bits, and the via
+    // is 20.
+    let late = NthuCost::new(&LogisticCost::new(0.0, 1.0, 20), 1000);
+    let u = MazeUnits::new(&g, &late);
+    assert_eq!((u.shift(), u.via()), (2, 5));
 }
 
 #[test]

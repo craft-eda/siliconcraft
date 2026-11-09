@@ -2791,7 +2791,7 @@ mod stalled_tests {
     }
 
     #[test]
-    fn the_rule_stops_the_measured_traces_where_the_design_page_says() {
+    fn the_rule_stops_a_flat_and_a_slowly_falling_trace_at_these_iterations() {
         // In 1000 um of overflow: the flat trace of a large design with most of it blocked.
         let flat = [
             21859, 22999, 21590, 21364, 21269, 21232, 21216, 21200, 21211,

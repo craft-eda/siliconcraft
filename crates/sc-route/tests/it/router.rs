@@ -442,10 +442,9 @@ fn router_sched(g: &RouteGrid, sched: ScheduleParams, iterations: u32) -> Patter
 }
 
 #[test]
-fn only_patience_stops_a_run_that_is_not_clean_and_a_fall_in_progress_never_does() {
-    // The run ends on `patience` iterations in a row without a better state, however small the
-    // fall of the overflow was before them: the kept iteration is exactly `patience` before the
-    // last, and the least overflow is the kept one.
+fn a_run_that_is_not_clean_ends_on_patience_iterations_after_its_best_state_or_at_the_bound() {
+    // The run ends on `patience` iterations in a row without a better state: the kept iteration
+    // is exactly `patience` before the last, and the least overflow is the kept one.
     let mut stopped = 0;
     for (seed, nets, patience) in [(3, 200, 2), (5, 200, 3), (7, 150, 2), (3, 200, 4)] {
         let (g, view) = hotspot_case(seed, nets);

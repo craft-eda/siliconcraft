@@ -71,8 +71,9 @@ sc_api::knobs! {
         /// Proposed: our own value.
         margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;
         /// The growth of that margin per earlier maze route of the net, in GCells.
-        /// NTHU-Route 2.0 grows its box by 1 per iteration from 10 (TCAD 2010, p. 1935).
-        /// Proposed: our own value, see the global routing page.
+        /// NTHU-Route, which NTHU-Route 2.0 builds on, grows its box by 1 per iteration from 10
+        /// (TCAD 2010, p. 1935); NTHU-Route 2.0 states no value. Proposed: our own value, see
+        /// the global routing page.
         margin_growth: i64 = 4, range(0, 1000), proposed, experimental, semantic;
         /// The largest margin, in GCells: the growth stops there, so a net that keeps its
         /// overflow does not search ever larger boxes. Proposed: our own value, see the global

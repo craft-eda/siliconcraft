@@ -38,14 +38,22 @@ const TRACK_FRAC: u32 = sc_grid::capacity::TRACK_FRAC_BITS;
 /// The determinism contract: every method is a pure function of its arguments, so a route
 /// does not depend on the thread count or on the order in which nets are costed.
 pub trait CostModel: Sync {
-    /// The multiplier (in 1/[`UNIT`]) of one DBU of wire on `layer` in a `GCell` with
-    /// `tracks` free tracks (1/256 track) of length `along` DBU that already holds `demand`
-    /// DBU of wire and has the history `history` (in 1/[`UNIT`] per DBU, 0 outside rip-up and
-    /// reroute).
+    /// The multiplier of one DBU of wire on `layer` in a `GCell` with `tracks` free tracks
+    /// (1/256 track) of length `along` DBU that already holds `demand` DBU of wire and has
+    /// the history `history` (in [`UNIT`] per overflowed iteration, 0 outside rip-up and
+    /// reroute). The scale of a model is its own: [`UNIT`] for [`LogisticCost`], 2^16 for
+    /// [`NthuCost`]; [`CostModel::via`], [`CostModel::max_step`], [`CostModel::max_unit`] and
+    /// [`CostModel::min_unit`] are in the same scale.
     fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, history: u32) -> u32;
 
-    /// The cost of one via level, in DBU times [`UNIT`].
+    /// The cost of one via level, in DBU times the scale of the model.
     fn via(&self) -> u64;
+
+    /// The least multiplier [`CostModel::wire_unit`] returns for any layer, edge and state: the
+    /// search heuristic prices every DBU of distance at it, so it must not exceed a step.
+    fn min_unit(&self) -> u32 {
+        UNIT
+    }
 
     /// The largest cost one step of a route can add: one `GCell` of wire of length `along`
     /// at the highest multiplier, or one via level. A search with a bucket queue sizes its
@@ -159,9 +167,13 @@ impl CostModel for LogisticCost {
     }
 }
 
-/// The largest multiplier of [`NthuCost`]: 2^16 times the cost of wire in an empty `GCell`. A
-/// higher product is held at it, and the search counts such steps.
-pub const NEGOTIATED_MAX_UNIT: u32 = 1 << 24;
+/// The scale of [`NthuCost`]: a multiplier of 2^16 is a cost of 1 per DBU, the unit of the
+/// paper's `b + h p`.
+pub const NTHU_ONE: u32 = 1 << 16;
+
+/// The largest multiplier of [`NthuCost`]: `u32::MAX`, a paper cost of 65536 per DBU (the paper
+/// has no cap). A higher cost is held at it, and the search counts such steps.
+pub const NEGOTIATED_MAX_UNIT: u32 = u32::MAX;
 
 /// The largest history of a `GCell` on a layer, in 1/[`UNIT`] per overflowed iteration: 2^12
 /// iterations of overflow.
@@ -171,7 +183,7 @@ pub const MAX_HISTORY: u32 = 1 << 20;
 const RATIO_STEPS: u64 = 1024;
 
 /// The ratio at which the table ends; above it the end value holds. At 16 the fifth power is
-/// 2^20, more than every iteration's cost reaches before [`NEGOTIATED_MAX_UNIT`] holds it.
+/// 2^20, above [`NEGOTIATED_MAX_UNIT`] for every history.
 const RATIO_MAX: u64 = 16;
 
 /// The fraction bits of the fifth power in the ratio table, and 2 to their power.
@@ -188,8 +200,9 @@ const FACTOR_SCALE: f64 = 65_536.0;
 /// (8)).
 const K1: i32 = 5;
 
-/// The cap `k2` on the amplifier `f` of the penalty: `f` is at most `k2 / (k2 - 1)`, about 3
-/// for 1.5 (TCAD 2010, p. 1938, after eq. (12)).
+/// The `k2` of the amplifier `f` of the penalty: without the adjustment `f` is at most
+/// `k2 / (k2 - 1)`, which is 3 for 1.5, and with it at most `(k2 + adj) / (k2 + adj - 1)` (TCAD
+/// 2010, p. 1938, after eq. (12) and eq. (13)).
 const K2: f64 = 1.5;
 
 /// The weight `k3` of the adjustment `adj(i) = k3 b(i)` of `k2`: 3 (TCAD 2010, p. 1938, eq. (14)
@@ -227,7 +240,7 @@ fn ratio_table() -> &'static [u64] {
 
 /// The cost of NTHU-Route 2.0 (TCAD 2010, pp. 1935 to 1938), the history-based form of
 /// `PathFinder` (L. `McMurchie`, C. Ebeling, FPGA 1995, doi 10.1145/201310.201328): an edge and
-/// layer costs `b + h p + vc` per unit of wire in iteration `i` (from 1), with
+/// layer costs `b + h p + vc` per DBU of wire in iteration `i` (from 1), with
 ///
 /// - `b(i) = 1 - exp(-5 exp(-0.1 i))`, the base cost (eq. (10)), which falls with the
 ///   iteration so that late iterations take detours over overflow;
@@ -236,26 +249,34 @@ fn ratio_table() -> &'static [u64] {
 /// - `p = ((d + 1) / c)^5 f(h, i)`, with `d` the demand and `c` the capacity in tracks (eqs.
 ///   (8) and (11));
 /// - `f(h, i) = i (k2 + adj) / (i (k2 + adj) - (h - 1))`, `adj = k3 b(i)`, `k2 = 1.5`,
-///   `k3 = 3` (eqs. (13), (14)), which amplifies `p` as the history grows and is at most about
-///   3 without the adjustment;
-/// - `vc`, the via cost.
+///   `k3 = 3` (eqs. (13), (14)), which amplifies `p` as the history grows;
+/// - `vc = v c b` for a via (eq. (15)), `v c` being the cost of a via in wire.
 ///
-/// Every cost is divided by `b(i)`, so the cost of wire in an empty `GCell` is 1 per DBU and
-/// the heuristic of the search, the distance, stays a lower bound at every iteration. The
-/// division keeps the order of paths: all costs but the via scale by the same factor, and the
-/// via, `v c b` in eq. (15), scales to the constant `v c`. Wire is the base cost per DBU; a
-/// term per layer (the resistance weight of the estimate) adds to it.
+/// The costs are in the units of the paper, in fixed point with 16 fraction bits
+/// ([`NTHU_ONE`] is 1 per DBU), and not divided by `b(i)`. `b(i)` falls below one fixed point
+/// step (2^-16) from iteration 126 on and is held at that step, so the cheapest wire step costs
+/// at least one step and the search heuristic, the distance times that least multiplier
+/// ([`CostModel::min_unit`]), stays a lower bound at every iteration. Costs are held at
+/// [`NEGOTIATED_MAX_UNIT`], a paper cost of 65536 per DBU, which `h p` reaches at a ratio
+/// `(d + 1) / c` of about 3.6 at a history of 60 and iteration 90: an edge full by one wire and
+/// an edge over by 2 to 3 times its capacity still cost different amounts.
+///
+/// The term per layer of the estimate (the resistance weight, in 1/[`UNIT`] of the cost of an
+/// empty wire) multiplies `b(i)`: a layer with the term `e` costs `b (1 + e / UNIT)` where the
+/// penalty is nil. It keeps its ratio to the empty wire, which the paper has no term for.
 ///
 /// Integer and the same on every host: the table of the fifth power of the ratio is built with
 /// `libm`, and the factor per history count of the iteration as well; a call looks both up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NthuCost {
     iteration: u32,
-    /// `h f(h, i) / b(i)` in 1/[`UNIT`] with [`FACTOR_BITS`] fraction bits, for the history
-    /// count `h - 1` from 0 to `iteration`.
+    /// `b(i)` in 1/[`NTHU_ONE`], at least 1.
+    base: u32,
+    /// `h f(h, i)` in [`NTHU_ONE`] with [`FACTOR_BITS`] fraction bits, for the history count
+    /// `h - 1` from 0 to `iteration`.
     factor: Vec<u64>,
     via: u64,
-    /// What one DBU of wire costs more on each layer, in 1/[`UNIT`]; empty for none.
+    /// What one DBU of wire costs more on each layer, in 1/[`UNIT`] of `b`; empty for none.
     layer_extra: Vec<u32>,
 }
 
@@ -268,24 +289,35 @@ impl NthuCost {
         let i = f64::from(iteration.max(1));
         let b = 1.0 - libm::exp(-BETA * libm::exp(-GAMMA * i));
         let ik = i * (K2 + K3 * b);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "between 1 and 2^16"
+        )]
+        let b_fixed = (b * f64::from(NTHU_ONE))
+            .round_ties_even()
+            .clamp(1.0, f64::from(NTHU_ONE)) as u32;
         let factor = (0..=iteration.max(1))
             .map(|past| {
                 let h = f64::from(past);
                 let f = ik / (ik - h);
-                let v = (h + 1.0) * f / b * f64::from(UNIT) * FACTOR_SCALE;
+                let v = (h + 1.0) * f * f64::from(NTHU_ONE) * FACTOR_SCALE;
                 #[allow(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "clamped to 2^60 first"
+                    reason = "clamped to 1e18 first"
                 )]
                 let v = v.round_ties_even().clamp(0.0, 1.0e18) as u64;
                 v
             })
             .collect();
+        let via = u64::try_from(u128::from(base.via()) * u128::from(b_fixed) / u128::from(UNIT))
+            .unwrap_or(u64::MAX);
         NthuCost {
             iteration,
+            base: b_fixed,
             factor,
-            via: base.via(),
+            via,
             layer_extra: base.layer_extra().to_vec(),
         }
     }
@@ -324,21 +356,21 @@ impl CostModel for NthuCost {
         let past = (history.min(MAX_HISTORY) / UNIT) as usize;
         let f = self.factor[past.min(self.factor.len() - 1)];
         let term = (u128::from(f) * u128::from(r5)) >> (POW_BITS + FACTOR_BITS);
-        let v = u128::from(UNIT)
-            .saturating_add(u128::from(
-                self.layer_extra.get(layer).copied().unwrap_or(0),
-            ))
+        let extra = u128::from(self.base)
+            * u128::from(self.layer_extra.get(layer).copied().unwrap_or(0))
+            / u128::from(UNIT);
+        let v = u128::from(self.base)
+            .saturating_add(extra)
             .saturating_add(term);
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "held below NEGOTIATED_MAX_UNIT"
-        )]
-        let v = v.min(u128::from(NEGOTIATED_MAX_UNIT)) as u32;
-        v
+        u32::try_from(v.min(u128::from(NEGOTIATED_MAX_UNIT))).unwrap_or(NEGOTIATED_MAX_UNIT)
     }
 
     fn via(&self) -> u64 {
         self.via
+    }
+
+    fn min_unit(&self) -> u32 {
+        self.base
     }
 
     fn max_step(&self, along: i64) -> u64 {
@@ -352,7 +384,7 @@ impl CostModel for NthuCost {
 
 #[cfg(test)]
 mod tests {
-    use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NthuCost, UNIT};
+    use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NTHU_ONE, NthuCost, UNIT};
 
     #[test]
     fn the_multiplier_falls_with_free_tracks() {
@@ -394,30 +426,32 @@ mod tests {
         // The largest step and multiplier hold it, so the ring of the queue is large enough.
         assert_eq!(c.max_unit(), 5 * UNIT + 100);
         assert_eq!(c.max_step(100), u64::from(5 * UNIT + 100) * 100);
-        // The negotiated cost keeps the term of the layer and the via of its base.
+        // The negotiated cost scales the term of the layer with its base cost b and the via of
+        // its base with b (eq. (15)): the ratios to the empty wire stay.
         let n = NthuCost::new(&c, 1);
-        assert_eq!(n.wire_unit(0, 100 << 8, 100, 0, 0), UNIT + 100);
-        assert_eq!(n.wire_unit(1, 100 << 8, 100, 0, 0), UNIT);
-        assert_eq!(n.via(), 7 * u64::from(UNIT));
+        let b = n.min_unit();
+        assert_eq!(n.wire_unit(0, 100 << 8, 100, 0, 0), b + b * 100 / UNIT);
+        assert_eq!(n.wire_unit(1, 100 << 8, 100, 0, 0), b);
+        assert_eq!(n.via(), 7 * u64::from(b));
     }
 
     /// The cost of NTHU-Route 2.0 in floating point, written from the equations of the paper
-    /// (TCAD 2010, eqs. (7), (8), (10), (13), (14)) and divided by `b(i)`, in units of one
-    /// DBU of empty wire. `past` is `h - 1`, `d` and `c` are in wires.
+    /// (TCAD 2010, eqs. (7), (8), (10), (13), (14)), in units of one DBU of wire. `past` is
+    /// `h - 1`, `d` and `c` are in wires.
     #[allow(clippy::many_single_char_names, reason = "the notation of the paper")]
     fn reference(i: f64, past: f64, d: f64, c: f64) -> f64 {
         let b = 1.0 - (-5.0 * (-0.1 * i).exp()).exp();
         let adj = 3.0 * b;
         let f = i * (1.5 + adj) / (i * (1.5 + adj) - past);
         let p = ((d + 1.0) / c).powi(5) * f;
-        1.0 + (past + 1.0) * p / b
+        b + (past + 1.0) * p
     }
 
     /// The cost of one DBU of wire on a `GCell` of 100 DBU with `c` tracks, `d` wires and
-    /// `past` overflowed iterations.
+    /// `past` overflowed iterations, in units of the paper.
     fn nthu_at(i: u32, past: u32, d: u32, c: u32) -> f64 {
         let n = NthuCost::new(&LogisticCost::new(0.0, 1.0, 5), i);
-        f64::from(n.wire_unit(0, c << 8, 100, d * 100, past * UNIT)) / f64::from(UNIT)
+        f64::from(n.wire_unit(0, c << 8, 100, d * 100, past * UNIT)) / f64::from(NTHU_ONE)
     }
 
     #[test]
@@ -432,27 +466,53 @@ mod tests {
             (5, 2, 0, 3),
             (30, 12, 6, 5),
             (2, 1, 2, 2),
+            (90, 60, 3, 4),
+            (100, 70, 1, 4),
+            (120, 90, 0, 2),
         ] {
             let want = reference(f64::from(i), f64::from(past), f64::from(d), f64::from(c));
             let got = nthu_at(i, past, d, c);
             assert!(
-                (got - want).abs() <= 0.002 * want + 1.0 / 256.0,
+                (got - want).abs() <= 0.002 * want + 2.0 / 65536.0,
                 "i {i} past {past} d {d} c {c}: {got} against {want}"
             );
         }
     }
 
     #[test]
-    fn the_nthu_cost_never_falls_below_the_empty_wire_and_rises_with_demand_and_history() {
-        // A step never costs less than its distance, so the search heuristic is a lower bound.
+    fn late_in_a_run_a_full_edge_and_one_far_over_cost_different_amounts() {
+        // At iteration 90 the base cost is 0.00062. Held at 65536 times it, as a cost divided by
+        // the base would be, both edges would cost the same; in the units of the paper they
+        // differ by the fifth power of the ratio, about 525 times.
+        let full = nthu_at(90, 60, 3, 4);
+        let over = nthu_at(90, 60, 13, 4);
+        assert!(full > 100.0 && over < 65535.0, "{full} {over}");
+        assert!(over > 100.0 * full, "{full} {over}");
+        for (d, got) in [(3, full), (13, over)] {
+            let want = reference(90.0, 60.0, f64::from(d), 4.0);
+            assert!(
+                (got - want).abs() <= 0.002 * want,
+                "d {d}: {got} against {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_base_cost_is_held_at_one_step_and_is_the_least_multiplier() {
         let c = LogisticCost::new(0.0, 1.0, 5);
-        for i in [1, 2, 7, 30, 100] {
+        // b(5) = 0.9518...: 62 378 of 65 536.
+        assert_eq!(NthuCost::new(&c, 5).min_unit(), 62_378);
+        // b is 0 in floating point from about iteration 380; the step holds it.
+        assert_eq!(NthuCost::new(&c, 1000).min_unit(), 1);
+        // A step never costs less than the least multiplier, so the search heuristic is a lower
+        // bound, and a cost rises with demand and history.
+        for i in [1, 2, 7, 30, 100, 1000] {
             let n = NthuCost::new(&c, i);
             for tracks in [0_u32, 1, 3, 25] {
                 let mut last = (0, 0);
                 for d in 0..40_u32 {
                     let v = n.wire_unit(0, tracks << 8, 100, d * 100, 0);
-                    assert!(v >= UNIT, "i {i} c {tracks} d {d}");
+                    assert!(v >= n.min_unit(), "i {i} c {tracks} d {d}");
                     assert!(v >= last.0, "demand: i {i} c {tracks} d {d}");
                     last.0 = v;
                 }
@@ -477,18 +537,20 @@ mod tests {
         );
         assert_eq!(n.max_unit(), NEGOTIATED_MAX_UNIT);
         assert_eq!(n.iteration(), 3);
-        // An empty edge with room costs the empty wire; a full one, with one more wire over
-        // (ratio 5/4, fifth power 3.05, base 0.975 at the third iteration), costs 4.13 of them.
-
-        assert_eq!(n.wire_unit(0, 25 << 8, 100, 0, 0), UNIT);
+        // An empty edge with room costs the base cost; a full one, with one more wire over
+        // (ratio 5/4, fifth power 3.05, base 0.975 at the third iteration), costs 4.03.
+        assert_eq!(n.wire_unit(0, 25 << 8, 100, 0, 0), n.min_unit());
         let full = n.wire_unit(0, 4 << 8, 100, 400, 0);
-        assert!((4 * UNIT..5 * UNIT).contains(&full), "{full}");
+        assert!(
+            (4 * NTHU_ONE..4 * NTHU_ONE + NTHU_ONE / 10).contains(&full),
+            "{full}"
+        );
     }
 
     #[test]
     fn the_nthu_bounds_hold_the_largest_step() {
         let n = NthuCost::new(&LogisticCost::new(0.0, 1.0, 5), 4);
-        assert_eq!(n.via(), 5 * u64::from(UNIT));
+        assert_eq!(n.via(), 5 * u64::from(n.min_unit()));
         assert_eq!(n.max_step(100), u64::from(NEGOTIATED_MAX_UNIT) * 100);
         assert_eq!(n.max_step(0), n.via());
     }

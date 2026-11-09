@@ -49,7 +49,7 @@
 
 use std::cell::Cell;
 
-use crate::cost::{CostModel, UNIT};
+use crate::cost::CostModel;
 use crate::grid::{GIdx, Leg, RouteGrid};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, push_splits, union_runs};
 use crate::search::{RING_MAX, SearchGraph, SearchWork};
@@ -177,7 +177,8 @@ impl MazeUnits {
         if min_step == i64::MAX {
             min_step = 1;
         }
-        let base = min_step.max(1).unsigned_abs() * u64::from(UNIT);
+        let least = u64::from(cost.min_unit().max(1));
+        let base = min_step.max(1).unsigned_abs() * least;
         let shift = if base >= 2 * STEP_UNITS {
             (base / STEP_UNITS).ilog2()
         } else {
@@ -187,7 +188,7 @@ impl MazeUnits {
             let mut v = vec![0_u64; n[a]];
             for c in 1..n[a] {
                 let d = (centre(a, c) - centre(a, c - 1)).max(0).unsigned_abs();
-                v[c] = v[c - 1] + ((d * u64::from(UNIT)) >> shift);
+                v[c] = v[c - 1] + ((d * least) >> shift);
             }
             v
         });
