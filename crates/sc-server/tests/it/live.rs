@@ -223,7 +223,9 @@ fn command_accept_publishes_new_content_id() {
     let cid1 = s1["content_id"].as_str().unwrap().to_owned();
     assert_ne!(cid1, cid0);
     assert_eq!(s1["previous_content_id"], cid0);
-    assert_eq!(s1["building"], false);
+    // The builder clears `building` just after it publishes, so the poll can see the new epoch
+    // while it is still set for an instant; the status is idle a moment later.
+    assert_eq!(wait_idle(server)["building"], false);
     let changed = s1["changed_tiles"].as_array().expect("a list of tiles");
     assert!(!changed.is_empty());
     // The tiles of the old id are still served, and so are its queries.
