@@ -1218,6 +1218,12 @@ title = "DAG-Aware AIG Rewriting: A Fresh Look at Combinational Logic Synthesis"
 venue = "Design Automation Conference (DAC)"
 year = 2006
 
+[weisfeiler68]
+authors = ["Boris Weisfeiler", "Andrei Leman"]
+title = "A reduction of a graph to a canonical form and an algebra arising during this reduction"
+venue = "Nauchno-Technicheskaya Informatsia, Series 2"
+year = 1968
+
 [mishchenko06c]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton", "Niklas Een"]
 title = "Improvements to Combinational Equivalence Checking"

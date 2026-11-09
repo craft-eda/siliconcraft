@@ -21,6 +21,7 @@ mod multi_delay;
 mod multi_pairs;
 mod narrow;
 mod repeater;
+mod reuse;
 mod runner;
 mod scope;
 mod seq;

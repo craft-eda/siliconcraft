@@ -13,7 +13,11 @@
 //! - `zero`: no gates, every output the constant 0 (a smaller answer with another function).
 //! - `hard`: a multiplier of the first half of the inputs by the second half, with the
 //!   partial products added in the reverse order, so a proof that it equals an array
-//!   multiplier of the same operands is beyond a budget of one conflict.
+//!   multiplier of the same operands is beyond a budget of one conflict. The worker is given the
+//!   canonical form of a window, so its inputs and outputs are in another order than the
+//!   window's; the file `<this executable>.perm` (two lines: for each input and then each output
+//!   of the answer, the position in the order the multiplier is built in) puts the multiplier in
+//!   that order. Without the file the order is the natural one.
 //! - `fail`: an empty output, exit code 3 and a line on standard output.
 //! - `no_output`: no output, exit code 0.
 
@@ -143,6 +147,47 @@ fn multiplier(n: u32) -> Aig {
     b.finish(acc)
 }
 
+/// The answer in the order of the file `perm`: input `j` is the input `in_perm[j]` of `aig`
+/// and output `k` is the output `out_perm[k]`.
+fn permute(aig: &Aig, perm: &str) -> Aig {
+    let mut lines = perm.lines().map(|l| {
+        l.split_whitespace()
+            .filter_map(|w| w.parse::<u32>().ok())
+            .collect::<Vec<u32>>()
+    });
+    let (in_perm, out_perm) = (
+        lines.next().unwrap_or_default(),
+        lines.next().unwrap_or_default(),
+    );
+    let n = aig.inputs.len();
+    if in_perm.len() != n || out_perm.len() != aig.outputs.len() {
+        return aig.clone();
+    }
+    let mut at = vec![0u32; n];
+    for (j, &k) in in_perm.iter().enumerate() {
+        at[k as usize] = u32::try_from(j).unwrap_or(0);
+    }
+    let remap = |l: u32| {
+        let v = (l >> 1) as usize;
+        if (1..=n).contains(&v) {
+            (2 * (at[v - 1] + 1)) | (l & 1)
+        } else {
+            l
+        }
+    };
+    let mut out = aig.clone();
+    for g in &mut out.ands {
+        let (x, y) = (remap(g.rhs0), remap(g.rhs1));
+        g.rhs0 = x.max(y);
+        g.rhs1 = x.min(y);
+    }
+    out.outputs = out_perm
+        .iter()
+        .map(|&k| remap(aig.outputs[k as usize]))
+        .collect();
+    out
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [flag, script] = args.as_slice() else {
@@ -201,7 +246,13 @@ fn main() -> ExitCode {
                     a.inputs.push(2 * a.max_var);
                     a.reencode()
                 }
-                _ => multiplier(u32::try_from(aig.inputs.len() / 2).unwrap_or(0)),
+                _ => {
+                    let m = multiplier(u32::try_from(aig.inputs.len() / 2).unwrap_or(0));
+                    let perm = std::env::current_exe().ok().and_then(|exe| {
+                        std::fs::read_to_string(format!("{}.perm", exe.display())).ok()
+                    });
+                    perm.map_or(m.clone(), |p| permute(&m, &p))
+                }
             };
             match write(&changed, Format::Binary) {
                 Ok(b) => b,

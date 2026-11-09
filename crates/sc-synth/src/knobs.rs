@@ -180,6 +180,10 @@ sc_api::knobs! {
         /// A round that gains less than this share of the area before it ends the rounds. Read
         /// when `logic_opt.windows` is on.
         round_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
+        /// Reuse the result of a window whose canonical form and context equal those of a window
+        /// already optimised in the same command, so each distinct window runs the worker and
+        /// the self-check once. Off runs every window; the netlist is the same.
+        reuse: bool = true, any, proposed, experimental, semantic;
     }
 }
 

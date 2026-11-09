@@ -82,6 +82,10 @@ pub const SYN0205: Code = Code::warning("SYN0205");
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price a logic optimisation job with.
 pub const SYN0207: Code = Code::error("SYN0207");
+/// Windows of the logic optimisation had the key of another window with other contents.
+pub const SYN0208: Code = Code::note("SYN0208");
+/// The result cache of the logic optimisation has no verdict for a window.
+pub const SYN0209: Code = Code::error("SYN0209");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -463,6 +467,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0207,
         summary: "the design has no library set to price a logic optimisation job with",
         explanation: "`synth.logic_opt` prices each job by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0208,
+        summary: "windows had the key of another window with other contents",
+        explanation: "The result cache of `synth.logic_opt` keys a window by a 128-bit hash of its canonical form and its context, and compares both in full before it uses a stored result. The key of the windows counted in the message was taken by a window with another form or context, which is a hash collision. Each such window ran the worker and the self-check on its own and its result was not stored, so the optimised netlist is the one that `logic_opt.reuse = false` gives. The message counts the windows of the round. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0209,
+        summary: "the result cache has no verdict for a window",
+        explanation: "When `synth.logic_opt` used the results of a round, the verdict of a window was not in the result cache although every window ends with one. This is an error of the tool, not of the design or the worker. The message names the window. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,

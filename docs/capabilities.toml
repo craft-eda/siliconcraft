@@ -2068,6 +2068,16 @@ note = "`synth.logic_opt` with `logic_opt.windows` (off by default): each job is
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Content-addressed result cache for logic optimisation windows"
+need = "Run the worker and the self-check once for each distinct window and reuse the result for every window with the same structure and context."
+reference = "none"
+status = "in-progress"
+issues = [1115]
+own = true
+note = "`synth.logic_opt` keys every window by a hash of its canonical form and its context, compares both in full before it uses a stored result, and charges the work budget per window whether the result came from a run or a hit. `logic_opt.reuse` (on by default) turns the reuse off; the netlist is the same at any thread count and with reuse on or off. A window lies in one module body. Own design."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Multilevel partitioning of the logic netlist"
 need = "Partition the logic netlist by multilevel coarsening and refinement to feed parallel optimisation."
 reference = "no for logic (par is for placement)"

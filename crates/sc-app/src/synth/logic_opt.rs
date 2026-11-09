@@ -166,7 +166,7 @@ command = "synth.logic_opt"
         .with_see_also(&["synth.lower", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0201", "SYN0202", "SYN0203", "SYN0204", "SYN0205", "SYN0206",
-            "SYN0207", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
+            "SYN0207", "SYN0208", "SYN0209", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -180,6 +180,7 @@ command = "synth.logic_opt"
         )
     }
 
+    #[allow(clippy::too_many_lines, reason = "read the knobs, run, verify, record")]
     fn run(&self, ctx: &mut Ctx, _: LogicOptParams) -> Result<LogicOptimisation, Diagnostic> {
         let knobs = LogicOptKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
@@ -214,6 +215,7 @@ command = "synth.logic_opt"
             sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
             conflicts: u64::try_from(sat.inproc_conflicts).unwrap_or(1),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
+            reuse: knobs.reuse,
         };
         let windows = knobs.windows.then(|| WindowSettings {
             cost: f64::from(i32::try_from(knobs.window_cost).unwrap_or(i32::MAX)),
@@ -270,6 +272,18 @@ command = "synth.logic_opt"
                     .events
                     .metric(None, &format!("synth.logic_opt.{name}"), f64::from(v));
             }
+        }
+        let r = report.reuse;
+        for (name, v) in [
+            ("cache_windows", r.windows),
+            ("cache_keys", r.keys),
+            ("cache_hits", r.hits),
+            ("worker_runs", r.runs),
+            ("cache_collisions", r.collisions),
+        ] {
+            ctx.env
+                .events
+                .metric(None, &format!("synth.logic_opt.{name}"), f64::from(v));
         }
         for d in report.diags {
             ctx.env.emit(d);

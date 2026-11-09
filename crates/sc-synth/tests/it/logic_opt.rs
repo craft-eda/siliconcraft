@@ -72,7 +72,7 @@ pub(crate) fn match_lib() -> &'static MatchLib {
 /// A copy of the fake worker in a folder of its own, with the mode file next to it, and the
 /// manifest that pins the copy.
 pub(crate) struct Rig {
-    _dir: tempfile::TempDir,
+    folder: tempfile::TempDir,
     workers: Workers,
     scratch: PathBuf,
     job: Job,
@@ -101,10 +101,15 @@ impl Rig {
         std::fs::create_dir(&scratch).unwrap();
         Rig {
             workers: Workers::from_manifest(&manifest).unwrap(),
-            _dir: dir,
+            folder: dir,
             scratch,
             job: Job::default(),
         }
+    }
+
+    /// The folder of the worker, where its mode file is.
+    pub(crate) fn dir(&self) -> &Path {
+        self.folder.path()
     }
 
     pub(crate) fn env(&self) -> WorkerEnv<'_> {
@@ -132,7 +137,23 @@ pub(crate) fn opts() -> LogicOptOpts {
         sim_words: 4,
         conflicts: 1000,
         seed: 7,
+        reuse: true,
     }
+}
+
+/// Runs the `hard` fake worker on the one job of module `m`. The worker gets the canonical form
+/// of the job, so the file `abc.perm` tells it the order of the job's inputs and outputs in it.
+fn run_hard(ir: &mut BitIr, m: BModuleId, o: &LogicOptOpts) -> Result<OptReport, Vec<Diagnostic>> {
+    let rig = Rig::new("hard");
+    let spec = &jobs(ir, m, true)[0];
+    let canon = sc_synth::logic_opt::cache::canonical(&export_job(ir, spec).unwrap().0);
+    let line = |p: &[u32]| p.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+    std::fs::write(
+        rig.dir().join("abc.perm"),
+        format!("{}\n{}\n", line(&canon.in_perm), line(&canon.out_perm)),
+    )
+    .unwrap();
+    logic_opt(ir, &rig.env(), match_lib(), o)
 }
 
 fn run(mode: &str, ir: &mut BitIr, o: &LogicOptOpts) -> Result<OptReport, Vec<Diagnostic>> {
@@ -944,7 +965,7 @@ fn undecided_is_refused() {
         accept_gain: f64::NEG_INFINITY,
         ..opts()
     };
-    let r = run("hard", &mut ir, &o).unwrap();
+    let r = run_hard(&mut ir, m, &o).unwrap();
     assert!(ir.content_eq(&ir0));
     let d = &r.diags[0];
     assert_eq!(d.code().as_str(), "SYN0205");
@@ -955,11 +976,11 @@ fn undecided_is_refused() {
         "{}",
         d.message
     );
-    // The check stops at the first open output; the rest is not asked. The lowest product
-    // bit has the same structure in both and is proved by hashing.
+    // The check stops at the first open output; the rest is not asked. The outputs are asked
+    // in the order of the canonical form, whose first output is a hard product bit.
     assert!(
         d.message
-            .contains("the check stopped after 2 of 12 outputs, the first open is"),
+            .contains("the check stopped after 1 of 12 outputs, the first open is"),
         "{}",
         d.message
     );
@@ -1046,7 +1067,7 @@ fn the_hard_answer_is_the_same_function() {
         conflicts: 100_000,
         ..opts()
     };
-    let r = run("hard", &mut ir, &o).unwrap();
+    let r = run_hard(&mut ir, m, &o).unwrap();
     assert_eq!(r.jobs.len(), 1);
     assert_ne!(r.jobs[0].status, JobStatus::Refused, "{:?}", r.diags);
     assert!(equal(&ir0, &ir, m));

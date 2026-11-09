@@ -43,8 +43,8 @@ pub use knobs::{
     DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs, WireTrialKnobs,
 };
 pub use logic_opt::{
-    AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, WindowSettings, jobs, logic_opt,
-    logic_opt_planned, logic_opt_with,
+    AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, ResultCache, ReuseStats,
+    WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_planned, logic_opt_with,
 };
 pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
 pub use map::{

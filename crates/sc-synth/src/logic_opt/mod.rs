@@ -18,26 +18,31 @@
 //! the Bit IR, which replaces the original only when every splice succeeded.
 
 pub mod abc;
+pub mod cache;
 pub mod estimate;
 pub mod jobs;
 pub mod window;
 
 use sc_api::diag::Diagnostic;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use sc_bit::aiger::{
     Aig, Format, JobSpec, SpliceStats, aig_to_module, export_job, splice_job_lits, write,
 };
-use sc_bit::{BModuleId, BitIr, FlatScopes, NodeId, NodeKind};
+use sc_bit::{BModuleId, BitIr, FlatScopes, Lit, NodeId, NodeKind};
 use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
 use sc_kernel::{Job, Rng, TaskKey, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
 pub use abc::{AbcExchange, AbcInput, RECIPE_A};
+pub use cache::{Claim, Context, Done, Key, Refusal, ResultCache, Verdict};
 pub use estimate::{Census, Prices, census};
 pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_with, jobs};
 pub use window::{PlanStats, WindowSettings};
 
-use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205};
+use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209};
 use crate::matchlib::MatchLib;
 
 /// The settings of one run of [`logic_opt`].
@@ -55,6 +60,10 @@ pub struct LogicOptOpts {
     pub conflicts: u64,
     /// The run seed; the patterns of each job derive from it.
     pub seed: u64,
+    /// Reuse the result of a window whose canonical form and context equal those of a window
+    /// already run in this call (`logic_opt.reuse`). Off runs every window; the netlist is the
+    /// same.
+    pub reuse: bool,
 }
 
 /// What became of a job.
@@ -110,6 +119,34 @@ pub struct OptReport {
     pub rounds: u32,
     /// What the window planner did, over all rounds; zero without windows.
     pub plan: PlanStats,
+    /// What the result cache did, over all rounds.
+    pub reuse: ReuseStats,
+}
+
+/// What the result cache did. The counts do not depend on the thread count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReuseStats {
+    /// The windows (jobs) of the call.
+    pub windows: u32,
+    /// The distinct keys among them over the call, counted also with reuse off.
+    pub keys: u32,
+    /// The windows whose key had a worker run in an earlier window or round.
+    pub hits: u32,
+    /// The worker runs.
+    pub runs: u32,
+    /// The windows whose key was taken by another form or context (a hash collision); they ran
+    /// on their own.
+    pub collisions: u32,
+}
+
+impl ReuseStats {
+    fn add(&mut self, o: ReuseStats) {
+        self.windows += o.windows;
+        self.hits += o.hits;
+        self.runs += o.runs;
+        self.collisions += o.collisions;
+        self.keys += o.keys;
+    }
 }
 
 impl OptReport {
@@ -141,11 +178,26 @@ pub fn part_name(ir: &BitIr, part: &Part) -> String {
     }
 }
 
-/// What a job gave, before the splices.
+/// What a job gave, before the splices: the key, the numbering of its canonical form and where
+/// the verdict is. The two permutations are four bytes per leaf and output of the window, kept
+/// until the splice, which is the order of the AIG of an accepted answer that the job held
+/// before.
 struct Outcome1 {
-    report: JobReport,
-    diag: Option<Diagnostic>,
-    accepted: Option<Aig>,
+    key: Key,
+    /// The hashes of the form and of the context: what the key stands for. Windows that share a
+    /// key and differ here are a collision, counted in window order.
+    ident: ([u8; 16], [u8; 16]),
+    in_perm: Vec<u32>,
+    out_perm: Vec<u32>,
+    answer: Answer,
+}
+
+/// Where the verdict of a window is.
+enum Answer {
+    /// In the cache, under the key, when the results are used.
+    Cached,
+    /// Held by the window: it ran without the cache (reuse off or a collision).
+    Own(Arc<Done>),
 }
 
 fn n64(n: usize) -> u64 {
@@ -208,6 +260,25 @@ pub fn logic_opt_planned(
     windows: Option<&WindowSettings>,
     progress: &dyn Fn(u64, u64),
 ) -> Result<OptReport, Vec<Diagnostic>> {
+    logic_opt_cached(ir, env, lib, opts, windows, progress, &ResultCache::new())
+}
+
+/// [`logic_opt_planned`] with the result cache of the call given by the caller (a test passes
+/// one with another key function to force collisions). The cache must be new and used for one
+/// call only: its entries hold the verdicts under the options of this call.
+///
+/// # Errors
+/// The errors of [`logic_opt`].
+#[doc(hidden)]
+pub fn logic_opt_cached(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    lib: &MatchLib,
+    opts: &LogicOptOpts,
+    windows: Option<&WindowSettings>,
+    progress: &dyn Fn(u64, u64),
+    cache: &ResultCache,
+) -> Result<OptReport, Vec<Diagnostic>> {
     let prices = Prices::of(lib).map_err(|d| vec![d])?;
     if opts.recipes == 0 {
         return Ok(OptReport::default());
@@ -220,7 +291,7 @@ pub fn logic_opt_planned(
     );
     let _top = top.enter();
     let Some(base) = windows else {
-        let round = run_round(ir, env, prices, opts, None, progress, &top)?;
+        let round = run_round(ir, env, prices, opts, None, progress, &top, cache)?;
         let mut report = round.report;
         report.rounds = 1;
         top.record("and_before", report.before.ands);
@@ -232,7 +303,16 @@ pub fn logic_opt_planned(
     for r in 0..base.rounds.max(1) {
         let set = WindowSettings { round: r, ..*base };
         let _round = tracing::info_span!("round", index = r).entered();
-        let round = run_round(ir, env, prices, opts, Some((&set, &seams)), progress, &top)?;
+        let round = run_round(
+            ir,
+            env,
+            prices,
+            opts,
+            Some((&set, &seams)),
+            progress,
+            &top,
+            cache,
+        )?;
         let rep = round.report;
         let gain = if rep.area_before > 0.0 {
             (rep.area_before - rep.area_after) / rep.area_before
@@ -252,6 +332,7 @@ pub fn logic_opt_planned(
         total.splice.removed += rep.splice.removed;
         total.splice.redirected += rep.splice.redirected;
         total.plan.add(rep.plan);
+        total.reuse.add(rep.reuse);
         total.rounds += 1;
         if gain < base.round_gain {
             break;
@@ -270,7 +351,11 @@ struct Round {
 }
 
 /// One round: cuts the jobs, runs them, splices the accepted answers in job order.
-#[allow(clippy::too_many_lines, reason = "cut, run, splice: one pass")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "cut, run, splice: one pass"
+)]
 fn run_round(
     ir: &mut BitIr,
     env: &WorkerEnv<'_>,
@@ -279,7 +364,9 @@ fn run_round(
     windows: Option<(&WindowSettings, &[u32])>,
     progress: &dyn Fn(u64, u64),
     top: &tracing::Span,
+    cache: &ResultCache,
 ) -> Result<Round, Vec<Diagnostic>> {
+    let runs_before = cache.runs();
     // The name, the job, the gates it holds and its seams, in splice order.
     let mut list: Vec<(String, JobSpec, usize, Vec<NodeId>)> = Vec::new();
     let mut plan = PlanStats::default();
@@ -314,19 +401,32 @@ fn run_round(
         for part in order.chunks(chunk) {
             let got = try_map(part, |_, &i| {
                 let (name, spec, _, _) = &list[i];
-                Ok(run_job(shared, env, prices, opts, i, name, spec, &parent))
+                Ok(run_job(
+                    shared, env, prices, opts, cache, i, name, spec, &parent,
+                ))
             })
             .map_err(|d| vec![d])?;
-            // The job with the lowest index of the chunk that failed.
+            // The job with the lowest index of the chunk that failed. A worker that could not
+            // run for a key fails every window with that key; the lowest index names it, so
+            // the error does not depend on which window ran the worker.
             let mut first_err: Option<(usize, Diagnostic)> = None;
             for (&i, r) in part.iter().zip(got) {
-                match r {
-                    Ok(o) => got_all.push((i, o)),
-                    Err(d) if first_err.as_ref().is_none_or(|(j, _)| i < *j) => {
-                        first_err = Some((i, d));
+                let o = match r {
+                    Ok(o) => o,
+                    Err(d) => {
+                        if first_err.as_ref().is_none_or(|(j, _)| i < *j) {
+                            first_err = Some((i, d));
+                        }
+                        continue;
                     }
-                    Err(_) => {}
+                };
+                if let Some(done) = verdict_of(cache, &o)
+                    && let Some(d) = failure(&list[i].0, &done)
+                    && first_err.as_ref().is_none_or(|(j, _)| i < *j)
+                {
+                    first_err = Some((i, d));
                 }
+                got_all.push((i, o));
             }
             if let Some((_, d)) = first_err {
                 return Err(vec![d]);
@@ -341,32 +441,97 @@ fn run_round(
     let mut report = OptReport::default();
     let splice_span = tracing::info_span!("splice_all", job_count = list.len()).entered();
     let mut work = shared.clone();
-    // The budget is charged here, in job order, and not in the parallel jobs: the job that
-    // runs out of budget is then the same at any thread count.
+    // The windows with each (key, form, context), so that a diagnostic is reported once, at the
+    // first window of the group in window order, with the number of windows that share it. A
+    // window whose form or context differs from the first one with its key is a collision.
+    // Both are read from the windows in order, so they do not depend on which window ran.
+    let mut sharing: HashMap<(Key, [u8; 16], [u8; 16]), u32> = HashMap::new();
+    let mut first_ident: HashMap<Key, ([u8; 16], [u8; 16])> = HashMap::new();
+    if opts.reuse {
+        for r in &results {
+            *sharing.entry((r.key, r.ident.0, r.ident.1)).or_insert(0) += 1;
+        }
+    }
+    let mut reported: HashSet<(Key, [u8; 16], [u8; 16])> = HashSet::new();
+    let mut stats = ReuseStats {
+        windows: u32::try_from(list.len()).unwrap_or(u32::MAX),
+        ..ReuseStats::default()
+    };
+    // The budget is charged here, in window order, from the verdict whether the window ran or
+    // hit the cache, and not in the parallel jobs: the window that runs out of budget is then
+    // the same at any thread count and with reuse on or off.
     let mut next_seams: Vec<u32> = Vec::new();
-    for ((_, spec, _, seams), r) in list.iter().zip(results) {
+    for ((name, spec, _, seams), r) in list.iter().zip(results) {
+        let Some(done) = verdict_of(cache, &r) else {
+            return Err(vec![Diagnostic::new(
+                SYN0209,
+                format!("job `{name}`: the result of its key is missing"),
+            )]);
+        };
+        let jr = job_report(name, spec, &done);
         env.job
-            .charge(1 + n64(r.report.before.ands as usize) + n64(r.report.after.ands as usize))
+            .charge(1 + n64(jr.before.ands as usize) + n64(jr.after.ands as usize))
             .map_err(|d| vec![d])?;
-        report.before = report.before.plus(r.report.before);
-        report.after = report.after.plus(r.report.after);
-        report.area_before += r.report.area_before;
-        report.area_after += r.report.area_after;
-        if let Some(d) = r.diag {
+        report.before = report.before.plus(jr.before);
+        report.after = report.after.plus(jr.after);
+        report.area_before += jr.area_before;
+        report.area_after += jr.area_after;
+        let id3 = (r.key, r.ident.0, r.ident.1);
+        let (count, first) = if opts.reuse {
+            if *first_ident.entry(r.key).or_insert(r.ident) != r.ident {
+                stats.collisions += 1;
+            }
+            (
+                sharing.get(&id3).copied().unwrap_or(1),
+                reported.insert(id3),
+            )
+        } else {
+            (1, true)
+        };
+        if cache.note_key(r.key) {
+            stats.keys += 1;
+        }
+        if first && let Some(d) = verdict_diag(name, &done, opts, count) {
             report.diags.push(d);
         }
-        if let Some(aig) = &r.accepted {
+        let accepted = match &done.verdict {
+            Verdict::Accepted { answer, .. } => Some(answer),
+            Verdict::Failed(_) | Verdict::Broken(_) => {
+                return Err(vec![failure(name, &done).unwrap_or_else(|| {
+                    Diagnostic::new(SYN0209, "a failed verdict without a failure")
+                })]);
+            }
+            _ => None,
+        };
+        if let Some(aig) = accepted {
             let _sp = tracing::info_span!(
                 "splice",
-                job = r.report.name.as_str(),
-                and_before = r.report.before.ands,
-                and_after = r.report.after.ands
+                job = name.as_str(),
+                and_before = jr.before.ands,
+                and_after = jr.after.ands
             )
             .entered();
-            let (s, lits) = splice_job_lits(&mut work, spec, aig, &FlatScopes).map_err(|d| {
-                let msg = format!("job `{}`: {}", r.report.name, d.message);
-                vec![d.with_message(msg)]
-            })?;
+            // The answer is in the numbering of the canonical form: the job in that order.
+            let canon_spec = JobSpec {
+                module: spec.module,
+                region: spec.region,
+                inputs: r.in_perm.iter().map(|&k| spec.inputs[k as usize]).collect(),
+                outputs: r
+                    .out_perm
+                    .iter()
+                    .map(|&k| spec.outputs[k as usize])
+                    .collect(),
+            };
+            let (s, canon_lits) = splice_job_lits(&mut work, &canon_spec, aig, &FlatScopes)
+                .map_err(|d| {
+                    let msg = format!("job `{name}`: {}", d.message);
+                    vec![d.with_message(msg)]
+                })?;
+            // The new literal of each output of the job, in the order of the job.
+            let mut lits = vec![Lit::FALSE; canon_lits.len()];
+            for (&k, &l) in r.out_perm.iter().zip(&canon_lits) {
+                lits[k as usize] = l;
+            }
             report.splice.added += s.added;
             report.splice.removed += s.removed;
             report.splice.redirected += s.redirected;
@@ -382,7 +547,20 @@ fn run_round(
         } else {
             next_seams.extend(seams.iter().map(|s| s.raw()));
         }
-        report.jobs.push(r.report);
+        report.jobs.push(jr);
+    }
+    let runs = cache.runs() - runs_before;
+    stats.runs = u32::try_from(runs).unwrap_or(u32::MAX);
+    stats.hits = stats.windows.saturating_sub(stats.runs);
+    report.reuse = stats;
+    if stats.collisions > 0 {
+        report.diags.push(Diagnostic::new(
+            SYN0208,
+            format!(
+                "{} of {} windows had the key of a window with another form or context and ran on their own",
+                stats.collisions, stats.windows
+            ),
+        ));
     }
     drop(splice_span);
     report.plan = plan;
@@ -400,17 +578,121 @@ fn run_round(
     })
 }
 
-/// Exports, runs, prices and checks one job. Needs only the Bit IR as it was before the run.
+/// The seed of the self-check patterns of a window: the run seed and the key (the form hash and
+/// the context hash), never the window, so every window with the key gets the same patterns and
+/// the same verdict, whichever window runs the check and with reuse on or off.
+#[must_use]
+pub fn selfcheck_seed(run_seed: u64, key: Key) -> u64 {
+    Rng::new(run_seed, "synth.logic_opt", TaskKey(key.seed())).next_u64()
+}
+
+/// The verdict of a window: its own, or the one of its key in the cache.
+fn verdict_of(cache: &ResultCache, o: &Outcome1) -> Option<Arc<Done>> {
+    match &o.answer {
+        Answer::Own(done) => Some(Arc::clone(done)),
+        Answer::Cached => cache.get(&o.key),
+    }
+}
+
+/// The error of a verdict that ended in one, named by the window that reports it: a worker that
+/// could not run (`SYN0201`, or the kernel's own code), or an error of the export, the write or
+/// the self-check, as it was.
+fn failure(name: &str, d: &Done) -> Option<Diagnostic> {
+    match &d.verdict {
+        Verdict::Failed(e) => Some(worker_failed(name, e.clone())),
+        Verdict::Broken(e) => Some(e.clone()),
+        _ => None,
+    }
+}
+
+/// The report of a window from its verdict.
+fn job_report(name: &str, spec: &JobSpec, d: &Done) -> JobReport {
+    let (status, after, area_after) = match &d.verdict {
+        Verdict::Accepted {
+            after, area_after, ..
+        } => (JobStatus::Accepted, *after, *area_after),
+        Verdict::BelowGain { .. } => (JobStatus::BelowGain, d.before, d.area_before),
+        Verdict::Refused(_) | Verdict::Failed(_) | Verdict::Broken(_) => {
+            (JobStatus::Refused, d.before, d.area_before)
+        }
+    };
+    JobReport {
+        name: name.to_owned(),
+        module: spec.module,
+        status,
+        before: d.before,
+        after,
+        area_before: d.area_before,
+        area_after,
+    }
+}
+
+/// The diagnostic of a verdict, named by the window that reports it. `windows` is the number of
+/// windows that share the key.
+fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Option<Diagnostic> {
+    let shared = if windows > 1 {
+        format!(" (the same for {windows} windows with this form and context)")
+    } else {
+        String::new()
+    };
+    let diag = match &d.verdict {
+        Verdict::Accepted { .. } | Verdict::Failed(_) | Verdict::Broken(_) => return None,
+        Verdict::BelowGain { area_after, gain } => Diagnostic::new(
+            SYN0202,
+            format!(
+                "job `{name}` keeps its logic: the estimated area {:.3} to \
+                 {:.3} um2 is a gain of {gain:.4}, below the threshold {:.4}{shared}",
+                d.area_before, area_after, opts.accept_gain
+            ),
+        )
+        .with_payload(serde_json::json!({
+            "job": name,
+            "area_before_um2": d.area_before,
+            "area_after_um2": area_after,
+            "gain": gain,
+            "windows": windows,
+        })),
+        Verdict::Refused(Refusal::BadAiger(first)) => Diagnostic::new(
+            SYN0203,
+            format!(
+                "job `{name}` refused: the answer of the worker is not valid AIGER: {first}{shared}"
+            ),
+        ),
+        Verdict::Refused(Refusal::Shape(why)) => {
+            let mut m = shape_refusal(name, why);
+            m.message.push_str(&shared);
+            m
+        }
+        Verdict::Refused(Refusal::Differs(why)) => Diagnostic::new(
+            SYN0204,
+            format!(
+                "job `{name}` refused: the answer of the worker differs from the job: {why}{shared}"
+            ),
+        ),
+        Verdict::Refused(Refusal::Undecided(why)) => Diagnostic::new(
+            SYN0205,
+            format!(
+                "job `{name}` refused: the self-check could not prove the answer of the worker \
+                 within a budget of {} conflicts: {why}{shared}",
+                opts.conflicts
+            ),
+        ),
+    };
+    Some(diag)
+}
+
+/// Exports, canonicalises and keys one window, and runs it unless its key has run. Needs only the
+/// Bit IR as it was before the run.
 #[allow(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "one job: export, worker, price, self-check, each in its span"
+    reason = "one job: its inputs and the cache"
 )]
 fn run_job(
     ir: &BitIr,
     env: &WorkerEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
+    cache: &ResultCache,
     index: usize,
     name: &str,
     spec: &JobSpec,
@@ -429,30 +711,116 @@ fn run_job(
         let _s = tracing::info_span!("export").entered();
         export_job(ir, spec)?
     };
+    let canon = {
+        let _s = tracing::info_span!("canonical").entered();
+        cache::canonical(&exported)
+    };
+    drop(exported);
+    let cache::Canon {
+        form,
+        in_perm,
+        out_perm,
+    } = canon;
+    // Module bodies carry their facts as structure (see `cache`), so the context is empty.
+    let parts = Arc::new(cache::Parts {
+        form,
+        context: Context::empty(),
+    });
+    let key = cache.key(&parts);
+    let ident = (parts.form.hash(), parts.context.hash());
+    let claim = if opts.reuse {
+        cache.claim(key, &parts)
+    } else {
+        Claim::Collision
+    };
+    let outcome = |answer| Outcome1 {
+        key,
+        ident,
+        in_perm: in_perm.clone(),
+        out_perm: out_perm.clone(),
+        answer,
+    };
+    if claim == Claim::Hit {
+        return Ok(outcome(Answer::Cached));
+    }
+    // A failure of the run is a verdict too, so that a key that is in flight always ends and
+    // the error is the one of the lowest window with the key, whichever window ran.
+    let done = Arc::new(execute(
+        env,
+        prices,
+        opts,
+        cache,
+        index,
+        spec.module,
+        &parts,
+        key,
+        &job_span,
+    ));
+    if claim == Claim::Vacant {
+        cache.finish(key, Arc::clone(&done));
+        return Ok(outcome(Answer::Cached));
+    }
+    // Reuse off, or a collision: the window holds its own verdict.
+    Ok(outcome(Answer::Own(done)))
+}
+
+/// Runs the worker on the canonical form, prices and checks the answer.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one window: worker, price, self-check, each in its span"
+)]
+fn execute(
+    env: &WorkerEnv<'_>,
+    prices: Prices,
+    opts: &LogicOptOpts,
+    cache: &ResultCache,
+    index: usize,
+    module: BModuleId,
+    parts: &cache::Parts,
+    key: Key,
+    job_span: &tracing::Span,
+) -> Done {
+    cache.count_run();
+    execute_inner(env, prices, opts, index, module, parts, key, job_span).unwrap_or_else(|d| Done {
+        before: Census::default(),
+        area_before: 0.0,
+        verdict: Verdict::Broken(d),
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one window: worker, price, self-check, each in its span"
+)]
+fn execute_inner(
+    env: &WorkerEnv<'_>,
+    prices: Prices,
+    opts: &LogicOptOpts,
+    index: usize,
+    module: BModuleId,
+    parts: &cache::Parts,
+    key: Key,
+    job_span: &tracing::Span,
+) -> Result<Done, Diagnostic> {
+    let exported = parts.form.to_aig();
     let before = census(&exported);
     job_span.record("and_before", before.ands);
     let area_before = prices.area(before);
-    let report = |status, after, area_after| JobReport {
-        name: name.to_owned(),
-        module: spec.module,
-        status,
+    let done = |verdict| Done {
         before,
-        after,
         area_before,
-        area_after,
+        verdict,
     };
-    let refused = |d: Diagnostic| Outcome1 {
-        report: report(JobStatus::Refused, before, area_before),
-        diag: Some(d),
-        accepted: None,
-    };
+    let refused = |r: Refusal| Ok(done(Verdict::Refused(r)));
     let bytes = write(&exported, Format::Binary)?;
     let child = env.job.child(None);
     let wenv = WorkerEnv {
         job: &child,
         ..*env
     };
-    let task = format!("m{}-j{index}", spec.module.raw());
+    let task = format!("m{}-j{index}", module.raw());
     let worker_span = tracing::info_span!(
         "worker",
         bytes_in = bytes.len(),
@@ -469,7 +837,12 @@ fn run_job(
             Budgets { conflicts: 0 },
             &task,
         )
-        .map_err(|d| worker_failed(name, d))?
+    };
+    // A worker that cannot run is a verdict of the key; the first window with the key in
+    // window order names it when the results are used.
+    let outcome = match outcome {
+        Ok(o) => o,
+        Err(d) => return Ok(done(Verdict::Failed(d))),
     };
     let answer = match outcome {
         Outcome::Done(Ok(a)) => a,
@@ -477,20 +850,13 @@ fn run_job(
             let first = diags
                 .first()
                 .map_or_else(String::new, |d| d.message.clone());
-            return Ok(refused(Diagnostic::new(
-                SYN0203,
-                format!(
-                    "job `{name}` refused: the answer of the worker is not valid AIGER: {first}"
-                ),
-            )));
+            return refused(Refusal::BadAiger(first));
         }
         Outcome::Exhausted(_) => {
-            return Err(Diagnostic::new(
+            return Ok(done(Verdict::Failed(Diagnostic::new(
                 SYN0201,
-                format!(
-                    "job `{name}`: the worker reported an exhausted budget, which recipe A does not have"
-                ),
-            ));
+                "the worker reported an exhausted budget, which recipe A does not have",
+            ))));
         }
     };
     // Counted only for a subscriber, for every parsed answer.
@@ -502,40 +868,31 @@ fn run_job(
     // The cheap shape check comes first, then the price: an answer below the gain is discarded
     // whatever it computes, so it is not self-checked. Only an answer that reaches the gain is.
     if let Some(why) = shape(&exported, &answer) {
-        return Ok(refused(shape_refusal(name, &why)));
+        return refused(Refusal::Shape(why));
     }
     let quote = Priced::of(prices, opts, before, &answer);
     if !quote.reaches {
-        return Ok(Outcome1 {
-            report: report(JobStatus::BelowGain, before, area_before),
-            diag: Some(quote.note(name, opts)),
-            accepted: None,
-        });
+        return Ok(done(Verdict::BelowGain {
+            area_after: quote.area_after,
+            gain: quote.gain,
+        }));
     }
-    let seed = Rng::new(opts.seed, "synth.logic_opt", TaskKey(n64(index))).next_u64();
+    // Seeded by the run seed and the key (the form hash and the context hash), never by the
+    // window, so every window with the key gets the verdict of the first.
+    let seed = selfcheck_seed(opts.seed, key);
     let compared = {
         let _s = tracing::info_span!("self_check", ands = quote.after.ands).entered();
         compare(&exported, &answer, opts, seed, &child)?
     };
     match compared {
-        Compared::Shape(why) => Ok(refused(shape_refusal(name, &why))),
-        Compared::Differs(why) => Ok(refused(Diagnostic::new(
-            SYN0204,
-            format!("job `{name}` refused: the answer of the worker differs from the job: {why}"),
-        ))),
-        Compared::Undecided(why) => Ok(refused(Diagnostic::new(
-            SYN0205,
-            format!(
-                "job `{name}` refused: the self-check could not prove the answer of the worker \
-                 within a budget of {} conflicts: {why}",
-                opts.conflicts
-            ),
-        ))),
-        Compared::Equal => Ok(Outcome1 {
-            report: report(JobStatus::Accepted, quote.after, quote.area_after),
-            diag: None,
-            accepted: Some(answer),
-        }),
+        Compared::Shape(why) => refused(Refusal::Shape(why)),
+        Compared::Differs(why) => refused(Refusal::Differs(why)),
+        Compared::Undecided(why) => refused(Refusal::Undecided(why)),
+        Compared::Equal => Ok(done(Verdict::Accepted {
+            answer,
+            after: quote.after,
+            area_after: quote.area_after,
+        })),
     }
 }
 
@@ -549,7 +906,6 @@ fn shape_refusal(name: &str, why: &str) -> Diagnostic {
 /// The price of an answer, read from the parsed AIG only.
 struct Priced {
     after: Census,
-    area_before: f64,
     area_after: f64,
     gain: f64,
     reaches: bool,
@@ -567,29 +923,10 @@ impl Priced {
         };
         Priced {
             after,
-            area_before,
             area_after,
             gain,
             reaches: gain >= opts.accept_gain,
         }
-    }
-
-    /// `SYN0202`: the job keeps its logic.
-    fn note(&self, name: &str, opts: &LogicOptOpts) -> Diagnostic {
-        Diagnostic::new(
-            SYN0202,
-            format!(
-                "job `{name}` keeps its logic: the estimated area {:.3} to \
-                 {:.3} um2 is a gain of {:.4}, below the threshold {:.4}",
-                self.area_before, self.area_after, self.gain, opts.accept_gain
-            ),
-        )
-        .with_payload(serde_json::json!({
-            "job": name,
-            "area_before_um2": self.area_before,
-            "area_after_um2": self.area_after,
-            "gain": self.gain,
-        }))
     }
 }
 
