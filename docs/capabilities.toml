@@ -476,7 +476,7 @@ need = "Use full and half adder cells; map onto multi-output cells such as half 
 reference = "Yosys techmap"
 status = "in-progress"
 issues = [103]
-note = "Knob map.multi_output (default off): pairs found on small cuts, groups priced and taken by the area cover and by the delay cover (arrival per output from the arcs of the cell, required times kept), one cell written once. The scoped maps ignore groups. Published source: Tempia Calvino and De Micheli ICCAD 2023 (variant of)."
+note = "Knob map.multi_output (default off, because groups lengthen the critical path on some designs): pairs found on small cuts, groups priced and taken by the area cover and by the delay cover (arrival per output from the arcs of the cell, required times kept), one cell written once. The scoped maps ignore groups. Published source: Tempia Calvino and De Micheli ICCAD 2023 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
