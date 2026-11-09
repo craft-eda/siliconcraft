@@ -1,0 +1,341 @@
+//! The window planner of `synth.logic_opt`: cost, windows of a job, the order of the splices,
+//! rounds with moved seams, and the pass with windows at any thread count.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "tests; a, b, c are signals"
+)]
+
+use std::collections::BTreeSet;
+
+use sc_bit::aiger::{JobSpec, export_job, splice_job};
+use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use sc_kernel::determinism_check;
+use sc_synth::logic_opt::window::{PlanStats, cost, gates_within, plan_assigned};
+use sc_synth::logic_opt::{Cutter, Part, job_parts_with};
+use sc_synth::{WindowSettings, logic_opt_planned};
+
+use super::logic_opt::{Rig, equal, gates, match_lib, opts};
+
+fn settings(window_cost: f64, round: u32) -> WindowSettings {
+    WindowSettings {
+        cost: window_cost,
+        rounds: 2,
+        round_gain: 0.001,
+        round,
+        seed: 7,
+    }
+}
+
+/// A balanced tree of `leaves` leaves over fresh inputs, one output: every cut of it is a
+/// subtree, so the windows of a bisection read each other in one direction only.
+fn tree(leaves: usize) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut level: Vec<Lit> = (0..leaves)
+        .map(|k| ir.add_input(m, "i", u32::try_from(k).unwrap()).unwrap())
+        .collect();
+    while level.len() > 1 {
+        level = level
+            .chunks(2)
+            .map(|c| {
+                if c.len() == 2 {
+                    ir.and(m, c[0], c[1], None).unwrap()
+                } else {
+                    c[0]
+                }
+            })
+            .collect();
+    }
+    ir.add_output(m, "o", 0, level[0]).unwrap();
+    (ir, m)
+}
+
+/// A circuit of `n` gates, each built twice (so that structural hashing has work), reading
+/// among the last 40 nodes, with outputs on the last ones.
+fn local(n: usize) -> (BitIr, BModuleId) {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move |k: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % k as u64).unwrap()
+    };
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut lits: Vec<Lit> = (0..16)
+        .map(|k| ir.add_input(m, "i", k).unwrap())
+        .collect();
+    let mut read: BTreeSet<u32> = BTreeSet::new();
+    for _ in 0..n {
+        let lo = lits.len().saturating_sub(40);
+        let pick = |next: &mut dyn FnMut(usize) -> usize, lits: &[Lit]| {
+            let l = lits[lo + next(lits.len() - lo)];
+            if next(2) == 1 { l.not() } else { l }
+        };
+        let (x, y) = (pick(&mut next, &lits), pick(&mut next, &lits));
+        read.insert(x.node().raw());
+        read.insert(y.node().raw());
+        let g1 = ir.and(m, x, y, None).unwrap();
+        let g2 = ir.and(m, x, y, None).unwrap();
+        lits.push(g1);
+        lits.push(g2);
+    }
+    // Every gate that nothing reads is an output, so no logic is dead.
+    let unread: Vec<Lit> = lits.iter().copied().skip(16).filter(|l| !read.contains(&l.node().raw())).collect();
+    for (k, l) in unread.into_iter().enumerate() {
+        ir.add_output(m, "o", u32::try_from(k).unwrap(), l).unwrap();
+    }
+    (ir, m)
+}
+
+fn parts(ir: &BitIr, m: BModuleId, set: &WindowSettings, seams: &[u32]) -> (Vec<Part>, PlanStats) {
+    job_parts_with(ir, m, true, Cutter::Windows(set, seams)).unwrap()
+}
+
+fn seam_set(p: &[Part]) -> BTreeSet<u32> {
+    p.iter()
+        .flat_map(|p| p.seams.iter().map(|n| n.raw()))
+        .collect()
+}
+
+#[test]
+fn the_cost_function_and_its_inverse() {
+    assert!((cost(1000) - 1000.0).abs() < 1e-6);
+    let mut last = 0.0;
+    for g in [1usize, 10, 100, 1000, 100_000] {
+        assert!(cost(g) > last, "the cost grows with the gates");
+        last = cost(g);
+    }
+    // More than linear.
+    assert!(cost(20_000) > 20.0 * cost(1000));
+    for w in [10.0, 500.0, 20_000.0, 1.0e6] {
+        let g = gates_within(w);
+        assert!(cost(g) <= w, "{w}");
+        assert!(cost(g + 1) > w, "{w}");
+    }
+}
+
+#[test]
+fn windows_cover_the_gates_once_fit_their_cost_and_come_consumers_first() {
+    let (ir, m) = local(900);
+    let set = settings(cost(250), 0);
+    let (p, stats) = parts(&ir, m, &set, &[]);
+    assert!(p.len() > 3, "{} windows", p.len());
+    assert_eq!(stats.windows as usize, p.len());
+    assert!(stats.cut_nets > 0);
+    let limit = gates_within(2.0 * cost(250));
+    let total: usize = p.iter().map(|p| p.gates).sum();
+    // Windows hold gates that no output reads, so the sum is at most the gates of the module.
+    assert!(total <= gates(&ir, m));
+    assert!(total > gates(&ir, m) / 2);
+    for w in &p {
+        assert!(w.gates <= limit, "{} gates in a window", w.gates);
+    }
+    // Outputs are disjoint; an input that is the output of another window means that window
+    // comes later in the splice order.
+    let mut owner = std::collections::BTreeMap::new();
+    for (i, w) in p.iter().enumerate() {
+        for o in &w.spec.outputs {
+            assert!(owner.insert(o.node(), i).is_none(), "output in two windows");
+        }
+    }
+    for (i, w) in p.iter().enumerate() {
+        for l in &w.spec.inputs {
+            if let Some(&j) = owner.get(&l.node()) {
+                assert!(j > i, "window {i} reads window {j}, which is spliced before it");
+            }
+        }
+        for s in &w.seams {
+            assert!(w.spec.outputs.iter().any(|o| o.node() == *s));
+        }
+    }
+}
+
+#[test]
+fn a_job_within_the_cost_is_one_window() {
+    let (ir, m) = local(40);
+    let (p, stats) = parts(&ir, m, &settings(1.0e6, 0), &[]);
+    assert_eq!(p.len(), 1);
+    assert_eq!(stats.cut_nets, 0);
+    assert_eq!(p[0].part, None);
+}
+
+/// A chain `g0 .. g7` with the even gates in window 0 and the odd ones in window 1: each
+/// window reads the other.
+fn chain() -> (BitIr, BModuleId, Vec<u32>, Vec<NodeId>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let mut x = ir.and(m, a, b, None).unwrap();
+    let mut ids = vec![x.node().raw()];
+    for k in 1..8 {
+        let side = if k % 2 == 0 { a } else { b };
+        x = ir.and(m, x, side.not(), None).unwrap();
+        ids.push(x.node().raw());
+    }
+    ir.add_output(m, "o", 0, x).unwrap();
+    let out = vec![x.node()];
+    (ir, m, ids, out)
+}
+
+fn splice_pieces(
+    ir: &BitIr,
+    m: BModuleId,
+    pieces: &[sc_synth::logic_opt::window::Piece],
+    reversed: bool,
+) -> Result<BitIr, String> {
+    let specs: Vec<JobSpec> = pieces
+        .iter()
+        .map(|p| JobSpec {
+            module: m,
+            region: None,
+            inputs: p.inputs.iter().map(|&n| Lit::new(n, false)).collect(),
+            outputs: p.outs.iter().map(|&n| Lit::new(n, false)).collect(),
+        })
+        .collect();
+    let exported: Vec<_> = specs.iter().map(|s| export_job(ir, s).unwrap().0).collect();
+    let mut order: Vec<usize> = (0..specs.len()).collect();
+    if reversed {
+        order.reverse();
+    }
+    let mut work = ir.clone();
+    for i in order {
+        splice_job(&mut work, &specs[i], &exported[i]).map_err(|d| d.message)?;
+    }
+    Ok(work)
+}
+
+#[test]
+fn two_windows_that_read_each_other_are_one_window_when_it_fits() {
+    let (ir, m, ids, outs) = chain();
+    let assign: Vec<u32> = (0..8).map(|k| k % 2).collect();
+    let mut stats = PlanStats::default();
+    let pieces = plan_assigned(&ir, &ids, &outs, &assign, 100, &mut stats).unwrap();
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].gates, 8);
+    assert_eq!((stats.merged, stats.split), (1, 0));
+    let work = splice_pieces(&ir, m, &pieces, false).unwrap();
+    assert!(equal(&ir, &work, m));
+}
+
+#[test]
+fn two_windows_that_read_each_other_splice_in_the_right_order() {
+    let (ir, m, ids, outs) = chain();
+    let assign: Vec<u32> = (0..8).map(|k| k % 2).collect();
+    let mut stats = PlanStats::default();
+    // Too small to keep the merged window: it is cut along the topological order.
+    let pieces = plan_assigned(&ir, &ids, &outs, &assign, 2, &mut stats).unwrap();
+    assert_eq!(stats.split, 1);
+    assert_eq!(pieces.len(), 4);
+    assert_eq!(pieces.iter().map(|p| p.gates).sum::<usize>(), 8);
+    // The consumer of the chain comes first, the producer of its inputs last.
+    assert_eq!(pieces[0].outs, outs);
+    for w in pieces.windows(2) {
+        assert!(
+            w[0].inputs.contains(&w[1].outs[0]),
+            "each window reads the next one"
+        );
+    }
+    let work = splice_pieces(&ir, m, &pieces, false).unwrap();
+    assert!(equal(&ir, &work, m));
+    assert_eq!(gates(&work, m), 8);
+    // Producers first kills the nodes a consumer needs.
+    assert!(splice_pieces(&ir, m, &pieces, true).is_err());
+}
+
+#[test]
+fn a_second_round_places_the_seams_of_the_first_inside_windows() {
+    let (ir, m) = tree(1024);
+    let w = cost(300);
+    let (p0, _) = parts(&ir, m, &settings(w, 0), &[]);
+    let s0 = seam_set(&p0);
+    assert!(s0.len() >= 2, "{} seams", s0.len());
+    let seams: Vec<u32> = s0.iter().copied().collect();
+    let (p1, stats) = parts(&ir, m, &settings(w, 1), &seams);
+    let s1 = seam_set(&p1);
+    assert!(stats.contracted > 0, "{stats:?}");
+    assert!(
+        s0.is_disjoint(&s1),
+        "seams of round 0 {s0:?} are seams again in round 1 {s1:?}"
+    );
+}
+
+#[test]
+fn a_seam_whose_neighbourhood_is_above_the_cap_is_left_and_counted() {
+    let (ir, m) = tree(1024);
+    // A window cost of 300 gates and a cap of 150 gates: the neighbourhood of a seam high in
+    // the tree (3 levels of fan-in is 8 gates, 3 levels of fan-out one gate each) fits, so
+    // use a tiny cap.
+    let w = cost(300);
+    let (p0, _) = parts(&ir, m, &settings(w, 0), &[]);
+    let seams: Vec<u32> = seam_set(&p0).into_iter().collect();
+    let (_, stats) = parts(&ir, m, &settings(cost(300) * 0.001, 1), &seams);
+    assert!(stats.seams_left > 0, "{stats:?}");
+    assert_eq!(stats.contracted, 0, "{stats:?}");
+}
+
+#[test]
+fn windows_run_splice_and_give_the_same_module_at_any_thread_count() {
+    let (ir0, m) = local(600);
+    let rig = Rig::new("strash");
+    let set = settings(cost(200), 0);
+    #[derive(Debug)]
+    struct Snap(BitIr, Vec<String>, String);
+    impl PartialEq for Snap {
+        fn eq(&self, o: &Snap) -> bool {
+            self.0.content_eq(&o.0) && self.1 == o.1 && self.2 == o.2
+        }
+    }
+    let snap = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = logic_opt_planned(&mut ir, &rig.env(), match_lib(), &opts(), Some(&set), &|_, _| {})
+            .unwrap();
+        let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+        Snap(ir, names, format!("{:?} {:?} {:?}", r.splice, r.after, r.plan))
+    });
+    let (ir, names) = (snap.0, snap.1);
+    assert!(names.len() > 3, "{names:?}");
+    assert!(equal(&ir0, &ir, m));
+    assert!(gates(&ir, m) < gates(&ir0, m));
+    assert!(sc_bit::verify(&ir, &sc_db::DpRegionTable::default()).is_ok());
+}
+
+#[test]
+fn rounds_are_counted_and_end_on_the_gain() {
+    let (ir0, m) = local(600);
+    let rig = Rig::new("strash");
+    let run = |round_gain: f64| {
+        let mut ir = ir0.clone();
+        let set = WindowSettings {
+            round_gain,
+            ..settings(cost(200), 0)
+        };
+        let r = logic_opt_planned(&mut ir, &rig.env(), match_lib(), &opts(), Some(&set), &|_, _| {})
+            .unwrap();
+        assert!(equal(&ir0, &ir, m));
+        r
+    };
+    // The first round removes the duplicates (a gain far above 0.5), so a high threshold
+    // does not end the loop after it... unless the threshold is above the gain.
+    assert_eq!(run(0.9).rounds, 1);
+    assert_eq!(run(0.0).rounds, 2);
+}
+
+#[test]
+fn the_pass_without_windows_is_the_one_before() {
+    let (ir0, m) = local(300);
+    let rig = Rig::new("strash");
+    let mut a = ir0.clone();
+    let mut b = ir0.clone();
+    let ra = sc_synth::logic_opt_with(&mut a, &rig.env(), match_lib(), &opts(), &|_, _| {})
+        .unwrap();
+    let rb = logic_opt_planned(&mut b, &rig.env(), match_lib(), &opts(), None, &|_, _| {}).unwrap();
+    assert!(a.content_eq(&b));
+    assert_eq!(ra, rb);
+    assert_eq!((ra.rounds, ra.plan), (1, PlanStats::default()));
+    assert!(equal(&ir0, &a, m));
+}

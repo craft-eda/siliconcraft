@@ -168,6 +168,18 @@ sc_api::knobs! {
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Cut the circuit into one job per region instead of one job per module.
         region_cuts: bool = true, any, proposed, experimental, semantic;
+        /// Cut each job into windows of a fixed estimated cost by min-cut bisection, instead of
+        /// packing its connected components, and repeat for `logic_opt.rounds` rounds with the
+        /// cuts of the round before moved inside windows.
+        windows: bool = false, any, proposed, experimental, semantic;
+        /// The target estimated cost of a window, in units where a window of 1000 gates costs
+        /// 1000. Read when `logic_opt.windows` is on.
+        window_cost: i64 = 20_000, range(100, 1_000_000_000), proposed, experimental, semantic;
+        /// The most rounds of windows. Read when `logic_opt.windows` is on.
+        rounds: i64 = 2, range(1, 8), proposed, experimental, semantic;
+        /// A round that gains less than this share of the area before it ends the rounds. Read
+        /// when `logic_opt.windows` is on.
+        round_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
     }
 }
 

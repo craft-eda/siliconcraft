@@ -64,14 +64,14 @@ fn sky130() -> &'static LibSet {
     })
 }
 
-fn match_lib() -> &'static MatchLib {
+pub(crate) fn match_lib() -> &'static MatchLib {
     static M: OnceLock<MatchLib> = OnceLock::new();
     M.get_or_init(|| MatchLib::new(sky130(), &DontUse::none()).unwrap())
 }
 
 /// A copy of the fake worker in a folder of its own, with the mode file next to it, and the
 /// manifest that pins the copy.
-struct Rig {
+pub(crate) struct Rig {
     _dir: tempfile::TempDir,
     workers: Workers,
     scratch: PathBuf,
@@ -79,7 +79,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(mode: &str) -> Rig {
+    pub(crate) fn new(mode: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("abc");
         std::fs::copy(FAKE, &bin).unwrap();
@@ -107,7 +107,7 @@ impl Rig {
         }
     }
 
-    fn env(&self) -> WorkerEnv<'_> {
+    pub(crate) fn env(&self) -> WorkerEnv<'_> {
         WorkerEnv {
             workers: &self.workers,
             job: &self.job,
@@ -119,12 +119,12 @@ impl Rig {
     }
 
     /// The scratch folder holds no job directory: every job succeeded or none was started.
-    fn scratch_is_empty(&self) -> bool {
+    pub(crate) fn scratch_is_empty(&self) -> bool {
         std::fs::read_dir(&self.scratch).unwrap().next().is_none()
     }
 }
 
-fn opts() -> LogicOptOpts {
+pub(crate) fn opts() -> LogicOptOpts {
     LogicOptOpts {
         recipes: 1,
         accept_gain: 0.001,
@@ -296,7 +296,7 @@ fn multiplier_ir(n: u32) -> (BitIr, BModuleId, Vec<Lit>) {
 }
 
 /// Whether module `m` of `x` and of `y` are equal at their cut points, by `id_key`.
-fn equal(x: &BitIr, y: &BitIr, m: BModuleId) -> bool {
+pub(crate) fn equal(x: &BitIr, y: &BitIr, m: BModuleId) -> bool {
     let key_x = id_key(x);
     let key_y = id_key(y);
     let pairs = pair(&comb_cut(x, m), &comb_cut(y, m), &key_x, &key_y).unwrap();
@@ -320,7 +320,7 @@ fn equal(x: &BitIr, y: &BitIr, m: BModuleId) -> bool {
     .all_equal()
 }
 
-fn gates(ir: &BitIr, m: BModuleId) -> usize {
+pub(crate) fn gates(ir: &BitIr, m: BModuleId) -> usize {
     ir.nodes_of(m)
         .into_iter()
         .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))

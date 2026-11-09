@@ -1,0 +1,933 @@
+//! The window planner of `synth.logic_opt`: the jobs of a module cut into windows of a fixed
+//! estimated cost.
+//!
+//! A window is a set of gates of one job. The planner works on the gates of one job at a time
+//! (a region-tag group, or the loop job of groups that read each other) and returns the windows
+//! in splice order, each as the pieces a [`crate::logic_opt::Part`] needs.
+//!
+//! 1. **Regions** ([`Body`]): the connected sets of gates between cut points, found once per
+//!    body and round, in parallel by blocks of node IDs with a union-find merge in block order.
+//! 2. **Cost** ([`cost`]): a fixed function of the gate count. `gates_within` is its inverse.
+//!    Nothing is timed at run time.
+//! 3. **Cuts** ([`plan_job`]): a region above the window cost is cut by recursive min-cut
+//!    bisection (METIS on the clique expansion of the nets); the sets of a level are bisected in
+//!    parallel. Regions within the cost are packed best fit.
+//! 4. **Order**: windows that read each other (a strongly connected component of the window
+//!    graph) are merged; a merged window above twice the cost is cut again into consecutive
+//!    chunks of a topological order of its gates, so every seam edge goes from an earlier chunk
+//!    to a later one. The windows are then ordered consumers first.
+//! 5. **Round 2**: the gates within [`SEAM_LEVELS`] levels of a seam of the round before are
+//!    contracted into one vertex (up to half the window cost) before the bisection.
+//!
+//! METIS keeps its random state in the process (GKlib `rand`), so its calls go through one
+//! lock; every call sets its own seed, so a call gives the same answer in any order. This is the
+//! serial part of the planner, and the page states its measured share.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::Mutex;
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BitIr, NodeId};
+use sc_kernel::try_map;
+
+/// The gates of a block of the region search and of the cross-window scans.
+pub const BLOCK: usize = 16_384;
+
+/// Nets with more gate pins than this are left out of the graph that METIS cuts (they still
+/// count as cut nets of the result).
+pub const NET_CAP: usize = 64;
+
+/// The levels of fan-in and fan-out around a seam that round 2 contracts.
+pub const SEAM_LEVELS: u32 = 3;
+
+/// The weight of a pair of a net of `p` pins is `PAIR_WEIGHT / (p - 1)`.
+const PAIR_WEIGHT: i64 = 1000;
+
+/// The exponent of the cost function, fitted offline (see the design page).
+pub const COST_EXPONENT: f64 = 1.5;
+
+/// The gate count at which the cost equals the gate count.
+pub const COST_UNIT_GATES: f64 = 1000.0;
+
+/// The estimated cost of a window of `gates` gates (and and xor nodes): the work of recipe A
+/// and of the self-check, a fixed function of the gate count, `g * (g / 1000)^(e - 1)`.
+#[must_use]
+pub fn cost(gates: usize) -> f64 {
+    let g = gates as f64;
+    g * libm::pow(g / COST_UNIT_GATES, COST_EXPONENT - 1.0)
+}
+
+/// The most gates a window of cost at most `limit` holds: the inverse of [`cost`], at least 1.
+#[must_use]
+pub fn gates_within(limit: f64) -> usize {
+    let (mut lo, mut hi) = (1usize, 1usize << 31);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if cost(mid) <= limit {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// The settings of the planner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowSettings {
+    /// The target cost `W` of a window (`logic_opt.window_cost`).
+    pub cost: f64,
+    /// The most rounds (`logic_opt.rounds`).
+    pub rounds: u32,
+    /// A round whose gain, as a share of the area before it, is below this ends the loop
+    /// (`logic_opt.round_gain`).
+    pub round_gain: f64,
+    /// The index of the round being planned, from 0.
+    pub round: u32,
+    /// The run seed.
+    pub seed: u64,
+}
+
+/// What a plan did, added up over jobs and rounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanStats {
+    /// Regions found in the jobs that were cut.
+    pub regions: u32,
+    /// Windows that were run.
+    pub windows: u32,
+    /// Nets read by gates of another window.
+    pub cut_nets: u32,
+    /// Windows that were merged into another because they read each other.
+    pub merged: u32,
+    /// Merged windows above twice the cost that were cut along a topological order.
+    pub split: u32,
+    /// Seams of the round before whose neighbourhood was contracted.
+    pub contracted: u32,
+    /// Seams of the round before that stayed seams: the contraction would pass the cap.
+    pub seams_left: u32,
+    /// Calls of METIS.
+    pub bisections: u32,
+}
+
+impl PlanStats {
+    /// The sum of two.
+    pub fn add(&mut self, o: PlanStats) {
+        self.regions += o.regions;
+        self.windows += o.windows;
+        self.cut_nets += o.cut_nets;
+        self.merged += o.merged;
+        self.split += o.split;
+        self.contracted += o.contracted;
+        self.seams_left += o.seams_left;
+        self.bisections += o.bisections;
+    }
+}
+
+/// A window as a job needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    /// The gates that something outside the window reads, in node-ID order.
+    pub outs: Vec<NodeId>,
+    /// The sources the cone of `outs` reads that are not gates of the window, in node-ID order.
+    pub inputs: Vec<NodeId>,
+    /// The outputs that other windows of the same job read (a subset of `outs`).
+    pub seams: Vec<NodeId>,
+    /// The gates of the window.
+    pub gates: usize,
+}
+
+/// The regions of the gates of a module body, found once.
+pub struct Body {
+    gates: Vec<NodeId>,
+    label: Vec<u32>,
+}
+
+fn find(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+        let up = parent[parent[i as usize] as usize];
+        parent[i as usize] = up;
+        i = up;
+    }
+    i
+}
+
+impl Body {
+    /// The regions of `gates` (sorted by node ID): gates that read each other and are in the
+    /// same group. The blocks of `BLOCK` gates collect their edges in parallel; the union-find
+    /// merge is serial, in block order (about two edges per gate), and the smaller index is
+    /// the root, so the labels do not depend on the thread count.
+    ///
+    /// # Errors
+    /// None in practice; the signature is that of `try_map`.
+    pub fn new(
+        ir: &BitIr,
+        gates: Vec<NodeId>,
+        group: &(dyn Fn(NodeId) -> Option<u32> + Sync),
+    ) -> Result<Body, Diagnostic> {
+        let n = gates.len();
+        let starts: Vec<usize> = (0..n).step_by(BLOCK).collect();
+        let blocks = try_map(&starts, |_, &a| {
+            let b = (a + BLOCK).min(n);
+            let mut edges: Vec<(u32, u32)> = Vec::new();
+            for i in a..b {
+                let gi = gates[i];
+                let grp = group(gi);
+                for f in ir.fanins(gi) {
+                    if let Ok(k) = gates.binary_search(&f.node())
+                        && group(gates[k]) == grp
+                    {
+                        edges.push((u32::try_from(k).unwrap_or(u32::MAX), to32(i)));
+                    }
+                }
+            }
+            Ok(edges)
+        })?;
+        let mut parent: Vec<u32> = (0..to32(n)).collect();
+        for edges in blocks {
+            for (k, i) in edges {
+                let (a, b) = (find(&mut parent, k), find(&mut parent, i));
+                if a != b {
+                    parent[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+        let label = (0..to32(n)).map(|i| find(&mut parent, i)).collect();
+        Ok(Body { gates, label })
+    }
+
+    /// The region label of a gate of the body.
+    fn label_of(&self, n: NodeId) -> u32 {
+        self.gates
+            .binary_search(&n)
+            .map_or(u32::MAX, |i| self.label[i])
+    }
+}
+
+fn to32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Plans the windows of one job and returns them in splice order (a window before every window
+/// it reads from).
+///
+/// `job_gates` are the gates of the job (node IDs ascending), `outs` its outputs (ascending),
+/// `seams` the seams of the round before as node IDs (ascending).
+///
+/// # Errors
+/// None in practice; the signature is that of `try_map`.
+pub fn plan_job(
+    ir: &BitIr,
+    body: &Body,
+    job_gates: &[u32],
+    outs: &[NodeId],
+    set: &WindowSettings,
+    seams: &[u32],
+    stats: &mut PlanStats,
+) -> Result<Vec<Piece>, Diagnostic> {
+    let gmax = gates_within(set.cost);
+    let n = job_gates.len();
+    let mut windows: Vec<Vec<u32>> = Vec::new();
+    if n <= gmax {
+        windows.push((0..to32(n)).collect());
+    } else {
+        let mut by_region: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for (i, &g) in job_gates.iter().enumerate() {
+            by_region
+                .entry(body.label_of(NodeId::new(g)))
+                .or_default()
+                .push(to32(i));
+        }
+        stats.regions += to32(by_region.len());
+        let mut small: Vec<Vec<u32>> = Vec::new();
+        let mut big: Vec<Vec<u32>> = Vec::new();
+        for (_, list) in by_region {
+            if list.len() <= gmax {
+                small.push(list);
+            } else {
+                big.push(list);
+            }
+        }
+        windows.extend(pack(small, gmax));
+        windows.extend(cut_regions(ir, job_gates, big, gmax, set, seams, stats)?);
+    }
+    finish(ir, job_gates, outs, windows, gmax, stats)
+}
+
+/// Packs regions best fit, largest first, into windows of at most `gmax` gates.
+fn pack(mut regions: Vec<Vec<u32>>, gmax: usize) -> Vec<Vec<u32>> {
+    regions.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+    let mut bins: Vec<Vec<u32>> = Vec::new();
+    let mut room: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for r in regions {
+        let n = r.len();
+        if let Some((left, b)) = room.range((n, 0)..).next().copied() {
+            room.remove(&(left, b));
+            room.insert((left - n, b));
+            bins[b].extend(r);
+        } else {
+            room.insert((gmax.saturating_sub(n), bins.len()));
+            bins.push(r);
+        }
+    }
+    for b in &mut bins {
+        b.sort_unstable();
+    }
+    bins.sort_by_key(|b| b[0]);
+    bins
+}
+
+/// One region as the bisection sees it: its gates, their fanins and readers inside the region,
+/// and the atom (a gate, or gates contracted around a seam) of each gate.
+struct Local {
+    /// The index in the job of each gate of the region, ascending.
+    job_idx: Vec<u32>,
+    /// The region index of the fanins of each gate, or `NONE`.
+    fan: Vec<[u32; 2]>,
+    /// The readers of each gate inside the region (CSR).
+    roff: Vec<u32>,
+    rlist: Vec<u32>,
+    /// The atom of each gate and the gates of each atom.
+    atom_of: Vec<u32>,
+    atoms: Vec<Vec<u32>>,
+    contracted: u32,
+    left: u32,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Local {
+    fn new(
+        ir: &BitIr,
+        job_gates: &[u32],
+        list: Vec<u32>,
+        seams: &[u32],
+        cap: usize,
+        contract_seams: bool,
+    ) -> Local {
+        let nodes: Vec<u32> = list.iter().map(|&i| job_gates[i as usize]).collect();
+        let n = nodes.len();
+        let mut fan = vec![[NONE; 2]; n];
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        for (i, &g) in nodes.iter().enumerate() {
+            for (s, f) in ir.fanins(NodeId::new(g)).into_iter().enumerate() {
+                if let Ok(k) = nodes.binary_search(&f.node().raw()) {
+                    fan[i][s] = to32(k);
+                    pairs.push((to32(k), to32(i)));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut roff = vec![0u32; n + 1];
+        for &(p, _) in &pairs {
+            roff[p as usize + 1] += 1;
+        }
+        for i in 0..n {
+            roff[i + 1] += roff[i];
+        }
+        let rlist: Vec<u32> = pairs.iter().map(|&(_, c)| c).collect();
+        let mut loc = Local {
+            job_idx: list,
+            fan,
+            roff,
+            rlist,
+            atom_of: Vec::new(),
+            atoms: Vec::new(),
+            contracted: 0,
+            left: 0,
+        };
+        let mut parent: Vec<u32> = (0..to32(n)).collect();
+        let mut size = vec![1u32; n];
+        if contract_seams {
+            for &s in seams {
+                if let Ok(c) = nodes.binary_search(&s) {
+                    loc.contract(c, cap, &mut parent, &mut size);
+                }
+            }
+        }
+        let mut atom_id: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut atom_of = vec![0u32; n];
+        let mut atoms: Vec<Vec<u32>> = Vec::new();
+        for i in 0..to32(n) {
+            let r = find(&mut parent, i);
+            let a = *atom_id.entry(r).or_insert_with(|| {
+                atoms.push(Vec::new());
+                to32(atoms.len() - 1)
+            });
+            atom_of[i as usize] = a;
+            atoms[a as usize].push(i);
+        }
+        loc.atom_of = atom_of;
+        loc.atoms = atoms;
+        loc
+    }
+
+    /// Contracts the gates within [`SEAM_LEVELS`] levels of the seam `c` in fan-in and fan-out
+    /// into one atom, unless the atom would pass `cap` gates.
+    fn contract(&mut self, c: usize, cap: usize, parent: &mut [u32], size: &mut [u32]) {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        seen.insert(to32(c));
+        // The two directions are walked on their own, so a level is a distance along one
+        // direction.
+        for down in [false, true] {
+            let mut frontier = vec![to32(c)];
+            for _ in 0..SEAM_LEVELS {
+                let mut next = Vec::new();
+                for &g in &frontier {
+                    let g = g as usize;
+                    if down {
+                        let (a, b) = (self.roff[g] as usize, self.roff[g + 1] as usize);
+                        next.extend(self.rlist[a..b].iter().copied());
+                    } else {
+                        next.extend(self.fan[g].iter().copied().filter(|&f| f != NONE));
+                    }
+                }
+                next.sort_unstable();
+                next.dedup();
+                seen.extend(next.iter().copied());
+                frontier = next;
+            }
+        }
+        let mut roots: BTreeSet<u32> = BTreeSet::new();
+        for &g in &seen {
+            roots.insert(find(parent, g));
+        }
+        let total: usize = roots.iter().map(|&r| size[r as usize] as usize).sum();
+        if roots.len() < 2 {
+            return;
+        }
+        if total > cap {
+            self.left += 1;
+            return;
+        }
+        let first = *roots.iter().next().unwrap_or(&0);
+        for &r in &roots {
+            if r != first {
+                parent[r as usize] = first;
+                size[first as usize] += size[r as usize];
+            }
+        }
+        self.contracted += 1;
+    }
+}
+
+/// The lock around METIS: its random state is global to the process.
+static METIS: Mutex<()> = Mutex::new(());
+
+fn mix(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Cuts the atoms of a set into two. `None` when the set has one atom.
+fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
+    if set.len() < 2 {
+        return None;
+    }
+    let weight = |a: u32| loc.atoms[a as usize].len();
+    let pos = |a: u32| set.binary_search(&a).ok();
+    let mut pairs: Vec<(u32, u32, i64)> = Vec::new();
+    let mut pins: Vec<u32> = Vec::new();
+    for (p, &a) in set.iter().enumerate() {
+        for &d in &loc.atoms[a as usize] {
+            let (lo, hi) = (loc.roff[d as usize] as usize, loc.roff[d as usize + 1] as usize);
+            pins.clear();
+            pins.push(to32(p));
+            let mut gate_pins = 1;
+            for &r in &loc.rlist[lo..hi] {
+                if let Some(q) = pos(loc.atom_of[r as usize]) {
+                    pins.push(to32(q));
+                    gate_pins += 1;
+                }
+            }
+            if gate_pins < 2 || gate_pins > NET_CAP {
+                continue;
+            }
+            pins.sort_unstable();
+            pins.dedup();
+            if pins.len() < 2 {
+                continue;
+            }
+            let w = (PAIR_WEIGHT / (pins.len() as i64 - 1)).max(1);
+            for &u in &pins {
+                for &v in &pins {
+                    if u != v {
+                        pairs.push((u, v, w));
+                    }
+                }
+            }
+        }
+    }
+    pairs.sort_unstable_by_key(|&(u, v, _)| (u, v));
+    let mut xadj: Vec<metis::Idx> = vec![0; set.len() + 1];
+    let mut adjncy: Vec<metis::Idx> = Vec::new();
+    let mut adjwgt: Vec<metis::Idx> = Vec::new();
+    let mut i = 0;
+    while i < pairs.len() {
+        let (u, v, mut w) = pairs[i];
+        i += 1;
+        while i < pairs.len() && pairs[i].0 == u && pairs[i].1 == v {
+            w += pairs[i].2;
+            i += 1;
+        }
+        adjncy.push(metis::Idx::try_from(v).unwrap_or(0));
+        adjwgt.push(metis::Idx::try_from(w.min(1 << 24)).unwrap_or(1));
+        xadj[u as usize + 1] += 1;
+    }
+    for k in 0..set.len() {
+        xadj[k + 1] += xadj[k];
+    }
+    let vwgt: Vec<metis::Idx> = set
+        .iter()
+        .map(|&a| metis::Idx::try_from(weight(a)).unwrap_or(metis::Idx::MAX))
+        .collect();
+    let mut part: Vec<metis::Idx> = vec![0; set.len()];
+    let mut ok = false;
+    if !adjncy.is_empty() {
+        let _lock = METIS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seed = metis::Idx::try_from(seed & 0x7fff_ffff).unwrap_or(1);
+        ok = metis::Graph::new(1, 2, &xadj, &adjncy)
+            .map(|g| {
+                g.set_vwgt(&vwgt)
+                    .set_adjwgt(&adjwgt)
+                    .set_option(metis::option::Seed(seed))
+                    .part_kway(&mut part)
+                    .is_ok()
+            })
+            .unwrap_or(false);
+    }
+    let sides = |part: &[metis::Idx]| {
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for (p, &a) in set.iter().enumerate() {
+            if part[p] == 0 {
+                l.push(a);
+            } else {
+                r.push(a);
+            }
+        }
+        (l, r)
+    };
+    let (l, r) = sides(&part);
+    if ok && !l.is_empty() && !r.is_empty() {
+        return Some((l, r));
+    }
+    // No edges, or METIS gave one side: cut the order of the atoms at half the weight.
+    let total: usize = set.iter().map(|&a| weight(a)).sum();
+    let mut acc = 0;
+    let mut cut = 1;
+    for (k, &a) in set.iter().enumerate() {
+        acc += weight(a);
+        if acc * 2 >= total {
+            cut = (k + 1).clamp(1, set.len() - 1);
+            break;
+        }
+    }
+    Some((set[..cut].to_vec(), set[cut..].to_vec()))
+}
+
+/// Cuts the regions above `gmax` gates into windows by recursive bisection and returns the
+/// windows as job-local gate indices. The sets of one level, of all regions together, are
+/// bisected in parallel and the results are read in order.
+fn cut_regions(
+    ir: &BitIr,
+    job_gates: &[u32],
+    big: Vec<Vec<u32>>,
+    gmax: usize,
+    set: &WindowSettings,
+    seams: &[u32],
+    stats: &mut PlanStats,
+) -> Result<Vec<Vec<u32>>, Diagnostic> {
+    if big.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cap = (gates_within(set.cost / 2.0)).max(1);
+    let contract_seams = set.round > 0 && !seams.is_empty();
+    let locals: Vec<Local> = try_map(&big, |_, list| {
+        Ok(Local::new(
+            ir,
+            job_gates,
+            list.clone(),
+            seams,
+            cap,
+            contract_seams,
+        ))
+    })?;
+    for l in &locals {
+        stats.contracted += l.contracted;
+        stats.seams_left += l.left;
+    }
+    // (region, atoms of the set)
+    let mut frontier: Vec<(usize, Vec<u32>)> = locals
+        .iter()
+        .enumerate()
+        .map(|(r, l)| (r, (0..to32(l.atoms.len())).collect()))
+        .collect();
+    let weight = |r: usize, s: &[u32]| -> usize {
+        s.iter().map(|&a| locals[r].atoms[a as usize].len()).sum()
+    };
+    loop {
+        let todo: Vec<usize> = (0..frontier.len())
+            .filter(|&k| {
+                let (r, s) = &frontier[k];
+                s.len() > 1 && weight(*r, s) > gmax
+            })
+            .collect();
+        if todo.is_empty() {
+            break;
+        }
+        let halves = try_map(&todo, |_, &k| {
+            let (r, s) = &frontier[k];
+            let first = locals[*r].job_idx[locals[*r].atoms[s[0] as usize][0] as usize];
+            let seed = mix(set.seed ^ (u64::from(set.round) << 40) ^ u64::from(first));
+            Ok(bisect(&locals[*r], s, seed))
+        })?;
+        stats.bisections += to32(halves.iter().flatten().count());
+        let mut next: Vec<(usize, Vec<u32>)> = Vec::with_capacity(frontier.len() + todo.len());
+        let mut h = halves.into_iter();
+        let mut t = todo.iter().peekable();
+        for (k, (r, s)) in std::mem::take(&mut frontier).into_iter().enumerate() {
+            if t.peek() == Some(&&k) {
+                t.next();
+                match h.next().flatten() {
+                    Some((a, b)) => {
+                        next.push((r, a));
+                        next.push((r, b));
+                    }
+                    None => next.push((r, s)),
+                }
+            } else {
+                next.push((r, s));
+            }
+        }
+        frontier = next;
+    }
+    let mut out = Vec::with_capacity(frontier.len());
+    for (r, s) in frontier {
+        let l = &locals[r];
+        let mut w: Vec<u32> = s
+            .iter()
+            .flat_map(|&a| l.atoms[a as usize].iter().map(|&g| l.job_idx[g as usize]))
+            .collect();
+        w.sort_unstable();
+        out.push(w);
+    }
+    Ok(out)
+}
+
+/// The edges between windows and the seam nets of an assignment of the gates of a job: for every
+/// gate that reads a gate of another window, the edge `producer window -> consumer window` and
+/// the producer gate. Scanned by blocks, merged sorted.
+fn cross(
+    ir: &BitIr,
+    job_gates: &[u32],
+    assign: &[u32],
+) -> Result<(Vec<(u32, u32)>, Vec<u32>), Diagnostic> {
+    let n = job_gates.len();
+    let starts: Vec<usize> = (0..n).step_by(BLOCK).collect();
+    let blocks = try_map(&starts, |_, &a| {
+        let b = (a + BLOCK).min(n);
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        let mut seam: Vec<u32> = Vec::new();
+        for i in a..b {
+            for f in ir.fanins(NodeId::new(job_gates[i])) {
+                if let Ok(k) = job_gates.binary_search(&f.node().raw())
+                    && assign[k] != assign[i]
+                {
+                    edges.push((assign[k], assign[i]));
+                    seam.push(job_gates[k]);
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        seam.sort_unstable();
+        seam.dedup();
+        Ok((edges, seam))
+    })?;
+    let mut edges = Vec::new();
+    let mut seams = Vec::new();
+    for (e, s) in blocks {
+        edges.extend(e);
+        seams.extend(s);
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    seams.sort_unstable();
+    seams.dedup();
+    Ok((edges, seams))
+}
+
+/// The strongly connected components of a graph of `n` vertices with the sorted edge list
+/// `edges`, as a component number for each vertex. Iterative Tarjan; the numbers follow the
+/// order in which components are completed, from vertex 0 up.
+fn scc(n: usize, edges: &[(u32, u32)]) -> Vec<u32> {
+    let mut off = vec![0usize; n + 1];
+    for &(a, _) in edges {
+        off[a as usize + 1] += 1;
+    }
+    for i in 0..n {
+        off[i + 1] += off[i];
+    }
+    let adj: Vec<u32> = edges.iter().map(|&(_, b)| b).collect();
+    let mut index = vec![NONE; n];
+    let mut low = vec![0u32; n];
+    let mut on = vec![false; n];
+    let mut comp = vec![NONE; n];
+    let mut stack: Vec<u32> = Vec::new();
+    let mut next = 0u32;
+    let mut ncomp = 0u32;
+    for root in 0..n {
+        if index[root] != NONE {
+            continue;
+        }
+        let mut work: Vec<(u32, usize)> = vec![(to32(root), off[root])];
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(to32(root));
+        on[root] = true;
+        while let Some(&mut (v, ref mut it)) = work.last_mut() {
+            let v = v as usize;
+            if *it < off[v + 1] {
+                let w = adj[*it] as usize;
+                *it += 1;
+                if index[w] == NONE {
+                    index[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    stack.push(to32(w));
+                    on[w] = true;
+                    work.push((to32(w), off[w]));
+                } else if on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+            } else {
+                work.pop();
+                if let Some(&(p, _)) = work.last() {
+                    low[p as usize] = low[p as usize].min(low[v]);
+                }
+                if low[v] == index[v] {
+                    while let Some(w) = stack.pop() {
+                        on[w as usize] = false;
+                        comp[w as usize] = ncomp;
+                        if w as usize == v {
+                            break;
+                        }
+                    }
+                    ncomp += 1;
+                }
+            }
+        }
+    }
+    comp
+}
+
+/// Cuts the gates `gates` (job-local indices, ascending) into `ceil(n / gmax)` consecutive
+/// chunks of a topological order (producers first; of the ready gates the smallest index first).
+fn topo_chunks(ir: &BitIr, job_gates: &[u32], gates: &[u32], gmax: usize) -> Vec<Vec<u32>> {
+    let n = gates.len();
+    let nodes: Vec<u32> = gates.iter().map(|&i| job_gates[i as usize]).collect();
+    let mut indeg = vec![0u32; n];
+    let mut readers: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (i, &g) in nodes.iter().enumerate() {
+        for f in ir.fanins(NodeId::new(g)) {
+            if let Ok(k) = nodes.binary_search(&f.node().raw()) {
+                indeg[i] += 1;
+                readers[k].push(to32(i));
+            }
+        }
+    }
+    let mut ready: BinaryHeap<Reverse<u32>> = (0..n)
+        .filter(|&i| indeg[i] == 0)
+        .map(|i| Reverse(to32(i)))
+        .collect();
+    let mut order: Vec<u32> = Vec::with_capacity(n);
+    while let Some(Reverse(i)) = ready.pop() {
+        order.push(i);
+        for &c in &readers[i as usize] {
+            indeg[c as usize] -= 1;
+            if indeg[c as usize] == 0 {
+                ready.push(Reverse(c));
+            }
+        }
+    }
+    if order.len() != n {
+        // Not a DAG: cannot happen for a Bit IR that verifies; keep the window whole.
+        return vec![gates.to_vec()];
+    }
+    let chunks = n.div_ceil(gmax).max(1);
+    let size = n.div_ceil(chunks);
+    order
+        .chunks(size)
+        .map(|c| {
+            let mut v: Vec<u32> = c.iter().map(|&i| gates[i as usize]).collect();
+            v.sort_unstable();
+            v
+        })
+        .collect()
+}
+
+/// Makes the window graph acyclic, orders the windows consumers first and builds the pieces.
+fn finish(
+    ir: &BitIr,
+    job_gates: &[u32],
+    outs: &[NodeId],
+    windows: Vec<Vec<u32>>,
+    gmax: usize,
+    stats: &mut PlanStats,
+) -> Result<Vec<Piece>, Diagnostic> {
+    let n = job_gates.len();
+    let assign_of = |ws: &[Vec<u32>]| {
+        let mut a = vec![0u32; n];
+        for (w, list) in ws.iter().enumerate() {
+            for &i in list {
+                a[i as usize] = to32(w);
+            }
+        }
+        a
+    };
+    let mut assign = assign_of(&windows);
+    let (edges, _) = cross(ir, job_gates, &assign)?;
+    let comp = scc(windows.len(), &edges);
+    let ncomp = comp.iter().copied().max().map_or(0, |m| m as usize + 1);
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); ncomp];
+    for (w, &c) in comp.iter().enumerate() {
+        groups[c as usize].push(w);
+    }
+    // Merge each component; the windows are numbered by their first gate.
+    let two = gates_within(cost(gmax) * 2.0);
+    let mut merged_windows: Vec<Vec<u32>> = Vec::new();
+    for g in groups {
+        if g.len() == 1 {
+            merged_windows.push(windows[g[0]].clone());
+            continue;
+        }
+        stats.merged += to32(g.len() - 1);
+        let mut all: Vec<u32> = g.iter().flat_map(|&w| windows[w].iter().copied()).collect();
+        all.sort_unstable();
+        if all.len() > two {
+            stats.split += 1;
+            merged_windows.extend(topo_chunks(ir, job_gates, &all, gmax));
+        } else {
+            merged_windows.push(all);
+        }
+    }
+    merged_windows.sort_by_key(|w| w[0]);
+    assign = assign_of(&merged_windows);
+    let (edges, seam_nodes) = cross(ir, job_gates, &assign)?;
+    stats.cut_nets += to32(seam_nodes.len());
+    let order = consumers_first(&merged_windows, &edges);
+    let pieces = try_map(&order, |_, &w| {
+        let w = w as usize;
+        Ok(piece(ir, job_gates, outs, &seam_nodes, &assign, w, &merged_windows[w]))
+    })?;
+    let pieces: Vec<Piece> = pieces.into_iter().flatten().collect();
+    stats.windows += to32(pieces.len());
+    Ok(pieces)
+}
+
+/// The windows in an order where a window comes before every window it reads from. Of the
+/// windows that are ready the one with the smallest first gate goes first.
+fn consumers_first(windows: &[Vec<u32>], edges: &[(u32, u32)]) -> Vec<u32> {
+    let n = windows.len();
+    let mut left = vec![0u32; n];
+    let mut producers: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for &(p, c) in edges {
+        left[p as usize] += 1;
+        producers[c as usize].push(p);
+    }
+    let mut ready: BTreeSet<(u32, u32)> = (0..n)
+        .filter(|&w| left[w] == 0)
+        .map(|w| (windows[w][0], to32(w)))
+        .collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some((_, w)) = ready.pop_first() {
+        order.push(w);
+        for &p in &producers[w as usize] {
+            left[p as usize] -= 1;
+            if left[p as usize] == 0 {
+                ready.insert((windows[p as usize][0], p));
+            }
+        }
+    }
+    order
+}
+
+/// The piece of window `w`: its outputs (job outputs and seam nets in the window), the inputs
+/// of their cone and the seams. `None` when no gate of the window is an output.
+fn piece(
+    ir: &BitIr,
+    job_gates: &[u32],
+    outs: &[NodeId],
+    seam_nodes: &[u32],
+    assign: &[u32],
+    w: usize,
+    list: &[u32],
+) -> Option<Piece> {
+    let mut o: Vec<NodeId> = Vec::new();
+    let mut seams: Vec<NodeId> = Vec::new();
+    for &i in list {
+        let g = NodeId::new(job_gates[i as usize]);
+        let seam = seam_nodes.binary_search(&g.raw()).is_ok();
+        if seam {
+            seams.push(g);
+        }
+        if seam || outs.binary_search(&g).is_ok() {
+            o.push(g);
+        }
+    }
+    if o.is_empty() {
+        return None;
+    }
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut inputs: BTreeSet<u32> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = o.clone();
+    while let Some(g) = stack.pop() {
+        if !seen.insert(g.raw()) {
+            continue;
+        }
+        for f in ir.fanins(g) {
+            let c = f.node();
+            if c.raw() == 0 {
+                continue;
+            }
+            match job_gates.binary_search(&c.raw()) {
+                Ok(k) if assign[k] as usize == w => stack.push(c),
+                _ => {
+                    inputs.insert(c.raw());
+                }
+            }
+        }
+    }
+    Some(Piece {
+        outs: o,
+        inputs: inputs.into_iter().map(NodeId::new).collect(),
+        seams,
+        gates: list.len(),
+    })
+}
+
+/// Plans a job from a given assignment of its gates to windows (for tests): `assign[i]` is the
+/// window of gate `i` of `job_gates`. Windows that read each other are merged and cut as
+/// [`plan_job`] does.
+///
+/// # Errors
+/// As [`plan_job`].
+pub fn plan_assigned(
+    ir: &BitIr,
+    job_gates: &[u32],
+    outs: &[NodeId],
+    assign: &[u32],
+    gmax: usize,
+    stats: &mut PlanStats,
+) -> Result<Vec<Piece>, Diagnostic> {
+    let nwin = assign.iter().copied().max().map_or(0, |m| m as usize + 1);
+    let mut windows: Vec<Vec<u32>> = vec![Vec::new(); nwin];
+    for (i, &w) in assign.iter().enumerate() {
+        windows[w as usize].push(to32(i));
+    }
+    windows.retain(|w| !w.is_empty());
+    finish(ir, job_gates, outs, windows, gmax, stats)
+}

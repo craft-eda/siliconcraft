@@ -8,6 +8,7 @@ mod cuts;
 mod delay;
 mod import;
 mod logic_opt;
+mod windows;
 mod lower;
 mod lower_arith;
 mod lower_measure;

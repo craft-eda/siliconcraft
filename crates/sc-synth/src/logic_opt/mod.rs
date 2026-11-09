@@ -20,12 +20,13 @@
 pub mod abc;
 pub mod estimate;
 pub mod jobs;
+pub mod window;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::aiger::{
-    Aig, Format, JobSpec, SpliceStats, aig_to_module, export_job, splice_job, write,
+    Aig, Format, JobSpec, SpliceStats, aig_to_module, export_job, splice_job_lits, write,
 };
-use sc_bit::{BModuleId, BitIr};
+use sc_bit::{BModuleId, BitIr, FlatScopes, NodeId, NodeKind};
 use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
 use sc_kernel::{Job, Rng, TaskKey, try_map};
 use sc_sat::{BatSolver, Budget};
@@ -33,7 +34,8 @@ use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
 pub use abc::{AbcExchange, AbcInput, RECIPE_A};
 pub use estimate::{Census, Prices, census};
-pub use jobs::{JOB_TARGET, Part, job_parts, jobs};
+pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_with, jobs};
+pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205};
 use crate::matchlib::MatchLib;
@@ -104,6 +106,10 @@ pub struct OptReport {
     pub area_after: f64,
     /// The sum of the splices.
     pub splice: SpliceStats,
+    /// The rounds that ran (1 without windows).
+    pub rounds: u32,
+    /// What the window planner did, over all rounds; zero without windows.
+    pub plan: PlanStats,
 }
 
 impl OptReport {
@@ -183,6 +189,25 @@ pub fn logic_opt_with(
     opts: &LogicOptOpts,
     progress: &dyn Fn(u64, u64),
 ) -> Result<OptReport, Vec<Diagnostic>> {
+    logic_opt_planned(ir, env, lib, opts, None, progress)
+}
+
+/// [`logic_opt_with`] with the window planner when `windows` is given: each job is cut into
+/// windows of the cost of the settings (see [`window`]) and the run is repeated for up to
+/// `windows.rounds` rounds, each planned with the seams of the round before inside windows,
+/// until a round gains less than `windows.round_gain` of its area. Without `windows` the jobs
+/// are those of [`job_parts`] and the result is the one of [`logic_opt_with`].
+///
+/// # Errors
+/// The errors of [`logic_opt`].
+pub fn logic_opt_planned(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    lib: &MatchLib,
+    opts: &LogicOptOpts,
+    windows: Option<&WindowSettings>,
+    progress: &dyn Fn(u64, u64),
+) -> Result<OptReport, Vec<Diagnostic>> {
     let prices = Prices::of(lib).map_err(|d| vec![d])?;
     if opts.recipes == 0 {
         return Ok(OptReport::default());
@@ -194,13 +219,81 @@ pub fn logic_opt_with(
         and_after = tracing::field::Empty,
     );
     let _top = top.enter();
-    // The name, the job and the gates it holds, in splice order.
-    let mut list: Vec<(String, JobSpec, usize)> = Vec::new();
+    let Some(base) = windows else {
+        let round = run_round(ir, env, prices, opts, None, progress, &top)?;
+        let mut report = round.report;
+        report.rounds = 1;
+        top.record("and_before", report.before.ands);
+        top.record("and_after", report.after.ands);
+        return Ok(report);
+    };
+    let mut total = OptReport::default();
+    let mut seams: Vec<u32> = Vec::new();
+    for r in 0..base.rounds.max(1) {
+        let set = WindowSettings { round: r, ..*base };
+        let _round = tracing::info_span!("round", index = r).entered();
+        let round = run_round(ir, env, prices, opts, Some((&set, &seams)), progress, &top)?;
+        let rep = round.report;
+        let gain = if rep.area_before > 0.0 {
+            (rep.area_before - rep.area_after) / rep.area_before
+        } else {
+            0.0
+        };
+        seams = round.seams;
+        if total.rounds == 0 {
+            total.before = rep.before;
+            total.area_before = rep.area_before;
+        }
+        total.after = rep.after;
+        total.area_after = rep.area_after;
+        total.jobs.extend(rep.jobs);
+        total.diags.extend(rep.diags);
+        total.splice.added += rep.splice.added;
+        total.splice.removed += rep.splice.removed;
+        total.splice.redirected += rep.splice.redirected;
+        total.plan.add(rep.plan);
+        total.rounds += 1;
+        if gain < base.round_gain {
+            break;
+        }
+    }
+    top.record("and_before", total.before.ands);
+    top.record("and_after", total.after.ands);
+    Ok(total)
+}
+
+/// What one round gave: its report and the seams (node IDs, ascending) that the next round
+/// plans inside windows.
+struct Round {
+    report: OptReport,
+    seams: Vec<u32>,
+}
+
+/// One round: cuts the jobs, runs them, splices the accepted answers in job order.
+#[allow(clippy::too_many_lines, reason = "cut, run, splice: one pass")]
+fn run_round(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    prices: Prices,
+    opts: &LogicOptOpts,
+    windows: Option<(&WindowSettings, &[u32])>,
+    progress: &dyn Fn(u64, u64),
+    top: &tracing::Span,
+) -> Result<Round, Vec<Diagnostic>> {
+    // The name, the job, the gates it holds and its seams, in splice order.
+    let mut list: Vec<(String, JobSpec, usize, Vec<NodeId>)> = Vec::new();
+    let mut plan = PlanStats::default();
     {
         let _s = tracing::info_span!("cut_jobs").entered();
+        let cutter = windows.map_or(Cutter::Packed(JOB_TARGET), |(set, seams)| {
+            Cutter::Windows(set, seams)
+        });
         for m in ir.modules() {
-            for p in job_parts(ir, m, opts.region_cuts, JOB_TARGET) {
-                list.push((part_name(ir, &p), p.spec, p.gates));
+            let (parts, stats) =
+                job_parts_with(ir, m, opts.region_cuts, cutter).map_err(|d| vec![d])?;
+            plan.add(stats);
+            for p in parts {
+                list.push((part_name(ir, &p), p.spec, p.gates, p.seams));
             }
         }
     }
@@ -220,7 +313,7 @@ pub fn logic_opt_with(
         progress(0, total);
         for part in order.chunks(chunk) {
             let got = try_map(part, |_, &i| {
-                let (name, spec, _) = &list[i];
+                let (name, spec, _, _) = &list[i];
                 Ok(run_job(shared, env, prices, opts, i, name, spec, &parent))
             })
             .map_err(|d| vec![d])?;
@@ -250,7 +343,8 @@ pub fn logic_opt_with(
     let mut work = shared.clone();
     // The budget is charged here, in job order, and not in the parallel jobs: the job that
     // runs out of budget is then the same at any thread count.
-    for ((_, spec, _), r) in list.iter().zip(results) {
+    let mut next_seams: Vec<u32> = Vec::new();
+    for ((_, spec, _, seams), r) in list.iter().zip(results) {
         env.job
             .charge(1 + n64(r.report.before.ands as usize) + n64(r.report.after.ands as usize))
             .map_err(|d| vec![d])?;
@@ -269,21 +363,42 @@ pub fn logic_opt_with(
                 and_after = r.report.after.ands
             )
             .entered();
-            let s = splice_job(&mut work, spec, aig).map_err(|d| {
-                let msg = format!("job `{}`: {}", r.report.name, d.message);
-                vec![d.with_message(msg)]
-            })?;
+            let (s, lits) =
+                splice_job_lits(&mut work, spec, aig, &FlatScopes).map_err(|d| {
+                    let msg = format!("job `{}`: {}", r.report.name, d.message);
+                    vec![d.with_message(msg)]
+                })?;
             report.splice.added += s.added;
             report.splice.removed += s.removed;
             report.splice.redirected += s.redirected;
+            // A seam of this window is now the node of the new logic.
+            for seam in seams {
+                if let Ok(k) = spec
+                    .outputs
+                    .binary_search_by_key(&seam.raw(), |l| l.node().raw())
+                {
+                    next_seams.push(lits[k].node().raw());
+                }
+            }
+        } else {
+            next_seams.extend(seams.iter().map(|s| s.raw()));
         }
         report.jobs.push(r.report);
     }
     drop(splice_span);
-    top.record("and_before", report.before.ands);
-    top.record("and_after", report.after.ands);
+    report.plan = plan;
+    // The seams that are still gates of the result.
+    next_seams.retain(|&s| {
+        let n = NodeId::new(s);
+        work.is_alive(n) && matches!(work.node_kind(n), NodeKind::And | NodeKind::Xor)
+    });
+    next_seams.sort_unstable();
+    next_seams.dedup();
     *ir = work;
-    Ok(report)
+    Ok(Round {
+        report,
+        seams: next_seams,
+    })
 }
 
 /// Exports, runs, prices and checks one job. Needs only the Bit IR as it was before the run.

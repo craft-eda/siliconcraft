@@ -356,16 +356,32 @@ pub fn splice_job(ir: &mut BitIr, job: &JobSpec, aig: &Aig) -> Result<SpliceStat
 ///
 /// # Errors
 /// As [`splice_job`].
-#[allow(
-    clippy::too_many_lines,
-    reason = "one function so that a failed step can undo it"
-)]
 pub fn splice_job_scoped(
     ir: &mut BitIr,
     job: &JobSpec,
     aig: &Aig,
     tree: &dyn ScopeTree,
 ) -> Result<SpliceStats, Diagnostic> {
+    splice_job_lits(ir, job, aig, tree).map(|(stats, _)| stats)
+}
+
+/// [`splice_job_scoped`] that also returns, for each output of the job in order, the literal
+/// that now stands for it: the new logic, or the old literal when the answer returned it.
+/// A later splice of a job that produces an input of this job can redirect that literal again
+/// when it is an input of the job.
+///
+/// # Errors
+/// As [`splice_job`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "one function so that a failed step can undo it"
+)]
+pub fn splice_job_lits(
+    ir: &mut BitIr,
+    job: &JobSpec,
+    aig: &Aig,
+    tree: &dyn ScopeTree,
+) -> Result<(SpliceStats, Vec<Lit>), Diagnostic> {
     validate(ir, job)?;
     if aig.inputs.len() != job.inputs.len() || aig.outputs.len() != job.outputs.len() {
         return Err(shape(format!(
@@ -466,5 +482,6 @@ pub fn splice_job_scoped(
     stats.removed = kill_unused(ir, &old_cone)?;
     let dropped = kill_unused(ir, &fresh)?;
     stats.added = n32(fresh.len()) - dropped;
-    Ok(stats)
+    let lits = ag.outputs.iter().map(|&l| lit_at(&lit_of, l)).collect();
+    Ok((stats, lits))
 }

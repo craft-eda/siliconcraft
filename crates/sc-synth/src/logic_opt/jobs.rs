@@ -29,6 +29,8 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_check::comb_cut;
 use sc_core::id::DpRegionId;
 
+use super::window::{Body, PlanStats, WindowSettings, plan_job};
+
 /// The most gates that parts are packed to. A component above it is a part of its own.
 pub const JOB_TARGET: usize = 25_000;
 
@@ -43,6 +45,18 @@ pub struct Part {
     pub part: Option<u32>,
     /// The number of gates the part holds.
     pub gates: usize,
+    /// The outputs that another window of the same job reads (a subset of the outputs of
+    /// `spec`); empty unless the job was planned in windows.
+    pub seams: Vec<NodeId>,
+}
+
+/// How the parts of a job are cut.
+#[derive(Clone, Copy)]
+pub enum Cutter<'a> {
+    /// Connected components packed to at most this many gates.
+    Packed(usize),
+    /// Windows of a fixed cost, with the seams of the round before (node IDs, ascending).
+    Windows(&'a WindowSettings, &'a [u32]),
 }
 
 /// The group of a gate: its region tag, or `None`.
@@ -66,6 +80,26 @@ pub fn jobs(ir: &BitIr, m: BModuleId, region_cuts: bool) -> Vec<JobSpec> {
 /// documentation.
 #[must_use]
 pub fn job_parts(ir: &BitIr, m: BModuleId, region_cuts: bool, target: usize) -> Vec<Part> {
+    match job_parts_with(ir, m, region_cuts, Cutter::Packed(target)) {
+        Ok((parts, _)) => parts,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// [`job_parts`] with a choice of how a job is cut, and what the planner did.
+///
+/// # Errors
+/// The error of a parallel step of the window planner (none in practice).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the groups, the order and the outputs"
+)]
+pub fn job_parts_with(
+    ir: &BitIr,
+    m: BModuleId,
+    region_cuts: bool,
+    cutter: Cutter<'_>,
+) -> Result<(Vec<Part>, PlanStats), sc_api::diag::Diagnostic> {
     let gates: Vec<NodeId> = ir
         .nodes_of(m)
         .into_iter()
@@ -78,6 +112,11 @@ pub fn job_parts(ir: &BitIr, m: BModuleId, region_cuts: bool, target: usize) -> 
             None
         }
     };
+    let body = match cutter {
+        Cutter::Windows(..) => Some(Body::new(ir, gates.clone(), &group)?),
+        Cutter::Packed(_) => None,
+    };
+    let mut stats = PlanStats::default();
     let mut members: BTreeMap<Group, Vec<NodeId>> = BTreeMap::new();
     let mut group_of: BTreeMap<u32, Group> = BTreeMap::new();
     for &g in &gates {
@@ -136,10 +175,24 @@ pub fn job_parts(ir: &BitIr, m: BModuleId, region_cuts: bool, target: usize) -> 
             .flat_map(|k| members[k].iter().map(|n| n.raw()))
             .collect();
         job_gates.sort_unstable();
-        let pieces = split(ir, &job_gates, &outs, target);
+        let pieces: Vec<(Vec<NodeId>, Vec<NodeId>, Vec<NodeId>, usize)> = match (cutter, &body) {
+            (Cutter::Windows(set, seams), Some(body)) => plan_job(
+                ir, body, &job_gates, &outs, set, seams, &mut stats,
+            )?
+            .into_iter()
+            .map(|p| (p.outs, p.inputs, p.seams, p.gates))
+            .collect(),
+            (Cutter::Packed(target), _) => split(ir, &job_gates, &outs, target)
+                .into_iter()
+                .map(|(o, g)| {
+                    let inputs = cone_inputs(ir, &o, &job_of, j);
+                    (o, inputs, Vec::new(), g)
+                })
+                .collect(),
+            (Cutter::Windows(..), None) => Vec::new(),
+        };
         let several = pieces.len() > 1;
-        for (p, (outs, gates)) in pieces.into_iter().enumerate() {
-            let inputs = cone_inputs(ir, &outs, &job_of, j);
+        for (p, (outs, inputs, seams, gates)) in pieces.into_iter().enumerate() {
             out.push(Part {
                 spec: JobSpec {
                     module: m,
@@ -149,10 +202,11 @@ pub fn job_parts(ir: &BitIr, m: BModuleId, region_cuts: bool, target: usize) -> 
                 },
                 part: several.then(|| u32::try_from(p).unwrap_or(u32::MAX)),
                 gates,
+                seams,
             });
         }
     }
-    out
+    Ok((out, stats))
 }
 
 /// The root of `i` in the union-find `parent`, with path halving.

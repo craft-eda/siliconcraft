@@ -15,7 +15,9 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
-use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, logic_opt_with};
+use sc_synth::{
+    DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_planned,
+};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -215,11 +217,18 @@ command = "synth.logic_opt"
             conflicts: u64::try_from(sat.inproc_conflicts).unwrap_or(1),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
         };
+        let windows = knobs.windows.then(|| WindowSettings {
+            cost: knobs.window_cost as f64,
+            rounds: u32::try_from(knobs.rounds).unwrap_or(1),
+            round_gain: knobs.round_gain,
+            round: 0,
+            seed: opts.seed,
+        });
         let optimise = ctx.env.live.phase("optimise");
         let mut work = bit.clone();
         let result = {
             let wenv = WorkerEnv::of(&ctx.env)?;
-            logic_opt_with(&mut work, &wenv, &lib, &opts, &|d, n| {
+            logic_opt_planned(&mut work, &wenv, &lib, &opts, windows.as_ref(), &|d, n| {
                 ctx.env.live.progress(d, n);
             })
         };
@@ -246,6 +255,24 @@ command = "synth.logic_opt"
             area_after_um2: report.area_after,
         };
         record(ctx, &out);
+        if windows.is_some() {
+            let p = report.plan;
+            for (name, v) in [
+                ("rounds", report.rounds),
+                ("regions", p.regions),
+                ("windows", p.windows),
+                ("cut_nets", p.cut_nets),
+                ("merged_windows", p.merged),
+                ("split_windows", p.split),
+                ("contracted_seams", p.contracted),
+                ("seams_left", p.seams_left),
+                ("bisections", p.bisections),
+            ] {
+                ctx.env
+                    .events
+                    .metric(None, &format!("synth.logic_opt.{name}"), f64::from(v));
+            }
+        }
         for d in report.diags {
             ctx.env.emit(d);
         }

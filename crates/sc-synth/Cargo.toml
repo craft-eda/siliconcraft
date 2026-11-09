@@ -25,6 +25,8 @@ sc-kernel = { path = "../sc-kernel" }
 sc-sat = { path = "../sc-sat" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
+libm = { workspace = true }
+metis = "0.2.2"
 serde_json = { workspace = true }
 tracing = "0.1.44"
 
