@@ -796,7 +796,7 @@ need = "Padding and expansion from congestion maps"
 reference = "gpl -routability_driven"
 status = "in-progress"
 issues = [73, 1161, 1162]
-note = "`place.global` with `place.routability.enabled`: rounds of cell inflation by a RUDY congestion map inside the Nesterov loop (snapshot, check, area ratio by the published rule, accumulated over rounds, rationed to a share of the whitespace, best round kept). Off by default. Not for mixed-size placement or with timing weights. The map is RUDY, not a router estimate; pin access and legalisation do not see congestion."
+note = "`place.global` with `place.routability.enabled`: rounds of cell inflation by a RUDY congestion map inside the Nesterov loop (snapshot, check, area ratio by the published rule, accumulated over rounds, rationed to a share of the whitespace, best round kept). Off by default. Not for mixed-size placement or with timing weights. The map is RUDY, not a router estimate; pin access and legalisation take no congestion into account."
 
 [[capability]]
 area = "Placement"
