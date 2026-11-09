@@ -103,6 +103,17 @@ pub(super) struct WindowOut {
 /// The box of an aim in cost positions, and its layer: x, x, y, y, layer.
 type AimBox = (i64, i64, i64, i64, i64);
 
+/// How a path came to a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Came {
+    /// It starts here, or came from an extra node.
+    Unknown,
+    /// By a via.
+    Via,
+    /// Along the line, upwards in the coordinate when true.
+    Along(bool),
+}
+
 /// The search of one piece over the shared graph.
 struct NetView<'a> {
     kit: &'a Kit<'a>,
@@ -248,6 +259,44 @@ impl NetView<'_> {
         } else {
             0
         }
+    }
+
+    /// How the path came to the node (`l`, `i`, `c`): from the parent state in `back`.
+    #[inline]
+    fn came(&self, l: usize, i: u32, c: u32, back: &[u32]) -> Came {
+        match back.first().and_then(|&b| self.decode(b)) {
+            Some((bl, ..)) if bl != l => Came::Via,
+            Some((_, bi, bc, _)) if bi == i && bc != c => Came::Along(bc < c),
+            _ => Came::Unknown,
+        }
+    }
+
+    /// True when metal of another owner lies in an end region of a pad at `node` on the low
+    /// (`lo`) or the high side along the wires.
+    #[inline]
+    fn end_hit(&self, node: usize, lo: bool) -> bool {
+        let m = if lo {
+            self.g.marks.end_lo[node]
+        } else {
+            self.g.marks.end_hi[node]
+        };
+        m != EMPTY && m != self.me
+    }
+
+    /// The price of the pad of a via at `node` on its layer, which ends the metal on the side
+    /// the path did not come from (both sides after a via): the end regions of the rules on
+    /// that side against other owners' metal. A path that starts here has no price.
+    #[inline]
+    fn pad_end(&self, node: usize, came: Came) -> u64 {
+        if !self.kit.ends {
+            return 0;
+        }
+        let hit = match came {
+            Came::Unknown => false,
+            Came::Via => self.end_hit(node, true) || self.end_hit(node, false),
+            Came::Along(up) => self.end_hit(node, !up),
+        };
+        if hit { self.prices.space } else { 0 }
     }
 
     /// The layer a path came from by a via, and the coordinate where it did, when it came to the
@@ -426,22 +475,19 @@ impl SearchGraph for NetView<'_> {
 
     #[inline]
     fn lookback(&self, v: u32) -> usize {
-        if !self.kit.hops {
+        let Some((l, _, _, k)) = self.decode(v) else {
             return 0;
-        }
-        match self.decode(v) {
-            Some((l, _, _, k)) => {
-                let h = self.g.grids[l].h;
-                if h == NONE {
-                    0
-                } else if k >= h {
-                    MAX_BACK
-                } else {
-                    1
-                }
-            }
-            None => 0,
-        }
+        };
+        let h = self.g.grids[l].h;
+        let hops = if !self.kit.hops || h == NONE {
+            0
+        } else if k >= h {
+            MAX_BACK
+        } else {
+            1
+        };
+        // The side a pad ends the metal on is the one a path did not come from.
+        if self.kit.ends { hops.max(1) } else { hops }
     }
 
     #[allow(
@@ -479,6 +525,11 @@ impl SearchGraph for NetView<'_> {
         let g = &self.g.grids[l];
         let (r_i0, r_i1, r_c0, r_c1) = self.region[l];
         debug_assert!(i >= r_i0 && i < r_i1);
+        let came = if self.kit.ends {
+            self.came(l, i, c, back)
+        } else {
+            Came::Unknown
+        };
         let marks = &self.g.marks;
         let node = g.node(i, c) as usize;
         let p = g.pos_coord[c as usize];
@@ -528,7 +579,7 @@ impl SearchGraph for NetView<'_> {
         // A step to coordinate `$to_c`, whose marks are at node `$mark` (a macro, so that the
         // callback is called without a dynamic dispatch).
         macro_rules! step {
-            ($to_c:expr, $mark:expr) => {{
+            ($to_c:expr, $mark:expr, $up:expr) => {{
                 let (to_c, mark) = ($to_c, $mark);
                 if behind != Some(to_c) {
                     let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
@@ -540,6 +591,10 @@ impl SearchGraph for NetView<'_> {
                     cost += self.conflict(marks.wire_short[mark], self.prices.short);
                     cost += self.conflict(marks.wire_space[mark], self.prices.space);
                     cost += self.extra.wire(mark);
+                    // A via arrived here and the wire leaves: the pad ends the metal behind.
+                    if came == Came::Via {
+                        cost += self.pad_end(node, Came::Along(!$up));
+                    }
                     // A layer without a minimum-area state has none to count.
                     let mut tk = if last_area == 0 {
                         0
@@ -560,10 +615,10 @@ impl SearchGraph for NetView<'_> {
             }};
         }
         if c + 1 < r_c1 {
-            step!(c + 1, node);
+            step!(c + 1, node, true);
         }
         if c > r_c0 {
-            step!(c - 1, node - 1);
+            step!(c - 1, node - 1, false);
         }
         // A via up.
         if l + 1 < self.g.grids.len() {
@@ -577,6 +632,7 @@ impl SearchGraph for NetView<'_> {
                     cost += self.gap(marks.via_gap[node]);
                     cost += self.hop(l, i, c, arrived, l + 1);
                     cost += self.extra.via(node);
+                    cost += self.pad_end(node, came);
                     if !self.in_guide(l + 1, j, d) {
                         cost += self.prices.via;
                     }
@@ -600,6 +656,7 @@ impl SearchGraph for NetView<'_> {
                     cost += self.gap(marks.via_gap[site]);
                     cost += self.hop(l, i, c, arrived, l - 1);
                     cost += self.extra.via(site);
+                    cost += self.pad_end(node, came);
                     if !self.in_guide(l - 1, j, d) {
                         cost += self.prices.via;
                     }

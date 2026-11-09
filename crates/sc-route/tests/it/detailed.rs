@@ -929,3 +929,65 @@ fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
 }
+
+/// `m2` (vertical) with an end-of-line rule: ends under 150 wide, 100 ahead, 50 beside, and 300
+/// between two line ends.
+fn end_to_end_tech() -> Tech {
+    tech(|r| {
+        r[2].eol_spacing.push(sc_db::library::EolSpacing {
+            space: 100,
+            eol_width: 150,
+            exact_width: false,
+            wrong_dir_space: None,
+            opposite_width: None,
+            within: 50,
+            wrong_dir_within: None,
+            same_mask: false,
+            end_prl: None,
+            end_to_end: Some(sc_db::library::EolEndToEnd {
+                space: 300,
+                cut_space: None,
+                extension: None,
+                other_end_width: None,
+            }),
+            length: None,
+            parallel_edge: None,
+            enclose_cut: None,
+        });
+    })
+}
+
+/// Two pins of `m1` in one column, 800 apart, and a fixed `m2` shape `other` of another owner
+/// above the upper pad's place in that column: the direct route is a via up, `m2` and a via down.
+fn column_with(other: Rect) -> (Tech, DetailedInput, DetailedResult, Vec<Shape>) {
+    let i = input(1, vec![net(1, vec![term(500, 700, 0), term(500, 1500, 0)])]);
+    let t = end_to_end_tech();
+    let other = Shape {
+        layer: 2,
+        owner: Owner::Blockage(0),
+        rect: other,
+        class: Class::Fixed,
+    };
+    let e = engine(t.clone(), vec![other]);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    (t, i, r, vec![other])
+}
+
+#[test]
+fn a_via_pad_keeps_the_end_to_end_spacing_from_the_end_of_another_wire() {
+    // The wire above ends 200 over the pad: more than the end-of-line spacing (100), less than
+    // the spacing between two ends (300).
+    let (t, i, r, fixed) = column_with(rect(450, 1750, 550, 2050));
+    let bad = rules_with(&t, &i, &r, fixed);
+    assert_eq!(bad, [], "{:?}", r.routes[0]);
+}
+
+#[test]
+fn the_end_of_a_via_pad_keeps_the_end_of_line_spacing_from_the_side_of_a_wide_shape() {
+    // The shape above is 300 wide, so it is no end: only the pad's end faces it, 50 away, on
+    // the side the route did not come from.
+    let (t, i, r, fixed) = column_with(rect(350, 1600, 650, 1900));
+    let bad = rules_with(&t, &i, &r, fixed);
+    assert_eq!(bad, [], "{:?}", r.routes[0]);
+}
