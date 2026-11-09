@@ -370,14 +370,13 @@ impl Propagated {
             }
         }
         for e in &self.equated {
-            self.verify_equated(after, tops, &users, e)?;
+            Self::verify_equated(after, tops, &users, e)?;
         }
         Ok(())
     }
 
     /// One equated node: it is the node its fact is about, and the fact holds in `after`.
     fn verify_equated(
-        &self,
         after: &BitIr,
         tops: &[BModuleId],
         users: &BTreeMap<BModuleId, Vec<BInstId>>,
