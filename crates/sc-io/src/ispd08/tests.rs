@@ -19,14 +19,14 @@ fn codes(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn one(code: sc_api::diag::Code, msg: &str) -> Vec<(String, String)> {
+fn one(code: &sc_api::diag::Code, msg: &str) -> Vec<(String, String)> {
     vec![(code.as_str().to_owned(), msg.to_owned())]
 }
 
 #[test]
 fn the_contest_sample_is_read() {
     let (p, notes) = read(SAMPLE, "p").unwrap();
-    assert!(notes.is_empty());
+    assert_eq!(notes.len(), 0);
     assert_eq!((p.tiles_x, p.tiles_y, p.layers()), (3, 3, 2));
     assert_eq!(p.vertical_capacity, [0, 1]);
     assert_eq!(p.horizontal_capacity, [1, 0]);
@@ -66,7 +66,7 @@ fn the_origin_and_the_tile_may_be_on_two_lines() {
 fn a_file_without_the_adjustment_count_has_a_note() {
     let text = SAMPLE.split("4\n1 0 1").next().unwrap();
     let (p, notes) = read(text, "p").unwrap();
-    assert!(p.adjustments.is_empty());
+    assert_eq!(p.adjustments.len(), 0);
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].code(), IGR0005);
 }
@@ -75,37 +75,37 @@ fn a_file_without_the_adjustment_count_has_a_note() {
 fn crafted_problems_are_rejected() {
     assert_eq!(
         codes(&SAMPLE.replace("grid 3 3 2", "grid 3 3")),
-        one(IGR0001, "expected `grid x y layers`, found `grid 3 3`")
+        one(&IGR0001, "expected `grid x y layers`, found `grid 3 3`")
     );
     assert_eq!(
         codes(&SAMPLE.replace("grid 3 3 2", "grid 0 3 2")),
         one(
-            IGR0002,
+            &IGR0002,
             "the grid 0 x 3 is not between 1 and 65535 tiles per axis"
         )
     );
     assert_eq!(
         codes(&SAMPLE.replace("capacity 0 1", "capacity 0 1 2")),
-        one(IGR0002, "`vertical capacity` has 3 values for 2 layers")
+        one(&IGR0002, "`vertical capacity` has 3 values for 2 layers")
     );
     assert_eq!(
         codes(&SAMPLE.replace("0 0 10 10", "0 0 0 10")),
-        one(IGR0002, "a tile has no width or height")
+        one(&IGR0002, "a tile has no width or height")
     );
     assert_eq!(
         codes(&SAMPLE.replace("25  5 1", "25  5 3")),
-        one(IGR0002, "pin layer 3 is not between 1 and 2")
+        one(&IGR0002, "pin layer 3 is not between 1 and 2")
     );
     assert_eq!(
         codes(&SAMPLE.replace("25  5 1", "30  5 1")),
         one(
-            IGR0002,
+            &IGR0002,
             "the pin (30, 5) of net `A` is outside the routing region"
         )
     );
     assert_eq!(
         codes(&SAMPLE.replace("A 0 2 1", "A 0 3 1")),
-        one(IGR0001, "expected `x y layer`, found `4`")
+        one(&IGR0001, "expected `x y layer`, found `4`")
     );
 }
 
@@ -114,40 +114,40 @@ fn crafted_adjustments_and_nets_are_rejected() {
     assert_eq!(
         codes(&SAMPLE.replace("1 1 2   1 2 2   0", "1 1 2   1 3 2   0")),
         one(
-            IGR0003,
+            &IGR0003,
             "`1 1 2   1 3 2   0` does not join two adjacent tiles of one layer inside the grid"
         )
     );
     assert_eq!(
         codes(&SAMPLE.replace("1 1 2   1 2 2   0", "1 1 1   1 2 2   0")),
         one(
-            IGR0003,
+            &IGR0003,
             "`1 1 1   1 2 2   0` does not join two adjacent tiles of one layer inside the grid"
         )
     );
     assert_eq!(
         codes(&SAMPLE.replace("num net 1\nA 0 2 1", "num net 2\nA 0 2 1")),
-        one(IGR0001, "expected `name id pins minimum_width`, found `4`")
+        one(&IGR0001, "expected `name id pins minimum_width`, found `4`")
     );
     let dup = SAMPLE.replace(
         "num net 1\nA 0 2 1\n 5  5 1\n25  5 1\n",
         "num net 2\nA 0 1 1\n5 5 1\nA 1 1 1\n5 5 1\n",
     );
-    assert_eq!(codes(&dup), one(IGR0004, "the net `A` appears twice"));
+    assert_eq!(codes(&dup), one(&IGR0004, "the net `A` appears twice"));
     assert_eq!(
         codes(&SAMPLE.replace("4\n1 0 1", "9\n1 0 1")),
         one(
-            IGR0001,
+            &IGR0001,
             "the file ends before the capacity adjustments that the count announces"
         )
     );
     assert_eq!(
         codes(&format!("{SAMPLE}7\n")),
-        one(IGR0001, "text after the capacity adjustments: `7`")
+        one(&IGR0001, "text after the capacity adjustments: `7`")
     );
     assert_eq!(
         codes("grid 1 1 1\n"),
-        one(IGR0001, "the file ends before `vertical capacity`")
+        one(&IGR0001, "the file ends before `vertical capacity`")
     );
 }
 

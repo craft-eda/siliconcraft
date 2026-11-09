@@ -12,6 +12,15 @@
 //! layer (capacity over minimum width plus minimum spacing). The contest evaluator decides
 //! the overflow; nothing here is trusted for it.
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "coordinates and tile indices of a grid"
+)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a benchmark command prints wall time; it never reaches a result"
+)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -599,6 +608,8 @@ mod tests {
 
     use super::*;
 
+    type P = (u32, u32, u32);
+
     const SAMPLE: &str = "grid 3 3 2\nvertical capacity 0 1\nhorizontal capacity 1 0\n\
 minimum width 1 1\nminimum spacing 0 0\nvia spacing 0 0\n0 0 10 10\nnum net 1\n\
 A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 2   0\n\
@@ -656,7 +667,7 @@ A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 
         let r = route(&p, Some(5)).unwrap();
         assert_eq!(r.nets.len(), 1);
         // Walk the segments as a graph of (x, y, layer) points and check both pins.
-        let mut edges: Vec<((u32, u32, u32), (u32, u32, u32))> = Vec::new();
+        let mut edges: Vec<(P, P)> = Vec::new();
         for s in &r.nets[0].segments {
             let (a, b) = (s.from, s.to);
             let n =
@@ -665,14 +676,10 @@ A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 
                     .max(a.2.abs_diff(b.2));
             assert!(n > 0);
             // Step in unit tiles/layers.
-            let step = |u: u32, w: u32| {
-                if w > u {
-                    1_i64
-                } else if w < u {
-                    -1
-                } else {
-                    0
-                }
+            let step = |u: u32, w: u32| match w.cmp(&u) {
+                std::cmp::Ordering::Greater => 1_i64,
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
             };
             let (dx, dy, dl) = (step(a.0, b.0), step(a.1, b.1), step(a.2, b.2));
             let unit_x = if dx == 0 { 0 } else { 10 * dx };

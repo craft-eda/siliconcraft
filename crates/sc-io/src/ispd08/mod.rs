@@ -1,5 +1,5 @@
-//! The ISPD 2008 global routing contest files: the input problem (a variation of the Labyrinth
-//! format) and the route output (a variation of the BoxRouter format). Reference: the contest
+//! The ISPD 2008 global routing contest files: the input problem (a variation of the `Labyrinth`
+//! format) and the route output (a variation of the `BoxRouter` format). Reference: the contest
 //! page <https://www.ispd.cc/contests/08/ispd08rc.html> (section "Input/Output Format") and its
 //! evaluation script `eval2008.pl`, which defines what a file may hold.
 //!
@@ -209,6 +209,11 @@ fn header(line: &str, words: &[&str]) -> Option<Vec<u32>> {
 /// `IGR0002` for a value the format cannot hold (a count that does not match the layers, a zero
 /// tile, a pin outside the region or its layers), `IGR0003` for a capacity adjustment that does
 /// not join two adjacent tiles of one layer, `IGR0004` for a net name used twice.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass over the lines of the format, a line form at a time"
+)]
 pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
     check_len(src.as_bytes(), file).map_err(|d| vec![d])?;
     let mut lines = Lines::new(src);
