@@ -196,5 +196,5 @@ fn a_check_of_chosen_layers_is_that_part_of_the_check_of_the_region() {
     assert!(low.iter().any(|v| v.layer == 0) && low.iter().all(|v| v.layer == 0));
     assert!(high.iter().any(|v| v.layer == 2) && high.iter().all(|v| v.layer == 2));
     assert_eq!(low.len() + high.len(), full.len(), "{full:?}");
-    assert!(e.check_layers(all, |_| false).is_empty());
+    assert_eq!(e.check_layers(all, |_| false), Vec::<Violation>::new());
 }
