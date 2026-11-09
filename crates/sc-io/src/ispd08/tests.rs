@@ -1,0 +1,252 @@
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use super::{
+    IGR0001, IGR0002, IGR0003, IGR0004, IGR0005, IGR0101, IGR0102, Pin, RouteNet, Segment, WRITTEN,
+    read, read_route, write,
+};
+
+/// The sample input of the contest page (`eval2008.zip`, file `3d.txt`).
+const SAMPLE: &str = "grid 3 3 2\nvertical capacity 0 1\nhorizontal capacity 1 0\n\
+minimum width 1 1\nminimum spacing 0 0\nvia spacing 0 0\n0 0 10 10\nnum net 1\n\
+A 0 2 1\n 5  5 1\n25  5 1\n4\n1 0 1   2 0 1   0\n1 1 1   2 1 1   0\n0 0 2   0 1 2   0\n\
+1 1 2   1 2 2   0\n";
+
+fn codes(text: &str) -> Vec<(String, String)> {
+    read(text, "p")
+        .unwrap_err()
+        .into_iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message))
+        .collect()
+}
+
+fn one(code: sc_api::diag::Code, msg: &str) -> Vec<(String, String)> {
+    vec![(code.as_str().to_owned(), msg.to_owned())]
+}
+
+#[test]
+fn the_contest_sample_is_read() {
+    let (p, notes) = read(SAMPLE, "p").unwrap();
+    assert!(notes.is_empty());
+    assert_eq!((p.tiles_x, p.tiles_y, p.layers()), (3, 3, 2));
+    assert_eq!(p.vertical_capacity, [0, 1]);
+    assert_eq!(p.horizontal_capacity, [1, 0]);
+    assert_eq!(p.tile, (10, 10));
+    assert_eq!(p.nets.len(), 1);
+    assert_eq!(p.nets[0].name, "A");
+    assert_eq!(p.nets[0].minimum_width, 1);
+    assert_eq!(
+        p.pins_of(0),
+        [
+            Pin { x: 5, y: 5, layer: 1 },
+            Pin { x: 25, y: 5, layer: 1 }
+        ]
+    );
+    assert_eq!(p.adjustments.len(), 4);
+    assert_eq!(p.adjustments[2].from, (0, 0, 2));
+    assert_eq!(p.adjustments[2].to, (0, 1, 2));
+    assert_eq!(p.tile_of(25, 5), (2, 0));
+    assert_eq!(p.centre(1, 0), (15, 5));
+}
+
+#[test]
+fn the_origin_and_the_tile_may_be_on_two_lines() {
+    let text = SAMPLE.replace("0 0 10 10\n", "0 0\n10 10\n");
+    assert_eq!(read(&text, "p").unwrap().0.tile, (10, 10));
+}
+
+#[test]
+fn a_file_without_the_adjustment_count_has_a_note() {
+    let text = SAMPLE.split("4\n1 0 1").next().unwrap();
+    let (p, notes) = read(text, "p").unwrap();
+    assert!(p.adjustments.is_empty());
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code(), IGR0005);
+}
+
+#[test]
+fn crafted_problems_are_rejected() {
+    assert_eq!(
+        codes(&SAMPLE.replace("grid 3 3 2", "grid 3 3")),
+        one(IGR0001, "expected `grid x y layers`, found `grid 3 3`")
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("grid 3 3 2", "grid 0 3 2")),
+        one(IGR0002, "the grid 0 x 3 is not between 1 and 65535 tiles per axis")
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("capacity 0 1", "capacity 0 1 2")),
+        one(IGR0002, "`vertical capacity` has 3 values for 2 layers")
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("0 0 10 10", "0 0 0 10")),
+        one(IGR0002, "a tile has no width or height")
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("25  5 1", "25  5 3")),
+        one(IGR0002, "pin layer 3 is not between 1 and 2")
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("25  5 1", "30  5 1")),
+        one(IGR0002, "the pin (30, 5) of net `A` is outside the routing region")
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("A 0 2 1", "A 0 3 1")),
+        one(IGR0001, "expected `x y layer`, found `4`")
+    );
+}
+
+#[test]
+fn crafted_adjustments_and_nets_are_rejected() {
+    assert_eq!(
+        codes(&SAMPLE.replace("1 1 2   1 2 2   0", "1 1 2   1 3 2   0")),
+        one(
+            IGR0003,
+            "`1 1 2   1 3 2   0` does not join two adjacent tiles of one layer inside the grid"
+        )
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("1 1 2   1 2 2   0", "1 1 1   1 2 2   0")),
+        one(
+            IGR0003,
+            "`1 1 1   1 2 2   0` does not join two adjacent tiles of one layer inside the grid"
+        )
+    );
+    assert_eq!(
+        codes(&SAMPLE.replace("num net 1\nA 0 2 1", "num net 2\nA 0 2 1")),
+        one(
+            IGR0001,
+            "expected `name id pins minimum_width`, found `4`"
+        )
+    );
+    let dup = SAMPLE.replace(
+        "num net 1\nA 0 2 1\n 5  5 1\n25  5 1\n",
+        "num net 2\nA 0 1 1\n5 5 1\nA 1 1 1\n5 5 1\n",
+    );
+    assert_eq!(codes(&dup), one(IGR0004, "the net `A` appears twice"));
+    assert_eq!(
+        codes(&SAMPLE.replace("4\n1 0 1", "9\n1 0 1")),
+        one(
+            IGR0001,
+            "the file ends before the capacity adjustments that the count announces"
+        )
+    );
+    assert_eq!(
+        codes(&format!("{SAMPLE}7\n")),
+        one(IGR0001, "text after the capacity adjustments: `7`")
+    );
+    assert_eq!(
+        codes("grid 1 1 1\n"),
+        one(IGR0001, "the file ends before `vertical capacity`")
+    );
+}
+
+#[test]
+fn a_huge_count_allocates_nothing() {
+    let text = SAMPLE.replace("num net 1\n", "num net 4000000000\n");
+    let e = codes(&text);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].0, IGR0001.as_str());
+}
+
+fn route(p: &super::Problem<'_>) -> Vec<RouteNet<'static>> {
+    let _ = p;
+    vec![
+        RouteNet {
+            name: "A",
+            id: 0,
+            segments: vec![
+                Segment { from: (5, 5, 1), to: (15, 5, 1) },
+                Segment { from: (15, 5, 1), to: (15, 5, 2) },
+            ],
+        },
+        RouteNet { name: "B", id: 7, segments: Vec::new() },
+    ]
+}
+
+#[test]
+fn a_written_route_reads_back_equal() {
+    let (p, _) = read(SAMPLE, "p").unwrap();
+    let nets = route(&p);
+    let mut buf = Vec::new();
+    write(&mut buf, &nets).unwrap();
+    let text = String::from_utf8(buf).unwrap();
+    assert_eq!(
+        text,
+        "A 0 2\n(5,5,1)-(15,5,1)\n(15,5,1)-(15,5,2)\n!\nB 7 0\n!\n"
+    );
+    let (back, _) = read_route(&text, "r").unwrap();
+    assert_eq!(back, nets);
+}
+
+#[test]
+fn the_contest_sample_output_is_read() {
+    let text = "A 0 2\n(5,5,1)-(15,5,1)\n(15,5,1)-(25,5,1)\n!\n";
+    let (r, _) = read_route(text, "r").unwrap();
+    assert_eq!(r[0].segments.len(), 2);
+    // the count is optional
+    let (r, _) = read_route("A 0\n(5,5,1)-(15,5,1)\n!\n", "r").unwrap();
+    assert_eq!(r[0].segments.len(), 1);
+}
+
+#[test]
+fn crafted_routes_are_rejected() {
+    let err = |t: &str| -> (String, String) {
+        let d = read_route(t, "r").unwrap_err().remove(0);
+        (d.code().as_str().to_owned(), d.message)
+    };
+    assert_eq!(
+        err("A 0 1\n(5,5,1)-(15,15,1)\n!\n"),
+        (
+            IGR0102.as_str().to_owned(),
+            "`(5,5,1)-(15,15,1)` is not a straight line on layers from 1".into()
+        )
+    );
+    assert_eq!(err("A 0 1\n(5,5,1)-(5,5,1)\n!\n").0, IGR0102.as_str());
+    assert_eq!(err("A 0 1\n(5,5,0)-(5,5,2)\n!\n").0, IGR0102.as_str());
+    assert_eq!(
+        err("A 0 1\n(5,5,1)-(15,5\n!\n"),
+        (
+            IGR0101.as_str().to_owned(),
+            "expected `(x,y,layer)-(x,y,layer)` or `!`, found `(5,5,1)-(15,5`".into()
+        )
+    );
+    assert_eq!(
+        err("A 0 1\n(5,5,1)-(15,5,1)\n"),
+        (
+            IGR0101.as_str().to_owned(),
+            "the file ends inside the route of net `A`".into()
+        )
+    );
+    assert_eq!(err("A\n").0, IGR0101.as_str());
+}
+
+#[test]
+fn the_writer_refuses_a_diagonal() {
+    let bad = [RouteNet {
+        name: "A",
+        id: 0,
+        segments: vec![Segment { from: (0, 0, 1), to: (5, 5, 1) }],
+    }];
+    let e = write(&mut Vec::new(), &bad).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(e.to_string().starts_with("IGR0102"));
+}
+
+#[test]
+fn the_written_list_names_what_the_writer_emits() {
+    assert_eq!(
+        WRITTEN,
+        [
+            ("route", "net_header"),
+            ("route", "segment"),
+            ("route", "net_end")
+        ]
+    );
+    for (ctx, name) in WRITTEN {
+        assert!(
+            super::CONSTRUCTS
+                .iter()
+                .any(|c| c.context == *ctx && c.name == *name)
+        );
+    }
+}

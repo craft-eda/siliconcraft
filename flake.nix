@@ -29,6 +29,9 @@
         tracy-tools = pkgs.callPackage ./nix/tracy-tools.nix { };
         # The ISPD 2005 contest scripts (hpwl.pl, legal2.pl); run only by `cargo xtask`.
         ispd2005-scripts = pkgs.callPackage ./nix/ispd2005-scripts.nix { };
+        # The ISPD 2008 global routing benchmarks and the contest evaluation script.
+        ispd2008 = pkgs.callPackage ./nix/ispd2008.nix { };
+        ispd2008-eval = pkgs.callPackage ./nix/ispd2008-eval.nix { };
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
         ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
         epfl = pkgs.callPackage ./nix/epfl.nix { };
@@ -129,6 +132,8 @@
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.perl ];
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
           SC_ISPD2005_SCRIPTS = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005-scripts;
+          SC_ISPD2008 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008;
+          SC_ISPD2008_EVAL = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008-eval;
         });
         # The default shell plus the external references OpenSTA, OpenROAD, Yosys and
         # kepler-formal (a long build), which `cargo xtask bench ref-tools` and `ref-synth` run

@@ -59,6 +59,13 @@ const FORMATS: &[Format] = &[
         versions: sc_io::guides::VERSIONS,
     },
     Format {
+        name: "ISPD 2008 global routing",
+        table: sc_io::ispd08::CONSTRUCTS,
+        inventory: sc_io::ispd08::INVENTORY,
+        min_entries: 15,
+        versions: sc_io::ispd08::VERSIONS,
+    },
+    Format {
         name: "SDC",
         table: sc_io::sdc::CONSTRUCTS,
         inventory: sc_io::sdc::INVENTORY,

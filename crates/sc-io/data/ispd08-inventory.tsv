@@ -1,0 +1,24 @@
+# ISPD 2008 global routing inventory: the line forms of the contest input and output files, one per line, tab separated.
+# name: the name of a line form; the format has no keywords.
+# context: `problem` (the input file) or `route` (the output file) (sc_io::ispd08::CONSTRUCTS).
+# version: `ISPD2008`, or `extra` for a row the table keeps on purpose.
+# reference: ISPD 2008 Global Routing Contest page, section "Input/Output Format" (https://www.ispd.cc/contests/08/ispd08rc.html), and the evaluation script eval2008.pl of the same page (the line forms it accepts).
+# note: a remark about the entry.
+name	context	version	reference	note
+grid	problem	ISPD2008	Input/Output Format: `grid # # #`	x tiles, y tiles, layers
+vertical_capacity	problem	ISPD2008	Input/Output Format: `vertical capacity # # # # #`	one value per layer
+horizontal_capacity	problem	ISPD2008	Input/Output Format: `horizontal capacity # # # # #`	one value per layer
+minimum_width	problem	ISPD2008	Input/Output Format: `minimum width # # # # #`	one value per layer
+minimum_spacing	problem	ISPD2008	Input/Output Format: `minimum spacing # # # # #`	one value per layer
+via_spacing	problem	ISPD2008	Input/Output Format: `via spacing # # # # #`	one value per layer; the evaluator does not use it
+origin_and_tile	problem	ISPD2008	Input/Output Format: `lower_left_x lower_left_y` and `tile_width tile_height`	the contest page shows two lines; the evaluator and the benchmark files have one line of four numbers, and the reader accepts both
+num_net	problem	ISPD2008	Input/Output Format: `num net #`	number of nets
+net_header	problem	ISPD2008	Input/Output Format: `netname id_# number_of_pins` and `minimum_width`	the benchmark files and the evaluator have one line of four fields: name, id, pin count, minimum width
+pin	problem	ISPD2008	Input/Output Format: `x y layer`	position in database units, layer from 1
+adjustment_count	problem	ISPD2008	Input/Output Format: `# capacity adjustments`	the count line before the adjustments; a file without it has no adjustments, with a note
+capacity_adjustment	problem	ISPD2008	Input/Output Format: `column row layer column row layer reduced_capacity_level`	absolute capacity of the edge between two adjacent tiles of one layer
+blank_line	problem	ISPD2008	eval2008.pl: blank lines are skipped before `num net` and after the nets	the reader skips blank lines everywhere
+net_header	route	ISPD2008	eval2008.pl: `name id [segments]`	the segment count is optional in the evaluator; the writer writes it
+segment	route	ISPD2008	Small sample input/output files (output): `(x,y,layer)-(x,y,layer)`	position in database units, layer from 1; a segment runs along x, along y or between layers
+net_end	route	ISPD2008	Small sample input/output files (output): `!`	closes a net
+blank_line	route	ISPD2008	eval2008.pl: blank lines are skipped in the route file	skipped everywhere
