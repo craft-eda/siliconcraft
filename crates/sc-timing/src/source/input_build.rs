@@ -48,7 +48,7 @@ impl From<AccountingError> for InputPlanError<'_> {
     fn from(e: AccountingError) -> Self {
         match e {
             AccountingError::UnsupportedLayout => Self::UnsupportedLayout,
-            _ => Self::Overflow,
+            AccountingError::Overflow => Self::Overflow,
         }
     }
 }

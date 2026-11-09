@@ -20,8 +20,6 @@ pub mod fuzz;
 pub mod hier;
 pub mod hierarchy;
 pub mod journal;
-#[cfg(test)]
-mod layout_identity;
 pub mod library;
 pub mod libset;
 pub mod overlay;
@@ -65,6 +63,3 @@ pub use tables::{
 };
 pub use txn::Txn;
 pub use uniquify::uniquify;
-
-#[cfg(test)]
-mod accounting_tests;

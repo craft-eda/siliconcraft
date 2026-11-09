@@ -41,7 +41,6 @@ type Node<T> = Arc<Vec<Chunk<T>>>;
 pub struct Column<T: Clone, const CHUNK: usize = 65_536, const FANOUT: usize = 1_024> {
     top: Arc<Vec<Node<T>>>,
     len: u32,
-    retained: Result<usize, crate::accounting::AccountingError>,
 }
 
 impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Clone for Column<T, CHUNK, FANOUT> {
@@ -49,7 +48,6 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Clone for Column<T, CHUN
         Self {
             top: Arc::clone(&self.top),
             len: self.len,
-            retained: self.retained.clone(),
         }
     }
 }
@@ -67,89 +65,11 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         Self {
             top: Arc::new(Vec::new()),
             len: 0,
-            retained: Self::measure_empty(),
         }
-    }
-
-    fn measure_empty() -> Result<usize, crate::accounting::AccountingError> {
-        let mut a = crate::accounting::Accounting::new(2);
-        if !cfg!(sc_db_supported_layout) {
-            return Err(crate::accounting::AccountingError::UnsupportedLayout);
-        }
-        a.arc::<Vec<Node<T>>>()?;
-        Ok(a.bytes())
-    }
-
-    /// Cached allocation bound for the column's inline backing. Owned element allocations
-    /// must be accounted separately.
-    ///
-    /// # Errors
-    /// Returns an error if accounting is unavailable or overflows.
-    pub fn cached_retained_size(&self) -> Result<usize, crate::accounting::AccountingError> {
-        self.retained.clone()
-    }
-
-    fn refresh_retained(&mut self) {
-        let mut a = crate::accounting::Accounting::new(usize::MAX);
-        self.retained = self.account_retained(&mut a).map(|()| a.bytes());
     }
 
     // Charge just the directory path a mutation may change. Ignoring decreases
     // keeps the result conservative even when truncated allocations disappear.
-    fn path_size(&self, chunk: usize) -> Result<usize, crate::accounting::AccountingError> {
-        let mut a = crate::accounting::Accounting::new(6);
-        a.arc::<Vec<Node<T>>>()?;
-        a.vec(&self.top)?;
-        if let Some(node) = self.top.get(chunk / FANOUT) {
-            a.arc::<Vec<Chunk<T>>>()?;
-            a.vec(node)?;
-            if let Some(data) = node.get(chunk % FANOUT) {
-                a.arc::<Vec<T>>()?;
-                a.vec(data)?;
-            }
-        }
-        Ok(a.bytes())
-    }
-
-    fn charge_growth(
-        &mut self,
-        before: Result<usize, crate::accounting::AccountingError>,
-        chunk: usize,
-    ) {
-        self.retained = self.retained.clone().and_then(|total| {
-            let before = before?;
-            let after = self.path_size(chunk)?;
-            total
-                .checked_add(after.saturating_sub(before))
-                .ok_or(crate::accounting::AccountingError::Overflow)
-        });
-    }
-
-    /// Count directory and chunk allocations, including unused vector capacity.
-    /// Elements with owned allocations must be counted separately.
-    ///
-    /// # Errors
-    /// Returns an error on overflow or work exhaustion.
-    pub fn account_retained(
-        &self,
-        a: &mut crate::accounting::Accounting,
-    ) -> Result<(), crate::accounting::AccountingError> {
-        if !cfg!(sc_db_supported_layout) {
-            return Err(crate::accounting::AccountingError::UnsupportedLayout);
-        }
-        a.arc::<Vec<Node<T>>>()?;
-        a.vec(&self.top)?;
-        for node in self.top.iter() {
-            a.arc::<Vec<Chunk<T>>>()?;
-            a.vec(node)?;
-            for chunk in node.iter() {
-                a.arc::<Vec<T>>()?;
-                a.vec(chunk)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Number of rows.
     #[must_use]
     pub fn len(&self) -> u32 {
@@ -169,8 +89,6 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     /// Panics when the column already has `u32::MAX` rows.
     pub fn push(&mut self, v: T) -> u32 {
         let row = self.len;
-        let index = row as usize / CHUNK;
-        let before = self.path_size(index);
         let Some(new_len) = row.checked_add(1) else {
             panic!("column is full: row numbers are limited to u32");
         };
@@ -190,7 +108,6 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             Arc::make_mut(chunk).push(v);
         }
         self.len = new_len;
-        self.charge_growth(before, index);
         row
     }
 
@@ -230,13 +147,10 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         if !node.is_empty() {
             top.push(Arc::new(node));
         }
-        let mut result = Self {
+        Ok(Self {
             top: Arc::new(top),
             len,
-            retained: Self::measure_empty(),
-        };
-        result.refresh_retained();
-        Ok(result)
+        })
     }
 
     /// Returns the value at `row`.
@@ -261,11 +175,9 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         assert!(row < self.len, "row {row} out of range (len {})", self.len);
         let r = row as usize;
         let c = r / CHUNK;
-        let before = self.path_size(c);
         let node = &mut Arc::make_mut(&mut self.top)[c / FANOUT];
         let chunk = &mut Arc::make_mut(node)[c % FANOUT];
         Arc::make_mut(chunk)[r % CHUNK] = v;
-        self.charge_growth(before, c);
     }
 
     /// Iterates over all rows in order.
@@ -313,11 +225,9 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
                 got: data.len(),
             });
         }
-        let before = self.path_size(i);
         let node = &mut Arc::make_mut(&mut self.top)[i / FANOUT];
         let slot = &mut Arc::make_mut(node)[i % FANOUT];
         let old = std::mem::replace(slot, data);
-        self.charge_growth(before, i);
         Ok(old)
     }
 
@@ -327,8 +237,6 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         if len >= self.len {
             return;
         }
-        let tail_index = (len as usize).saturating_sub(1) / CHUNK;
-        let before = self.path_size(tail_index);
         let chunks = (len as usize).div_ceil(CHUNK);
         let nodes = chunks.div_ceil(FANOUT);
         let top = Arc::make_mut(&mut self.top);
@@ -346,7 +254,6 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             }
         }
         self.len = len;
-        self.charge_growth(before, tail_index);
     }
 
     /// True when chunk `i` is the same allocation in `self` and `other`.
@@ -368,18 +275,6 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
 mod tests {
     use super::*;
     use proptest::prelude::*;
-
-    #[test]
-    fn cache_overflow_is_refused_and_mutation_still_succeeds() {
-        let mut column: Column<u32, 4, 2> = Column::new();
-        column.retained = Ok(usize::MAX);
-        column.push(7);
-        assert_eq!(*column.get(0), 7);
-        assert_eq!(
-            column.cached_retained_size(),
-            Err(crate::accounting::AccountingError::Overflow)
-        );
-    }
 
     #[test]
     fn push_get_across_chunks() {

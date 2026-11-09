@@ -58,7 +58,7 @@ On `aarch64-apple-darwin` with rustc 1.99.0, commit `b940084d7eb6a299eb4bfeb8e34
 
 The first three returned backings contain the prepared arrays and prefixes; the last contains only the complete TIM0101 message. An extension-bearing legacy `Design` clone separately requested 368 heap bytes for its map; equal shared-owner counts before and after a constructor alone do not prove absence of a temporary clone. The admitted path borrows its input, and its operation trace excludes the legacy clone stage. Isolated component windows detect missing prefix, adjacency, map-control and shared/final-error overlap terms without relying on the conservative global surplus. Underreserved nested adjacency gives a named capacity failure before growth. These are allocation-size observations on this target, with no deadline or thread-count timing claim.
 
-The snapshot and all backing reachable through its borrow remain caller owned and are excluded from these new owned allocations. Admission callback storage, runtime state, thread stacks, allocator internals and OS memory follow the [accounting exclusions](/design/platform/snapshot-accounting/). This prepared owner supplies no persistent publication anchor or complete source or Timer certificate. The paired constructor below admits input separately. Lazy caches remain outside admission. Positive bounded view timing remains unavailable.
+The snapshot and all backing reachable through its borrow remain caller owned and are excluded from these new owned allocations. Admission callback storage, runtime state, thread stacks, allocator internals and OS memory are excluded: the bound counts requested heap layouts, not allocator overhead or process memory. This prepared owner supplies no complete source or Timer certificate. The paired constructor below admits input separately. Lazy caches remain outside admission. The viewer shows no timing.
 
 ### Borrowed paired input construction
 
@@ -124,7 +124,7 @@ On the pinned compiler and `aarch64-apple-darwin`, exact fresh reservations at c
 
 Each fixture has two top output ports. Non-port-only fixtures also have one disconnected leaf output record. A synthetic three-pin late cell error has 12 source-ID bytes, 40 position bytes and 24 pair bytes: its bound is 124, measured peak 117 and surviving complete message 41 bytes. Cancellation immediately after admission retains 13 message bytes. All windows are valid, end with zero live bytes and observe no constructor-owned payload when credit releases. These are serial requested-layout measurements, without worker execution.
 
-The ledger and evidence must be revisited if prefix ownership, source numbering, tuple layout, error templates or the compiler changes. This owner supplies no CSR, stable sorting, loop search, levels, Names, graph consumer, Timer, runtime-owner or positive service certificate. Positive bounded view timing remains unavailable.
+The ledger and evidence must be revisited if prefix ownership, source numbering, tuple layout, error templates or the compiler changes. This owner supplies no CSR, stable sorting, loop search, levels, Names, graph consumer, Timer, runtime-owner or positive service certificate. The viewer shows no timing.
 
 ### Arcs and vertices
 

@@ -1258,26 +1258,6 @@ pub(crate) fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Wr
 }
 
 #[test]
-fn word_and_golden_shared_graphs_are_both_charged() {
-    let ir = sample();
-    let mut one = db_with(vec![Arc::new(ir.clone())], 2);
-    let mut both = db_with(vec![Arc::new(ir.clone()), Arc::new(ir.golden())], 2);
-    one.configure_view_accounting(100_000);
-    both.configure_view_accounting(100_000);
-    let full_one = one.snapshot().retained_size(100_000).unwrap();
-    let full_both = both.snapshot().retained_size(100_000).unwrap();
-    assert!(full_both.core > full_one.core + 1024);
-    assert!(both.view_bound().unwrap().core >= full_both.core);
-    both.configure_view_accounting(1);
-    assert_eq!(
-        both.view_bound(),
-        Err(sc_db::accounting::AccountingError::WorkLimit)
-    );
-    both.configure_view_accounting(100_000);
-    assert!(both.view_bound().unwrap().core >= full_both.core);
-}
-
-#[test]
 fn word_checkpoint_round_trip() {
     let ir = sample();
     let golden = ir.golden();
@@ -1286,11 +1266,7 @@ fn word_checkpoint_round_trip() {
     let db = db_with(vec![Arc::new(ir.clone()), Arc::new(golden.clone())], 2);
     let dir = tempfile::tempdir().unwrap();
     let w = write_db(&db, &dir.path().join("a"));
-    let (mut loaded, _) = read_owned(&w.file, &registry()).unwrap();
-    loaded.configure_view_accounting(100_000);
-    assert!(
-        loaded.view_bound().unwrap().core >= loaded.snapshot().retained_size(100_000).unwrap().core
-    );
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
     let snap = loaded.snapshot();
     let got = snap.design.ext::<WordIr>(&WORD).unwrap();
     let got_golden = snap.design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
@@ -1876,27 +1852,6 @@ fn set_extension_refuses_tags_outside_the_region_table() {
 }
 
 #[test]
-fn retained_bound_charges_intern_nodes_and_nested_port_capacity() {
-    let bytes = |ir: &WordIr| {
-        let mut a = sc_db::accounting::Accounting::new(100_000);
-        ir.account_retained(&mut a).unwrap();
-        a.bytes()
-    };
-    let empty = WordIr::new();
-    let base = bytes(&empty);
-    let mut with_intern = empty.clone();
-    Arc::make_mut(&mut with_intern.intern).insert(Arc::from("x"), 0);
-    let node_min = 11 * (std::mem::size_of::<Arc<str>>() + std::mem::size_of::<u32>())
-        + 12 * std::mem::size_of::<usize>();
-    assert!(bytes(&with_intern) >= base + node_min);
-    let mut with_ports = empty.clone();
-    Arc::make_mut(&mut with_ports.ports).push(Vec::new());
-    let before = bytes(&with_ports);
-    Arc::make_mut(&mut with_ports.ports)[0].reserve(1024);
-    assert!(bytes(&with_ports) >= before + 1024 * std::mem::size_of::<u32>());
-}
-
-#[test]
 fn word_load_rejects_a_sequential_name_outside_the_pool() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
@@ -2040,22 +1995,4 @@ fn word_load_rejects_an_operand_of_another_module() {
     assert_eq!(d.code().as_str(), "DB0106");
     assert!(d.message.contains("another module"), "{}", d.message);
     assert!(d.message.contains("word.args.value"), "{}", d.message);
-}
-
-#[test]
-fn retained_bound_charges_shared_module_op_list_capacity() {
-    let bytes = |ir: &WordIr| {
-        let mut a = sc_db::accounting::Accounting::new(100_000);
-        ir.account_retained(&mut a).unwrap();
-        a.bytes()
-    };
-    let mut ir = WordIr::new();
-    ir.add_module("m").unwrap();
-    let before = bytes(&ir);
-    let ops = &mut Arc::make_mut(&mut ir.mod_ops)[0];
-    Arc::make_mut(ops).reserve(32_768);
-    let after = bytes(&ir);
-    assert!(after >= before + 32_768 * std::mem::size_of::<u32>());
-    let golden = ir.golden();
-    assert_eq!(bytes(&golden), after);
 }

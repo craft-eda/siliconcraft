@@ -112,56 +112,6 @@ impl Extension for PinRecord {
         &PIN_RULES
     }
 
-    fn retained_is_immutable(&self) -> bool {
-        true
-    }
-
-    fn account_retained(
-        &self,
-        a: &mut sc_db::accounting::Accounting,
-    ) -> Result<(), sc_db::accounting::AccountingError> {
-        // The outer Arc and inline PinRecord are charged by sc-db. Each vector backing and
-        // string is charged at capacity, with a visit per row.
-        let strings = |a: &mut sc_db::accounting::Accounting, v: &Vec<String>| {
-            a.vec(v)?;
-            for s in v {
-                a.visit()?;
-                a.string(s)?;
-            }
-            Ok::<(), sc_db::accounting::AccountingError>(())
-        };
-        if let Some(g) = &self.geometry {
-            strings(a, &g.horizontal)?;
-            strings(a, &g.vertical)?;
-        }
-        let r = &self.rules;
-        a.vec(&r.groups)?;
-        for g in &r.groups {
-            a.visit()?;
-            a.string(&g.name)?;
-            strings(a, &g.ports)?;
-        }
-        a.vec(&r.regions)?;
-        for x in &r.regions {
-            a.visit()?;
-            strings(a, &x.ports)?;
-        }
-        a.vec(&r.mirrors)?;
-        for m in &r.mirrors {
-            a.visit()?;
-            a.string(&m.a)?;
-            a.string(&m.b)?;
-        }
-        a.vec(&r.excluded)?;
-        a.vec(&r.layers)?;
-        for l in &r.layers {
-            a.visit()?;
-            strings(a, &l.ports)?;
-            strings(a, &l.layers)?;
-        }
-        Ok(())
-    }
-
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let bytes = self.to_bytes().map_err(|e| CheckpointError::Malformed {
             what: format!("the pin record does not encode: {e}"),

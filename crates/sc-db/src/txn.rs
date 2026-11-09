@@ -11,9 +11,6 @@ use sc_core::id::{
 };
 use sc_core::names::NameLookup;
 
-use crate::accounting::{
-    NestedCertificate, certify_constraints, certify_extension, certify_library,
-};
 use crate::column::Column;
 use crate::constraints::{Constraint, ConstraintRule};
 use crate::db::{Change, Db};
@@ -38,7 +35,6 @@ use crate::tables::{
 pub struct Txn<'a> {
     db: &'a mut Db,
     design: Design,
-    nested: NestedCertificate,
     ops: Vec<Op>,
     /// The counted netlist calls of a bulk transaction ([`Txn::bulk`]), `None` otherwise.
     bulk: Option<Bulk>,
@@ -84,11 +80,9 @@ fn check_rect(r: Rect) -> Result<(), DbError> {
 
 impl<'a> Txn<'a> {
     pub(crate) fn new(db: &'a mut Db, design: Design) -> Self {
-        let nested = db.nested_certificate();
         Self {
             db,
             design,
-            nested,
             ops: Vec::new(),
             bulk: None,
             const_nets: HashMap::new(),
@@ -1319,9 +1313,6 @@ impl<'a> Txn<'a> {
 
     fn put_extension(&mut self, value: Arc<dyn Extension>) {
         let name = value.def().name;
-        self.nested
-            .extensions
-            .insert(name, certify_extension(value.as_ref(), self.nested.limit));
         let prev = self.design.extensions.insert(name, Arc::clone(&value));
         self.ops.push(Op::SetExtension {
             name,
@@ -1333,7 +1324,6 @@ impl<'a> Txn<'a> {
     /// Removes the value of an extension. Does nothing when the design has none.
     pub fn remove_extension(&mut self, def: &'static ExtensionDef) {
         if let Some(prev) = self.design.extensions.remove(def.name) {
-            self.nested.extensions.remove(def.name);
             self.ops.push(Op::RemoveExtension {
                 name: def.name,
                 prev,
@@ -1583,18 +1573,11 @@ impl<'a> Txn<'a> {
             d.rule = self.intern(&p.rule);
             d.pattern = p.pattern.as_deref().map(|t| self.intern(t));
         }
-        let retained_from = self.design.via_defs.len();
         while self.design.via_defs.len() < self.db.hwm.via_defs {
             self.design.via_defs.push_tombstone();
         }
         let id = self.design.via_defs.push(&def);
         self.db.hwm.via_defs = id.raw() + 1;
-        self.nested.via_rects = crate::accounting::certify_appended_via_rects(
-            self.nested.via_rects.clone(),
-            &self.design.via_defs,
-            retained_from,
-            self.nested.limit,
-        );
         self.ops.push(Op::AddViaDef { id });
         Ok(id)
     }
@@ -1729,7 +1712,6 @@ impl<'a> Txn<'a> {
             self.intern(&l.path);
         }
         let libs = Arc::new(libs);
-        self.nested.library = certify_library(Some(&libs), self.nested.limit);
         self.design.libs = Some(Arc::clone(&libs));
         self.ops.push(Op::SetLibs { libs });
         Ok(())
@@ -1766,7 +1748,6 @@ impl<'a> Txn<'a> {
         let set = Arc::make_mut(&mut self.design.constraints);
         set.files.push(file.to_owned());
         set.cmds.extend(cmds);
-        self.nested.constraints = certify_constraints(&self.design.constraints, self.nested.limit);
         self.ops.push(Op::AddConstraints {
             file: index,
             count: after - before,
@@ -1840,9 +1821,7 @@ impl<'a> Txn<'a> {
         if let Some(b) = self.bulk.take() {
             self.ops.push(Op::Bulk(Box::new(b)));
         }
-        let mut change = self
-            .db
-            .commit_group(label, self.ops, self.design, self.nested);
+        let mut change = self.db.commit_group(label, self.ops, self.design);
         change.notes = notes;
         change
     }

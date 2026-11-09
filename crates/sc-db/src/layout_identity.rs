@@ -1,4 +1,4 @@
-//! Identity of the standard-library layout used by retained-size accounting.
+//! Identity of the standard-library layout the layout bounds of `accounting` are audited for.
 
 pub(crate) fn supported_compiler(version: &str, target: &str) -> bool {
     version

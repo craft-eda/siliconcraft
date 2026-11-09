@@ -1,4 +1,4 @@
-//! Requested allocation cost of accepted-command owners, outside the view budget.
+//! Requested allocation cost of accepted-command owners, outside the timing admission budget.
 use sc_alloc_probe::{Counting, current_live_bytes, measure_peak};
 use sc_db::Db;
 
@@ -15,7 +15,7 @@ fn measure_checkpoint_owned_cost() {
         let ((baseline, captured, released, capture_requested, restore_requested), measured) =
             measure_peak(|| {
                 let mut db = Db::new();
-                db.configure_view_accounting(100_000);
+
                 for i in 0..groups {
                     let mut txn = db.begin();
                     txn.add_module(&format!("module-{i}"));

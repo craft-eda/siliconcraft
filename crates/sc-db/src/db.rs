@@ -7,7 +7,6 @@ use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use sc_core::id::{Epoch, NameId};
 
-use crate::accounting::{Accounting, AccountingError, NestedCertificate, RetainedSize};
 use crate::checkpoint::CheckpointError;
 use crate::checkpoint::reader::Reader;
 use crate::checkpoint::sections::to_design;
@@ -197,10 +196,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 pub struct Db {
     source: SnapshotSource,
     current: Arc<Snapshot>,
-    bound: Result<RetainedSize, AccountingError>,
-    nested: NestedCertificate,
-    history_nested: Vec<(NestedCertificate, NestedCertificate)>,
-    names_bound: Result<usize, AccountingError>,
     /// Finds the ID of a text in `names`; the text itself is held by `names` alone.
     index: NameIndex,
     names: Column<Arc<str>>,
@@ -226,10 +221,7 @@ pub(crate) struct CommandState {
     current: Arc<Snapshot>,
     history: Vec<Group>,
     applied: usize,
-    history_nested: Vec<(NestedCertificate, NestedCertificate)>,
-    nested: NestedCertificate,
     names: Column<Arc<str>>,
-    names_bound: Result<usize, AccountingError>,
     hwm: HighWater,
     last_epoch: u64,
     epoch_base: u64,
@@ -266,10 +258,7 @@ impl Db {
             current: Arc::clone(&self.current),
             history: self.history.clone(),
             applied: self.applied,
-            history_nested: self.history_nested.clone(),
-            nested: self.nested.clone(),
             names: self.names.clone(),
-            names_bound: self.names_bound.clone(),
             hwm: self.hwm,
             last_epoch: self.last_epoch,
             epoch_base: self.epoch_base,
@@ -316,7 +305,6 @@ impl Db {
             let unique = restored.index.fill(&state.names);
             debug_assert!(unique.is_ok());
             restored.names = state.names.clone();
-            restored.names_bound.clone_from(&state.names_bound);
             restored.hwm = state.hwm;
             restored.install_command_state(state, recovery);
             *self = restored;
@@ -327,8 +315,6 @@ impl Db {
     fn install_command_state(&mut self, state: CommandState, recovery: Epoch) {
         self.history = state.history;
         self.applied = state.applied;
-        self.history_nested = state.history_nested;
-        self.nested = state.nested;
         self.epoch_base = state.epoch_base;
         self.undo_limit = state.undo_limit;
         self.log_len = state.log_len;
@@ -349,17 +335,11 @@ impl Db {
             design: Design::new(),
             epoch: Epoch(0),
         };
-        let nested = NestedCertificate::new(&snap.design, None);
-        let bound = snap.design.cached_snapshot_bound(Ok(0), &nested);
         Self {
             source: SnapshotSource {
                 current: Arc::new(RwLock::new(snap.clone())),
             },
             current: Arc::new(snap),
-            bound,
-            nested,
-            history_nested: Vec::new(),
-            names_bound: Ok(0),
             index: NameIndex::default(),
             names: Column::new(),
             hwm: HighWater::default(),
@@ -381,50 +361,15 @@ impl Db {
         self.source.latest()
     }
 
-    /// Bound for the current handle. Reserve this amount before capture, with no
-    /// intervening mutation of this database.
-    ///
-    /// # Errors
-    /// Returns an error if the current snapshot cannot be bounded.
-    pub fn view_bound(&self) -> Result<RetainedSize, AccountingError> {
-        self.bound.clone()
-    }
-
-    /// Configure the visit allowance for each nested value certification.
-    ///
-    /// This certifies the current snapshot at the call boundary. Subsequent nested
-    /// mutations and restored history versions use the same allowance. Exhaustion
-    /// makes the view unavailable and does not affect database operations.
-    pub fn configure_view_accounting(&mut self, work_limit: usize) {
-        self.nested = NestedCertificate::new(&self.current.design, Some(work_limit));
-        self.bound = self
-            .current
-            .design
-            .cached_snapshot_bound(self.names_bound.clone(), &self.nested);
-    }
-
     /// Clone the current immutable handle without allocation or source locking.
-    /// The caller must reserve against [`Self::view_bound`] under the same
-    /// uninterrupted database borrow before calling this method.
     #[must_use]
     pub fn capture_view(&self) -> Arc<Snapshot> {
         Arc::clone(&self.current)
     }
 
     fn install_handle(&mut self, snap: Snapshot) {
-        self.bound = snap
-            .design
-            .cached_snapshot_bound(self.names_bound.clone(), &self.nested);
         self.source.publish(snap.clone());
         self.current = Arc::new(snap);
-    }
-
-    fn account_name(&mut self, name: &str) {
-        self.names_bound = self.names_bound.clone().and_then(|old| {
-            let mut a = Accounting::new(1);
-            a.arc_str(name)?;
-            old.checked_add(a.bytes()).ok_or(AccountingError::Overflow)
-        });
     }
 
     /// A handle that reads the latest snapshot from any thread.
@@ -457,10 +402,6 @@ impl Db {
         &self.names
     }
 
-    pub(crate) fn nested_certificate(&self) -> NestedCertificate {
-        self.nested.clone()
-    }
-
     /// A new database that holds the latest snapshot of this one, with the same name store and
     /// high-water marks, at epoch 0 with no history: a scratch copy for a change that must not
     /// reach this database (a transaction here, even a dropped one, would leave its names and
@@ -475,9 +416,7 @@ impl Db {
         let mut db = Db::new();
         db.index = self.index.clone();
         db.names = self.names.clone();
-        db.names_bound.clone_from(&self.names_bound);
         db.hwm = self.hwm;
-        db.nested = NestedCertificate::new(&design, None);
         db.install_handle(Snapshot {
             design,
             epoch: Epoch(0),
@@ -493,13 +432,9 @@ impl Db {
         db.index
             .fill(&names)
             .unwrap_or_else(|i| panic!("name {i} appears twice"));
-        for n in names.iter() {
-            db.account_name(n);
-        }
         design.names = names.clone();
         db.names = names;
         db.hwm = hwm;
-        db.nested = NestedCertificate::new(&design, None);
         db.install_handle(Snapshot {
             design,
             epoch: Epoch(0),
@@ -525,12 +460,8 @@ impl Db {
                 what: format!("name {i} appears twice"),
             });
         }
-        for n in design.names.iter() {
-            db.account_name(n);
-        }
         db.names = design.names.clone();
         db.hwm = r.manifest().hwm;
-        db.nested = NestedCertificate::new(&design, None);
         db.install_handle(Snapshot {
             design,
             epoch: Epoch(0),
@@ -546,7 +477,6 @@ impl Db {
     /// marks and names stay as they are.
     pub fn start_step(&mut self) {
         self.history.clear();
-        self.history_nested.clear();
         self.applied = 0;
         self.epoch_base = self.last_epoch;
         self.restart_log();
@@ -602,7 +532,6 @@ impl Db {
     /// Discards unapplied journal groups without publishing a change.
     pub fn discard_redo(&mut self) {
         self.history.truncate(self.applied);
-        self.history_nested.truncate(self.applied);
     }
 
     /// Takes back the newest applied group.
@@ -614,13 +543,6 @@ impl Db {
             return Err(DbError::NothingToUndo);
         };
         let design = self.history[i].before.clone();
-        let restored = self.history_nested[i].0.clone();
-        if restored.limit == self.nested.limit {
-            self.nested = restored;
-        } else {
-            self.nested = NestedCertificate::new(&design, self.nested.limit);
-            self.history_nested[i].0 = self.nested.clone();
-        }
         let dirty = self.history[i].dirty();
         self.applied = i;
         let epoch = self.publish(design);
@@ -641,13 +563,6 @@ impl Db {
             return Err(DbError::NothingToRedo);
         };
         let design = g.after.clone();
-        let restored = self.history_nested[self.applied].1.clone();
-        if restored.limit == self.nested.limit {
-            self.nested = restored;
-        } else {
-            self.nested = NestedCertificate::new(&design, self.nested.limit);
-            self.history_nested[self.applied].1 = self.nested.clone();
-        }
         let dirty = g.dirty();
         self.applied += 1;
         let epoch = self.publish(design);
@@ -743,11 +658,6 @@ impl Db {
         };
         let id = NameId::new(next - 1);
         let text: Arc<str> = Arc::from(s);
-        let mut a = Accounting::new(1);
-        self.names_bound = self.names_bound.clone().and_then(|old| {
-            a.arc_str(&text)?;
-            old.checked_add(a.bytes()).ok_or(AccountingError::Overflow)
-        });
         self.names.push(text);
         self.index.insert(&self.names, id);
         id
@@ -764,21 +674,7 @@ impl Db {
     /// Replaces the design with a compacted one, clears the history and publishes it.
     pub(crate) fn install_compacted(&mut self, design: Design) -> Epoch {
         self.history.clear();
-        self.history_nested.clear();
         self.applied = 0;
-        self.nested.via_rects =
-            crate::accounting::certify_via_rects(&design.via_defs, self.nested.limit);
-        // A compaction renumbers the extensions that name rows (`Extension::remap`).
-        self.nested.extensions = design
-            .extensions
-            .iter()
-            .map(|(&name, value)| {
-                (
-                    name,
-                    crate::accounting::certify_extension(value.as_ref(), self.nested.limit),
-                )
-            })
-            .collect();
         let epoch = self.publish(design);
         self.restart_log();
         epoch
@@ -795,7 +691,6 @@ impl Db {
         label: &str,
         mut ops: Vec<crate::journal::Op>,
         mut design: Design,
-        nested: NestedCertificate,
     ) -> Change {
         // The group keeps the operations until a step boundary; drop the spare room of the
         // vector, which can be as large as the operations themselves.
@@ -812,10 +707,6 @@ impl Db {
         };
         let dirty = group.dirty();
         self.history.truncate(self.applied);
-        self.history_nested.truncate(self.applied);
-        self.history_nested
-            .push((self.nested.clone(), nested.clone()));
-        self.nested = nested;
         self.history.push(group);
         self.applied += 1;
         self.trim();
@@ -832,7 +723,6 @@ impl Db {
         let extra = self.applied.saturating_sub(self.undo_limit);
         if extra > 0 {
             self.history.drain(..extra);
-            self.history_nested.drain(..extra);
             self.applied -= extra;
         }
     }
@@ -861,12 +751,6 @@ mod tests {
             "identity must not retain Snapshot value"
         );
         assert!(!old.same_db(&super::Db::new().source_identity()));
-        let layout = crate::accounting::source_identity_retained_layout().unwrap();
-        assert!(
-            layout.size()
-                >= std::mem::size_of::<std::sync::RwLock<super::Snapshot>>()
-                    + 2 * std::mem::size_of::<usize>()
-        );
     }
     #[test]
     fn a_fork_starts_from_the_design_and_never_changes_the_database_it_came_from() {
@@ -906,11 +790,9 @@ mod tests {
     }
     #[test]
     fn capture_does_not_take_source_lock() {
-        let mut db = super::Db::new();
-        db.configure_view_accounting(100_000);
+        let db = super::Db::new();
         let _held = db.source.current.write().unwrap();
         assert_eq!(db.capture_view().epoch, sc_core::id::Epoch(0));
-        assert!(db.view_bound().is_ok());
     }
     use super::*;
     use crate::tables::{MasterRef, PlaceStatus};
@@ -1196,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_redo_preserves_applied_state_and_nested_alignment() {
+    fn discard_redo_preserves_applied_state() {
         let mut db = Db::new();
         for name in ["a", "b"] {
             let mut tx = db.begin();
@@ -1210,7 +1092,6 @@ mod tests {
         db.discard_redo();
         assert_eq!(db.history_state().groups.len(), 1);
         assert_eq!(db.history_state().applied, 1);
-        assert_eq!(db.history_nested.len(), 1);
         assert_eq!(db.command_revision(), revision);
         assert!(source.same_db(&db.source_identity()));
         assert_eq!(db.high_water(), high_water);

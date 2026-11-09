@@ -36,7 +36,7 @@ impl From<AccountingError> for PackedPlanError {
     fn from(error: AccountingError) -> Self {
         match error {
             AccountingError::UnsupportedLayout => Self::UnsupportedLayout,
-            _ => Self::Overflow,
+            AccountingError::Overflow => Self::Overflow,
         }
     }
 }

@@ -1117,62 +1117,6 @@ impl Extension for ClockTreeRecord {
         &CTREE
     }
 
-    fn retained_is_immutable(&self) -> bool {
-        true
-    }
-
-    fn account_retained(
-        &self,
-        a: &mut sc_db::accounting::Accounting,
-    ) -> Result<(), sc_db::accounting::AccountingError> {
-        a.vec(&self.trees)?;
-        for t in &self.trees {
-            a.arc::<Tree>()?;
-            for s in &t.meta.clocks {
-                a.string(s)?;
-            }
-            a.vec(&t.meta.clocks)?;
-            a.string(&t.meta.builder)?;
-            a.vec(&t.meta.knobs)?;
-            for (k, v) in &t.meta.knobs {
-                a.string(k)?;
-                a.string(v)?;
-            }
-            a.vec(&t.flags)?;
-            a.vec(&t.obj)?;
-            a.vec(&t.net)?;
-            a.vec(&t.parent)?;
-            a.vec(&t.x)?;
-            a.vec(&t.y)?;
-            a.vec(&t.rule)?;
-            a.vec(&t.detour)?;
-            a.vec(&t.first_child)?;
-        }
-        a.arc::<UserData>()?;
-        a.vec(&self.user.groups)?;
-        for g in &self.user.groups {
-            a.string(&g.name)?;
-            a.vec(&g.pins)?;
-            for p in &g.pins {
-                a.string(p)?;
-            }
-        }
-        a.vec(&self.user.balance_points)?;
-        for b in &self.user.balance_points {
-            a.string(&b.pin)?;
-        }
-        a.vec(&self.user.exclude)?;
-        for e in &self.user.exclude {
-            a.string(e)?;
-        }
-        if let State::Dropped(_, m) = &self.state {
-            a.string(m)?;
-        }
-        a.arc::<Index>()?;
-        a.vec(&self.index.objs)?;
-        a.vec(&self.index.nets)
-    }
-
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let bytes = self.to_bytes().map_err(|e| CheckpointError::Malformed {
             what: format!("the clock tree record does not encode: {e}"),

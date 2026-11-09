@@ -31,9 +31,8 @@ pub enum CommandRollbackError {
 /// This is not automatic transaction isolation: the caller serializes command dispatch
 /// and holds at most one active checkpoint per command.
 ///
-/// Capture clones the full journal, operation payloads and accounting certificates.
-/// It uses ordinary engine allocation, outside view-budget admission. Restore can
-/// allocate too; neither path promises recovery from physical allocation failure.
+/// Capture clones the full journal and operation payloads using ordinary engine allocation.
+/// Restore can allocate too; neither path promises recovery from physical allocation failure.
 #[must_use = "explicitly accept or restore the command checkpoint"]
 pub struct CommandCheckpoint {
     saved: Option<CommandState>,
@@ -55,7 +54,7 @@ impl CommandCheckpoint {
     /// Discard the accepted state after command, policy and save acceptance.
     pub fn accept(self) {}
 
-    /// Restore the accepted design, complete journal and accounting policy.
+    /// Restore the accepted design, complete journal.
     ///
     /// The same source and generation retain all live names, ID reservations and
     /// issued epochs. Replacement or compaction reconstructs a fresh source using

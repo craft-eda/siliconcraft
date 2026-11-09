@@ -35,7 +35,7 @@ impl From<AccountingError> for SourcePlanError {
     fn from(value: AccountingError) -> Self {
         match value {
             AccountingError::UnsupportedLayout => Self::UnsupportedLayout,
-            _ => Self::Overflow,
+            AccountingError::Overflow => Self::Overflow,
         }
     }
 }

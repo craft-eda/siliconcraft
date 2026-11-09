@@ -28,10 +28,9 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 3. [Route segments](/design/platform/route-segments/): the table of wire segments.
 4. [Extension sections](/design/platform/extension-sections/): how the word and bit levels store data in a design and in checkpoints.
 5. [Worker processes](/design/platform/worker-processes/): solvers and front ends as separate processes.
-6. [Snapshot retained-size accounting](/design/platform/snapshot-accounting/): bounded accounting of snapshot allocations.
-7. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
-8. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
-9. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
+6. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
+7. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
+8. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
 
 ## Allocator
 

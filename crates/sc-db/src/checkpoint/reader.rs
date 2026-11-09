@@ -2149,14 +2149,7 @@ mod tests {
         let tmp = dir();
         let (db, a) = libs_db(tmp.path());
         let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
-        let (mut loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
-        loaded.configure_view_accounting(100_000);
-        let loaded_size = loaded.snapshot().retained_size(100_000).unwrap();
-        let bound = loaded.view_bound().unwrap();
-        assert!(bound.core >= loaded_size.core);
-        assert!(bound.library >= loaded_size.library);
-        assert!(loaded_size.core >= std::mem::size_of::<crate::Snapshot>());
-        assert!(loaded_size.library >= std::mem::size_of::<crate::library::Library>());
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let (want, got) = (db.snapshot().design, loaded.snapshot().design);
         let (want_set, got_set) = (want.libs.clone().unwrap(), got.libs.clone().unwrap());
         assert_eq!(got_set.corner, "tt");

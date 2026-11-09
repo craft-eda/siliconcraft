@@ -471,7 +471,6 @@ mod tests {
     fn compact_keeps_constraints() {
         use crate::constraints::{Cmd, Constraint, SrcSpan};
         let mut db = Db::new();
-        db.configure_view_accounting(100_000);
         let [_, b, _] = three(&mut db);
         let mut t = db.begin();
         let cmd = Cmd::CurrentDesign { name: "top".into() };
@@ -482,10 +481,6 @@ mod tests {
         let _ = t.commit("sdc");
         let before = db.snapshot().design.constraints.clone();
         db.compact().unwrap();
-        let bound = db.view_bound().unwrap();
-        let actual = db.capture_view().retained_size(100_000).unwrap();
-        assert!(bound.core >= actual.core);
-        assert!(bound.library >= actual.library);
         assert_eq!(db.snapshot().design.constraints, before);
         assert_eq!(before.cmds.len(), 1);
     }

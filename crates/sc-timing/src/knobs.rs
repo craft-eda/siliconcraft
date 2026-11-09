@@ -141,14 +141,12 @@ sc_api::knobs! {
         /// layers of signal nets. None uses every routing layer. The unit resistance and
         /// capacitance are the mean over the layers in use. Proposed; the correlation against
         /// the reference timer cannot tell which layers the routes will use, see the design
-        /// page. The timing configuration of the view service holds names of at most 64 bytes
-        /// and refuses a longer one with `APP1204`.
+        /// page.
         signal_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The same for the nets of the clock network that have a wire model (the analogue of
         /// the clock routing layers of a physical flow); none takes the signal estimate
         /// (`wire.signal_layer_range` or the explicit signal RC). A clock network net that
-        /// carries no data is ideal and has no wire. The same 64-byte limit of the view service
-        /// applies. Proposed.
+        /// carries no data is ideal and has no wire. Proposed.
         clock_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Resistance of signal nets in kOhm per um, instead of the layer average (the
         /// analogue of the signal wire RC of a physical flow). -1 is unset. Both this and

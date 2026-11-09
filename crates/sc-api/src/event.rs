@@ -85,13 +85,6 @@ pub struct Metric {
 /// A diagnostic with its task key and sequence number.
 pub type SeqDiag = (Option<TaskKey>, u32, Diagnostic);
 
-/// Identity assigned by the receiving diagnostic buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DiagnosticToken {
-    pub task: Option<TaskKey>,
-    pub seq: u32,
-}
-
 /// Collects diagnostics and metrics of one step.
 ///
 /// For parallel code, give each task key its own buffer. Then [`EventBuf::take_sorted`] gives
@@ -131,17 +124,8 @@ impl EventBuf {
     ///
     /// Panics if one task key gets more than `u32::MAX` diagnostics.
     pub fn diag(&mut self, task: Option<TaskKey>, d: Diagnostic) {
-        let _ = self.diag_with_token(task, d);
-    }
-
-    /// Records a diagnostic and returns its receiving-buffer identity.
-    ///
-    /// # Panics
-    /// Panics if one task key gets more than `u32::MAX` diagnostics.
-    pub fn diag_with_token(&mut self, task: Option<TaskKey>, d: Diagnostic) -> DiagnosticToken {
         let seq = bump(&mut self.next_seq, task, "diagnostic");
         self.diags.push((task, seq, d));
-        DiagnosticToken { task, seq }
     }
 
     /// Records a metric from serial code, with no task key. See [`EventBuf::metric_in`].
@@ -225,37 +209,6 @@ impl EventBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn observation_tokens_survive_root_append_and_boundary_origin() {
-        let mut root = EventBuf::default();
-        let mut plain = EventBuf::default();
-        for task in [None, Some(TaskKey(7))] {
-            let token = root.diag_with_token(task, d("same"));
-            assert_eq!(token, DiagnosticToken { task, seq: 0 });
-            let _unit: () = plain.diag(task, d("same"));
-            let mut source = EventBuf::default();
-            assert_eq!(source.diag_with_token(task, d("same")).seq, 0);
-            root.append(source);
-            plain.diag(task, d("same"));
-        }
-        let (actual, _) = root.take_sorted();
-        let (expected, _) = plain.take_sorted();
-        assert_eq!(actual, expected);
-        assert_eq!(
-            actual.iter().map(|(t, s, _)| (*t, *s)).collect::<Vec<_>>(),
-            [
-                (None, 0),
-                (None, 1),
-                (Some(TaskKey(7)), 0),
-                (Some(TaskKey(7)), 1)
-            ]
-        );
-        assert_eq!(
-            serde_json::to_vec(&actual).unwrap(),
-            serde_json::to_vec(&expected).unwrap()
-        );
-    }
 
     fn d(msg: &str) -> Diagnostic {
         Diagnostic::new(crate::diag::API0001, msg)
