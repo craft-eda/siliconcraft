@@ -279,6 +279,26 @@ pages = "47-53"
 year = 2008
 doi = "10.1145/1353629.1353640"
 
+[chow16]
+authors = ["Wing-Kai Chow", "Chak-Wa Pui", "Evangeline F. Y. Young"]
+title = "Legalization Algorithm for Multiple-Row Height Standard Cell Design"
+venue = "DAC"
+year = 2016
+doi = "10.1145/2897937.2898038"
+
+[brenner12]
+authors = ["Ulrich Brenner"]
+title = "VLSI Legalization with Minimum Perturbation by Iterative Augmentation"
+venue = "DATE"
+year = 2012
+
+[ren07]
+authors = ["Haoxing Ren", "David Z. Pan", "Charles J. Alpert", "Paul G. Villarrubia", "Gi-Joon Nam"]
+title = "Diffusion-Based Placement Migration with Application on Legalization"
+venue = "IEEE TCAD"
+pages = "2158-2172"
+year = 2007
+
 [wa11]
 authors = ["Meng-Kai Hsu", "Yao-Wen Chang", "Valeriy Balabanov"]
 title = "TSV-Aware Analytical Placement for 3D IC Designs"

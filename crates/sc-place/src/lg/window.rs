@@ -2,7 +2,7 @@
 //!
 //! The method is the one of local legalisation for cell sizing and buffering: the cells near a
 //! changed cell are re-placed together with it inside a window around it, and the rest of the
-//! design stays (C.-H. Chow, K. Pui, E. F. Y. Young, "Legalization algorithm for multiple-row
+//! design stays (W.-K. Chow, C.-W. Pui, E. F. Y. Young, "Legalization algorithm for multiple-row
 //! height standard cell design", DAC 2016, section 3, a window of +-30 sites and +-5 rows). The
 //! solver inside the window is Abacus [@abacus08, p. 47, "after changing a placed circuit"] with
 //! a weight per cell [@abacus08, p. 49, Table 1]: a changed cell has a larger weight, so its

@@ -753,8 +753,8 @@ name = "Legalisation (Abacus)"
 need = "Row and site legalisation"
 reference = "dpl"
 status = "done"
-issues = [187]
-note = "`place.legalize`"
+issues = [187, 1188]
+note = "`place.legalize` with scope `all`, `illegal` (only the cells that are not legal) or `changed` (the named cells and their neighbours in a window, by Abacus with a larger weight for the named cells, in parallel strips, identical at any thread count)"
 
 [[capability]]
 area = "Placement"
