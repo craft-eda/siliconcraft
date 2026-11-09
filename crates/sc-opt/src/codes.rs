@@ -104,6 +104,12 @@ pub const TIMING_PATIENCE: Code = Code::note("OPT0050");
 pub const PLACEMENT_LOST: Code = Code::warning("OPT0051");
 /// `opt.repair_timing` could not undo a round.
 pub const TIMING_UNDO: Code = Code::error("OPT0052");
+/// Resizes of `opt.repair_timing` taken back because the cell had to move too far.
+pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
+/// The placement of the changed cells cost slack against the end of the rounds; the commits stay.
+pub const PLACEMENT_COST: Code = Code::note("OPT0054");
+/// The placement of the changed cells made hold worse than at the start; all commits are undone.
+pub const PLACEMENT_HOLD: Code = Code::warning("OPT0055");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -393,7 +399,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PLACEMENT_LOST,
         summary: "placement of the changed cells lost the timing gain",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the setup figures were worse than before it (the worst slack or the total negative slack), so the command took back all its commits. The message gives the figures before and after the placement. Severity: warning.",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites (and took back the resizes of cells that moved too far, `OPT0053`), a setup figure (the worst slack or the total negative slack) was worse than at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
+    },
+    CodeInfo {
+        code: PLACEMENT_HOLD,
+        summary: "placement of the changed cells made hold worse",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the hold worst slack (counted below zero) or the hold total negative slack was worse than at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
+    },
+    CodeInfo {
+        code: PLACEMENT_COST,
+        summary: "placement of the changed cells cost slack, commits kept",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the setup worst slack or total negative slack was worse than at the end of the rounds, but no setup or hold figure was worse than at the start of the command, so the commits stay. The message gives the loss in worst slack and total slack and the figures at the end of the rounds and after the placement. Severity: note.",
+    },
+    CodeInfo {
+        code: RESIZES_REVERTED,
+        summary: "resizes taken back because the cell had to move too far",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the cells that moved farther than `opt.repair_timing.max_move_um` got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. Severity: note.",
     },
     CodeInfo {
         code: TIMING_UNDO,
@@ -422,6 +443,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 52);
+        assert_eq!(CODES.len(), 55);
     }
 }

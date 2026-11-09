@@ -2924,3 +2924,21 @@ volume = "49(6)"
 pages = "953-970"
 year = 2019
 doi = "10.1002/spe.2689"
+
+[papa08]
+authors = [
+  "D. A. Papa",
+  "T. Luo",
+  "M. D. Moffitt",
+  "C. N. Sze",
+  "Z. Li",
+  "G.-J. Nam",
+  "C. J. Alpert",
+  "I. L. Markov",
+]
+title = "RUMBLE: An Incremental Timing-Driven Physical-Synthesis Optimization Algorithm"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "27(12)"
+pages = "2156-2168"
+year = 2008
+doi = "10.1109/TCAD.2008.2006155"

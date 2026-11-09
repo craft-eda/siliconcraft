@@ -93,6 +93,17 @@ fn start_with(
 /// The placed design of the Verilog text `v` and the constraints `s`; `legal` runs
 /// `place.legalize` after the global placement.
 fn start_v(dir: &Path, v: &str, s: &str, legal: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    start_u(dir, v, s, legal, 0.5)
+}
+
+/// `start_v` with the utilisation `util` of the floorplan.
+fn start_u(
+    dir: &Path,
+    v: &str,
+    s: &str,
+    legal: bool,
+    util: f64,
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let reg = registry();
     let mut c = ctx(&reg, None, true);
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
@@ -111,7 +122,7 @@ fn start_v(dir: &Path, v: &str, s: &str, legal: bool) -> (std::sync::Arc<sc_app:
         &reg,
         &mut c,
         "floorplan.init",
-        json!({"utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+        json!({"utilisation": util, "aspect_ratio": 1.0, "core_margin_um": 2.0,
                "site": "unithd", "io_layers_horizontal": ["met3"],
                "io_layers_vertical": ["met2"], "pins": "even"}),
     )
@@ -256,6 +267,11 @@ fn the_work_of_a_round_follows_the_window() {
 fn legalize_changed_places_the_resized_cells() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+    knob(
+        &mut c,
+        "opt.repair_timing.max_move_um",
+        KnobValue::Float(1.0e9),
+    );
     let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(out["legalized"]["cells"], 1, "{out}");
@@ -476,42 +492,47 @@ fn an_instance_changes_its_size_in_one_direction_only_in_a_command() {
     assert_ne!(cell(&c, "d"), "sky130_fd_sc_hd__buf_16");
 }
 
-/// The placement of the changed cells loses the gain: all commits are taken back (`OPT0051`),
-/// the netlist is the one the command started from and the end figures are the start figures.
+/// The placement of the changed cells loses part of the gain against the end of the rounds,
+/// but nothing against the start: the commits stay, the output has the loss and `OPT0054` says
+/// it (`OPT0051` is for a figure worse than at the start).
 #[test]
-fn a_placement_that_loses_the_gain_takes_all_commits_back() {
+fn a_placement_that_loses_part_of_the_gain_keeps_the_commits() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &design(60, false), &sdc(0.5, ""), false);
-    let before = text(&c.db.snapshot().design);
-    let epoch = c.db.snapshot().epoch;
-    let (out, after, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
-    eprintln!("{out}");
-    assert_eq!(out["undone"], true, "{out}");
+    knob(
+        &mut c,
+        "opt.repair_timing.max_move_um",
+        KnobValue::Float(1.0e9),
+    );
+    let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    assert_eq!(out["undone"], false, "{out}");
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
-    assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
-    assert_eq!(out["end"], out["start"], "{out}");
-    assert!(out["legalized"].is_object(), "{out}");
-    // The placement is judged against the last kept round, and it lost.
-    let kept = out["rounds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rfind(|r| r["kept"] == true)
-        .unwrap()["after"]
-        .clone();
-    let (a, k) = (&out["after_placement"], &kept);
+    assert_ne!(cell(&c, "d"), BUF);
+    let (a, k, s) = (&out["after_placement"], &out["after_rounds"], &out["start"]);
+    // Worse than the end of the rounds, no worse than the start.
     assert!(
         f(&a["setup_wns_ps"]) < f(&k["setup_wns_ps"])
             || f(&a["setup_tns_ps"]) < f(&k["setup_tns_ps"]),
         "{out}"
     );
-    let lost: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0051")).collect();
-    assert_eq!(lost.len(), 1, "{diags:?}");
-    assert!(lost[0].contains("all commits are taken back"), "{lost:?}");
-    assert_eq!(before, after);
-    assert_eq!(cell(&c, "d"), BUF);
-    // The design is back at an earlier state: the commits were undone, not covered.
-    assert!(c.db.snapshot().epoch != epoch || before == after);
+    assert!(f(&a["setup_wns_ps"]) >= f(&s["setup_wns_ps"]), "{out}");
+    assert!(f(&a["setup_tns_ps"]) >= f(&s["setup_tns_ps"]), "{out}");
+    assert_eq!(out["end"], out["after_placement"], "{out}");
+    // The loss in the output is the difference of the two.
+    let lw = f(&k["setup_wns_ps"]) - f(&a["setup_wns_ps"]);
+    let lt = f(&k["setup_tns_ps"]) - f(&a["setup_tns_ps"]);
+    assert!(
+        (f(&out["placement_loss_wns_ps"]) - lw).abs() < 1e-9,
+        "{out}"
+    );
+    assert!(
+        (f(&out["placement_loss_tns_ps"]) - lt).abs() < 1e-9,
+        "{out}"
+    );
+    assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
+    let cost: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0054")).collect();
+    assert_eq!(cost.len(), 1, "{diags:?}");
+    assert!(cost[0].contains("the commits stay"), "{cost:?}");
 }
 
 /// A run of `v` with the knobs `kn`, the codes it gave and the output.
@@ -577,4 +598,139 @@ fn a_design_with_no_move_left_stops_with_the_note() {
         out["left_out"]["sequential"].as_u64().unwrap() >= 1,
         "{out}"
     );
+}
+
+/// The chains design at the utilisation `util`, with `legalize_changed` and the bound `bound`.
+fn bounded(
+    util: f64,
+    bound: f64,
+    threads: usize,
+) -> (
+    Value,
+    Vec<String>,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, util);
+    knob(
+        &mut c,
+        "opt.repair_timing.max_move_um",
+        KnobValue::Float(bound),
+    );
+    let (out, _, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
+    (out, diags, text(&c.db.snapshot().design))
+}
+
+/// The masters of all leaf instances by name.
+fn masters(c: &Ctx) -> std::collections::BTreeMap<String, String> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i))
+        .filter_map(|i| match *d.insts.master.get(i.raw()) {
+            MasterRef::LibCell(m) => Some((
+                d.name(*d.insts.name.get(i.raw())).to_owned(),
+                d.libs.as_deref().unwrap().master(m).name.clone(),
+            )),
+            MasterRef::Module(_) => None,
+        })
+        .collect()
+}
+
+/// The library area of all leaf instances in um^2.
+fn total_area(c: &Ctx) -> f64 {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i))
+        .filter_map(|i| match *d.insts.master.get(i.raw()) {
+            MasterRef::LibCell(m) => libs.master(m).area_um2,
+            MasterRef::Module(_) => None,
+        })
+        .sum()
+}
+
+/// A resized cell that the placement moves farther than `max_move_um` gets its original cell
+/// back at its original place; the other resizes stay, every cell is within the bound and the
+/// placement is legal.
+#[test]
+fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.5);
+    let before = masters(&c);
+    let area_before = total_area(&c);
+    knob(
+        &mut c,
+        "opt.repair_timing.max_move_um",
+        KnobValue::Float(2.0),
+    );
+    let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    assert_eq!(out["reverted"], 5, "{out}");
+    assert_eq!(out["undone"], false, "{out}");
+    // Moves: five cells far away before, none beyond the bound after.
+    assert_eq!(out["placed_first"]["moved"], 5, "{out}");
+    assert_eq!(out["placed_first"]["max_move_dbu"], 8240, "{out}");
+    assert!(
+        out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 2000,
+        "{out}"
+    );
+    // The seven cells that stay resized differ from the start, the five others are as before.
+    let after = masters(&c);
+    let changed = before.iter().filter(|(k, v)| after[*k] != **v).count();
+    assert_eq!(changed, 12 - 5, "{out}");
+    // The counts and the area are those of the resizes that stay.
+    let delta = total_area(&c) - area_before;
+    assert!(
+        (f(&out["area_delta_um2"]) - delta).abs() < 1e-6,
+        "{out} {delta}"
+    );
+    let note: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0053")).collect();
+    assert_eq!(note.len(), 1, "{diags:?}");
+    assert!(note[0].contains("5 of 12 resized cells"), "{note:?}");
+    assert!(note[0].contains("from 8.2 um to 0.9 um"), "{note:?}");
+    assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
+    // What stays is better than what the command found.
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
+}
+
+/// When every cell fits the bound, nothing is taken back and the placement is the same as
+/// without a bound.
+#[test]
+fn nothing_is_taken_back_when_every_cell_fits() {
+    let (out, diags, _) = bounded(0.5, 1.0e6, 1);
+    assert_eq!(out["reverted"], 0, "{out}");
+    assert_eq!(out["undone"], false, "{out}");
+    assert_eq!(out["placed_first"], out["legalized"], "{out}");
+    assert!(out["legalized"]["max_move_dbu"].as_i64().unwrap() > 2000);
+    assert!(diags.iter().all(|d| !d.starts_with("OPT0053")), "{diags:?}");
+}
+
+/// A bound of 0 takes back every cell that moved, in the first placement and in the next one.
+#[test]
+fn a_bound_of_zero_takes_back_every_moved_cell() {
+    let (out, diags, _) = bounded(0.5, 0.0, 1);
+    // The five far cells and the one that moved 0.9 um in the second placement.
+    assert_eq!(out["reverted"], 6, "{out}");
+    assert_eq!(out["legalized"]["max_move_dbu"], 0, "{out}");
+    assert!(diags.iter().any(|d| d.starts_with("OPT0053")), "{diags:?}");
+}
+
+#[test]
+fn the_reverts_are_the_same_at_1_and_8_threads() {
+    let (a, da, ta) = bounded(0.5, 2.0, 1);
+    let (b, db, tb) = bounded(0.5, 2.0, 8);
+    assert_eq!(a, b);
+    // The file name of the constraints is in a timer note.
+    let opt = |d: Vec<String>| -> Vec<String> {
+        d.into_iter().filter(|x| x.starts_with("OPT")).collect()
+    };
+    assert_eq!(opt(da), opt(db));
+    assert_eq!(ta, tb);
 }

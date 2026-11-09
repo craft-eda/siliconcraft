@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
+use sc_core::geom::{Orient, Point};
 use sc_core::id::InstId;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
@@ -22,7 +23,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// What the placement of the changed cells did.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ChangedPlaced {
     /// The cells placed: the live buffers the command inserted and the cells it resized.
     pub cells: u64,
@@ -36,16 +37,96 @@ pub struct ChangedPlaced {
     pub hpwl_dbu: f64,
 }
 
-/// Places the live cells of `changed` on free sites in one transaction and emits the note of the
-/// moves. Returns what it did and whether it committed. Nothing is committed on an error.
-pub(super) fn place_changed(
+/// One placed cell: where it was and where it is now.
+#[derive(Clone, Debug)]
+pub(super) struct Moved {
+    pub inst: InstId,
+    pub name: String,
+    pub from: Point,
+    pub from_orient: Orient,
+    pub to: Point,
+    pub to_orient: Orient,
+}
+
+impl Moved {
+    /// The rectilinear distance between `from` and `to` in database units.
+    pub fn dist(&self) -> i64 {
+        manhattan(self.from, self.to)
+    }
+}
+
+/// The rectilinear distance of two points in database units.
+pub(super) fn manhattan(a: Point, b: Point) -> i64 {
+    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
+}
+
+/// The placement of a set of cells, before any note.
+pub(super) struct Placement {
+    /// The cells in the order of the moves: by distance, then by object.
+    pub cells: Vec<Moved>,
+    /// Whether a transaction was committed.
+    pub did: bool,
+    /// Database units per um.
+    pub dbu_per_um: u32,
+    /// The half-perimeter wirelength after it, in database units.
+    pub hpwl_dbu: f64,
+}
+
+/// The figures of the moves of `cells`, as the output gives them.
+pub(super) fn stats(dists: &[i64], hpwl_dbu: f64) -> ChangedPlaced {
+    let mut d = dists.to_vec();
+    d.sort_unstable();
+    ChangedPlaced {
+        cells: d.len() as u64,
+        moved: d.iter().filter(|&&x| x > 0).count() as u64,
+        median_move_dbu: d.get(d.len() / 2).copied().unwrap_or(0),
+        max_move_dbu: d.last().copied().unwrap_or(0),
+        hpwl_dbu,
+    }
+}
+
+/// Emits `OPT0044` for the moves `cells` (`from` to `to`).
+pub(super) fn emit_moves(ctx: &mut Ctx, cells: &[Moved], dbu_per_um: u32) {
+    let mut moves: Vec<(i64, &str)> = cells.iter().map(|c| (c.dist(), c.name.as_str())).collect();
+    moves.sort_unstable();
+    let away = moves.iter().filter(|m| m.0 > 0).count();
+    let Some(&(far, name)) = moves.last() else {
+        return;
+    };
+    let median = moves[moves.len() / 2].0;
+    let dbu = f64::from(dbu_per_um.max(1));
+    #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
+    let um = |d: i64| d as f64 / dbu;
+    let message = if away == 0 {
+        format!(
+            "none of {} cells the repair inserted or resized had to move",
+            moves.len()
+        )
+    } else {
+        format!(
+            "{away} of {} cells the repair inserted or resized moved to the nearest free sites: median {:.1} um, largest {:.1} um (`{name}`)",
+            moves.len(),
+            um(median),
+            um(far)
+        )
+    };
+    ctx.env.emit(Diagnostic::new(CHANGED_MOVES, message));
+}
+
+/// Places the live cells of `changed` on free sites in one transaction (when one moved), with
+/// no note of the moves (the notes of the model build only with `build_notes`). Nothing is
+/// committed on an error.
+pub(super) fn place_cells(
     ctx: &mut Ctx,
     changed: &BTreeSet<InstId>,
-) -> Result<(ChangedPlaced, bool), Diagnostic> {
+    build_notes: bool,
+) -> Result<Placement, Diagnostic> {
     let snap = ctx.db.snapshot();
     let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
-    for n in notes {
-        ctx.env.emit(n);
+    if build_notes {
+        for n in notes {
+            ctx.env.emit(n);
+        }
     }
     let only: Vec<bool> = model
         .objs
@@ -57,30 +138,32 @@ pub(super) fn place_changed(
     let (pos, orient, _) = legalize(&model, &model.objs.at, Scope::Only(&only), &ctx.env.job)?;
     let wire = hpwl(&model, &pos, &orient);
     ctx.env.job.charge(model.net_count() as u64)?;
-    // The moves of the placed cells, by distance and then by object.
-    let mut moves: Vec<(i64, usize)> = (0..model.objs.len())
-        .filter(|&i| only[i])
-        .map(|i| {
-            let (a, b) = (model.objs.at[i], pos[i]);
-            let d = |p: i32, q: i32| (i64::from(p) - i64::from(q)).abs();
-            (d(a.x, b.x) + d(a.y, b.y), i)
-        })
-        .collect();
-    moves.sort_unstable();
-    let away = moves.iter().filter(|m| m.0 > 0).count();
+    let mut cells: Vec<(i64, Moved)> = Vec::new();
+    for i in (0..model.objs.len()).filter(|&i| only[i]) {
+        if let ObjSrc::Inst(inst) = model.objs.src[i] {
+            let m = Moved {
+                inst,
+                name: model.objs.name[i].to_string(),
+                from: model.objs.at[i],
+                from_orient: model.objs.orient[i],
+                to: pos[i],
+                to_orient: orient[i],
+            };
+            cells.push((m.dist(), m));
+        }
+    }
+    cells.sort_by_key(|(d, m)| (*d, m.inst));
+    let cells: Vec<Moved> = cells.into_iter().map(|c| c.1).collect();
     let mut did = false;
-    if away > 0
-        || moves
-            .iter()
-            .any(|&(_, i)| orient[i] != model.objs.orient[i])
+    if cells
+        .iter()
+        .any(|c| c.to != c.from || c.to_orient != c.from_orient)
     {
         let mut t = ctx.db.begin();
         let applied = (|| {
-            for &(_, i) in &moves {
-                if let ObjSrc::Inst(inst) = model.objs.src[i]
-                    && (pos[i] != model.objs.at[i] || orient[i] != model.objs.orient[i])
-                {
-                    t.place(inst, pos[i], orient[i], PlaceStatus::Placed)?;
+            for c in &cells {
+                if c.to != c.from || c.to_orient != c.from_orient {
+                    t.place(c.inst, c.to, c.to_orient, PlaceStatus::Placed)?;
                 }
             }
             Ok::<(), sc_db::DbError>(())
@@ -92,37 +175,23 @@ pub(super) fn place_changed(
         let _ = t.commit("opt.repair_design legalize_changed");
         did = true;
     }
-    let median = moves.get(moves.len() / 2).map_or(0, |m| m.0);
-    let largest = moves.last().copied();
-    if let Some((far, i)) = largest {
-        let name = &model.objs.name[i];
-        let dbu = f64::from(model.dbu_per_um.max(1));
-        #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
-        let um = |d: i64| d as f64 / dbu;
-        let message = if away == 0 {
-            format!(
-                "none of {} cells the repair inserted or resized had to move",
-                moves.len()
-            )
-        } else {
-            format!(
-                "{away} of {} cells the repair inserted or resized moved to the nearest free sites: median {:.1} um, largest {:.1} um (`{name}`)",
-                moves.len(),
-                um(median),
-                um(far)
-            )
-        };
-        ctx.env.emit(Diagnostic::new(CHANGED_MOVES, message));
-    }
-    ctx.env.events.metric(None, "place.hpwl.dbu", wire.dbu());
-    Ok((
-        ChangedPlaced {
-            cells: moves.len() as u64,
-            moved: away as u64,
-            median_move_dbu: median,
-            max_move_dbu: largest.map_or(0, |m| m.0),
-            hpwl_dbu: wire.dbu(),
-        },
+    Ok(Placement {
+        cells,
         did,
-    ))
+        dbu_per_um: model.dbu_per_um,
+        hpwl_dbu: wire.dbu(),
+    })
+}
+
+/// Places the live cells of `changed` on free sites in one transaction and emits the note of the
+/// moves. Returns what it did and whether it committed. Nothing is committed on an error.
+pub(super) fn place_changed(
+    ctx: &mut Ctx,
+    changed: &BTreeSet<InstId>,
+) -> Result<(ChangedPlaced, bool), Diagnostic> {
+    let pl = place_cells(ctx, changed, true)?;
+    emit_moves(ctx, &pl.cells, pl.dbu_per_um);
+    ctx.env.events.metric(None, "place.hpwl.dbu", pl.hpwl_dbu);
+    let dists: Vec<i64> = pl.cells.iter().map(Moved::dist).collect();
+    Ok((stats(&dists, pl.hpwl_dbu), pl.did))
 }

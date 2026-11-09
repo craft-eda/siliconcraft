@@ -26,19 +26,19 @@
 //! Output is identical at any thread count: paths, stages and candidates are made into slots in
 //! input order and everything after is serial and keyed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_buffer::Sizes;
-use sc_core::id::{Epoch, InstId};
-use sc_db::{DesignPlacement, InstOrigin, Snapshot};
+use sc_core::id::{Epoch, InstId, LibCellId};
+use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
 use sc_opt::codes::{
-    PLACEMENT_LOST, ROUND_HOLD_WORSE, ROUND_NO_GAIN, TIMING_NO_MOVE, TIMING_PATIENCE,
-    TIMING_ROUND_LIMIT, TIMING_UNDO,
+    PLACEMENT_COST, PLACEMENT_HOLD, PLACEMENT_LOST, RESIZES_REVERTED, ROUND_HOLD_WORSE,
+    ROUND_NO_GAIN, TIMING_NO_MOVE, TIMING_PATIENCE, TIMING_ROUND_LIMIT, TIMING_UNDO,
 };
 use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
 use sc_opt::{
@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 
 use super::buffer::undo_commits;
 use super::drc_view::{TimerCfg, Timers};
-use super::place_changed::{ChangedPlaced, place_changed};
+use super::place_changed::{ChangedPlaced, emit_moves, manhattan, place_cells, stats};
 use super::repair::HierState;
 use super::timing_stage::{Read, Reader, StageCells, pins};
 use crate::builtin::fail;
@@ -70,9 +70,13 @@ pub(super) fn add(reg: &mut Registry) {
 #[serde(deny_unknown_fields)]
 pub struct RepairTimingParams {
     /// Put the cells the command resized on the nearest free sites at the end and move no other
-    /// cell (note `OPT0044`). If the setup figures after this placement are worse than at the
-    /// start of the command, the command takes back all its commits (`OPT0051`). Not given or
-    /// false: resized cells stay where they are, for a later `place.legalize`.
+    /// cell (note `OPT0044`). A cell that moves farther than `opt.repair_timing.max_move_um`
+    /// gets its original cell back at its original place (note `OPT0053`). If the setup
+    /// or hold figures after this placement are worse than at the start of the command, the
+    /// command takes back all its commits (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay and the loss against
+    /// the end of the rounds is in the output and a note (`OPT0054`). Cells taken back return to
+    /// their start, so that placement must be legal. Not given or false: resized cells stay
+    /// where they are, for a later `place.legalize`.
     #[serde(default)]
     pub legalize_changed: bool,
 }
@@ -159,6 +163,17 @@ fn hold_ok(new: &Fp, old: &Fp) -> bool {
     w(new) >= w(old) && new.hold_tns >= old.hold_tns
 }
 
+/// Whether the figures after the placement of the changed cells are worse than at the start:
+/// the setup worst slack or total, or the hold worst slack (below zero) or total.
+fn placement_worse(after: &Fp, start: &Fp) -> bool {
+    setup_worse(after, start) || !hold_ok(after, start)
+}
+
+/// Whether the setup worst slack or total is worse than at the start.
+fn setup_worse(after: &Fp, start: &Fp) -> bool {
+    after.wns.unwrap_or(i64::MAX) < start.wns.unwrap_or(i64::MAX) || after.tns < start.tns
+}
+
 /// What one round did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RoundOut {
@@ -234,8 +249,22 @@ pub struct RepairTimingOut {
     pub left_out: LeftOut,
     /// Whether the commits were taken back after the placement of the changed cells.
     pub undone: bool,
-    /// The placement of the changed cells.
+    /// The placement of the changed cells at the end, measured from their places before the
+    /// first placement (a cell taken back counts with 0).
     pub legalized: Option<ChangedPlaced>,
+    /// The first placement of the changed cells, before any resize was taken back.
+    pub placed_first: Option<ChangedPlaced>,
+    /// The figures after the last kept round, before the placement of the changed cells.
+    pub after_rounds: Option<Figures>,
+    /// The worst setup slack the placement (and the reverts) lost against the end of the
+    /// rounds in ps; negative when it gained.
+    pub placement_loss_wns_ps: Option<f64>,
+    /// The total setup slack lost the same way in ps.
+    pub placement_loss_tns_ps: f64,
+    /// The cells whose resize was taken back because the placement moved them farther than
+    /// `opt.repair_timing.max_move_um` (they have their original cell at their original place).
+    /// `upsized`, `downsized` and `area_delta_um2` count the resizes that stay.
+    pub reverted: u64,
 }
 
 struct RepairTimingCmd;
@@ -266,7 +295,7 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A round takes the endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin), worst first. In the worst-slack phase it works on those within `opt.repair_timing.window` ps of the worst slack, in the total phase on all of them. For each endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path, counting the change of the stage in front of it from the new input capacitance, and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate of each stage by gain per added area is kept, at most `opt.repair_timing.moves_per_path` per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and the hold figures (worst slack and total negative slack) are not worse. Otherwise the transaction is undone and the phase ends (`OPT0047`, `OPT0048`): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites, no other cell moves, the design is timed again, and if its setup worst slack or total negative slack is worse than before this placement, all commits are taken back (`OPT0051`). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites and no other cell moves. A cell that moves farther than `opt.repair_timing.max_move_um` gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays). The design is timed again, and if its setup worst slack or total negative slack or the hold worst slack or total is worse than at the start of the command, all commits are taken back (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -308,7 +337,7 @@ params = {}
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
         .with_diagnostics(&[
             "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0048", "OPT0049", "OPT0050",
-            "OPT0051", "OPT0052", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
+            "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0055", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["repair"])
@@ -691,6 +720,153 @@ fn undo_round(ctx: &mut Ctx, hs: &mut HierState, at: Epoch) -> Result<(), Diagno
     Ok(())
 }
 
+/// What the bounded placement of the changed cells did.
+struct Bounded {
+    /// The first placement.
+    first: ChangedPlaced,
+    /// The last, measured from the places before the first.
+    last: ChangedPlaced,
+    /// The cells taken back, with the cell they had before.
+    reverted: u64,
+    reverted_from: Vec<InstId>,
+}
+
+/// The most passes that take cells back.
+const REVERT_PASSES: u32 = 3;
+
+/// Places the changed cells and takes back the resize of each cell that moved farther than
+/// `bound_um`: it gets its original cell at its original place, and the rest is placed again with
+/// the cells taken back as obstacles (their places are free of every cell the command did not
+/// change, and the placement avoids them). At most [`REVERT_PASSES`] passes take cells back; the
+/// last placement keeps what is still farther than the bound.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the passes of the bounded placement in order"
+)]
+fn place_bounded(
+    ctx: &mut Ctx,
+    hs: &mut HierState,
+    changed: &BTreeSet<InstId>,
+    origin: &BTreeMap<InstId, LibCellId>,
+    bound_um: f64,
+    round: u32,
+    commits: &mut u32,
+) -> Result<Bounded, Diagnostic> {
+    let mut active = changed.clone();
+    let mut start: BTreeMap<InstId, (sc_core::geom::Point, sc_core::geom::Orient)> =
+        BTreeMap::new();
+    let mut first = None;
+    let mut reverted_from: Vec<InstId> = Vec::new();
+    let mut largest_before = 0_i64;
+    let mut pass = 0_u32;
+    loop {
+        let pl = place_cells(ctx, &active, pass == 0)?;
+        *commits += u32::from(pl.did);
+        if pass == 0 {
+            for c in &pl.cells {
+                start.insert(c.inst, (c.from, c.from_orient));
+            }
+            emit_moves(ctx, &pl.cells, pl.dbu_per_um);
+        }
+        let dist = |c: &super::place_changed::Moved| manhattan(start[&c.inst].0, c.to);
+        // The cells taken back count with 0: they stand on their start.
+        let mut dists: Vec<i64> = pl.cells.iter().map(dist).collect();
+        dists.extend(std::iter::repeat_n(0, reverted_from.len()));
+        let now = stats(&dists, pl.hpwl_dbu);
+        if pass == 0 {
+            largest_before = now.max_move_dbu;
+            first = Some(now.clone());
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "a bound in database units")]
+        let bound = (bound_um * f64::from(pl.dbu_per_um)).round() as i64;
+        let far: Vec<InstId> = pl
+            .cells
+            .iter()
+            .filter(|c| dist(c) > bound)
+            .map(|c| c.inst)
+            .collect();
+        if far.is_empty() || pass >= REVERT_PASSES {
+            if !reverted_from.is_empty() {
+                #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
+                let um = |d: i64| d as f64 / f64::from(pl.dbu_per_um.max(1));
+                ctx.env.emit(Diagnostic::new(
+                    RESIZES_REVERTED,
+                    format!(
+                        "{} of {} resized cells moved farther than {bound_um} um and got their \
+                         original cell back at their original place after {pass} placements of the rest: the \
+                         largest move went from {:.1} um to {:.1} um",
+                        reverted_from.len(),
+                        changed.len(),
+                        um(largest_before),
+                        um(now.max_move_dbu)
+                    ),
+                ));
+            }
+            let first = first.unwrap_or_else(|| now.clone());
+            ctx.env.events.metric(None, "place.hpwl.dbu", pl.hpwl_dbu);
+            return Ok(Bounded {
+                first,
+                last: now,
+                reverted: reverted_from.len() as u64,
+                reverted_from,
+            });
+        }
+        // Take the far cells back: the original cell and the original place.
+        let snap = ctx.db.snapshot();
+        let mut plans = Vec::new();
+        for &inst in &far {
+            let MasterRef::LibCell(cur) = *snap.design.insts.master.get(inst.raw()) else {
+                continue;
+            };
+            let from = origin[&inst];
+            if cur != from {
+                plans.push(ResizePlan {
+                    inst,
+                    from: cur,
+                    to: from,
+                });
+            }
+            reverted_from.push(inst);
+        }
+        if !plans.is_empty() {
+            edit(ctx, hs, &snap, &plans, round)?;
+            *commits += 1;
+        }
+        let mut t = ctx.db.begin();
+        for &inst in &far {
+            let (at, orient) = start[&inst];
+            if let Err(e) = t.place(inst, at, orient, PlaceStatus::Placed) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+            active.remove(&inst);
+        }
+        let _ = t.commit("opt.repair_timing take back resizes");
+        *commits += 1;
+        pass += 1;
+        if active.is_empty() {
+            // Nothing is left to place.
+            let dists = vec![0_i64; reverted_from.len()];
+            let now = stats(&dists, pl.hpwl_dbu);
+            ctx.env.emit(Diagnostic::new(
+                RESIZES_REVERTED,
+                format!(
+                    "all {} resized cells moved farther than {bound_um} um and got their original \
+                     cell back at their original place",
+                    reverted_from.len()
+                ),
+            ));
+            ctx.env.events.metric(None, "place.hpwl.dbu", pl.hpwl_dbu);
+            return Ok(Bounded {
+                first: first.unwrap_or_else(|| now.clone()),
+                last: now,
+                reverted: reverted_from.len() as u64,
+                reverted_from,
+            });
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "the rounds of the command in order")]
 fn body(
     ctx: &mut Ctx,
@@ -747,6 +923,10 @@ fn body(
     let mut hs = HierState::new(false);
     let mut dirs = Dirs::new();
     let mut changed: BTreeSet<InstId> = BTreeSet::new();
+    // The cell each changed instance had at the start of the command.
+    let mut origin: BTreeMap<InstId, LibCellId> = BTreeMap::new();
+    // The kept moves of each changed instance: up, down and area, to take them off on a revert.
+    let mut tally: BTreeMap<InstId, (u64, u64, f64)> = BTreeMap::new();
     let mut out = RepairTimingOut {
         start: Figures {
             setup_wns_ps: None,
@@ -773,11 +953,16 @@ fn body(
         left_out: LeftOut::default(),
         undone: false,
         legalized: None,
+        placed_first: None,
+        after_rounds: None,
+        placement_loss_wns_ps: None,
+        placement_loss_tns_ps: 0.0,
+        reverted: 0,
     };
     let mut phase = Phase::Wns;
     let mut stale = 0_u32;
     let mut start: Option<Fp> = None;
-    // The figures after the last kept round, the ones the placement is judged against.
+    // The figures after the last kept round, the ones the loss of the placement is read against.
     let mut cur: Option<Fp> = None;
     let mut round = 0_u32;
     loop {
@@ -891,12 +1076,21 @@ fn body(
             ro.kept = true;
             out.kept_rounds += 1;
             for (plan, dir, area) in &prop.moves {
+                origin.entry(plan.inst).or_insert(plan.from);
                 dirs.record(plan.inst, *dir);
                 changed.insert(plan.inst);
+                let t = tally.entry(plan.inst).or_insert((0, 0, 0.0));
                 match dir {
-                    Dir::Up => out.upsized += 1,
-                    Dir::Down => out.downsized += 1,
+                    Dir::Up => {
+                        out.upsized += 1;
+                        t.0 += 1;
+                    }
+                    Dir::Down => {
+                        out.downsized += 1;
+                        t.1 += 1;
+                    }
                 }
+                t.2 += area;
                 out.area_delta_um2 += area;
             }
             out.end = f1.out();
@@ -979,9 +1173,18 @@ fn body(
     };
     if p.legalize_changed && !changed.is_empty() {
         let _p = ctx.env.live.phase("legalize");
-        let (placed, did) = place_changed(ctx, &changed)?;
-        *commits += u32::from(did);
-        out.legalized = Some(placed);
+        let bound_um = rk.max_move_um;
+        let fin = place_bounded(ctx, &mut hs, &changed, &origin, bound_um, round, commits)?;
+        out.reverted = fin.reverted;
+        for inst in &fin.reverted_from {
+            if let Some((up, down, area)) = tally.remove(inst) {
+                out.upsized = out.upsized.saturating_sub(up);
+                out.downsized = out.downsized.saturating_sub(down);
+                out.area_delta_um2 -= area;
+            }
+        }
+        out.placed_first = Some(fin.first);
+        out.legalized = Some(fin.last);
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let (tm, _) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
@@ -989,20 +1192,42 @@ fn body(
         let (f, _) = read_figures(tr, inp.margin)?;
         out.after_placement = Some(f.out());
         out.end = f.out();
-        let before = cur.unwrap_or(start);
-        let worse =
-            f.wns.unwrap_or(i64::MAX) < before.wns.unwrap_or(i64::MAX) || f.tns < before.tns;
-        if worse {
+        // The loss of the placement (and of the reverts) against the end of the rounds.
+        let rounds_end = cur.unwrap_or(start);
+        out.after_rounds = Some(rounds_end.out());
+        if let (Some(a), Some(b)) = (rounds_end.wns, f.wns) {
+            let (lw, lt) = (
+                TNS_SCALE.to_f64(a) - TNS_SCALE.to_f64(b),
+                TNS_SCALE.to_f64(rounds_end.tns) - TNS_SCALE.to_f64(f.tns),
+            );
+            out.placement_loss_wns_ps = Some(lw);
+            out.placement_loss_tns_ps = lt;
+        }
+        // Do no harm: the commits stay when the setup and hold figures are no worse than at
+        // the start of the command.
+        if placement_worse(&f, &start) {
+            let (code, what, now, then) = if setup_worse(&f, &start) {
+                (
+                    PLACEMENT_LOST,
+                    "setup worst slack",
+                    (f.out().setup_wns_ps, f.out().setup_tns_ps),
+                    (start.out().setup_wns_ps, start.out().setup_tns_ps),
+                )
+            } else {
+                (
+                    PLACEMENT_HOLD,
+                    "hold worst slack",
+                    (f.out().hold_wns_ps, f.out().hold_tns_ps),
+                    (start.out().hold_wns_ps, start.out().hold_tns_ps),
+                )
+            };
             ctx.env.emit(Diagnostic::new(
-                PLACEMENT_LOST,
+                code,
                 format!(
-                    "after the placement of the changed cells the setup worst slack is {:?} ps \
-                     and the total {} ps, against {:?} ps and {} ps before it: all commits \
-                     are taken back",
-                    f.out().setup_wns_ps,
-                    f.out().setup_tns_ps,
-                    before.out().setup_wns_ps,
-                    before.out().setup_tns_ps
+                    "after the placement of the changed cells the {what} is {:?} ps and the \
+                     total {} ps, against {:?} ps and {} ps at the start of the command: all \
+                     commits are taken back",
+                    now.0, now.1, then.0, then.1
                 ),
             ));
             let n = *commits;
@@ -1018,6 +1243,31 @@ fn body(
             ctx.db.discard_redo();
             out.undone = true;
             out.end = start.out();
+        } else if out.placement_loss_tns_ps > 0.0
+            || out.placement_loss_wns_ps.is_some_and(|w| w > 0.0)
+        {
+            ctx.env.emit(Diagnostic::new(
+                PLACEMENT_COST,
+                format!(
+                    "the placement of the changed cells{} cost {:.1} ps of worst slack and \
+                     {:.1} ps of total slack against the end of the rounds ({:?} ps and {} ps \
+                     to {:?} ps and {} ps); the commits stay, the figures are no worse than at \
+                     the start ({:?} ps and {} ps)",
+                    if out.reverted > 0 {
+                        " and the resizes taken back"
+                    } else {
+                        ""
+                    },
+                    out.placement_loss_wns_ps.unwrap_or(0.0),
+                    out.placement_loss_tns_ps,
+                    rounds_end.out().setup_wns_ps,
+                    rounds_end.out().setup_tns_ps,
+                    f.out().setup_wns_ps,
+                    f.out().setup_tns_ps,
+                    start.out().setup_wns_ps,
+                    start.out().setup_tns_ps
+                ),
+            ));
         }
     }
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
@@ -1098,6 +1348,21 @@ mod tests {
         let new = fp(-6, -1, 3, 0);
         assert!(!better(Phase::Wns, &new, &old));
         assert!(better(Phase::Tns, &new, &old));
+    }
+
+    #[test]
+    fn the_placement_is_judged_against_the_start_on_setup_and_hold() {
+        let start = fp(-5, -10, 3, -4);
+        // As good as the start, and better: kept.
+        assert!(!placement_worse(&start, &start));
+        assert!(!placement_worse(&fp(-4, -9, 3, -4), &start));
+        // Worse than the end of some rounds but better than the start: kept.
+        assert!(!placement_worse(&fp(-5, -10, 5, 0), &start));
+        // Each figure alone.
+        assert!(placement_worse(&fp(-6, -9, 3, -4), &start));
+        assert!(placement_worse(&fp(-4, -11, 3, -4), &start));
+        assert!(placement_worse(&fp(-4, -9, -1, -4), &start));
+        assert!(placement_worse(&fp(-4, -9, 3, -5), &start));
     }
 
     #[test]
