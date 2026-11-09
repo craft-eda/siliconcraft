@@ -2,7 +2,7 @@
 //!
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
-//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider.
+//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -243,6 +243,11 @@ pub const SYN0707: Code = Code::note("SYN0707");
 pub const SYN0708: Code = Code::error("SYN0708");
 /// A tap cell knob of the trial holds more than one name.
 pub const SYN0709: Code = Code::error("SYN0709");
+
+/// The design has no Word IR to name a module of a keep boundary in.
+pub const SYN0801: Code = Code::error("SYN0801");
+/// The Word IR has no module of the name a keep boundary asks for.
+pub const SYN0802: Code = Code::error("SYN0802");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -848,5 +853,15 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0709,
         summary: "a tap cell knob of the trial holds more than one name",
         explanation: "The knob `synth.wire.tap_master` or `synth.wire.tap_endcap_master` is a list of at most one name, because a knob cannot hold free text: the one tap cell, or end cap cell, of the trial floorplan. The message names the knob and the number of names. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0801,
+        summary: "the design has no Word IR to name a keep boundary in",
+        explanation: "`synth.keep_boundary` names the module in the Word IR of the design, and the design holds none. Run `synth.elaborate` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0802,
+        summary: "the Word IR has no module of the name of a keep boundary",
+        explanation: "`synth.keep_boundary` was given a module name, and no module of the Word IR of the design has it. The message names the module. The design is as it was. Severity: error.",
     },
 ];

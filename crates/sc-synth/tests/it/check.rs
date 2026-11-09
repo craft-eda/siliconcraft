@@ -166,7 +166,7 @@ fn design_ir_x(extra: u8) -> WordIr {
 fn mapped(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     // As `synth.lower` does: what the parents tell the modules is in the Bit IR that is mapped.
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
@@ -348,7 +348,7 @@ fn an_undecided_output_is_reported_and_is_not_a_pass() {
 /// The netlist that `ir` maps to, the Bit IR it was mapped from and the literal table.
 fn mapped_with_table(ir: &WordIr) -> (Db, BitIr, LitNets) {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
     let out = map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
@@ -1831,13 +1831,25 @@ fn two_unread_outputs_of_a_child_cost_nothing_when_the_netlist_ignores_them_too(
 /// The netlist of the flow `synth.lower` (with the propagation), `synth.remove_unread`,
 /// `synth.map`: the Bit IR is lowered from `ir` itself.
 fn mapped_after_removal(ir: &WordIr) -> Db {
+    mapped_after_removal_keeping(ir, &[])
+}
+
+/// [`mapped_after_removal`] with the modules named `kept` as keep boundaries.
+fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    propagate_port_constants(&mut l.bit, &[]).unwrap();
+    let kept: Vec<_> = l
+        .bit
+        .modules()
+        .into_iter()
+        .filter(|&m| kept.contains(&l.bit.module_name(m)))
+        .collect();
+    propagate_port_constants(&mut l.bit, &[], &kept).unwrap();
     let mut s = BitSubject {
         ir: l.bit,
         regions: sc_db::DpRegionTable::default(),
         libs: None,
         tops: Vec::new(),
+        kept,
     };
     let mut env = sc_kernel::Env::default();
     for d in <sc_synth::SynthKnobs as sc_api::knob::Knobs>::defs() {
@@ -1894,4 +1906,33 @@ fn a_netlist_that_dropped_a_register_the_top_reads_is_still_syn0530() {
     let snap = db.snapshot();
     let errs = check(&tree_ir(true, Use::Read), &snap.design, 200_000).unwrap_err();
     assert!(errs.iter().all(|e| *e.code() == SYN0530), "{errs:?}");
+}
+
+/// The design of `db` with the definition `module` marked as a block (`design.keep`).
+fn keep_block(db: &mut Db, module: &str) {
+    let mut t = db.begin();
+    sc_db::set_keep(&mut t, module, Some(sc_db::Keep::Block)).unwrap();
+    let _ = t.commit("keep");
+}
+
+#[test]
+fn the_check_reads_the_keep_boundary_of_the_pass() {
+    // Without the boundary the pass drops both registers of the loop (see above). With `leaf`
+    // kept, the pass keeps them, and the check, which reads `design.keep`, expects them.
+    let ir = tree_ir(true, Use::Dangling);
+    let mut db = mapped_after_removal_keeping(&ir, &["leaf"]);
+    keep_block(&mut db, "leaf");
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!((c.registers, c.unread), (2, 0));
+}
+
+#[test]
+fn a_netlist_that_dropped_registers_behind_a_kept_boundary_is_syn0530() {
+    let ir = tree_ir(true, Use::Dangling);
+    let mut db = mapped_after_removal(&ir);
+    keep_block(&mut db, "leaf");
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert!(errs.iter().any(|e| *e.code() == SYN0530), "{errs:?}");
 }

@@ -4,6 +4,7 @@ use crate::registry::Registry;
 
 mod check;
 pub(crate) mod elaborate;
+mod keep_boundary;
 mod logic_opt;
 mod lower;
 mod map;
@@ -18,6 +19,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     rtl::add(reg);
     elaborate::add(reg);
     check::add(reg);
+    keep_boundary::add(reg);
     lower::add(reg);
     remove_unread::add(reg);
     logic_opt::add(reg);

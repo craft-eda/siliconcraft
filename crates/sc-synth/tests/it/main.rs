@@ -7,6 +7,7 @@ mod cover;
 mod cuts;
 mod delay;
 mod import;
+mod keep;
 mod logic_opt;
 mod lower;
 mod lower_arith;

@@ -11,7 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BIT, BitIr};
 use sc_kernel::Ctx;
 use sc_synth::codes::SYN0602;
-use sc_synth::{BitRefinement, BitSubject, RemoveUnread, TOPS, Tops, run_pass, tops_in};
+use sc_synth::{BitRefinement, BitSubject, RemoveUnread, TOPS, Tops, kept_in, run_pass, tops_in};
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,7 @@ command = "synth.remove_unread"
                 .ext::<WordIr>(&WORD)
                 .map(|w| tops_in(bit, w, design.ext::<Tops>(&TOPS)))
                 .unwrap_or_default(),
+            kept: kept_in(bit, design),
         };
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;

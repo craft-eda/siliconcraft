@@ -1826,6 +1826,7 @@ fn drop_unread(
     by_name: &BTreeMap<String, BModuleId>,
     canon: &BTreeMap<String, String>,
     (top, blanked): (&str, &mut Blanked),
+    boundaries: &[BModuleId],
 ) -> u64 {
     // The register names of the netlist, by module.
     let mut present: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
@@ -1871,7 +1872,7 @@ fn drop_unread(
         .into_iter()
         .filter(|&m| gold.module_name(m) == top)
         .collect();
-    let Ok(unread) = gold.unread_nodes_across(&kept, &tops) else {
+    let Ok(unread) = gold.unread_nodes_across_kept(&kept, &tops, boundaries) else {
         return 0;
     };
     // The victims by module of the Word IR side: (register bits, nodes).
@@ -2411,12 +2412,14 @@ pub(crate) fn compare_netlist(
     let mut blanked = Blanked::new();
     if pass == Pass::Check {
         let top_name = imp.module_name(imp_top).to_owned();
+        let boundaries = crate::tops::kept_in(&gold, design);
         done.unread = drop_unread(
             &mut gold,
             &mut imp,
             &by_name,
             &canon,
             (&top_name, &mut blanked),
+            &boundaries,
         );
         // A frozen Word IR without the module of the top compares nothing.
         if !gold

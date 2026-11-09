@@ -49,6 +49,9 @@ pub struct BitSubject {
     /// The modules that count as tops besides those nothing instantiates: their output port
     /// bits are read (`synth.elaborate` records them, `tops_in`).
     pub tops: Vec<BModuleId>,
+    /// The kept modules (`kept_in`): boundaries of the unread walk. Their output port bits
+    /// are read and so are the pins of their instances, so no unread fact crosses them.
+    pub kept: Vec<BModuleId>,
 }
 
 /// The live sequential nodes of `ir`.
@@ -141,8 +144,8 @@ impl Pass<BitSubject> for RemoveUnread {
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         env.job.check()?;
         self.removed.clear();
-        let unread = unread_to_remove(&subject.ir, &subject.tops)?;
-        blank_dead(&mut subject.ir, &unread, &subject.tops)?;
+        let unread = unread_to_remove(&subject.ir, &subject.tops, &subject.kept)?;
+        blank_dead(&mut subject.ir, &unread, &subject.tops, &subject.kept)?;
         let mut by_module: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for &n in &unread {
             let Some(m) = subject.ir.node_module(n) else {
@@ -173,9 +176,13 @@ impl Pass<BitSubject> for RemoveUnread {
 /// The nodes the pass removes: what [`BitIr::unread_nodes`] finds, and, in a module in which the
 /// walk across the instance tree finds a register unread, everything that walk finds unread in
 /// that module.
-fn unread_to_remove(ir: &BitIr, tops: &[BModuleId]) -> Result<Vec<NodeId>, Diagnostic> {
+fn unread_to_remove(
+    ir: &BitIr,
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+) -> Result<Vec<NodeId>, Diagnostic> {
     let local = ir.unread_nodes()?;
-    let across = ir.unread_nodes_across(&[], tops)?;
+    let across = ir.unread_nodes_across_kept(&[], tops, kept)?;
     let mut with_register: BTreeSet<u32> = BTreeSet::new();
     for &n in &across {
         if ir.node_kind(n).is_seq()
@@ -197,7 +204,12 @@ fn unread_to_remove(ir: &BitIr, tops: &[BModuleId]) -> Result<Vec<NodeId>, Diagn
 /// read only through its callee, an output port bit only through an instance output), so
 /// nothing observable changes. Rows that are not in `dead` and read one of its nodes are left;
 /// `BitIr::kill_nodes` refuses them. An output port bit of a top is never connected: it is read.
-fn blank_dead(ir: &mut BitIr, dead: &[NodeId], tops: &[BModuleId]) -> Result<(), Diagnostic> {
+fn blank_dead(
+    ir: &mut BitIr,
+    dead: &[NodeId],
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+) -> Result<(), Diagnostic> {
     if dead.is_empty() {
         return Ok(());
     }
@@ -210,7 +222,7 @@ fn blank_dead(ir: &mut BitIr, dead: &[NodeId], tops: &[BModuleId]) -> Result<(),
         }
     }
     for m in ir.modules() {
-        let top = !instantiated.contains(&m.raw()) || tops.contains(&m);
+        let top = !instantiated.contains(&m.raw()) || tops.contains(&m) || kept.contains(&m);
         for p in ir.ports_of(m) {
             let info = ir.port_info(p);
             if !top
@@ -269,7 +281,7 @@ impl Refinement<BitSubject> for BitRefinement {
             }
         }
         let mut expect = b.clone();
-        blank_dead(&mut expect, &removed, &before.tops)?;
+        blank_dead(&mut expect, &removed, &before.tops, &before.kept)?;
         if let Err(e) = expect.kill_nodes(&removed) {
             return Err(Diagnostic::new(
                 SYN0603,
@@ -282,7 +294,7 @@ impl Refinement<BitSubject> for BitRefinement {
         // Soundness: whatever the pass removed, the walk across the instance tree, run again
         // on the input, finds unread. An instance input or output port bit that is connected
         // to 0 afterwards is read by nobody then, so connecting it changes nothing observable.
-        let across = b.unread_nodes_across(&[], &before.tops)?;
+        let across = b.unread_nodes_across_kept(&[], &before.tops, &before.kept)?;
         if let Some(n) = removed.iter().find(|n| across.binary_search(n).is_err()) {
             return Err(Diagnostic::new(
                 SYN0607,

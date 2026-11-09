@@ -17,7 +17,7 @@ use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check_with;
 use sc_synth::{
     DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, check_propagation,
-    lower_with, propagate_port_constants, tops_in,
+    kept_in, lower_with, propagate_port_constants, tops_in,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -125,12 +125,13 @@ fn propagate_constants(
     opts: Option<&CheckOpts>,
 ) -> Result<(), Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
+    let kept = kept_in(bit, design);
     let before = bit.clone();
-    let tied = propagate_port_constants(bit, &tops)
+    let tied = propagate_port_constants(bit, &tops, &kept)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
     let report = sc_bit::verify_with(bit, &design.dp_regions, design.libs.as_deref());
     refuse(ctx, report.diags, SYN0001, "result")?;
-    tied.verify_premises(bit, &tops)
+    tied.verify_premises(bit, &tops, &kept)
         .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
     if let Some(opts) = opts.filter(|_| !tied.modules.is_empty()) {
         let _check = ctx.env.live.phase("propagation_check");

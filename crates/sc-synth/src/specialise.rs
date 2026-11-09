@@ -288,7 +288,12 @@ impl Propagated {
     ///
     /// # Errors
     /// `SYN0122` for the first fact that does not hold.
-    pub fn verify_premises(&self, after: &BitIr, tops: &[BModuleId]) -> Result<(), Diagnostic> {
+    pub fn verify_premises(
+        &self,
+        after: &BitIr,
+        tops: &[BModuleId],
+        kept: &[BModuleId],
+    ) -> Result<(), Diagnostic> {
         let mut users: BTreeMap<BModuleId, Vec<BInstId>> = BTreeMap::new();
         if self
             .forced
@@ -331,7 +336,7 @@ impl Propagated {
             match f.premise {
                 Premise::Input { index } => {
                     let insts = users.get(&f.module).map_or(&[][..], Vec::as_slice);
-                    if insts.is_empty() || tops.contains(&f.module) {
+                    if insts.is_empty() || tops.contains(&f.module) || kept.contains(&f.module) {
                         return Err(Diagnostic::new(
                             SYN0122,
                             format!(
@@ -354,6 +359,16 @@ impl Propagated {
                 }
                 Premise::Output { inst, pin } => {
                     let callee = after.inst_callee(inst);
+                    if kept.contains(&callee) {
+                        return Err(Diagnostic::new(
+                            SYN0122,
+                            format!(
+                                "module {name}: the instance {} has a constant output {pin} but module {} is a keep boundary",
+                                after.str(after.inst_name(inst)),
+                                after.module_name(callee)
+                            ),
+                        ));
+                    }
                     let driver = ports(after, callee, BitPortDir::Out).get(pin).copied();
                     if driver != Some(want) {
                         return Err(Diagnostic::new(
@@ -370,7 +385,7 @@ impl Propagated {
             }
         }
         for e in &self.equated {
-            Self::verify_equated(after, tops, &users, e)?;
+            Self::verify_equated(after, (tops, kept), &users, e)?;
         }
         Ok(())
     }
@@ -378,7 +393,7 @@ impl Propagated {
     /// One equated node: it is the node its fact is about, and the fact holds in `after`.
     fn verify_equated(
         after: &BitIr,
-        tops: &[BModuleId],
+        (tops, kept): (&[BModuleId], &[BModuleId]),
         users: &BTreeMap<BModuleId, Vec<BInstId>>,
         e: &Equated,
     ) -> Result<(), Diagnostic> {
@@ -398,7 +413,7 @@ impl Propagated {
                     ));
                 }
                 let insts = users.get(&e.module).map_or(&[][..], Vec::as_slice);
-                if insts.is_empty() || tops.contains(&e.module) {
+                if insts.is_empty() || tops.contains(&e.module) || kept.contains(&e.module) {
                     return Err(Diagnostic::new(
                         SYN0126,
                         format!(
@@ -442,6 +457,16 @@ impl Propagated {
                     ));
                 }
                 let callee = after.inst_callee(inst);
+                if kept.contains(&callee) {
+                    return Err(Diagnostic::new(
+                        SYN0127,
+                        format!(
+                            "module {name}: the instance {} has equated outputs {pin} and {with} but module {} is a keep boundary",
+                            after.str(after.inst_name(inst)),
+                            after.module_name(callee)
+                        ),
+                    ));
+                }
                 let outs = ports(after, callee, BitPortDir::Out);
                 let (a, b) = (outs.get(pin).copied(), outs.get(with).copied());
                 let want = b.map(|b| if flip { b.not() } else { b });
@@ -538,6 +563,8 @@ struct Index {
 struct Engine<'a> {
     ir: &'a BitIr,
     tops: BTreeSet<BModuleId>,
+    /// Keep boundaries: no fact crosses their ports in either direction.
+    kept: BTreeSet<BModuleId>,
     rep: BTreeMap<NodeId, Lit>,
     queue: VecDeque<(BModuleId, NodeId)>,
     index: BTreeMap<BModuleId, Index>,
@@ -556,10 +583,11 @@ struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
-    fn new(ir: &'a BitIr, tops: &[BModuleId]) -> Engine<'a> {
+    fn new(ir: &'a BitIr, tops: &[BModuleId], kept: &[BModuleId]) -> Engine<'a> {
         Engine {
             ir,
             tops: tops.iter().copied().collect(),
+            kept: kept.iter().copied().collect(),
             rep: BTreeMap::new(),
             queue: VecDeque::new(),
             index: BTreeMap::new(),
@@ -698,7 +726,7 @@ impl<'a> Engine<'a> {
 
     /// Replaces input bit `pin` of `c` when every instance ties it to the same constant.
     fn tied(&mut self, c: BModuleId, pin: usize) {
-        if self.tops.contains(&c) {
+        if self.tops.contains(&c) || self.kept.contains(&c) {
             return;
         }
         let total = self.users.get(&c).map_or(0, Vec::len);
@@ -717,6 +745,9 @@ impl<'a> Engine<'a> {
 
     /// Makes output `k` of every instance of `m` the constant `value`.
     fn expose(&mut self, m: BModuleId, k: usize, value: bool) {
+        if self.kept.contains(&m) {
+            return;
+        }
         let users = self.users.get(&m).cloned().unwrap_or_default();
         for (p, i) in users {
             let key = (i.raw(), u32::try_from(k).unwrap_or(u32::MAX));
@@ -795,7 +826,7 @@ impl<'a> Engine<'a> {
     /// one literal, are one signal: the later input node is replaced by the earlier one.
     fn equal_inputs(&mut self, c: BModuleId) {
         let users = self.users.get(&c).cloned().unwrap_or_default();
-        if users.is_empty() || self.tops.contains(&c) {
+        if users.is_empty() || self.tops.contains(&c) || self.kept.contains(&c) {
             return;
         }
         let nodes: Vec<Lit> = self.input_lits(c).to_vec();
@@ -845,6 +876,9 @@ impl<'a> Engine<'a> {
     /// one literal, are one signal in every instance: the later instance output node is
     /// replaced by the earlier one that the instance has.
     fn equal_outputs(&mut self, m: BModuleId) {
+        if self.kept.contains(&m) {
+            return;
+        }
         let users = self.users.get(&m).cloned().unwrap_or_default();
         if users.is_empty() {
             return;
@@ -1011,16 +1045,18 @@ pub fn tops_in(
 }
 
 /// Propagates constants across the module boundaries of `ir` (see the module documentation).
-/// `tops` are the modules that get no constants on their inputs.
+/// `tops` are the modules that get no constants on their inputs. `kept` are keep boundaries
+/// (`kept_in`): no constant or equality crosses their ports in either direction.
 ///
 /// # Errors
 /// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
 pub fn propagate_port_constants(
     ir: &mut BitIr,
     tops: &[BModuleId],
+    kept: &[BModuleId],
 ) -> Result<Propagated, Diagnostic> {
     let (done, pairs) = {
-        let mut e = Engine::new(ir, tops);
+        let mut e = Engine::new(ir, tops, kept);
         e.run();
         e.finish()
     };

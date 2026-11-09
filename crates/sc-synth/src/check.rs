@@ -113,10 +113,11 @@ pub fn check_golden_with(
         golden,
         design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
     );
+    let kept = crate::tops::kept_in(&lowered.bit, design);
     let before = lowered.bit.clone();
-    let tied = crate::specialise::propagate_port_constants(&mut lowered.bit, &tops)
+    let tied = crate::specialise::propagate_port_constants(&mut lowered.bit, &tops, &kept)
         .map_err(|d| vec![d])?;
-    tied.verify_premises(&lowered.bit, &tops)
+    tied.verify_premises(&lowered.bit, &tops, &kept)
         .map_err(|d| vec![d])?;
     crate::specialise::check_propagation(
         &tied.reference(&before).map_err(|d| vec![d])?,

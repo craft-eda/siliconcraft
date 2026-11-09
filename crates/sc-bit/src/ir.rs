@@ -2106,7 +2106,7 @@ impl BitIr {
     /// `BIT0101` as for [`BitIr::unread_nodes`], and for a root that is not a node of this
     /// value.
     pub fn unread_nodes_with_roots(&self, roots: &[NodeId]) -> Result<Vec<NodeId>, Diagnostic> {
-        self.unread_walk(roots, None)
+        self.unread_walk(roots, None, &[])
     }
 
     /// As [`BitIr::unread_nodes_with_roots`], but across the instance tree. One backward walk
@@ -2128,7 +2128,24 @@ impl BitIr {
         roots: &[NodeId],
         tops: &[BModuleId],
     ) -> Result<Vec<NodeId>, Diagnostic> {
-        self.unread_walk(roots, Some(tops))
+        self.unread_walk(roots, Some(tops), &[])
+    }
+
+    /// As [`BitIr::unread_nodes_across`], with the modules `kept` as boundaries the walk does
+    /// not cross: the output port bits of a kept module are roots (as for a top), and so are
+    /// the pins of every instance of a kept module, which the callee does not have to read. So
+    /// no unread fact passes a kept boundary in either direction.
+    ///
+    /// # Errors
+    /// `BIT0101` as for [`BitIr::unread_nodes`].
+    pub fn unread_nodes_across_kept(
+        &self,
+        roots: &[NodeId],
+        tops: &[BModuleId],
+        kept: &[BModuleId],
+    ) -> Result<Vec<NodeId>, Diagnostic> {
+        let all: Vec<BModuleId> = tops.iter().chain(kept).copied().collect();
+        self.unread_walk(roots, Some(&all), kept)
     }
 
     #[allow(
@@ -2139,6 +2156,7 @@ impl BitIr {
         &self,
         roots: &[NodeId],
         across: Option<&[BModuleId]>,
+        kept: &[BModuleId],
     ) -> Result<Vec<NodeId>, Diagnostic> {
         /// Marks the node of `v`; false when the literal names no node.
         fn mark(v: u32, live: &mut [bool], stack: &mut Vec<u32>) -> bool {
@@ -2172,6 +2190,18 @@ impl BitIr {
             };
             if root {
                 valid &= mark(self.read(s), &mut live, &mut stack);
+            }
+        }
+        if h.is_some() && !kept.is_empty() {
+            for i in 0..self.insts.alive.len() {
+                if *self.insts.alive.get(i)
+                    && kept.iter().any(|m| m.raw() == *self.insts.callee.get(i))
+                {
+                    let [start, count] = *self.insts.pins.get(i);
+                    for j in 0..count {
+                        valid &= mark(*self.insts.pin_lit.get(start + j), &mut live, &mut stack);
+                    }
+                }
             }
         }
         if let Some(h) = &h {

@@ -16,11 +16,18 @@ pub static TOPS: ExtensionDef = ExtensionDef {
     about: "The top modules of the elaboration, as Word IR module IDs. A top that is also \
             instantiated keeps its own logic: constants of its instances are not propagated \
             into it.",
-    sections: &[SectionDoc {
-        name: "tops.module",
-        kind: ElemKind::U32,
-        doc: "The Word IR module of each top; strictly ascending.",
-    }],
+    sections: &[
+        SectionDoc {
+            name: "tops.kept",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each module that `synth.keep_boundary` marked for synthesis only (`db = false`); strictly ascending.",
+        },
+        SectionDoc {
+            name: "tops.module",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each top; strictly ascending.",
+        },
+    ],
     load,
 };
 
@@ -28,6 +35,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
 #[derive(Clone, Debug, Default)]
 pub struct Tops {
     module: Column<u32>,
+    kept: Column<u32>,
 }
 
 impl Tops {
@@ -44,6 +52,27 @@ impl Tops {
         s
     }
 
+    /// `self` with the modules `kept` (Word IR module IDs, any order) marked as keep boundaries
+    /// for synthesis only.
+    #[must_use]
+    pub fn with_kept(&self, kept: &[u32]) -> Tops {
+        let mut sorted = kept.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut s = self.clone();
+        s.kept = Column::default();
+        for m in sorted {
+            s.kept.push(m);
+        }
+        s
+    }
+
+    /// The Word IR modules marked for synthesis only, ascending.
+    #[must_use]
+    pub fn kept(&self) -> Vec<u32> {
+        self.kept.iter().copied().collect()
+    }
+
     /// The Word IR module IDs, ascending.
     #[must_use]
     pub fn modules(&self) -> Vec<u32> {
@@ -54,9 +83,13 @@ impl Tops {
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let s = Tops {
         module: r.column("tops.module", Some::<u32>)?,
+        kept: r.column("tops.kept", Some::<u32>)?,
     };
     if (1..s.module.len()).any(|k| s.module.get(k - 1) >= s.module.get(k)) {
         return Err(r.malformed("tops.module", "the modules do not ascend strictly"));
+    }
+    if (1..s.kept.len()).any(|k| s.kept.get(k - 1) >= s.kept.get(k)) {
+        return Err(r.malformed("tops.kept", "the modules do not ascend strictly"));
     }
     Ok(Arc::new(s))
 }
@@ -67,16 +100,18 @@ impl Extension for Tops {
     }
 
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
-        Ok(vec![RawSection::pod(
-            "tops.module",
-            ElemKind::U32,
-            &self.module,
-        )])
+        Ok(vec![
+            RawSection::pod("tops.kept", ElemKind::U32, &self.kept),
+            RawSection::pod("tops.module", ElemKind::U32, &self.module),
+        ])
     }
 
     fn content_eq(&self, other: &dyn Extension) -> bool {
         other.downcast_ref::<Tops>().is_some_and(|o| {
-            self.module.len() == o.module.len() && self.module.iter().eq(o.module.iter())
+            self.module.len() == o.module.len()
+                && self.module.iter().eq(o.module.iter())
+                && self.kept.len() == o.kept.len()
+                && self.kept.iter().eq(o.kept.iter())
         })
     }
 
@@ -91,4 +126,32 @@ impl Extension for Tops {
     fn dp_region_tag_end(&self) -> u32 {
         0
     }
+}
+
+/// The modules of `bit` that are keep boundaries: a module whose definition carries a
+/// `design.keep` marker (any kind), and a module that `synth.keep_boundary` marked for
+/// synthesis only (`Tops::kept`, Word IR module IDs named through the Word IR of the design).
+/// Nothing is marked unless the user asked for it. Sorted by module ID.
+#[must_use]
+pub fn kept_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BModuleId> {
+    let hier = design.ext::<sc_db::HierRecord>(&sc_db::HIER);
+    let word = design.ext::<sc_word::WordIr>(&sc_word::WORD);
+    let marked: std::collections::BTreeSet<&str> = match (design.ext::<Tops>(&TOPS), word) {
+        (Some(t), Some(w)) => {
+            let kept = t.kept();
+            w.modules()
+                .into_iter()
+                .filter(|m| kept.contains(&m.raw()))
+                .map(|m| w.module_name(m))
+                .collect()
+        }
+        _ => std::collections::BTreeSet::new(),
+    };
+    bit.modules()
+        .into_iter()
+        .filter(|&m| {
+            let n = bit.module_name(m);
+            marked.contains(n) || hier.is_some_and(|h| h.keep_of(n).is_some())
+        })
+        .collect()
 }

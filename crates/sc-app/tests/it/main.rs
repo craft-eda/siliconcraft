@@ -38,6 +38,7 @@ mod route_read_guides;
 mod rtl_library_cell;
 mod runner;
 mod synth_check;
+mod synth_keep_boundary;
 mod synth_logic_opt;
 mod synth_lower;
 mod synth_map;

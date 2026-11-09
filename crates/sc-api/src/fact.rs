@@ -115,7 +115,7 @@ pub struct SynthContract {
 }
 
 /// The synthesis contracts, one row per command, in flow order.
-pub const SYNTH_CONTRACTS: [SynthContract; 11] = [
+pub const SYNTH_CONTRACTS: [SynthContract; 12] = [
     SynthContract {
         command: "rtl.read",
         requires: &[],
@@ -127,6 +127,12 @@ pub const SYNTH_CONTRACTS: [SynthContract; 11] = [
         requires: &[Fact::Rtl],
         provides: &[Fact::Word],
         invalidates: &[],
+    },
+    SynthContract {
+        command: "synth.keep_boundary",
+        requires: &[Fact::Word],
+        provides: &[],
+        invalidates: &[Fact::Bit, Fact::Netlist],
     },
     SynthContract {
         command: "synth.word_opt",
@@ -379,9 +385,10 @@ mod tests {
             &'static [Fact],
             &'static [Fact],
         );
-        let rows: [Row; 11] = [
+        let rows: [Row; 12] = [
             ("rtl.read", &[], &[Rtl], &[]),
             ("synth.elaborate", &[Rtl], &[Word], &[]),
+            ("synth.keep_boundary", &[Word], &[], &[Bit, Netlist]),
             ("synth.word_opt", &[Word], &[], &[Datapath, Bit, Netlist]),
             (
                 "synth.datapath",
