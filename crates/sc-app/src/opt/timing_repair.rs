@@ -773,7 +773,8 @@ fn place_bounded(
         // The cells taken back count with 0: they stand on their start.
         let mut dists: Vec<i64> = pl.cells.iter().map(dist).collect();
         dists.extend(std::iter::repeat_n(0, reverted_from.len()));
-        let now = stats(&dists, pl.hpwl_dbu);
+        let mut now = stats(&dists, pl.hpwl_dbu);
+        now.neighbours_moved = pl.neighbours.len() as u64;
         if pass == 0 {
             largest_before = now.max_move_dbu;
             first = Some(now.clone());

@@ -558,11 +558,11 @@ fn legal_start(dir: &Path, threads: i64) -> (std::sync::Arc<sc_app::Registry>, C
 }
 
 /// On a legal placement, `legalize_changed` puts the buffers the repair inserted and the cells
-/// it resized on free sites and moves no other cell; the placement is legal after it, and the
-/// note `OPT0044` gives the moves. Without it the new buffers stay where the trees put them, and
+/// it resized on free sites; the cells around them that moved to make room are written too and
+/// counted; the placement is legal after it, and the note `OPT0044` gives the moves. Without it the new buffers stay where the trees put them, and
 /// the placement is not legal.
 #[test]
-fn legalize_changed_places_only_the_cells_the_repair_changed() {
+fn legalize_changed_places_the_changed_cells_and_writes_their_neighbours() {
     let go = |changed: bool| {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = legal_start(dir.path(), 1);
@@ -584,10 +584,9 @@ fn legalize_changed_places_only_the_cells_the_repair_changed() {
     assert_ne!(out["buffers"], 0, "{out}");
     assert_eq!(violations, json!([]), "{out}");
     let mut resized = 0_u64;
-    for (i, (b, a)) in before.iter().zip(&after).enumerate() {
-        if b.0 && a.0 && b.3 == a.3 {
-            assert_eq!((a.1, a.2), (b.1, b.2), "instance {i} moved");
-        }
+    let mut neighbours = 0_u64;
+    for (b, a) in before.iter().zip(&after) {
+        neighbours += u64::from(b.0 && a.0 && b.3 == a.3 && (a.1, a.2) != (b.1, b.2));
         resized += u64::from(b.0 && a.0 && b.3 != a.3);
     }
     // Both kinds of change are there: new buffers and a resized cell.
@@ -596,6 +595,7 @@ fn legalize_changed_places_only_the_cells_the_repair_changed() {
     assert_ne!(new, 0, "{out}");
     assert_eq!(out["legalized"]["cells"], new + resized, "{out}");
     assert_ne!(out["legalized"]["moved"], 0, "{out}");
+    assert_eq!(out["legalized"]["neighbours_moved"], neighbours, "{out}");
     assert!(
         out["legalized"]["hpwl_dbu"].as_f64().unwrap() > 0.0,
         "{out}"

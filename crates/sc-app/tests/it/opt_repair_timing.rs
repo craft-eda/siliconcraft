@@ -611,6 +611,28 @@ fn bounded(
     (out, diags, text(&c.db.snapshot().design))
 }
 
+/// In packed rows the placement of the resized cells moves their neighbours to make room, writes
+/// those moves too and ends legal.
+#[test]
+fn a_resize_in_a_packed_row_moves_the_neighbours_and_ends_legal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.7);
+    let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
+    let before = positions(&c);
+    let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
+    let n = out["legalized"]["neighbours_moved"].as_u64().unwrap();
+    assert!(n >= 1, "{out}");
+    // The changed cells stay within the window.
+    assert!(out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 10_000, "{out}");
+    // Every neighbour that moved is written: the database differs from the start in at least
+    // the changed cells and the neighbours.
+    let after = positions(&c);
+    let moved = before.iter().filter(|(k, v)| after.get(*k) != Some(*v)).count() as u64;
+    assert!(moved >= n, "{moved} {n} {out}");
+    let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
+}
+
 /// The masters of all leaf instances by name.
 fn masters(c: &Ctx) -> std::collections::BTreeMap<String, String> {
     let snap = c.db.snapshot();
@@ -658,19 +680,19 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
         KnobValue::Float(2.0),
     );
     let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
-    assert_eq!(out["reverted"], 5, "{out}");
+    assert_eq!(out["reverted"], 2, "{out}");
     assert_eq!(out["undone"], false, "{out}");
-    // Moves: five cells far away before, none beyond the bound after.
-    assert_eq!(out["placed_first"]["moved"], 5, "{out}");
-    assert_eq!(out["placed_first"]["max_move_dbu"], 8240, "{out}");
+    // Moves: four cells moved before, two of them beyond the bound, none beyond it after.
+    assert_eq!(out["placed_first"]["moved"], 4, "{out}");
+    assert_eq!(out["placed_first"]["max_move_dbu"], 5480, "{out}");
     assert!(
         out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 2000,
         "{out}"
     );
-    // The seven cells that stay resized differ from the start, the five others are as before.
+    // The ten cells that stay resized differ from the start, the two others are as before.
     let after = masters(&c);
     let changed = before.iter().filter(|(k, v)| after[*k] != **v).count();
-    assert_eq!(changed, 12 - 5, "{out}");
+    assert_eq!(changed, 12 - 2, "{out}");
     // The counts and the area are those of the resizes that stay.
     let delta = total_area(&c) - area_before;
     assert!(
@@ -679,8 +701,8 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
     );
     let note: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0053")).collect();
     assert_eq!(note.len(), 1, "{diags:?}");
-    assert!(note[0].contains("5 of 12 resized cells"), "{note:?}");
-    assert!(note[0].contains("from 8.2 um to 0.9 um"), "{note:?}");
+    assert!(note[0].contains("2 of 12 resized cells"), "{note:?}");
+    assert!(note[0].contains("from 5.5 um to 1.4 um"), "{note:?}");
     assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
     // What stays is better than what the command found.
     assert!(
@@ -709,8 +731,8 @@ fn nothing_is_taken_back_when_every_cell_fits_or_the_bound_is_off() {
 #[test]
 fn a_tiny_bound_takes_back_every_moved_cell() {
     let (out, diags, _) = bounded(0.5, 0.001, 1);
-    // The five far cells and the one that moved 0.9 um in the second placement.
-    assert_eq!(out["reverted"], 6, "{out}");
+    // The four cells that moved in the first placement and one that moved in the second.
+    assert_eq!(out["reverted"], 5, "{out}");
     assert_eq!(out["legalized"]["max_move_dbu"], 0, "{out}");
     assert!(diags.iter().any(|d| d.starts_with("OPT0053")), "{diags:?}");
 }
@@ -726,4 +748,20 @@ fn the_reverts_are_the_same_at_1_and_8_threads() {
     };
     assert_eq!(opt(da), opt(db));
     assert_eq!(ta, tb);
+}
+
+/// The place of every placed leaf instance by name.
+fn positions(c: &Ctx) -> std::collections::BTreeMap<String, (i32, i32)> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i))
+        .filter_map(|i| {
+            Some((
+                d.name(*d.insts.name.get(i.raw())).to_owned(),
+                (*d.insts.x.get(i.raw()), *d.insts.y.get(i.raw())),
+            ))
+        })
+        .collect()
 }
