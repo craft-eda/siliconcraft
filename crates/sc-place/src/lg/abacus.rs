@@ -14,8 +14,9 @@
 //! row (Algorithm 2 lines 34 and 35).
 //!
 //! What this module does beyond the listing:
-//! - Every cell has weight 1 (`e(i)`: "for example one, the area, or the number of pins", p. 49,
-//!   Table 1), so `e_c` is the number of cells.
+//! - A cell has a weight `e(i)` ("for example one, the area, or the number of pins", p. 49,
+//!   Table 1). The scope `All` and the others use 1, so `e_c` is the number of cells; the window
+//!   scope gives the cells it must keep in place a larger weight.
 //! - The listing creates a new cluster at `x'(i)` and does not limit it to the row (lines 3 to
 //!   8); here a new cluster is placed and collapsed by the same rule as a merged one, so a cell
 //!   whose `x'` is beyond a row end lands inside the row.
@@ -34,8 +35,10 @@
 pub struct Cluster {
     /// The left edge, on a site.
     pub x: i64,
-    /// The total weight `e_c`: the number of cells.
+    /// The total weight `e_c`.
     pub e: i64,
+    /// The number of cells.
+    pub n: i64,
     /// The total width `w_c`.
     pub w: i64,
     /// `q_c`, p. 49 Table 2 and p. 50 Algorithm 2 lines 25 and 30.
@@ -43,21 +46,23 @@ pub struct Cluster {
 }
 
 impl Cluster {
-    /// A cluster of one cell of width `w` with global position `xp` (`AddCell` on an empty
-    /// cluster, Algorithm 2 line 5 and lines 23 to 26).
-    pub fn new(xp: i64, w: i64) -> Cluster {
+    /// A cluster of one cell of width `w`, weight `e` and global position `xp` (`AddCell` on an
+    /// empty cluster, Algorithm 2 line 5 and lines 23 to 26).
+    pub fn new(xp: i64, w: i64, e: i64) -> Cluster {
         Cluster {
             x: 0,
-            e: 1,
+            e,
+            n: 1,
             w,
-            q: i128::from(xp),
+            q: i128::from(e) * i128::from(xp),
         }
     }
 
     /// `AddCell` (Algorithm 2 lines 22 to 26): `q += e (x' - w_c)`, `e_c += e`, `w_c += w`.
-    pub fn add_cell(&mut self, xp: i64, w: i64) {
-        self.q += i128::from(xp - self.w);
-        self.e += 1;
+    pub fn add_cell(&mut self, xp: i64, w: i64, e: i64) {
+        self.q += i128::from(e) * i128::from(xp - self.w);
+        self.e += e;
+        self.n += 1;
         self.w += w;
     }
 
@@ -65,6 +70,7 @@ impl Cluster {
     pub fn absorb(&mut self, c: &Cluster) {
         self.q += c.q - i128::from(c.e) * i128::from(self.w);
         self.e += c.e;
+        self.n += c.n;
         self.w += c.w;
     }
 
@@ -109,10 +115,10 @@ impl Row {
         }
     }
 
-    /// Adds a cell of width `w` and global position `xp` after the last cell: returns the
+    /// Adds a cell of width `w`, weight `e` and global position `xp` after the last cell: returns the
     /// cluster that holds it and the number of clusters of the stack that stay below it, or
     /// `None` when the row has no room.
-    fn plan(&self, xp: i64, w: i64) -> Option<(Cluster, usize)> {
+    fn plan(&self, xp: i64, w: i64, e: i64) -> Option<(Cluster, usize)> {
         if self.used + w > self.x_hi - self.x_lo {
             return None;
         }
@@ -121,10 +127,10 @@ impl Row {
             Some(l) if l.x + l.w > xp => {
                 top -= 1;
                 let mut c = *l;
-                c.add_cell(xp, w);
+                c.add_cell(xp, w, e);
                 c
             }
-            _ => Cluster::new(xp, w),
+            _ => Cluster::new(xp, w, e),
         };
         cur.place(self.x_lo, self.x_hi, self.pitch);
         // Collapse (Algorithm 2 lines 32 to 41).
@@ -142,15 +148,15 @@ impl Row {
         Some((cur, top))
     }
 
-    /// The x of a new last cell of width `w` and global position `xp`, if there is room. The
-    /// row does not change (Algorithm 1 lines 5 to 9, the trial).
-    pub fn trial(&self, xp: i64, w: i64) -> Option<i64> {
-        self.plan(xp, w).map(|(c, _)| c.x + c.w - w)
+    /// The x of a new last cell of width `w`, weight `e` and global position `xp`, if there is
+    /// room. The row does not change (Algorithm 1 lines 5 to 9, the trial).
+    pub fn trial(&self, xp: i64, w: i64, e: i64) -> Option<i64> {
+        self.plan(xp, w, e).map(|(c, _)| c.x + c.w - w)
     }
 
     /// Adds the cell for good (Algorithm 1 lines 11 and 12). The row must have room.
-    pub fn commit(&mut self, obj: u32, xp: i64, w: i64) {
-        if let Some((c, top)) = self.plan(xp, w) {
+    pub fn commit(&mut self, obj: u32, xp: i64, w: i64, e: i64) {
+        if let Some((c, top)) = self.plan(xp, w, e) {
             self.clusters.truncate(top);
             self.clusters.push(c);
             self.cells.push((obj, w));
@@ -164,7 +170,7 @@ impl Row {
         let mut i = 0;
         for c in &self.clusters {
             let mut x = c.x;
-            for _ in 0..c.e {
+            for _ in 0..c.n {
                 let (obj, w) = self.cells[i];
                 out.push((obj, x));
                 x += w;

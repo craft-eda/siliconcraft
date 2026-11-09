@@ -30,6 +30,9 @@
 
 mod abacus;
 mod segments;
+mod window;
+
+pub use window::Window;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
@@ -63,6 +66,16 @@ pub enum Scope<'a> {
     /// is and is an obstacle, also when a flagged cell lands on it, so no other cell moves. The
     /// result must be legal: the others must be clear of each other.
     Only(&'a [bool]),
+    /// The cells whose flag is set (one flag per object) and the cells around them, by Abacus
+    /// in a window (see [`Window`]); every other cell stays and is an obstacle. As with
+    /// [`Scope::Only`], the cells without a flag must be legal. The cells of the window may
+    /// move; the flagged cells have the larger weight and are held near their places.
+    Window {
+        /// One flag per object: the cells that changed.
+        changed: &'a [bool],
+        /// The size of the window and the limit on a changed cell's move.
+        window: Window,
+    },
 }
 
 /// What a legalisation moved.
@@ -74,6 +87,12 @@ pub struct LgStats {
     pub max_disp: f64,
     /// The number of cells that were placed.
     pub cells: u64,
+    /// The window scope: the changed cells whose window grew (the first window left a cell over
+    /// the limit, or a cell without room).
+    pub grown: u64,
+    /// The window scope: the changed cells placed on the nearest free site after the grown window
+    /// still left them over the limit.
+    pub fallbacks: u64,
 }
 
 fn blk(x: i64, y: i64, w: i64, h: i64) -> Blk {
@@ -192,6 +211,8 @@ struct Search<'a> {
     xp: i64,
     yp: i64,
     row_h: i64,
+    /// The weight `e(i)` of the cell (p. 49, Table 1).
+    weight: i64,
     /// The cost, the segment and the width the cell takes there.
     best: Option<(u128, usize, i64)>,
 }
@@ -213,7 +234,7 @@ impl Search<'_> {
     }
 
     fn try_seg(&mut self, j: usize, w: i64, dy: i64) {
-        if let Some(x) = self.rows[j].trial(self.xp, w) {
+        if let Some(x) = self.rows[j].trial(self.xp, w, self.weight) {
             let c = cost(x - self.xp, dy);
             if self.best.is_none_or(|(b, _, _)| c < b) {
                 self.best = Some((c, j, w));
@@ -283,6 +304,96 @@ impl Search<'_> {
     }
 }
 
+/// A cell placed by [`abacus_place`].
+#[derive(Copy, Clone, Debug)]
+struct Placed {
+    obj: usize,
+    /// The left edge.
+    x: i64,
+    /// The lower edge of its row.
+    y: i32,
+    orient: Orient,
+    /// The width it takes in whole sites.
+    w: i64,
+}
+
+/// Why [`abacus_place`] stopped.
+enum PlaceErr {
+    /// This cell fits no segment of the layout.
+    NoFit(usize),
+    /// The job was cancelled or its budget is spent.
+    Job(Diagnostic),
+}
+
+/// Algorithm 1 over `layout` for the cells `todo` (sorted by the caller in the order the cells are
+/// taken), each with the weight `weight(i)`. Returns the placed cells in object order. With a
+/// `job`, work units are charged every [`LG_CHARGE_BATCH`] cells.
+fn abacus_place(
+    m: &PlaceModel,
+    layout: &Layout,
+    todo: &[usize],
+    start: &[Point],
+    weight: &dyn Fn(usize) -> i64,
+    row_h: i64,
+    job: Option<&Job>,
+) -> Result<Vec<Placed>, PlaceErr> {
+    let mut rows: Vec<Row> = layout
+        .segs
+        .iter()
+        .map(|s| Row::new(i64::from(s.x_lo), i64::from(s.x_hi), i64::from(s.site_w)))
+        .collect();
+    let mut pending = 0_u64;
+    for &i in todo {
+        let (xp, yp) = (i64::from(start[i].x), i64::from(start[i].y));
+        let e = weight(i);
+        let found = Search {
+            m,
+            layout,
+            rows: &rows,
+            obj: i,
+            xp,
+            yp,
+            row_h,
+            weight: e,
+            best: None,
+        }
+        .run();
+        let Some((j, occupied)) = found else {
+            return Err(PlaceErr::NoFit(i));
+        };
+        rows[j].commit(u32::try_from(i).unwrap_or(u32::MAX), xp, occupied, e);
+        pending += 1;
+        if pending == LG_CHARGE_BATCH
+            && let Some(job) = job
+        {
+            job.charge(pending).map_err(PlaceErr::Job)?;
+            pending = 0;
+        }
+    }
+    if pending > 0
+        && let Some(job) = job
+    {
+        job.charge(pending).map_err(PlaceErr::Job)?;
+    }
+    let mut placed: Vec<Placed> = Vec::with_capacity(todo.len());
+    for (j, row) in rows.iter().enumerate() {
+        let s = layout.segs[j];
+        let widths: Vec<i64> = row.cells.iter().map(|c| c.1).collect();
+        for (k, (obj, x)) in row.positions().into_iter().enumerate() {
+            placed.push(Placed {
+                obj: obj as usize,
+                x,
+                y: s.y,
+                orient: s.orient,
+                w: widths[k],
+            });
+        }
+    }
+    // Object order, so a float sum over the result is the same on every run.
+    placed.sort_unstable_by_key(|p| p.obj);
+    Ok(placed)
+}
+
 /// Legalises the cells of `m` from the global positions `start` (one lower-left corner per
 /// object) and returns the positions and orientations of all objects and the movement.
 ///
@@ -334,6 +445,10 @@ pub fn legalize(
     // Tall objects that stay cut the segments.
     let tall = multi_row_obstacles(m, start, &base, row_h)?;
     let layout = base.cut(row_h, &tall)?;
+    if let Scope::Window { changed, window } = scope {
+        assert!(changed.len() == objs.len(), "one flag per object");
+        return window::run(m, start, &layout, changed, window, pos, orient, job);
+    }
 
     let singles: Vec<usize> = (0..objs.len())
         .filter(|&i| objs.movable[i] && !is_tall(m, i))
@@ -355,6 +470,7 @@ pub fn legalize(
             }
             Some(std::borrow::Cow::Owned(flagged))
         }
+        Scope::Window { .. } => unreachable!("the window scope returns above"),
         Scope::Only(cells) => {
             assert!(cells.len() == objs.len(), "one flag per object");
             Some(std::borrow::Cow::Borrowed(cells))
@@ -389,28 +505,11 @@ pub fn legalize(
     // Algorithm 1 line 1: by x, then by object.
     todo.sort_unstable_by_key(|&i| (start[i].x, i));
 
-    let mut rows: Vec<Row> = layout
-        .segs
-        .iter()
-        .map(|s| Row::new(i64::from(s.x_lo), i64::from(s.x_hi), i64::from(s.site_w)))
-        .collect();
-    let mut pending = 0_u64;
-    // The width each placed cell takes in its segment, for the check of a placed cell.
-    let mut taken: Vec<(usize, i64)> = Vec::with_capacity(todo.len());
-    for &i in &todo {
-        let (xp, yp) = (i64::from(start[i].x), i64::from(start[i].y));
-        let found = Search {
-            m,
-            layout: &layout,
-            rows: &rows,
-            obj: i,
-            xp,
-            yp,
-            row_h,
-            best: None,
-        }
-        .run();
-        let Some((j, occupied)) = found else {
+    let one = |_: usize| 1_i64;
+    let placed = match abacus_place(m, &layout, &todo, start, &one, row_h, Some(job)) {
+        Ok(p) => p,
+        Err(PlaceErr::Job(d)) => return Err(d),
+        Err(PlaceErr::NoFit(i)) => {
             let (w, _) = objs.size(i, Orient::N);
             return Err(Diagnostic::new(
                 NO_SEGMENT,
@@ -419,39 +518,19 @@ pub fn legalize(
                     objs.name[i]
                 ),
             ));
-        };
-        rows[j].commit(u32::try_from(i).unwrap_or(u32::MAX), xp, occupied);
-        taken.push((i, occupied));
-        pending += 1;
-        if pending == LG_CHARGE_BATCH {
-            job.charge(pending)?;
-            pending = 0;
         }
-    }
-    if pending > 0 {
-        job.charge(pending)?;
-    }
+    };
+    let taken: Vec<(usize, i64)> = placed.iter().map(|p| (p.obj, p.w)).collect();
 
     // Algorithm 2 lines 14 to 21: cell positions from cluster positions.
     let mut stats = LgStats::default();
     let mut total = 0.0_f64;
-    let mut placed: Vec<(usize, i64, usize)> = Vec::with_capacity(todo.len());
-    for (j, row) in rows.iter().enumerate() {
-        for (obj, x) in row.positions() {
-            placed.push((obj as usize, x, j));
-        }
-    }
-    // Object order, so the float sum is the same on every run.
-    placed.sort_unstable_by_key(|p| p.0);
-    for (i, x, j) in placed {
-        let s = layout.segs[j];
-        // A cluster is limited to [x_lo, x_hi - w] of its segment (Algorithm 2 lines 34 and
-        // 35), and both ends are `i32` coordinates, so `x` fits.
-        let x32 = i32::try_from(x).unwrap_or(s.x_lo);
+    for p in &placed {
+        let (i, x, y) = (p.obj, p.x, p.y);
+        let x32 = i32::try_from(x).unwrap_or(0);
         debug_assert_eq!(i64::from(x32), x, "a cluster lies inside its segment");
-        let y = s.y;
         pos[i] = Point { x: x32, y };
-        orient[i] = s.orient;
+        orient[i] = p.orient;
         #[allow(
             clippy::cast_precision_loss,
             reason = "a distance for reporting; 32-bit coordinates"
@@ -476,6 +555,7 @@ pub fn legalize(
     match scope {
         Scope::Only(_) => verify_placed(&layout, &taken, &pos)?,
         Scope::All | Scope::Illegal | Scope::IllegalHolding(_) => verify(m, &pos, &orient)?,
+        Scope::Window { .. } => unreachable!("the window scope returns above"),
     }
     Ok((pos, orient, stats))
 }

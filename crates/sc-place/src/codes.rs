@@ -66,6 +66,13 @@ pub const ROWS_OVERLAP: Code = Code::error("PLC0603");
 /// The legalised placement is not legal.
 pub const ILLEGAL_RESULT: Code = Code::error("PLC0604");
 
+/// The window scope grew windows or fell back to the nearest free site.
+pub const WINDOW_GREW: Code = Code::note("PLC0605");
+/// The window scope took a default for a parameter that was not set.
+pub const WINDOW_DEFAULTS: Code = Code::note("PLC0606");
+/// The parameters of the window scope are wrong.
+pub const WINDOW_PARAMS: Code = Code::error("PLC0607");
+
 /// The bin count of the spectral transforms is not a power of two in range.
 pub const BAD_BINS: Code = Code::error("PLC0301");
 
@@ -315,6 +322,21 @@ pub const CODES: &[CodeInfo] = &[
         code: ILLEGAL_RESULT,
         summary: "legalised placement is not legal",
         explanation: "The legality check of the result of legalisation reports violations, which the algorithm should never leave. Nothing is committed. The message gives the count of each kind and the first one. Report it with the input design. Severity: error.",
+    },
+    CodeInfo {
+        code: WINDOW_GREW,
+        summary: "window legalisation grew windows or used the nearest free site",
+        explanation: "The window scope of legalisation places the changed cells and their neighbours by Abacus. A changed cell whose move was over the limit, or whose window had no room, got a window of twice the width once; a cell still over the limit went to the nearest free site, with the other cells where the windows left them. The message gives the number of cells of each kind. A large count means the window is too small for the density, or the limit too tight. Severity: note.",
+    },
+    CodeInfo {
+        code: WINDOW_DEFAULTS,
+        summary: "window legalisation took a default",
+        explanation: "A size of the window of the window scope was not set, so the published default applies: half width 10 um, 1 row above and below, weight 4 for a changed cell, and a limit on the move equal to the half width. The message lists the values taken. Set them to silence the note. Severity: note.",
+    },
+    CodeInfo {
+        code: WINDOW_PARAMS,
+        summary: "window legalisation parameters are wrong",
+        explanation: "Scope `changed` of `place.legalize` needs the instance names of the changed cells in `cells`, each a movable cell of the design, and its sizes must be a positive length (`window_um`, `limit_um`) and a weight of 1 or more. The message names the parameter. Severity: error.",
     },
     CodeInfo {
         code: BAD_BINS,

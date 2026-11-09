@@ -110,7 +110,7 @@ impl Layout {
 /// The free runs of `seg` outside the blocks `list` (`[x0, x1)` pairs). A free run starts and
 /// ends on a site; a run without a whole site is dropped.
 #[allow(clippy::many_single_char_names, reason = "coordinates")]
-fn cut_one(seg: &Segment, list: &[(i64, i64)]) -> Vec<Segment> {
+pub(super) fn cut_one(seg: &Segment, list: &[(i64, i64)]) -> Vec<Segment> {
     if list.is_empty() {
         return vec![*seg];
     }

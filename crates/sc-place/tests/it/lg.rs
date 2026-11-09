@@ -747,3 +747,216 @@ fn violating_objects_marks_every_movable_cell_at_the_pair_cap() {
         assert!(flags(cap).iter().all(|&f| f), "cap {cap}");
     }
 }
+
+fn win(width: i32, rows: u32, weight: u32, limit: i32) -> sc_place::Window {
+    sc_place::Window {
+        width,
+        rows,
+        weight,
+        limit,
+    }
+}
+
+fn flags(m: &PlaceModel, names: &[&str]) -> Vec<bool> {
+    let mut f = vec![false; m.objs.len()];
+    for n in names {
+        f[obj(m, n)] = true;
+    }
+    f
+}
+
+#[test]
+fn window_scope_neighbours_give_way_so_a_grown_cell_stays_near_its_spot() {
+    // Legal cells a, b, c of width 4 at 4, 8, 12 in a row of 24 sites; the changed cell d (width
+    // 4) lands on b at 8. `Only` sends d to the nearest free run, at least 6 away. The window
+    // shifts the neighbours and d stays within 2 of 8.
+    let p = parts(
+        &[("a", 4, 4, 0), ("b", 4, 8, 0), ("c", 4, 12, 0), ("d", 4, 8, 0)],
+        &[],
+        &[(0, 24)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    // `d` and `b` are at 8; `b` is legal because `d` is the one flagged.
+    let (pos, ..) = run(&m, Scope::Only(&only));
+    let d_only = (at(&m, &pos, "d").0 - 8).abs();
+    assert!(d_only >= 6, "{d_only}");
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            window: win(12, 0, 4, 12),
+        },
+    );
+    assert!(
+        (at(&m, &pos, "d").0 - 8).abs() <= 2,
+        "{:?}",
+        at(&m, &pos, "d")
+    );
+    assert_eq!((stats.grown, stats.fallbacks), (0, 0));
+    assert!(stats.cells >= 3);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn window_scope_moves_nothing_outside_the_windows() {
+    // The changed cell d is at 10. A cell far in x (x = 60), and a cell in the next row when the
+    // window has no rows, stay where they are.
+    let p = parts(
+        &[
+            ("a", 4, 6, 0),
+            ("b", 4, 14, 0),
+            ("far", 4, 60, 0),
+            ("up", 4, 10, 4),
+            ("d", 4, 10, 0),
+        ],
+        &[],
+        &[(0, 80), (4, 80)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let (pos, orient, _) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            window: win(8, 0, 4, 40),
+        },
+    );
+    assert_eq!(at(&m, &pos, "far"), (60, 0));
+    assert_eq!(at(&m, &pos, "up"), (10, 4));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn window_scope_grows_once_then_falls_back_to_the_nearest_free_site() {
+    // Row 0 is full (0 to 16) and the changed cell d overlaps it. With no rows of reach the
+    // window has no room for d: it grows, still has none, and goes to row 4, which is free.
+    let p = parts(
+        &[
+            ("a", 4, 0, 0),
+            ("b", 4, 4, 0),
+            ("c", 4, 8, 0),
+            ("e", 4, 12, 0),
+            ("d", 4, 6, 0),
+        ],
+        &[],
+        &[(0, 16), (4, 16)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            window: win(8, 0, 4, 8),
+        },
+    );
+    assert_eq!((stats.grown, stats.fallbacks), (1, 1));
+    assert_eq!(at(&m, &pos, "d").1, 4);
+    for n in ["a", "b", "c", "e"] {
+        assert_eq!(at(&m, &pos, n).1, 0, "{n}");
+    }
+    assert_legal(&m, &pos, &orient);
+    // With a row of reach the window holds it: no growth, no fallback.
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            window: win(8, 1, 4, 8),
+        },
+    );
+    assert_eq!((stats.grown, stats.fallbacks), (0, 0));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn window_scope_result_is_legal_and_the_same_at_1_8_and_16_threads() {
+    let p = common::synthetic(3000, 5);
+    let (m, _) = model(&design(&p));
+    let (legal, ..) = run(&m, Scope::All);
+    // Every seventh cell is changed: moved by 5 sites, onto its neighbours.
+    let mut start = legal.clone();
+    let mut changed = vec![false; m.objs.len()];
+    for i in 0..m.objs.len() {
+        if m.objs.movable[i] && i % 7 == 0 {
+            changed[i] = true;
+            start[i].x += 5;
+        }
+    }
+    let w = win(12, 1, 4, 24);
+    let go = |threads: usize| {
+        sc_kernel::run_at(threads, || {
+            legalize(
+                &m,
+                &start,
+                Scope::Window {
+                    changed: &changed,
+                    window: w,
+                },
+                &Job::new(None),
+            )
+            .unwrap()
+        })
+        .unwrap()
+    };
+    let one = go(1);
+    assert!(one.2.cells > 400, "{}", one.2.cells);
+    assert_legal(&m, &one.0, &one.1);
+    for t in [8, 16] {
+        let r = go(t);
+        assert!(r.0 == one.0 && r.1 == one.1, "{t} threads");
+        assert!(r.2 == one.2, "{t} threads");
+    }
+}
+
+#[test]
+fn window_scope_a_packed_run_gives_way_inside_the_grown_window_and_no_further() {
+    // Cells of width 4 packed from 24 to 64 (11 cells); the changed cell d (width 4) overlaps the
+    // one at 40. The first window ([32, 52)) is 4 sites short; the grown one has room by moving
+    // the run left by 4 into the free sites. The cell at 64 is outside the window.
+    let mut cells: Vec<(String, i32)> = (0..11).map(|k| (format!("p{k}"), 24 + 4 * k)).collect();
+    cells.push(("d".to_owned(), 40));
+    let spec: Vec<(&str, i32, i32, i32)> = cells.iter().map(|(n, x)| (n.as_str(), 4, *x, 0)).collect();
+    let p = parts(&spec, &[], &[(0, 100)]);
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            window: win(8, 0, 4, 40),
+        },
+    );
+    assert_eq!((stats.grown, stats.fallbacks), (1, 0));
+    assert_eq!(at(&m, &pos, "p10"), (64, 0));
+    assert_eq!(at(&m, &pos, "p0"), (20, 0));
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn window_scope_a_changed_cell_with_more_weight_is_held_nearer_its_spot() {
+    // Legal a at 8 and b at 12; the changed d (taken after b: same x, later object) at 12. By
+    // Eqs. 3 to 5 of Abacus08 with the cluster rounded to a site: weight 1 gives
+    // q = 8 + 8 + 4 = 20, e = 3, x = 7 so d lands at 15 (3 away); weight 4 gives
+    // q = 8 + 8 + 16 = 32, e = 6, x = 5 so d lands at 13 (1 away).
+    let p = parts(
+        &[("a", 4, 8, 0), ("b", 4, 12, 0), ("d", 4, 12, 0)],
+        &[],
+        &[(0, 40)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let d_at = |weight| {
+        let (pos, orient, _) = run(
+            &m,
+            Scope::Window {
+                changed: &only,
+                window: win(12, 0, weight, 12),
+            },
+        );
+        assert_legal(&m, &pos, &orient);
+        at(&m, &pos, "d").0
+    };
+    assert_eq!(d_at(1), 15);
+    assert_eq!(d_at(4), 13);
+}

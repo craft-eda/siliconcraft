@@ -5,7 +5,8 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
-use sc_place::{ObjSrc, PlaceModel, Scope, hpwl, legalize};
+use sc_place::codes::{WINDOW_DEFAULTS, WINDOW_GREW, WINDOW_PARAMS};
+use sc_place::{ObjSrc, PlaceModel, Scope, Window, hpwl, legalize};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,9 @@ pub enum LegalizeScope {
     /// Only the cells that are not legal; the legal ones, and the repeaters and gates of a live
     /// clock tree, stay as obstacles.
     Illegal,
+    /// Only the cells named in `cells`, and the cells in a window around them: Abacus places
+    /// them, every other cell stays as an obstacle. The cells that are not named must be legal.
+    Changed,
 }
 
 /// The parameters of `place.legalize`.
@@ -32,6 +36,24 @@ pub enum LegalizeScope {
 pub struct PlaceLegalizeParams {
     /// Which cells to place. There is no default.
     pub scope: LegalizeScope,
+    /// Scope `changed` only: the instance names of the cells that changed. Required there,
+    /// refused with another scope.
+    #[serde(default)]
+    pub cells: Option<Vec<String>>,
+    /// Scope `changed` only: half the width of the window in microns. Default 10 (a note says
+    /// so).
+    #[serde(default)]
+    pub window_um: Option<f64>,
+    /// Scope `changed` only: the rows above and below the cell that join the window. Default 1.
+    #[serde(default)]
+    pub window_rows: Option<u32>,
+    /// Scope `changed` only: the weight of a changed cell, 1 or more. Default 4.
+    #[serde(default)]
+    pub weight: Option<u32>,
+    /// Scope `changed` only: the largest move of a changed cell in microns before its window
+    /// grows. Default: the half width of the window.
+    #[serde(default)]
+    pub limit_um: Option<f64>,
 }
 
 /// The output of `place.legalize`.
@@ -39,6 +61,11 @@ pub struct PlaceLegalizeParams {
 pub struct PlaceLegalized {
     /// The number of cells that were placed.
     pub cells: u64,
+    /// Scope `changed`: the changed cells whose window grew (0 for the other scopes).
+    pub grown: u64,
+    /// Scope `changed`: the changed cells placed on the nearest free site after the grown window
+    /// (0 for the other scopes).
+    pub fallbacks: u64,
     /// The mean Euclidean movement of those cells in database units.
     pub mean_disp_dbu: f64,
     /// The largest Euclidean movement in database units.
@@ -64,7 +91,7 @@ impl Command<Ctx> for PlaceLegalizeCmd {
         )
         .with_description(
             "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The run is serial, so the result depends only on the input.\n\n\
-            `scope` is `all` (every movable cell that is not taller than a row) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
+            `scope` is `all` (every movable cell that is not taller than a row), `changed` (the cells named in `cells` and the movable cells within a window around them, by Abacus with a larger weight for the named cells; every other cell stays; the cells not named must be legal; `window_um`, `window_rows`, `weight` and `limit_um` size it, and a note gives the values that were not set) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
             Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.\n\n\
             The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
         )
@@ -99,7 +126,8 @@ params = { scope = "all" }
             ),
         ]})
         .with_see_also(&["place.global", "place.check", "place.detailed"])
-        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "PLC0605", "PLC0606", "PLC0607", "KRN0002", "KRN0003"])
+        .with_plain_strings(&["cells"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_summary(&["place.lg.disp.max", "place.hpwl.dbu"])
@@ -111,6 +139,19 @@ params = { scope = "all" }
     }
 
     fn run(&self, ctx: &mut Ctx, p: PlaceLegalizeParams) -> Result<PlaceLegalized, Diagnostic> {
+        if p.scope != LegalizeScope::Changed
+            && (p.cells.is_some()
+                || p.window_um.is_some()
+                || p.window_rows.is_some()
+                || p.weight.is_some()
+                || p.limit_um.is_some())
+        {
+            return Err(Diagnostic::new(
+                WINDOW_PARAMS,
+                "`cells`, `window_um`, `window_rows`, `weight` and `limit_um` belong to scope `changed`"
+                    .to_owned(),
+            ));
+        }
         let snap = ctx.db.snapshot();
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
         for n in notes {
@@ -125,11 +166,34 @@ params = { scope = "all" }
             .iter()
             .map(|src| matches!(src, ObjSrc::Inst(i) if cells.binary_search(i).is_ok()))
             .collect();
+        let changed = match p.scope {
+            LegalizeScope::Changed => changed_flags(&model, &p)?,
+            _ => Vec::new(),
+        };
         let scope = match p.scope {
             LegalizeScope::All => Scope::All,
             LegalizeScope::Illegal => Scope::IllegalHolding(&held),
+            LegalizeScope::Changed => {
+                let (window, note) = window_of(&model, &p)?;
+                if let Some(n) = note {
+                    ctx.env.emit(n);
+                }
+                Scope::Window {
+                    changed: &changed,
+                    window,
+                }
+            }
         };
         let (pos, orient, stats) = legalize(&model, &model.objs.at, scope, &ctx.env.job)?;
+        if stats.grown > 0 || stats.fallbacks > 0 {
+            ctx.env.emit(Diagnostic::new(
+                WINDOW_GREW,
+                format!(
+                    "{} changed cells needed a window of twice the width, and {} of them were still over the limit and went to the nearest free site",
+                    stats.grown, stats.fallbacks
+                ),
+            ));
+        }
         let wire = hpwl(&model, &pos, &orient);
         ctx.env.job.charge(model.net_count() as u64)?;
 
@@ -142,7 +206,7 @@ params = { scope = "all" }
                 }
                 // An illegal scope writes only what moved: a cell written is a move, and a move of
                 // a node of a clock tree traces that tree again, without its Steiner points.
-                let only_moved = p.scope == LegalizeScope::Illegal;
+                let only_moved = p.scope != LegalizeScope::All;
                 for (i, src) in model.objs.src.iter().enumerate() {
                     if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
                         let same = pos[i] == model.objs.at[i] && orient[i] == model.objs.orient[i];
@@ -166,11 +230,96 @@ params = { scope = "all" }
         metric("place.hpwl.dbu", wire.dbu());
         Ok(PlaceLegalized {
             cells: stats.cells,
+            grown: stats.grown,
+            fallbacks: stats.fallbacks,
             mean_disp_dbu: stats.mean_disp,
             max_disp_dbu: stats.max_disp,
             hpwl_dbu: wire.dbu(),
         })
     }
+}
+
+/// The flags of the movable cells named in `cells`.
+fn changed_flags(model: &PlaceModel, p: &PlaceLegalizeParams) -> Result<Vec<bool>, Diagnostic> {
+    let Some(cells) = &p.cells else {
+        return Err(Diagnostic::new(
+            WINDOW_PARAMS,
+            "scope `changed` needs `cells`, the instance names of the cells that changed"
+                .to_owned(),
+        ));
+    };
+    let mut flags = vec![false; model.objs.len()];
+    let by_name: std::collections::HashMap<&str, usize> = model
+        .objs
+        .name
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| model.objs.movable[*i])
+        .map(|(i, n)| (&**n, i))
+        .collect();
+    for c in cells {
+        let Some(&i) = by_name.get(c.as_str()) else {
+            return Err(Diagnostic::new(
+                WINDOW_PARAMS,
+                format!("`cells` names `{c}`, which is not a movable cell of the design"),
+            ));
+        };
+        flags[i] = true;
+    }
+    Ok(flags)
+}
+
+/// The window of the parameters, and the note naming the values that were not set.
+fn window_of(
+    model: &PlaceModel,
+    p: &PlaceLegalizeParams,
+) -> Result<(Window, Option<Diagnostic>), Diagnostic> {
+    let dbu = f64::from(model.dbu_per_um.max(1));
+    let mut w = Window::proposed(model.dbu_per_um.max(1));
+    let mut unset: Vec<&str> = Vec::new();
+    let um = |v: f64, what: &str| -> Result<i32, Diagnostic> {
+        if !(v.is_finite() && v > 0.0) || v * dbu > f64::from(i32::MAX) {
+            return Err(Diagnostic::new(
+                WINDOW_PARAMS,
+                format!("`{what}` must be a positive length in microns, got {v}"),
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "range checked above")]
+        Ok((v * dbu).round() as i32)
+    };
+    match p.window_um {
+        Some(v) => {
+            w.width = um(v, "window_um")?;
+            w.limit = w.width;
+        }
+        None => unset.push("window_um = 10"),
+    }
+    match p.window_rows {
+        Some(r) => w.rows = r,
+        None => unset.push("window_rows = 1"),
+    }
+    match p.weight {
+        Some(0) => {
+            return Err(Diagnostic::new(
+                WINDOW_PARAMS,
+                "`weight` must be 1 or more".to_owned(),
+            ));
+        }
+        Some(k) => w.weight = k,
+        None => unset.push("weight = 4"),
+    }
+    if let Some(v) = p.limit_um {
+        w.limit = um(v, "limit_um")?;
+    } else {
+        unset.push("limit_um = the half width of the window");
+    }
+    let note = (!unset.is_empty()).then(|| {
+        Diagnostic::new(
+            WINDOW_DEFAULTS,
+            format!("the window took its defaults: {}", unset.join(", ")),
+        )
+    });
+    Ok((w, note))
 }
 
 #[cfg(test)]
@@ -359,6 +508,44 @@ mod tests {
         .unwrap();
         assert_eq!(again["cells"], 0);
         assert_eq!(again["max_disp_dbu"], 0.0);
+    }
+
+    #[test]
+    fn changed_scope_places_the_named_cells_and_checks_its_parameters() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        let _ = events(&mut ctx);
+        let before = ctx.db.snapshot();
+        // Missing, unknown and misplaced parameters are PLC0607 and change nothing.
+        for bad in [
+            json!({"scope": "changed"}),
+            json!({"scope": "changed", "cells": ["nope"]}),
+            json!({"scope": "changed", "cells": ["a1"], "window_um": -1.0}),
+            json!({"scope": "changed", "cells": ["a1"], "weight": 0}),
+            json!({"scope": "all", "cells": ["a1"]}),
+        ] {
+            let e = run(&reg, "place.legalize", &mut ctx, bad).unwrap_err();
+            assert_eq!(e.code().as_str(), "PLC0607", "{}", e.message);
+        }
+        assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+        // A legal design stays put; the note names every default taken.
+        let out = run(
+            &reg,
+            "place.legalize",
+            &mut ctx,
+            json!({"scope": "changed", "cells": ["a1"]}),
+        )
+        .unwrap();
+        assert!(out["cells"].as_u64().unwrap() >= 1, "{out}");
+        assert_eq!((out["grown"].clone(), out["fallbacks"].clone()), (json!(0), json!(0)));
+        let (diags, _) = events(&mut ctx);
+        let note = diags.iter().find(|d| d.code().as_str() == "PLC0606").unwrap();
+        for d in ["window_um = 10", "window_rows = 1", "weight = 4", "limit_um"] {
+            assert!(note.message.contains(d), "{}", note.message);
+        }
+        let after = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
+        assert_eq!(after["violations"], json!([]));
     }
 
     #[test]
