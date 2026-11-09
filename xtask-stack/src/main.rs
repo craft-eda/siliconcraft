@@ -16,6 +16,7 @@ mod cts_compare;
 mod def_roundtrip;
 mod docs;
 mod drc_compare;
+mod drc_tiles;
 mod equiv;
 mod flow_compare;
 mod frontend;

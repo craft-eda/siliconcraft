@@ -6,8 +6,8 @@
 //! `detailed_route` (only its first iteration, `-droute_end_iter 0`, unless `--reference-full`),
 //! back to back at `--threads`, under the measurement of
 //! `ref-pnr` (wall time, CPU time, peak memory). Then `drt::check_drc` reads each routed DEF, tile
-//! by tile, because its report holds at most 10000 markers per type: a marker on the edge of two
-//! tiles counts twice, a tile at the cap is an error. `--thread-counts` routes ours again at each
+//! by tile (`drc_tiles`), because its report holds at most 10000 markers per type: a tile at the cap
+//! is cut into four, a marker counts in the tile of its lower-left corner. `--thread-counts` routes ours again at each
 //! count and compares the digests of the DEF. Per design `<name>/iterations.tsv` holds our
 //! repair per iteration (violations by rule kind of our checker, wire, vias, windows, ripped nets)
 //! and the reference's violations per iteration from its log. Not part of CI (needs
@@ -29,11 +29,6 @@ use serde_json::json;
 use crate::corpus::step_text;
 use crate::place_eval::{platform_files, route_grid, sha256_hex};
 use crate::pulp::kit::Kit;
-
-/// The most markers per type the report of the checker holds.
-const CAP: u64 = 10_000;
-/// The tiles per axis of the checker.
-const TILES: u32 = 8;
 
 /// The command line of `bench route-detailed`.
 pub(crate) struct Options {
@@ -197,57 +192,19 @@ fn reference_iterations(log: &str) -> String {
     out
 }
 
-/// The checker of one routed DEF, tile by tile, each report in `prefix-<i>-<j>.rpt`.
-pub(crate) fn check_tcl(lefs: &[PathBuf], def: &Path, threads: u32, prefix: &Path) -> String {
-    let mut t = String::new();
-    for l in lefs {
-        let _ = writeln!(t, "read_lef {{{}}}", l.display());
-    }
-    let _ = write!(
-        t,
-        "read_def {{{def}}}\n\
-         set_thread_count {threads}\n\
-         set b [[ord::get_db_block] getDieArea]\n\
-         set x0 [$b xMin]; set y0 [$b yMin]\n\
-         set w [expr {{[$b dx] / {TILES} + 1}}]; set h [expr {{[$b dy] / {TILES} + 1}}]\n\
-         for {{set i 0}} {{$i < {TILES}}} {{incr i}} {{\n\
-           for {{set j 0}} {{$j < {TILES}}} {{incr j}} {{\n\
-             set a [expr {{$x0 + $i * $w}}]; set c [expr {{$y0 + $j * $h}}]\n\
-             drt::check_drc -box [list $a $c [expr {{$a + $w}}] [expr {{$c + $h}}]] -output_file \"{prefix}-$i-$j.rpt\"\n\
-           }}\n\
-         }}\n\
-         exit\n",
-        def = def.display(),
-        prefix = prefix.display(),
-    );
-    t
-}
-
-/// The markers per type of the reports with `prefix`, summed.
-pub(crate) fn counts(dir: &Path, prefix: &str) -> Result<BTreeMap<String, u64>> {
-    let mut out = BTreeMap::new();
-    for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
-        let name = p
-            .file_name()
-            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        if !name.starts_with(prefix) || p.extension().is_none_or(|e| e != "rpt") {
-            continue;
-        }
-        let mut here: BTreeMap<String, u64> = BTreeMap::new();
-        for line in std::fs::read_to_string(&p)?.lines() {
-            if let Some(kind) = line.trim().strip_prefix("violation type:") {
-                *here.entry(kind.trim().to_owned()).or_default() += 1;
-            }
-        }
-        for (k, v) in here {
-            if v >= CAP {
-                bail!("{name}: {v} markers of `{k}`, the cap of the report: use more tiles");
-            }
-            *out.entry(k).or_default() += v;
-        }
-    }
-    Ok(out)
+/// The markers per kind of `drt::check_drc` on a routed DEF, tile by tile (`drc_tiles`): a tile
+/// at the cap of the report is cut again and each marker counts once.
+pub(crate) fn check_kinds(
+    bin: &Path,
+    lefs: &[PathBuf],
+    def: &Path,
+    threads: u32,
+    work: &Path,
+    name: &str,
+) -> Result<BTreeMap<String, u64>> {
+    let mut run = |n: &str, tcl: &str| -> Result<f64> { Ok(openroad(bin, work, n, tcl)?.0.wall_s) };
+    let c = crate::drc_tiles::check(lefs, def, threads, work, name, &mut run)?;
+    Ok(crate::drc_tiles::per_kind(&c.markers))
 }
 
 pub(crate) fn run_tool(
@@ -434,13 +391,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             })
             .unwrap_or(0.0);
         let sc_def = work.join(format!("sc-{}.def", o.threads));
-        openroad(
-            &bin,
-            &work,
-            "check-sc",
-            &check_tcl(&lefs, &sc_def, o.threads, &work.join("check-sc")),
-        )?;
-        let ours = counts(&work, "check-sc-")?;
+        let ours = check_kinds(&bin, &lefs, &sc_def, o.threads, &work, "check-sc")?;
         if o.no_reference_route {
             let _ = writeln!(
                 report,
@@ -481,13 +432,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             .find_map(|l| l.split("sc-bench detailed_route_ms").nth(1))
             .map_or("?", str::trim)
             .to_owned();
-        openroad(
-            &bin,
-            &work,
-            "check-or",
-            &check_tcl(&lefs, &or_def, o.threads, &work.join("check-or")),
-        )?;
-        let theirs = counts(&work, "check-or-")?;
+        let theirs = check_kinds(&bin, &lefs, &or_def, o.threads, &work, "check-or")?;
         let _ = writeln!(
             report,
             "{}\topenroad\t{}\t{:.1}\t{:.1}\t{}\t{load}\t{}\titer0={iter0} detailed_route_ms={drt_ms} {theirs:?}\t",

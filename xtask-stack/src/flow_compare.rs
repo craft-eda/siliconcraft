@@ -15,7 +15,7 @@
 //!
 //! The same external measure judges both sides wherever one exists: `OpenSTA` in `OpenROAD` on each
 //! post-CTS DEF for the clock tree (`cts_compare::or_eval`), `drt::check_drc` on each routed DEF
-//! (`route_detailed::check_tcl`), `report_wire_length -detailed_route` and the vias of the DEF, and
+//! (`route_detailed::check_kinds`), `report_wire_length -detailed_route` and the vias of the DEF, and
 //! the standalone `OpenSTA` on the netlist and the placement wire estimate that `OpenROAD` writes
 //! from each routed DEF. Needs `nix develop .#ref`. Not part of CI; the tests are.
 
@@ -906,13 +906,14 @@ impl Judge<'_> {
 
     /// `drt::check_drc`, the wire and the vias of a routed DEF.
     fn routed(&self, work: &Path, def: &Path, f: &mut Facts) -> Result<BTreeMap<String, u64>> {
-        crate::route_detailed::openroad(
+        let kinds = crate::route_detailed::check_kinds(
             &self.openroad,
+            &self.lefs,
+            def,
+            self.threads,
             work,
             "check",
-            &crate::route_detailed::check_tcl(&self.lefs, def, self.threads, &work.join("check")),
         )?;
-        let kinds = crate::route_detailed::counts(work, "check-")?;
         val(f, "drt_check_drc", kinds.values().sum::<u64>() as f64);
         let mut t = String::new();
         for l in &self.lefs {

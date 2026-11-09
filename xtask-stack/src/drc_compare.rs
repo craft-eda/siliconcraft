@@ -40,8 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::drc_tiles::die_area;
 use anyhow::{Context, Result, bail};
-use sc_core::geom::{Point, Rect};
+use sc_core::geom::Rect;
 use sc_db::library::{Direction, LayerKind};
 use sc_db::{Db, LibSet, LoadedLib};
 use sc_drc::{Engine, Partition, Rule, Scope, Tech, Violation};
@@ -280,26 +281,6 @@ fn with_gcell_grid(mut text: String) -> Result<String> {
         &format!("\nGCELLGRID X {x0} DO {nx} STEP {sx} ;\nGCELLGRID Y {y0} DO {ny} STEP {sy} ;"),
     );
     Ok(text)
-}
-
-/// The `DIEAREA` of a DEF as (x0, y0, x1, y1).
-fn die_area(text: &str) -> Result<(i64, i64, i64, i64)> {
-    let s = text.find("DIEAREA").context("no DIEAREA")?;
-    let e = s + text[s..].find(';').context("bad DIEAREA")?;
-    let nums: Vec<i64> = text[s + 7..e]
-        .split_whitespace()
-        .filter_map(|t| t.parse().ok())
-        .collect();
-    if nums.len() < 4 {
-        bail!("DIEAREA is not a rectangle");
-    }
-    let (xs, ys): (Vec<i64>, Vec<i64>) = nums.chunks(2).map(|c| (c[0], c[1])).unzip();
-    Ok((
-        *xs.iter().min().unwrap_or(&0),
-        *ys.iter().min().unwrap_or(&0),
-        *xs.iter().max().unwrap_or(&0),
-        *ys.iter().max().unwrap_or(&0),
-    ))
 }
 
 /// What one injection added.
@@ -642,47 +623,6 @@ impl Sampler {
     }
 }
 
-/// A violation of the reference checker: kind, layer, rectangle in DBU.
-type Theirs = (String, String, Rect);
-
-fn parse_report(text: &str, dbu: f64) -> Result<Vec<Theirs>> {
-    let mut out = Vec::new();
-    let mut kind = String::new();
-    for line in text.lines() {
-        let l = line.trim();
-        if let Some(k) = l.strip_prefix("violation type:") {
-            kind = k.trim().to_owned();
-        } else if let Some(b) = l.strip_prefix("bbox =") {
-            let (coords, layer) = b.split_once(" on Layer ").context("bad bbox line")?;
-            let nums: Vec<f64> = coords
-                .replace(['(', ')', ',', '-'], " ")
-                .split_whitespace()
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .with_context(|| format!("bad bbox `{l}`"))?;
-            if nums.len() != 4 {
-                bail!("bad bbox `{l}`");
-            }
-            let d = |v: f64| (v * dbu).round() as i32;
-            out.push((
-                kind.clone(),
-                layer.trim().to_owned(),
-                Rect::new(
-                    Point {
-                        x: d(nums[0]),
-                        y: d(nums[1]),
-                    },
-                    Point {
-                        x: d(nums[2]),
-                        y: d(nums[3]),
-                    },
-                ),
-            ));
-        }
-    }
-    Ok(out)
-}
-
 /// The reference checker's name of one of our rule kinds.
 fn their_name(r: Rule) -> &'static str {
     match r {
@@ -884,25 +824,33 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         println!("theirs: check_power_grid on {net}: connected");
     }
     let m_read = openroad(&work, "or-read", &format!("{read}exit\n"), o)?;
-    let rpt = work.join("theirs.rpt");
-    let m_check = openroad(
+    // Tile by tile, a tile at the cap of the report cut again, each marker once.
+    let mut lef_files = vec![tech.clone()];
+    lef_files.extend(cells.iter().cloned());
+    let mut peak_kib = 0;
+    let mut cpu_s = 0.0;
+    let mut run = |name: &str, tcl: &str| -> Result<f64> {
+        let m = openroad(&work, name, tcl, o)?;
+        peak_kib = peak_kib.max(m.max_rss_kib);
+        cpu_s += m.cpu_s;
+        Ok(m.wall_s)
+    };
+    let checked = crate::drc_tiles::check(
+        &lef_files,
+        &def_path,
+        o.threads.max(1),
         &work,
         "or-check",
-        &format!(
-            "{read}drt::check_drc -output_file {}\nexit\n",
-            rpt.display()
-        ),
-        o,
+        &mut run,
     )?;
-    let dbu = f64::from(libs.dbu_per_micron());
-    let theirs = parse_report(&std::fs::read_to_string(&rpt).unwrap_or_default(), dbu)?;
+    let theirs = checked.markers;
     println!(
-        "theirs: read {:.3} s, read and check {:.3} s wall {:.3} s cpu, check {:.3} s, peak {} MiB; {} violations",
+        "theirs: read {:.3} s, check {:.3} s wall ({} runs, the read of each taken off) {:.3} s cpu, peak {} MiB; {} violations",
         m_read.wall_s,
-        m_check.wall_s,
-        m_check.cpu_s,
-        m_check.wall_s - m_read.wall_s,
-        m_check.max_rss_kib / 1024,
+        checked.wall_s - f64::from(checked.rounds) * m_read.wall_s,
+        checked.rounds,
+        cpu_s,
+        peak_kib / 1024,
         theirs.len()
     );
     // Match by (name, layer, rectangle).
@@ -1068,6 +1016,8 @@ mod gcell_tests {
 
 #[cfg(test)]
 mod tests {
+    use sc_core::geom::Point;
+
     use super::*;
 
     /// The rules of the sky130 kit with `load` and the full check of a routed fixture. Both
@@ -1112,20 +1062,6 @@ mod tests {
         let db = load(&libs, text).unwrap();
         let s = supplies(&db.snapshot().design, text);
         assert_ne!(s.by_name.len() + s.by_inst.len(), 0);
-    }
-
-    #[test]
-    fn the_report_is_read_in_dbu() {
-        let t = "violation type: Short\n\tsrcs: net:a net:b\n\tbbox = (4.2300, 21.9150) - (4.2700, 22.2850) on Layer met2\n";
-        let r = parse_report(t, 1000.0).unwrap();
-        assert_eq!(
-            r,
-            vec![(
-                "Short".to_owned(),
-                "met2".to_owned(),
-                Rect::new(Point { x: 4230, y: 21915 }, Point { x: 4270, y: 22285 })
-            )]
-        );
     }
 
     #[test]

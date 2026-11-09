@@ -104,7 +104,7 @@ Efficiency is CPU over wall times threads; the share is of samples of the runnin
 
 ## Gate
 
-`cargo xtask bench drc-compare` runs both checkers on one DEF and one set of LEF files, and matches violations by rule kind, layer and exact rectangle. `--inject N` first adds `N` shapes by text from a seeded stream: wires of another net beside a wire, patches of odd sizes, vias of another net beside a via. OpenROAD is at the commit of `nix/openroad-rev.nix`, its run `drt::check_drc` at 8 threads, its check time the read and check run less a read run.
+`cargo xtask bench drc-compare` runs both checkers on one DEF and one set of LEF files, and matches violations by rule kind, layer and exact rectangle. `--inject N` first adds `N` shapes by text from a seeded stream: wires of another net beside a wire, patches of odd sizes, vias of another net beside a via. OpenROAD is at the commit of `nix/openroad-rev.nix`, its run `drt::check_drc` at 8 threads tile by tile (its report holds 10000 markers per type; a tile at the cap is cut into four and checked again, and a marker counts in the tile that holds its lower-left corner, so none is lost to the cap or counted twice), its check time the sum of the check runs less one read run for each.
 
 | Design | Shapes | Injected | Kind | Matched | Ours only | Theirs only |
 |---|---|---|---|---|---|---|
