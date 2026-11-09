@@ -286,9 +286,6 @@ fn a_seam_whose_neighbourhood_is_above_the_cap_is_left_and_counted() {
 
 #[test]
 fn windows_run_splice_and_give_the_same_module_at_any_thread_count() {
-    let (ir0, m) = local(600);
-    let rig = Rig::new("strash");
-    let set = settings(cost(200), 0);
     #[derive(Debug)]
     struct Snap(BitIr, Vec<String>, String);
     impl PartialEq for Snap {
@@ -296,6 +293,9 @@ fn windows_run_splice_and_give_the_same_module_at_any_thread_count() {
             self.0.content_eq(&o.0) && self.1 == o.1 && self.2 == o.2
         }
     }
+    let (ir0, m) = local(600);
+    let rig = Rig::new("strash");
+    let set = settings(cost(200), 0);
     let snap = determinism_check(|| {
         let mut ir = ir0.clone();
         let r = logic_opt_planned(
