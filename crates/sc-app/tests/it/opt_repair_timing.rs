@@ -265,7 +265,11 @@ fn the_result_is_the_same_at_any_thread_count() {
     for threads in [1_usize, 8, 16] {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = start(dir.path(), 60, 1.0, "");
-        knob(&mut c, "run.threads", KnobValue::Int(i64::try_from(threads).unwrap()));
+        knob(
+            &mut c,
+            "run.threads",
+            KnobValue::Int(i64::try_from(threads).unwrap()),
+        );
         let out = run(&reg, &mut c, threads, json!({}));
         runs.push((out, text(&c.db.snapshot().design)));
     }
