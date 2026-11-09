@@ -1263,3 +1263,70 @@ fn the_stage_estimate_of_an_input_port_is_the_slew_the_check_gives_it() {
     assert_eq!(check, None);
     assert_eq!((none.worst_slew_ps, none.load_ff), (0.0, 8.0));
 }
+
+/// The old redirect: a loop over every net of the graph. The reference of the differential test.
+fn redirect_by_nets(t: &Timer) -> std::collections::BTreeMap<u32, Vec<(u64, u32)>> {
+    let ix = t.drc_index();
+    let g = &t.graph;
+    let mut out: std::collections::BTreeMap<u32, Vec<(u64, u32)>> =
+        std::collections::BTreeMap::default();
+    for n in 0..g.nets.driver.len() {
+        let d = g.nets.driver[n];
+        if d == crate::graph::NONE {
+            continue;
+        }
+        for &s in g.nets.sinks.row(n) {
+            for l in ix.pin.get(&crate::types::VertexId(s)).into_iter().flatten() {
+                if l.class != DrcClass::Transition {
+                    out.entry(d).or_default().push((l.value.to_bits(), s));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_limit_of_a_sink_pin_goes_to_the_driver_as_the_net_walk_gave_it() {
+    let snap = fanout(libs_edit(|_| {}), 4);
+    let sdc = "set_max_capacitance 3 [get_pins s1/A]\n\
+               set_max_fanout 2 [get_pins s2/A]\n\
+               set_max_transition 5 [get_pins s3/A]\n\
+               set_max_capacitance 4 [get_pins g0/Y]\n";
+    let t = timer_of(&snap, sdc);
+    let ix = t.drc_index();
+    let want = redirect_by_nets(&t);
+    let g0y = t.vertex("g0/Y").unwrap();
+    // Two moved limits (cap on s1/A, fanout on s2/A); the transition limit stays on its pin.
+    assert_eq!(want.len(), 1);
+    assert_eq!(ix.sinks.len(), 1);
+    let got: Vec<(u64, u32)> = ix.sinks[&g0y]
+        .iter()
+        .map(|l| (l.value.to_bits(), 0))
+        .collect();
+    let mut a: Vec<u64> = got.iter().map(|x| x.0).collect();
+    let mut b: Vec<u64> = want[&g0y.0].iter().map(|x| x.0).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(a, b);
+    assert_eq!(a, [2.0f64.to_bits(), 3.0f64.to_bits()]);
+}
+
+/// The index costs the pins that have a limit, whatever the size of the design.
+#[test]
+fn the_index_visits_the_limited_pins_not_the_nets() {
+    let sdc = "set_max_capacitance 3 [get_pins s1/A]\n\
+               set_max_fanout 2 [get_pins s0/A]\n";
+    let small = timer_of(&fanout(libs_edit(|_| {}), 4), sdc);
+    let large = timer_of(&fanout(libs_edit(|_| {}), 200), sdc);
+    assert!(large.graph.nets.driver.len() > 100 + small.graph.nets.driver.len());
+    assert_eq!(small.drc_index().visited(), 2);
+    assert_eq!(large.drc_index().visited(), 2);
+    // No pin limits: nothing visited.
+    assert_eq!(
+        timer_of(&fanout(libs_edit(|_| {}), 200), "")
+            .drc_index()
+            .visited(),
+        0
+    );
+}

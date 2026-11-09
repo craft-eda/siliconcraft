@@ -18,9 +18,10 @@
 //! Serial parts: reading the endpoint list (follows the violators), the stage dedupe (follows
 //! the stages of the round), `commit_round` and the edit (follow the moves of the round), the
 //! timer sync (follows the edit). The command builds one hierarchy index and one timer. The index
-//! of the SDC limits (`DrcIndex`) is made once per round and costs the graph nets when the
-//! constraints set pin limits. Peak memory beyond those: the paths of the round and, per thread,
-//! the stage being read.
+//! of the SDC limits (`DrcIndex`) is made once per round (twice with the driver inputs) and
+//! costs the pins that have an SDC limit, never the nets of the design (metric
+//! `opt.repair_timing.limit_pins`). Peak memory beyond those: the paths of the round and, per
+//! thread, the stage being read.
 //!
 //! Output is identical at any thread count: paths, stages and candidates are made into slots in
 //! input order and everything after is serial and keyed.
@@ -410,6 +411,8 @@ struct Proposed {
     stages: u64,
     with_candidate: u64,
     left: LeftOut,
+    /// The pins with an SDC limit the index of the round visited.
+    limit_pins: u64,
 }
 
 /// Keeps the winners, in key order, that do not read a net that an earlier one holds as its own
@@ -469,6 +472,7 @@ fn propose(
     drop(paths_phase);
     let drc = tr.drc()?;
     let ix = drc.drc_index();
+    let limit_pins = ix.visited();
     let rd = Reader {
         tr,
         drc,
@@ -628,6 +632,7 @@ fn propose(
         stages: work.len() as u64,
         with_candidate,
         left,
+        limit_pins,
     })
 }
 
@@ -829,6 +834,7 @@ fn body(
         count(ctx, round, "stages", prop.stages);
         count(ctx, round, "candidates", prop.with_candidate);
         count(ctx, round, "moves", prop.moves.len() as u64);
+        count(ctx, round, "limit_pins", prop.limit_pins);
         timers.record(ctx, "opt.repair_timing.timer", round);
         let mut ro = RoundOut {
             phase: phase.name().to_owned(),

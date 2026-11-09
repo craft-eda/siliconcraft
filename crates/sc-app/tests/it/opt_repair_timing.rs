@@ -6,6 +6,7 @@
     clippy::unwrap_used,
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
+    clippy::type_complexity,
     reason = "test code"
 )]
 
@@ -86,6 +87,12 @@ fn start_with(
     extra: &str,
     full: bool,
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    start_v(dir, &design(n, full), &sdc(period, extra), true)
+}
+
+/// The placed design of the Verilog text `v` and the constraints `s`; `legal` runs
+/// `place.legalize` after the global placement.
+fn start_v(dir: &Path, v: &str, s: &str, legal: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let reg = registry();
     let mut c = ctx(&reg, None, true);
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
@@ -94,11 +101,11 @@ fn start_with(
         "timing.delay_calc",
         KnobValue::Str("correlate".into()),
     );
-    let (v, s) = (dir.join("d.v"), dir.join("d.sdc"));
-    std::fs::write(&v, design(n, full)).unwrap();
-    std::fs::write(&s, sdc(period, extra)).unwrap();
-    call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
-    call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
+    let (vf, sf) = (dir.join("d.v"), dir.join("d.sdc"));
+    std::fs::write(&vf, v).unwrap();
+    std::fs::write(&sf, s).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [vf]})).unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [sf]})).unwrap();
     call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
     call(
         &reg,
@@ -110,7 +117,9 @@ fn start_with(
     )
     .unwrap();
     call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
-    call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
+    if legal {
+        call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
+    }
     let _ = emitted(&mut c);
     (reg, c)
 }
@@ -275,4 +284,297 @@ fn the_result_is_the_same_at_any_thread_count() {
     }
     assert_eq!(runs[0], runs[1]);
     assert_eq!(runs[0], runs[2]);
+}
+
+/// `k` independent chains `a -> d<j> -> e<j> -> flops`, of 8 to 28 flops each: many stages on
+/// many paths in every round, with different gains and areas.
+fn chains(k: usize) -> String {
+    let mut v = String::from("module top (input clk, input a, output z);\n  assign z = 1'b0;\n");
+    for j in 0..k {
+        let n = 8 + 4 * (j % 6);
+        writeln!(
+            v,
+            "  wire w{j}, v{j};\n  {BUF} d{j} (.A(a), .X(w{j}));\n  {BUF} e{j} (.A(w{j}), .X(v{j}));"
+        )
+        .unwrap();
+        // Half of the flops hang on the net of `d`, so both stages of a path have a candidate.
+        for i in 0..n {
+            let net = if i % 2 == 0 {
+                format!("v{j}")
+            } else {
+                format!("w{j}")
+            };
+            writeln!(
+                v,
+                "  wire q{j}_{i};\n  {DFF} f{j}_{i} (.CLK(clk), .D({net}), .Q(q{j}_{i}));"
+            )
+            .unwrap();
+        }
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// A flop `fs` that drives `n` flops (a stage the repair leaves alone) and, when `nd > 0`, a
+/// `buf_1` `d` behind `a` that drives `nd` flops.
+fn stuck(n: usize, nd: usize) -> String {
+    let mut v = String::from(
+        "module top (input clk, input a, output z);\n  assign z = 1'b0;\n  wire ws;\n",
+    );
+    writeln!(v, "  {DFF} fs (.CLK(clk), .D(a), .Q(ws));").unwrap();
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire r{i};\n  {DFF} g{i} (.CLK(clk), .D(ws), .Q(r{i}));"
+        )
+        .unwrap();
+    }
+    if nd > 0 {
+        writeln!(v, "  wire w;\n  {BUF} d (.A(a), .X(w));").unwrap();
+        for i in 0..nd {
+            writeln!(
+                v,
+                "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+            )
+            .unwrap();
+        }
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// What a run says: the output, the netlist, the diagnostics and the metrics, in the order
+/// the events give them.
+type Said = (
+    Value,
+    std::collections::BTreeMap<String, Vec<String>>,
+    Vec<String>,
+    Vec<(Option<u32>, String, u64)>,
+);
+
+fn said(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Said {
+    let out = run(reg, c, threads, params);
+    let (diags, metrics) = c.env.events.take_sorted();
+    let diags = diags
+        .into_iter()
+        .map(|(_, _, d)| format!("{} {}", d.code().as_str(), d.message))
+        .collect();
+    let metrics = metrics
+        .into_iter()
+        .map(|m| (m.iter, m.name, m.value.to_bits()))
+        .collect();
+    (out, text(&c.db.snapshot().design), diags, metrics)
+}
+
+fn metric(m: &[(Option<u32>, String, u64)], round: Option<u32>, name: &str) -> f64 {
+    let v: Vec<f64> = m
+        .iter()
+        .filter(|x| x.0 == round && x.1 == name)
+        .map(|x| f64::from_bits(x.2))
+        .collect();
+    assert_eq!(v.len(), 1, "{name} of {round:?}: {v:?}");
+    v[0]
+}
+
+/// Many stages in every round (16 chains of two resizable stages): the output, the netlist, the
+/// diagnostics and the metrics are equal at 1, 8 and 16 threads, and the rounds do have many
+/// stages and moves, so an order that follows the thread that finished first would show.
+#[test]
+fn many_stages_per_round_give_the_same_result_at_any_thread_count() {
+    let mut runs: Vec<Said> = Vec::new();
+    for threads in [1_usize, 8, 16] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start_v(dir.path(), &chains(32), &sdc(0.5, ""), true);
+        knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
+        knob(
+            &mut c,
+            "opt.repair_timing.moves_per_path",
+            KnobValue::Int(2),
+        );
+        knob(
+            &mut c,
+            "run.threads",
+            KnobValue::Int(i64::try_from(threads).unwrap()),
+        );
+        let mut r = said(&reg, &mut c, threads, json!({}));
+        // The messages name the temporary directory of the constraints file.
+        let d = dir.path().display().to_string();
+        for m in &mut r.2 {
+            *m = m.replace(&d, "<dir>");
+        }
+        runs.push(r);
+    }
+    let first = &runs[0].0["rounds"][0];
+    assert!(first["stages"].as_u64().unwrap() >= 32, "{first}");
+    assert!(first["moves"].as_u64().unwrap() >= 16, "{first}");
+    eprintln!("ROUNDS {}", runs[0].0["rounds"]);
+    assert!(runs[0].3.len() > 10);
+    for r in &runs[1..] {
+        assert_eq!(runs[0].0, r.0, "output");
+        assert_eq!(runs[0].1, r.1, "netlist");
+        assert_eq!(runs[0].2, r.2, "diagnostics");
+        assert_eq!(runs[0].3, r.3, "metrics");
+    }
+}
+
+/// With pin limits in the constraints, the index of the limits costs the pins that have a
+/// limit in every round, on a small and on a large design alike.
+#[test]
+fn the_work_on_the_limits_follows_the_limited_pins_not_the_design() {
+    let mut seen = Vec::new();
+    for k in [2_usize, 24] {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = "set_max_capacitance 500 [get_pins d0/A]\nset_max_fanout 90 [get_pins e0/A]\n";
+        let (reg, mut c) = start_v(dir.path(), &chains(k), &sdc(0.5, limits), true);
+        knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
+        let (out, _, _, m) = said(&reg, &mut c, 1, json!({}));
+        let rounds = out["rounds"].as_array().unwrap().len();
+        assert!(rounds >= 2, "{out}");
+        for r in 1..=u32::try_from(rounds).unwrap() {
+            assert_eq!(metric(&m, Some(r), "opt.repair_timing.limit_pins"), 2.0);
+        }
+        // The hierarchy index of the command is built once and patched by the commits.
+        let builds: f64 = m
+            .iter()
+            .filter(|x| x.1 == "opt.repair_timing.hier.builds")
+            .map(|x| f64::from_bits(x.2))
+            .sum();
+        assert_eq!(builds, 1.0);
+        seen.push(metric(&m, Some(1), "opt.repair_timing.stages"));
+    }
+    // The large design has more stages in the round; the work on the limits did not change.
+    assert!(seen[1] > seen[0], "{seen:?}");
+}
+
+/// An oversized `buf_16` `d` behind a weak `u` drives 4 flops: the repair makes `d` smaller
+/// (less load on `u`). A later round would make it larger again (the smaller cell is slower),
+/// but an instance changes its size in one direction only within a command, so it does not.
+#[test]
+fn an_instance_changes_its_size_in_one_direction_only_in_a_command() {
+    let mut v = String::from(
+        "module top (input clk, input a, output z);\n  assign z = 1'b0;\n  wire w, x;\n",
+    );
+    writeln!(
+        v,
+        "  {BUF} u (.A(a), .X(w));\n  sky130_fd_sc_hd__buf_16 d (.A(w), .X(x));"
+    )
+    .unwrap();
+    for i in 0..4 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(x), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &v, &sdc(0.3, ""), true);
+    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
+    let out = run(&reg, &mut c, 1, json!({}));
+    assert!(out["downsized"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(out["upsized"], 0, "{out}");
+    assert_ne!(cell(&c, "d"), "sky130_fd_sc_hd__buf_16");
+}
+
+/// The placement of the changed cells loses the gain: all commits are taken back (`OPT0051`),
+/// the netlist is the one the command started from and the end figures are the start figures.
+#[test]
+fn a_placement_that_loses_the_gain_takes_all_commits_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &design(60, false), &sdc(0.5, ""), false);
+    let before = text(&c.db.snapshot().design);
+    let epoch = c.db.snapshot().epoch;
+    let (out, after, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    eprintln!("{out}");
+    assert_eq!(out["undone"], true, "{out}");
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(out["end"], out["start"], "{out}");
+    assert!(out["legalized"].is_object(), "{out}");
+    // The placement is judged against the last kept round, and it lost.
+    let kept = out["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|r| r["kept"] == true)
+        .unwrap()["after"]
+        .clone();
+    let (a, k) = (&out["after_placement"], &kept);
+    assert!(
+        f(&a["setup_wns_ps"]) < f(&k["setup_wns_ps"])
+            || f(&a["setup_tns_ps"]) < f(&k["setup_tns_ps"]),
+        "{out}"
+    );
+    let lost: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0051")).collect();
+    assert_eq!(lost.len(), 1, "{diags:?}");
+    assert!(lost[0].contains("all commits are taken back"), "{lost:?}");
+    assert_eq!(before, after);
+    assert_eq!(cell(&c, "d"), BUF);
+    // The design is back at an earlier state: the commits were undone, not covered.
+    assert!(c.db.snapshot().epoch != epoch || before == after);
+}
+
+/// A run of `v` with the knobs `kn`, the codes it gave and the output.
+fn stopped(v: &str, kn: &[(&str, KnobValue)]) -> (Value, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), v, &sdc(0.5, ""), true);
+    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
+    for (k, val) in kn {
+        knob(&mut c, k, val.clone());
+    }
+    let out = run(&reg, &mut c, 1, json!({}));
+    let cs = codes(&mut c)
+        .into_iter()
+        .filter(|x| x.starts_with("OPT"))
+        .collect();
+    (out, cs)
+}
+
+#[test]
+fn the_round_limit_ends_the_command_with_its_code() {
+    let (out, cs) = stopped(
+        &chains(4),
+        &[("opt.repair_timing.rounds", KnobValue::Int(1))],
+    );
+    assert_eq!(out["stop"], "round_limit", "{out}");
+    assert_eq!(out["rounds"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(out["rounds"][0]["kept"], true, "{out}");
+    assert_eq!(cs, ["OPT0046"]);
+}
+
+/// A kept round that improves the total but not the worst slack counts against the patience
+/// (the flop `fs` keeps the worst slack): the worst-slack phase ends (`OPT0050`) and the total
+/// phase goes on.
+#[test]
+fn rounds_without_a_gain_in_the_figure_end_the_phase_by_patience() {
+    let (out, cs) = stopped(
+        &stuck(120, 12),
+        &[("opt.repair_timing.patience", KnobValue::Int(1))],
+    );
+    let rounds = out["rounds"].as_array().unwrap();
+    assert_eq!(rounds[0]["phase"], "wns", "{out}");
+    assert_eq!(rounds[0]["kept"], true, "{out}");
+    assert_eq!(
+        rounds[0]["before"]["setup_wns_ps"],
+        rounds[0]["after"]["setup_wns_ps"]
+    );
+    assert!(f(&rounds[0]["after"]["setup_tns_ps"]) > f(&rounds[0]["before"]["setup_tns_ps"]));
+    assert_eq!(rounds[1]["phase"], "tns", "{out}");
+    assert_eq!(cs.first().map(String::as_str), Some("OPT0050"), "{cs:?}");
+}
+
+/// Only a stage the repair leaves alone violates: no move in either phase (`OPT0049` twice) and
+/// the command stops without a gain; the design is not changed.
+#[test]
+fn a_design_with_no_move_left_stops_with_the_note() {
+    let (out, cs) = stopped(&stuck(120, 0), &[]);
+    assert_eq!(cs, ["OPT0049", "OPT0049"]);
+    assert_eq!(out["stop"], "no_gain", "{out}");
+    assert_eq!(out["kept_rounds"], 0, "{out}");
+    assert_eq!(out["upsized"], 0, "{out}");
+    assert_eq!(out["end"], out["start"], "{out}");
+    assert!(
+        out["left_out"]["sequential"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
 }

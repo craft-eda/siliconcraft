@@ -306,39 +306,51 @@ impl Tightest {
 }
 
 /// The SDC limits, indexed for the check: [`DrcReady::drc_index`].
+#[derive(Clone)]
 pub struct DrcIndex<'a> {
     design: Vec<&'a DrcLimit>,
     clock: Vec<&'a DrcLimit>,
-    pin: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
+    pub(crate) pin: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
     /// The capacitance and fanout limits on a sink pin or output port, by the driver of its
     /// net: such a limit is on the load the net puts on its driver.
-    sinks: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
+    pub(crate) sinks: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
+    /// The pins `redirect` visited.
+    visited: u64,
 }
 
 impl<'a> DrcIndex<'a> {
     /// Moves the capacitance and fanout limits of pins that are sinks of a net to its driver.
+    /// It visits the pins that have a limit (`pin`, ascending), and reads the driver through
+    /// the net arc into each: its cost follows the SDC pin limits, never the nets of the
+    /// design. A pin with no net arc into it (a driver, a pin on no net) has nothing to move.
     fn redirect(&mut self, graph: &crate::graph::Graph) {
-        if self.pin.is_empty() {
-            return;
-        }
-        for n in 0..graph.nets.driver.len() {
-            let d = graph.nets.driver[n];
-            if d == NONE {
+        for (&v, ls) in &self.pin {
+            self.visited += 1;
+            let moved: Vec<&DrcLimit> = ls
+                .iter()
+                .copied()
+                .filter(|l| l.class != DrcClass::Transition)
+                .collect();
+            if moved.is_empty() || v.0 as usize >= graph.fanin.rows() {
                 continue;
             }
-            for &s in graph.nets.sinks.row(n) {
-                if let Some(ls) = self.pin.get(&VertexId(s)) {
-                    let moved: Vec<&DrcLimit> = ls
-                        .iter()
-                        .copied()
-                        .filter(|l| l.class != DrcClass::Transition)
-                        .collect();
-                    if !moved.is_empty() {
-                        self.sinks.entry(VertexId(d)).or_default().extend(moved);
-                    }
+            for &a in graph.fanin.row(v.0 as usize) {
+                if matches!(graph.arcs.kind[a.0 as usize], crate::graph::ArcKind::Net(_)) {
+                    let d = graph.arcs.from[a.0 as usize];
+                    self.sinks
+                        .entry(VertexId(d))
+                        .or_default()
+                        .extend(moved.iter().copied());
                 }
             }
         }
+    }
+
+    /// The number of pins with a limit that `redirect` visited to make this index: the work
+    /// of the build.
+    #[must_use]
+    pub fn visited(&self) -> u64 {
+        self.visited
     }
 
     fn new(limits: &'a [DrcLimit]) -> Self {
@@ -347,6 +359,7 @@ impl<'a> DrcIndex<'a> {
             clock: Vec::new(),
             pin: BTreeMap::new(),
             sinks: BTreeMap::new(),
+            visited: 0,
         };
         for l in limits {
             match l.scope {
