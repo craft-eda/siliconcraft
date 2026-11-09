@@ -1,6 +1,6 @@
 // `?:` over an unpacked struct whose default has defined bits (a member initial value, 7.2.2)
 // on a condition an x source reaches: on x, 11.4.11 gives the default, a value neither arm
-// holds, so the mapping refuses (EQV0194).
+// holds; the model gives x where the arms differ (owner decision).
 module comb_cond_unpacked_def (
     input  logic       c,
     input  logic       d,

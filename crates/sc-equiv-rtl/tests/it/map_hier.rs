@@ -15,8 +15,8 @@ use sc_equiv_model::ir::{Bits4, Dir, InstTarget, Model, Module, Op, RegName};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{
-    EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146, EQV0160, EQV0161,
-    EQV0162, EQV0163, EQV0193,
+    EQV0101, EQV0104, EQV0112, EQV0113, EQV0141, EQV0142, EQV0146, EQV0160, EQV0161, EQV0162,
+    EQV0163, EQV0193,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, name_piece};
@@ -276,16 +276,11 @@ fn definedness_reaches_wires_read_early_and_inputs_of_children() {
 }
 
 #[test]
-fn input_fed_from_an_instance_output_free_of_x_converts() {
-    // `~d` of a top input: no x source reaches the output of the instance, so the conversion
-    // in the callee is made and proved on the whole model.
+fn a_conversion_in_the_callee_of_an_instance_output_is_the_identity() {
+    // The conversion keeps the x: no `TwoState`, no obligation.
     let m = ok("hier_undef");
-    let leaf = m
-        .modules
-        .iter()
-        .find(|m| m.name == "hier_undef_leaf")
-        .unwrap();
-    assert!(leaf.nodes.iter().any(|n| n.op == Op::TwoState));
+    assert!(!has_two_state(&m, "hier_undef_leaf"));
+    assert!(m.x_obligations.is_empty());
 }
 
 fn has_two_state(m: &Model, module: &str) -> bool {
@@ -299,46 +294,31 @@ fn has_two_state(m: &Model, module: &str) -> bool {
 }
 
 #[test]
-fn a_count_of_a_register_through_an_instance_converts_to_two_state() {
+fn a_count_of_a_register_through_an_instance_converts_to_two_state_without_a_node() {
     let m = ok("hier_xr_ok");
-    assert!(has_two_state(&m, "hier_xr_ok"));
+    assert!(!has_two_state(&m, "hier_xr_ok"));
+    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
-fn an_x_source_on_the_enable_of_a_register_refuses_the_conversion() {
-    let d = err("hier_xr_en");
-    assert_eq!(d.len(), 1, "{d:?}");
-    assert_eq!(*d[0].code(), EQV0114);
-    assert!(
-        d[0].message
-            .contains("a value that may be x is converted to a two-state type"),
-        "{d:?}"
-    );
-    assert!(d[0].message.contains("hier_xr_en.sv:22:"), "{d:?}");
+fn an_x_source_on_the_enable_of_a_register_no_longer_refuses_the_conversion() {
+    let m = ok("hier_xr_en");
+    assert!(m.x_obligations.is_empty());
+    assert!(m.refuse_open(1).is_ok());
 }
 
 #[test]
-fn an_x_source_inside_the_instance_refuses_the_conversion() {
-    let d = err("hier_xr_div");
-    assert_eq!(*d[0].code(), EQV0114);
-    assert!(d[0].message.contains("hier_xr_div.sv:12:"), "{d:?}");
-    // The refusal names the source in the callee and the path out through the instance.
-    assert!(
-        d[0].message.contains(
-            "(the x source is a division or remainder whose divisor is not a nonzero two-valued \
-             constant in `hier_xr_div_cnt`, on the path `hier_xr_div_cnt`.`r[3:0]` bit 0 -> \
-             `hier_xr_div_cnt`.`cnt_o[1:0]` bit 0 -> port `cnt_o[1:0]` of instance `c` in \
-             `hier_xr_div` -> `hier_xr_div`.`t[1:0]` bit 0)"
-        ),
-        "{d:?}"
-    );
+fn an_x_source_inside_the_instance_no_longer_refuses_the_conversion() {
+    let m = ok("hier_xr_div");
+    assert!(m.x_obligations.is_empty());
+    assert!(m.refuse_open(1).is_ok());
+    assert!(!has_two_state(&m, "hier_xr_div"));
 }
 
 #[test]
-fn a_body_with_one_instance_reached_by_an_x_source_is_refused() {
-    let d = err("hier_defmix_x");
-    assert_eq!(*d[0].code(), EQV0114);
-    assert!(d[0].message.contains("hier_defmix_x.sv:5:"), "{d:?}");
+fn a_body_with_one_instance_reached_by_an_x_source_maps() {
+    let m = ok("hier_defmix_x");
+    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
@@ -399,9 +379,9 @@ fn sig_id(_t: &Module, i: usize) -> sc_equiv_model::ir::SigId {
 }
 
 #[test]
-fn an_undriven_bit_of_a_four_state_variable_is_not_defined() {
-    let d = err("hier_gap");
-    assert_eq!(*d[0].code(), EQV0114);
+fn an_undriven_bit_of_a_four_state_variable_converts_without_a_refusal() {
+    let m = ok("hier_gap");
+    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
@@ -427,16 +407,15 @@ fn driving_an_input_port_is_eqv0112() {
 }
 
 #[test]
-fn a_body_whose_instances_are_all_free_of_x_converts() {
-    // `u0` reads the output of an instance, `u1` a top input; no x source reaches either.
+fn a_body_whose_instances_are_all_free_of_x_converts_without_a_node() {
     let m = ok("hier_defmix");
-    assert!(has_two_state(&m, "hier_defmix_leaf"));
+    assert!(!has_two_state(&m, "hier_defmix_leaf"));
 }
 
 #[test]
-fn an_unconnected_input_is_not_defined() {
-    let d = err("hier_unconn");
-    assert_eq!(*d[0].code(), EQV0114);
+fn an_unconnected_input_converts_without_a_refusal() {
+    let m = ok("hier_unconn");
+    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
@@ -521,9 +500,9 @@ fn generate_nesting_is_capped_and_fits_a_small_stack() {
 }
 
 #[test]
-fn an_undriven_bit_between_two_parts_is_not_defined() {
-    let d = err("hier_gap_mid");
-    assert_eq!(*d[0].code(), EQV0114);
+fn an_undriven_bit_between_two_parts_converts_without_a_refusal() {
+    let m = ok("hier_gap_mid");
+    assert!(m.x_obligations.is_empty());
 }
 
 #[test]

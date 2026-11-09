@@ -22,8 +22,8 @@ use sc_equiv_model::ir::{
 use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
 use sc_equiv_rtl::codes::{
-    EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139,
-    EQV0140, EQV0157, EQV0158, EQV0159,
+    EQV0101, EQV0107, EQV0111, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139, EQV0157,
+    EQV0158, EQV0159,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, SUPPORTED, map_expr};
@@ -641,7 +641,7 @@ fn z_literal_reads_z_and_the_model_refuses_an_operator_that_reads_it() {
 }
 
 #[test]
-fn two_state_conversion_x_is_0() {
+fn two_state_conversion_of_a_constant_x_is_0_and_a_run_time_x_stays() {
     let h = run("expr_misc");
     // IEEE 1800-2023 6.11.2, p. 110: a constant is converted exactly.
     assert_eq!(const_text(&h, h.sig("o_two")), "4'b1001");
@@ -649,16 +649,12 @@ fn two_state_conversion_x_is_0() {
     let s = h.sig("o_two_var");
     assert_eq!(h.width(s), 4);
     expect(&h, "o_two_var", &[("lg", 0b1010)], 0b1010);
-    // A value built with an x constant, or with a division, may be x: refused.
-    assert!(is(h.err("o_two_taint"), &EQV0114));
-    assert!(is(h.err("o_two_div"), &EQV0114));
-    // The position is in the payload; the design mapping writes it as `file:line:column`.
-    let d = &h.err("o_two_div")[0];
-    assert!(
-        d.payload["span"]["line"].as_u64().is_some(),
-        "{:?}",
-        d.payload
-    );
+    // A value built with an x constant, or with a division, may be x: the conversion passes the
+    // x on (the don't care rule of the semantics page), so both map.
+    h.sig("o_two_taint");
+    h.sig("o_two_div");
+    expect(&h, "o_two_div", &[("a", 6), ("b", 3)], 2);
+    assert_eq!(h.eval("o_two_div", &[("a", 6), ("b", 0)]), None);
 }
 
 #[test]
@@ -964,11 +960,14 @@ fn a_widening_sign_change_without_conversion_kind_is_eqv0118() {
 }
 
 #[test]
-fn a_wire_that_may_be_x_refuses_two_state_conversion_in_either_order() {
+fn a_wire_that_may_be_x_converts_to_two_state_in_either_order_and_stays_x() {
     let h = run("expr_taint");
     for out in ["y1", "y2"] {
-        let d = h.err(out);
-        assert!(is(d, &EQV0114), "{out}: {d:?}");
+        // The wires `w1` and `w2` are undriven in this harness: the conversion maps and adds
+        // no `TwoState` node.
+        let s = h.sig(out);
+        assert!(h.ctx_module.nodes.iter().all(|n| n.op != Op::TwoState));
+        assert_eq!(h.width(s), 32);
     }
 }
 
@@ -1001,12 +1000,13 @@ fn two_state_selects_read_zero_outside() {
     expect(&h, "s_neg", &[("bv", 0xff), ("ii", 0xffff_fffb)], 0);
     expect(&h, "s_c", &[], 0);
     expect(&h, "s_pc", &[("bv", 0xff)], 0b0011);
-    // The index `xi` may be x (the harness leaves the wire undriven): the select is mapped, and
-    // its result is the conversion to two-state that reads an x as 0 (11.5.1, p. 295). The
-    // value of an index with an x bit is checked on the model in `map_array.rs`.
+    // The index `xi` may be x (a division by zero): the select is mapped and keeps the x (a
+    // deviation from 11.5.1, p. 295; the value of an index with an x bit is checked on the model
+    // in `map_array.rs`).
     let s_xi = h.sig("s_xi");
     let driver = h.ctx_module.nodes.iter().find(|n| n.out == s_xi).unwrap();
-    assert_eq!(driver.op, Op::TwoState);
+    assert_ne!(driver.op, Op::TwoState);
+
     // A four-state value still reads x outside.
     assert_eq!(h.eval("l_bit", &[("lv", 0xff), ("i4", 9)]), None);
     expect(&h, "l_bit", &[("lv", 0b100), ("i4", 2)], 1);
@@ -1076,21 +1076,27 @@ fn a_broken_sizing_invariant_is_eqv0139() {
 }
 
 #[test]
-fn division_by_a_variable_or_zero_is_never_defined_and_by_a_constant_is() {
+fn division_by_a_variable_or_zero_is_x_for_a_zero_divisor_and_by_a_constant_is_defined() {
     let h = run("expr_taint");
-    // slang types `/` and `%` four-state; converting the result to a two-state type is refused
-    // unless the divisor is a nonzero constant.
-    for out in ["d_var", "m_var", "d_zero", "i_var"] {
-        let d = h.err(out);
-        assert!(is(d, &EQV0114), "{out}: {d:?}");
+    // slang types `/` and `%` four-state; the conversion of the result to a two-state type
+    // passes the x of a zero divisor on.
+    for (out, ins) in [
+        ("d_var", vec![("ba", 100), ("bb", 0)]),
+        ("m_var", vec![("ba", 100), ("bb", 0)]),
+        ("d_zero", vec![("ba", 100)]),
+        ("i_var", vec![("ia", 100), ("ib", 0)]),
+    ] {
+        h.sig(out);
+        assert_eq!(h.eval(out, &ins), None, "{out}");
     }
+    expect(&h, "d_var", &[("ba", 100), ("bb", 3)], 33);
     expect(&h, "d_const", &[("ba", 100)], 33);
     expect(&h, "m_const", &[("ba", 100)], 1);
     expect(&h, "i_const", &[("ia", 0xffff_fff9)], 0xffff_fffe);
 }
 
 #[test]
-fn a_two_state_typed_division_needs_a_nonzero_constant_divisor() {
+fn a_two_state_typed_division_is_x_for_a_zero_divisor() {
     // slang never types a division two-state, so the type is edited: `bit [7:0]` for `/`.
     let mut v: J = serde_json::from_slice(&augmented("expr_taint", &Aug::full())).unwrap();
     for lhs in ["d_var", "d_const", "d_zero"] {
@@ -1108,10 +1114,12 @@ fn a_two_state_typed_division_needs_a_nonzero_constant_divisor() {
         });
     }
     let h = run_bytes("expr_taint", &serde_json::to_vec(&v).unwrap());
-    for out in ["d_var", "d_zero"] {
-        let d = h.err(out);
-        assert!(is(d, &EQV0140), "{out}: {d:?}");
-    }
+    // A two-state result is x for a zero divisor, as a four-state one (no `EQV0140`).
+    h.sig("d_var");
+    h.sig("d_zero");
+    assert_eq!(h.eval("d_var", &[("ba", 100), ("bb", 0)]), None);
+    assert_eq!(h.eval("d_zero", &[("ba", 100)]), None);
+    expect(&h, "d_var", &[("ba", 100), ("bb", 5)], 20);
     expect(&h, "d_const", &[("ba", 100)], 33);
 }
 
@@ -1185,14 +1193,18 @@ fn assignment_patterns_of_packed_targets_concatenate_their_members() {
 }
 
 #[test]
-fn a_default_that_needs_a_conversion_is_eqv0158() {
+fn a_default_that_needs_a_resize_is_eqv0158() {
     let h = run("expr_const");
     let d = h.err("o_def_wide");
     assert!(is(d, &EQV0158), "{d:?}");
     assert!(d[0].message.contains("default"), "{d:?}");
-    // a four-state default into a two-state member would need a state conversion
-    let d = h.err("o_def_two");
-    assert!(is(d, &EQV0158), "{d:?}");
+}
+
+#[test]
+fn a_four_state_default_into_a_two_state_member_is_a_conversion_that_keeps_the_x() {
+    let h = run("expr_const");
+    h.sig("o_def_two");
+    expect(&h, "o_def_two", &[("b", 6)], 0x16);
 }
 
 #[test]

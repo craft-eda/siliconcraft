@@ -26,13 +26,12 @@
 //!   bits. For `unique` and `unique0`, with or without `default` or `else`, two or more matching
 //!   items give the same x; the `default` or `else` covers only the case of no match, and
 //!   `priority` takes the first match. These are named rules (see the semantics page), a
-//!   deviation from 12.4.2 and 12.5.3, which report a violation and let the simulation go on. A
-//!   two-state variable gets 0 instead, because a two-state value never carries a gold x. The
-//!   same holds for an `if` or `case` whose selector may be x: the branches merge, and the
-//!   merged value is stored through `Op::TwoState` (IEEE 1800-2023 6.11.2, p. 110), so a bit
-//!   the branches differ in reads 0 and the bits they agree on keep their value. A write through
-//!   an index that may be x, and the statements after a `return` in an `if` that may be x, are
-//!   still `EQV0151`.
+//!   deviation from 12.4.2 and 12.5.3, which report a violation and let the simulation go on.
+//!   The x is the same for a two-state variable (the don't care of the semantics page), and so
+//!   is the merge of an `if` or `case` whose selector may be x: a bit the branches differ in is
+//!   x and the bits they agree on keep their value. A write through an index that may be x
+//!   merges the elements it can name, and the statements after a `return` in an `if` that may
+//!   be x merge the values of the paths.
 //! - In a subroutine, a `case` whose selector or label may be x takes the statements that follow
 //!   it in its list into each arm that can go on (`Lower::case_with`), and a block that holds a
 //!   `return` is opened in place for that: `return` in the items of nested cases keeps the value
@@ -71,8 +70,7 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156, EQV0164,
-    EQV0182,
+    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0152, EQV0156, EQV0164, EQV0182,
 };
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
@@ -322,7 +320,6 @@ pub(super) fn lower_body(
     ret_var: Option<NodeId>,
     inputs: &[(NodeId, SigId, Option<Bits4>)],
     statics: &BTreeSet<NodeId>,
-    outputs: BTreeSet<NodeId>,
 ) -> R<Lowered> {
     let zero = ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
     let one_sig = ctx.constant(Bits4::repeat(Bit4::One, 1))?;
@@ -356,7 +353,6 @@ pub(super) fn lower_body(
             one: one_sig,
             memo: None,
             ret_defined: true,
-            outputs,
         }),
     };
     // The flag "a return has run": a one-bit state that may be x when a condition is.
@@ -698,6 +694,37 @@ fn violation_keeps_old(rules: Rules) -> bool {
     rules.mutation() == Some(sc_equiv_model::rules::Mutation::UniqueViolationKeepsOld)
 }
 
+#[cfg(feature = "mutation-controls")]
+fn defined_by_type(rules: Rules, two_state: bool) -> bool {
+    two_state && rules.mutation() == Some(sc_equiv_model::rules::Mutation::TwoStateDefinedByType)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn defined_by_type(_rules: Rules, _two_state: bool) -> bool {
+    false
+}
+
+/// The seeded fault `CarryReadsType`: a selector of a two-state type never counts as maybe x.
+#[cfg(feature = "mutation-controls")]
+fn carry_reads_type(rules: Rules, four_state: bool) -> bool {
+    !four_state && rules.mutation() == Some(sc_equiv_model::rules::Mutation::CarryReadsType)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn carry_reads_type(_rules: Rules, _four_state: bool) -> bool {
+    false
+}
+
+#[cfg(feature = "mutation-controls")]
+fn violation_reads_zero(rules: Rules) -> bool {
+    rules.mutation() == Some(sc_equiv_model::rules::Mutation::ViolationReadsZero)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn violation_reads_zero(_rules: Rules) -> bool {
+    false
+}
+
 #[cfg(not(feature = "mutation-controls"))]
 fn violation_keeps_old(_rules: Rules) -> bool {
     false
@@ -812,8 +839,6 @@ pub(super) struct Pending {
     form: SelectForm,
     /// The index in `frames` of the continuation frame.
     frame: usize,
-    /// The position payload of the construct ([`crate::ast::at_payload`]), for messages.
-    at: serde_json::Value,
 }
 
 /// The state of the lowering of a subroutine body.
@@ -829,8 +854,6 @@ pub(super) struct SubState {
     memo: Option<(SigId, Option<bool>)>,
     /// Whether every value returned so far is provably free of x.
     ret_defined: bool,
-    /// The result and the `output` and `inout` arguments: what the call hands to its caller.
-    outputs: BTreeSet<NodeId>,
 }
 
 /// A case label: its signal and the wildcard mask (empty: none), and for a constant its bits.
@@ -1053,7 +1076,7 @@ impl Lower<'_, '_> {
                 crate::map::proc_loop::PathState::Stopped => break,
                 crate::map::proc_loop::PathState::Maybe => {
                     let tail = &nodes[k..];
-                    return self.loop_guard(tail, |l| l.seq(tail));
+                    return self.loop_guard(|l| l.seq(tail));
                 }
                 crate::map::proc_loop::PathState::Live => {}
             }
@@ -1542,13 +1565,13 @@ impl Lower<'_, '_> {
         Ok(f)
     }
 
-    /// A constant of `width` bits: x for a four-state variable, 0 for a two-state one.
+    /// A constant of `width` bits: x for a four-state variable, 0 for a two-state one (the
+    /// value read before any write, Table 6-7). The violation of a `unique` or `priority`
+    /// construct does not use it: it is x for both ([`Self::violation`]).
     fn fill(&mut self, sym: NodeId, width: u32) -> R<SigId> {
-        let bit = if self.four_state(sym)? {
-            Bit4::X
-        } else {
-            Bit4::Zero
-        };
+        let four = self.four_state(sym)?;
+        let bit =
+            crate::map::expr::start_bit(self.ctx.rules, four, crate::map::expr::ZeroSite::Fresh);
         self.ctx.constant(Bits4::repeat(bit, width))
     }
 
@@ -1660,7 +1683,7 @@ impl Lower<'_, '_> {
     /// Joins the continuation frames at `min_frame` and above, innermost first.
     pub(super) fn resolve_pending(&mut self, min_frame: usize) -> R<()> {
         while self.pend.last().is_some_and(|p| p.frame >= min_frame) {
-            let Some(mut p) = self.pend.pop() else { break };
+            let Some(p) = self.pend.pop() else { break };
             self.open_conts -= 1;
             if self.frames.len() != p.frame + 1 {
                 return Err(one(Diagnostic::new(
@@ -1676,40 +1699,8 @@ impl Lower<'_, '_> {
             if let Some(t) = &p.tail {
                 syms.extend(t.keys().copied());
             }
-            // A select that may be x merges the paths; a two-state result or argument would
-            // hold the x, and a two-state value never carries one. Such a select must never be
-            // x: each selector that may be x is converted to two-state (6.11.2, p. 110), the
-            // identity when the x reach shows no x source reaches it, and `EQV0151` otherwise.
-            // With a selector that is never x, the `return` (13.4.1) and the `if` (12.4) take
-            // one path, which is what the join builds.
-            let mut arms = std::mem::take(&mut p.arms);
-            if arms.iter().any(|(s, _)| !self.ctx.is_defined(*s)) {
-                let mut two_state = None;
-                for sym in &syms {
-                    let handed_out = self.sub.as_ref().is_some_and(|b| b.outputs.contains(sym));
-                    if handed_out && !self.four_state(*sym)? {
-                        two_state = Some(self.ctx.ast.node(*sym).map_err(one)?.name.clone());
-                        break;
-                    }
-                }
-                if let Some(name) = two_state {
-                    for (sel, _) in &mut arms {
-                        if self.ctx.is_defined(*sel) {
-                            continue;
-                        }
-                        let refusal = Diagnostic::new(
-                            EQV0151,
-                            format!(
-                                "the condition of a return may be x, and the statements \
-                                 after the return assign the two-state variable `{name}`"
-                            ),
-                        )
-                        .with_payload(p.at.clone());
-                        *sel = self.ctx.two_state_or_refuse(*sel, refusal)?;
-                    }
-                }
-            }
-            p.arms = arms;
+            // A select that may be x merges the paths (13.4.1, 12.4); a two-state result
+            // keeps the x of the merge like a four-state one.
             for sym in syms {
                 let base = self.base_state(sym)?;
                 let pick = |b: &Branch| b.get(&sym).cloned().unwrap_or_else(|| base.clone());
@@ -1869,7 +1860,7 @@ impl Lower<'_, '_> {
                         ),
                     ));
                 }
-                self.write_dynamic(&d, value, a)
+                self.write_dynamic(&d, value)
             }
         }
     }
@@ -1894,7 +1885,7 @@ impl Lower<'_, '_> {
 
     /// A write through an index (see the module documentation). It assigns no bit for sure: an
     /// index outside the vector writes nothing.
-    fn write_dynamic(&mut self, d: &DynLv, value: SigId, at: &Node) -> R<()> {
+    fn write_dynamic(&mut self, d: &DynLv, value: SigId) -> R<()> {
         if d.placements.is_empty() {
             return Ok(());
         }
@@ -1907,21 +1898,7 @@ impl Lower<'_, '_> {
         });
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
-        // A placement whose condition may be x, written into a two-state variable: an x
-        // condition must never happen. The condition is converted (6.11.2, p. 110) and its
-        // operand, not the conversion, is the obligation; the merge below reads the converted
-        // condition. Without deferral (`ExprCtx::defer_two_state`) it is refused (`EQV0151`).
-        let mut placements = d.placements.clone();
-        if d.index_four_state
-            && !conds_defined
-            && let Some(refusal) = self.two_state_index_refusal(d.symbol, at)?
-        {
-            for p in &mut placements {
-                if !self.ctx.is_defined(p.cond) {
-                    p.cond = self.ctx.two_state_or_refuse(p.cond, refusal.clone())?;
-                }
-            }
-        }
+        let placements = d.placements.clone();
         let total = as_u32(st.written.len());
         let mut cur = st.cur;
         if disjoint {
@@ -1978,25 +1955,31 @@ impl Lower<'_, '_> {
 
     // ---- merging ----
 
-    /// The state `base` with the bits `written_any` replaced by x (0 for a two-state variable):
-    /// the value of a variable when a `unique` or `priority` construct without `default` or
-    /// `else` is violated.
+    /// The state `base` with the bits `written_any` replaced by x, also for a two-state
+    /// variable (the don't care of the semantics page): the value of a variable when a `unique`
+    /// or `priority` construct without `default` or `else` is violated. This is not the fill of
+    /// [`Self::fresh`], which keeps 0 for a two-state variable (Table 6-7).
     fn violation(&mut self, sym: NodeId, base: &SymState, written_any: &[bool]) -> R<SymState> {
         self.note_flag_violation(sym);
         if violation_keeps_old(self.ctx.rules) {
             return Ok(base.clone());
         }
         let w = as_u32(written_any.len());
-        let fill = self.fill(sym, w)?;
+        let two_state = !self.four_state(sym)?;
+        let bit = if two_state && violation_reads_zero(self.ctx.rules) {
+            Bit4::Zero
+        } else {
+            Bit4::X
+        };
+        let fill = self.ctx.constant(Bits4::repeat(bit, w))?;
         let mut st = base.clone();
         st.cur = self.mix(base.cur, fill, written_any)?;
         self.violation.insert(st.cur, written_any.to_vec());
-        let two_state = !self.four_state(sym)?;
         for (b, w) in written_any.iter().enumerate() {
             if *w {
                 st.written[b] = true;
                 st.assigned[b] = true;
-                st.def[b] = two_state;
+                st.def[b] = bit == Bit4::Zero || defined_by_type(self.ctx.rules, two_state);
             }
         }
         if all_set(&st.def) {
@@ -2074,7 +2057,6 @@ impl Lower<'_, '_> {
         }
         // Fold the constant conditions: a false arm is dropped; a true arm ends the chain.
         let mut live: Vec<(SigId, &Node)> = Vec::new();
-        let mut may_x = false;
         for (cond, body) in arms {
             if let Some(bits) = self.ctx.const_of(cond)? {
                 match truth(&bits) {
@@ -2087,7 +2069,6 @@ impl Lower<'_, '_> {
                 }
             }
             let c = self.read(cond)?;
-            may_x |= self.ctx.type_of(cond)?.four_state && !self.ctx.is_defined(c);
             let sel = if self.ctx.width(c) > 1 {
                 self.ctx.emit(Op::RedOr, &[c], 1)?
             } else {
@@ -2118,13 +2099,6 @@ impl Lower<'_, '_> {
             .chain(tail_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
-        let convert = if may_x {
-            let arms: Vec<&Node> = live.iter().map(|(_, b)| *b).chain(tail).collect();
-            let inner = self.declared_in(&arms);
-            self.two_state_syms(&syms, &inner)?
-        } else {
-            BTreeSet::new()
-        };
         // A subroutine: when some arms return and exactly one goes on, the statements after
         // the construct belong to that arm.
         if self.sub.is_some() && check == Check::None {
@@ -2154,7 +2128,6 @@ impl Lower<'_, '_> {
                     fall,
                     form: SelectForm::If,
                     frame: self.frames.len() - 1,
-                    at: crate::ast::at_payload(n),
                 });
                 return Ok(());
             }
@@ -2191,108 +2164,9 @@ impl Lower<'_, '_> {
                 let v = self.violation(sym, &base, &written_any)?;
                 acc = self.mux_state(SelectForm::Unique, m, &v, &acc)?;
             }
-            if convert.contains(&sym) {
-                acc = self.two_state_state(acc)?;
-            }
             self.put(sym, acc);
         }
         Ok(())
-    }
-
-    /// The variables declared below `roots` that nothing outside the construct can name: a
-    /// variable of automatic lifetime (a `for` header variable, an automatic local), and a
-    /// static local of an unnamed block, which no hierarchical name reaches (23.6). A static
-    /// local of a named block can be named from outside (`blk.t`), so it is not listed.
-    /// Iterative; each node is visited once.
-    pub(super) fn declared_in(&self, roots: &[&Node]) -> BTreeSet<NodeId> {
-        let ast = self.ctx.ast;
-        let mut out = BTreeSet::new();
-        // Each entry says whether the node is inside a named block.
-        let mut nodes: Vec<(&Node, bool)> = roots.iter().map(|r| (*r, false)).collect();
-        while let Some((n, named)) = nodes.pop() {
-            let named = named
-                || (n.kind == "Block"
-                    && matches!(n.get("block"), Some(Value::Link(l)) if !l.name.is_empty()));
-            if n.kind == "VariableDeclaration"
-                && let Some(Value::Link(l)) = n.get("symbol")
-                && let Ok(t) = ast.target(l)
-            {
-                let automatic = ast.node(t).is_ok_and(
-                    |v| matches!(v.get("lifetime"), Some(Value::Str(k)) if k == "Automatic"),
-                );
-                if automatic || !named {
-                    out.insert(t);
-                }
-            }
-            let mut values: Vec<&Value> = n
-                .fields
-                .iter()
-                .filter(|(k, _)| k != "type")
-                .map(|(_, v)| v)
-                .collect();
-            while let Some(v) = values.pop() {
-                match v {
-                    Value::Node(id) => {
-                        if let Ok(c) = ast.node(*id) {
-                            nodes.push((c, named));
-                        }
-                    }
-                    Value::List(items) => values.extend(items.iter()),
-                    Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
-                    _ => {}
-                }
-            }
-        }
-        out
-    }
-
-    /// The refusal of a write through an index that may be x into the two-state variable `sym`
-    /// (`None` for a four-state variable): the merge of the elements it can name would leave a
-    /// gold x in it, and a two-state value never carries one. The diagnostic names the
-    /// position of `at`.
-    fn two_state_index_refusal(&mut self, sym: NodeId, at: &Node) -> R<Option<Diagnostic>> {
-        if self.four_state(sym)? {
-            return Ok(None);
-        }
-        let name = self.ctx.ast.node(sym).map_err(one)?.name.clone();
-        Ok(Some(
-            Diagnostic::new(
-                EQV0151,
-                format!(
-                    "the index may be x and the construct assigns the two-state variable `{name}`"
-                ),
-            )
-            .with_payload(crate::ast::at_payload(at)),
-        ))
-    }
-
-    /// The two-state variables among `syms` (leaving out `inner`, the variables declared inside
-    /// the construct) that a construct with a selector that may be x assigns: their merged value
-    /// is stored through [`Self::two_state_state`].
-    fn two_state_syms(
-        &mut self,
-        syms: &BTreeSet<NodeId>,
-        inner: &BTreeSet<NodeId>,
-    ) -> R<BTreeSet<NodeId>> {
-        let mut out = BTreeSet::new();
-        for sym in syms.iter().filter(|s| !inner.contains(s)) {
-            if !self.four_state(*sym)? {
-                out.insert(*sym);
-            }
-        }
-        Ok(out)
-    }
-
-    /// The state of a two-state variable after a select that may be x merged its branches: the
-    /// value is stored as a two-state value, where an x bit reads 0 (IEEE 1800-2023 6.11.2,
-    /// p. 110), and the bits some path assigns are then defined. Cost: one node.
-    pub(super) fn two_state_state(&mut self, mut st: SymState) -> R<SymState> {
-        let width = self.ctx.width(st.cur);
-        st.cur = self.ctx.emit(Op::TwoState, &[st.cur], width)?;
-        for (d, a) in st.def.iter_mut().zip(&st.assigned) {
-            *d |= *a;
-        }
-        Ok(st)
     }
 
     /// A 1-bit signal that is true when two or more of the 1-bit signals `sels` are true.
@@ -2344,7 +2218,8 @@ impl Lower<'_, '_> {
         let selector = child(ast, n, "expr")?;
         let sel = self.read(selector)?;
         let sel_w = self.ctx.width(sel);
-        let sel_may_x = self.ctx.type_of(selector)?.four_state && !self.ctx.is_defined(sel);
+        let sel_may_x = !self.ctx.is_defined(sel)
+            && !carry_reads_type(self.ctx.rules, self.ctx.type_of(selector)?.four_state);
         let Some(Value::List(items)) = n.get("items") else {
             return Err(malformed(n, "items"));
         };
@@ -2484,18 +2359,6 @@ impl Lower<'_, '_> {
             .chain(default_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
-        let convert = if may_x {
-            let arms: Vec<&Node> = bodies
-                .iter()
-                .copied()
-                .chain(default_stmt)
-                .chain(rest.iter().copied().filter(|_| carry))
-                .collect();
-            let inner = self.declared_in(&arms);
-            self.two_state_syms(&syms, &inner)?
-        } else {
-            BTreeSet::new()
-        };
         let no_default_check = default_stmt.is_none() && check != Check::None && !full;
         // `unique` and `unique0`, with or without `default`: two matching items violate the
         // construct (owner ruling of the semantics page); the default covers no match only.
@@ -2551,9 +2414,6 @@ impl Lower<'_, '_> {
             if let (Some(m), Some(v)) = (multi_dynamic, viol.as_ref()) {
                 st = self.mux_state(SelectForm::Unique, m, v, &st)?;
             }
-            if convert.contains(&sym) {
-                st = self.two_state_state(st)?;
-            }
             self.put(sym, st);
         }
         Ok(carry)
@@ -2604,7 +2464,7 @@ impl Lower<'_, '_> {
             }
             None => {
                 let sig = self.read(ex)?;
-                let may_x = self.ctx.type_of(ex)?.four_state && !self.ctx.is_defined(sig);
+                let may_x = !self.ctx.is_defined(sig);
                 Label {
                     sig,
                     wild: Vec::new(),

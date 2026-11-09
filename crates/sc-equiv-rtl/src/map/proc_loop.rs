@@ -332,7 +332,7 @@ impl Lower<'_, '_> {
         match self.loop_state() {
             PathState::Live => self.stmt_inner(n),
             PathState::Stopped => Ok(()),
-            PathState::Maybe => self.loop_guard(&[n], |l| l.stmt_inner(n)),
+            PathState::Maybe => self.loop_guard(|l| l.stmt_inner(n)),
         }
     }
 
@@ -341,11 +341,7 @@ impl Lower<'_, '_> {
     /// before by the `if` rule, and the flags join by `or` (on the path that did not run, `stop`
     /// is 1 and `brk` keeps its value). The frame is a continuation: it is no condition for the
     /// known values, which keep the value of the paths that have not jumped.
-    pub(super) fn loop_guard(
-        &mut self,
-        nodes: &[&Node],
-        run: impl FnOnce(&mut Self) -> R<()>,
-    ) -> R<()> {
+    pub(super) fn loop_guard(&mut self, run: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         if self.depth >= MAX_STMT_DEPTH {
             return Err(one(Diagnostic::new(
                 EQV0152,
@@ -391,11 +387,6 @@ impl Lower<'_, '_> {
         let branch = self.pop_frame();
         r?;
         let may_x = !self.ctx.is_defined(sel);
-        let inner = if may_x {
-            self.declared_in(nodes)
-        } else {
-            BTreeSet::new()
-        };
         let not_taken = may_x && jump_on_x_not_taken(self.ctx.rules);
         for (sym, st) in branch {
             let j = if sym == stop {
@@ -422,11 +413,7 @@ impl Lower<'_, '_> {
                 st
             } else {
                 let base = self.base_state(sym)?;
-                let mut j = self.mux_state(SelectForm::If, sel, &st, &base)?;
-                if may_x && !inner.contains(&sym) && !self.four_state(sym)? {
-                    j = self.two_state_state(j)?;
-                }
-                j
+                self.mux_state(SelectForm::If, sel, &st, &base)?
             };
             // No `refresh_known`: a known variable keeps the value of the paths that run.
             self.log(sym);
@@ -509,7 +496,7 @@ impl Lower<'_, '_> {
                 }
                 Ok(())
             }
-            PathState::Maybe => self.loop_guard(steps, |l| {
+            PathState::Maybe => self.loop_guard(|l| {
                 for s in steps {
                     l.expr_stmt(s)?;
                 }

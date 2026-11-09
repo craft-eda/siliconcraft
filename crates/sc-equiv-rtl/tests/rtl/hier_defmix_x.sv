@@ -1,5 +1,5 @@
 // One body, two instances: one fed from a defined signal, one from an instance output that an x
-// source reaches (a division by a signal). The conversion in the body is refused: the body is
+// source reaches (a division by a signal). The conversion in the body keeps the x: the body is
 // analysed once for all its instances.
 module hier_defmix_x_leaf (input logic [3:0] x, output bit [3:0] y);
   assign y = x;

@@ -1,0 +1,392 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "conv_countones_four",
+"kind": "Instance",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "conv_countones_four",
+"kind": "InstanceBody",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "s",
+"kind": "Port",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 45,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"direction": "In",
+"internalSymbol": "8 s"
+},
+{
+"name": "s",
+"kind": "Net",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 45,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10,
+"isSigned": false
+}
+}
+},
+{
+"name": "n",
+"kind": "Port",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 65,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[3:0]"
+},
+"direction": "Out",
+"internalSymbol": "13 n"
+},
+{
+"name": "n",
+"kind": "Variable",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 65,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"lifetime": "Static"
+},
+{
+"name": "xl",
+"kind": "Variable",
+"source_file": "conv_countones_four.sv",
+"source_line": 3,
+"source_column": 15,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10
+},
+"range": "[7:0]"
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "conv_countones_four.sv",
+"source_line": 4,
+"source_column": 10,
+"addr": 16,
+"assignment": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"left": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"symbol": "14 xl"
+},
+"right": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 33,
+"kind": "Concatenation",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"operands": [
+{
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 16,
+"source_column_end": 20,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 17,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[5:0]"
+},
+"value": "6'b0"
+},
+{
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 22,
+"source_column_end": 26,
+"kind": "ElementSelect",
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7
+},
+"value": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 22,
+"source_column_end": 23,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 s"
+},
+"selector": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 24,
+"source_column_end": 25,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 18,
+"isSigned": true
+},
+"value": "1",
+"constant": "1"
+}
+},
+{
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 28,
+"source_column_end": 32,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 19,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10
+},
+"range": "[0:0]"
+},
+"value": "1'bx"
+}
+]
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "conv_countones_four.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 20,
+"assignment": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 32,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "13 n"
+},
+"right": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 32,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"operand": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 32,
+"kind": "Conversion",
+"conversionKind": "Explicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 21,
+"isSigned": true,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 22,
+"isSigned": true
+},
+"range": "[3:0]"
+},
+"operand": {
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 17,
+"source_column_end": 31,
+"kind": "Call",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 18
+},
+"subroutine": "$countones",
+"arguments": [
+{
+"source_file_start": "conv_countones_four.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 28,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"symbol": "14 xl"
+}
+]
+}
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "23 conv_countones_four"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "conv_countones_four",
+"kind": "Definition",
+"source_file": "conv_countones_four.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 23,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

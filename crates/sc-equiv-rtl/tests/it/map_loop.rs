@@ -324,10 +324,10 @@ fn a_break_under_an_x_condition_makes_the_guard_x_and_merges() {
     // with v[1] = 0 the step to 2 merges with 0x.
     assert_eq!(got1["k4"], "0x");
     assert_eq!(got["k4"], "xx");
-    // A two-state loop variable stores each merge through the conversion to two-state: an x
-    // bit reads 0 (rule "two-state variable gets 0").
-    assert_eq!(got["k2"], "00");
-    assert_eq!(got1["k2"], "00");
+    // A two-state loop variable keeps the x of each merge, as the four-state one does (rule
+    // "two-state merge").
+    assert_eq!(got["k2"], "xx");
+    assert_eq!(got1["k2"], "0x");
     // A continue under x: the guarded write of c[0] merges with 0; the continue path goes on
     // at the step, so i = 1 runs with a defined guard.
     assert_eq!(got["c"], "1x");

@@ -2542,7 +2542,7 @@ fn settle_obligations(
 
 /// The end of the obligation rules: each obligation bad that no accepted certificate covers
 /// (`covered` says all are) and that a replayed trace shows is a refusal with the code of its
-/// construct (`EQV0114`, `EQV0151`, `EQV0194`), the message with the site, the structural path of
+/// construct that recorded it, the message with the site, the structural path of
 /// the x, the instance, the step and the trace file; each one neither covered nor shown is
 /// `EQV0024`. Both in the order of the obligations, so the output does not depend on the
 /// threads.

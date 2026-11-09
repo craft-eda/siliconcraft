@@ -99,14 +99,23 @@ fn word(width: usize, v: u64) -> String {
 /// Runs the model for the steps given as `(input, value)` lists (a missing input is all 0) and
 /// returns the outputs of each step (values before the edge of the step).
 fn run(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<String, String>> {
+    run_with(m, clock, steps, &Rules::exact())
+}
+
+/// As [`run`], with the given rules for the blasters.
+pub(crate) fn run_with(
+    m: &Model,
+    clock: &str,
+    steps: &[&[(&str, &str)]],
+    rules: &Rules,
+) -> Vec<BTreeMap<String, String>> {
     let spec = ClockSpec::One {
         port: clock.to_owned(),
         edge: Edge::Pos,
     };
-    let rules = Rules::exact();
-    let nets = clock_nets_with(m, &spec, &rules).unwrap_or_else(|d| panic!("clock: {d:?}"));
+    let nets = clock_nets_with(m, &spec, rules).unwrap_or_else(|d| panic!("clock: {d:?}"));
     let mut b = AigBuilder::new();
-    let blasted = one_clock(m, &nets, Encoding::Dual, &rules, &mut b)
+    let blasted = one_clock(m, &nets, Encoding::Dual, rules, &mut b)
         .unwrap_or_else(|d| panic!("encode: {d:?}"));
     let module = top(m);
     let outs: Vec<(String, SigId)> = module

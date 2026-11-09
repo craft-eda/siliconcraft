@@ -1,4 +1,4 @@
-// A read of a two-state array through an index that may be x: refused with its position.
+// A read of a two-state array through an index that may be x: the read is x.
 module array_x_read_two (input logic a, output bit [7:0] y);
   bit [7:0] mem[4];
   logic [1:0] i;

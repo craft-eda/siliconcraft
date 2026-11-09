@@ -1,5 +1,5 @@
 // A two-state function result returned inside nested ifs on a condition that an x source
-// (`1'bx`) reaches: the returns would merge an x into the two-state result (EQV0151).
+// (`1'bx`) reaches: the returns merge an x into the two-state result.
 module subprog_ret_fn_x (
     input  logic [3:0] len,
     input  logic [3:0] lim,

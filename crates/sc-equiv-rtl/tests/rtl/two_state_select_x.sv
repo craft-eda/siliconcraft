@@ -1,6 +1,6 @@
 // A case or an if on a selector that may be x, assigning a two-state variable: the branches merge
 // as for any x selector, and the merged value is stored as a two-state value, where an x bit
-// reads 0 (IEEE 1800-2023 6.11.2). The bits the branches agree on are kept.
+// stays (the don't care rule; 6.11.2 reads 0). The bits the branches agree on are kept.
 module two_state_select_x (
   input  bit [1:0] s,
   input  logic [1:0] t,

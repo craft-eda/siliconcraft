@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Dir, Edge, Model, Module, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0124, EQV0151, EQV0157, EQV0180, EQV0182, EQV0183};
+use sc_equiv_rtl::codes::{EQV0101, EQV0124, EQV0157, EQV0180, EQV0182, EQV0183};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::subprog::SUPPORTED;
 
@@ -648,31 +648,12 @@ fn a_call_that_inlines_too_many_bodies_is_eqv0183() {
 }
 
 #[test]
-fn two_state_output_after_a_return_under_an_x_condition_is_eqv0151() {
-    let d = err("subprog_ret_bit");
-    assert_eq!(d[0].code(), EQV0151, "{}", msgs(&d));
-    assert!(
-        d[0].message.contains("`y`") || d[0].message.contains("`o`"),
-        "{}",
-        msgs(&d)
-    );
-    assert!(
-        d[0].message.contains(" at subprog_ret_bit.sv:"),
-        "{}",
-        msgs(&d)
-    );
-    // The refusal names the x source the reach found (`1'bx`) and the path to the condition.
-    assert!(
-        d[0].message
-            .contains("the x source is an x or z bit of a constant in `subprog_ret_bit`"),
-        "{}",
-        msgs(&d)
-    );
-    assert!(
-        d[0].message.contains("`subprog_ret_bit`.`c` bit 0"),
-        "{}",
-        msgs(&d)
-    );
+fn two_state_output_after_a_return_under_an_x_condition_merges() {
+    let m = ok("subprog_ret_bit");
+    // c = a ? b : x. A condition that may be x merges the paths: 0 (returned) and 1.
+    assert_eq!(out(&m, &[("a", "0"), ("b", "0")], "y"), "x");
+    assert_eq!(out(&m, &[("a", "1"), ("b", "1")], "y"), "0");
+    assert_eq!(out(&m, &[("a", "1"), ("b", "0")], "y"), "1");
 }
 
 #[test]
@@ -691,18 +672,19 @@ fn two_state_result_returned_under_conditions_no_x_source_reaches_maps() {
 }
 
 #[test]
-fn two_state_result_returned_under_a_condition_an_x_source_reaches_is_eqv0151() {
-    let d = err("subprog_ret_fn_x");
-    assert_eq!(d[0].code(), EQV0151, "{}", msgs(&d));
-    assert_eq!(
-        d[0].message,
-        "the condition of a return may be x, and the statements after the return assign the \
-         two-state variable `f` (the x source is an x or z bit of a constant in \
-         `subprog_ret_fn_x`, on the path `subprog_ret_fn_x`.`wk` bit 0) at \
-         subprog_ret_fn_x.sv:15:7",
-        "{}",
-        msgs(&d)
-    );
+fn two_state_result_returned_under_a_condition_that_may_be_x_merges() {
+    let m = ok("subprog_ret_fn_x");
+    let y = |len: &str, lim: &str, w: &str| {
+        crate::map_array::run_flat(&m, &[("len", len), ("lim", lim), ("w", w)])
+            .remove("y")
+            .unwrap()
+    };
+    // w = 0 makes the inner condition x. l >= m returns 1 on every path: y = 0.
+    assert_eq!(y("0101", "0011", "0"), "0");
+    // Both paths return 0: the merge is 0 and y = 1.
+    assert_eq!(y("0001", "0011", "0"), "1");
+    // The paths return 0 and 1: x.
+    assert_eq!(y("0011", "0100", "0"), "x");
 }
 
 #[test]
@@ -757,16 +739,16 @@ fn concretes(text: &str) -> Vec<u32> {
     all
 }
 
-/// The merge of the values: a bit they agree on keeps its value, the others are `x` (or `0`
-/// for a two-state result).
-fn merged(values: &[u32], two_state: bool) -> String {
+/// The merge of the values: a bit they agree on keeps its value, the others are `x`, also for a
+/// two-state result.
+fn merged(values: &[u32]) -> String {
     (0..4)
         .rev()
         .map(|b| {
             let ones = values.iter().filter(|v| (*v >> b) & 1 == 1).count();
             if ones == values.len() {
                 '1'
-            } else if ones == 0 || two_state {
+            } else if ones == 0 {
                 '0'
             } else {
                 'x'
@@ -864,19 +846,18 @@ fn a_return_in_case_items_under_an_x_selector_merges_every_path() {
                 r
             };
             // The ariane shape: nested cases, a `default` that does nothing, a return after.
-            let want = merged(&all(&|s, a| be_gen(a, s)), false);
+            let want = merged(&all(&|s, a| be_gen(a, s)));
             assert_eq!(out(&m, &ins, "y_be"), want, "be_gen size {sz} addr {ad}");
-            let want = merged(&all(&fi), false);
+            let want = merged(&all(&fi));
             assert_eq!(out(&m, &ins, "y_inner"), want, "fi {sz} {ad}");
         }
         let (vv, vmk) = vm(sz);
         let ins = [("v_i", vv.as_str()), ("v_m", vmk.as_str())];
         let vs = concretes(sz);
-        let w =
-            |f: &dyn Fn(u32) -> u32, t| merged(&vs.iter().map(|v| f(*v)).collect::<Vec<_>>(), t);
-        assert_eq!(out(&m, &ins, "y_un"), w(&fu, false), "fu {sz}");
-        assert_eq!(out(&m, &ins, "y_after"), w(&fa, false), "fa {sz}");
-        assert_eq!(out(&m, &ins, "y_two"), w(&fb, true), "fb {sz}");
+        let w = |f: &dyn Fn(u32) -> u32| merged(&vs.iter().map(|v| f(*v)).collect::<Vec<_>>());
+        assert_eq!(out(&m, &ins, "y_un"), w(&fu), "fu {sz}");
+        assert_eq!(out(&m, &ins, "y_after"), w(&fa), "fa {sz}");
+        assert_eq!(out(&m, &ins, "y_two"), w(&fb), "fb {sz}");
     }
     for z in [
         "000", "001", "010", "011", "100", "111", "0xx", "x1x", "1xx", "xxx", "x00", "01x",
@@ -884,7 +865,7 @@ fn a_return_in_case_items_under_an_x_selector_merges_every_path() {
         let (zv, zm) = vm(z);
         let ins = [("z_i", zv.as_str()), ("z_m", zm.as_str())];
         let vs = concretes(z);
-        let want = merged(&vs.iter().map(|v| fz(*v)).collect::<Vec<_>>(), false);
+        let want = merged(&vs.iter().map(|v| fz(*v)).collect::<Vec<_>>());
         assert_eq!(out(&m, &ins, "y_cz"), want, "fz {z}");
     }
 }
@@ -897,16 +878,6 @@ fn the_statements_after_a_case_on_a_defined_selector_run_once() {
         let ins = [("v_i", st), ("a_i", at.as_str())];
         assert_eq!(out(&m, &ins, "y_dsel"), bin(want, 4), "s = {s}, a = {a}");
     }
-}
-
-#[test]
-fn mutation_two_state_keeps_x_leaves_the_x_of_a_returned_merge() {
-    use sc_equiv_model::rules::Mutation;
-    let rules = Rules::mutated(Mutation::TwoStateKeepsX);
-    let m = map_with("subprog_case_ret", &rules).unwrap();
-    let ins = [("v_i", "00"), ("v_m", "10")];
-    let got = run_with(&m, &ins, &rules).remove("y_two").unwrap();
-    assert_eq!(got, "00x1", "the merge of 1 and 3 keeps its x");
 }
 
 #[test]

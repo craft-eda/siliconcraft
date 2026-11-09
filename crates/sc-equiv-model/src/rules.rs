@@ -58,6 +58,30 @@ pub enum Mutation {
     LabelXzTaintDropped,
     /// The conversion to a two-state value keeps an x bit instead of reading 0.
     TwoStateKeepsX,
+    /// A conversion to a two-state type reads an x bit as 0 (the rule before the don't care rule). Mapping level.
+    ConversionReadsZero,
+    /// A conversion to a two-state type makes every bit x, also a defined one. Mapping level.
+    ConversionMakesX,
+    /// A `unique` or `priority` violation of a two-state variable reads 0 instead of x. Mapping level.
+    ViolationReadsZero,
+    /// A select by an index that may be x reads 0 for a two-state value instead of x. Mapping level.
+    XIndexReadsZero,
+    /// A two-state automatic local or function result read before any write is x, not 0. Mapping level.
+    FreshReadsX,
+    /// The default of a two-state variable without an initial value is x, not 0. Mapping level.
+    InitFillX,
+    /// A two-state array read through an index outside the array is x, not 0. Mapping level.
+    ArrayFillX,
+    /// A two-state element select by a constant index outside the value or with x bits is x, not 0. Mapping level.
+    ElemSelectFillX,
+    /// A two-state register starts at x, not 0. Mapping level.
+    RegisterStartsX,
+    /// An undriven bit of a two-state variable is x, not 0. Mapping level.
+    UndrivenFillX,
+    /// A two-state variable written on a violation path counts as defined. Mapping level.
+    TwoStateDefinedByType,
+    /// A function with a two-state selector that may be x does not carry the statements after its case into the arms. Mapping level.
+    CarryReadsType,
 }
 
 /// The rule set the blasters apply.

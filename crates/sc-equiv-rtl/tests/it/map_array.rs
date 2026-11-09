@@ -22,7 +22,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0151, EQV0159};
+use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0159};
 use sc_equiv_rtl::json::read;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -561,28 +561,29 @@ fn a_range_select_over_a_computed_element_is_eqv0101_with_its_position() {
 }
 
 #[test]
-fn x_index_into_a_two_state_array_is_eqv0151() {
-    let d = err("array_x_index_two");
-    assert_eq!(*d[0].code(), EQV0151, "{d:?}");
+fn x_index_into_a_two_state_array_merges_the_elements_it_can_name() {
+    // `mem[x0] = 9`: the index names element 0 or 2; element 0 merges 1 and 9 (bit 3 differs).
+    let m = ok("array_x_index_two");
+    assert_eq!(out(&m, &[], "y"), "0000x001");
 }
 
 #[test]
-fn x_read_of_a_two_state_array_reads_0_11_5_1() {
+fn x_read_of_a_two_state_array_is_x() {
     let m = ok("array_x_read_two");
     for a in ["0", "1", "x"] {
-        assert_eq!(out(&m, &[("a", a)], "y"), "00000000", "a = {a}");
+        assert_eq!(out(&m, &[("a", a)], "y"), "xxxxxxxx", "a = {a}");
     }
 }
 
 #[test]
-fn two_state_bit_and_part_selects_read_0_for_an_x_or_outside_index() {
+fn two_state_bit_and_part_selects_read_x_for_an_x_index_and_0_outside() {
     let m = ok("array_two_state_x");
     let v = 0b1011_0101u32;
     for s in 0..4u32 {
         let (st, vt) = (bin(s, 2), bin(v, 8));
         let ins = [("s", st.as_str()), ("v", vt.as_str())];
-        assert_eq!(out(&m, &ins, "b_x"), "0", "s = {s}");
-        assert_eq!(out(&m, &ins, "p_x"), "0000", "s = {s}");
+        assert_eq!(out(&m, &ins, "b_x"), "x", "s = {s}");
+        assert_eq!(out(&m, &ins, "p_x"), "xxxx", "s = {s}");
         // `v[{2'b10, s}]` is bit 8 to 11: outside the 8 bits.
         assert_eq!(out(&m, &ins, "b_oob"), "0", "s = {s}");
         // `v[{s, 1'b1} +: 4]` starts at 1, 3, 5, 7; bits 8 and above read 0.
@@ -594,17 +595,17 @@ fn two_state_bit_and_part_selects_read_0_for_an_x_or_outside_index() {
 }
 
 #[test]
-fn two_state_tables_read_0_for_an_x_or_outside_index_and_the_element_otherwise() {
+fn two_state_tables_read_x_for_an_x_index_0_outside_and_the_element_otherwise() {
     let m = ok("array_two_state_x");
     for s in 0..4u32 {
         let s = bin(s, 2);
-        // An index with an x bit reads 0, also when every row is the same.
+        // An index with an x bit reads x, also when every row is the same.
         assert_eq!(
             out(&m, &[("s", &s)], "y_x_all_equal"),
-            "00000000",
+            "xxxxxxxx",
             "s = {s}"
         );
-        assert_eq!(out(&m, &[("s", &s)], "y_x_short"), "00000000", "s = {s}");
+        assert_eq!(out(&m, &[("s", &s)], "y_x_short"), "xxxxxxxx", "s = {s}");
         // A defined index reads the element; index 3 is outside SHORT.
         assert_eq!(out(&m, &[("s", &s)], "y_def"), "11111111", "s = {s}");
     }
@@ -1116,10 +1117,10 @@ fn an_assign_driven_index_read_in_a_block_is_defined() {
 }
 
 #[test]
-fn an_assign_driven_index_with_an_x_bit_reads_0() {
+fn an_assign_driven_index_with_an_x_bit_reads_x() {
     let m = ok("array_order_x");
     for s in ["00", "01", "10", "11"] {
-        assert_eq!(out(&m, &[("s", s)], "y"), bin(0, 32), "s = {s}");
+        assert_eq!(out(&m, &[("s", s)], "y"), "x".repeat(32), "s = {s}");
     }
 }
 
@@ -1130,10 +1131,10 @@ fn a_for_header_variable_written_by_its_initial_value_only_is_a_write_of_the_blo
 }
 
 #[test]
-fn bits_a_block_reads_of_its_own_variable_driven_with_x_elsewhere_read_0() {
+fn bits_a_block_reads_of_its_own_variable_driven_with_x_elsewhere_read_x() {
     let m = ok("array_order_self");
     for s in ["00", "01", "10", "11"] {
-        assert_eq!(out(&m, &[("s", s)], "y"), bin(0, 32), "s = {s}");
+        assert_eq!(out(&m, &[("s", s)], "y"), "x".repeat(32), "s = {s}");
     }
 }
 
@@ -1234,17 +1235,17 @@ fn a_level_sensitive_event_list_is_combinational() {
 }
 
 #[test]
-fn a_case_or_if_on_an_x_selector_stores_a_two_state_value() {
+fn a_case_or_if_on_an_x_selector_stores_a_two_state_value_with_its_x() {
     let m = ok("two_state_select_x");
     for s in 0..4u32 {
         let st = bin(s, 2);
         let ins = [("s", st.as_str())];
-        // Bits the items differ in read 0, the bits they agree on keep their value.
-        let want_case = if s >> 1 == 0 { "1010" } else { "0111" };
+        // Bits the items differ in are x, the bits they agree on keep their value.
+        let want_case = if s >> 1 == 0 { "1x10" } else { "x111" };
         assert_eq!(out(&m, &ins, "y_case"), want_case, "s = {s}");
-        assert_eq!(out(&m, &ins, "y_if"), "1010", "s = {s}");
-        // The function: {12, 14} merge to 1100, {3, 7} to 0011.
-        let want_fn = if s >> 1 == 0 { "1100" } else { "0011" };
+        assert_eq!(out(&m, &ins, "y_if"), "1x10", "s = {s}");
+        // The function: {12, 14} merge to 11x0, {3, 7} to 0x11.
+        let want_fn = if s >> 1 == 0 { "11x0" } else { "0x11" };
         assert_eq!(out(&m, &ins, "y_fn"), want_fn, "s = {s}");
     }
     // A selector that is defined reads the item.
@@ -1258,24 +1259,16 @@ fn a_case_or_if_on_an_x_selector_stores_a_two_state_value() {
     }
 }
 
-#[test]
-fn mutation_two_state_keeps_x_leaves_the_x_in_the_stored_value() {
-    use sc_equiv_model::rules::Mutation;
-    let (ast, _) = read(&bytes("two_state_select_x")).unwrap();
-    let rules = Rules::mutated(Mutation::TwoStateKeepsX);
-    let m = sc_equiv_rtl::map::map(&ast, "two_state_select_x", None, &rules).unwrap();
-    let got = run_with(&m, &[("s", "00")], &rules)
-        .remove("y_case")
-        .unwrap();
-    assert_eq!(got, "1x10", "the merged value keeps its x");
-    let exact = run_with(&m, &[("s", "00")], &Rules::exact())
-        .remove("y_case")
-        .unwrap();
-    assert_eq!(exact, "1010");
+/// The merge of two equal-width values: the bits they agree on, x elsewhere.
+fn mrg(a: &str, b: &str) -> String {
+    a.chars()
+        .zip(b.chars())
+        .map(|(x, y)| if x == y && x != 'x' { x } else { 'x' })
+        .collect()
 }
 
 #[test]
-fn a_conditional_on_an_x_condition_into_a_two_state_result_stores_0_for_the_x() {
+fn a_conditional_on_an_x_condition_into_a_two_state_result_keeps_the_x() {
     let m = ok("two_state_cond_x");
     for (a, b) in [
         (0b1010u32, 0b1110u32),
@@ -1285,12 +1278,12 @@ fn a_conditional_on_an_x_condition_into_a_two_state_result_stores_0_for_the_x() 
     ] {
         let (at, bt) = (bin(a, 4), bin(b, 4));
         let ins = [("s", "00"), ("a", at.as_str()), ("b", bt.as_str())];
-        // The bits the arms agree on keep their value, the others read 0: a & b.
-        let want = bin(a & b, 4);
+        // The bits the arms agree on keep their value, the others are x.
+        let want = mrg(&at, &bt);
         for name in ["y_net", "y_blk", "y_ret", "y_arg"] {
             assert_eq!(out(&m, &ins, name), want, "{name}, a = {a}, b = {b}");
         }
-        // Four-state arms: the same value, through the conversion at the store.
+        // Four-state arms: the same value.
         let lt = bin(a ^ 0b0110, 4);
         let ins_l = [
             ("s", "00"),
@@ -1298,14 +1291,10 @@ fn a_conditional_on_an_x_condition_into_a_two_state_result_stores_0_for_the_x() 
             ("lb", bt.as_str()),
             ("lc", lt.as_str()),
         ];
-        assert_eq!(
-            out(&m, &ins_l, "y_log"),
-            bin(a & b, 4),
-            "log, a = {a}, b = {b}"
-        );
+        assert_eq!(out(&m, &ins_l, "y_log"), want, "log, a = {a}, b = {b}");
         assert_eq!(
             out(&m, &ins_l, "y_nest"),
-            bin(a & b & (a ^ 0b0110), 4),
+            mrg(&want, &lt),
             "nest, a = {a}, b = {b}"
         );
         // A defined condition reads the arm.
@@ -1314,15 +1303,4 @@ fn a_conditional_on_an_x_condition_into_a_two_state_result_stores_0_for_the_x() 
             assert_eq!(out(&m, &ins, "y_def"), bin(w, 4), "t = {t}");
         }
     }
-}
-
-#[test]
-fn mutation_two_state_keeps_x_leaves_the_x_of_a_conditional() {
-    use sc_equiv_model::rules::Mutation;
-    let (ast, _) = read(&bytes("two_state_cond_x")).unwrap();
-    let rules = Rules::mutated(Mutation::TwoStateKeepsX);
-    let m = sc_equiv_rtl::map::map(&ast, "two_state_cond_x", None, &rules).unwrap();
-    let ins = [("s", "00"), ("a", "1010"), ("b", "1110")];
-    let got = run_with(&m, &ins, &rules).remove("y_net").unwrap();
-    assert_eq!(got, "1x10", "the merged value keeps its x");
 }

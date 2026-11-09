@@ -331,17 +331,7 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         None => {
             ctx.calls.push(c.id);
             let statics = statics_of(&c);
-            let outputs: BTreeSet<NodeId> = c
-                .ret_var
-                .into_iter()
-                .chain(
-                    c.formals
-                        .iter()
-                        .filter(|(_, f)| matches!(direction(f), Ok("Out" | "InOut")))
-                        .map(|(id, _)| *id),
-                )
-                .collect();
-            let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics, outputs)
+            let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics)
                 .and_then(|lowered| finish_call(ctx, &c, &lowered));
             ctx.calls.pop();
             r

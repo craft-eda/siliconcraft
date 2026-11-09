@@ -14,7 +14,7 @@
 //!   p. 295); a computed index selects through a dynamic slice; a slice or a whole array is a
 //!   range of elements; a write follows the write rule of the combinational blocks (the index is
 //!   read at its place in the block, an index outside the array writes nothing, an index that may
-//!   be x merges, and one into a two-state array is `EQV0151`).
+//!   be x merges, also into a two-state array).
 //! - The declared name of an array is one item with a range for each dimension, `mem[0:3][7:0]`
 //!   for `logic [7:0] mem [4]`, so the bit names are those of the elements. A port and a register
 //!   are named for each element instead ([`elements`]): `mem[3][7:0]`, with the indices as
@@ -538,9 +538,9 @@ pub struct Rows {
 /// `index == k ? row k : (rows after it)`, with the value of an index outside the array (x, 0 for
 /// two-state rows) at the end. An index with an x bit reads x in every bit (IEEE 1800-2023
 /// 11.5.1, p. 295): with an x bit in the index no comparison is 1, so the select ends in the
-/// value for no match, all x, and the merge of any row with all x is x in every bit. For two-state
-/// rows the index with an x bit reads 0 in every bit (same clause): the result is marked x by
-/// `index_x` (below) and `Op::TwoState` reads it as 0.
+/// value for no match, all x, and the merge of any row with all x is x in every bit. For
+/// two-state rows the index with an x bit reads x in every bit as well (a deviation from the same
+/// clause, see the semantics page): the result is marked x by `index_x` (below).
 ///
 /// When the rows cover every value of the index type, no defined index is outside the array, so
 /// the last row is the end of the select instead of the value for no match, and an index that
@@ -564,7 +564,11 @@ pub fn select_read(
     idx_signed: bool,
 ) -> R<SigId> {
     let defined = ctx.is_defined(idx);
-    let fill = if rows.four_state { Bit4::X } else { Bit4::Zero };
+    let fill = crate::map::expr::start_bit(
+        ctx.rules,
+        rows.four_state,
+        crate::map::expr::ZeroSite::Array,
+    );
     let iw = ctx.width(idx);
     let count = (i128::from(rows.left) - i128::from(rows.right)).unsigned_abs() + 1;
     let index_at = |pos: u128| {
@@ -626,11 +630,15 @@ pub fn select_read(
         let index_x = ctx.emit(Op::Xor, &[parity, parity], 1)?;
         let mask = ctx.emit(Op::Repl(rows.elem), &[index_x], rows.elem)?;
         let marked = ctx.emit(Op::Xor, &[out, mask], rows.elem)?;
-        if rows.four_state {
-            return Ok(marked);
+        // Two-state rows keep the x of the index too (the conversion rule of the semantics
+        // page).
+        #[cfg(feature = "mutation-controls")]
+        if !rows.four_state
+            && ctx.rules.mutation() == Some(sc_equiv_model::rules::Mutation::XIndexReadsZero)
+        {
+            return ctx.emit(Op::TwoState, &[marked], rows.elem);
         }
-        // Two-state rows: the x of the index reads 0 (11.5.1, p. 295).
-        return ctx.emit(Op::TwoState, &[marked], rows.elem);
+        return Ok(marked);
     }
     Ok(out)
 }

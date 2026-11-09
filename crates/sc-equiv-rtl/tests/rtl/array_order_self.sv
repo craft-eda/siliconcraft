@@ -1,5 +1,5 @@
 // A block reads bits of a variable it also writes, and another block drives those bits with an
-// x bit: the index may be x, refused with its position.
+// x bit: the index may be x and the read is x.
 module array_order_self (input bit [1:0] s, output int unsigned y);
   localparam int unsigned TABLE[4] = '{10, 20, 30, 40};
   logic [3:0] w;

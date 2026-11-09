@@ -17,20 +17,15 @@
 //! - A constant is read from the form slang prints (`constant.rs`). x and z bits are kept: an x
 //!   is a don't care of the gold side, and a z is refused by the model (`EQV0311`) as soon as an
 //!   operator reads it, so the mapping never turns a z into an x.
-//! - A conversion from a four-state to a two-state type turns x and z into 0 (6.11.2, p. 110).
-//!   A constant is converted exactly; another value only if it is provably free of x
-//!   (`EQV0114` otherwise): the mapping uses `Op::TwoState` for the select of a two-state value,
-//!   for a `?:` on a condition that may be x over arms free of x (the merge is the only x; the
-//!   operator is a two-state value as soon as it is made when its type is two-state) and for the
-//!   store of an `if` or `case` (see `proc_comb`). A signal is provably free of x only if it is the result of nodes of defined operands
-//!   or the caller marked it with [`ExprCtx::mark_defined`]; everything else may be x. With
-//!   [`ExprCtx::defer_two_state`] (every body of a design) a conversion of a value that may be x
-//!   is made too and recorded as an obligation: the design drops it when no x source of the
-//!   whole model reaches the operand, refuses it (`EQV0114`) when a source the model does not
-//!   carry does, and else carries it in `Model::x_obligations` (`sc_equiv_model::xreach`).
-//! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
-//!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a
-//!   defined operand (`EQV0120`, 20.9 p. 634).
+//! - A conversion from a four-state to a two-state type: a constant is converted exactly (x and
+//!   z become 0, 6.11.2, p. 110); a run-time value passes the x on, on both rails (a stated
+//!   deviation, rule "Two-state conversion keeps x" of the semantics page). A signal is provably
+//!   free of x only if it is the result of nodes of defined operands or the caller marked it
+//!   with [`ExprCtx::mark_defined`]; the type does not decide it. Where a two-state value is 0
+//!   without an x source (Table 6-7, a defined index outside the value, a constant index with x
+//!   bits) it stays 0 ([`ZeroSite`]).
+//! - A dynamic select with an index that may be x reads x in every bit, for a two-state value
+//!   too; the bit-count functions need a defined four-state operand (`EQV0120`, 20.9 p. 634).
 //! - A `?:` whose condition is a known constant maps the live arm only (11.4.11, p. 285), so a
 //!   dead arm that reads its own target is no loop.
 //!
@@ -40,7 +35,7 @@
 //! `O(max(index width, 24))` bits. The recursion depth is the nesting of the expression, capped
 //! by [`MAX_EXPR_DEPTH`] (512 levels), which fits a stack of 2 MiB (a test checks it).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
@@ -52,8 +47,8 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135,
-    EQV0139, EQV0140, EQV0157, EQV0158, EQV0159, EQV0172, EQV0194,
+    EQV0101, EQV0104, EQV0111, EQV0113, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139,
+    EQV0157, EQV0158, EQV0159, EQV0172,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -299,26 +294,11 @@ pub struct ExprCtx<'a> {
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
-    /// Signals that may be x only because a `?:` with a condition that may be x merged arms that
-    /// are free of x (11.4.11, p. 285): a two-state conversion of such a signal is exact
-    /// (`Op::TwoState`, 6.11.2, p. 110) and not `EQV0114`.
-    merge_only: BTreeSet<SigId>,
     /// The notes of the mapping so far: ignored blocks, assertions, delays and system tasks.
     pub notes: Vec<Diagnostic>,
     /// The facts recorded for the search so far, on signals of `module`
     /// ([`crate::map::facts`]).
     pub facts: Vec<crate::map::facts::RawFact>,
-    /// Whether a two-state conversion of a value the local rule cannot show free of x is
-    /// deferred instead of refused: the conversion is made (`Op::TwoState`) and the operand
-    /// recorded in [`ExprCtx::obligations`], which the caller sorts on the whole model
-    /// (`sc_equiv_model::xreach::discharge`): dropped, refused with the recorded code or carried
-    /// in the model. Off by default, so a
-    /// context that does not prove the obligations refuses at once.
-    pub defer_two_state: bool,
-    /// The deferred conversions: the operand (never the output of the conversion) and the
-    /// `EQV0114` (or `EQV0151`, `EQV0194`) that refuses it when an x source can reach the
-    /// operand.
-    pub obligations: Vec<(SigId, Diagnostic)>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -345,32 +325,15 @@ impl<'a> ExprCtx<'a> {
             inlined: 0,
             arg_depth: 0,
             producer: vec![u32::MAX; module_sigs],
-            merge_only: BTreeSet::new(),
             notes: Vec::new(),
             facts: Vec::new(),
-            defer_two_state: false,
-            obligations: Vec::new(),
         }
-    }
-
-    /// The conversion of `s`, a value that may be x, to two-state: `refusal` (`EQV0114`) at
-    /// once, or, with [`ExprCtx::defer_two_state`], `TwoState(s)` and an obligation. The
-    /// conversion is exact (6.11.2, p. 110) and the identity when `s` is never x, which the
-    /// obligation states.
-    pub(crate) fn two_state_or_refuse(&mut self, s: SigId, refusal: Diagnostic) -> R<SigId> {
-        if !self.defer_two_state {
-            return Err(one(refusal));
-        }
-        let w = self.width(s);
-        let out = self.emit(Op::TwoState, &[s], w)?;
-        self.obligations.push((s, refusal));
-        Ok(out)
     }
 
     /// Marks `sig` as provably free of x and z: an input port of the top module, or a signal
     /// whose every driver the caller has built from defined values. Everything else may be x,
-    /// so a two-state conversion and a bit-count function of it are refused (`EQV0114`,
-    /// `EQV0120`).
+    /// so a bit-count function of a four-state one is refused (`EQV0120`). A two-state type
+    /// does not make a signal defined: a conversion passes the x on.
     pub fn mark_defined(&mut self, sig: SigId) {
         self.set_defined(sig, true);
     }
@@ -423,7 +386,8 @@ impl<'a> ExprCtx<'a> {
             Op::Div { .. } | Op::Mod { .. } | Op::DynSlice { .. } | Op::Free => true,
             _ => false,
         };
-        // The conversion to two-state reads 0 for an x, so its result is defined whatever it reads.
+        // `Op::TwoState` (inside the aggregate `?:` rule only) reads 0 for an x, so its result is
+        // defined whatever it reads.
         let defined =
             matches!(op, Op::TwoState) || (!creates_x && args.iter().all(|a| self.is_defined(*a)));
         self.set_defined(out, defined);
@@ -981,7 +945,7 @@ fn text<'n>(n: &'n Node, key: &str) -> R<&'n str> {
 /// # Errors
 ///
 /// `EQV0101` for a construct the mapping does not read, `EQV0111` for a type the model cannot
-/// hold, `EQV0107` for a constant not in the printed form, `EQV0114` for a two-state conversion
+/// hold, `EQV0107` for a constant not in the printed form, `EQV0120` for a bit count
 /// of a value that may be x, and `EQV0104` or `EQV0105` for a damaged file.
 pub fn map_expr(ctx: &mut ExprCtx<'_>, e: &Node) -> Result<SigId, Vec<Diagnostic>> {
     if ctx.depth >= MAX_EXPR_DEPTH {
@@ -1085,6 +1049,52 @@ fn unary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     ctx.expect_width(e, r, ty.width, "the result")
 }
 
+/// The places where a two-state value is 0 without any x source (Table 6-7, 11.5.1): these keep
+/// 0 under the don't care rule of the semantics page, and each has a seeded fault that makes it
+/// x (a test per site).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ZeroSite {
+    /// An automatic local or a function result read before any write.
+    Fresh,
+    /// A variable without an initial value.
+    Init,
+    /// A row of an array read through a defined index outside it.
+    Array,
+    /// An element select by a constant outside the value or with x bits.
+    ElemSelect,
+    /// The start of a register.
+    Register,
+    /// A bit with no driver.
+    Undriven,
+}
+
+/// The bit a value of the kind holds before it is written: x for a four-state value, 0 for a
+/// two-state one (Table 6-7, p. 156), at `site`.
+#[must_use]
+pub(crate) fn start_bit(rules: Rules, four_state: bool, site: ZeroSite) -> Bit4 {
+    if four_state {
+        return Bit4::X;
+    }
+    #[cfg(feature = "mutation-controls")]
+    {
+        use sc_equiv_model::rules::Mutation as M;
+        let hit = matches!(
+            (rules.mutation(), site),
+            (Some(M::FreshReadsX), ZeroSite::Fresh)
+                | (Some(M::InitFillX), ZeroSite::Init)
+                | (Some(M::ArrayFillX), ZeroSite::Array)
+                | (Some(M::ElemSelectFillX), ZeroSite::ElemSelect)
+                | (Some(M::RegisterStartsX), ZeroSite::Register)
+                | (Some(M::UndrivenFillX), ZeroSite::Undriven)
+        );
+        if hit {
+            return Bit4::X;
+        }
+    }
+    let _ = (rules, site);
+    Bit4::Zero
+}
+
 fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let ast = ctx.ast;
     let op = text(e, "op")?;
@@ -1100,14 +1110,6 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         && ctx
             .const_of(rn)?
             .is_some_and(|b| b.is_two_valued() && truth(&b) == Some(true));
-    if matches!(op, "Divide" | "Mod") && !ty.four_state && !nonzero_divisor {
-        // A two-state value has no x to hold it.
-        return Err(one(Diagnostic::new(
-            EQV0140,
-            format!("a two-state `{op}` has a divisor that is not a nonzero constant"),
-        )
-        .with_payload(crate::ast::at_payload(e))));
-    }
     let lt = ctx.type_of(ln)?;
     let rt = ctx.type_of(rn)?;
     let l = map_expr(ctx, ln)?;
@@ -1406,58 +1408,20 @@ fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     };
     let a = arm(ctx, e, left, ty)?;
     let b = arm(ctx, e, right, ty)?;
-    let merge_free = |ctx: &ExprCtx<'_>, s: SigId| ctx.is_defined(s) || ctx.merge_only.contains(&s);
-    let (arms_free, cond_defined) = (
-        merge_free(ctx, a) && merge_free(ctx, b),
-        ctx.is_defined(sel),
-    );
-    if !cond_defined && let Some(agg) = ctx.aggregate_units(e)? {
-        if agg
-            .units
-            .iter()
-            .all(|(_, d)| d.bits().iter().all(|b| *b == Bit4::X))
-        {
-            return cond_aggregate(ctx, sel, a, b, ty, agg);
-        }
-        // A default with defined bits (a two-state member, a member initial value) is a value
-        // neither arm holds, which no choice of 0 or 1 for the condition gives: the condition
-        // must never be x, which the x reach decides after the bodies are mapped.
-        let refusal = Diagnostic::new(
-            EQV0194,
-            "the condition of a `?:` over an unpacked aggregate whose default has defined bits \
-             may be x"
-                .to_owned(),
-        )
-        .with_payload(crate::ast::at_payload(e));
-        let known = ctx.two_state_or_refuse(sel, refusal)?;
-        return ctx.emit(
-            Op::Mux {
-                form: SelectForm::Cond,
-            },
-            &[known, a, b],
-            ty.width,
-        );
+    if !ctx.is_defined(sel)
+        && let Some(agg) = ctx.aggregate_units(e)?
+    {
+        return cond_aggregate(ctx, sel, a, b, ty, agg);
     }
-    let out = ctx.emit(
+    // A condition that may be x merges the arms (11.4.11, p. 285), also for a two-state
+    // result: the x stays (the conversion rule of the semantics page).
+    ctx.emit(
         Op::Mux {
             form: SelectForm::Cond,
         },
         &[sel, a, b],
         ty.width,
-    )?;
-    if cond_defined || !arms_free {
-        return Ok(out);
-    }
-    // The condition may be x and the arms are free of x, or merge only: the x comes from the
-    // merge alone (11.4.11, p. 285). A two-state result is a two-state value as soon as it is
-    // made, where an x bit reads 0 (6.11.2, p. 110); a four-state one keeps its x and converts
-    // exactly where it is converted.
-    if ty.four_state {
-        ctx.merge_only.insert(out);
-        Ok(out)
-    } else {
-        ctx.emit(Op::TwoState, &[out], ty.width)
-    }
+    )
 }
 
 /// The units of an unpacked aggregate that `?:` on an ambiguous condition compares (see
@@ -1489,6 +1453,9 @@ fn cond_aggregate(
     let mut parts = Vec::with_capacity(agg.units.len());
     for (lo, default) in agg.units {
         let width = default.width();
+        // An element where the arms differ is x, also where the type has a defined default
+        // (a two-state member or an initial value): the don't care of the semantics page.
+        let default = Bits4::repeat(Bit4::X, width);
         let (ak, bk) = if lo == 0 && width == ty.width {
             (a, b)
         } else {
@@ -1673,8 +1640,8 @@ struct Source {
 /// A two-state value reads 0 outside (IEEE 1800-2023 11.5.1, p. 295), which the model's dynamic
 /// slice cannot give, so the value is padded with zeros by `width - 1` bits below and `width`
 /// bits above and a guard `offset <= total` selects the slice or 0. An index that may be x reads
-/// 0 as well (same clause): the slice and the guard are x for it, and `Op::TwoState` turns the
-/// result into 0. Cost: a copy of the value, `O(total + width)` bits.
+/// x in every bit: the slice and the guard are x for it, and the result keeps the x (a
+/// deviation from 11.5.1, see the semantics page). Cost: a copy of the value, `O(total + width)` bits.
 #[allow(clippy::too_many_arguments, reason = "one formula")]
 fn dynamic_part(
     ctx: &mut ExprCtx<'_>,
@@ -1751,15 +1718,19 @@ fn dynamic_part(
         &[guard, slice, zero],
         width,
     )?;
-    // An index with an x bit makes the slice and the guard x, so the result is x in every bit;
-    // the conversion to two-state reads it as 0 (11.5.1, p. 295). A defined index needs no
-    // conversion: in range the slice reads padded bits only, so it is defined if the value is.
+    // An index with an x bit makes the slice and the guard x, so the result is x in every bit,
+    // for a two-state value as for a four-state one (the conversion rule of the semantics
+    // page). A defined index needs no marking: in range the slice reads padded bits only, so
+    // it is defined if the value is.
     if ctx.is_defined(index) {
         let defined = ctx.is_defined(src.v);
         ctx.set_defined(out, defined);
-        return Ok(out);
     }
-    ctx.emit(Op::TwoState, &[out], width)
+    #[cfg(feature = "mutation-controls")]
+    if ctx.rules.mutation() == Some(sc_equiv_model::rules::Mutation::XIndexReadsZero) {
+        return ctx.emit(Op::TwoState, &[out], width);
+    }
+    Ok(out)
 }
 
 fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
@@ -1775,7 +1746,7 @@ fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let v = map_expr(ctx, value)?;
     let dim = vt.dim;
     let sel_ty = ctx.type_of(selector)?;
-    let fill = if vt.four_state { Bit4::X } else { Bit4::Zero };
+    let fill = start_bit(ctx.rules, vt.four_state, ZeroSite::ElemSelect);
     let out = if let Some(bits) = ctx.const_of(selector)? {
         match to_i64(&bits, sel_ty.signed) {
             Some(i) if dim.contains(i128::from(i)) => {
@@ -1994,11 +1965,15 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let w = ctx.width(a);
     match name {
         "$signed" | "$unsigned" => ctx.expect_width(e, a, ty.width, "the argument"),
-        "$countones" | "$onehot0" | "$onehot" if !ctx.is_defined(a) => Err(one(Diagnostic::new(
-            EQV0120,
-            format!("`{name}` is applied to a value that may be x"),
-        )
-        .with_payload(crate::ast::at_payload(e)))),
+        "$countones" | "$onehot0" | "$onehot"
+            if !ctx.is_defined(a) && ctx.type_of(arg)?.four_state =>
+        {
+            Err(one(Diagnostic::new(
+                EQV0120,
+                format!("`{name}` is applied to a four-state value that may be x"),
+            )
+            .with_payload(crate::ast::at_payload(e))))
+        }
         "$countones" => {
             let n = count_ones(ctx, a, w)?;
             let out = ctx.resize(n, ty.width, false)?;
@@ -2120,16 +2095,6 @@ fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     }
     let Some(r) = acc else {
         return Err(malformed(e, "rangeList"));
-    };
-    let r = if !ty.four_state && !ctx.is_defined(r) {
-        let refusal = Diagnostic::new(
-            EQV0114,
-            "`inside` of a value that may be x gives a two-state result".to_owned(),
-        )
-        .with_payload(crate::ast::at_payload(e));
-        ctx.two_state_or_refuse(r, refusal)?
-    } else {
-        r
     };
     ctx.expect_width(e, r, ty.width, "the result")
 }
@@ -2328,12 +2293,6 @@ fn default_member(
     let mt = ctx.type_node(tid, 0)?;
     let same = ctx.resolved_type(d, "type").is_ok_and(|x| x == tid);
     if same || simple_bit_vector(ctx, tid)? {
-        if dt.four_state && !mt.four_state {
-            return Err(no_pattern(
-                e,
-                "the default setter is four-state for a two-state member",
-            ));
-        }
         return match dt.width.cmp(&mt.width) {
             std::cmp::Ordering::Equal => Ok(dsig),
             std::cmp::Ordering::Greater => ctx.emit(
@@ -2553,21 +2512,7 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         None => None,
         Some(_) => return Err(malformed(e, "conversionKind")),
     };
-    let mut s = map_expr(ctx, operand)?;
-    if from.four_state && !to.four_state && !ctx.is_defined(s) && ctx.merge_only.contains(&s) {
-        // The x is the merge of a `?:` on a condition that may be x, over arms free of x: the
-        // conversion reads it as 0 (6.11.2, p. 110).
-        let w = ctx.width(s);
-        s = ctx.emit(Op::TwoState, &[s], w)?;
-    }
-    if from.four_state && !to.four_state && !ctx.is_defined(s) {
-        let refusal = Diagnostic::new(
-            EQV0114,
-            "a value that may be x is converted to a two-state type".to_owned(),
-        )
-        .with_payload(crate::ast::at_payload(e));
-        s = ctx.two_state_or_refuse(s, refusal)?;
-    }
+    let s = map_expr(ctx, operand)?;
     let out = if to.width > from.width {
         let signed = if from.signed == to.signed {
             from.signed
@@ -2592,6 +2537,20 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         ctx.resize(s, to.width, signed)?
     } else {
         ctx.resize(s, to.width, false)?
+    };
+    #[cfg(feature = "mutation-controls")]
+    let out = {
+        use sc_equiv_model::rules::Mutation;
+        match ctx.rules.mutation() {
+            Some(Mutation::ConversionReadsZero) if from.four_state && !to.four_state => {
+                ctx.emit(Op::TwoState, &[out], to.width)?
+            }
+            Some(Mutation::ConversionMakesX) if !to.four_state => {
+                let x = ctx.constant(Bits4::repeat(Bit4::X, to.width))?;
+                ctx.emit(Op::Xor, &[out, x], to.width)?
+            }
+            _ => out,
+        }
     };
     ctx.expect_width(e, out, to.width, "the converted value")
 }

@@ -5,17 +5,16 @@
     reason = "tests"
 )]
 
-//! The two-state obligations the mapping carries in the model (`Model::x_obligations`) on the
-//! recorded worker output, and their lowering to bads of the miter.
+//! The designs that carried a two-state obligation before the don't care rule (`Model::x_obligations`)
+//! now map with none: a conversion to a two-state type passes the x on, so the miter has no
+//! obligation bad.
 
 use std::path::PathBuf;
 
-use sc_equiv_model::aig::{Trace, eval};
 use sc_equiv_model::ir::{Model, Op};
 use sc_equiv_model::miter::{BadKind, MiterSpec, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
-use sc_equiv_rtl::codes::{EQV0114, EQV0151};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::{MapOptions, map, map_noted, map_proposing, map_with};
 
@@ -53,14 +52,24 @@ fn augment(v: &mut serde_json::Value) {
     }
 }
 
-fn mapped(name: &str) -> Model {
-    map(&ast(name), name, None, &Rules::exact()).unwrap_or_else(|d| panic!("{name}: {d:?}"))
-}
-
-/// The miter of `gold` against the same model without obligations (an implementation's are
-/// dropped by rule).
-fn miter(gold: &Model) -> sc_equiv_model::miter::Miter {
-    miter_with(gold, ClockSpec::None, vec![])
+/// The miter of `gold` with the clock `clk` and the reset `rst_n` it has, if any.
+fn miter_for(gold: &Model) -> sc_equiv_model::miter::Miter {
+    let top = &gold.modules[gold.top.index()];
+    let has = |n: &str| top.ports.iter().any(|p| p.name.pieces[0].prefix == n);
+    let clock = if has("clk") {
+        ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: sc_equiv_model::ir::Edge::Pos,
+        }
+    } else {
+        ClockSpec::None
+    };
+    let resets = if has("rst_n") {
+        vec![("rst_n".to_owned(), sc_equiv_model::ir::Level::Low)]
+    } else {
+        vec![]
+    };
+    miter_with(gold, clock, resets)
 }
 
 fn miter_with(
@@ -80,124 +89,56 @@ fn miter_with(
 }
 
 /// The bads of `aig` in step 0 with every input 0.
-fn bads_step0(aig: &sc_equiv_model::aig::Aig) -> Vec<bool> {
-    let t = Trace {
-        init: vec![],
-        steps: vec![vec![false; aig.num_inputs()]],
-    };
-    t.check_shape(aig).unwrap();
-    let ev = eval(aig, &t);
-    (0..aig.bads().len()).map(|i| ev.bad_at(i, 0)).collect()
-}
+/// Designs that carried an x obligation before the don't care rule: the mapping now makes none
+/// and no `TwoState` node (a conversion is the identity on both rails).
+const FORMER_OBLIGATIONS: &[&str] = &[
+    "hier_xr_div",
+    "hier_xr_en",
+    "hier_xr_ok",
+    "hier_unconn",
+    "hier_gap",
+    "hier_gap_mid",
+    "hier_defmix",
+    "hier_defmix_x",
+    "hier_undef",
+    "comb_two_idx",
+    "comb_two_if",
+    "comb_def_x",
+    "conv_x",
+    "conv_sel_x",
+];
 
 #[test]
-fn every_entry_point_carries_the_obligation_and_a_tool_without_a_search_refuses_it() {
-    let name = "hier_xr_div";
-    let a = ast(name);
-    let rules = Rules::exact();
-    let opts = MapOptions::default();
-    let models = [
-        map(&a, name, None, &rules).unwrap(),
-        map_with(&a, name, None, &rules, &opts).unwrap(),
-        map_noted(&a, name, None, &rules, &opts).unwrap().0,
-        map_proposing(&a, name, None, &rules, &opts).unwrap().0,
-    ];
-    for m in &models {
-        assert_eq!(m.x_obligations.len(), 1, "{:?}", m.x_obligations);
-        assert_eq!(*m.x_obligations[0].refusal.code(), EQV0114);
-        // The miter lowers it: one bad after the output bads, and no cover target for it.
-        let mi = miter(m);
-        assert_eq!(mi.obligations.len(), 1);
-        assert_eq!(mi.model.bads().len(), mi.outputs.len() + 1);
-        assert_eq!(mi.cover.bads().len(), mi.outputs.len());
-        assert_eq!(mi.obligations[0].bad, mi.outputs.len());
-        assert!(
-            mi.obligations[0].label.starts_with("x:"),
-            "{:?}",
-            mi.obligations
-        );
+fn no_entry_point_makes_an_obligation_and_the_miter_has_no_obligation_bad() {
+    for name in FORMER_OBLIGATIONS {
+        let a = ast(name);
+        let rules = Rules::exact();
+        let opts = MapOptions::default();
+        let models = [
+            map(&a, name, None, &rules).unwrap(),
+            map_with(&a, name, None, &rules, &opts).unwrap(),
+            map_noted(&a, name, None, &rules, &opts).unwrap().0,
+            map_proposing(&a, name, None, &rules, &opts).unwrap().0,
+        ];
+        for m in &models {
+            assert!(m.x_obligations.is_empty(), "{name}: {:?}", m.x_obligations);
+            assert!(m.refuse_open(1).is_ok(), "{name}");
+            assert!(
+                m.modules
+                    .iter()
+                    .all(|md| md.nodes.iter().all(|n| n.op != Op::TwoState)),
+                "{name}: a conversion made a TwoState node"
+            );
+            let mi = miter_for(m);
+            assert!(mi.obligations.is_empty(), "{name}");
+            assert_eq!(mi.model.bads().len(), mi.outputs.len(), "{name}");
+            assert!(
+                mi.outputs.iter().all(|o| o.kind != BadKind::XObligation),
+                "{name}"
+            );
+        }
+        assert_eq!(models[0], models[1], "{name}");
+        assert_eq!(models[0], models[2], "{name}");
+        assert_eq!(models[0], models[3], "{name}");
     }
-    assert_eq!(models[0], models[1]);
-    assert_eq!(models[0], models[2]);
-    assert_eq!(models[0], models[3]);
-    // `refuse_open` raises the old code with the source, the path and the place.
-    let d = models[0].refuse_open(1).unwrap_err();
-    assert_eq!(d.len(), 1);
-    assert_eq!(*d[0].code(), EQV0114);
-    assert!(
-        d[0].message
-            .contains("(the x source is a division or remainder whose divisor")
-            && d[0].message.ends_with("hier_xr_div.sv:12:22"),
-        "{}",
-        d[0].message
-    );
-}
-
-#[test]
-fn a_design_the_reach_clears_has_no_obligation_and_no_bad() {
-    let m = mapped("hier_xr_ok");
-    assert!(m.x_obligations.is_empty());
-    assert!(m.refuse_open(1).is_ok());
-    let clock = ClockSpec::One {
-        port: "clk".to_owned(),
-        edge: sc_equiv_model::ir::Edge::Pos,
-    };
-    let mi = miter_with(
-        &m,
-        clock,
-        vec![("rst_n".to_owned(), sc_equiv_model::ir::Level::Low)],
-    );
-    assert!(mi.obligations.is_empty());
-    assert_eq!(mi.model.bads().len(), mi.outputs.len());
-    assert!(mi.outputs.iter().all(|o| o.kind == BadKind::Output));
-}
-
-#[test]
-fn an_undriven_net_into_a_conversion_goes_to_the_search_not_to_a_refusal() {
-    // An undriven input of an instance is a modelled source: x on both rails of the model.
-    for name in ["hier_unconn", "hier_gap_mid"] {
-        let m = mapped(name);
-        assert!(!m.x_obligations.is_empty(), "{name}");
-        assert_eq!(*m.x_obligations[0].refusal.code(), EQV0114, "{name}");
-    }
-}
-
-#[test]
-fn the_store_obligation_is_the_operand_not_the_conversion() {
-    let m = mapped("comb_two_idx");
-    // One placement for each of the four elements `y[i]` can name.
-    assert_eq!(m.x_obligations.len(), 4, "{:?}", m.x_obligations);
-    let top = &m.modules[m.top.index()];
-    for o in &m.x_obligations {
-        assert_eq!(*o.refusal.code(), EQV0151);
-        assert!(o.at.ends_with("comb_two_idx.sv:6:5"), "{}", o.at);
-        let producer = top.nodes.iter().find(|n| n.out == o.sig);
-        assert!(
-            producer.is_none_or(|n| n.op != Op::TwoState),
-            "the obligation is the output of a conversion: its x rail is 0 and the bad is \
-             constant"
-        );
-        assert!(
-            top.nodes
-                .iter()
-                .any(|n| n.op == Op::TwoState && n.args == vec![o.sig]),
-            "the operand of the obligation is converted"
-        );
-    }
-    // The index `2'bx0` is x in step 0: the compares with `2'b00` and `2'b10` are x, the ones
-    // with `2'b01` and `2'b11` are 0 (bit 0 differs). The write the model makes (no element)
-    // is exact only if this never happens, so exactly those two bads are 1.
-    let mi = miter(&m);
-    assert_eq!(mi.obligations.len(), 4);
-    let bads = bads_step0(&mi.model);
-    let on = mi.obligations.iter().filter(|ob| bads[ob.bad]).count();
-    assert_eq!(on, 2, "{:?}", mi.model.bads());
-    // The refusal of a tool without a search is the old one.
-    let d = m.refuse_open(1).unwrap_err();
-    assert_eq!(*d[0].code(), EQV0151);
-    assert!(
-        d[0].message.ends_with("comb_two_idx.sv:6:5"),
-        "{}",
-        d[0].message
-    );
 }

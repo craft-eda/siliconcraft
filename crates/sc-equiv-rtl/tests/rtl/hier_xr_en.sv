@@ -1,5 +1,5 @@
 // As `hier_xr_ok`, but the enable of the register is a division by a signal, which is x for a
-// zero divisor (IEEE 1800-2023 11.4.3): the x reaches the count, so the conversion is refused.
+// zero divisor (IEEE 1800-2023 11.4.3): the x reaches the count, and the conversion keeps it.
 module hier_xr_en_cnt (input logic [3:0] in_i, output logic [1:0] cnt_o);
   assign cnt_o = in_i[3] ? 2'd3 : in_i[2] ? 2'd2 : in_i[1] ? 2'd1 : 2'd0;
 endmodule

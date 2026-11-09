@@ -19,9 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{
-    EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155, EQV0164, EQV0192, EQV0194,
-};
+use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0147, EQV0152, EQV0155, EQV0164, EQV0192};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 use sc_equiv_rtl::map::{MapOptions, map_noted};
@@ -310,9 +308,9 @@ fn priority_overlap_with_default_takes_the_first_match() {
 }
 
 #[test]
-fn unique_overlap_into_a_two_state_variable_is_0() {
+fn unique_overlap_into_a_two_state_variable_is_x() {
     let m = ok("comb_unique");
-    assert_eq!(u_out(&m, &[("s", "01")], "yb"), "0000");
+    assert_eq!(u_out(&m, &[("s", "01")], "yb"), "xxxx");
     assert_eq!(u_out(&m, &[("s", "00")], "yb"), "0001");
     assert_eq!(u_out(&m, &[("s", "10")], "yb"), "0101");
 }
@@ -419,10 +417,12 @@ fn star_block_and_compound_assignment() {
 
 #[test]
 fn assigned_variable_is_defined_only_if_every_path_is() {
-    // The two-state conversion of `t` needs a defined `t`.
-    ok("comb_def_ok");
-    let d = err("comb_def_x");
-    assert_eq!(*d[0].code(), EQV0114);
+    // A conversion of `t` passes the x on: a path that assigns x makes `o` x.
+    let m = ok("comb_def_ok");
+    assert_eq!(out(&m, &[("c", "0"), ("a", "0110")], "o"), "0001");
+    let m = ok("comb_def_x");
+    assert_eq!(out(&m, &[("c", "1"), ("a", "0110")], "o"), "0110");
+    assert_eq!(out(&m, &[("c", "0"), ("a", "0110")], "o"), "xxxx");
 }
 
 #[test]
@@ -478,17 +478,16 @@ fn block_local_variable_with_initial_value_is_refused() {
 }
 
 #[test]
-fn x_condition_or_selector_into_a_two_state_variable_stores_0_for_the_x() {
-    // The branches merge (0001 and 0010 give 00xx), and the stored two-state value reads 0.
+fn x_condition_or_selector_into_a_two_state_variable_keeps_the_x() {
+    // The branches merge (0001 and 0010 give 00xx) and the two-state variable keeps the x.
     let m = ok("comb_two_if");
-    assert_eq!(out(&m, &[], "y"), "0000");
+    assert_eq!(out(&m, &[], "y"), "00xx");
     // The selector x1 cannot match the item 00: the default is the only candidate.
     let m = ok("comb_two_case");
     assert_eq!(out(&m, &[], "y"), "0010");
-    // An index that may be x into a two-state variable is still refused.
-    let d = err("comb_two_idx");
-    assert_eq!(*d[0].code(), EQV0151, "comb_two_idx");
-    assert!(d[0].message.contains("`y`"), "{}", d[0].message);
+    // An index that may be x into a two-state variable merges the bits it can name (0 and 2).
+    let m = ok("comb_two_idx");
+    assert_eq!(out(&m, &[], "y"), "0x0x");
     // A two-state condition, a defined one and a four-state target are not refused.
     let m = ok("comb_two_ok");
     assert_eq!(out(&m, &[("a", "1")], "y"), "0001");
@@ -665,22 +664,6 @@ fn two_state_variable_declared_outside_an_x_branch_is_stored_as_two_state() {
     // `i` is converted after the branch; `y` is four-state and keeps the merge.
     let m = ok("comb_two_outer_loop");
     assert_eq!(out(&m, &[("a", "0101")], "y"), "0x0x");
-}
-
-#[test]
-fn eqv0151_names_file_line_and_column() {
-    let d = err("comb_two_idx");
-    assert_eq!(*d[0].code(), EQV0151);
-    assert!(
-        d[0].message.starts_with("the index may be x and"),
-        "{}",
-        d[0].message
-    );
-    assert!(
-        d[0].message.ends_with("comb_two_idx.sv:6:5"),
-        "{}",
-        d[0].message
-    );
 }
 
 #[test]
@@ -947,22 +930,20 @@ fn an_undriven_struct_reads_the_defaults_of_a_member_array_of_structs() {
 }
 
 #[test]
-fn cond_over_an_aggregate_with_a_defined_default_on_x_is_eqv0194() {
-    let d = err("comb_cond_unpacked_def");
-    assert_eq!(*d[0].code(), EQV0194, "{d:?}");
-    assert!(
-        d[0].message.ends_with("at comb_cond_unpacked_def.sv:21:15"),
-        "{}",
-        d[0].message
-    );
-    assert!(
-        d[0].message.contains(
-            "the x source is a division or remainder whose divisor is not a nonzero \
-             two-valued constant in `comb_cond_unpacked_def`"
-        ),
-        "{}",
-        d[0].message
-    );
+fn cond_over_an_aggregate_with_a_defined_default_on_x_is_x_where_the_arms_differ() {
+    // Owner point O1: an x condition gives x where the arms differ, not the member initial value
+    // 4'h5 of 11.4.11 and Table 7-1.
+    let m = ok("comb_cond_unpacked_def");
+    let y = |c: &str, d: &str, a: &str, b: &str| {
+        crate::map_array::run_flat(&m, &[("c", c), ("d", d), ("a", a), ("b", b)])
+            .remove("y")
+            .unwrap()
+    };
+    assert_eq!(y("1", "1", "0011", "1100"), "0011");
+    assert_eq!(y("0", "1", "0011", "1100"), "1100");
+    // c / 0 is x.
+    assert_eq!(y("1", "0", "0011", "1100"), "xxxx");
+    assert_eq!(y("1", "0", "0011", "0011"), "0011");
 }
 
 #[test]

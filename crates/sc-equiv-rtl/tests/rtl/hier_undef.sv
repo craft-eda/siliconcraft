@@ -1,5 +1,5 @@
 // An input fed from the output of an instance may be x: the two-state conversion in the callee
-// is refused.
+// keeps the x.
 module hier_undef_leaf (input logic [3:0] x, output bit [3:0] y);
   assign y = x;
 endmodule

@@ -540,7 +540,11 @@ fn fill_type(ctx: &mut ExprCtx<'_>, ty: NodeId, lo: u32, bits: &mut [Bit4], dept
             Ok(())
         }
         _ => {
-            bits[a..b].fill(if info.four_state { Bit4::X } else { Bit4::Zero });
+            bits[a..b].fill(crate::map::expr::start_bit(
+                ctx.rules,
+                info.four_state,
+                crate::map::expr::ZeroSite::Init,
+            ));
             Ok(())
         }
     }

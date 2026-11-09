@@ -1,5 +1,5 @@
 // The count comes from a division inside the instance: an x source in the callee reaches the
-// output, so the conversion in the parent is refused.
+// output, so the conversion in the parent keeps it.
 module hier_xr_div_cnt (input logic [3:0] in_i, input logic [3:0] d_i, output logic [1:0] cnt_o);
   logic [3:0] r;
   assign r = in_i / d_i;

@@ -1,9 +1,9 @@
 // A conditional operator whose condition may be x and whose result type is two-state (both arms
 // are two-state): the arms merge as for any x condition, and the value is a two-state value,
-// where an x bit reads 0 (IEEE 1800-2023 11.4.11 for the merge, 6.11.2 for the conversion).
+// where an x bit stays x (IEEE 1800-2023 11.4.11 for the merge; 6.11.2 reads 0).
 // Bits the arms agree on keep their value. The conversion is made where the operator is mapped,
 // so every store of the value (continuous assignment, blocking assignment, return, argument)
-// reads 0 for the x.
+// keeps the x.
 module two_state_cond_x (
   input  bit [1:0] s,
   input  bit [3:0] a, b,

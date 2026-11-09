@@ -26,8 +26,8 @@ pub const EQV0111: Code = Code::error("EQV0111");
 pub const EQV0112: Code = Code::error("EQV0112");
 /// Hierarchical reference into another instance.
 pub const EQV0113: Code = Code::error("EQV0113");
-/// Two-state conversion of a value that may be x.
-pub const EQV0114: Code = Code::error("EQV0114");
+// `EQV0114` (a two-state conversion of a value that may be x) is retired and never reused: an x that reaches a two-state
+// conversion is a don't care (semantics page, rule "Two-state conversion keeps x").
 /// Library cell instance without a Liberty input.
 pub const EQV0115: Code = Code::error("EQV0115");
 /// Unknown module that the Liberty input does not hold.
@@ -78,8 +78,8 @@ pub const EQV0137: Code = Code::error("EQV0137");
 pub const EQV0138: Code = Code::error("EQV0138");
 /// Sizing invariant of slang violated.
 pub const EQV0139: Code = Code::error("EQV0139");
-/// Division or remainder with a two-state result and a divisor that may be zero.
-pub const EQV0140: Code = Code::error("EQV0140");
+// `EQV0140` (a two-state division by a divisor that may be zero) is retired and never reused: an x that reaches a two-state
+// conversion is a don't care (semantics page, rule "Two-state conversion keeps x").
 /// The top module is not in the AST.
 pub const EQV0141: Code = Code::error("EQV0141");
 /// Two ports share one internal symbol.
@@ -100,9 +100,8 @@ pub const EQV0148: Code = Code::error("EQV0148");
 pub const EQV0149: Code = Code::error("EQV0149");
 /// An instance of a library cell connects one pin more than once.
 pub const EQV0150: Code = Code::error("EQV0150");
-/// An x-able write index, or a return condition an x source reaches, merges into a two-state
-/// variable.
-pub const EQV0151: Code = Code::error("EQV0151");
+// `EQV0151` (an x-able write index or return condition merging into a two-state variable) is retired and never reused: an x that reaches a two-state
+// conversion is a don't care (semantics page, rule "Two-state conversion keeps x").
 /// Statements nest too deeply.
 pub const EQV0152: Code = Code::error("EQV0152");
 // `EQV0153` (a `break` or `continue` under a condition that is not a constant) is retired and
@@ -156,8 +155,8 @@ pub const EQV0191: Code = Code::error("EQV0191");
 pub const EQV0192: Code = Code::note("EQV0192");
 /// Continuous assignments drive the same bits of a variable with the same constant.
 pub const EQV0193: Code = Code::warning("EQV0193");
-/// A `?:` over an unpacked aggregate with a defined default has a condition that may be x.
-pub const EQV0194: Code = Code::error("EQV0194");
+// `EQV0194` (a `?:` over an unpacked aggregate with a defined default on a condition that may be x) is retired and never reused: an x that reaches a two-state
+// conversion is a don't care (semantics page, rule "Two-state conversion keeps x").
 /// Black-box entries name a module of the gold RTL, but not exactly one matches an instance.
 pub const EQV0195: Code = Code::error("EQV0195");
 /// A connection of a library cell instance of the gold RTL has another width than its pin.
@@ -276,33 +275,6 @@ pub const CODES: &[CodeInfo] = &[
                       a hierarchical name. Only references to local generate and block \
                       scopes of the same module body are mapped. Pass the signal through \
                       a port. Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0114,
-        summary: "two-state conversion of a value that may be x",
-        explanation: "A four-state value is converted to a two-state type (IEEE \
-                      1800-2023 6.11.2, p. 110: unknown bits become 0), the value is not \
-                      a constant, and an x source of the design can reach it: an x or z \
-                      constant, an undriven net, a division or remainder by a value that \
-                      is not a nonzero constant, a dynamic part select that may read \
-                      outside the value, a three-state driver, a free value or \
-                      a signal nothing drives, through logic, registers (and their \
-                      clocks, enables and resets) and instance ports. The mapping \
-                      converts a value that may be x (the model operator `TwoState`) in \
-                      the select of a two-state value, in the store of an `if` or `case` \
-                      that may be x and in a `?:` on a condition that may be x over arms \
-                      free of x; any other conversion is checked on the whole design \
-                      after the mapping, and refused when a source the model does not \
-                      carry (a three-state driver, a free value, a port or connection \
-                      that is not paired) reaches its operand, or, by a tool without a \
-                      search, when any x source does. The message of each of the first 64 such refusals names the \
-                      source and one path from it to the operand (the named signals and \
-                      instance ports on it). A constant is \
-                      converted exactly. The equivalence run raises it for a conversion that only a \
-                      source of the model reaches when a replayed trace shows an x at the \
-                      operand in a reachable step; the message then adds the instance, the \
-                      step and the trace file. Make the source two-state or remove the x \
-                      source. Severity: error.",
     },
     CodeInfo {
         code: EQV0115,
@@ -500,17 +472,6 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
-        code: EQV0140,
-        summary: "two-state division or remainder by a divisor that may be zero",
-        explanation: "A division or remainder has a two-state result type and a divisor \
-                      that is not a constant other than zero. IEEE 1800-2023 11.4.3 (p. \
-                      275) makes the whole result x when the second operand is zero, and \
-                      a two-state value never holds an x, so the result for a zero \
-                      divisor is not defined by the model, which would carry a gold x. \
-                      Use a constant divisor, or compute with a four-state type and \
-                      convert after guarding the divisor. Severity: error.",
-    },
-    CodeInfo {
         code: EQV0141,
         summary: "top module not found in the AST",
         explanation: "The module named as the top of the golden design is not a top \
@@ -594,27 +555,6 @@ pub const CODES: &[CodeInfo] = &[
                       instance of a library cell. A port may be connected once (IEEE \
                       1800-2023 23.3.2.2), and the check would have to drop one of the \
                       connections. Remove the repeated connection. Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0151,
-        summary: "an x-able index, or a return condition an x source reaches, merges into a \
-                  two-state variable",
-        explanation: "A write index of a procedural block has a four-state type and is \
-                      not provably free of x, and the write is to a two-state variable \
-                      (bit, int and the like), or the statements after a return under an \
-                      if condition assign a two-state result and an x source of the \
-                      design reaches the condition (the x reach of EQV0114, whose first 64 \
-                      refusals name the source and one path to the condition). On x the gold \
-                      design would merge the elements or paths, which leaves an x in a \
-                      variable that cannot hold one, and the mapping does not read that x \
-                      as 0 there. (An if condition or case selector that may be x is \
-                      mapped: the merged value is stored with x as 0, IEEE 1800-2023 \
-                      6.11.2; a return condition that no x source reaches is never x.) \
-                      Make the index or condition two-state, remove the x source, or give \
-                      the variable a four-state type. For a condition that only a source of \
-                      the model reaches, the equivalence run raises it when a replayed trace \
-                      shows an x there in a reachable step (the message adds the instance, \
-                      the step and the trace file). Severity: error.",
     },
     CodeInfo {
         code: EQV0152,
@@ -880,22 +820,5 @@ pub const CODES: &[CodeInfo] = &[
                       EQV0112. The message names the module, the variable, the bits, the \
                       constant and every driver with its position and generate scope. \
                       Drive the bits from one assignment. Severity: warning.",
-    },
-    CodeInfo {
-        code: EQV0194,
-        summary: "`?:` over an unpacked aggregate with a defined default on a condition that may be x",
-        explanation: "A conditional operator chooses between two unpacked structs or arrays \
-                      whose type has a default value with defined bits (a two-state member, \
-                      or a member with an initial value), and an x source of the design \
-                      reaches its condition. On an x condition IEEE 1800-2023 11.4.11 gives \
-                      that default where the operands differ, a value neither operand holds \
-                      and no 0 or 1 of the condition gives, so the model cannot read the \
-                      unknown condition as a 0 or a 1. The message names the position of the \
-                      operator, and for each of the first 64 such refusals the source and \
-                      one path from it to the condition. Make the condition free of x, or \
-                      the members four-state without initial values. For a condition that \
-                      only a source of the model reaches, the equivalence run raises it when \
-                      a replayed trace shows an x there in a reachable step (the message adds \
-                      the instance, the step and the trace file). Severity: error.",
     },
 ];

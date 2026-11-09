@@ -799,7 +799,14 @@ fn build(
                 }
                 _ => {}
             }
-            let init = (!four_state).then(|| Bits4::repeat(Bit4::Zero, w));
+            let init = (!four_state).then(|| {
+                let bit = crate::map::expr::start_bit(
+                    bm.ctx.rules,
+                    four_state,
+                    crate::map::expr::ZeroSite::Register,
+                );
+                Bits4::repeat(bit, w)
+            });
             bm.ctx.module.regs.push(Reg {
                 name,
                 clk,

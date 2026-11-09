@@ -56,7 +56,7 @@ use sc_equiv_model::cells::CellLib;
 use sc_equiv_model::facts::Facts;
 use sc_equiv_model::ir::{
     Bit4, Bits4, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId, Node as ModelNode,
-    Op, Port, Selector, SigId, XObligation,
+    Op, Port, Selector, SigId,
 };
 use sc_equiv_model::rules::Rules;
 
@@ -486,14 +486,6 @@ impl<'a> BodyMap<'a> {
             next_key: u32::try_from(ast.nodes().len()).unwrap_or(u32::MAX),
             conts: Vec::new(),
         }
-        .deferring()
-    }
-
-    /// The body defers the two-state conversions it cannot prove free of x locally; the
-    /// design proves them on the whole model (`map_design_inner`).
-    fn deferring(mut self) -> BodyMap<'a> {
-        self.ctx.defer_two_state = true;
-        self
     }
 
     /// Records a variable whose initial value is not a constant: `EQV0190` or `EQV0191` once the
@@ -928,9 +920,13 @@ impl<'a> BodyMap<'a> {
             parts.push(self.ctx.constant(Bits4::new(bits))?);
             return Ok(known);
         }
-        let fill = if gap.four { Bit4::X } else { Bit4::Zero };
+        let fill = crate::map::expr::start_bit(
+            self.ctx.rules,
+            gap.four,
+            crate::map::expr::ZeroSite::Undriven,
+        );
         parts.push(self.ctx.constant(Bits4::repeat(fill, gap.width))?);
-        Ok(!gap.four)
+        Ok(fill != Bit4::X)
     }
 
     /// Sets the value a variable reads where no driver covers it (see [`Sym::init`]).
@@ -2605,36 +2601,6 @@ pub(crate) fn map_design(
     map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
 }
 
-/// The deferred conversions of a body as obligations of module `id`.
-fn as_obligations(
-    id: ModuleId,
-    taken: Vec<(SigId, Diagnostic)>,
-) -> impl Iterator<Item = XObligation> {
-    taken.into_iter().map(move |(sig, refusal)| XObligation {
-        module: id,
-        sig,
-        refusal,
-        at: String::new(),
-    })
-}
-
-/// Sorts the deferred two-state conversions (`ExprCtx::defer_two_state`): cleared by the reach,
-/// refused where a source the model does not carry reaches them, else carried in the model for
-/// the miter (`Model::x_obligations`), each with its place in the source for the refusal of a
-/// tool without a search.
-fn carry_obligations(
-    model: &mut Model,
-    ast: &Ast,
-    obligations: Vec<XObligation>,
-    threads: usize,
-) -> R<()> {
-    model.x_obligations = sc_equiv_model::xreach::discharge(model, obligations, threads)?;
-    for o in &mut model.x_obligations {
-        o.at = crate::ast::place_suffix(&ast.files, &o.refusal);
-    }
-    Ok(())
-}
-
 fn map_design_inner(
     ast: &Ast,
     top: &str,
@@ -2687,15 +2653,12 @@ fn map_design_inner(
     let mut counts = crate::map::facts::Resolved::default();
     let mut mapped = 0usize;
     let mut notes = Vec::new();
-    let mut obligations: Vec<XObligation> = Vec::new();
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
             continue;
         };
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         notes.append(&mut bm.ctx.notes);
-        let id = ModuleId(u32::try_from(i).map_err(|_| internal("too many modules".into()))?);
-        obligations.extend(as_obligations(id, std::mem::take(&mut bm.ctx.obligations)));
         let raw = std::mem::take(&mut bm.ctx.facts);
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
@@ -2723,12 +2686,11 @@ fn map_design_inner(
             "a module body instantiates itself",
         )));
     }
-    let mut model = Model {
+    let model = Model {
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
         x_obligations: Vec::new(),
     };
-    carry_obligations(&mut model, ast, obligations, opts.threads)?;
     Ok((
         model,
         notes,

@@ -34,11 +34,8 @@ pub mod tristate;
 /// # Errors
 ///
 /// The diagnostics of the first body that cannot be mapped (`EQV0101`, `EQV0111`, `EQV0112`,
-/// `EQV0113`, `EQV0141` and the codes of the expression rules); when every body maps, the
-/// `EQV0114` of each two-state conversion whose operand a source that the model does not
-/// carry can reach, in the order the bodies were mapped. The conversions that only modelled
-/// sources reach are in `Model::x_obligations` of the result; a caller without a search calls
-/// `Model::refuse_open`.
+/// `EQV0113`, `EQV0141` and the codes of the expression rules). A conversion to a two-state type
+/// passes the x on, so the mapping makes no x obligation (`Model::x_obligations` is empty).
 #[allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "the signature of the entry is fixed"
@@ -59,8 +56,7 @@ pub struct MapOptions {
     /// The most loop iterations one procedural block unrolls, the iterations of nested loops
     /// included; one more is `EQV0127`. Default [`proc_loop::UNROLL_CAP`].
     pub unroll_cap: u32,
-    /// The threads of the x reachability that proves the deferred two-state conversions
-    /// (`sc_equiv_model::xreach`); the result does not depend on it. Default 1.
+    /// The threads the mapping may use; the result does not depend on it. Default 1.
     pub threads: usize,
 }
 

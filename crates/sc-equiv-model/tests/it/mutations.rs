@@ -416,7 +416,20 @@ fn place(m: Mutation) -> Place {
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
         | Mutation::LabelXzTaintDropped => Place::Model,
-        Mutation::UniqueViolationKeepsOld | Mutation::JumpOnXNotTaken => Place::Mapping,
+        Mutation::UniqueViolationKeepsOld
+        | Mutation::JumpOnXNotTaken
+        | Mutation::ConversionReadsZero
+        | Mutation::ConversionMakesX
+        | Mutation::ViolationReadsZero
+        | Mutation::XIndexReadsZero
+        | Mutation::FreshReadsX
+        | Mutation::InitFillX
+        | Mutation::ArrayFillX
+        | Mutation::ElemSelectFillX
+        | Mutation::RegisterStartsX
+        | Mutation::UndrivenFillX
+        | Mutation::TwoStateDefinedByType
+        | Mutation::CarryReadsType => Place::Mapping,
     }
 }
 
@@ -490,6 +503,45 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::JumpOnXNotTaken,
         "mutation_jump_on_x_not_taken_is_caught",
+    ),
+    (
+        Mutation::ConversionReadsZero,
+        "mutation_conversion_reads_zero_is_caught",
+    ),
+    (
+        Mutation::ConversionMakesX,
+        "mutation_conversion_makes_x_is_caught",
+    ),
+    (
+        Mutation::ViolationReadsZero,
+        "mutation_violation_reads_zero_is_caught",
+    ),
+    (
+        Mutation::XIndexReadsZero,
+        "mutation_x_index_reads_zero_is_caught",
+    ),
+    (Mutation::FreshReadsX, "mutation_fresh_reads_x_is_caught"),
+    (Mutation::InitFillX, "mutation_init_fill_x_is_caught"),
+    (Mutation::ArrayFillX, "mutation_array_fill_x_is_caught"),
+    (
+        Mutation::ElemSelectFillX,
+        "mutation_elem_select_fill_x_is_caught",
+    ),
+    (
+        Mutation::RegisterStartsX,
+        "mutation_register_starts_x_is_caught",
+    ),
+    (
+        Mutation::UndrivenFillX,
+        "mutation_undriven_fill_x_is_caught",
+    ),
+    (
+        Mutation::TwoStateDefinedByType,
+        "mutation_two_state_defined_by_type_is_caught",
+    ),
+    (
+        Mutation::CarryReadsType,
+        "mutation_carry_reads_type_is_caught",
     ),
 ];
 
@@ -607,7 +659,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 19, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 31, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
