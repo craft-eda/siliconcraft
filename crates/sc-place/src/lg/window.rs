@@ -4,8 +4,8 @@
 //! changed cell are re-placed together with it inside a window around it, and the rest of the
 //! design stays (W.-K. Chow, C.-W. Pui, E. F. Y. Young, "Legalization algorithm for multiple-row
 //! height standard cell design", DAC 2016, section 3, a window of +-30 sites and +-5 rows). The
-//! solver inside the window is Abacus [@abacus08, p. 47, "after changing a placed circuit"] with
-//! a weight per cell [@abacus08, p. 49, Table 1]: a changed cell has a larger weight, so its
+//! solver inside the window is Abacus (Abacus, p. 47, "after changing a placed circuit") with
+//! a weight per cell (Abacus, p. 49, Table 1): a changed cell has a larger weight, so its
 //! neighbours give way and it stays near the place its timing was computed for. See the design
 //! page `legalisation`.
 //!
@@ -45,7 +45,7 @@ pub struct Window {
     pub width: i32,
     /// The number of rows above and below the changed cell's row that join the window.
     pub rows: u32,
-    /// The weight of a changed cell (`e(i)` of [@abacus08, p. 49, Table 1]); a cell of the
+    /// The weight of a changed cell (`e(i)` of (Abacus, p. 49, Table 1)); a cell of the
     /// neighbourhood has 1.
     pub weight: u32,
     /// The largest move (|dx| + |dy|, in DBU) of a changed cell before its window grows.
@@ -63,7 +63,7 @@ pub const STRIP_CELLS: usize = 16;
 
 impl Window {
     /// The proposed window for a library of `dbu_per_um` database units per micron: the width
-    /// and rows of [`WIDTH_UM`] and [`ROWS`], [`WEIGHT`], and a limit equal to the width.
+    /// and rows of `WIDTH_UM` and `ROWS`, `WEIGHT`, and a limit equal to the width.
     #[must_use]
     pub fn proposed(dbu_per_um: u32) -> Window {
         let width = i32::try_from(WIDTH_UM.saturating_mul(dbu_per_um)).unwrap_or(i32::MAX);
@@ -292,7 +292,7 @@ impl Pass<'_> {
         };
         let placed = match abacus_place(self.m, &local, &todo, cur, &weight_of, self.row_h, None) {
             Ok(p) => p,
-            Err(PlaceErr::Job(d)) => return Err(d),
+            Err(PlaceErr::Job(d)) => return Err(*d),
             Err(PlaceErr::NoFit(_)) => {
                 return Ok(Done {
                     placed: Vec::new(),

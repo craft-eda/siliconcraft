@@ -928,7 +928,7 @@ mod tests {
             let pos = pos.unwrap_or_else(|| panic!("section {s} missing or out of order:\n{t}"));
             at += pos + 1;
         }
-        assert!(t.contains("--scope <all|illegal>"), "{t}");
+        assert!(t.contains("--scope <all|illegal|changed>"), "{t}");
         assert!(t.contains("requires"), "{t}");
     }
 

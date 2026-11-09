@@ -322,7 +322,7 @@ enum PlaceErr {
     /// This cell fits no segment of the layout.
     NoFit(usize),
     /// The job was cancelled or its budget is spent.
-    Job(Diagnostic),
+    Job(Box<Diagnostic>),
 }
 
 /// Algorithm 1 over `layout` for the cells `todo` (sorted by the caller in the order the cells are
@@ -366,14 +366,16 @@ fn abacus_place(
         if pending == LG_CHARGE_BATCH
             && let Some(job) = job
         {
-            job.charge(pending).map_err(PlaceErr::Job)?;
+            job.charge(pending)
+                .map_err(|d| PlaceErr::Job(Box::new(d)))?;
             pending = 0;
         }
     }
     if pending > 0
         && let Some(job) = job
     {
-        job.charge(pending).map_err(PlaceErr::Job)?;
+        job.charge(pending)
+            .map_err(|d| PlaceErr::Job(Box::new(d)))?;
     }
     let mut placed: Vec<Placed> = Vec::with_capacity(todo.len());
     for (j, row) in rows.iter().enumerate() {
@@ -508,7 +510,7 @@ pub fn legalize(
     let one = |_: usize| 1_i64;
     let placed = match abacus_place(m, &layout, &todo, start, &one, row_h, Some(job)) {
         Ok(p) => p,
-        Err(PlaceErr::Job(d)) => return Err(d),
+        Err(PlaceErr::Job(d)) => return Err(*d),
         Err(PlaceErr::NoFit(i)) => {
             let (w, _) = objs.size(i, Orient::N);
             return Err(Diagnostic::new(

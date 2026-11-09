@@ -1264,7 +1264,7 @@ fn help_command_prints_the_full_help_of_a_command() {
             "{section}:\n{out}"
         );
     }
-    assert!(out.contains("--scope <all|illegal>"), "{out}");
+    assert!(out.contains("--scope <all|illegal|changed>"), "{out}");
     assert!(out.contains("PLC0601"), "{out}");
     // Not a terminal: no escape codes, wrapped at 80.
     assert!(!out.contains('\x1b'), "{out}");
