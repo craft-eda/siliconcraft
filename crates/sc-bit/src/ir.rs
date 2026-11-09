@@ -2192,11 +2192,10 @@ impl BitIr {
                 valid &= mark(self.read(s), &mut live, &mut stack);
             }
         }
-        if h.is_some() && !kept.is_empty() {
-            for i in 0..self.insts.alive.len() {
-                if *self.insts.alive.get(i)
-                    && kept.iter().any(|m| m.raw() == *self.insts.callee.get(i))
-                {
+        if let Some(h) = &h {
+            // The pins of every instance of a kept module, by the instance lists of the callees.
+            for m in kept {
+                for &i in h.by_callee.get(m.index()).map_or(&[][..], Vec::as_slice) {
                     let [start, count] = *self.insts.pins.get(i);
                     for j in 0..count {
                         valid &= mark(*self.insts.pin_lit.get(start + j), &mut live, &mut stack);
@@ -2303,8 +2302,14 @@ impl BitIr {
         let mut port_ord = vec![u32::MAX; self.ports.dir.len() as usize];
         let mut outs: Vec<Vec<u32>> = vec![Vec::new(); n_mod];
         let mut top_outs = Vec::new();
+        let mut extra = vec![false; n_mod];
+        for m in extra_tops {
+            if let Some(e) = extra.get_mut(m.index()) {
+                *e = true;
+            }
+        }
         for m in self.modules() {
-            let top = by_callee[m.index()].is_empty() || extra_tops.contains(&m);
+            let top = by_callee[m.index()].is_empty() || extra[m.index()];
             let (mut n_in, mut n_out) = (0u32, 0u32);
             for p in self.ports_of(m) {
                 let i = p.raw();
