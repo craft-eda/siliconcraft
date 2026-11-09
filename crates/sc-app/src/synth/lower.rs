@@ -123,7 +123,7 @@ fn propagate_constants(
     design: &sc_db::Design,
     word: &WordIr,
     opts: Option<&CheckOpts>,
-) -> Result<Vec<sc_bit::BModuleId>, Diagnostic> {
+) -> Result<Tops, Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
     let kept = kept_in(bit, design);
     let before = bit.clone();
@@ -156,7 +156,12 @@ fn propagate_constants(
     for d in tied.notes(bit) {
         ctx.env.emit(d);
     }
-    Ok(kept)
+    // The boundaries applied here are what `synth.remove_unread` and `synth.check` read.
+    Ok(design
+        .ext::<Tops>(&TOPS)
+        .cloned()
+        .unwrap_or_default()
+        .with_applied(&word_ids_of(bit, word, &kept)))
 }
 
 /// Records the counts as metrics.
@@ -331,13 +336,8 @@ command = "synth.lower"
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(1)).next_u64(),
         });
-        let kept = propagate_constants(ctx, &mut lowered.bit, design, word, check_opts.as_ref())?;
-        // The boundaries applied here are what `synth.remove_unread` and `synth.check` read.
-        let tops_rec = design
-            .ext::<Tops>(&TOPS)
-            .cloned()
-            .unwrap_or_default()
-            .with_applied(&word_ids_of(&lowered.bit, word, &kept));
+        let tops_rec =
+            propagate_constants(ctx, &mut lowered.bit, design, word, check_opts.as_ref())?;
         let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {

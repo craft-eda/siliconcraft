@@ -1921,7 +1921,7 @@ fn apply_kept(db: &mut Db, ir: &WordIr, names: &[&str]) {
         .modules()
         .into_iter()
         .filter(|&m| names.contains(&ir.module_name(m)))
-        .map(|m| m.raw())
+        .map(sc_word::WModuleId::raw)
         .collect();
     let mut t = db.begin();
     t.set_extension(std::sync::Arc::new(
