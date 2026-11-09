@@ -15,7 +15,6 @@ anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 icns = { version = "=0.5.0", default-features = false, features = ["pngio"] }
 resvg = { version = "=0.45.1", default-features = false }
-sc-view = { path = "../crates/sc-view" }
 nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
 parquet = { version = "60.0.0", default-features = false }
 pulldown-cmark = { version = "0.13.4", default-features = false }
@@ -38,6 +37,7 @@ sc-libbuild = { path = "../crates/sc-libbuild" }
 sc-route = { path = "../crates/sc-route" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-steiner = { path = "../crates/sc-steiner" }
+sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 sc-timing = { path = "../crates/sc-timing" }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
 sc-worker = { path = "../crates/sc-worker" }

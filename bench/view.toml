@@ -1,9 +1,73 @@
-# Inputs of the checkpoint inspection gate. Source inventory remains in designs.toml.
+# The viewer gate of `cargo xtask view-bench` (gates G1 to G6 of the tile pyramid design; G4,
+# the cached frame time, needs a GPU and is measured by the workstation, not here).
+#
+# Each design is built into a tile pyramid (`sc tiles build`), served (`sc serve`) and replayed
+# with the route of `tile-route` (fit, four zooms toward a corner, pans at the finest level, four
+# zooms out) over the injected link. Thresholds live here. A value that is left out is reported
+# and not gated.
 schema = 1
-designs_manifest = "bench/designs.toml"
-synthesis_manifest = "bench/reference/synth.toml"
-flow = "bench/flows/view-ibex.toml"
-library_pin = "nix/sky130.nix"
-library_env = "SC_SKY130_HD"
-designs = ["ibex-small", "cdc-fifo-gray"]
-stages = ["floorplan", "detailed", "check"]
+
+# The injected link of every route: the round trip of each request and one shared bandwidth.
+[route]
+rtt_ms = 50.0
+mbit = 20.0
+conns = 16
+screen = "2048x1536"
+# The route stops with an error after this long.
+timeout_s = 120
+# `sc serve` must print its ready line (checkpoint load and pyramid build) within this time.
+ready_timeout_s = 300
+
+# `cargo xtask ci` runs on a shared host and the route is real time with injected sleeps. In that
+# mode a time limit (G1 wall time, G3, G5 pans, G5 zoom factor) is multiplied by `time_factor`
+# and the best of `route_runs` runs counts; sizes, bytes, counts and holes keep their limits.
+# `--strict` (and every design that is not part of CI) uses the plain limits and one run.
+[ci]
+time_factor = 2.0
+route_runs = 3
+
+# The limits of every design; a design overrides them in its own `[design.gates]`.
+[gates]
+# G2: archive bytes over checkpoint bytes.
+g2_size_ratio = 0.25
+# G3: the first picture of the whole chip, from connect.
+g3_first_picture_ms = 1000.0
+# G5, pans: the 95th percentile over the pan steps of the time until the view is sharp.
+g5_pan_sharp_p95_ms = 300.0
+# G5, zooms: the time until sharp is at most this factor times (the bytes of the step over the
+# link rate plus two round trips), the time the bytes alone need.
+g5_zoom_sharp_factor = 1.2
+# G5, zooms: the time until no hole is left (an ancestor is on screen at once).
+g5_zoom_no_hole_ms = 50.0
+# G6: the 99th percentile of the compressed tile sizes.
+g6_p99_tile_bytes = 262144
+# G5, zooms: the most request rounds of a step (its requests over the connections, rounded up).
+g5_zoom_rounds = 4
+
+# Ibex runs in `cargo xtask ci` when the tile crates or the server change. Its checkpoint is made
+# by our own flow from the pinned RTL (`nix develop .#synth`): synthesis, floorplan, global and
+# detailed placement of `bench/flows/synth-area.toml`; nothing is stored in the repository.
+[[design]]
+id = "ibex-small"
+ci = true
+source = { kind = "flow", design = "ibex-small" }
+[design.gates]
+g1_build_wall_s = 30.0
+g1_peak_rss_gib = 4.0
+# The bytes and requests of the whole route: about 700 kB in 113 requests measured.
+route_bytes = 900000
+route_requests = 150
+
+# The 11.8 million object design of the viewer gate. It runs by hand (`SC_VIEW_REDMULE_CHECKPOINT=
+# FILE cargo xtask view-bench --design redmule`) with a checkpoint of the current schema; it is
+# not part of CI.
+[[design]]
+id = "redmule"
+# The pyramid build of this design takes minutes.
+ready_timeout_s = 1800
+ci = false
+source = { kind = "checkpoint", env = "SC_VIEW_REDMULE_CHECKPOINT" }
+[design.gates]
+# G1: at most 120 s wall at 28 threads and 24 GiB.
+g1_build_wall_s = 120.0
+g1_peak_rss_gib = 24.0

@@ -26,16 +26,16 @@ use crate::sec::SecRow;
 pub const FLOW: &str = "bench/flows/synth-area.toml";
 
 /// The setup of one design: what the front steps are made of.
-struct Plan {
-    job: Job,
-    sdc: PathBuf,
-    dont_use: Vec<String>,
+pub(crate) struct Plan {
+    pub(crate) job: Job,
+    pub(crate) sdc: PathBuf,
+    pub(crate) dont_use: Vec<String>,
     /// The `--set` arguments of the knobs of stage C.
-    stage_c: Vec<String>,
+    pub(crate) stage_c: Vec<String>,
 }
 
 /// The job of the frontend entry of `listed`, its SDC and the `dont_use` list of its library.
-fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
+pub(crate) fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
     let entry = listed
         .frontend
         .as_ref()
@@ -379,7 +379,7 @@ struct Run {
 }
 
 /// One `sc run` in `work` with `extra` arguments; the output and the exit status.
-fn sc_leg(
+pub(crate) fn sc_leg(
     sc: &Path,
     dont_use: &[String],
     sets: &[String],
@@ -477,7 +477,7 @@ impl Ours {
 }
 
 /// The last lines of a log, for an error message.
-fn tail(log: &str) -> String {
+pub(crate) fn tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().rev().take(12).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
 }

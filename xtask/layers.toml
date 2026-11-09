@@ -18,13 +18,13 @@
 "sc-slang" = 2
 "sc-frontend" = 2
 "sc-libbuild" = 2
-"sc-view" = 2
 "sc-steiner" = 2
 "sc-grid" = 2
 "sc-ctree" = 2
 "sc-pins" = 2
 "sc-buffer" = 2
 "sc-sat" = 3
+"sc-tiles" = 3
 "sc-check" = 3
 "sc-synth" = 3
 "sc-opt" = 3
@@ -45,11 +45,13 @@
 "sc-equiv-cert" = 3
 "sc-app" = 4
 "sc-cli" = 5
+"sc-server" = 5
 "sc-render" = 6
 "sc-craft-adapter" = 6
 "sc-ui" = 6
 
 [same-layer]
+"sc-cli" = ["sc-server"]
 "sc-ui" = ["sc-render", "sc-craft-adapter"]
 "sc-api" = ["sc-core"]
 "sc-db" = ["sc-mmap"]

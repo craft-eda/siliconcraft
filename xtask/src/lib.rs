@@ -94,9 +94,6 @@ pub enum Command {
     /// or a construct row has no inventory entry.
     #[command(disable_help_flag = true)]
     Coverage(Forward),
-    /// Capture the native workstation with fresh fixture state.
-    #[command(disable_help_flag = true)]
-    UiReview(Forward),
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
     /// Sync GitHub labels with `.github/labels.tsv`.
@@ -163,6 +160,11 @@ pub enum Command {
     /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
     #[command(disable_help_flag = true)]
     Sram(Forward),
+    /// The viewer gate: build the tile pyramid of each design of `bench/view.toml`, serve it and
+    /// replay the camera route over an injected link, then check the gates G1 to G6. The designs
+    /// that run in CI when none is named; Ibex needs `nix develop .#synth`.
+    #[command(disable_help_flag = true)]
+    ViewBench(Forward),
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -225,7 +227,6 @@ pub fn run(cli: Cli) -> Result<()> {
                 merge::run(&here, branches, dry_run, !no_wait)
             }
         }
-        Command::UiReview(f) => stack::forward("ui-review", &f.args),
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
@@ -260,6 +261,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Bench(f) => stack::forward("bench", &f.args),
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
+        Command::ViewBench(f) => stack::forward("view-bench", &f.args),
     }
 }
 

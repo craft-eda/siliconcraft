@@ -588,9 +588,11 @@ mod tests {
         assert!(word.crates.contains("sc-word"));
         assert!(word.crates.contains("sc-app"), "a dependent of sc-word");
         assert!(word.crates.contains("xtask-stack"));
-        for g in GUI_CRATES {
-            assert!(!word.crates.contains(g), "{g} must not follow sc-word");
+        // sc-ui tests run a real server, so sc-ui follows what the server depends on.
+        for g in GUI_CRATES.iter().filter(|g| **g != "sc-ui") {
+            assert!(!word.crates.contains(*g), "{g} must not follow sc-word");
         }
+        assert!(word.crates.contains("sc-ui"), "sc-ui tests use sc-server");
         let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
         assert_eq!(names(&ui), ["sc-ui"]);
         let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);
@@ -605,21 +607,27 @@ mod tests {
             .into_iter()
             .filter(|n| GUI_CRATES.contains(n))
             .collect();
-        assert_eq!(native, ["sc-render", "sc-ui"]);
+        assert_eq!(native, ["sc-ui"]);
         let craft = sel(&ws, &["crates/sc-craft-adapter/src/lib.rs"]);
         assert_eq!(names(&craft), ["sc-craft-adapter", "sc-ui"]);
-        let view = sel(&ws, &["crates/sc-view/src/lib.rs"]);
-        let native: Vec<&str> = names(&view)
+        let tiles = sel(&ws, &["crates/sc-tiles/src/lib.rs"]);
+        let native: Vec<&str> = names(&tiles)
             .into_iter()
             .filter(|n| GUI_CRATES.contains(n))
             .collect();
-        assert_eq!(native, ["sc-render", "sc-ui"]);
+        assert_eq!(native, ["sc-ui"]);
         let asset = sel(&ws, &["assets/app-icon/siliconcraft-256.png"]);
         let native: Vec<&str> = names(&asset)
             .into_iter()
             .filter(|n| GUI_CRATES.contains(n))
             .collect();
         assert_eq!(native, ["sc-craft-adapter", "sc-ui"]);
+        // The limits of the viewer gate select xtask-stack, which `ci` runs the gate for.
+        assert!(
+            sel(&ws, &["bench/view.toml"])
+                .crates
+                .contains("xtask-stack")
+        );
         assert!(sel(&ws, &["Cargo.lock"]).is_full());
         let docs = sel(&ws, &["docs/site/src/content/docs/design/index.md"]);
         assert!(docs.docs && docs.crates.is_empty());

@@ -21,7 +21,7 @@ need = "One database shared by every engine, with transactions and rollback"
 reference = "odb (OpenDB)"
 status = "done"
 issues = [21]
-note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata, explicit accepted-command recovery with complete journal and source-aware allocator identity; sc-app pages labels, epochs and applied state and provides Rust Session and serialized local whole-command undo/redo with checked logical authority, facts, canonical baselines and publication"
+note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata, explicit accepted-command recovery with complete journal and source-aware allocator identity; sc-app pages labels, epochs and applied state and provides Rust Session and whole-command undo/redo, served by the one command worker of `sc serve --live`, with checked logical authority, facts and canonical baselines"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -55,9 +55,8 @@ area = "Data model and checkpoints"
 name = "Live export of a design to a viewer process"
 need = "Viewer attaches to a running session"
 reference = "none"
-status = "done"
+status = "planned"
 issues = [27]
-note = "Shared memfd export of a checkpoint"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -1545,8 +1544,26 @@ name = "Workstation GUI (layout view, path inspector, histograms)"
 need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
-issues = [63, 168]
-note = "Native checkpoint and persistent live sessions; cached progressive geometry, independent object-category and technology-layer visibility, generated and classic canvas styles with metal hatching, physical routes/vias, power pins and cell obstructions; scoped selection and properties, hierarchy, search, Console commands, final metrics, diagnostics and publication history. Connected timing, ongoing metrics and frontend undo/redo remain unavailable."
+issues = [63, 168, 1180, 1181]
+note = "Native shell with docking panels, toolbar and preferences around a layout canvas over a design served by `sc serve` (a checkpoint here, a server through an ssh forward, or a socket): tile canvas, hierarchy, search, properties, net highlight, console with undo and redo, history and diagnostics; the timing panels are unavailable until the server has a timing endpoint"
+
+[[capability]]
+area = "GUI and visualisation"
+name = "Tile pyramid of a placed design (`sc tiles build`, `.sctiles`)"
+need = "Layout viewing at any zoom of designs with millions of cells"
+reference = "gui (Qt)"
+status = "in-progress"
+issues = [1177, 1181]
+note = "`sc tiles build` writes one archive per checkpoint: exact vector tiles at the finest level, one representation per level and layer above, a content id over all tile hashes, diagnostic codes and a fuzzed decoder; `cargo xtask view-bench` gates the build time, memory, size and tile bytes of a placed small design in CI; the large design is a manual entry of the gate"
+
+[[capability]]
+area = "GUI and visualisation"
+name = "Tile, inspection and live command service over HTTP (`sc serve`)"
+need = "Viewer and scripts read the design of a checkpoint without a database"
+reference = "gui in process"
+status = "in-progress"
+issues = [1178, 1179, 1181]
+note = "`sc serve CHECKPOINT --run DIR` serves the tile pyramid and the object, search, hierarchy and net queries of one checkpoint on an owner-only Unix socket, with a discovery record and limits on pages, targets and connections; with `--live --work DIR` one session runs commands, undo and redo, keeps a bounded history and live events, and a new pyramid is published after each accepted command; the route over a slow link is gated on a small design in CI and on the large design by hand"
 
 [[capability]]
 area = "GUI and visualisation"
@@ -1555,7 +1572,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "JSON 1.10 serves immutable leased views with bounded geometry, technology-layer catalogs, properties, hierarchy, search and net inspection. Local sessions serialize checked commands, retain final reports and expose progress/history independently of geometry. Replies, tile caches and server publications have explicit byte budgets. Positive timing analysis and execution replay export remain unavailable."
+note = "The viewer reads immutable snapshots through the HTTP service of `sc serve`; `cargo xtask view-bench` gates the responsiveness of the route over a slow link on a small design in CI and on the large design by hand"
 
 [[capability]]
 area = "GUI and visualisation"
