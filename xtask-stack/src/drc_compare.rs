@@ -51,7 +51,7 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 /// The technology kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Kit {
-    /// sky130 HD (`SC_SKY130_HD`).
+    /// sky130 HD (Liberty from `SC_SKY130_HD`, LEF files of the sky130hd platform of `SC_ORFS`).
     Sky130,
     /// ASAP7 RVT (`SC_ASAP7`).
     Asap7,
