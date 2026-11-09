@@ -413,7 +413,7 @@ need = "Map a two-level multiplexer tree with one select pair to one four-way mu
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [1130]
-note = "`synth.logic_opt` leaves a four-way multiplexer shape whose interior gates are read only inside it (`logic_opt.keep_mux`, on by default) out of the jobs when the library has a cell for its six-input function, so the mapper still finds the shape. A shape with a shared interior is optimised like other logic and is not kept."
+note = "`synth.logic_opt` leaves a four-way multiplexer shape whose interior gates are read only inside it (`logic_opt.keep_mux`, off by default) out of the jobs when the library has a cell for its six-input function, so the mapper still finds the shape. The default stays off while the delay cover does not price the arcs of the cell at a load that agrees with the timer. A shape with a shared interior is optimised like other logic and is not kept."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

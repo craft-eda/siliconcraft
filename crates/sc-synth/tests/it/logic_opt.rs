@@ -1502,26 +1502,49 @@ fn a_shape_fed_by_cut_points_does_not_split_the_logic_behind_it() {
 #[test]
 fn a_mux4_shape_maps_to_one_mux4_cell_and_logic_opt_keeps_the_function() {
     // The data are inputs (a cover that merges data gates into a cheaper cone is not the
-    // question here); duplicated logic elsewhere gives the worker something to change. The fake
-    // worker does not rebuild multiplexers, so what shows the freeze is in the job tests above.
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let s0 = ir.add_input(m, "s0", 0).unwrap();
-    let s1 = ir.add_input(m, "s1", 0).unwrap();
-    let d: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "d", k).unwrap()).collect();
-    let lo = mux2(&mut ir, m, s0, d[1], d[0]);
-    let hi = mux2(&mut ir, m, s0, d[3], d[2]);
-    let root = mux2(&mut ir, m, s1, hi, lo);
-    ir.add_output(m, "o", 0, root).unwrap();
-    let a = ir.add_input(m, "a", 0).unwrap();
-    let b = ir.add_input(m, "b", 0).unwrap();
-    let c = ir.add_input(m, "c", 0).unwrap();
-    let [y1, y2] = doubled(&mut ir, m, [a, b, c], None);
-    ir.add_output(m, "o0", 0, y1).unwrap();
-    ir.add_output(m, "o1", 0, y2).unwrap();
+    // question here); duplicated logic elsewhere gives the worker something to change. An
+    // accepted job is spliced as new nodes and its old gates die, so the gates of the shape
+    // are alive after the run only when they were left out of the jobs: that is what the
+    // mapper's match depends on (the fake worker does not rebuild multiplexers itself).
+    let build = || {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let s0 = ir.add_input(m, "s0", 0).unwrap();
+        let s1 = ir.add_input(m, "s1", 0).unwrap();
+        let d: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "d", k).unwrap()).collect();
+        let first = ir.nodes_of(m).len();
+        let lo = mux2(&mut ir, m, s0, d[1], d[0]);
+        let hi = mux2(&mut ir, m, s0, d[3], d[2]);
+        let root = mux2(&mut ir, m, s1, hi, lo);
+        let cone: Vec<sc_bit::NodeId> = ir.nodes_of(m)[first..].to_vec();
+        ir.add_output(m, "o", 0, root).unwrap();
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let c = ir.add_input(m, "c", 0).unwrap();
+        let [y1, y2] = doubled(&mut ir, m, [a, b, c], None);
+        ir.add_output(m, "o0", 0, y1).unwrap();
+        ir.add_output(m, "o1", 0, y2).unwrap();
+        (ir, m, cone)
+    };
+    // Without the freeze the shape is in the job and its gates are replaced.
+    let (mut off, _, cone_off) = build();
+    let o = LogicOptOpts {
+        keep_mux: false,
+        ..opts()
+    };
+    run("strash", &mut off, &o).unwrap();
+    assert!(
+        cone_off.iter().any(|&n| !off.is_alive(n)),
+        "the job rebuilds the shape"
+    );
+    let (mut ir, m, cone) = build();
     let before = ir.clone();
     run("strash", &mut ir, &opts()).unwrap();
     assert!(equal(&before, &ir, m));
+    assert!(
+        cone.iter().all(|&n| ir.is_alive(n)),
+        "the gates of the shape were left out of the jobs"
+    );
     let cuts = sc_synth::enumerate_priced(&ir, m, 6, 8, match_lib());
     let cover = sc_synth::cover(&ir, m, &cuts, match_lib()).unwrap();
     let libs = sky130();

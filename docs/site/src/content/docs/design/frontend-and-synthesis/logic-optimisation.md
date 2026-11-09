@@ -197,7 +197,7 @@ A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets
 
 ## Four-way multiplexers kept out of the jobs
 
-**Decision.** With `logic_opt.keep_mux` on (the default), the four-way multiplexer shapes of a module that the library has a cell for are left out of the jobs. The mapper then finds the six-input shape and places one four-way cell.
+**Decision.** With `logic_opt.keep_mux` on, the four-way multiplexer shapes of a module that the library has a cell for are left out of the jobs. The mapper then finds the six-input shape and places one four-way cell. The knob is off by default: the rule is that a default is on only when no measured design loses delay, and two of the four designs below do. The loss is the mapper, which does not price the arcs of the cell at a load that agrees with the timer; issue #1210 decides the default again.
 
 **Evidence.** The census of `ibex.minimal` (sky130 HD, 13 ns) found 1,240 four-way multiplexer roots before `synth.logic_opt` and 286 after it (907 and 64 whose interior gates nothing else reads). The mapper placed 586 `mux4_2` before the pass, 64 after it, and the Yosys and ABC reference 597. The recipe merges the multiplexer gates with the logic around them, so the loss is in the pass, not in the cut ranking of the mapper: a cut slot for the shape cannot bring back a shape that is gone.
 

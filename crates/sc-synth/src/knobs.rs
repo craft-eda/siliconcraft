@@ -204,7 +204,7 @@ sc_api::knobs! {
         region_cuts: bool = true, any, proposed, experimental, semantic;
         /// Leave the four-way multiplexers that the library has a cell for out of the jobs, so
         /// that the mapper still finds their shape.
-        keep_mux: bool = true, any, proposed, experimental, semantic;
+        keep_mux: bool = false, any, proposed, experimental, semantic;
         /// Cut each job into windows of a fixed estimated cost by min-cut bisection, instead of
         /// packing its connected components, and repeat for `logic_opt.rounds` rounds with the
         /// cuts of the round before moved inside windows.
